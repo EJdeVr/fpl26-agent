@@ -51,10 +51,11 @@ A boundary is not “done” when code compiles. It is done when all mirrors agr
 
 ## 2. Filesystem and checkpoint-state contract
 ### Phase 0 benchmark input convention
-- Public benchmark inputs live under `benchmarks/public/fpl26_contest_benchmarks/`.
-- Original benchmark DCPs are read-only local inputs and are ignored by git.
+- Public benchmark inputs live outside the repo under `C:\THESIS\fpl26-benchmarks\Input\fpl26_contest_benchmarks\`.
+- Original benchmark DCPs are read-only local inputs and must not be stored in the repo.
 - `benchmarks/public/manifest.yaml` records official source URLs, checksums, file sizes, and the default contest clock.
-- Mutable optimizer outputs belong under `artifacts/runs/<benchmark_id>/<run_id>/`.
+- Mutable optimizer outputs belong under `C:\THESIS\fpl26-benchmarks\Output\<benchmark_id>\<run_id>\`.
+- Trial scratch checkpoints belong under `C:\THESIS\fpl26-benchmarks\Scratch\<benchmark_id>\<run_id>\`.
 
 ### Canonical checkpoint files
 - `official_output.dcp` — authoritative best legal checkpoint on disk
@@ -313,14 +314,15 @@ Every candidate should log enough information to explain:
 - active threshold values that materially affected the decision
 
 ### Artifact areas
-Phase 0 reserves these generated-evidence roots:
+Phase 0 reserves these repo-local generated-evidence roots:
 - `artifacts/env/` for environment and setup smoke outputs
 - `artifacts/logs/` for general run logs
-- `artifacts/runs/` for mutable benchmark run directories and checkpoint outputs
 - `artifacts/equivalence/` for equivalence evidence
 - `artifacts/qualification/` for benchmark qualification outputs
 
 Generated contents under these directories are ignored by git except `.gitkeep` placeholders.
+
+Large mutable checkpoint outputs do not belong under `artifacts/`; they belong under the sibling benchmark `Output` and `Scratch` roots.
 
 ### Important distinction
 Logs and artifacts are evidence. They do not replace the authoritative checkpoint or the authoritative tool state.

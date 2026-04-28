@@ -125,6 +125,18 @@ Core split:
 ## Development surface vs target runtime
 Phase 0 setup is Windows-native, but runtime code must remain portable to the contest runtime environment. Do not bake Windows-only assumptions into optimizer runtime logic, path handling, subprocess behavior, or file conventions.
 
+## Phase 0 path policy
+Use one path universe for setup and agent work: native Windows paths, native Windows Vivado, and PowerShell. WSL2 may be used later for shell ergonomics only; it is not the baseline.
+
+Keep immutable benchmark inputs outside the repo. For this workspace, the path policy is:
+
+- repo: `C:\THESIS\fpl26-agent\`
+- read-only benchmark inputs: `C:\THESIS\fpl26-benchmarks\Input\`
+- optimizer outputs: `C:\THESIS\fpl26-benchmarks\Output\`
+- scratch checkpoints: `C:\THESIS\fpl26-benchmarks\Scratch\`
+
+Do not store large/binary benchmark DCPs inside the repo. Do not scan the full benchmark tree unless a task explicitly requires it; use `benchmarks/public/manifest.yaml` and direct paths instead. Runtime code must never mutate original inputs, must keep `official_output.dcp` in the configured output area, and must keep trial `scratch_<iteration>.dcp` files in the configured scratch area.
+
 ## Non-negotiable constraints
 These are architectural rules, not style preferences.
 

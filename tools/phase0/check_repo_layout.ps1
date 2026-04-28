@@ -14,6 +14,7 @@ $mustExist = @(
     "AGENTS.md",
     "docs\codex\repo_map.md",
     "tools\phase0",
+    "tools\phase0\gradle.ps1",
     "benchmarks\public\README.md",
     "benchmarks\public\manifest.yaml"
 )

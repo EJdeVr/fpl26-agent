@@ -31,8 +31,11 @@ This is a pre-implementation ownership map. It defines what each layer is expect
 | `docs/sources/` | background/provenance source material | authoritative repo memory or installed-tool truth |
 | `README.md` | human-facing overview, setup, qualification summary | durable implementation rules that belong in AGENTS |
 | `tools/phase0/` | local setup and repo-readiness checks | optimizer runtime logic or contest invocation |
-| `benchmarks/public/` | public benchmark metadata and local read-only DCP landing zone | mutable run outputs or source-code logic |
-| `artifacts/` | generated evidence, logs, mutable runs, and qualification output roots | tracked source artifacts beyond `.gitkeep` placeholders |
+| `benchmarks/public/` | public benchmark metadata and manifest paths | benchmark DCP storage or mutable run outputs |
+| `C:\THESIS\fpl26-benchmarks\Input\` | read-only local benchmark inputs outside the repo | optimizer outputs or scratch checkpoints |
+| `C:\THESIS\fpl26-benchmarks\Output\` | mutable optimizer output checkpoints outside the repo | original benchmark inputs |
+| `C:\THESIS\fpl26-benchmarks\Scratch\` | mutable trial scratch checkpoints outside the repo | original benchmark inputs or promoted official outputs |
+| `artifacts/` | generated evidence, logs, and qualification output roots | benchmark DCPs or large checkpoint outputs |
 | `configs/` | named thresholds, benchmark overrides, action presets | logic that interprets those values |
 | `schemas/` | versioned external and cross-language contracts | algorithmic behavior |
 | `src/fpl26_agent/` | Python control plane and runtime orchestration | Java worker internals or Tcl implementation details |

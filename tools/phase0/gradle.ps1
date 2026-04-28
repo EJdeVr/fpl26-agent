@@ -1,6 +1,6 @@
 $ErrorActionPreference = "Stop"
 
-$repoRoot = Resolve-Path (Join-Path $PSScriptRoot "..")
+$repoRoot = Resolve-Path (Join-Path $PSScriptRoot "..\..")
 $gradleBat = "C:\THESIS\tools\gradle-9.5.0\bin\gradle.bat"
 
 if (-not (Test-Path $gradleBat)) {

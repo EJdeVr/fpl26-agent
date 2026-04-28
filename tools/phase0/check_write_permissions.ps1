@@ -6,8 +6,7 @@ $writableDirs = @(
     "artifacts\logs",
     "artifacts\runs",
     "artifacts\equivalence",
-    "artifacts\qualification",
-    "benchmarks\public"
+    "artifacts\qualification"
 )
 
 foreach ($dir in $writableDirs) {
@@ -24,6 +23,28 @@ foreach ($dir in $writableDirs) {
     }
     catch {
         Write-Error "Directory is not writable: $dir ($($_.Exception.Message))"
+        exit 1
+    }
+}
+
+$benchmarkWritableDirs = @(
+    "C:\THESIS\fpl26-benchmarks\Output",
+    "C:\THESIS\fpl26-benchmarks\Scratch"
+)
+
+foreach ($dir in $benchmarkWritableDirs) {
+    if (-not (Test-Path $dir)) {
+        Write-Error "Writable benchmark directory is missing: $dir"
+        exit 1
+    }
+
+    $probe = Join-Path $dir ".write_probe"
+    try {
+        "ok" | Set-Content -LiteralPath $probe -NoNewline
+        Remove-Item -LiteralPath $probe -Force
+    }
+    catch {
+        Write-Error "Benchmark directory is not writable: $dir ($($_.Exception.Message))"
         exit 1
     }
 }

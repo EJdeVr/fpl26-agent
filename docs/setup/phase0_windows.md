@@ -15,9 +15,9 @@ Phase 0 is considered locally ready when:
 - git is initialized,
 - Python, Java, and Git are discoverable,
 - the repo layout matches the pre-implementation baseline,
-- public benchmark DCPs are present under `benchmarks/public/fpl26_contest_benchmarks/`,
+- public benchmark DCPs are present under `C:\THESIS\fpl26-benchmarks\Input\fpl26_contest_benchmarks\`,
 - official benchmark inputs are treated as read-only,
-- artifact directories are writable,
+- benchmark output and scratch directories are writable,
 - missing Vivado or RapidWright is reported as a later-phase blocker, not as a repo-layout failure.
 
 ## Local Tool Installs
@@ -33,23 +33,32 @@ The Phase 0 version checker recognizes this local install even if `gradle` is no
 Agents should prefer the repo wrapper:
 
 ```powershell
-tools\gradle.ps1 --version
+tools\phase0\gradle.ps1 --version
 ```
 
 The wrapper pins Gradle's user home and Java temp directory to ignored repo-local directories so Gradle can run cleanly in sandboxed sessions.
 
 ## Benchmark Convention
 
-The public DCPs live under:
+Use one native Windows path universe. Do not mix these paths with WSL paths during Phase 0 or Phase 1.
+
+The repo lives under:
 
 ```text
-benchmarks/public/fpl26_contest_benchmarks/
+C:\THESIS\fpl26-agent\
 ```
 
-Those DCPs are original inputs. Do not write optimizer outputs beside them. Mutable run state belongs under:
+The public DCPs live outside the repo under:
 
 ```text
-artifacts/runs/<benchmark_id>/<run_id>/
+C:\THESIS\fpl26-benchmarks\Input\fpl26_contest_benchmarks\
+```
+
+Those DCPs are original inputs. Do not write optimizer outputs beside them. Mutable output and scratch state belong under:
+
+```text
+C:\THESIS\fpl26-benchmarks\Output\<benchmark_id>\<run_id>\
+C:\THESIS\fpl26-benchmarks\Scratch\<benchmark_id>\<run_id>\
 ```
 
 Future runtime code should create per-run files such as:

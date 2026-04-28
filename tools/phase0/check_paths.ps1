@@ -6,8 +6,6 @@ $requiredPaths = @(
     "docs\codex",
     "docs\api_refs",
     "docs\sources",
-    "benchmarks\public\manifest.yaml",
-    "benchmarks\public\fpl26_contest_benchmarks",
     "artifacts\env",
     "artifacts\logs",
     "artifacts\runs",
@@ -23,14 +21,40 @@ foreach ($path in $requiredPaths) {
     }
 }
 
+$benchmarkRoot = "C:\THESIS\fpl26-benchmarks"
+$benchmarkPaths = @(
+    "$benchmarkRoot\Input\fpl26_contest_benchmarks",
+    "$benchmarkRoot\Input\archives",
+    "$benchmarkRoot\Output",
+    "$benchmarkRoot\Scratch"
+)
+
+foreach ($path in $benchmarkPaths) {
+    if (-not (Test-Path $path)) {
+        $missing += $path
+    }
+}
+
 if ($missing.Count -gt 0) {
     Write-Error ("Missing required Phase 0 paths: " + ($missing -join ", "))
     exit 1
 }
 
-$dcpCount = (Get-ChildItem (Join-Path $root "benchmarks\public\fpl26_contest_benchmarks") -Filter "*.dcp" -File).Count
+$dcpCount = (Get-ChildItem "$benchmarkRoot\Input\fpl26_contest_benchmarks" -Filter "*.dcp" -File).Count
 if ($dcpCount -ne 12) {
     Write-Error "Expected 12 public benchmark DCPs, found $dcpCount."
+    exit 1
+}
+
+$repoLocalDcpCount = (Get-ChildItem (Join-Path $root "benchmarks\public") -Filter "*.dcp" -File -Recurse -ErrorAction SilentlyContinue).Count
+if ($repoLocalDcpCount -ne 0) {
+    Write-Error "Benchmark DCPs must not live inside the repo. Found $repoLocalDcpCount under benchmarks\public."
+    exit 1
+}
+
+$writableInputDcpCount = (Get-ChildItem "$benchmarkRoot\Input\fpl26_contest_benchmarks" -Filter "*.dcp" -File | Where-Object { -not $_.IsReadOnly }).Count
+if ($writableInputDcpCount -ne 0) {
+    Write-Error "Benchmark input DCPs should be read-only. Found $writableInputDcpCount writable DCPs."
     exit 1
 }
 

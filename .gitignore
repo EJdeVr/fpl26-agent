@@ -26,6 +26,8 @@ target/
 
 # Downloaded benchmark archives and generated run data
 *.tar.gz
+benchmarks/public/*.md5
+benchmarks/public/fpl26_contest_benchmarks/
 artifacts/env/*
 artifacts/logs/*
 artifacts/runs/*

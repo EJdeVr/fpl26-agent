@@ -22,7 +22,7 @@ Known/expected baseline state:
 - `docs/codex/phase_briefs/` exists. `P1_baseline_harness.md` is detailed; `P0_windows_setup.md` and most later phase briefs are intentionally skeletal placeholders unless a human approves filling them in.
 - `docs/codex/handoffs/` exists and is currently empty.
 - Phase 0 support files exist under `tools/phase0/`, `docs/setup/`, and `benchmarks/public/`.
-- Public benchmark DCPs from the official contest archive are present under `benchmarks/public/fpl26_contest_benchmarks/` but ignored by git.
+- Public benchmark DCPs from the official contest archive are present outside the repo under `C:\THESIS\fpl26-benchmarks\Input\fpl26_contest_benchmarks\`.
 - Optimizer runtime files under `src/`, `java/`, `tcl/`, `schemas/`, `configs/`, and `tests/` are planned but absent until their create phases.
 - Any runtime file that appears before its create phase is phase-misaligned unless explicitly approved.
 
@@ -46,7 +46,7 @@ Known/expected baseline state:
 | `docs/codex/handoffs/` | handoff memos | P0 | directory placeholder | medium | empty until bounded seams/reviews produce handoffs |
 | `tools/phase0/` | setup checks | P0 | planned present | low | checks versions, paths, layout, and write permissions |
 | `artifacts/` | generated evidence and run output root | P0 | directory placeholder | medium | tracked via `.gitkeep`; generated contents ignored |
-| `benchmarks/public/` | public benchmark metadata and local DCP landing zone | P0 | planned present | medium | DCPs ignored; manifest and checksums tracked |
+| `benchmarks/public/` | public benchmark metadata | P0 | planned present | medium | manifest only; DCPs live outside the repo |
 | `pyproject.toml` | Python packaging | P1 | planned absent | medium | Python toolchain |
 | `README.md` | user-facing project doc | P1 | planned absent | medium | human-facing integration doc |
 | `configs/` | config directory | P1 | planned absent | high | policy/config boundary |
@@ -69,12 +69,13 @@ These files support repository setup and benchmark hygiene. They are not optimiz
 | `tools/phase0/check_paths.ps1` | check required setup paths and DCP count | planned present | expects 12 public DCPs |
 | `tools/phase0/check_repo_layout.ps1` | check git and pre-runtime layout | planned present | warns if runtime directories appear early |
 | `tools/phase0/check_write_permissions.ps1` | check writable artifact roots | planned present | probes artifact and benchmark landing directories |
-| `tools/gradle.ps1` | repo-local Gradle launcher | planned present | uses `C:\THESIS\tools\gradle-9.5.0` with repo-local `.gradle/` and `.tmp/` |
+| `tools/phase0/gradle.ps1` | repo-local Gradle launcher | planned present | uses `C:\THESIS\tools\gradle-9.5.0` with repo-local `.gradle/` and `.tmp/` |
 | `benchmarks/public/README.md` | benchmark layout and read-only input convention | planned present | DCPs are local inputs, not source code |
 | `benchmarks/public/manifest.yaml` | benchmark path/checksum manifest | planned present | records official archive URL, archive MD5, DCP MD5s, sizes, and contest clock |
-| `benchmarks/public/fpl26_contest_benchmarks/*.dcp` | official public benchmark inputs | present but ignored | 12 DCP files from official v1.0.0 archive |
-| `benchmarks/public/fpl26_contest_benchmarks/MD5SUM` | official extracted checksum file | planned present | provided by archive |
-| `benchmarks/public/fpl26_contest_benchmarks/LICENSE-BENCHMARKS.txt` | benchmark license text | planned present | provided by archive |
+| `C:\THESIS\fpl26-benchmarks\Input\fpl26_contest_benchmarks\*.dcp` | official public benchmark inputs | present outside repo | 12 read-only DCP files from official v1.0.0 archive |
+| `C:\THESIS\fpl26-benchmarks\Input\fpl26_contest_benchmarks\MD5SUM` | official extracted checksum file | present outside repo | provided by archive |
+| `C:\THESIS\fpl26-benchmarks\Input\fpl26_contest_benchmarks\LICENSE-BENCHMARKS.txt` | benchmark license text | present outside repo | provided by archive |
+| `C:\THESIS\fpl26-benchmarks\Input\archives\` | downloaded benchmark archive storage | present outside repo | archive and official `.md5` live here |
 | `docs/setup/phase0_windows.md` | setup and path convention | planned present | resolves Phase 0 benchmark placement convention |
 | `docs/sources/README.md` | source material caveats | planned present | prevents treating derived/source docs as authoritative tool truth |
 
