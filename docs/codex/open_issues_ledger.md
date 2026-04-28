@@ -1,0 +1,50 @@
+# open_issues_ledger.md
+
+## Purpose
+This file tracks unresolved design questions and decision points that are known before implementation begins. These are not blockers unless marked as such. They are the questions Codex and the human operator should not silently answer by accident during coding.
+
+## Status vocabulary
+- **open** — unresolved and still relevant
+- **needs human choice** — should not be settled implicitly by implementation convenience
+- **phase-owned** — later phase owns the detailed resolution
+- **blocked** — implementation should not proceed past the relevant seam without a decision
+- **resolved** — keep only briefly until the next cleanup pass or move the result elsewhere
+
+## Issues
+| ID | Status | Phase owner | Issue | Why it matters | Desired resolution artifact |
+|---|---|---:|---|---|---|
+| O01 | open | P0/P1 | Exact CLI contract and benchmark-ID derivation are not fixed yet. | Entry-point shape affects README, run scripts, logging, and contest integration. | `interface_inventory.md`, `README.md` |
+| O02 | open | P2 | Exact local transport between Python and the Java RapidWright worker is not fixed. | This affects client/server lifecycle, error handling, and tests. | `interface_inventory.md` |
+| O03 | open | P2 | Exact checkpoint fingerprint method for proving synchronized reload across both engines is not fixed. | Rollback/promotion correctness depends on verifying both engines reloaded the same state. | `interface_inventory.md`, tests |
+| O04 | phase-owned | P4 | Exact logical-netlist fingerprint extraction method is not fixed. | Physical-only equivalence depends on a stable exact hash/fingerprint. | `interface_inventory.md`, `invariants_checklist.md` |
+| O05 | phase-owned | P6 | Exact recipe-certificate format for clustered replication and future topology-changing actions is not fixed. | Promotion cannot trust topology-changing recipes without a validated certificate shape. | `interface_inventory.md`, schema or certificate doc |
+| O06 | resolved | P0 | Benchmark input/output/artifact directory convention is fixed for Phase 0: original public DCPs live under `benchmarks/public/fpl26_contest_benchmarks/`; mutable run outputs belong under `artifacts/runs/<benchmark_id>/<run_id>/`. | Prevents accidental mutation of original benchmarks and affects smoke/setup documentation. | `docs/setup/phase0_windows.md`, `benchmarks/public/manifest.yaml` |
+| O07 | open | P0 | Naming convention for future phase briefs and handoff files is not fixed. | AGENTS refers to them, but the user explicitly asked not to create them yet. | repo-memory convention note later |
+| O08 | open | P1/P4 | Exact structure and destination of run logs, equivalence artifacts, and qualification artifacts are not fixed. | Logging and artifact paths should stabilize before too much code accumulates around them. | `interface_inventory.md` or setup doc |
+| O09 | open | P3 | Exact design-scale bucketing policy for public benchmarks is not yet documented. | Action admission and conservatism depend on scale. | `configs/public_benchmarks.yaml`, `interface_inventory.md` |
+| O10 | phase-owned | P5/P10 | Exact preset naming and grouping for physopt, route directives, and specialist wrappers are not yet fixed. | Action IDs, config presets, Tcl wrappers, and tests must align. | `configs/action_presets.yaml`, `interface_inventory.md` |
+| O11 | resolved | P0/P1 | Phase 0 support tooling scope now includes git hygiene, benchmark manifest/provenance, setup notes, source caveats, and lightweight PowerShell checks. | Could affect whether environment smoke scripts or setup notes are added next. | `tools/phase0/`, `docs/setup/phase0_windows.md` |
+| O12 | open | P8/P9 | Exact deterministic-confidence metric used to decide whether the LLM may arbitrate is not yet fixed. | LLM restraint depends on a concrete and testable gate. | config + policy docs |
+| O13 | phase-owned | P10 | Exact qualification bar for the final public benchmark suite is not yet written down in repo-native artifacts. | Needed before calling the system competition-ready. | README or benchmark qualification doc |
+
+## Blockers to avoid settling implicitly
+The following should not be “decided” by whichever implementation happens first:
+
+- the Python↔Java transport mechanism
+- the checkpoint fingerprint method
+- the logical fingerprint method for physical-only equivalence
+- the topology-changing certificate format
+- benchmark directory conventions are resolved for Phase 0; revisit only if contest integration requires a different runtime entry shape
+- phase brief and handoff naming conventions
+
+If work touches one of those seams, stop and record the decision explicitly in the appropriate repo-memory artifact.
+
+## What is intentionally absent right now
+Because the user explicitly requested no per-phase implementation briefs yet, this ledger does not reference any phase-brief files that do not exist. It also does not contain handoff notes, because those are created during actual work.
+
+## Update rules
+Update this ledger when:
+- a new unresolved design issue appears,
+- a human-approved decision resolves an issue,
+- an issue becomes a blocker for the next phase,
+- an issue proves to be a false concern and can be retired.

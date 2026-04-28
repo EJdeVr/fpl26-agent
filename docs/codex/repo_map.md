@@ -1,0 +1,185 @@
+# repo_map.md
+
+## Purpose
+This file is the planned-vs-actual repository map for the optimizer. It exists so implementation work reasons from the intended architecture, not only from whatever files happen to exist today.
+
+At the beginning of implementation, most runtime files are expected to be absent. That is not drift by itself. Drift begins when the actual tree diverges from the approved plan, when files appear in the wrong phase, or when a seam crosses an unplanned boundary.
+
+## Status vocabulary
+- **planned absent** — file is expected by the architecture, but should not exist yet at the current baseline
+- **planned present** — file exists and matches the expected phase position
+- **present but phase-misaligned** — file exists earlier or later than the approved phase plan
+- **present but unexpected** — file exists but is not part of the approved architecture
+- **future memory artifact** — docs/codex artifact intentionally not created yet
+- **directory placeholder** — directory exists or will exist before its contents are implemented
+
+## Pre-implementation baseline
+This repo map assumes the baseline is **before optimizer runtime coding begins**.
+
+Known/expected baseline state:
+- `AGENTS.md` and the `docs/codex/` memory pack exist.
+- Git has been initialized at the repo root.
+- `docs/codex/phase_briefs/` exists. `P1_baseline_harness.md` is detailed; `P0_windows_setup.md` and most later phase briefs are intentionally skeletal placeholders unless a human approves filling them in.
+- `docs/codex/handoffs/` exists and is currently empty.
+- Phase 0 support files exist under `tools/phase0/`, `docs/setup/`, and `benchmarks/public/`.
+- Public benchmark DCPs from the official contest archive are present under `benchmarks/public/fpl26_contest_benchmarks/` but ignored by git.
+- Optimizer runtime files under `src/`, `java/`, `tcl/`, `schemas/`, `configs/`, and `tests/` are planned but absent until their create phases.
+- Any runtime file that appears before its create phase is phase-misaligned unless explicitly approved.
+
+## Top-level planned tree
+| Path | Kind | Create phase | Status at baseline | Risk | Boundary notes |
+|---|---|---:|---|---|---|
+| `.gitignore` | git hygiene | P0 | planned present | medium | excludes DCPs, archives, generated tool outputs, and run artifacts |
+| `.gitattributes` | git file classification | P0 | planned present | low | marks DCP/archive/PDF binaries and text line endings |
+| `AGENTS.md` | durable repo guidance | P0 | planned present | high | root auto-loaded guidance |
+| `docs/setup/phase0_windows.md` | setup guide | P0 | planned present | low | human-facing Phase 0 checks and benchmark convention |
+| `docs/sources/README.md` | source-caveat guide | P0 | planned present | medium | explains sources are context, not ground truth |
+| `docs/codex/repo_map.md` | repo memory | P0 | planned present | medium | planning baseline |
+| `docs/codex/module_ownership.md` | repo memory | P0 | planned present | medium | ownership baseline |
+| `docs/codex/dependency_map.md` | repo memory | P0 | planned present | high | risky seams baseline |
+| `docs/codex/interface_inventory.md` | repo memory | P0 | planned present | high | boundary contracts baseline |
+| `docs/codex/invariants_checklist.md` | repo memory | P0 | planned present | high | non-negotiable rules |
+| `docs/codex/test_inventory.md` | repo memory | P0 | planned present | medium | phase test baseline |
+| `docs/codex/assumptions_ledger.md` | repo memory | P0 | planned present | medium | tracked uncertainty |
+| `docs/codex/open_issues_ledger.md` | repo memory | P0 | planned present | medium | unresolved decisions |
+| `docs/codex/phase_briefs/` | phase scope docs | P0 | planned present | high | P1 detailed; P0/P2-P10 mostly placeholders |
+| `docs/codex/handoffs/` | handoff memos | P0 | directory placeholder | medium | empty until bounded seams/reviews produce handoffs |
+| `tools/phase0/` | setup checks | P0 | planned present | low | checks versions, paths, layout, and write permissions |
+| `artifacts/` | generated evidence and run output root | P0 | directory placeholder | medium | tracked via `.gitkeep`; generated contents ignored |
+| `benchmarks/public/` | public benchmark metadata and local DCP landing zone | P0 | planned present | medium | DCPs ignored; manifest and checksums tracked |
+| `pyproject.toml` | Python packaging | P1 | planned absent | medium | Python toolchain |
+| `README.md` | user-facing project doc | P1 | planned absent | medium | human-facing integration doc |
+| `configs/` | config directory | P1 | planned absent | high | policy/config boundary |
+| `schemas/` | JSON schema directory | P1 | planned absent | high | schema boundary |
+| `src/fpl26_agent/` | Python runtime root | P1 | planned absent | high | control-plane root |
+| `java/rw_worker/` | Java worker root | P2 | planned absent | high | Python↔Java boundary |
+| `tcl/` | Vivado Tcl helpers | P1 | planned absent | high | Python↔Tcl boundary |
+| `tests/` | test root | P1 | planned absent | medium | unit/integration/golden/benchmark |
+
+## Planned file inventory
+The table below is the authoritative starting map for planned runtime files. “Boundary” marks whether the file participates directly in a cross-language, schema, external-tool, or checkpoint/equivalence seam.
+
+## Phase 0 support inventory
+These files support repository setup and benchmark hygiene. They are not optimizer runtime files.
+
+| Path | Purpose | Status | Notes |
+|---|---|---|---|
+| `tools/phase0/run_all.ps1` | run all Phase 0 checks | planned present | Windows-native setup check wrapper |
+| `tools/phase0/check_versions.ps1` | check local tool availability | planned present | Vivado/Gradle/Maven may report `missing-deferred` before later phases |
+| `tools/phase0/check_paths.ps1` | check required setup paths and DCP count | planned present | expects 12 public DCPs |
+| `tools/phase0/check_repo_layout.ps1` | check git and pre-runtime layout | planned present | warns if runtime directories appear early |
+| `tools/phase0/check_write_permissions.ps1` | check writable artifact roots | planned present | probes artifact and benchmark landing directories |
+| `benchmarks/public/README.md` | benchmark layout and read-only input convention | planned present | DCPs are local inputs, not source code |
+| `benchmarks/public/manifest.yaml` | benchmark path/checksum manifest | planned present | records official archive URL, archive MD5, DCP MD5s, sizes, and contest clock |
+| `benchmarks/public/fpl26_contest_benchmarks/*.dcp` | official public benchmark inputs | present but ignored | 12 DCP files from official v1.0.0 archive |
+| `benchmarks/public/fpl26_contest_benchmarks/MD5SUM` | official extracted checksum file | planned present | provided by archive |
+| `benchmarks/public/fpl26_contest_benchmarks/LICENSE-BENCHMARKS.txt` | benchmark license text | planned present | provided by archive |
+| `docs/setup/phase0_windows.md` | setup and path convention | planned present | resolves Phase 0 benchmark placement convention |
+| `docs/sources/README.md` | source material caveats | planned present | prevents treating derived/source docs as authoritative tool truth |
+
+| Path | Module / purpose | Create | Expected edit phases | Risk | Boundary | Baseline status |
+|---|---|---:|---|---|---|---|
+| `pyproject.toml` | Python package/tooling root | P1 | P1 | medium | no | planned absent |
+| `README.md` | repo usage and qualification overview | P1 | P2, P9, P10 | medium | no | planned absent |
+| `configs/default.yaml` | default thresholds and run config | P1 | P3, P4, P5, P8, P9 | high | config | planned absent |
+| `configs/public_benchmarks.yaml` | benchmark-specific overrides | P8 | P10 | high | config | planned absent |
+| `configs/action_presets.yaml` | action preset catalog | P3 | P5, P6, P7, P8, P9, P10 | high | config | planned absent |
+| `schemas/policy_request.schema.json` | LLM request schema | P9 | P9 | high | schema | planned absent |
+| `schemas/policy_response.schema.json` | LLM response schema | P9 | P9 | high | schema | planned absent |
+| `schemas/feature_snapshot.schema.json` | feature snapshot schema | P3 | P3 | high | schema | planned absent |
+| `schemas/candidate_result.schema.json` | candidate result schema | P1 | P4 | high | schema | planned absent |
+| `schemas/equivalence_result.schema.json` | equivalence result schema | P4 | P4 | high | schema | planned absent |
+| `src/fpl26_agent/main.py` | CLI entry point | P1 | P1 | medium | no | planned absent |
+| `src/fpl26_agent/config.py` | config load/validation helpers | P1 | P2, P3 | medium | config | planned absent |
+| `src/fpl26_agent/types.py` | shared dataclasses/enums | P1 | P2, P3, P4 | high | schema/DTO | planned absent |
+| `src/fpl26_agent/controller.py` | orchestration loop | P1 | P2, P4, P5, P6, P8, P9, P10 | high | multi-boundary | planned absent |
+| `src/fpl26_agent/sessions/vivado_session.py` | persistent Vivado wrapper | P1 | P4, P5 | high | external-tool | planned absent |
+| `src/fpl26_agent/sessions/rw_worker_client.py` | Python client for RW worker | P2 | P3 | high | Python↔Java | planned absent |
+| `src/fpl26_agent/sessions/llm_client.py` | OpenRouter client wrapper | P9 | P9 | high | external service/schema | planned absent |
+| `src/fpl26_agent/metrics/contest_clock.py` | contest timing helpers | P1 | P1 | medium | Tcl/Vivado | planned absent |
+| `src/fpl26_agent/metrics/route_status.py` | route completeness helpers | P1 | P1 | medium | Tcl/Vivado | planned absent |
+| `src/fpl26_agent/metrics/hold_pulse.py` | hold/pulse helpers | P1 | P1 | medium | Tcl/Vivado | planned absent |
+| `src/fpl26_agent/metrics/promotion_metrics.py` | promotion metric packaging | P4 | P4 | medium | no | planned absent |
+| `src/fpl26_agent/features/baseline.py` | baseline feature extraction | P3 | P3 | medium | Python↔Java | planned absent |
+| `src/fpl26_agent/features/path_signature.py` | critical-path signature extraction | P3 | P3 | medium | Python↔Java | planned absent |
+| `src/fpl26_agent/features/fanout.py` | fanout clustering features | P3 | P3 | medium | Python↔Java | planned absent |
+| `src/fpl26_agent/features/detour.py` | detour metrics | P3 | P7 | medium | Python↔Java | planned absent |
+| `src/fpl26_agent/features/geometry.py` | geometry scoring and donor-site logic | P3 | P7 | high | Python↔Java | planned absent |
+| `src/fpl26_agent/features/congestion.py` | congestion/fragility proxies | P3 | P3 | medium | Python↔Java | planned absent |
+| `src/fpl26_agent/features/pathology_classifier.py` | deterministic pathology labeler | P3 | P3 | medium | no | planned absent |
+| `src/fpl26_agent/policy/rules.py` | deterministic action admission/rules | P4 | P5, P6, P7, P8, P10 | high | config/actions | planned absent |
+| `src/fpl26_agent/policy/bandit.py` | contextual bandit/lightweight ranker | P8 | P8 | medium | no | planned absent |
+| `src/fpl26_agent/policy/llm_policy.py` | bounded LLM arbitration | P9 | P10 | high | schema/runtime LLM | planned absent |
+| `src/fpl26_agent/policy/action_catalog.py` | action catalog and gating | P4 | P5, P6, P7, P9, P10 | high | config/recipes | planned absent |
+| `src/fpl26_agent/policy/action_ranker.py` | deterministic/ranker scoring | P4 | P5, P8, P9 | medium | no | planned absent |
+| `src/fpl26_agent/recipes/base.py` | recipe interface | P5 | P5 | medium | no | planned absent |
+| `src/fpl26_agent/recipes/physopt_portfolio.py` | physopt wrappers | P5 | P5 | medium | Tcl/Vivado | planned absent |
+| `src/fpl26_agent/recipes/selective_reroute.py` | selective reroute recipe | P5 | P5 | high | Tcl/Vivado | planned absent |
+| `src/fpl26_agent/recipes/clustered_replication.py` | topology-changing replication | P6 | P6 | high | Python↔Java/equiv | planned absent |
+| `src/fpl26_agent/recipes/detour_local_move.py` | local movement recipe | P7 | P7 | high | Python↔Java/equiv | planned absent |
+| `src/fpl26_agent/recipes/block_register_opt.py` | specialist block-register wrapper | P10 | P10 | medium | Tcl/Vivado | planned absent |
+| `src/fpl26_agent/recipes/localized_pblock_repack.py` | specialist local repack flow | P10 | P10 | high | Tcl/Vivado | planned absent |
+| `src/fpl26_agent/recipes/tightened_clock_bootstrap.py` | tightened-clock bootstrap | P10 | P10 | high | Tcl/Vivado/constraints | planned absent |
+| `src/fpl26_agent/recipes/clock_opt.py` | specialist clock optimization wrapper | P10 | P10 | high | Tcl/Vivado | planned absent |
+| `src/fpl26_agent/validation/fast_gate.py` | quick reject gate | P4 | P4 | high | checkpoint/equiv | planned absent |
+| `src/fpl26_agent/validation/promotion_gate.py` | final promotion gate | P4 | P5, P6 | high | checkpoint/equiv | planned absent |
+| `src/fpl26_agent/validation/checkpoint_manager.py` | official/scratch ownership | P1 | P2, P4 | high | filesystem/tools | planned absent |
+| `src/fpl26_agent/validation/equivalence.py` | equivalence subsystem | P1 | P4, P5, P6, P7 | high | schema/validation | planned absent |
+| `src/fpl26_agent/history/action_history.py` | action-memory store | P8 | P8 | medium | no | planned absent |
+| `src/fpl26_agent/history/candidate_store.py` | candidate result store | P4 | P6, P8 | medium | no | planned absent |
+| `src/fpl26_agent/history/regression_log.py` | regression/failure log | P4 | P8 | medium | no | planned absent |
+| `src/fpl26_agent/utils/logging.py` | structured logging helpers | P1 | P1 | low | no | planned absent |
+| `src/fpl26_agent/utils/timing_math.py` | Fmax/timing math helpers | P1 | P1 | low | no | planned absent |
+| `src/fpl26_agent/utils/json_io.py` | JSON schema IO helpers | P1 | P1 | low | schema | planned absent |
+| `java/rw_worker/build.gradle` | Java build root | P2 | P2 | medium | Java toolchain | planned absent |
+| `java/rw_worker/src/main/java/com/fpl26/rw/RwWorkerServer.java` | persistent worker entry point | P2 | P2 | high | Python↔Java | planned absent |
+| `java/rw_worker/src/main/java/com/fpl26/rw/DcpStore.java` | loaded-design ownership | P2 | P2 | high | checkpoint | planned absent |
+| `java/rw_worker/src/main/java/com/fpl26/rw/FeatureService.java` | feature extraction service | P2 | P3 | high | Python↔Java | planned absent |
+| `java/rw_worker/src/main/java/com/fpl26/rw/EditService.java` | bounded ECO application | P2 | P6, P7 | high | Python↔Java/equiv | planned absent |
+| `java/rw_worker/src/main/java/com/fpl26/rw/GeometryService.java` | site search/region scoring | P2 | P3, P7 | high | Python↔Java | planned absent |
+| `java/rw_worker/src/main/java/com/fpl26/rw/TimingGraphService.java` | path-family approximation | P3 | P3 | medium | Python↔Java | planned absent |
+| `java/rw_worker/src/main/java/com/fpl26/rw/CheckpointService.java` | scratch writes and reloads | P2 | P2 | high | checkpoint | planned absent |
+| `java/rw_worker/src/main/java/com/fpl26/rw/dto/FeatureRequest.java` | feature request DTO | P2 | P2 | high | DTO/schema | planned absent |
+| `java/rw_worker/src/main/java/com/fpl26/rw/dto/FeatureResponse.java` | feature response DTO | P2 | P3 | high | DTO/schema | planned absent |
+| `java/rw_worker/src/main/java/com/fpl26/rw/dto/EditRequest.java` | edit request DTO | P2 | P6, P7 | high | DTO/schema | planned absent |
+| `java/rw_worker/src/main/java/com/fpl26/rw/dto/EditResponse.java` | edit response DTO | P2 | P6, P7 | high | DTO/schema | planned absent |
+| `java/rw_worker/src/main/java/com/fpl26/rw/dto/PlacementCandidate.java` | movement candidate DTO | P2 | P7 | medium | DTO | planned absent |
+| `tcl/contest_clock.tcl` | contest-clock query helper | P1 | P1 | high | Python↔Tcl | planned absent |
+| `tcl/fast_gate.tcl` | quick legality/timing helper | P1 | P1 | high | Python↔Tcl | planned absent |
+| `tcl/promotion_gate.tcl` | final promotion helper | P4 | P4 | high | Python↔Tcl | planned absent |
+| `tcl/physopt_presets.tcl` | physopt/clock preset wrapper | P5 | P10 | high | Python↔Tcl | planned absent |
+| `tcl/route_presets.tcl` | route directive wrapper | P5 | P5 | high | Python↔Tcl | planned absent |
+| `tests/unit/` | unit tests | P1 | P1–P10 | medium | no | planned absent |
+| `tests/integration/` | integration tests | P1 | P1–P10 | medium | multi-boundary | planned absent |
+| `tests/golden/` | golden/schema/fingerprint tests | P4 | P4–P10 | medium | schema/validation | planned absent |
+| `tests/benchmarks/` | benchmark qualification | P8 | P8–P10 | high | benchmark/runtime | planned absent |
+
+## High-risk files from the start
+These files should be treated as review-trigger files once they exist:
+
+- `src/fpl26_agent/controller.py`
+- `src/fpl26_agent/sessions/vivado_session.py`
+- `src/fpl26_agent/sessions/rw_worker_client.py`
+- `src/fpl26_agent/validation/checkpoint_manager.py`
+- `src/fpl26_agent/validation/equivalence.py`
+- `src/fpl26_agent/validation/promotion_gate.py`
+- `src/fpl26_agent/types.py`
+- `schemas/*.json`
+- `java/rw_worker/.../RwWorkerServer.java`
+- `java/rw_worker/.../EditService.java`
+- `tcl/*.tcl`
+- `configs/default.yaml`
+- `configs/public_benchmarks.yaml`
+- `configs/action_presets.yaml`
+
+## Refresh rules
+Refresh this map when:
+
+- a phase finishes,
+- a planned file first appears,
+- a new unexpected file appears,
+- a file moves or is renamed,
+- a schema or DTO changes,
+- a worktree is abandoned and restarted after scope drift,
+- benchmark qualification adds or removes tests,
+- a later-phase dependency is discovered unexpectedly.

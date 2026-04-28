@@ -1,0 +1,121 @@
+# module_ownership.md
+
+## Purpose
+This file records stable module responsibilities and ownership boundaries. Each responsibility should be stated exactly once. If two modules appear to own the same concern, that is a design smell unless the split is intentional and explicitly documented here.
+
+This is a pre-implementation ownership map. It defines what each layer is expected to own before any runtime code exists.
+
+## Ownership rules
+- The Python control plane owns orchestration and policy, not physical-edit mechanics.
+- The Java RapidWright worker owns warm physical state and explicit ECO-style edits, not signoff truth.
+- Tcl files are thin Vivado-side helpers and preset wrappers, not a second control plane.
+- JSON schemas own boundary contracts, not business logic.
+- Config files own thresholds and presets, not hard-coded heuristics in Python or Java.
+- Validation owns legality, equivalence, promotion, rollback enforcement, and candidate admission/rejection rules.
+- History owns accumulated run memory; it must not become a shadow policy layer.
+- Tests own proof of boundary behavior; they must not redefine architecture.
+
+## Top-level ownership map
+| Module / path | Owns | Does not own |
+|---|---|---|
+| `AGENTS.md` | durable repo guidance and non-negotiable repo rules | phase-local execution detail, test matrices, issue logs |
+| `docs/codex/repo_map.md` | planned-vs-actual tree and phase alignment status | architecture policy itself |
+| `docs/codex/module_ownership.md` | ownership boundaries | live implementation status |
+| `docs/codex/dependency_map.md` | risky seams and review-trigger edges | file-by-file planned tree |
+| `docs/codex/interface_inventory.md` | boundary contracts and versioned shapes | tactical review notes |
+| `docs/codex/invariants_checklist.md` | auditable hard rules | temporary decisions |
+| `docs/codex/test_inventory.md` | required coverage by phase and seam | test results |
+| `docs/codex/assumptions_ledger.md` | tracked uncertainty and verification plans | settled invariants |
+| `docs/codex/open_issues_ledger.md` | unresolved decisions and blockers | resolved design law |
+| `docs/setup/` | human-facing local setup and environment conventions | optimizer runtime behavior |
+| `docs/sources/` | background/provenance source material | authoritative repo memory or installed-tool truth |
+| `README.md` | human-facing overview, setup, qualification summary | durable implementation rules that belong in AGENTS |
+| `tools/phase0/` | local setup and repo-readiness checks | optimizer runtime logic or contest invocation |
+| `benchmarks/public/` | public benchmark metadata and local read-only DCP landing zone | mutable run outputs or source-code logic |
+| `artifacts/` | generated evidence, logs, mutable runs, and qualification output roots | tracked source artifacts beyond `.gitkeep` placeholders |
+| `configs/` | named thresholds, benchmark overrides, action presets | logic that interprets those values |
+| `schemas/` | versioned external and cross-language contracts | algorithmic behavior |
+| `src/fpl26_agent/` | Python control plane and runtime orchestration | Java worker internals or Tcl implementation details |
+| `java/rw_worker/` | RapidWright-side persistence, feature services, edit services | signoff timing, final legality, policy |
+| `tcl/` | bounded Vivado helper entrypoints and presets | orchestration and run state |
+| `tests/` | proof that boundaries and behaviors hold | production logic |
+
+## Python control-plane ownership
+| Path | Owns | Key boundaries |
+|---|---|---|
+| `src/fpl26_agent/main.py` | CLI entry point and process start/exit contract | human/API-facing entry |
+| `src/fpl26_agent/config.py` | loading and exposing config values | YAML→Python contract |
+| `src/fpl26_agent/types.py` | shared enums/dataclasses mirrored by schemas and DTOs | Python↔schema, Python↔Java |
+| `src/fpl26_agent/controller.py` | top-level control loop, sequencing, stop decisions, and orchestration between tools | all major boundaries; highest-risk file |
+| `src/fpl26_agent/sessions/vivado_session.py` | lifecycle of the persistent Vivado process and authoritative Tcl invocation | Python↔Tcl↔Vivado |
+| `src/fpl26_agent/sessions/rw_worker_client.py` | lifecycle and client contract for the Java RapidWright worker | Python↔Java |
+| `src/fpl26_agent/sessions/llm_client.py` | bounded OpenRouter client and schema-validated request/response handling | Python↔OpenRouter |
+| `src/fpl26_agent/metrics/*` | authoritative timing and legality measurement packaging | Vivado authoritative output only |
+| `src/fpl26_agent/features/*` | deterministic compact state extraction and pathology classification | Python↔Java feature contracts |
+| `src/fpl26_agent/policy/rules.py` | deterministic first-pass action admission and rule-based ranking | config→policy |
+| `src/fpl26_agent/policy/bandit.py` | learned-lite ranking after enough history exists | history→policy |
+| `src/fpl26_agent/policy/llm_policy.py` | bounded LLM arbitration logic and gating | policy↔schema↔LLM |
+| `src/fpl26_agent/policy/action_catalog.py` | allowed action set and admission predicates | policy↔recipes↔config |
+| `src/fpl26_agent/policy/action_ranker.py` | numerical ranking and tie-breaking | features/history→policy |
+| `src/fpl26_agent/recipes/base.py` | common recipe interface | recipe contracts only |
+| `src/fpl26_agent/recipes/*` | bounded transforms and recipe-local helper logic | Python↔Java, Python↔Tcl, validation/equivalence |
+| `src/fpl26_agent/validation/fast_gate.py` | quick reject path | candidate legality/equiv gate |
+| `src/fpl26_agent/validation/promotion_gate.py` | authoritative promotion decision | signoff/equivalence/promotion |
+| `src/fpl26_agent/validation/checkpoint_manager.py` | `official_output.dcp` and `scratch_<iteration>.dcp` ownership | filesystem/tool-state boundary |
+| `src/fpl26_agent/validation/equivalence.py` | physical-only hash checks and recipe-certificate validation | validation/equivalence boundary |
+| `src/fpl26_agent/history/*` | action memory, candidate memory, regression reasons | history→policy |
+| `src/fpl26_agent/utils/*` | low-level shared helpers | no architecture ownership beyond utilities |
+
+## Java RapidWright worker ownership
+| Path | Owns | Does not own |
+|---|---|---|
+| `RwWorkerServer.java` | worker process entry point and exposed local service surface | final legality or policy |
+| `DcpStore.java` | current loaded `Design` ownership and checkpoint metadata | orchestration |
+| `FeatureService.java` | extraction of physical and approximate timing features | final signoff timing |
+| `EditService.java` | application of bounded ECO-style edits | promotion or legality truth |
+| `GeometryService.java` | site searches, legal movement candidates, region scoring | high-level recipe admission |
+| `TimingGraphService.java` | approximate path-family and repeated-object extraction | signoff |
+| `CheckpointService.java` | scratch writes and reload helpers | official-output policy |
+| `dto/*` | mirrored transport objects | business logic |
+
+## Tcl ownership
+| Path | Owns | Does not own |
+|---|---|---|
+| `contest_clock.tcl` | contest-clock-specific metric queries | policy |
+| `fast_gate.tcl` | quick legality/timing checks | orchestration |
+| `promotion_gate.tcl` | authoritative promotion-side helper calls | candidate ranking |
+| `physopt_presets.tcl` | bounded physopt and later specialist preset wrappers | free-form transform generation |
+| `route_presets.tcl` | bounded route directive wrappers | routing policy logic |
+
+## Config ownership
+| File | Owns |
+|---|---|
+| `configs/default.yaml` | default thresholds, runtime guards, feature thresholds, LLM caps |
+| `configs/public_benchmarks.yaml` | benchmark-specific overrides and calibration exceptions |
+| `configs/action_presets.yaml` | action IDs, discrete preset parameters, estimated risk/runtime metadata |
+
+## Schema ownership
+| File | Owns |
+|---|---|
+| `schemas/candidate_result.schema.json` | versioned serialized result contract |
+| `schemas/feature_snapshot.schema.json` | versioned compact state-vector contract |
+| `schemas/equivalence_result.schema.json` | versioned equivalence verdict contract |
+| `schemas/policy_request.schema.json` | versioned bounded LLM request contract |
+| `schemas/policy_response.schema.json` | versioned bounded LLM response contract |
+
+## Test ownership
+| Path | Owns |
+|---|---|
+| `tests/unit/` | pure logic, config, schema, math, and small contract tests |
+| `tests/integration/` | real boundary tests across Python/Java/Tcl/Vivado/RW seams |
+| `tests/golden/` | stable schema, fingerprint, and representative-result checks |
+| `tests/benchmarks/` | benchmark-facing qualification and representative end-to-end runs |
+
+## Ownership anti-patterns
+The following are considered drift unless explicitly approved:
+
+- Tcl files accumulating orchestration logic that belongs in Python.
+- Java worker code performing signoff or promotion decisions that belong to Vivado-backed validation.
+- Python policy directly reading raw timing reports when that should be normalized into compact features or authoritative metric helpers.
+- Config files encoding hidden logic through implicit semantics with no matching documentation in `interface_inventory.md`.
+- Tests becoming the only place where a boundary contract is discoverable.

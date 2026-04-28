@@ -1,0 +1,81 @@
+# test_inventory.md
+
+## Purpose
+This file records the planned test obligations by phase and boundary. It is a pre-implementation inventory, not a record of executed tests. Use it to know what evidence each phase is expected to produce and what kinds of regressions must be caught.
+
+## Test taxonomy
+- **Unit tests** — pure logic, config, math, schemas, small helper behavior
+- **Integration tests** — real boundary behavior across Python/Java/Tcl/Vivado/RapidWright seams
+- **Golden tests** — stable serialized outputs, schemas, fingerprints, and representative artifacts
+- **Negative tests** — malformed input, invalid schema, bad certificate, rollback on failure
+- **Benchmark tests** — representative public-benchmark or benchmark-like end-to-end qualification
+
+## Global test rules
+- No phase is complete without evidence appropriate to its touched boundary.
+- Cross-language, schema, checkpoint, equivalence, and runtime-LLM seams need more than unit tests.
+- Do not claim signoff correctness from RapidWright or mock-only tests.
+- Every phase should add the minimum coverage needed for the new behavior it introduces; do not defer boundary tests indefinitely.
+- Benchmark-facing tests should remain representative and bounded until final qualification phases.
+
+## Phase-by-phase inventory
+| Phase | Main implementation goal | Unit tests | Integration tests | Golden / negative tests | Benchmark-facing tests |
+|---|---|---|---|---|---|
+| P1 | baseline harness, contest-clock metrics, legality checks, checkpoint semantics, initial equivalence contract fields | config parsing, timing math, result-schema serialization, checkpoint-path generation | Vivado startup, DCP open, contest-clock query, official-output promotion, rollback returns both file and in-memory state to prior best | negative legality failures for route/hold/pulse; candidate schema carries equivalence fields | none required yet |
+| P2 | persistent RapidWright worker and synchronized checkpoint ownership | client-side request/response helpers, checkpoint fingerprint helpers | Python↔Java worker startup/health, load→write→reload roundtrip, synchronized rollback reload in both engines | negative stale-state / mismatch detection, DTO shape sanity | none required yet |
+| P3 | compact feature extraction and config-backed thresholds | feature calculators, threshold parsing, pathology-classifier helper logic | repeated FeatureSnapshot extraction on same checkpoint; stable serialization; threshold values loaded from config | golden snapshot examples and classification cases; negative hidden-threshold detection where practical | at least small representative repeated-run checks on two public designs |
+| P4 | deterministic loop, promotion gating, concrete equivalence subsystem | deterministic admission/ranking logic, equivalence-mode dispatch, candidate-store/regression-log helpers | placeholder/no-op iteration from ranking through validation and rollback; promotion gate rejects legal-but-nonequivalent candidate | golden CandidateResult and EquivalenceResult schemas; negative logical-fingerprint mismatch causes rejection | optional single representative end-to-end smoke |
+| P5 | cheap recipes: physopt portfolio and selective reroute | recipe wrapper helpers, preset parsing | end-to-end physopt preset path, bounded selective reroute path, repair through Vivado, correct promote/rollback | exact logical-hash unchanged for physical-only cheap recipes; negative illegal reroute fails fast gate | representative smoke on a design where cheap recipe is admissible |
+| P6 | clustered replication and certificate-based equivalence | cluster formation, sink partition, certificate assembly/validation helpers | end-to-end clustered replication on synthetic or benchmark-like high-fanout case | negative malformed/missing certificate blocks promotion; regression reload after failed replication | at least one fanout-heavy public or synthetic representative case |
+| P7 | detour-guided local movement and fence-aware geometry | site-ranking and candidate-scoring functions | bounded local movement + limited unrouting + repair; unchanged logical fingerprint | regression proving claimed bounded scope preserves unaffected routes when expected | representative detour-heavy case |
+| P8 | history, stop rules, contextual bandit/lightweight ranker, public-benchmark overrides | reward updates, stop-rule evaluation, override parsing | repeated low-gain branch triggers switch/stop; deterministic ranker result under fixed state/seed | negative repetitive-action suppression cases; golden logged override examples if used | small representative multi-iteration runs |
+| P9 | bounded runtime LLM policy layer | request/response validation, gating logic, budget/time guard helpers | end-to-end safe policy call path with deterministic bypass when ambiguity absent | malformed/out-of-catalog model output blocked; invalid JSON blocked; call-limit enforcement | representative ambiguous-case smoke only |
+| P10 | specialist recipes, hardening, and end-to-end qualification | specialist wrapper predicates and restoration helpers | isolated specialist-recipe integration tests; full-system integration across stable boundaries | regression for restored original clock after bootstrap; negative gating for premature specialist admission | public-benchmark qualification under runtime/model-budget constraints |
+
+## Boundary-specific coverage requirements
+### Python↔Tcl/Vivado
+Must prove:
+- contest-clock query correctness
+- route/hold/pulse checks work on the intended checkpoint
+- correct checkpoint is opened for repair/validation
+- Tcl output remains parseable and stable enough for callers
+
+### Python↔Java/RapidWright
+Must prove:
+- worker stays warm across multiple operations
+- DTOs serialize/deserialize coherently
+- both sides agree on checkpoint identity after reload
+- edit results carry enough scope information for logging and later validation
+
+### Checkpoint ownership and rollback
+Must prove:
+- scratch is created from current best
+- rejected scratch does not contaminate either engine
+- promoted scratch overwrites official output and becomes the new loaded state
+- rollback is deterministic
+
+### Equivalence
+Must prove:
+- physical-only actions preserve exact logical-netlist fingerprint
+- topology-changing actions emit a complete and valid recipe certificate
+- promotion gate rejects nonequivalent candidates even if timing improved
+
+### Runtime LLM
+Must prove:
+- LLM is bypassed when deterministic policy is clear
+- request/response shapes are schema-valid
+- out-of-catalog or malformed output cannot alter state
+- time and budget guards are enforced
+
+## What is intentionally not required yet
+At the pre-implementation baseline:
+- no phase-brief-specific test manifests are written yet
+- no executed test logs are tracked here
+- no benchmark pass/fail record exists yet
+- no final qualification bar is asserted beyond what the architecture documents already require
+
+## Update rules
+Update this file when:
+- a phase introduces a new test class or removes one,
+- a new risky seam appears,
+- a new failure mode deserves a dedicated negative test,
+- benchmark qualification scope changes materially.

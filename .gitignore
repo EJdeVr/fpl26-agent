@@ -1,0 +1,45 @@
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.venv/
+venv/
+
+# Java/build tools
+.gradle/
+build/
+target/
+
+# Vivado/RapidWright generated state
+*.dcp
+*.jou
+*.log
+*.str
+*.xpr
+*.runs/
+*.cache/
+*.hw/
+*.ip_user_files/
+
+# Downloaded benchmark archives and generated run data
+*.tar.gz
+artifacts/env/*
+artifacts/logs/*
+artifacts/runs/*
+artifacts/equivalence/*
+artifacts/qualification/*
+
+# Keep artifact directories in place.
+!artifacts/env/.gitkeep
+!artifacts/logs/.gitkeep
+!artifacts/runs/.gitkeep
+!artifacts/equivalence/.gitkeep
+!artifacts/qualification/.gitkeep
+
+# Local editor and OS noise
+.DS_Store
+Thumbs.db
+*.swp
+*.tmp

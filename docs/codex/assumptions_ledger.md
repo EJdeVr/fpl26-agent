@@ -1,0 +1,44 @@
+# assumptions_ledger.md
+
+## Purpose
+This file tracks working assumptions that are useful enough to proceed with implementation planning but are not yet fully nailed down as immutable repo rules. Each entry states what is assumed, why it is currently acceptable, how it should be verified, and what changes if it turns out to be wrong.
+
+Documented contest facts and approved architectural rules belong in `invariants_checklist.md`, not here. This file is for uncertainty that still matters.
+
+## Status vocabulary
+- **working** — acceptable planning assumption for now
+- **confirm early** — should be verified in the first relevant phase
+- **defer** — real issue, but later phases own the exact answer
+- **resolved elsewhere** — now an invariant or a fixed documented decision
+
+## Assumptions
+| ID | Status | Assumption | Why it is acceptable now | Verify / resolve by |
+|---|---|---|---|---|
+| A01 | working | The contest clock name is normally `clk_fpl26contest` on official benchmarks. | All project documents use that name; the architecture is built around explicit contest-clock querying. | Verify in P1 against real benchmarks and keep the clock name configurable. |
+| A02 | working | The optimizer entry point will receive enough information to determine input/output DCP paths and a benchmark ID or equivalent run identifier. | The architecture requires these concepts, but the exact CLI surface is not fixed yet. | Resolve in P1 CLI contract and README. |
+| A03 | confirm early | The exact local transport used between Python and the Java RapidWright worker can be chosen later as long as it is persistent, local, and testable. | The architecture requires a warm local service but does not mandate one transport mechanism. | Resolve in P2 before the worker/client boundary is finalized. |
+| A04 | confirm early | A stable checkpoint fingerprint method can be defined that is sufficient to prove both engines reloaded the same checkpoint after rollback/promotion. | The revised plan requires synchronized reload semantics, but not the exact fingerprint implementation. | Resolve in P2 with tests and interface documentation. |
+| A05 | confirm early | Exact logical-netlist fingerprinting is feasible for physical-only equivalence checks without introducing unacceptable runtime overhead. | The revised plan requires this mode, but the exact implementation strategy is still open. | Resolve in P4 when the concrete equivalence subsystem is implemented. |
+| A06 | defer | The structured certificate format for topology-changing equivalence can remain unspecified until clustered replication work starts. | No topology-changing runtime recipe appears before P6. | Resolve in P6 before replication is admitted. |
+| A07 | working | The current repo-memory pack is the normal Codex context after Phase 0, and the PDFs should not be reloaded into ordinary implementation prompts except to resolve genuine ambiguity. | This is central to token discipline and is explicitly supported by the Codex realization manual. | Reconfirm once phase briefs and handoff flow exist. |
+| A08 | working | Native Windows is the primary implementation surface, but runtime code must remain portable to the contest runtime environment. | This matches the realization manual and avoids mixing setup choices into runtime contracts. | Verify through Phase 0/1 setup documentation and portability checks. |
+| A09 | resolved elsewhere | Original benchmark inputs remain read-only under `benchmarks/public/fpl26_contest_benchmarks/`; mutable output/checkpoint artifacts belong under `artifacts/runs/<benchmark_id>/<run_id>/`. | Phase 0 now records the convention in setup docs and the benchmark manifest. | `docs/setup/phase0_windows.md`, `benchmarks/public/manifest.yaml` |
+| A10 | working | Public benchmark scale categories can be mapped into the `small` / `medium` / `large` / `huge` design-scale enum without changing the enum names. | The enum is already part of the planned type/schema layer. | Revisit in P3 when feature extraction and overrides are introduced. |
+| A11 | resolved elsewhere | Phase 0 artifact roots are `artifacts/env/`, `artifacts/logs/`, `artifacts/runs/`, `artifacts/equivalence/`, and `artifacts/qualification/`; generated contents are ignored except `.gitkeep` placeholders. | This gives setup checks and future agents stable destinations without committing generated evidence. | `.gitignore`, `docs/setup/phase0_windows.md` |
+| A12 | working | The placeable-site database and geometry JSONs are heuristic aids for movement/ranking, not authoritative legality sources. | This is consistent with the strategy and avoids overstating static geometry sources. | Confirm explicitly in P7 docs/tests when detour movement is implemented. |
+| A13 | working | RWRoute and the RapidWright timing model will be treated as ranking/localization aids only, not final timing truth. | This is directly aligned with the strategy and timing-model documents. | Keep as planning assumption until fully codified in P1/P4 invariants and tests. |
+| A14 | confirm early | The controller will be able to log enough “observed external-tool facts” for handoff/review without storing giant raw logs in normal prompts. | Token discipline depends on summarized tool facts rather than pasted logs. | Resolve in P1 logging helpers and handoff conventions. |
+| A15 | defer | The exact naming convention for handoff files and future phase briefs can remain open for now because those artifacts are not being created yet. | The user explicitly asked not to create per-phase briefs yet. | Resolve before the first phase-specific implementation begins. |
+| A16 | working | `clockopt.once` may appear in enums/schemas before it is policy-admitted, provided its phase gating is explicit everywhere else. | This matches the revised plan’s clockopt mismatch resolution. | Confirm in P4/P9 action-catalog and schema docs; enforce in P10 implementation. |
+
+## Assumptions that should become invariants once confirmed
+These items should move out of this ledger once implemented and tested:
+- checkpoint fingerprint/reload proof method
+- exact logical fingerprint method for physical-only equivalence
+- chosen Python↔Java transport
+
+## Update rules
+Update this ledger when:
+- a working assumption is confirmed, disproved, narrowed, or replaced,
+- a new temporary assumption is needed to proceed safely,
+- a prior uncertainty becomes a hard invariant or a resolved issue.

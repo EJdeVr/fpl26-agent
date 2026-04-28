@@ -1,0 +1,370 @@
+{
+  "name": "FPGA backend capability index",
+  "generated_on": "2026-04-25",
+  "contract_conventions_path": "docs/api_refs/CONTRACTS.md",
+  "method_card_map": {
+    "vivado_session_checkpoint_loop": ["docs/api_refs/vivado/method_cards/checkpoint_loop.md"],
+    "vivado_contest_clock_metrics": ["docs/api_refs/vivado/method_cards/contest_clock_fmax.md"],
+    "vivado_timing_path_queries": ["docs/api_refs/vivado/method_cards/timing_path_export.md"],
+    "vivado_route_legality_gate": ["docs/api_refs/vivado/method_cards/route_legality_gate.md"],
+    "vivado_hold_and_pulse_width_gate": ["docs/api_refs/vivado/method_cards/pulse_width_and_hold_gate.md"],
+    "vivado_incremental_route_repair": ["docs/api_refs/vivado/method_cards/selective_route_repair.md"],
+    "vivado_post_route_physopt": ["docs/api_refs/vivado/method_cards/post_route_physopt.md"],
+    "vivado_local_placement_repair": ["docs/api_refs/vivado/method_cards/local_placement_repair.md"],
+    "vivado_pblock_regioning": ["docs/api_refs/vivado/method_cards/temporary_pblock_window.md"],
+    "vivado_clock_constraint_tightening": ["docs/api_refs/vivado/method_cards/clock_tighten_restore.md"],
+    "vivado_clock_network_optimization": ["docs/api_refs/vivado/method_cards/clock_tighten_restore.md", "docs/api_refs/vivado/method_cards/post_route_physopt.md"],
+    "vivado_congestion_qor_diagnostics": [],
+    "vivado_signoff_and_promotion": ["docs/api_refs/vivado/method_cards/candidate_signoff.md"],
+    "vivado_direct_eco_netlist_editing": ["docs/api_refs/vivado/method_cards/vivado_eco_net_edits.md"],
+    "vivado_machine_readable_reports": ["docs/api_refs/vivado/method_cards/timing_path_export.md"],
+    "vivado_rapidwright_sync": ["docs/api_refs/vivado/method_cards/checkpoint_loop.md", "docs/api_refs/rapidwright/method_cards/design_checkpoint_io.md"],
+    "vivado_examples_and_extras": [],
+    "persistent_dcp_access": ["docs/api_refs/rapidwright/method_cards/design_checkpoint_io.md"],
+    "device_hierarchy_navigation": ["docs/api_refs/rapidwright/method_cards/device_navigation.md"],
+    "logical_physical_netlist_inspection": ["docs/api_refs/rapidwright/method_cards/physical_cells_and_nets.md", "docs/api_refs/rapidwright/method_cards/edif_hierarchy_and_pins.md"],
+    "placement_state_inspection": ["docs/api_refs/rapidwright/method_cards/placement_and_move_checks.md"],
+    "available_site_search": ["docs/api_refs/rapidwright/method_cards/placement_and_move_checks.md", "docs/api_refs/rapidwright/method_cards/device_navigation.md"],
+    "geometry_path_spread": ["docs/api_refs/rapidwright/method_cards/device_navigation.md"],
+    "detour_analysis": ["docs/api_refs/rapidwright/method_cards/device_navigation.md", "docs/api_refs/rapidwright/method_cards/site_local_routing.md"],
+    "fanout_sink_clustering": ["docs/api_refs/rapidwright/method_cards/fanout_replication.md"],
+    "local_cell_movement": ["docs/api_refs/rapidwright/method_cards/placement_and_move_checks.md", "docs/api_refs/rapidwright/method_cards/site_local_routing.md"],
+    "selective_unroute_reroute_prep": ["docs/api_refs/rapidwright/method_cards/partial_router.md", "docs/api_refs/rapidwright/method_cards/site_local_routing.md"],
+    "approximate_timing_candidate_ranking": ["docs/api_refs/rapidwright/method_cards/timing_estimation.md"],
+    "partial_routing_rwroute_prescreen": ["docs/api_refs/rapidwright/method_cards/partial_router.md"],
+    "replication_reconnect_editing": ["docs/api_refs/rapidwright/method_cards/fanout_replication.md", "docs/api_refs/rapidwright/method_cards/ecotools_connect_disconnect.md"],
+    "local_logic_insertion_removal": ["docs/api_refs/rapidwright/method_cards/ecotools_connect_disconnect.md"],
+    "site_local_routing_inspection": ["docs/api_refs/rapidwright/method_cards/site_local_routing.md"],
+    "feature_snapshot_generation": ["docs/api_refs/rapidwright/method_cards/physical_cells_and_nets.md", "docs/api_refs/rapidwright/method_cards/device_navigation.md", "docs/api_refs/rapidwright/method_cards/timing_estimation.md"],
+    "candidate_batching": ["docs/api_refs/rapidwright/method_cards/design_checkpoint_io.md"],
+    "useful_examples_extras": []
+  },
+  "upstream_docs_observed": [
+    "AMD Vivado Design Suite Tcl Command Reference Guide UG835",
+    "AMD Vivado Design Suite User Guide: Using Tcl Scripting UG894",
+    "AMD Vivado Design Suite User Guide: Implementation UG904",
+    "AMD Vivado Design Suite User Guide: Design Analysis and Closure Techniques UG906",
+    "AMD Vivado Design Suite Properties Reference Guide UG912",
+    "AMD Vivado Design Suite User Guide: Using Constraints UG903",
+    "RapidWright docs 2025.2.0-beta",
+    "RapidWright docs 2025.2.1-beta",
+    "RapidWright Javadocs generated June 11, 2025"
+  ],
+  "entries": [
+    {
+      "id": "vivado_session_checkpoint_loop",
+      "title": "Vivado session and checkpoint loop",
+      "doc_path": "docs/api_refs/vivado/session_and_checkpointing.md",
+      "status": "verified",
+      "tags": ["vivado", "dcp", "session", "rollback"],
+      "commands": ["open_checkpoint", "write_checkpoint", "read_xdc", "write_xdc", "close_design", "current_design"],
+      "properties": []
+    },
+    {
+      "id": "vivado_contest_clock_metrics",
+      "title": "Contest-clock timing metrics",
+      "doc_path": "docs/api_refs/vivado/contest_clock_timing.md",
+      "status": "verified",
+      "tags": ["contest-clock", "timing", "fmax", "slack"],
+      "commands": ["get_clocks", "get_timing_paths", "report_timing_summary", "report_timing"],
+      "properties": ["PERIOD", "SLACK", "DATAPATH_DELAY", "REQUIREMENT", "GROUP"]
+    },
+    {
+      "id": "vivado_timing_path_queries",
+      "title": "Timing path queries and reporting",
+      "doc_path": "docs/api_refs/vivado/timing_reports.md",
+      "status": "partial",
+      "tags": ["timing-path", "parse", "path-group", "export"],
+      "commands": ["get_timing_paths", "report_timing", "report_timing_summary", "get_property"],
+      "properties": ["SLACK", "DATAPATH_DELAY", "LOGIC_LEVELS", "STARTPOINT_PIN", "ENDPOINT_PIN", "GROUP"]
+    },
+    {
+      "id": "vivado_route_legality_gate",
+      "title": "Route status and legality gate",
+      "doc_path": "docs/api_refs/vivado/route_status_and_legality.md",
+      "status": "verified",
+      "tags": ["legality", "routed", "drc", "route-status"],
+      "commands": ["report_route_status", "report_drc", "get_drc_violations"],
+      "properties": []
+    },
+    {
+      "id": "vivado_hold_and_pulse_width_gate",
+      "title": "Hold and pulse-width gate",
+      "doc_path": "docs/api_refs/vivado/hold_and_pulse_width.md",
+      "status": "partial",
+      "tags": ["hold", "pulse-width", "min-delay"],
+      "commands": ["report_timing_summary", "report_timing", "report_pulse_width"],
+      "properties": ["SLACK"]
+    },
+    {
+      "id": "vivado_incremental_route_repair",
+      "title": "Incremental route repair",
+      "doc_path": "docs/api_refs/vivado/incremental_routing.md",
+      "status": "partial",
+      "tags": ["reroute", "incremental", "preserve-routing"],
+      "commands": ["route_design", "read_checkpoint", "report_incremental_reuse"],
+      "properties": []
+    },
+    {
+      "id": "vivado_post_route_physopt",
+      "title": "Post-route physical optimization",
+      "doc_path": "docs/api_refs/vivado/physopt.md",
+      "status": "verified",
+      "tags": ["physopt", "post-route", "setup", "hold"],
+      "commands": ["phys_opt_design", "write_iphys_opt_tcl"],
+      "properties": []
+    },
+    {
+      "id": "vivado_local_placement_repair",
+      "title": "Local placement repair and legalization",
+      "doc_path": "docs/api_refs/vivado/eco_placement_and_legalization.md",
+      "status": "partial",
+      "tags": ["placement", "legalization", "eco"],
+      "commands": ["place_cell", "unplace_cell", "place_design", "lock_design"],
+      "properties": ["LOC", "BEL", "IS_LOC_FIXED", "IS_BEL_FIXED"]
+    },
+    {
+      "id": "vivado_pblock_regioning",
+      "title": "Pblock region handling",
+      "doc_path": "docs/api_refs/vivado/pblocks_and_constraints.md",
+      "status": "verified",
+      "tags": ["pblock", "region", "floorplan"],
+      "commands": ["create_pblock", "resize_pblock", "add_cells_to_pblock", "delete_pblock"],
+      "properties": ["CONTAIN_ROUTING", "EXCLUDE_PLACEMENT"]
+    },
+    {
+      "id": "vivado_clock_constraint_tightening",
+      "title": "Clock constraint tightening and restore",
+      "doc_path": "docs/api_refs/vivado/clock_constraints_and_clock_opt.md",
+      "status": "partial",
+      "tags": ["clock", "constraints", "tighten", "restore"],
+      "commands": ["get_clocks", "set_property", "report_clocks", "report_clock_interaction"],
+      "properties": ["PERIOD", "WAVEFORM"]
+    },
+    {
+      "id": "vivado_clock_network_optimization",
+      "title": "Clock-network optimization",
+      "doc_path": "docs/api_refs/vivado/clock_constraints_and_clock_opt.md",
+      "status": "partial",
+      "tags": ["clock-opt", "skew", "pulse-width"],
+      "commands": ["phys_opt_design", "report_clock_networks", "report_clock_interaction", "report_pulse_width"],
+      "properties": ["STARTPOINT_CLOCK_DELAY", "ENDPOINT_CLOCK_DELAY", "CLOCK_PESSIMISM"]
+    },
+    {
+      "id": "vivado_congestion_qor_diagnostics",
+      "title": "Congestion and QoR diagnostics",
+      "doc_path": "docs/api_refs/vivado/congestion_and_qor.md",
+      "status": "verified",
+      "tags": ["congestion", "qor", "diagnostics"],
+      "commands": ["report_design_analysis", "report_qor_suggestions", "report_qor_assessment", "report_route_status"],
+      "properties": []
+    },
+    {
+      "id": "vivado_signoff_and_promotion",
+      "title": "DCP promotion and signoff",
+      "doc_path": "docs/api_refs/vivado/dcp_promotion_signoff.md",
+      "status": "verified",
+      "tags": ["signoff", "promotion", "oracle"],
+      "commands": ["report_timing_summary", "report_route_status", "report_drc", "report_pulse_width", "write_checkpoint"],
+      "properties": []
+    },
+    {
+      "id": "vivado_direct_eco_netlist_editing",
+      "title": "Vivado-side ECO editing",
+      "doc_path": "docs/api_refs/vivado/eco_placement_and_legalization.md",
+      "status": "partial",
+      "tags": ["eco", "reconnect", "netlist"],
+      "commands": ["create_cell", "create_net", "connect_net", "disconnect_net", "remove_cell", "remove_net"],
+      "properties": []
+    },
+    {
+      "id": "vivado_machine_readable_reports",
+      "title": "Machine-readable reporting patterns",
+      "doc_path": "docs/api_refs/vivado/timing_reports.md",
+      "status": "partial",
+      "tags": ["machine-readable", "parsing"],
+      "commands": ["get_property", "get_timing_paths", "report_timing", "report_timing_summary"],
+      "properties": ["SLACK", "GROUP", "STARTPOINT_PIN", "ENDPOINT_PIN"]
+    },
+    {
+      "id": "vivado_rapidwright_sync",
+      "title": "Vivado and RapidWright checkpoint synchronization",
+      "doc_path": "docs/api_refs/vivado/session_and_checkpointing.md",
+      "status": "partial",
+      "tags": ["rapidwright", "scratch-dcp", "sync"],
+      "commands": ["open_checkpoint", "write_checkpoint", "close_design", "route_design", "phys_opt_design"],
+      "properties": []
+    },
+    {
+      "id": "vivado_examples_and_extras",
+      "title": "Vivado examples and extras",
+      "doc_path": "docs/api_refs/vivado/examples.md",
+      "status": "verified",
+      "tags": ["examples", "extras"],
+      "commands": ["write_iphys_opt_tcl", "report_incremental_reuse", "report_clock_networks"],
+      "properties": []
+    },
+    {
+      "id": "persistent_dcp_access",
+      "title": "Persistent DCP access",
+      "doc_path": "docs/api_refs/rapidwright/checkpoint_io.md",
+      "status": "verified",
+      "tags": ["dcp", "checkpoint", "rollback", "resident-design"],
+      "classes": ["Design"],
+      "methods": ["readCheckpoint", "writeCheckpoint", "updateDesignWithCheckpointPlaceAndRoute"]
+    },
+    {
+      "id": "device_hierarchy_navigation",
+      "title": "Device hierarchy navigation",
+      "doc_path": "docs/api_refs/rapidwright/device_model.md",
+      "status": "verified",
+      "tags": ["device", "tile", "site", "bel", "wire", "node", "pip"],
+      "classes": ["Device", "Tile", "Site", "BEL", "Wire", "Node", "PIP"],
+      "methods": ["getTiles", "getPIPs", "getBELs", "getConnectedNode", "getAllDownhillNodes"]
+    },
+    {
+      "id": "logical_physical_netlist_inspection",
+      "title": "Logical and physical netlist inspection",
+      "doc_path": "docs/api_refs/rapidwright/design_netlist.md",
+      "status": "verified",
+      "tags": ["design", "cell", "net", "driver", "sink"],
+      "classes": ["Design", "Cell", "Net", "SiteInst", "SitePinInst"],
+      "methods": ["getCells", "getNets", "getNetlist", "getSinkPins"]
+    },
+    {
+      "id": "placement_state_inspection",
+      "title": "Placement state inspection",
+      "doc_path": "docs/api_refs/rapidwright/placement.md",
+      "status": "verified",
+      "tags": ["placement", "occupancy", "fixed", "locked"],
+      "classes": ["Cell", "Design", "Site", "SiteInst"],
+      "methods": ["fixCell", "setLocked", "getCompatiblePlacements", "isCompatibleSiteType"]
+    },
+    {
+      "id": "available_site_search",
+      "title": "Available-site search",
+      "doc_path": "docs/api_refs/rapidwright/placement.md",
+      "status": "partial",
+      "tags": ["search", "empty-site", "centroid", "clock-region"],
+      "classes": ["Site", "Design", "SiteInst"],
+      "methods": ["getNeighborSite", "getClockRegion", "getInstanceX", "getInstanceY"]
+    },
+    {
+      "id": "geometry_path_spread",
+      "title": "Geometry and path-spread analysis",
+      "doc_path": "docs/api_refs/rapidwright/device_model.md",
+      "status": "partial",
+      "tags": ["geometry", "distance", "spread", "bbox"],
+      "classes": ["Site", "Tile", "ClockRegion"],
+      "methods": ["getInstanceX", "getInstanceY", "getManhattanDistance", "getClockRegion"]
+    },
+    {
+      "id": "detour_analysis",
+      "title": "Detour analysis",
+      "doc_path": "docs/api_refs/rapidwright/routing.md",
+      "status": "partial",
+      "tags": ["detour", "route-length", "pips", "nodes"],
+      "classes": ["Net", "Node", "Wire", "PIP"],
+      "methods": ["getAllWiresInNode", "getForwardPIPs", "getBackwardPIPs"]
+    },
+    {
+      "id": "fanout_sink_clustering",
+      "title": "Fanout and sink clustering",
+      "doc_path": "docs/api_refs/rapidwright/eco_edits.md",
+      "status": "partial",
+      "tags": ["fanout", "replication", "clustering"],
+      "classes": ["Net", "SitePinInst", "FanOutOptimization"],
+      "methods": ["getSinkPins", "cutFanOutOfRoutedNet"]
+    },
+    {
+      "id": "local_cell_movement",
+      "title": "Local cell movement",
+      "doc_path": "docs/api_refs/rapidwright/placement.md",
+      "status": "partial",
+      "tags": ["move", "unplace", "eco", "local-move"],
+      "classes": ["Cell", "Design", "SiteInst"],
+      "methods": ["unplace", "placeCell", "place"]
+    },
+    {
+      "id": "selective_unroute_reroute_prep",
+      "title": "Selective unroute and reroute preparation",
+      "doc_path": "docs/api_refs/rapidwright/routing.md",
+      "status": "partial",
+      "tags": ["unroute", "reroute", "preserve-routing"],
+      "classes": ["Design", "SiteInst", "Net"],
+      "methods": ["unrouteDesign", "unrouteSites", "routeIntraSiteNet", "routeSite"]
+    },
+    {
+      "id": "approximate_timing_candidate_ranking",
+      "title": "Approximate timing and candidate ranking",
+      "doc_path": "docs/api_refs/rapidwright/timing_model.md",
+      "status": "verified",
+      "tags": ["timing", "estimate", "ranking"],
+      "classes": ["TimingManager", "TimingGraph", "TimingModel"],
+      "methods": ["getTimingGraph", "getTimingModel", "calcDelay"]
+    },
+    {
+      "id": "partial_routing_rwroute_prescreen",
+      "title": "Partial routing and RWRoute pre-screening",
+      "doc_path": "docs/api_refs/rapidwright/partial_routing_rwroute.md",
+      "status": "verified",
+      "tags": ["partial-routing", "rwroute", "soft-preserve"],
+      "classes": ["PartialRouter", "RWRoute", "RWRouteConfig", "RouterHelper"],
+      "methods": ["getUnroutedPins", "routeDesignPartialNonTimingDriven", "routeDesignPartialTimingDriven", "preprocess"]
+    },
+    {
+      "id": "replication_reconnect_editing",
+      "title": "Replication and reconnect editing",
+      "doc_path": "docs/api_refs/rapidwright/eco_edits.md",
+      "status": "partial",
+      "tags": ["replicate", "reconnect", "eco"],
+      "classes": ["FanOutOptimization", "ECOTools"],
+      "methods": ["cutFanOutOfRoutedNet", "connectNet", "disconnectNet"]
+    },
+    {
+      "id": "local_logic_insertion_removal",
+      "title": "Local logic insertion and removal",
+      "doc_path": "docs/api_refs/rapidwright/eco_edits.md",
+      "status": "verified",
+      "tags": ["insertion", "removal", "helper-logic"],
+      "classes": ["ECOTools"],
+      "methods": ["createCell", "removeCell", "createAndPlaceInlineCellOnInputPin"]
+    },
+    {
+      "id": "site_local_routing_inspection",
+      "title": "Site-local routing inspection",
+      "doc_path": "docs/api_refs/rapidwright/routing.md",
+      "status": "verified",
+      "tags": ["site-routing", "sitepip", "intra-site"],
+      "classes": ["Site", "SiteInst", "SitePIP"],
+      "methods": ["getSitePIPs", "getBELPins", "getUsedSitePIPs"]
+    },
+    {
+      "id": "feature_snapshot_generation",
+      "title": "Feature snapshot generation",
+      "doc_path": "docs/api_refs/rapidwright/capability_inventory.md",
+      "status": "partial",
+      "tags": ["features", "metrics", "snapshot"],
+      "classes": ["Design", "Net", "Site", "Tile", "TimingManager"],
+      "methods": ["getCells", "getNets", "getSinkPins", "getClockRegion", "getTimingGraph"]
+    },
+    {
+      "id": "candidate_batching",
+      "title": "Candidate batching",
+      "doc_path": "docs/api_refs/rapidwright/checkpoint_io.md",
+      "status": "partial",
+      "tags": ["batching", "metadata", "rollback"],
+      "classes": ["Design"],
+      "methods": ["writeCheckpoint", "getModifiedNets", "getModifiedSiteInsts"]
+    },
+    {
+      "id": "useful_examples_extras",
+      "title": "Useful examples and extras",
+      "doc_path": "docs/api_refs/rapidwright/examples.md",
+      "status": "verified",
+      "tags": ["examples", "tutorials", "papers"],
+      "classes": ["TimingManager", "PartialRouter", "ModuleInst", "ECOTools"],
+      "methods": ["readCheckpoint", "connectNet", "routeDesignPartialNonTimingDriven"]
+    }
+  ]
+}

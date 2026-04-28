@@ -1,0 +1,337 @@
+# interface_inventory.md
+
+## Purpose
+This file records the stable interfaces and boundary contracts known before implementation begins. It is the reference point for schema updates, DTO mirrors, Tcl surface changes, config-key changes, and filesystem/run-artifact contracts.
+
+A boundary is not “done” when code compiles. It is done when all mirrors agree: Python types, schemas, DTOs, config, tests, and calling code.
+
+## Interface design rules
+- Prefer explicit, versioned, schema-backed interfaces at every cross-language or external boundary.
+- Keep interfaces compact and contest-specific.
+- Do not expose raw timing reports, unrestricted Tcl, or broad mutable state when a compact, bounded contract will do.
+- When an interface changes shape or semantics, update this inventory in the same seam.
+
+## Interface index
+1. CLI and process-start contract
+2. Filesystem and checkpoint-state contract
+3. Config contract
+4. Python shared dataclass/enum contract
+5. Python↔Tcl/Vivado contract
+6. Python↔Java/RapidWright worker contract
+7. Policy schema contract
+8. Equivalence contract
+9. Logging and artifact contract
+
+---
+
+## 1. CLI and process-start contract
+### Planned entry point
+- **Producer:** human/operator or contest harness
+- **Consumer:** `src/fpl26_agent/main.py`
+- **Create phase:** P1
+
+### Planned required inputs
+- input DCP path
+- output DCP path
+- contest clock name
+- config path or default config location
+
+### Expected stable behavior
+- start persistent sessions as required by the implemented phase
+- never mutate the original input benchmark in place
+- canonicalize accepted input to `official_output.dcp`
+- exit with deterministic status code and logging
+
+### Open shape questions
+- exact CLI flag names
+- whether benchmark ID is explicit input or derived from input path
+- exact artifact-root path conventions
+
+---
+
+## 2. Filesystem and checkpoint-state contract
+### Phase 0 benchmark input convention
+- Public benchmark inputs live under `benchmarks/public/fpl26_contest_benchmarks/`.
+- Original benchmark DCPs are read-only local inputs and are ignored by git.
+- `benchmarks/public/manifest.yaml` records official source URLs, checksums, file sizes, and the default contest clock.
+- Mutable optimizer outputs belong under `artifacts/runs/<benchmark_id>/<run_id>/`.
+
+### Canonical checkpoint files
+- `official_output.dcp` — authoritative best legal checkpoint on disk
+- `scratch_<iteration>.dcp` — iteration-local scratch clone
+- optional quarantine path for rejected scratch outputs
+
+### Stable rules
+- startup loads `official_output.dcp` into both Vivado and RapidWright
+- each iteration clones from `official_output.dcp`
+- RapidWright edits only scratch
+- Vivado repairs and validates only scratch
+- rejection reloads both engines from `official_output.dcp`
+- promotion overwrites `official_output.dcp` and reloads both engines from the promoted checkpoint
+
+### Interface owner
+- `src/fpl26_agent/validation/checkpoint_manager.py`
+
+### Boundary dependencies
+- controller
+- Vivado session
+- RW worker client
+- validation gates
+- logging/artifact paths
+
+---
+
+## 3. Config contract
+### Files
+- `configs/default.yaml`
+- `configs/public_benchmarks.yaml`
+- `configs/action_presets.yaml`
+
+### Stable semantics
+- all heuristic thresholds live in config
+- all benchmark-specific exceptions live in `public_benchmarks.yaml`
+- action presets, estimated risk, and estimated runtime metadata live in `action_presets.yaml`
+- active threshold values must be logged into the run record
+
+### Required threshold keys by no later than P3
+- `policy.shared_net_count_top20_min`
+- `policy.fanout_cluster_score_min`
+- `policy.routing_dominated_net_delay_fraction_min`
+- `policy.detour_ratio_min`
+- `policy.moderate_spread_tiles_mean_max`
+- `policy.near_zero_wns_abs_ns_max`
+- `policy.strong_hold_margin_ns_min`
+- `policy.weak_pathology_confidence_max`
+- `policy.llm_action_score_margin_max`
+- `policy.llm_disable_time_remaining_sec`
+
+### High-risk config drift
+- hidden thresholds in code
+- preset names not matching action IDs
+- benchmark-specific logic hard-coded outside config
+
+---
+
+## 4. Python shared dataclass and enum contract
+### Planned owner
+- `src/fpl26_agent/types.py`
+
+### Planned core enums
+- `DesignScale = {"small", "medium", "large", "huge"}`
+- `Pathology = {"shared_fanout", "routing_dominated", "detour_dominated", "spread_dominated", "block_endpoint", "clock_sensitive", "mixed"}`
+- `ActionId = {`
+  - `physopt.runtime`
+  - `physopt.explore`
+  - `reroute.hot_branch`
+  - `reroute.shared_subpath`
+  - `replicate.clustered.small`
+  - `replicate.clustered.medium`
+  - `move.detour_guided`
+  - `move.detour_guided_fence_aware`
+  - `blockreg.dsp`
+  - `blockreg.bram`
+  - `blockreg.uram`
+  - `pblock.local_repack`
+  - `clockopt.once`
+  - `tighten_clock.bootstrap`
+  - `}`
+
+### Important admission rule
+`clockopt.once` may exist in enums/schemas before it is policy-admitted, but it must not become an available action before Phase 10.
+
+### Planned core dataclasses
+- `ContestClockMetrics`
+- `FeatureSnapshot`
+- `ActionPreset`
+- `ActionHistoryEntry`
+- `CandidateResult`
+- `PolicyRequest`
+- `PolicyDecision`
+- `EquivalenceResult` (introduced concretely in P4)
+
+### Synchronization rule
+Any shape change here must be mirrored in:
+- relevant JSON schema(s)
+- relevant Java DTO(s), if part of the Python↔Java boundary
+- relevant tests
+- this inventory
+
+---
+
+## 5. Python↔Tcl/Vivado contract
+### Owners
+- `src/fpl26_agent/sessions/vivado_session.py`
+- `tcl/*.tcl`
+
+### Planned Tcl files
+- `contest_clock.tcl`
+- `fast_gate.tcl`
+- `promotion_gate.tcl`
+- `physopt_presets.tcl`
+- `route_presets.tcl`
+
+### Stable contract principles
+- Python invokes bounded Tcl helpers, not arbitrary free-form Tcl synthesized by runtime model policy
+- contest-clock measurement must be explicit and authoritative
+- Tcl helper output must be parseable and stable enough for tests
+- Vivado remains the only signoff authority
+
+### Planned Vivado session methods
+- `start()`
+- `open_checkpoint(dcp_path)`
+- `run_tcl(cmd, timeout_sec=...)`
+- `save_checkpoint(dcp_path)`
+- `query_contest_clock(clock_name)`
+- `report_route_status_bool()`
+- `report_hold_pulse_quick()`
+- `route_incremental(directive=None)`
+- `physopt(preset_name)`
+
+### Known contract risks
+- multi-clock ambiguity if generic timing-summary logic is used
+- stale tool state after rollback/promotion
+- Tcl surface drift causing parser mismatch
+
+---
+
+## 6. Python↔Java/RapidWright worker contract
+### Owners
+- `src/fpl26_agent/sessions/rw_worker_client.py`
+- `java/rw_worker/...`
+- Java DTO classes
+
+### Stable architecture requirement
+The Java side is a persistent local service, not a one-shot CLI wrapper.
+
+### Planned worker methods
+- `readCheckpoint(String dcpPath)`
+- `getFeatureSnapshot(FeatureRequest req)`
+- `planReplication(EditRequest req)`
+- `applyReplication(EditRequest req)`
+- `planDetourMoves(EditRequest req)`
+- `applyDetourMoves(EditRequest req)`
+- `planSelectiveUnroute(EditRequest req)`
+- `applySelectiveUnroute(EditRequest req)`
+- `writeCheckpoint(String dcpPath)`
+
+### Planned Python-side methods
+- `start()`
+- `read_checkpoint(dcp_path)`
+- `get_feature_snapshot(req)`
+- `apply_edit(edit_req)`
+- `write_checkpoint(dcp_path)`
+- `reload_from(dcp_path)`
+
+### Planned Java ownership
+- `DcpStore` — current loaded `Design` and checkpoint metadata
+- `FeatureService` — path/fanout/detour/geometry/congestion features
+- `EditService` — bounded ECO applications and changed-object summaries
+- `GeometryService` — site searches and fence-aware movement candidates
+- `TimingGraphService` — approximate path-family and repeated-object extraction
+- `CheckpointService` — scratch DCP writes and reload support
+
+### Unresolved transport detail
+The exact local transport mechanism is not fixed yet. It must remain local, persistent, and testable.
+
+---
+
+## 7. Policy schema contract
+### Files
+- `schemas/policy_request.schema.json`
+- `schemas/policy_response.schema.json`
+
+### Admission timing
+- request/response schemas are created in P9
+- online LLM use is forbidden before P9
+
+### Stable policy request fields
+- schema version
+- benchmark ID
+- time remaining
+- LLM budget remaining
+- feature snapshot
+- allowed actions
+- recent history
+- best delta Fmax
+
+### Stable policy response fields
+- selected action ID
+- selected params
+- confidence
+- rationale tags
+- batch-with actions
+- stop-after-if-no-gain threshold
+- forbid-following-actions
+
+### Stable LLM constraints
+- only bounded action selection and escalation arbitration
+- no raw timing-report parsing by the model
+- no unrestricted Tcl or free-form transform generation
+- invalid model output must not affect optimizer state
+
+---
+
+## 8. Equivalence contract
+### Owners
+- `src/fpl26_agent/validation/equivalence.py`
+- `schemas/equivalence_result.schema.json`
+- `schemas/candidate_result.schema.json`
+- recipe-local certificate producers for topology-changing actions
+
+### Stable equivalence modes
+- `EXACT_LOGICAL_HASH` for physical-only actions
+- `RECIPE_CERTIFICATE` for topology-changing but intent-preserving actions
+
+### Planned CandidateResult equivalence fields
+- `equivalence_required`
+- `equivalence_mode`
+- `equivalence_ok`
+- `equivalence_artifact_path`
+- rollback provenance/source field(s)
+
+### Planned EquivalenceResult responsibilities
+- mode
+- verdict
+- artifact path
+- failure reason code
+
+### Stable promotion rule
+Legality, hold, pulse width, contest-clock gain, and equivalence are all mandatory. Improvement without equivalence is still failure.
+
+---
+
+## 9. Logging and artifact contract
+### Stable logging obligations
+Every candidate should log enough information to explain:
+- what action was attempted
+- what parameters/presets were used
+- what checkpoint path was touched
+- whether legality passed
+- whether equivalence passed
+- contest-clock metrics before/after
+- why the candidate was rejected, promoted, or abandoned
+- active threshold values that materially affected the decision
+
+### Artifact areas
+Phase 0 reserves these generated-evidence roots:
+- `artifacts/env/` for environment and setup smoke outputs
+- `artifacts/logs/` for general run logs
+- `artifacts/runs/` for mutable benchmark run directories and checkpoint outputs
+- `artifacts/equivalence/` for equivalence evidence
+- `artifacts/qualification/` for benchmark qualification outputs
+
+Generated contents under these directories are ignored by git except `.gitkeep` placeholders.
+
+### Important distinction
+Logs and artifacts are evidence. They do not replace the authoritative checkpoint or the authoritative tool state.
+
+---
+
+## Interface update triggers
+Update this file when:
+- a dataclass, schema, DTO, or Tcl surface changes,
+- a new config key becomes semantically important,
+- an artifact path contract becomes stable,
+- the filesystem/checkpoint contract changes,
+- a boundary method is added, removed, or reinterpreted,
+- a versioned contract is introduced or retired.

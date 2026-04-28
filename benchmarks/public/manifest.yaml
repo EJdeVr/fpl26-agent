@@ -1,0 +1,61 @@
+schema_version: 1
+source:
+  name: FPL 2026 Optimization Contest public benchmarks
+  page_url: https://xilinx.github.io/fpl26_optimization_contest/benchmarks.html
+  archive_url: https://github.com/Xilinx/fpl26_optimization_contest/releases/download/v1.0.0/fpl26_contest_benchmarks_v1.0.0.tar.gz
+  archive_md5: efd2c1d2ada3089d342141de4ebf3177
+  extracted_directory: benchmarks/public/fpl26_contest_benchmarks
+defaults:
+  contest_clock: clk_fpl26contest
+  vivado_version: "2025.1"
+  input_policy: read_only
+  mutable_outputs: artifacts/runs
+benchmarks:
+  - id: amd_mini-isp
+    dcp: benchmarks/public/fpl26_contest_benchmarks/amd_mini-isp_2025.1.dcp
+    md5: 0ef2383b9e017ecaa344d06d93a53801
+    bytes: 3948685
+  - id: boom_soc
+    dcp: benchmarks/public/fpl26_contest_benchmarks/boom_soc_2025.1.dcp
+    md5: ea23d955c7ab45d951dc60f59342af42
+    bytes: 144822770
+  - id: corescore_500_mod
+    dcp: benchmarks/public/fpl26_contest_benchmarks/corescore_500_mod_2025.1.dcp
+    md5: 093dc00ca6b21231b66ff3da32e1b22d
+    bytes: 66436556
+  - id: finn_radioml
+    dcp: benchmarks/public/fpl26_contest_benchmarks/finn_radioml_2025.1.dcp
+    md5: 1a3ef39455daa99ef14dbe42523031f2
+    bytes: 51824135
+  - id: ispd16_example2
+    dcp: benchmarks/public/fpl26_contest_benchmarks/ispd16_example2_2025.1.dcp
+    md5: ab88908774e8f04310cb22e024ad99f3
+    bytes: 152073471
+  - id: logicnets_jscl
+    dcp: benchmarks/public/fpl26_contest_benchmarks/logicnets_jscl_2025.1.dcp
+    md5: 4d2bdb3c4d601b5debc5e2a60f48d34b
+    bytes: 13535583
+  - id: rosetta_3d-rendering
+    dcp: benchmarks/public/fpl26_contest_benchmarks/rosetta_3d-rendering_2025.1.dcp
+    md5: 1863afc6251a87fba6014027ed51b744
+    bytes: 7937701
+  - id: rosetta_digit-recognition
+    dcp: benchmarks/public/fpl26_contest_benchmarks/rosetta_digit-recognition_2025.1.dcp
+    md5: 332470b79bbfd8ce70fd237d0205acd5
+    bytes: 17946974
+  - id: rosetta_optical-flow
+    dcp: benchmarks/public/fpl26_contest_benchmarks/rosetta_optical-flow_2025.1.dcp
+    md5: 30ceb13d2362a12389b61ee1a6727f26
+    bytes: 26420875
+  - id: rosetta_spam-filter
+    dcp: benchmarks/public/fpl26_contest_benchmarks/rosetta_spam-filter_2025.1.dcp
+    md5: 8bc0adfc2ff89ecca1d219a228bf0486
+    bytes: 14281525
+  - id: vexriscv_re-place
+    dcp: benchmarks/public/fpl26_contest_benchmarks/vexriscv_re-place_2025.1.dcp
+    md5: d965368d886e8364ff1e7a5624c52a00
+    bytes: 1815178
+  - id: vtr_mcml
+    dcp: benchmarks/public/fpl26_contest_benchmarks/vtr_mcml_2025.1.dcp
+    md5: 81de3e65a51bedd79f58f26880d8b54c
+    bytes: 32996381

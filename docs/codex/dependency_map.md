@@ -1,0 +1,204 @@
+# dependency_map.md
+
+## Purpose
+This file lists the risky seams and dependency edges that matter for implementation and review. It is not a call graph. It is a boundary map for where bugs are expensive, silent, or likely to cause architectural drift.
+
+## Risk classes
+- **Critical** — promotion, rollback, equivalence, schema, or external-tool misuse can invalidate correctness
+- **High** — cross-language or cross-process boundary with moderate chance of silent mismatch
+- **Medium** — stable internal seam that still needs regression coverage
+- **Low** — mostly local implementation detail
+
+## Primary architecture flow
+```text
+CLI / config
+    ↓
+Python controller
+    ├── VivadoSession ── Tcl helpers ── Vivado (authoritative timing + legality + signoff)
+    ├── RWWorkerClient ── Java worker ── RapidWright (warm physical model + bounded edits)
+    ├── Features / Policy / Recipes
+    ├── Validation / Equivalence / CheckpointManager
+    └── History / Logging / Artifact paths
+```
+
+## Highest-risk seams
+### 1. Python controller → Vivado session → Tcl → Vivado
+- **Risk:** Critical
+- **Why risky:** this seam owns authoritative contest-clock measurement, route legality, hold/pulse checks, repair flow, and final promotion truth
+- **Common failure modes:**
+  - contest-clock query accidentally replaced with generic worst-path logic
+  - Tcl helper returns a different shape than Python expects
+  - subprocess lifecycle issues cause stale or partial tool state
+  - repair or validation accidentally runs on the wrong checkpoint
+- **Review trigger:** always use separate review when this seam changes materially
+
+### 2. Python controller → RW worker client → Java worker DTOs
+- **Risk:** Critical
+- **Why risky:** this seam owns warm physical state, feature extraction requests, and edit plans/results
+- **Common failure modes:**
+  - DTO drift between Python and Java
+  - stale worker state after promotion or rollback
+  - scratch/best ownership ambiguity
+  - edit result omits changed-object scope needed for validation or logging
+- **Review trigger:** separate review required for DTO or worker-surface changes
+
+### 3. Python dataclasses ↔ JSON schemas ↔ Java DTO mirrors
+- **Risk:** Critical
+- **Why risky:** multiple representations of the same contract exist by design
+- **Common failure modes:**
+  - enum mismatch
+  - optionality mismatch
+  - schema updated without dataclass/DTO update
+  - field renamed in one layer only
+- **Review trigger:** separate review required
+
+### 4. Recipe outputs → validation/equivalence → promotion gate
+- **Risk:** Critical
+- **Why risky:** this seam decides whether a candidate is promotable
+- **Common failure modes:**
+  - legal-but-nonequivalent candidate gets promoted
+  - physical-only action skips exact logical hash
+  - topology-changing recipe emits malformed or incomplete certificate
+  - promotion gate trusts recipe claims instead of validated evidence
+- **Review trigger:** separate review required
+
+### 5. Checkpoint manager ↔ filesystem ↔ both warm tools
+- **Risk:** Critical
+- **Why risky:** the contest validates the last written output file, and both tools must agree on the current design
+- **Common failure modes:**
+  - promoted scratch not reloaded in one engine
+  - rejected scratch left in memory
+  - `official_output.dcp` not updated immediately
+  - scratch created from stale source
+- **Review trigger:** separate review required
+
+### 6. Policy/action presets ↔ config files
+- **Risk:** High
+- **Why risky:** action admission, thresholds, LLM guards, and benchmark overrides must remain reproducible and loggable
+- **Common failure modes:**
+  - threshold hidden in code
+  - action preset names drift from recipe or policy enum names
+  - benchmark-specific override silently changes general behavior
+- **Review trigger:** review recommended when changing action IDs, threshold keys, or override semantics
+
+### 7. Runtime LLM policy ↔ OpenRouter ↔ policy schemas
+- **Risk:** Critical
+- **Why risky:** must remain bounded, schema-validated, and contest-compliant
+- **Common failure modes:**
+  - out-of-catalog model output affects state
+  - LLM called when deterministic policy is clear
+  - cost or time guards omitted
+  - model asked to generate unrestricted transforms or Tcl
+- **Review trigger:** separate review required
+
+## Important secondary seams
+### Features → deterministic policy
+- **Risk:** High
+- **Key contract:** policy consumes compact state, not raw timing reports
+- **Failure mode:** later policy begins depending on ad hoc unnormalized tool output
+
+### Features ↔ geometry data / device heuristics
+- **Risk:** High
+- **Key contract:** geometry heuristics may guide ranking and movement but do not replace Vivado/RapidWright coordinates or legality checks
+- **Failure mode:** heuristic geometry treated as authoritative placement truth
+
+### Metrics ↔ timing math
+- **Risk:** Medium
+- **Key contract:** Fmax is derived from contest-clock period and WNS only
+- **Failure mode:** generic WNS or non-contest path leaks into the calculation
+
+### History ↔ bandit/ranker
+- **Risk:** Medium
+- **Key contract:** history informs ranking and stop rules but does not become a second uncontrolled policy system
+- **Failure mode:** learned-lite heuristics hide thresholds or drift away from config/logged behavior
+
+### Benchmark qualification ↔ tests/benchmarks
+- **Risk:** High
+- **Key contract:** qualification proves representative end-to-end behavior without redefining architecture
+- **Failure mode:** benchmark-specific hacks leak back into generic policy logic
+
+## Dependency rules by subsystem
+### Controller depends on
+- config
+- shared types
+- Vivado session
+- RW worker client
+- metrics
+- features
+- policy
+- recipes
+- validation
+- history
+- utils/logging
+
+### Validation depends on
+- shared types
+- metrics
+- checkpoint manager
+- equivalence
+- Vivado authoritative results
+
+Validation must not depend on:
+- runtime LLM
+- ad hoc Java internals
+- benchmark-specific special cases hard-coded in logic
+
+### Recipes depend on
+- shared types
+- features/policy outputs
+- RW worker client
+- Vivado repair path
+- validation/equivalence declarations
+
+Recipes must not depend on:
+- direct mutation of `official_output.dcp`
+- direct promotion decisions
+- unrestricted raw model output
+
+### Features depend on
+- shared types
+- RW worker feature services
+- authoritative contest metrics where needed
+
+Features must not depend on:
+- online LLM output
+- promotion logic
+- unlogged hidden thresholds
+
+## Files that should trigger review quickly
+When these files first appear or later change, treat them as review-first:
+
+- `src/fpl26_agent/controller.py`
+- `src/fpl26_agent/sessions/vivado_session.py`
+- `src/fpl26_agent/sessions/rw_worker_client.py`
+- `src/fpl26_agent/validation/checkpoint_manager.py`
+- `src/fpl26_agent/validation/equivalence.py`
+- `src/fpl26_agent/validation/promotion_gate.py`
+- `src/fpl26_agent/types.py`
+- `schemas/*.json`
+- `java/rw_worker/src/main/java/com/fpl26/rw/RwWorkerServer.java`
+- `java/rw_worker/src/main/java/com/fpl26/rw/EditService.java`
+- `tcl/*.tcl`
+- `configs/default.yaml`
+- `configs/public_benchmarks.yaml`
+- `configs/action_presets.yaml`
+
+## Approved split seams
+If a patch needs to be split, prefer splitting along one of these seams:
+
+- Python control-plane scaffolding
+- Python↔Java worker boundary
+- Python↔Tcl/Vivado boundary
+- dataclass/schema/DTO synchronization
+- one recipe family at a time
+- one validation gate at a time
+- history/ranker logic as its own seam
+- runtime LLM layer as its own seam
+
+## Update rules
+Refresh this file when:
+- a new cross-language or cross-process seam appears,
+- a boundary contract is redefined,
+- a new review-trigger area appears,
+- rollback/equivalence/promotion coupling changes,
+- a previously separate seam becomes tightly coupled enough to merit a warning here.

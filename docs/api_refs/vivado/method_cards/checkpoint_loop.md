@@ -1,0 +1,78 @@
+# Checkpoint loop
+
+## Purpose
+Open a routed DCP, run candidate mutations, and recover cleanly by reloading a known-good checkpoint.
+
+## Project use
+This is the baseline wrapper pattern for the optimizer's Vivado side. RapidWright may feed scratch DCPs into this loop, but Vivado owns repair, validation, and promotion.
+
+## Relevant Vivado Tcl commands / options / properties
+- `open_checkpoint`
+- `write_checkpoint`
+- `close_design`
+- `current_design`
+- `read_xdc`
+- `write_xdc`
+- Tcl `catch`
+
+## Contract
+### Inputs
+| Field | Type | Required | Status | Notes |
+| --- | --- | --- | --- | --- |
+| `known_good_dcp` | `path` | yes | verified | Implemented checkpoint to reload after rejected candidates. |
+| `candidate_dcp` | `path` | no | verified | Scratch DCP from RapidWright or prior Vivado mutation. |
+| `extra_xdc` | `path` | no | verified | Temporary constraints loaded with `read_xdc`. |
+
+### Outputs
+| Field | Type | Status | Parse stability | Notes |
+| --- | --- | --- | --- | --- |
+| `current_design` | `string` or empty string | verified | stable | Use only to confirm open/closed state. |
+| `candidate_checkpoint` | `file` | verified | file | Emitted by `write_checkpoint`. |
+| `promoted_checkpoint` | `file` | verified | file | Emitted only after signoff gates pass. |
+
+### Primitive contracts
+| Primitive | Arguments | Returns | Status | Side effects |
+| --- | --- | --- | --- | --- |
+| `open_checkpoint` | `<path>` | open Vivado design state | verified | `invalidates_handles` |
+| `write_checkpoint` | `<path>` | `file` | verified | `writes_files` |
+| `close_design` | none | closed design state | verified | `invalidates_handles` |
+| `current_design` | none | `string`/design object name | verified | `read_only` |
+| `read_xdc` | `<path>` | loaded constraints | verified | `mutates_constraints` |
+| `write_xdc` | `<path>` | `file` | verified | `writes_files` |
+
+## Input state
+- Running Vivado Tcl session
+- Path to known-good implemented DCP
+- Optional path to scratch candidate DCP
+
+## Output
+- Open design state in memory
+- Optional candidate DCP on disk
+- Optional promoted best DCP on disk
+
+## Machine-readable parsing notes
+- Log absolute DCP paths, command success/failure, and the name returned by `current_design`.
+- After reload, reacquire all Tcl objects instead of reusing stale handles.
+
+## Failure modes
+- DCP path does not exist or is unreadable.
+- `close_design`/`open_checkpoint` invalidates all previously captured object handles.
+- Temporary constraints remain active if the wrapper fails to reload a clean checkpoint.
+
+## Caveats
+- Object handles from the old design state should be treated as invalid after reload.
+- Reload is safer than ad hoc undo after failed routing or placement commands.
+
+## Example Tcl pattern
+```tcl
+proc reopen_checkpoint {dcp_path} {
+    if {[string length [current_design]] > 0} {
+        close_design
+    }
+    open_checkpoint $dcp_path
+}
+```
+
+## Sources
+- AMD UG835: `open_checkpoint`, `write_checkpoint`, `close_design`, `current_design`
+- AMD UG894: Tcl scripting and object-lifetime guidance
