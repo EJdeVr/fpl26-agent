@@ -20,6 +20,24 @@ Phase 0 is considered locally ready when:
 - artifact directories are writable,
 - missing Vivado or RapidWright is reported as a later-phase blocker, not as a repo-layout failure.
 
+## Local Tool Installs
+
+Gradle may be installed locally under:
+
+```text
+C:\THESIS\tools\gradle-9.5.0
+```
+
+The Phase 0 version checker recognizes this local install even if `gradle` is not on the global Windows `PATH`.
+
+Agents should prefer the repo wrapper:
+
+```powershell
+tools\gradle.ps1 --version
+```
+
+The wrapper pins Gradle's user home and Java temp directory to ignored repo-local directories so Gradle can run cleanly in sandboxed sessions.
+
 ## Benchmark Convention
 
 The public DCPs live under:

@@ -9,6 +9,7 @@ venv/
 
 # Java/build tools
 .gradle/
+.tmp/
 build/
 target/
 

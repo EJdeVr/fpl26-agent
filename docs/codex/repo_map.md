@@ -65,10 +65,11 @@ These files support repository setup and benchmark hygiene. They are not optimiz
 | Path | Purpose | Status | Notes |
 |---|---|---|---|
 | `tools/phase0/run_all.ps1` | run all Phase 0 checks | planned present | Windows-native setup check wrapper |
-| `tools/phase0/check_versions.ps1` | check local tool availability | planned present | Vivado/Gradle/Maven may report `missing-deferred` before later phases |
+| `tools/phase0/check_versions.ps1` | check local tool availability | planned present | detects local Gradle under `C:\THESIS\tools`; Vivado/Maven may report `missing-deferred` before later phases |
 | `tools/phase0/check_paths.ps1` | check required setup paths and DCP count | planned present | expects 12 public DCPs |
 | `tools/phase0/check_repo_layout.ps1` | check git and pre-runtime layout | planned present | warns if runtime directories appear early |
 | `tools/phase0/check_write_permissions.ps1` | check writable artifact roots | planned present | probes artifact and benchmark landing directories |
+| `tools/gradle.ps1` | repo-local Gradle launcher | planned present | uses `C:\THESIS\tools\gradle-9.5.0` with repo-local `.gradle/` and `.tmp/` |
 | `benchmarks/public/README.md` | benchmark layout and read-only input convention | planned present | DCPs are local inputs, not source code |
 | `benchmarks/public/manifest.yaml` | benchmark path/checksum manifest | planned present | records official archive URL, archive MD5, DCP MD5s, sizes, and contest clock |
 | `benchmarks/public/fpl26_contest_benchmarks/*.dcp` | official public benchmark inputs | present but ignored | 12 DCP files from official v1.0.0 archive |
