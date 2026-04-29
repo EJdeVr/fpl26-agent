@@ -14,7 +14,7 @@ Documented contest facts and approved architectural rules belong in `invariants_
 ## Assumptions
 | ID | Status | Assumption | Why it is acceptable now | Verify / resolve by |
 |---|---|---|---|---|
-| A01 | working | The contest clock name is normally `clk_fpl26contest` on official benchmarks. | All project documents use that name; the architecture is built around explicit contest-clock querying. | Verify in P1 against real benchmarks and keep the clock name configurable. |
+| A01 | resolved elsewhere | The contest clock name is normally `clk_fpl26contest` on official benchmarks. | P1 seam 2 verified the configured clock path against the read-only `vexriscv_re-place_2025.1.dcp` public benchmark. | Keep the clock name configurable through CLI/config. |
 | A02 | working | The optimizer entry point will receive enough information to determine input/output DCP paths and a benchmark ID or equivalent run identifier. | The architecture requires these concepts, but the exact CLI surface is not fixed yet. | Resolve in P1 CLI contract and README. |
 | A03 | confirm early | The exact local transport used between Python and the Java RapidWright worker can be chosen later as long as it is persistent, local, and testable. | The architecture requires a warm local service but does not mandate one transport mechanism. | Resolve in P2 before the worker/client boundary is finalized. |
 | A04 | confirm early | A stable checkpoint fingerprint method can be defined that is sufficient to prove both engines reloaded the same checkpoint after rollback/promotion. | The revised plan requires synchronized reload semantics, but not the exact fingerprint implementation. | Resolve in P2 with tests and interface documentation. |

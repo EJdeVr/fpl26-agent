@@ -1,0 +1,181 @@
+from __future__ import annotations
+
+import queue
+import subprocess
+import threading
+import time
+import uuid
+from collections.abc import Sequence
+from dataclasses import dataclass
+from pathlib import Path
+
+from fpl26_agent.config import repo_root
+from fpl26_agent.metrics.contest_clock import ContestClockMetrics, parse_contest_clock_output
+from fpl26_agent.metrics.route_status import FastGateResult, parse_fast_gate_output
+
+
+@dataclass(frozen=True)
+class TclRunResult:
+    stdout: str
+
+
+class VivadoSessionError(RuntimeError):
+    pass
+
+
+class VivadoSession:
+    def __init__(
+        self,
+        *,
+        executable: str | Sequence[str] = "vivado",
+        command_timeout_sec: int = 300,
+        startup_timeout_sec: int = 120,
+        project_root: Path | None = None,
+    ) -> None:
+        self.executable = executable
+        self.command_timeout_sec = command_timeout_sec
+        self.startup_timeout_sec = startup_timeout_sec
+        self.project_root = project_root or repo_root()
+        self._process: subprocess.Popen[str] | None = None
+        self._stdout_queue: queue.Queue[str] = queue.Queue()
+        self._reader_thread: threading.Thread | None = None
+
+    def start(self) -> None:
+        if self._process is not None and self._process.poll() is None:
+            return
+        command = self._command()
+        self._process = subprocess.Popen(
+            command,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            bufsize=1,
+        )
+        if self._process.stdout is None:
+            raise VivadoSessionError("Vivado stdout pipe was not created")
+        self._reader_thread = threading.Thread(
+            target=self._drain_stdout,
+            args=(self._process.stdout,),
+            daemon=True,
+        )
+        self._reader_thread.start()
+        try:
+            self.run_tcl("puts FPL26_SESSION_READY", timeout_sec=self.startup_timeout_sec)
+        except Exception:
+            self.close()
+            raise
+
+    def close(self) -> None:
+        process = self._process
+        self._process = None
+        if process is None:
+            return
+        if process.poll() is None and process.stdin is not None:
+            try:
+                process.stdin.write("exit\n")
+                process.stdin.flush()
+            except OSError:
+                pass
+        try:
+            process.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait(timeout=5)
+        finally:
+            if process.stdin is not None:
+                process.stdin.close()
+            if process.stdout is not None:
+                process.stdout.close()
+
+    def __enter__(self) -> VivadoSession:
+        self.start()
+        return self
+
+    def __exit__(self, exc_type, exc, tb) -> None:
+        self.close()
+
+    def open_checkpoint(self, dcp_path: str | Path) -> TclRunResult:
+        return self.run_tcl(f"open_checkpoint {tcl_word(dcp_path)}")
+
+    def save_checkpoint(self, dcp_path: str | Path) -> TclRunResult:
+        path = Path(dcp_path)
+        return self.run_tcl(f"save_checkpoint -force {tcl_word(path)}")
+
+    def query_contest_clock(self, clock_name: str) -> ContestClockMetrics:
+        script = "\n".join(
+            [
+                f"source {tcl_word(self.project_root / 'tcl' / 'contest_clock.tcl')}",
+                f"fpl26_query_contest_clock {tcl_word(clock_name)}",
+            ]
+        )
+        return parse_contest_clock_output(self.run_tcl(script).stdout)
+
+    def run_fast_gate(self) -> FastGateResult:
+        script = "\n".join(
+            [
+                f"source {tcl_word(self.project_root / 'tcl' / 'fast_gate.tcl')}",
+                "fpl26_fast_gate",
+            ]
+        )
+        return parse_fast_gate_output(self.run_tcl(script).stdout)
+
+    def run_tcl(
+        self,
+        script: str,
+        *,
+        timeout_sec: int | float | None = None,
+    ) -> TclRunResult:
+        self._ensure_started()
+        process = self._process
+        if process is None or process.stdin is None:
+            raise VivadoSessionError("Vivado process is not writable")
+        marker = f"FPL26_DONE_{uuid.uuid4().hex}"
+        process.stdin.write(f"{script}\nputs {marker}\n")
+        process.stdin.flush()
+        output = self._read_until_marker(marker, timeout_sec or self.command_timeout_sec)
+        return TclRunResult(stdout=output)
+
+    def _command(self) -> list[str]:
+        if isinstance(self.executable, str):
+            return [self.executable, "-mode", "tcl", "-nojournal", "-nolog"]
+        return [*self.executable, "-mode", "tcl", "-nojournal", "-nolog"]
+
+    def _ensure_started(self) -> None:
+        if self._process is None or self._process.poll() is not None:
+            raise VivadoSessionError("Vivado session is not running; call start() first")
+
+    def _drain_stdout(self, stdout) -> None:
+        for line in stdout:
+            self._stdout_queue.put(line.rstrip("\r\n"))
+
+    def _read_until_marker(self, marker: str, timeout_sec: int | float) -> str:
+        deadline = time.monotonic() + float(timeout_sec)
+        lines: list[str] = []
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError(f"Timed out waiting for Vivado marker {marker}")
+            try:
+                line = self._stdout_queue.get(timeout=min(remaining, 0.25))
+            except queue.Empty as exc:
+                if self._process is not None and self._process.poll() is not None:
+                    output = "\n".join(lines)
+                    raise VivadoSessionError(
+                        "Vivado exited before command marker "
+                        f"{marker}; returncode={self._process.returncode}; "
+                        f"output={output}"
+                    ) from exc
+                continue
+            if line.strip() == marker:
+                return "\n".join(lines)
+            lines.append(line)
+
+
+def tcl_word(value: str | Path) -> str:
+    text = str(value)
+    if isinstance(value, Path):
+        text = value.resolve().as_posix()
+    if "}" in text or "\n" in text or "\r" in text:
+        raise ValueError(f"Cannot safely quote Tcl word: {text!r}")
+    return "{" + text + "}"

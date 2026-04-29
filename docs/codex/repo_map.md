@@ -95,12 +95,12 @@ These files support repository setup and benchmark hygiene. They are not optimiz
 | `src/fpl26_agent/config.py` | config load/validation helpers | P1 | P2, P3 | medium | config | planned present |
 | `src/fpl26_agent/types.py` | shared dataclasses/enums | P1 | P2, P3, P4 | high | schema/DTO | planned absent |
 | `src/fpl26_agent/controller.py` | orchestration loop | P1 | P2, P4, P5, P6, P8, P9, P10 | high | multi-boundary | planned absent |
-| `src/fpl26_agent/sessions/vivado_session.py` | persistent Vivado wrapper | P1 | P4, P5 | high | external-tool | planned absent |
+| `src/fpl26_agent/sessions/vivado_session.py` | persistent Vivado wrapper | P1 | P4, P5 | high | external-tool | planned present |
 | `src/fpl26_agent/sessions/rw_worker_client.py` | Python client for RW worker | P2 | P3 | high | Python↔Java | planned absent |
 | `src/fpl26_agent/sessions/llm_client.py` | OpenRouter client wrapper | P9 | P9 | high | external service/schema | planned absent |
-| `src/fpl26_agent/metrics/contest_clock.py` | contest timing helpers | P1 | P1 | medium | Tcl/Vivado | planned absent |
-| `src/fpl26_agent/metrics/route_status.py` | route completeness helpers | P1 | P1 | medium | Tcl/Vivado | planned absent |
-| `src/fpl26_agent/metrics/hold_pulse.py` | hold/pulse helpers | P1 | P1 | medium | Tcl/Vivado | planned absent |
+| `src/fpl26_agent/metrics/contest_clock.py` | contest timing helpers | P1 | P1 | medium | Tcl/Vivado | planned present |
+| `src/fpl26_agent/metrics/route_status.py` | route completeness helpers | P1 | P1 | medium | Tcl/Vivado | planned present |
+| `src/fpl26_agent/metrics/hold_pulse.py` | hold/pulse helpers | P1 | P1 | medium | Tcl/Vivado | planned present |
 | `src/fpl26_agent/metrics/promotion_metrics.py` | promotion metric packaging | P4 | P4 | medium | no | planned absent |
 | `src/fpl26_agent/features/baseline.py` | baseline feature extraction | P3 | P3 | medium | Python↔Java | planned absent |
 | `src/fpl26_agent/features/path_signature.py` | critical-path signature extraction | P3 | P3 | medium | Python↔Java | planned absent |
@@ -131,7 +131,7 @@ These files support repository setup and benchmark hygiene. They are not optimiz
 | `src/fpl26_agent/history/candidate_store.py` | candidate result store | P4 | P6, P8 | medium | no | planned absent |
 | `src/fpl26_agent/history/regression_log.py` | regression/failure log | P4 | P8 | medium | no | planned absent |
 | `src/fpl26_agent/utils/logging.py` | structured logging helpers | P1 | P1 | low | no | planned present |
-| `src/fpl26_agent/utils/timing_math.py` | Fmax/timing math helpers | P1 | P1 | low | no | planned absent |
+| `src/fpl26_agent/utils/timing_math.py` | Fmax/timing math helpers | P1 | P1 | low | no | planned present |
 | `src/fpl26_agent/utils/json_io.py` | JSON schema IO helpers | P1 | P1 | low | schema | planned present |
 | `java/rw_worker/build.gradle` | Java build root | P2 | P2 | medium | Java toolchain | planned absent |
 | `java/rw_worker/src/main/java/com/fpl26/rw/RwWorkerServer.java` | persistent worker entry point | P2 | P2 | high | Python↔Java | planned absent |
@@ -146,13 +146,13 @@ These files support repository setup and benchmark hygiene. They are not optimiz
 | `java/rw_worker/src/main/java/com/fpl26/rw/dto/EditRequest.java` | edit request DTO | P2 | P6, P7 | high | DTO/schema | planned absent |
 | `java/rw_worker/src/main/java/com/fpl26/rw/dto/EditResponse.java` | edit response DTO | P2 | P6, P7 | high | DTO/schema | planned absent |
 | `java/rw_worker/src/main/java/com/fpl26/rw/dto/PlacementCandidate.java` | movement candidate DTO | P2 | P7 | medium | DTO | planned absent |
-| `tcl/contest_clock.tcl` | contest-clock query helper | P1 | P1 | high | Python↔Tcl | planned absent |
-| `tcl/fast_gate.tcl` | quick legality/timing helper | P1 | P1 | high | Python↔Tcl | planned absent |
+| `tcl/contest_clock.tcl` | contest-clock query helper | P1 | P1 | high | Python↔Tcl | planned present |
+| `tcl/fast_gate.tcl` | quick legality/timing helper | P1 | P1 | high | Python↔Tcl | planned present |
 | `tcl/promotion_gate.tcl` | final promotion helper | P4 | P4 | high | Python↔Tcl | planned absent |
 | `tcl/physopt_presets.tcl` | physopt/clock preset wrapper | P5 | P10 | high | Python↔Tcl | planned absent |
 | `tcl/route_presets.tcl` | route directive wrapper | P5 | P5 | high | Python↔Tcl | planned absent |
-| `tests/unit/` | unit tests | P1 | P1–P10 | medium | no | planned absent |
-| `tests/integration/` | integration tests | P1 | P1–P10 | medium | multi-boundary | planned absent |
+| `tests/unit/` | unit tests | P1 | P1–P10 | medium | no | planned present |
+| `tests/integration/` | integration tests | P1 | P1–P10 | medium | multi-boundary | planned present |
 | `tests/golden/` | golden/schema/fingerprint tests | P4 | P4–P10 | medium | schema/validation | planned absent |
 | `tests/benchmarks/` | benchmark qualification | P8 | P8–P10 | high | benchmark/runtime | planned absent |
 

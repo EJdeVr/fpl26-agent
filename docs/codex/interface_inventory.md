@@ -212,6 +212,17 @@ Any shape change here must be mirrored in:
 - `route_incremental(directive=None)`
 - `physopt(preset_name)`
 
+### P1 seam 2 concrete Vivado/Tcl contract
+- `VivadoSession.start()` launches a persistent `vivado -mode tcl -nojournal -nolog` process and verifies command responsiveness with a marker.
+- `VivadoSession.run_tcl(script, timeout_sec=None)` is a bounded internal primitive that appends a unique marker and captures stdout until that marker. Runtime policy must not synthesize arbitrary scripts for this method.
+- `VivadoSession.open_checkpoint(dcp_path)` emits `open_checkpoint <path>`.
+- `VivadoSession.save_checkpoint(dcp_path)` emits `save_checkpoint -force <path>`.
+- `VivadoSession.query_contest_clock(clock_name)` sources `tcl/contest_clock.tcl` and parses exactly one `FPL26_CONTEST_CLOCK ...` line.
+- `VivadoSession.run_fast_gate()` sources `tcl/fast_gate.tcl` and parses exactly one `FPL26_FAST_GATE ...` line.
+- `tcl/contest_clock.tcl` exposes `fpl26_query_contest_clock clock_name` and returns `schema_version`, `clock_name`, `period_ns`, `wns_ns`, `fmax_mhz`, and `path_group`.
+- `tcl/fast_gate.tcl` exposes `fpl26_fast_gate` and returns `schema_version`, `route_ok`, `hold_ok`, `pulse_width_ok`, `hold_wns_ns`, and `pulse_width_violations`.
+- `ContestClockMetrics.fmax_mhz` is validated in Python as `1000.0 / (period_ns - wns_ns)`.
+
 ### Known contract risks
 - multi-clock ambiguity if generic timing-summary logic is used
 - stale tool state after rollback/promotion
