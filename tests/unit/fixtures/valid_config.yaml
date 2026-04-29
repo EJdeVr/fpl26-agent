@@ -1,0 +1,19 @@
+schema_version: 1
+contest_clock: clk_custom
+
+paths:
+  output_root: out
+  scratch_root: scratch
+  artifact_root: artifacts
+  log_root: logs
+  official_output_name: official_output.dcp
+  scratch_prefix: scratch_
+
+vivado:
+  executable: vivado
+  startup_timeout_sec: 10
+  command_timeout_sec: 20
+
+logging:
+  level: DEBUG
+  json: true

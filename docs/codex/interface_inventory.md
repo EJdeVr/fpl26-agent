@@ -36,6 +36,14 @@ A boundary is not “done” when code compiles. It is done when all mirrors agr
 - contest clock name
 - config path or default config location
 
+### Concrete P1 seam 1 flags
+- `--input-dcp` (required): existing implemented input checkpoint path. Seam 1 validates existence only.
+- `--output-dcp` (required): normalized `.dcp` destination reserved for the authoritative output. Seam 1 does not write it.
+- `--contest-clock` (required): explicit contest clock name for all timing-facing APIs.
+- `--config` (optional): YAML config path, defaulting to `configs/default.yaml`.
+- `--log-level` (optional): invocation-level override for configured log level.
+- `--json-logs` (optional): emit JSON line logs for this invocation.
+
 ### Expected stable behavior
 - start persistent sessions as required by the implemented phase
 - never mutate the original input benchmark in place
@@ -43,7 +51,6 @@ A boundary is not “done” when code compiles. It is done when all mirrors agr
 - exit with deterministic status code and logging
 
 ### Open shape questions
-- exact CLI flag names
 - whether benchmark ID is explicit input or derived from input path
 - exact artifact-root path conventions
 
@@ -93,6 +100,23 @@ A boundary is not “done” when code compiles. It is done when all mirrors agr
 - all benchmark-specific exceptions live in `public_benchmarks.yaml`
 - action presets, estimated risk, and estimated runtime metadata live in `action_presets.yaml`
 - active threshold values must be logged into the run record
+
+### P1 seam 1 concrete default keys
+- `schema_version`
+- `contest_clock`
+- `paths.output_root`
+- `paths.scratch_root`
+- `paths.artifact_root`
+- `paths.log_root`
+- `paths.official_output_name`
+- `paths.scratch_prefix`
+- `vivado.executable`
+- `vivado.startup_timeout_sec`
+- `vivado.command_timeout_sec`
+- `logging.level`
+- `logging.json`
+
+Relative paths in `configs/default.yaml` are resolved against the repository root by `src/fpl26_agent/config.py`.
 
 ### Required threshold keys by no later than P3
 - `policy.shared_net_count_top20_min`
@@ -323,6 +347,9 @@ Phase 0 reserves these repo-local generated-evidence roots:
 Generated contents under these directories are ignored by git except `.gitkeep` placeholders.
 
 Large mutable checkpoint outputs do not belong under `artifacts/`; they belong under the sibling benchmark `Output` and `Scratch` roots.
+
+### P1 seam 1 concrete logging surface
+`src/fpl26_agent/utils/logging.py` configures root logging to stderr, with optional JSON-line formatting and optional file output for later seams. The CLI skeleton logs normalized startup inputs and exits without writing checkpoint outputs.
 
 ### Important distinction
 Logs and artifacts are evidence. They do not replace the authoritative checkpoint or the authoritative tool state.

@@ -73,6 +73,9 @@ At the pre-implementation baseline:
 - no benchmark pass/fail record exists yet
 - no final qualification bar is asserted beyond what the architecture documents already require
 
+## P1 seam notes
+- Seam 1 introduced unit coverage under `tests/unit/` for default/custom config parsing, path normalization, and CLI startup validation. Remaining P1 timing, Vivado/Tcl, checkpoint, result-schema, and equivalence coverage obligations are unchanged.
+
 ## Update rules
 Update this file when:
 - a phase introduces a new test class or removes one,

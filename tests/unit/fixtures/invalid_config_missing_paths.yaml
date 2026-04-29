@@ -1,0 +1,5 @@
+schema_version: 1
+contest_clock: clk
+paths: []
+vivado: {}
+logging: {}

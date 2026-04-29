@@ -1,0 +1,146 @@
+from __future__ import annotations
+
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Mapping
+
+import yaml
+
+
+@dataclass(frozen=True)
+class PathConfig:
+    output_root: Path
+    scratch_root: Path
+    artifact_root: Path
+    log_root: Path
+    official_output_name: str
+    scratch_prefix: str
+
+
+@dataclass(frozen=True)
+class VivadoConfig:
+    executable: str
+    startup_timeout_sec: int
+    command_timeout_sec: int
+
+
+@dataclass(frozen=True)
+class LoggingConfig:
+    level: str
+    json: bool
+
+
+@dataclass(frozen=True)
+class AgentConfig:
+    schema_version: int
+    contest_clock: str
+    paths: PathConfig
+    vivado: VivadoConfig
+    logging: LoggingConfig
+    repo_root: Path
+    config_path: Path
+
+
+def repo_root() -> Path:
+    return Path(__file__).resolve().parents[2]
+
+
+def default_config_path() -> Path:
+    return repo_root() / "configs" / "default.yaml"
+
+
+def load_config(config_path: str | Path | None = None) -> AgentConfig:
+    path = Path(config_path) if config_path is not None else default_config_path()
+    path = path.expanduser().resolve()
+    if not path.is_file():
+        raise FileNotFoundError(f"Config file not found: {path}")
+
+    raw = _load_yaml_mapping(path)
+    root = repo_root()
+
+    schema_version = _require_int(raw, "schema_version")
+    if schema_version != 1:
+        raise ValueError(f"Unsupported config schema_version: {schema_version}")
+
+    contest_clock = _require_nonempty_str(raw, "contest_clock")
+    paths_raw = _require_mapping(raw, "paths")
+    vivado_raw = _require_mapping(raw, "vivado")
+    logging_raw = _require_mapping(raw, "logging")
+
+    return AgentConfig(
+        schema_version=schema_version,
+        contest_clock=contest_clock,
+        paths=PathConfig(
+            output_root=_resolve_config_path(paths_raw, "output_root", root),
+            scratch_root=_resolve_config_path(paths_raw, "scratch_root", root),
+            artifact_root=_resolve_config_path(paths_raw, "artifact_root", root),
+            log_root=_resolve_config_path(paths_raw, "log_root", root),
+            official_output_name=_require_nonempty_str(paths_raw, "official_output_name"),
+            scratch_prefix=_require_nonempty_str(paths_raw, "scratch_prefix"),
+        ),
+        vivado=VivadoConfig(
+            executable=_require_nonempty_str(vivado_raw, "executable"),
+            startup_timeout_sec=_require_positive_int(vivado_raw, "startup_timeout_sec"),
+            command_timeout_sec=_require_positive_int(vivado_raw, "command_timeout_sec"),
+        ),
+        logging=LoggingConfig(
+            level=_require_nonempty_str(logging_raw, "level").upper(),
+            json=_require_bool(logging_raw, "json"),
+        ),
+        repo_root=root,
+        config_path=path,
+    )
+
+
+def resolve_path(value: str | Path, *, base: Path | None = None) -> Path:
+    path = Path(value).expanduser()
+    if not path.is_absolute():
+        path = (base or repo_root()) / path
+    return path.resolve()
+
+
+def _load_yaml_mapping(path: Path) -> Mapping[str, Any]:
+    with path.open("r", encoding="utf-8") as handle:
+        loaded = yaml.safe_load(handle)
+    if not isinstance(loaded, Mapping):
+        raise ValueError(f"Config root must be a mapping: {path}")
+    return loaded
+
+
+def _resolve_config_path(mapping: Mapping[str, Any], key: str, base: Path) -> Path:
+    return resolve_path(_require_nonempty_str(mapping, key), base=base)
+
+
+def _require_mapping(mapping: Mapping[str, Any], key: str) -> Mapping[str, Any]:
+    value = mapping.get(key)
+    if not isinstance(value, Mapping):
+        raise ValueError(f"Config key '{key}' must be a mapping")
+    return value
+
+
+def _require_nonempty_str(mapping: Mapping[str, Any], key: str) -> str:
+    value = mapping.get(key)
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"Config key '{key}' must be a non-empty string")
+    return value
+
+
+def _require_int(mapping: Mapping[str, Any], key: str) -> int:
+    value = mapping.get(key)
+    if not isinstance(value, int) or isinstance(value, bool):
+        raise ValueError(f"Config key '{key}' must be an integer")
+    return value
+
+
+def _require_positive_int(mapping: Mapping[str, Any], key: str) -> int:
+    value = _require_int(mapping, key)
+    if value <= 0:
+        raise ValueError(f"Config key '{key}' must be positive")
+    return value
+
+
+def _require_bool(mapping: Mapping[str, Any], key: str) -> bool:
+    value = mapping.get(key)
+    if not isinstance(value, bool):
+        raise ValueError(f"Config key '{key}' must be a boolean")
+    return value

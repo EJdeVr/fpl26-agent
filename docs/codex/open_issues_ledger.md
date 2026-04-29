@@ -13,7 +13,7 @@ This file tracks unresolved design questions and decision points that are known 
 ## Issues
 | ID | Status | Phase owner | Issue | Why it matters | Desired resolution artifact |
 |---|---|---:|---|---|---|
-| O01 | open | P0/P1 | Exact CLI contract and benchmark-ID derivation are not fixed yet. | Entry-point shape affects README, run scripts, logging, and contest integration. | `interface_inventory.md`, `README.md` |
+| O01 | open | P0/P1 | P1 seam 1 fixed the baseline CLI flag names (`--input-dcp`, `--output-dcp`, `--contest-clock`, `--config`, `--log-level`, `--json-logs`); benchmark-ID derivation is not fixed yet. | Benchmark identity still affects run directories, logs, and contest integration. | `interface_inventory.md`, `README.md` |
 | O02 | open | P2 | Exact local transport between Python and the Java RapidWright worker is not fixed. | This affects client/server lifecycle, error handling, and tests. | `interface_inventory.md` |
 | O03 | open | P2 | Exact checkpoint fingerprint method for proving synchronized reload across both engines is not fixed. | Rollback/promotion correctness depends on verifying both engines reloaded the same state. | `interface_inventory.md`, tests |
 | O04 | phase-owned | P4 | Exact logical-netlist fingerprint extraction method is not fixed. | Physical-only equivalence depends on a stable exact hash/fingerprint. | `interface_inventory.md`, `invariants_checklist.md` |

@@ -1,0 +1,19 @@
+schema_version: 1
+contest_clock: clk_fpl26contest
+
+paths:
+  output_root: ../fpl26-benchmarks/Output
+  scratch_root: ../fpl26-benchmarks/Scratch
+  artifact_root: artifacts
+  log_root: artifacts/logs
+  official_output_name: official_output.dcp
+  scratch_prefix: scratch_
+
+vivado:
+  executable: vivado
+  startup_timeout_sec: 120
+  command_timeout_sec: 300
+
+logging:
+  level: INFO
+  json: false

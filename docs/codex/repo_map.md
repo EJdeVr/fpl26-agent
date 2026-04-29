@@ -47,14 +47,14 @@ Known/expected baseline state:
 | `tools/phase0/` | setup checks | P0 | planned present | low | checks versions, paths, layout, and write permissions |
 | `artifacts/` | generated evidence and run output root | P0 | directory placeholder | medium | tracked via `.gitkeep`; generated contents ignored |
 | `benchmarks/public/` | public benchmark metadata | P0 | planned present | medium | manifest only; DCPs live outside the repo |
-| `pyproject.toml` | Python packaging | P1 | planned absent | medium | Python toolchain |
-| `README.md` | user-facing project doc | P1 | planned absent | medium | human-facing integration doc |
-| `configs/` | config directory | P1 | planned absent | high | policy/config boundary |
+| `pyproject.toml` | Python packaging | P1 | planned present | medium | Python toolchain; created in P1 seam 1 |
+| `README.md` | user-facing project doc | P1 | planned present | medium | human-facing integration doc; created in P1 seam 1 |
+| `configs/` | config directory | P1 | planned present | high | policy/config boundary; `default.yaml` created in P1 seam 1 |
 | `schemas/` | JSON schema directory | P1 | planned absent | high | schema boundary |
-| `src/fpl26_agent/` | Python runtime root | P1 | planned absent | high | control-plane root |
+| `src/fpl26_agent/` | Python runtime root | P1 | planned present | high | control-plane root; seam 1 entry/config/utils only |
 | `java/rw_worker/` | Java worker root | P2 | planned absent | high | Python↔Java boundary |
 | `tcl/` | Vivado Tcl helpers | P1 | planned absent | high | Python↔Tcl boundary |
-| `tests/` | test root | P1 | planned absent | medium | unit/integration/golden/benchmark |
+| `tests/` | test root | P1 | planned present | medium | unit tests created in P1 seam 1 |
 
 ## Planned file inventory
 The table below is the authoritative starting map for planned runtime files. “Boundary” marks whether the file participates directly in a cross-language, schema, external-tool, or checkpoint/equivalence seam.
@@ -81,9 +81,9 @@ These files support repository setup and benchmark hygiene. They are not optimiz
 
 | Path | Module / purpose | Create | Expected edit phases | Risk | Boundary | Baseline status |
 |---|---|---:|---|---|---|---|
-| `pyproject.toml` | Python package/tooling root | P1 | P1 | medium | no | planned absent |
-| `README.md` | repo usage and qualification overview | P1 | P2, P9, P10 | medium | no | planned absent |
-| `configs/default.yaml` | default thresholds and run config | P1 | P3, P4, P5, P8, P9 | high | config | planned absent |
+| `pyproject.toml` | Python package/tooling root | P1 | P1 | medium | no | planned present |
+| `README.md` | repo usage and qualification overview | P1 | P2, P9, P10 | medium | no | planned present |
+| `configs/default.yaml` | default thresholds and run config | P1 | P3, P4, P5, P8, P9 | high | config | planned present |
 | `configs/public_benchmarks.yaml` | benchmark-specific overrides | P8 | P10 | high | config | planned absent |
 | `configs/action_presets.yaml` | action preset catalog | P3 | P5, P6, P7, P8, P9, P10 | high | config | planned absent |
 | `schemas/policy_request.schema.json` | LLM request schema | P9 | P9 | high | schema | planned absent |
@@ -91,8 +91,8 @@ These files support repository setup and benchmark hygiene. They are not optimiz
 | `schemas/feature_snapshot.schema.json` | feature snapshot schema | P3 | P3 | high | schema | planned absent |
 | `schemas/candidate_result.schema.json` | candidate result schema | P1 | P4 | high | schema | planned absent |
 | `schemas/equivalence_result.schema.json` | equivalence result schema | P4 | P4 | high | schema | planned absent |
-| `src/fpl26_agent/main.py` | CLI entry point | P1 | P1 | medium | no | planned absent |
-| `src/fpl26_agent/config.py` | config load/validation helpers | P1 | P2, P3 | medium | config | planned absent |
+| `src/fpl26_agent/main.py` | CLI entry point | P1 | P1 | medium | no | planned present |
+| `src/fpl26_agent/config.py` | config load/validation helpers | P1 | P2, P3 | medium | config | planned present |
 | `src/fpl26_agent/types.py` | shared dataclasses/enums | P1 | P2, P3, P4 | high | schema/DTO | planned absent |
 | `src/fpl26_agent/controller.py` | orchestration loop | P1 | P2, P4, P5, P6, P8, P9, P10 | high | multi-boundary | planned absent |
 | `src/fpl26_agent/sessions/vivado_session.py` | persistent Vivado wrapper | P1 | P4, P5 | high | external-tool | planned absent |
@@ -130,9 +130,9 @@ These files support repository setup and benchmark hygiene. They are not optimiz
 | `src/fpl26_agent/history/action_history.py` | action-memory store | P8 | P8 | medium | no | planned absent |
 | `src/fpl26_agent/history/candidate_store.py` | candidate result store | P4 | P6, P8 | medium | no | planned absent |
 | `src/fpl26_agent/history/regression_log.py` | regression/failure log | P4 | P8 | medium | no | planned absent |
-| `src/fpl26_agent/utils/logging.py` | structured logging helpers | P1 | P1 | low | no | planned absent |
+| `src/fpl26_agent/utils/logging.py` | structured logging helpers | P1 | P1 | low | no | planned present |
 | `src/fpl26_agent/utils/timing_math.py` | Fmax/timing math helpers | P1 | P1 | low | no | planned absent |
-| `src/fpl26_agent/utils/json_io.py` | JSON schema IO helpers | P1 | P1 | low | schema | planned absent |
+| `src/fpl26_agent/utils/json_io.py` | JSON schema IO helpers | P1 | P1 | low | schema | planned present |
 | `java/rw_worker/build.gradle` | Java build root | P2 | P2 | medium | Java toolchain | planned absent |
 | `java/rw_worker/src/main/java/com/fpl26/rw/RwWorkerServer.java` | persistent worker entry point | P2 | P2 | high | Python↔Java | planned absent |
 | `java/rw_worker/src/main/java/com/fpl26/rw/DcpStore.java` | loaded-design ownership | P2 | P2 | high | checkpoint | planned absent |

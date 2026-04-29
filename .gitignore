@@ -6,6 +6,7 @@ __pycache__/
 .ruff_cache/
 .venv/
 venv/
+tests/unit/_tmp_*/
 
 # Java/build tools
 .gradle/
@@ -15,6 +16,7 @@ target/
 
 # Vivado/RapidWright generated state
 *.dcp
+!tests/unit/fixtures/*.dcp
 *.jou
 *.log
 *.str
