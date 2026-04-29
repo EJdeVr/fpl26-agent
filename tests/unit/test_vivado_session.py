@@ -4,7 +4,12 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from fpl26_agent.sessions.vivado_session import TclRunResult, VivadoSession, tcl_word
+from fpl26_agent.sessions.vivado_session import (
+    TclRunResult,
+    VivadoSession,
+    resolve_executable,
+    tcl_word,
+)
 
 
 class VivadoSessionTests(unittest.TestCase):
@@ -44,6 +49,16 @@ class VivadoSessionTests(unittest.TestCase):
 
         self.assertIn("fast_gate.tcl", run.call_args.args[0])
         self.assertTrue(result.ok)
+
+    def test_resolve_executable_uses_path_lookup(self) -> None:
+        with mock.patch(
+            "fpl26_agent.sessions.vivado_session.shutil.which",
+            return_value=r"C:\Xilinx\2025.1\Vivado\bin\vivado.bat",
+        ):
+            self.assertEqual(
+                resolve_executable("vivado"),
+                r"C:\Xilinx\2025.1\Vivado\bin\vivado.bat",
+            )
 
 
 if __name__ == "__main__":

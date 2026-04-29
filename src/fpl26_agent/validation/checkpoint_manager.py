@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import shutil
+import stat
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -38,8 +39,7 @@ class CheckpointManager:
             raise FileNotFoundError(f"Input DCP not found: {self.input_dcp}")
         if self.input_dcp == self.official_output:
             raise ValueError("Input DCP and official output path must be different")
-        self.official_output.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(self.input_dcp, self.official_output)
+        copy_checkpoint(self.input_dcp, self.official_output)
         return CheckpointProvenance(
             official_output=self.official_output,
             source=self.input_dcp,
@@ -55,16 +55,14 @@ class CheckpointManager:
         if not self.official_output.is_file():
             raise FileNotFoundError(f"Official output not found: {self.official_output}")
         path = self.scratch_path(iteration).resolve()
-        path.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(self.official_output, path)
+        copy_checkpoint(self.official_output, path)
         return ScratchCheckpoint(path=path, iteration=iteration, source=self.official_output)
 
     def promote(self, candidate_dcp: str | Path, vivado_session) -> CheckpointProvenance:
         candidate = Path(candidate_dcp).resolve()
         if not candidate.is_file():
             raise FileNotFoundError(f"Candidate DCP not found: {candidate}")
-        self.official_output.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(candidate, self.official_output)
+        copy_checkpoint(candidate, self.official_output)
         vivado_session.open_checkpoint(self.official_output)
         return CheckpointProvenance(
             official_output=self.official_output,
@@ -81,3 +79,11 @@ class CheckpointManager:
             source=self.official_output,
             action="rollback",
         )
+
+
+def copy_checkpoint(source: Path, destination: Path) -> None:
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    if destination.exists():
+        destination.chmod(destination.stat().st_mode | stat.S_IWRITE)
+    shutil.copyfile(source, destination)
+    destination.chmod(destination.stat().st_mode | stat.S_IWRITE)

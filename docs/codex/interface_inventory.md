@@ -87,6 +87,7 @@ A boundary is not “done” when code compiles. It is done when all mirrors agr
 - `CheckpointManager.create_scratch(iteration)` clones the current official output into that scratch path.
 - `CheckpointManager.promote(candidate_dcp, vivado_session)` overwrites the official output from the candidate and immediately reloads the official output in Vivado.
 - `CheckpointManager.rollback(vivado_session)` leaves the official output untouched and immediately reloads it in Vivado.
+- Checkpoint copies intentionally produce writable outputs and can overwrite an existing read-only `official_output.dcp`; the original input benchmark remains untouched.
 - P1 has no RapidWright engine; synchronized RapidWright reload joins this contract in P2.
 
 ### Interface owner
@@ -235,6 +236,7 @@ Any shape change here must be mirrored in:
 
 ### P1 seam 2 concrete Vivado/Tcl contract
 - `VivadoSession.start()` launches a persistent `vivado -mode tcl -nojournal -nolog` process and verifies command responsiveness with a marker.
+- On Windows, the configured executable name is resolved through Python path lookup before launch so `vivado` can resolve to the installed `vivado.bat`.
 - `VivadoSession.run_tcl(script, timeout_sec=None)` is a bounded internal primitive that appends a unique marker and captures stdout until that marker. Runtime policy must not synthesize arbitrary scripts for this method.
 - `VivadoSession.open_checkpoint(dcp_path)` emits `open_checkpoint <path>`.
 - `VivadoSession.save_checkpoint(dcp_path)` emits `save_checkpoint -force <path>`.

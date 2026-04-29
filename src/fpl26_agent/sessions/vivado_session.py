@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import queue
+import shutil
 import subprocess
 import threading
 import time
@@ -138,8 +139,17 @@ class VivadoSession:
 
     def _command(self) -> list[str]:
         if isinstance(self.executable, str):
-            return [self.executable, "-mode", "tcl", "-nojournal", "-nolog"]
-        return [*self.executable, "-mode", "tcl", "-nojournal", "-nolog"]
+            return [
+                resolve_executable(self.executable),
+                "-mode",
+                "tcl",
+                "-nojournal",
+                "-nolog",
+            ]
+        executable = list(self.executable)
+        if executable:
+            executable[0] = resolve_executable(executable[0])
+        return [*executable, "-mode", "tcl", "-nojournal", "-nolog"]
 
     def _ensure_started(self) -> None:
         if self._process is None or self._process.poll() is not None:
@@ -179,3 +189,8 @@ def tcl_word(value: str | Path) -> str:
     if "}" in text or "\n" in text or "\r" in text:
         raise ValueError(f"Cannot safely quote Tcl word: {text!r}")
     return "{" + text + "}"
+
+
+def resolve_executable(executable: str) -> str:
+    resolved = shutil.which(executable)
+    return resolved if resolved is not None else executable

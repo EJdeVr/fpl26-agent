@@ -78,6 +78,7 @@ At the pre-implementation baseline:
 - Seam 2 introduced unit coverage for contest Fmax math, contest-clock parser validation, fast-gate parser negatives for route/hold/pulse failures, and Vivado-session helper construction. Integration coverage includes a fake persistent Tcl process by default and an opt-in read-only real Vivado smoke controlled by `FPL26_REAL_DCP`.
 - Seam 3 introduced unit coverage for checkpoint initialization, scratch-path generation, promotion, rollback, and input/output path separation. Integration coverage verifies the controller initializes official output and opens that checkpoint through a fake Vivado session.
 - Seam 4 introduced unit coverage for baseline `CandidateResult` serialization and equivalence placeholder taxonomy. Golden/schema coverage validates the serialized baseline result against `schemas/candidate_result.schema.json` and proves equivalence/rollback fields are required.
+- Phase 1 exit hardening added unit coverage for resolving `vivado` through Python path lookup and for overwriting an existing read-only official output checkpoint.
 
 ## Update rules
 Update this file when:

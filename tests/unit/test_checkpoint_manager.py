@@ -27,6 +27,7 @@ class CheckpointManagerTests(unittest.TestCase):
                 if path.is_dir():
                     shutil.rmtree(path)
                 else:
+                    path.chmod(0o666)
                     path.unlink()
         self.input_dcp = WORK / "input.dcp"
         self.official = WORK / "official_output.dcp"
@@ -45,6 +46,20 @@ class CheckpointManagerTests(unittest.TestCase):
         self.assertEqual(provenance.action, "initialize")
         self.assertEqual(self.input_dcp.read_text(encoding="utf-8"), "input")
         self.assertEqual(self.official.read_text(encoding="utf-8"), "input")
+
+    def test_initialize_official_overwrites_readonly_output(self) -> None:
+        manager = CheckpointManager(
+            input_dcp=self.input_dcp,
+            official_output=self.official,
+            scratch_root=self.scratch_root,
+        )
+        self.official.write_text("stale", encoding="utf-8")
+        self.official.chmod(0o444)
+
+        manager.initialize_official()
+
+        self.assertEqual(self.official.read_text(encoding="utf-8"), "input")
+        self.official.write_text("still writable", encoding="utf-8")
 
     def test_scratch_path_generation_and_clone(self) -> None:
         manager = CheckpointManager(
