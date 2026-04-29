@@ -219,7 +219,7 @@ Any shape change here must be mirrored in:
 - `VivadoSession.save_checkpoint(dcp_path)` emits `save_checkpoint -force <path>`.
 - `VivadoSession.query_contest_clock(clock_name)` sources `tcl/contest_clock.tcl` and parses exactly one `FPL26_CONTEST_CLOCK ...` line.
 - `VivadoSession.run_fast_gate()` sources `tcl/fast_gate.tcl` and parses exactly one `FPL26_FAST_GATE ...` line.
-- `tcl/contest_clock.tcl` exposes `fpl26_query_contest_clock clock_name` and returns `schema_version`, `clock_name`, `period_ns`, `wns_ns`, `fmax_mhz`, and `path_group`.
+- `tcl/contest_clock.tcl` exposes `fpl26_query_contest_clock clock_name`, requires at least one matching contest clock, allows multiple matching contest clocks, scopes setup timing to that matching clock collection, and returns `schema_version`, `clock_name`, `clock_count`, `period_ns`, `wns_ns`, `fmax_mhz`, and `path_group`. `period_ns` comes from the selected timing path `REQUIREMENT` to avoid ambiguity when the matching contest-clock collection has more than one clock object.
 - `tcl/fast_gate.tcl` exposes `fpl26_fast_gate` and returns `schema_version`, `route_ok`, `hold_ok`, `pulse_width_ok`, `hold_wns_ns`, and `pulse_width_violations`.
 - `ContestClockMetrics.fmax_mhz` is validated in Python as `1000.0 / (period_ns - wns_ns)`.
 
