@@ -9,6 +9,7 @@ description = "Deterministic baseline harness for the FPL 2026 FPGA backend opti
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
+  "jsonschema>=4.0",
   "PyYAML>=6.0",
 ]
 

@@ -50,7 +50,7 @@ Known/expected baseline state:
 | `pyproject.toml` | Python packaging | P1 | planned present | medium | Python toolchain; created in P1 seam 1 |
 | `README.md` | user-facing project doc | P1 | planned present | medium | human-facing integration doc; created in P1 seam 1 |
 | `configs/` | config directory | P1 | planned present | high | policy/config boundary; `default.yaml` created in P1 seam 1 |
-| `schemas/` | JSON schema directory | P1 | planned absent | high | schema boundary |
+| `schemas/` | JSON schema directory | P1 | planned present | high | schema boundary; `candidate_result.schema.json` created in P1 seam 4 |
 | `src/fpl26_agent/` | Python runtime root | P1 | planned present | high | control-plane root; seam 1 entry/config/utils only |
 | `java/rw_worker/` | Java worker root | P2 | planned absent | high | Python↔Java boundary |
 | `tcl/` | Vivado Tcl helpers | P1 | planned absent | high | Python↔Tcl boundary |
@@ -89,11 +89,11 @@ These files support repository setup and benchmark hygiene. They are not optimiz
 | `schemas/policy_request.schema.json` | LLM request schema | P9 | P9 | high | schema | planned absent |
 | `schemas/policy_response.schema.json` | LLM response schema | P9 | P9 | high | schema | planned absent |
 | `schemas/feature_snapshot.schema.json` | feature snapshot schema | P3 | P3 | high | schema | planned absent |
-| `schemas/candidate_result.schema.json` | candidate result schema | P1 | P4 | high | schema | planned absent |
+| `schemas/candidate_result.schema.json` | candidate result schema | P1 | P4 | high | schema | planned present |
 | `schemas/equivalence_result.schema.json` | equivalence result schema | P4 | P4 | high | schema | planned absent |
 | `src/fpl26_agent/main.py` | CLI entry point | P1 | P1 | medium | no | planned present |
 | `src/fpl26_agent/config.py` | config load/validation helpers | P1 | P2, P3 | medium | config | planned present |
-| `src/fpl26_agent/types.py` | shared dataclasses/enums | P1 | P2, P3, P4 | high | schema/DTO | planned absent |
+| `src/fpl26_agent/types.py` | shared dataclasses/enums | P1 | P2, P3, P4 | high | schema/DTO | planned present |
 | `src/fpl26_agent/controller.py` | orchestration loop | P1 | P2, P4, P5, P6, P8, P9, P10 | high | multi-boundary | planned present |
 | `src/fpl26_agent/sessions/vivado_session.py` | persistent Vivado wrapper | P1 | P4, P5 | high | external-tool | planned present |
 | `src/fpl26_agent/sessions/rw_worker_client.py` | Python client for RW worker | P2 | P3 | high | Python↔Java | planned absent |
@@ -126,7 +126,7 @@ These files support repository setup and benchmark hygiene. They are not optimiz
 | `src/fpl26_agent/validation/fast_gate.py` | quick reject gate | P4 | P4 | high | checkpoint/equiv | planned absent |
 | `src/fpl26_agent/validation/promotion_gate.py` | final promotion gate | P4 | P5, P6 | high | checkpoint/equiv | planned absent |
 | `src/fpl26_agent/validation/checkpoint_manager.py` | official/scratch ownership | P1 | P2, P4 | high | filesystem/tools | planned present |
-| `src/fpl26_agent/validation/equivalence.py` | equivalence subsystem | P1 | P4, P5, P6, P7 | high | schema/validation | planned absent |
+| `src/fpl26_agent/validation/equivalence.py` | equivalence subsystem | P1 | P4, P5, P6, P7 | high | schema/validation | planned present |
 | `src/fpl26_agent/history/action_history.py` | action-memory store | P8 | P8 | medium | no | planned absent |
 | `src/fpl26_agent/history/candidate_store.py` | candidate result store | P4 | P6, P8 | medium | no | planned absent |
 | `src/fpl26_agent/history/regression_log.py` | regression/failure log | P4 | P8 | medium | no | planned absent |
@@ -153,7 +153,7 @@ These files support repository setup and benchmark hygiene. They are not optimiz
 | `tcl/route_presets.tcl` | route directive wrapper | P5 | P5 | high | Python↔Tcl | planned absent |
 | `tests/unit/` | unit tests | P1 | P1–P10 | medium | no | planned present |
 | `tests/integration/` | integration tests | P1 | P1–P10 | medium | multi-boundary | planned present |
-| `tests/golden/` | golden/schema/fingerprint tests | P4 | P4–P10 | medium | schema/validation | planned absent |
+| `tests/golden/` | golden/schema/fingerprint tests | P1 | P4–P10 | medium | schema/validation | planned present for P1 candidate schema coverage |
 | `tests/benchmarks/` | benchmark qualification | P8 | P8–P10 | high | benchmark/runtime | planned absent |
 
 ## High-risk files from the start

@@ -186,6 +186,15 @@ Relative paths in `configs/default.yaml` are resolved against the repository roo
 - `PolicyDecision`
 - `EquivalenceResult` (introduced concretely in P4)
 
+### P1 seam 4 concrete `CandidateResult`
+- Owner: `src/fpl26_agent/types.py`
+- Schema mirror: `schemas/candidate_result.schema.json`
+- Schema version: `1`
+- Baseline factory: `CandidateResult.baseline(...)` records candidate ID `baseline`, authoritative checkpoint path, contest-clock metrics, fast-gate result, baseline outcome, and explicit equivalence fields.
+- Required equivalence fields in serialized output: `equivalence_required`, `equivalence_mode`, `equivalence_ok`, `equivalence_outcome`, and `equivalence_artifact_path`.
+- Required rollback provenance field in serialized output: `rollback_source`.
+- P1 baseline rows set `equivalence_required=false`, `equivalence_mode=NOT_RUN`, `equivalence_ok=null`, and `equivalence_outcome=NOT_RUN`; later candidates must not omit these fields.
+
 ### Synchronization rule
 Any shape change here must be mirrored in:
 - relevant JSON schema(s)
@@ -342,6 +351,13 @@ The exact local transport mechanism is not fixed yet. It must remain local, pers
 - verdict
 - artifact path
 - failure reason code
+
+### P1 seam 4 concrete placeholder API
+- `validation/equivalence.py` exposes placeholder result constructors only: `not_run()`, `physical_only_required()`, and `certificate_required()`.
+- `NOT_RUN` is valid only when no equivalence check is required, such as the baseline candidate.
+- `PHYSICAL_ONLY_REQUIRED` marks future physical-only actions that must use `EXACT_LOGICAL_HASH` before promotion.
+- `CERTIFICATE_REQUIRED` marks future topology-changing actions that must provide a recipe certificate before promotion.
+- P1 does not implement logical fingerprinting or certificate validation; those remain Phase 4+ responsibilities.
 
 ### Stable promotion rule
 Legality, hold, pulse width, contest-clock gain, and equivalence are all mandatory. Improvement without equivalence is still failure.

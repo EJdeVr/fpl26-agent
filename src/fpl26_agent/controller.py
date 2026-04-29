@@ -8,6 +8,7 @@ from fpl26_agent.config import AgentConfig
 from fpl26_agent.metrics.contest_clock import ContestClockMetrics
 from fpl26_agent.metrics.route_status import FastGateResult
 from fpl26_agent.sessions.vivado_session import VivadoSession
+from fpl26_agent.types import CandidateResult
 from fpl26_agent.validation.checkpoint_manager import (
     CheckpointManager,
     CheckpointProvenance,
@@ -20,6 +21,13 @@ class BaselineRunResult:
     initialization: CheckpointProvenance
     contest_metrics: ContestClockMetrics
     fast_gate: FastGateResult
+
+    def to_candidate_result(self) -> CandidateResult:
+        return CandidateResult.baseline(
+            checkpoint_path=self.official_output,
+            contest_clock=self.contest_metrics,
+            fast_gate=self.fast_gate,
+        )
 
 
 SessionFactory = Callable[[], object]

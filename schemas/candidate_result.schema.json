@@ -1,0 +1,75 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://fpl26-agent.local/schemas/candidate_result.schema.json",
+  "title": "FPL26 CandidateResult",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "candidate_id",
+    "checkpoint_path",
+    "contest_clock",
+    "fast_gate",
+    "outcome",
+    "promoted",
+    "rejection_reason",
+    "rollback_source",
+    "equivalence_required",
+    "equivalence_mode",
+    "equivalence_ok",
+    "equivalence_outcome",
+    "equivalence_artifact_path"
+  ],
+  "properties": {
+    "schema_version": { "const": 1 },
+    "candidate_id": { "type": "string", "minLength": 1 },
+    "checkpoint_path": { "type": "string", "minLength": 1 },
+    "contest_clock": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["clock_name", "period_ns", "wns_ns", "fmax_mhz", "path_group"],
+      "properties": {
+        "clock_name": { "type": "string", "minLength": 1 },
+        "period_ns": { "type": "number" },
+        "wns_ns": { "type": "number" },
+        "fmax_mhz": { "type": "number" },
+        "path_group": { "type": ["string", "null"] }
+      }
+    },
+    "fast_gate": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "route_ok",
+        "hold_ok",
+        "pulse_width_ok",
+        "hold_wns_ns",
+        "pulse_width_violations",
+        "ok"
+      ],
+      "properties": {
+        "route_ok": { "type": "boolean" },
+        "hold_ok": { "type": "boolean" },
+        "pulse_width_ok": { "type": "boolean" },
+        "hold_wns_ns": { "type": ["number", "null"] },
+        "pulse_width_violations": { "type": ["integer", "null"], "minimum": 0 },
+        "ok": { "type": "boolean" }
+      }
+    },
+    "outcome": {
+      "enum": ["BASELINE", "PROMOTED", "REJECTED", "ROLLED_BACK"]
+    },
+    "promoted": { "type": "boolean" },
+    "rejection_reason": { "type": ["string", "null"] },
+    "rollback_source": { "type": ["string", "null"] },
+    "equivalence_required": { "type": "boolean" },
+    "equivalence_mode": {
+      "enum": ["NOT_RUN", "EXACT_LOGICAL_HASH", "RECIPE_CERTIFICATE"]
+    },
+    "equivalence_ok": { "type": ["boolean", "null"] },
+    "equivalence_outcome": {
+      "enum": ["NOT_RUN", "PHYSICAL_ONLY_REQUIRED", "CERTIFICATE_REQUIRED"]
+    },
+    "equivalence_artifact_path": { "type": ["string", "null"] }
+  }
+}
