@@ -94,7 +94,7 @@ These files support repository setup and benchmark hygiene. They are not optimiz
 | `src/fpl26_agent/main.py` | CLI entry point | P1 | P1 | medium | no | planned present |
 | `src/fpl26_agent/config.py` | config load/validation helpers | P1 | P2, P3 | medium | config | planned present |
 | `src/fpl26_agent/types.py` | shared dataclasses/enums | P1 | P2, P3, P4 | high | schema/DTO | planned absent |
-| `src/fpl26_agent/controller.py` | orchestration loop | P1 | P2, P4, P5, P6, P8, P9, P10 | high | multi-boundary | planned absent |
+| `src/fpl26_agent/controller.py` | orchestration loop | P1 | P2, P4, P5, P6, P8, P9, P10 | high | multi-boundary | planned present |
 | `src/fpl26_agent/sessions/vivado_session.py` | persistent Vivado wrapper | P1 | P4, P5 | high | external-tool | planned present |
 | `src/fpl26_agent/sessions/rw_worker_client.py` | Python client for RW worker | P2 | P3 | high | Python↔Java | planned absent |
 | `src/fpl26_agent/sessions/llm_client.py` | OpenRouter client wrapper | P9 | P9 | high | external service/schema | planned absent |
@@ -125,7 +125,7 @@ These files support repository setup and benchmark hygiene. They are not optimiz
 | `src/fpl26_agent/recipes/clock_opt.py` | specialist clock optimization wrapper | P10 | P10 | high | Tcl/Vivado | planned absent |
 | `src/fpl26_agent/validation/fast_gate.py` | quick reject gate | P4 | P4 | high | checkpoint/equiv | planned absent |
 | `src/fpl26_agent/validation/promotion_gate.py` | final promotion gate | P4 | P5, P6 | high | checkpoint/equiv | planned absent |
-| `src/fpl26_agent/validation/checkpoint_manager.py` | official/scratch ownership | P1 | P2, P4 | high | filesystem/tools | planned absent |
+| `src/fpl26_agent/validation/checkpoint_manager.py` | official/scratch ownership | P1 | P2, P4 | high | filesystem/tools | planned present |
 | `src/fpl26_agent/validation/equivalence.py` | equivalence subsystem | P1 | P4, P5, P6, P7 | high | schema/validation | planned absent |
 | `src/fpl26_agent/history/action_history.py` | action-memory store | P8 | P8 | medium | no | planned absent |
 | `src/fpl26_agent/history/candidate_store.py` | candidate result store | P4 | P6, P8 | medium | no | planned absent |

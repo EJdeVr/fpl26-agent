@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Sequence
 
 from fpl26_agent.config import load_config, resolve_path
+from fpl26_agent.controller import SessionFactory, run_baseline_harness
 from fpl26_agent.utils.logging import configure_logging
 
 
@@ -46,7 +47,11 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def run_optimizer(argv: Sequence[str] | None = None) -> int:
+def run_optimizer(
+    argv: Sequence[str] | None = None,
+    *,
+    vivado_session_factory: SessionFactory | None = None,
+) -> int:
     args = build_parser().parse_args(argv)
     config = load_config(args.config)
     log_level = args.log_level or config.logging.level
@@ -69,6 +74,16 @@ def run_optimizer(argv: Sequence[str] | None = None) -> int:
     LOGGER.info("input_dcp=%s", input_dcp)
     LOGGER.info("output_dcp=%s", output_dcp)
     LOGGER.info("contest_clock=%s", contest_clock)
+    result = run_baseline_harness(
+        input_dcp=input_dcp,
+        output_dcp=output_dcp,
+        contest_clock=contest_clock,
+        config=config,
+        vivado_session_factory=vivado_session_factory,
+    )
+    LOGGER.info("official_output=%s", result.official_output)
+    LOGGER.info("contest_fmax_mhz=%.6f", result.contest_metrics.fmax_mhz)
+    LOGGER.info("fast_gate_ok=%s", result.fast_gate.ok)
     LOGGER.info("startup_complete")
     return 0
 

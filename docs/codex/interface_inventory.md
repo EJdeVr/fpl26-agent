@@ -50,6 +50,9 @@ A boundary is not “done” when code compiles. It is done when all mirrors agr
 - canonicalize accepted input to `official_output.dcp`
 - exit with deterministic status code and logging
 
+### P1 seam 3 concrete process behavior
+- `run_optimizer()` validates paths, initializes the official output checkpoint, opens that official output in Vivado, queries contest-clock metrics, runs the fast gate, logs the baseline outcome, and exits without running optimization recipes.
+
 ### Open shape questions
 - whether benchmark ID is explicit input or derived from input path
 - exact artifact-root path conventions
@@ -76,6 +79,15 @@ A boundary is not “done” when code compiles. It is done when all mirrors agr
 - Vivado repairs and validates only scratch
 - rejection reloads both engines from `official_output.dcp`
 - promotion overwrites `official_output.dcp` and reloads both engines from the promoted checkpoint
+
+### P1 seam 3 concrete filesystem/checkpoint contract
+- The CLI `--output-dcp` path is the authoritative official output path for the current run.
+- Startup initialization copies `--input-dcp` to `--output-dcp`; the original input path and official output path must be different.
+- `CheckpointManager.scratch_path(iteration)` produces `<scratch_root>/<scratch_prefix><iteration>.dcp`.
+- `CheckpointManager.create_scratch(iteration)` clones the current official output into that scratch path.
+- `CheckpointManager.promote(candidate_dcp, vivado_session)` overwrites the official output from the candidate and immediately reloads the official output in Vivado.
+- `CheckpointManager.rollback(vivado_session)` leaves the official output untouched and immediately reloads it in Vivado.
+- P1 has no RapidWright engine; synchronized RapidWright reload joins this contract in P2.
 
 ### Interface owner
 - `src/fpl26_agent/validation/checkpoint_manager.py`

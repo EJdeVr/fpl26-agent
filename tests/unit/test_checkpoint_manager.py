@@ -1,0 +1,109 @@
+from __future__ import annotations
+
+import shutil
+import unittest
+from pathlib import Path
+
+from fpl26_agent.config import repo_root
+from fpl26_agent.validation.checkpoint_manager import CheckpointManager
+
+
+WORK = repo_root() / "tests" / "integration" / "work"
+
+
+class RecordingSession:
+    def __init__(self) -> None:
+        self.opened: list[Path] = []
+
+    def open_checkpoint(self, dcp_path: str | Path) -> None:
+        self.opened.append(Path(dcp_path).resolve())
+
+
+class CheckpointManagerTests(unittest.TestCase):
+    def setUp(self) -> None:
+        WORK.mkdir(exist_ok=True)
+        for path in WORK.glob("*"):
+            if path.name != ".gitkeep":
+                if path.is_dir():
+                    shutil.rmtree(path)
+                else:
+                    path.unlink()
+        self.input_dcp = WORK / "input.dcp"
+        self.official = WORK / "official_output.dcp"
+        self.scratch_root = WORK / "scratch"
+        self.input_dcp.write_text("input", encoding="utf-8")
+
+    def test_initialize_official_copies_input_without_mutating_input(self) -> None:
+        manager = CheckpointManager(
+            input_dcp=self.input_dcp,
+            official_output=self.official,
+            scratch_root=self.scratch_root,
+        )
+
+        provenance = manager.initialize_official()
+
+        self.assertEqual(provenance.action, "initialize")
+        self.assertEqual(self.input_dcp.read_text(encoding="utf-8"), "input")
+        self.assertEqual(self.official.read_text(encoding="utf-8"), "input")
+
+    def test_scratch_path_generation_and_clone(self) -> None:
+        manager = CheckpointManager(
+            input_dcp=self.input_dcp,
+            official_output=self.official,
+            scratch_root=self.scratch_root,
+            scratch_prefix="scratch_",
+        )
+        manager.initialize_official()
+
+        scratch = manager.create_scratch(3)
+
+        self.assertEqual(scratch.path, (self.scratch_root / "scratch_3.dcp").resolve())
+        self.assertEqual(scratch.path.read_text(encoding="utf-8"), "input")
+
+    def test_promote_overwrites_official_and_reloads_session(self) -> None:
+        manager = CheckpointManager(
+            input_dcp=self.input_dcp,
+            official_output=self.official,
+            scratch_root=self.scratch_root,
+        )
+        manager.initialize_official()
+        scratch = manager.create_scratch(0)
+        scratch.path.write_text("candidate", encoding="utf-8")
+        session = RecordingSession()
+
+        provenance = manager.promote(scratch.path, session)
+
+        self.assertEqual(provenance.action, "promote")
+        self.assertEqual(self.official.read_text(encoding="utf-8"), "candidate")
+        self.assertEqual(session.opened, [self.official.resolve()])
+
+    def test_rollback_reloads_official_without_copying_scratch(self) -> None:
+        manager = CheckpointManager(
+            input_dcp=self.input_dcp,
+            official_output=self.official,
+            scratch_root=self.scratch_root,
+        )
+        manager.initialize_official()
+        scratch = manager.create_scratch(0)
+        scratch.path.write_text("rejected", encoding="utf-8")
+        session = RecordingSession()
+
+        provenance = manager.rollback(session)
+
+        self.assertEqual(provenance.action, "rollback")
+        self.assertEqual(self.official.read_text(encoding="utf-8"), "input")
+        self.assertEqual(session.opened, [self.official.resolve()])
+
+    def test_input_and_official_paths_must_differ(self) -> None:
+        manager = CheckpointManager(
+            input_dcp=self.input_dcp,
+            official_output=self.input_dcp,
+            scratch_root=self.scratch_root,
+        )
+
+        with self.assertRaises(ValueError):
+            manager.initialize_official()
+
+
+if __name__ == "__main__":
+    unittest.main()

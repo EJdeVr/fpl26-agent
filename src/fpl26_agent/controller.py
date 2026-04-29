@@ -1,0 +1,64 @@
+from __future__ import annotations
+
+from collections.abc import Callable
+from dataclasses import dataclass
+from pathlib import Path
+
+from fpl26_agent.config import AgentConfig
+from fpl26_agent.metrics.contest_clock import ContestClockMetrics
+from fpl26_agent.metrics.route_status import FastGateResult
+from fpl26_agent.sessions.vivado_session import VivadoSession
+from fpl26_agent.validation.checkpoint_manager import (
+    CheckpointManager,
+    CheckpointProvenance,
+)
+
+
+@dataclass(frozen=True)
+class BaselineRunResult:
+    official_output: Path
+    initialization: CheckpointProvenance
+    contest_metrics: ContestClockMetrics
+    fast_gate: FastGateResult
+
+
+SessionFactory = Callable[[], object]
+
+
+def build_vivado_session(config: AgentConfig) -> VivadoSession:
+    return VivadoSession(
+        executable=config.vivado.executable,
+        command_timeout_sec=config.vivado.command_timeout_sec,
+        startup_timeout_sec=config.vivado.startup_timeout_sec,
+        project_root=config.repo_root,
+    )
+
+
+def run_baseline_harness(
+    *,
+    input_dcp: str | Path,
+    output_dcp: str | Path,
+    contest_clock: str,
+    config: AgentConfig,
+    vivado_session_factory: SessionFactory | None = None,
+) -> BaselineRunResult:
+    manager = CheckpointManager(
+        input_dcp=input_dcp,
+        official_output=output_dcp,
+        scratch_root=config.paths.scratch_root,
+        scratch_prefix=config.paths.scratch_prefix,
+    )
+    initialization = manager.initialize_official()
+    factory = vivado_session_factory or (lambda: build_vivado_session(config))
+    session = factory()
+    with session:
+        session.open_checkpoint(manager.official_output)
+        contest_metrics = session.query_contest_clock(contest_clock)
+        fast_gate = session.run_fast_gate()
+
+    return BaselineRunResult(
+        official_output=manager.official_output,
+        initialization=initialization,
+        contest_metrics=contest_metrics,
+        fast_gate=fast_gate,
+    )

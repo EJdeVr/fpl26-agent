@@ -7,7 +7,11 @@ for raw_line in sys.stdin:
     line = raw_line.strip()
     if line == "exit":
         break
-    if "fpl26_query_contest_clock" in line:
+    if line.startswith("open_checkpoint "):
+        pass
+    elif line.startswith("save_checkpoint "):
+        pass
+    elif "fpl26_query_contest_clock" in line:
         print(
             "FPL26_CONTEST_CLOCK schema_version=1 clock_name=clk_fpl26contest "
             "period_ns=4.000000 wns_ns=-0.250000 fmax_mhz=235.294118 "

@@ -3,6 +3,9 @@ from __future__ import annotations
 import unittest
 from pathlib import Path
 
+from fpl26_agent.metrics.contest_clock import ContestClockMetrics
+from fpl26_agent.metrics.hold_pulse import HoldPulseResult
+from fpl26_agent.metrics.route_status import FastGateResult
 from fpl26_agent.main import run_optimizer
 
 
@@ -10,8 +13,9 @@ FIXTURES = Path(__file__).parent / "fixtures"
 
 
 class MainTests(unittest.TestCase):
-    def test_run_optimizer_validates_and_exits_without_writing_output(self) -> None:
+    def test_run_optimizer_initializes_output_and_uses_session(self) -> None:
         output_dcp = FIXTURES / "official_output.dcp"
+        output_dcp.unlink(missing_ok=True)
 
         exit_code = run_optimizer(
             [
@@ -21,11 +25,13 @@ class MainTests(unittest.TestCase):
                 str(output_dcp),
                 "--contest-clock",
                 "clk_fpl26contest",
-            ]
+            ],
+            vivado_session_factory=FakeVivadoSession,
         )
 
         self.assertEqual(exit_code, 0)
-        self.assertFalse(output_dcp.exists())
+        self.assertTrue(output_dcp.exists())
+        output_dcp.unlink()
 
     def test_run_optimizer_rejects_missing_input(self) -> None:
         with self.assertRaises(FileNotFoundError):
@@ -56,3 +62,35 @@ class MainTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class FakeVivadoSession:
+    def __enter__(self) -> FakeVivadoSession:
+        return self
+
+    def __exit__(self, exc_type, exc, tb) -> None:
+        return None
+
+    def open_checkpoint(self, dcp_path: str | Path) -> None:
+        self.opened = Path(dcp_path)
+
+    def query_contest_clock(self, clock_name: str) -> ContestClockMetrics:
+        return ContestClockMetrics(
+            clock_name=clock_name,
+            period_ns=4.0,
+            wns_ns=-0.25,
+            fmax_mhz=235.294118,
+            path_group=clock_name,
+        )
+
+    def run_fast_gate(self) -> FastGateResult:
+        return FastGateResult(
+            route_ok=True,
+            hold_pulse=HoldPulseResult(
+                hold_ok=True,
+                pulse_width_ok=True,
+                hold_wns_ns=0.01,
+                pulse_width_violations=0,
+            ),
+            raw_line="fixture",
+        )
