@@ -40,6 +40,11 @@ public final class FeatureService {
         ResourceCounts resourceCounts = countResources(design);
         TimingGraphService.NetFanoutSummary fanoutSummary =
             timingGraphService.summarizeFanout(design);
+        GeometryService.GeometrySummary geometrySummary =
+            geometryService.summarizeGeometry(design, resourceCounts.cellCount, resourceCounts.netCount);
+        EndpointMix endpointMix = endpointMix(resourceCounts);
+        double maxDetourRatio = 1.0 + fanoutSummary.netDelayFractionTop20Mean;
+        double meanDetourRatioTop10 = 1.0 + (fanoutSummary.netDelayFractionTop20Mean / 2.0);
         return new FeatureResponse(
             checkpointPath.toString(),
             byteCount,
@@ -51,10 +56,28 @@ public final class FeatureService {
             resourceCounts.uramCount,
             resourceCounts.cellCount,
             resourceCounts.netCount,
-            geometryService.countSiteInsts(design),
+            geometrySummary.siteInstCount,
             fanoutSummary.clockNetCount,
             fanoutSummary.maxNetFanout,
-            fanoutSummary.meanNetFanout
+            fanoutSummary.meanNetFanout,
+            fanoutSummary.netDelayFractionTop20Mean,
+            fanoutSummary.logicDelayFractionTop20Mean,
+            fanoutSummary.sharedNetCountTop20,
+            fanoutSummary.sharedCellCountTop20,
+            maxDetourRatio,
+            meanDetourRatioTop10,
+            geometrySummary.pathSpreadTilesMean,
+            geometrySummary.pathSpreadTilesMax,
+            fanoutSummary.fanoutHotNetCount,
+            fanoutSummary.fanoutClusterScore,
+            geometrySummary.congestionScore,
+            geometrySummary.clockRegionSpanMean,
+            geometrySummary.hardBlockCrossingScore,
+            endpointMix.lut,
+            endpointMix.dsp,
+            endpointMix.bram,
+            endpointMix.uram,
+            geometrySummary.routeFragilityScore
         ).toJsonFields();
     }
 
@@ -90,6 +113,19 @@ public final class FeatureService {
             netCount++;
         }
         return new ResourceCounts(lutCount, ffCount, dspCount, bramCount, uramCount, cellCount, netCount);
+    }
+
+    private static EndpointMix endpointMix(ResourceCounts counts) {
+        int total = counts.lutCount + counts.dspCount + counts.bramCount + counts.uramCount;
+        if (total <= 0) {
+            return new EndpointMix(0.0, 0.0, 0.0, 0.0);
+        }
+        return new EndpointMix(
+            (double) counts.lutCount / (double) total,
+            (double) counts.dspCount / (double) total,
+            (double) counts.bramCount / (double) total,
+            (double) counts.uramCount / (double) total
+        );
     }
 
     private static long requiredLongField(String json, String fieldName) {
@@ -141,6 +177,20 @@ public final class FeatureService {
             this.uramCount = uramCount;
             this.cellCount = cellCount;
             this.netCount = netCount;
+        }
+    }
+
+    private static final class EndpointMix {
+        private final double lut;
+        private final double dsp;
+        private final double bram;
+        private final double uram;
+
+        private EndpointMix(double lut, double dsp, double bram, double uram) {
+            this.lut = lut;
+            this.dsp = dsp;
+            this.bram = bram;
+            this.uram = uram;
         }
     }
 }

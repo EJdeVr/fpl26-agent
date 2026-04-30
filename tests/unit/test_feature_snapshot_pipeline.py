@@ -1,0 +1,141 @@
+from __future__ import annotations
+
+import unittest
+
+from fpl26_agent.config import PolicyThresholds
+from fpl26_agent.features.snapshot import build_feature_snapshot
+from fpl26_agent.metrics.contest_clock import ContestClockMetrics
+from fpl26_agent.metrics.hold_pulse import HoldPulseResult
+from fpl26_agent.metrics.route_status import FastGateResult
+from fpl26_agent.types import Pathology
+
+
+class FeatureSnapshotPipelineTests(unittest.TestCase):
+    def test_snapshot_uses_vivado_contest_metrics_and_validates_schema(self) -> None:
+        contest = ContestClockMetrics(
+            clock_name="vivado_clk",
+            period_ns=3.0,
+            wns_ns=-0.1,
+            fmax_mhz=322.580645,
+            path_group="vivado_clk",
+        )
+        worker = worker_feature_fixture()
+        worker["contest"] = {
+            "clock_name": "rw_should_not_win",
+            "period_ns": 10.0,
+            "wns_ns": -9.0,
+            "fmax_mhz": 52.631579,
+            "path_group": "rw_should_not_win",
+        }
+
+        snapshot = build_feature_snapshot(
+            benchmark_id="fixture_a",
+            contest=contest,
+            fast_gate=fast_gate(),
+            worker_features=worker,
+            thresholds=thresholds(),
+        )
+
+        self.assertEqual(snapshot.contest.clock_name, "vivado_clk")
+        self.assertEqual(snapshot.contest.period_ns, 3.0)
+        self.assertEqual(snapshot.hold_margin_min_ns, 0.01)
+        self.assertEqual(snapshot.pathology_guess, Pathology.SHARED_FANOUT)
+
+    def test_two_benchmark_like_fixtures_build_distinct_valid_snapshots(self) -> None:
+        first = build_feature_snapshot(
+            benchmark_id="fixture_small",
+            contest=contest(),
+            fast_gate=fast_gate(),
+            worker_features=worker_feature_fixture(lut_count=10, ff_count=20),
+            thresholds=thresholds(),
+        )
+        second = build_feature_snapshot(
+            benchmark_id="fixture_medium",
+            contest=contest(),
+            fast_gate=fast_gate(),
+            worker_features=worker_feature_fixture(lut_count=80_000, ff_count=80_000),
+            thresholds=thresholds(),
+        )
+
+        self.assertNotEqual(first.design_scale, second.design_scale)
+        self.assertEqual(first.benchmark_id, "fixture_small")
+        self.assertEqual(second.benchmark_id, "fixture_medium")
+
+
+def contest() -> ContestClockMetrics:
+    return ContestClockMetrics(
+        clock_name="clk_fpl26contest",
+        period_ns=4.0,
+        wns_ns=-0.25,
+        fmax_mhz=235.294118,
+        path_group="clk_fpl26contest",
+    )
+
+
+def fast_gate() -> FastGateResult:
+    return FastGateResult(
+        route_ok=True,
+        hold_pulse=HoldPulseResult(
+            hold_ok=True,
+            pulse_width_ok=True,
+            hold_wns_ns=0.01,
+            pulse_width_violations=0,
+        ),
+        raw_line="fixture",
+    )
+
+
+def thresholds() -> PolicyThresholds:
+    return PolicyThresholds(
+        shared_net_count_top20_min=3,
+        fanout_cluster_score_min=0.65,
+        routing_dominated_net_delay_fraction_min=0.65,
+        detour_ratio_min=2.0,
+        moderate_spread_tiles_mean_max=60,
+        near_zero_wns_abs_ns_max=0.05,
+        strong_hold_margin_ns_min=0.15,
+        weak_pathology_confidence_max=0.70,
+        llm_action_score_margin_max=0.08,
+        llm_disable_time_remaining_sec=600,
+    )
+
+
+def worker_feature_fixture(**overrides):
+    values = {
+        "schema_version": 1,
+        "checkpoint_path": "fixture.dcp",
+        "checkpoint_byte_count": 1,
+        "checkpoint_sha256": "a" * 64,
+        "lut_count": 10,
+        "ff_count": 20,
+        "dsp_count": 1,
+        "bram_count": 2,
+        "uram_count": 0,
+        "cell_count": 33,
+        "net_count": 44,
+        "site_inst_count": 5,
+        "clock_net_count": 1,
+        "max_net_fanout": 7,
+        "mean_net_fanout": 1.25,
+        "net_delay_fraction_top20_mean": 0.6,
+        "logic_delay_fraction_top20_mean": 0.4,
+        "shared_net_count_top20": 3,
+        "shared_cell_count_top20": 1,
+        "max_detour_ratio": 1.5,
+        "mean_detour_ratio_top10": 1.2,
+        "path_spread_tiles_mean": 10.0,
+        "path_spread_tiles_max": 20.0,
+        "fanout_hot_net_count": 1,
+        "fanout_cluster_score": 0.7,
+        "congestion_score": 0.2,
+        "clock_region_span_mean": 1.0,
+        "hard_block_crossing_score": 0.0,
+        "block_endpoint_mix": {"lut": 1.0},
+        "route_fragility_score": 0.3,
+    }
+    values.update(overrides)
+    return values
+
+
+if __name__ == "__main__":
+    unittest.main()

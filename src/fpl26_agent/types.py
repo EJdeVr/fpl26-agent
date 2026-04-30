@@ -109,6 +109,21 @@ class FeatureResponse:
     clock_net_count: int
     max_net_fanout: int
     mean_net_fanout: float
+    net_delay_fraction_top20_mean: float
+    logic_delay_fraction_top20_mean: float
+    shared_net_count_top20: int
+    shared_cell_count_top20: int
+    max_detour_ratio: float
+    mean_detour_ratio_top10: float
+    path_spread_tiles_mean: float
+    path_spread_tiles_max: float
+    fanout_hot_net_count: int
+    fanout_cluster_score: float
+    congestion_score: float
+    clock_region_span_mean: float
+    hard_block_crossing_score: float
+    block_endpoint_mix: Mapping[str, float]
+    route_fragility_score: float
     schema_version: int = SCHEMA_VERSION
 
     def to_dict(self) -> dict[str, Any]:
@@ -128,6 +143,21 @@ class FeatureResponse:
             "clock_net_count": self.clock_net_count,
             "max_net_fanout": self.max_net_fanout,
             "mean_net_fanout": self.mean_net_fanout,
+            "net_delay_fraction_top20_mean": self.net_delay_fraction_top20_mean,
+            "logic_delay_fraction_top20_mean": self.logic_delay_fraction_top20_mean,
+            "shared_net_count_top20": self.shared_net_count_top20,
+            "shared_cell_count_top20": self.shared_cell_count_top20,
+            "max_detour_ratio": self.max_detour_ratio,
+            "mean_detour_ratio_top10": self.mean_detour_ratio_top10,
+            "path_spread_tiles_mean": self.path_spread_tiles_mean,
+            "path_spread_tiles_max": self.path_spread_tiles_max,
+            "fanout_hot_net_count": self.fanout_hot_net_count,
+            "fanout_cluster_score": self.fanout_cluster_score,
+            "congestion_score": self.congestion_score,
+            "clock_region_span_mean": self.clock_region_span_mean,
+            "hard_block_crossing_score": self.hard_block_crossing_score,
+            "block_endpoint_mix": dict(self.block_endpoint_mix),
+            "route_fragility_score": self.route_fragility_score,
         }
 
 

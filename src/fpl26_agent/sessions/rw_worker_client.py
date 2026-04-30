@@ -306,8 +306,24 @@ def validate_feature_response(result: Mapping[str, Any], checkpoint: CheckpointI
         "site_inst_count",
         "clock_net_count",
         "max_net_fanout",
+        "shared_net_count_top20",
+        "shared_cell_count_top20",
+        "fanout_hot_net_count",
     )
-    required_numbers = ("mean_net_fanout",)
+    required_numbers = (
+        "mean_net_fanout",
+        "net_delay_fraction_top20_mean",
+        "logic_delay_fraction_top20_mean",
+        "max_detour_ratio",
+        "mean_detour_ratio_top10",
+        "path_spread_tiles_mean",
+        "path_spread_tiles_max",
+        "fanout_cluster_score",
+        "congestion_score",
+        "clock_region_span_mean",
+        "hard_block_crossing_score",
+        "route_fragility_score",
+    )
     required_strings = ("checkpoint_path", "checkpoint_sha256")
     for key in required_ints:
         value = result.get(key)
@@ -343,3 +359,11 @@ def validate_feature_response(result: Mapping[str, Any], checkpoint: CheckpointI
         raise RwWorkerClientError("Feature response checkpoint_byte_count mismatch")
     if result["checkpoint_sha256"] != checkpoint.sha256:
         raise RwWorkerClientError("Feature response checkpoint_sha256 mismatch")
+    block_mix = result.get("block_endpoint_mix")
+    if not isinstance(block_mix, Mapping):
+        raise RwWorkerClientError("Feature response field 'block_endpoint_mix' must be a mapping")
+    for key, value in block_mix.items():
+        if not isinstance(key, str) or not key:
+            raise RwWorkerClientError("Feature response block_endpoint_mix keys must be non-empty strings")
+        if not isinstance(value, (int, float)) or isinstance(value, bool) or value < 0:
+            raise RwWorkerClientError("Feature response block_endpoint_mix values must be non-negative numbers")

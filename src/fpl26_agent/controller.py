@@ -5,11 +5,12 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from fpl26_agent.config import AgentConfig
+from fpl26_agent.features.snapshot import build_feature_snapshot
 from fpl26_agent.metrics.contest_clock import ContestClockMetrics
 from fpl26_agent.metrics.route_status import FastGateResult
 from fpl26_agent.sessions.rw_worker_client import RwWorkerClient
 from fpl26_agent.sessions.vivado_session import VivadoSession
-from fpl26_agent.types import CandidateResult
+from fpl26_agent.types import CandidateResult, FeatureSnapshot
 from fpl26_agent.validation.checkpoint_manager import (
     CheckpointManager,
     CheckpointProvenance,
@@ -22,6 +23,7 @@ class BaselineRunResult:
     initialization: CheckpointProvenance
     contest_metrics: ContestClockMetrics
     fast_gate: FastGateResult
+    feature_snapshot: FeatureSnapshot
 
     def to_candidate_result(self) -> CandidateResult:
         return CandidateResult.baseline(
@@ -79,13 +81,22 @@ def run_baseline_harness(
     with session:
         rw_worker = rw_factory()
         with rw_worker:
-            manager.reload_engines(session, rw_worker, action="initialize")
+            reload_provenance = manager.reload_engines(session, rw_worker, action="initialize")
+            worker_features = rw_worker.get_feature_snapshot(reload_provenance.checkpoint).result
         contest_metrics = session.query_contest_clock(contest_clock)
         fast_gate = session.run_fast_gate()
+        feature_snapshot = build_feature_snapshot(
+            benchmark_id=Path(input_dcp).stem,
+            contest=contest_metrics,
+            fast_gate=fast_gate,
+            worker_features=worker_features,
+            thresholds=config.policy,
+        )
 
     return BaselineRunResult(
         official_output=manager.official_output,
         initialization=initialization,
         contest_metrics=contest_metrics,
         fast_gate=fast_gate,
+        feature_snapshot=feature_snapshot,
     )

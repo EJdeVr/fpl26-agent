@@ -34,6 +34,7 @@ Known/expected baseline state:
 | `AGENTS.md` | durable repo guidance | P0 | planned present | high | root auto-loaded guidance |
 | `docs/setup/phase0_windows.md` | setup guide | P0 | planned present | low | human-facing Phase 0 checks and benchmark convention |
 | `docs/sources/README.md` | source-caveat guide | P0 | planned present | medium | explains sources are context, not ground truth |
+| `docs/codex/README.md` | repo memory routing map | P0 | planned present | low | minimum context guide for agents |
 | `docs/codex/repo_map.md` | repo memory | P0 | planned present | medium | planning baseline |
 | `docs/codex/module_ownership.md` | repo memory | P0 | planned present | medium | ownership baseline |
 | `docs/codex/dependency_map.md` | repo memory | P0 | planned present | high | risky seams baseline |
@@ -56,9 +57,6 @@ Known/expected baseline state:
 | `tcl/` | Vivado Tcl helpers | P1 | planned absent | high | Python↔Tcl boundary |
 | `tests/` | test root | P1 | planned present | medium | unit tests created in P1 seam 1 |
 
-## Planned file inventory
-The table below is the authoritative starting map for planned runtime files. “Boundary” marks whether the file participates directly in a cross-language, schema, external-tool, or checkpoint/equivalence seam.
-
 ## Phase 0 support inventory
 These files support repository setup and benchmark hygiene. They are not optimizer runtime files.
 
@@ -78,6 +76,9 @@ These files support repository setup and benchmark hygiene. They are not optimiz
 | `C:\THESIS\fpl26-benchmarks\Input\archives\` | downloaded benchmark archive storage | present outside repo | archive and official `.md5` live here |
 | `docs/setup/phase0_windows.md` | setup and path convention | planned present | resolves Phase 0 benchmark placement convention |
 | `docs/sources/README.md` | source material caveats | planned present | prevents treating derived/source docs as authoritative tool truth |
+
+## Planned runtime file inventory
+The table below is the authoritative starting map for planned runtime files. “Boundary” marks whether the file participates directly in a cross-language, schema, external-tool, or checkpoint/equivalence seam.
 
 | Path | Module / purpose | Create | Expected edit phases | Risk | Boundary | Baseline status |
 |---|---|---:|---|---|---|---|
@@ -109,6 +110,7 @@ These files support repository setup and benchmark hygiene. They are not optimiz
 | `src/fpl26_agent/features/geometry.py` | geometry scoring and donor-site logic | P3 | P7 | high | Python↔Java | planned present; P3 seam 3 analysis only |
 | `src/fpl26_agent/features/congestion.py` | congestion/fragility proxies | P3 | P3 | medium | Python↔Java | planned present; P3 seam 3 |
 | `src/fpl26_agent/features/pathology_classifier.py` | deterministic pathology labeler | P3 | P3 | medium | no | planned present; P3 seam 3 |
+| `src/fpl26_agent/features/snapshot.py` | final FeatureSnapshot assembly and schema validation | P3 | P3 | high | schema/Python↔Java/Vivado | planned present; P3 QA hardening |
 | `src/fpl26_agent/policy/rules.py` | deterministic action admission/rules | P4 | P5, P6, P7, P8, P10 | high | config/actions | planned absent |
 | `src/fpl26_agent/policy/bandit.py` | contextual bandit/lightweight ranker | P8 | P8 | medium | no | planned absent |
 | `src/fpl26_agent/policy/llm_policy.py` | bounded LLM arbitration | P9 | P10 | high | schema/runtime LLM | planned absent |
@@ -138,8 +140,8 @@ These files support repository setup and benchmark hygiene. They are not optimiz
 | `java/rw_worker/src/main/java/com/fpl26/rw/DcpStore.java` | loaded-design ownership | P2 | P2 | high | checkpoint | planned present; P2 seam 2 resident RapidWright `Design` |
 | `java/rw_worker/src/main/java/com/fpl26/rw/FeatureService.java` | feature extraction service | P2 | P3 | high | Python↔Java | planned present; P3 seam 2 worker subset |
 | `java/rw_worker/src/main/java/com/fpl26/rw/EditService.java` | bounded ECO application | P2 | P6, P7 | high | Python↔Java/equiv | planned present; P2 seam 4 shell only |
-| `java/rw_worker/src/main/java/com/fpl26/rw/GeometryService.java` | site search/region scoring | P2 | P3, P7 | high | Python↔Java | planned present; P3 seam 2 site-inst counting only |
-| `java/rw_worker/src/main/java/com/fpl26/rw/TimingGraphService.java` | path-family approximation | P3 | P3 | medium | Python↔Java | planned present; P3 seam 2 fanout summary only |
+| `java/rw_worker/src/main/java/com/fpl26/rw/GeometryService.java` | site search/region scoring | P2 | P3, P7 | high | Python↔Java | planned present; P3 analysis-only support data |
+| `java/rw_worker/src/main/java/com/fpl26/rw/TimingGraphService.java` | path-family approximation | P3 | P3 | medium | Python↔Java | planned present; P3 fanout/path-signature support |
 | `java/rw_worker/src/main/java/com/fpl26/rw/CheckpointService.java` | scratch writes and reloads | P2 | P2 | high | checkpoint | planned present; P2 seam 2 load/write/reload/clone facade |
 | `java/rw_worker/src/main/java/com/fpl26/rw/dto/FeatureRequest.java` | feature request DTO | P2 | P2 | high | DTO/schema | planned present; P2 seam 4 shell |
 | `java/rw_worker/src/main/java/com/fpl26/rw/dto/FeatureResponse.java` | feature response DTO | P2 | P3 | high | DTO/schema | planned present; P3 seam 2 worker subset |

@@ -104,6 +104,49 @@ class RwWorkerClientUnitTests(unittest.TestCase):
                 checkpoint,
             )
 
+    def test_malformed_feature_support_response_is_rejected(self) -> None:
+        checkpoint = CheckpointIdentity(Path("official_output.dcp"), 12, "a" * 64)
+        response = complete_feature_response()
+        response["block_endpoint_mix"] = {"lut": -1.0}
+
+        with self.assertRaisesRegex(RwWorkerClientError, "block_endpoint_mix values"):
+            validate_feature_response(response, checkpoint)
+
+
+def complete_feature_response():
+    return {
+        "schema_version": PROTOCOL_VERSION,
+        "checkpoint_path": str(Path("official_output.dcp")),
+        "checkpoint_byte_count": 12,
+        "checkpoint_sha256": "a" * 64,
+        "lut_count": 10,
+        "ff_count": 20,
+        "dsp_count": 1,
+        "bram_count": 2,
+        "uram_count": 0,
+        "cell_count": 33,
+        "net_count": 44,
+        "site_inst_count": 5,
+        "clock_net_count": 1,
+        "max_net_fanout": 7,
+        "mean_net_fanout": 1.25,
+        "net_delay_fraction_top20_mean": 0.6,
+        "logic_delay_fraction_top20_mean": 0.4,
+        "shared_net_count_top20": 3,
+        "shared_cell_count_top20": 1,
+        "max_detour_ratio": 1.5,
+        "mean_detour_ratio_top10": 1.2,
+        "path_spread_tiles_mean": 10.0,
+        "path_spread_tiles_max": 20.0,
+        "fanout_hot_net_count": 1,
+        "fanout_cluster_score": 0.7,
+        "congestion_score": 0.2,
+        "clock_region_span_mean": 1.0,
+        "hard_block_crossing_score": 0.0,
+        "block_endpoint_mix": {"lut": 1.0},
+        "route_fragility_score": 0.3,
+    }
+
 
 if __name__ == "__main__":
     unittest.main()

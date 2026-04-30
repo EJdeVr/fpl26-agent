@@ -19,6 +19,7 @@ This is a pre-implementation ownership map. It defines what each layer is expect
 | Module / path | Owns | Does not own |
 |---|---|---|
 | `AGENTS.md` | durable repo guidance and non-negotiable repo rules | phase-local execution detail, test matrices, issue logs |
+| `docs/codex/README.md` | routing guidance for choosing the smallest relevant repo-memory context | architecture policy, implementation status |
 | `docs/codex/repo_map.md` | planned-vs-actual tree and phase alignment status | architecture policy itself |
 | `docs/codex/module_ownership.md` | ownership boundaries | live implementation status |
 | `docs/codex/dependency_map.md` | risky seams and review-trigger edges | file-by-file planned tree |
@@ -79,6 +80,7 @@ This is a pre-implementation ownership map. It defines what each layer is expect
 | `features/geometry.py` | spread, clock-region span, hard-block crossing, endpoint mix | donor-site ranking or edit planning |
 | `features/congestion.py` | congestion and route-fragility proxy aggregation | Vivado route legality |
 | `features/pathology_classifier.py` | deterministic pathology classification from `FeatureSnapshot` plus thresholds | tool access, policy/action ranking |
+| `features/snapshot.py` | final P3 `FeatureSnapshot` assembly and schema validation from Vivado metrics plus RW support data | policy/action ranking, recipe execution |
 
 ## Java RapidWright worker ownership
 | Path | Owns | Does not own |
@@ -88,7 +90,7 @@ This is a pre-implementation ownership map. It defines what each layer is expect
 | `FeatureService.java` | P3 worker-side feature subset extraction from an explicitly requested checkpoint | final signoff timing, policy, promotion, recipe planning |
 | `EditService.java` | P2 shell surface for future bounded ECO services | promotion, legality truth, recipe planning in P2 |
 | `GeometryService.java` | analysis-only geometry support features; in P3 seam 2 this is site-inst counting only | high-level recipe admission, edit planning, site ranking |
-| `TimingGraphService.java` | approximate path-family and repeated-object extraction; in P3 seam 2 this is fanout summary only | signoff |
+| `TimingGraphService.java` | approximate path-family and repeated-object extraction support; in P3 this includes fanout and path-signature proxies | signoff |
 | `CheckpointService.java` | load/write/reload/clone service facade over `DcpStore` | official-output policy |
 | `dto/*` | mirrored transport objects | business logic |
 

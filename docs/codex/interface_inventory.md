@@ -241,7 +241,7 @@ Any shape change here must be mirrored in:
 ### P2 seam 4 admitted DTO shells
 - `CheckpointIdentity`: `path`, `byte_count`, `sha256`
 - `FeatureRequest`: `request_id`, `checkpoint`
-- `FeatureResponse`: `request_id`, `accepted`, `message`
+- `FeatureResponse`: P2 placeholder shell only; superseded in P3 by the worker-side feature support subset documented below.
 - `EditRequest`: `edit_id`, `checkpoint`, `action`
 - `EditResponse`: `edit_id`, `accepted`, `changed_objects`, `message`
 - `PlacementCandidate`: `site`, `bel`, `score`, `reason`
@@ -370,8 +370,8 @@ P2 seam 3 reload identity: checkpoint responses include `path`/`current_path`, `
 
 P2 seam 4 DTO mirror shape: Python and Java request DTOs use a nested `checkpoint` object with `path`, `byte_count`/`byteCount`, and `sha256`; the boundary is intentionally not flattened into separate checkpoint path/hash fields.
 
-P2 seam 4 Java service shells:
-- `FeatureService.describeShell(...)` returns an unaccepted response noting Phase 3 owns feature extraction.
+P2 seam 4 Java service shells, superseded where noted by P3:
+- `FeatureService.describeShell(...)` existed as a P2 placeholder only. P3 replaced the feature response with the worker-side support subset documented below.
 - `EditService.describeShell(...)` returns an unaccepted response noting later phases own edit planning.
 - `GeometryService.describeShell(...)` returns a placeholder placement candidate without geometry ranking.
 
@@ -381,10 +381,15 @@ P3 seam 2 admitted feature method:
 - `get_feature_snapshot` with nested `checkpoint` object (`path`, `byte_count`, `sha256`) returns a worker-side feature subset from the requested checkpoint through the existing stdio JSON transport.
 - The approved `RwWorkerServer.java` change is limited to constructing the P3 feature services and dispatching `get_feature_snapshot`; the transport shape and checkpoint methods are unchanged.
 - Python `RWWorkerClient.get_feature_snapshot(...)` validates required fields, schema version, path, byte count, and SHA-256 before returning the response.
-- `FeatureResponse` now mirrors the worker-side subset rather than the full `FeatureSnapshot`: checkpoint identity, LUT/FF/DSP/BRAM/URAM counts, total cell/net/site-inst counts, clock-net count, max net fanout, and mean net fanout.
+- `FeatureResponse` now mirrors the worker-side support subset rather than the full `FeatureSnapshot`: checkpoint identity, resource counts, cell/net/site-inst counts, fanout/path-signature support fields, detour/spread/congestion/fragility proxies, and endpoint block mix.
 - `FeatureService` reads the resident `DcpStore` design only after `DcpStore.requireCurrentForFeatures(...)` verifies that the requested checkpoint path, byte count, and SHA-256 match the currently loaded worker checkpoint. This is feature extraction only; it is not a signoff, promotion, edit, or policy path.
-- `TimingGraphService` is present only for approximate fanout/path-family support data and does not claim Vivado timing truth.
-- `GeometryService` in seam 2 exposes only site-inst counting for feature support, not site ranking or edit planning.
+- `TimingGraphService` is present only for approximate fanout/path-signature support data and does not claim Vivado timing truth.
+- `GeometryService` exposes analysis-only geometry/congestion support data, not site ranking or edit planning.
+
+P3 QA hardening:
+- `features/snapshot.py` is the final Python assembly boundary for Phase 3. It combines authoritative Vivado contest metrics, fast-gate hold margin, validated RW worker support data, and deterministic pathology classification.
+- The assembled `FeatureSnapshot` is validated against `schemas/feature_snapshot.schema.json`.
+- `controller.run_baseline_harness(...)` now constructs and returns the classified `FeatureSnapshot` after the official checkpoint is loaded in both Vivado and the RW worker.
 
 ---
 

@@ -69,6 +69,21 @@ class P2DtoMirrorTests(unittest.TestCase):
             clock_net_count=1,
             max_net_fanout=7,
             mean_net_fanout=1.25,
+            net_delay_fraction_top20_mean=0.6,
+            logic_delay_fraction_top20_mean=0.4,
+            shared_net_count_top20=3,
+            shared_cell_count_top20=2,
+            max_detour_ratio=1.6,
+            mean_detour_ratio_top10=1.3,
+            path_spread_tiles_mean=10.0,
+            path_spread_tiles_max=20.0,
+            fanout_hot_net_count=1,
+            fanout_cluster_score=0.5,
+            congestion_score=0.1,
+            clock_region_span_mean=1.0,
+            hard_block_crossing_score=0.0,
+            block_endpoint_mix={"lut": 1.0},
+            route_fragility_score=0.2,
         ).to_dict()
         self.assertEqual(feature_response["checkpoint_byte_count"], 12)
         self.assertEqual(feature_response["max_net_fanout"], 7)
@@ -94,6 +109,10 @@ class P2DtoMirrorTests(unittest.TestCase):
                 "ffCount",
                 "maxNetFanout",
                 "meanNetFanout",
+                "netDelayFractionTop20Mean",
+                "sharedNetCountTop20",
+                "blockEndpointMixLut",
+                "routeFragilityScore",
             ],
             "EditRequest.java": [
                 "SCHEMA_VERSION = 1",
