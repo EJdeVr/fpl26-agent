@@ -47,12 +47,24 @@ class P2DtoMirrorTests(unittest.TestCase):
 
     def test_java_dto_shells_have_matching_schema_version_and_fields(self) -> None:
         expected = {
-            "FeatureRequest.java": ["SCHEMA_VERSION = 1", "requestId", "checkpoint"],
+            "FeatureRequest.java": [
+                "SCHEMA_VERSION = 1",
+                "requestId",
+                "checkpointPath",
+                "checkpointByteCount",
+                "checkpointSha256",
+            ],
             "FeatureResponse.java": ["SCHEMA_VERSION = 1", "requestId", "accepted", "message"],
-            "EditRequest.java": ["SCHEMA_VERSION = 1", "editId", "checkpoint", "action"],
+            "EditRequest.java": [
+                "SCHEMA_VERSION = 1",
+                "editId",
+                "checkpointPath",
+                "checkpointByteCount",
+                "checkpointSha256",
+                "action",
+            ],
             "EditResponse.java": ["SCHEMA_VERSION = 1", "editId", "accepted", "changedObjects", "message"],
             "PlacementCandidate.java": ["SCHEMA_VERSION = 1", "site", "bel", "score", "reason"],
-            "CheckpointIdentityDto.java": ["SCHEMA_VERSION = 1", "path", "byteCount", "sha256"],
         }
 
         for filename, needles in expected.items():
