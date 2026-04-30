@@ -215,6 +215,15 @@ Relative paths in `configs/default.yaml` are resolved against the repository roo
 - `block_endpoint_mix` is a compact JSON object whose keys name endpoint/block categories and whose values are numeric mix scores or ratios.
 - `hold_margin_min_ns` is nullable in the schema and dataclass until a later P3 seam wires a cheap authoritative Vivado-side source; `null` means unavailable, not hold-clean.
 
+### P3 seam 3 concrete feature helper contract
+- `features/baseline.py` owns resource-count packaging and the concrete design-scale bucketing policy: `small < 50k`, `medium < 200k`, `large < 750k`, and `huge >= 750k`, where size is `lut_count + ff_count`.
+- `features/path_signature.py` owns delay-fraction means and repeated critical net/cell counts from already-normalized path records.
+- `features/fanout.py` owns hot-net counting and cluster-score averaging from already-normalized net records.
+- `features/detour.py` owns detour ratios from explicit ratios or actual/ideal path lengths.
+- `features/geometry.py` owns spread, clock-region span, hard-block crossing score, and endpoint block mix from already-normalized path geometry records.
+- `features/congestion.py` owns bounded congestion and route-fragility proxy aggregation.
+- `features/pathology_classifier.py` owns deterministic classification from a completed `FeatureSnapshot` plus `PolicyThresholds`; it does not talk to Vivado or the RW worker.
+
 ### Synchronization rule
 Any shape change here must be mirrored in:
 - relevant JSON schema(s)

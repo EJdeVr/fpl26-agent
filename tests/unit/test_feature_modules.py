@@ -1,0 +1,193 @@
+from __future__ import annotations
+
+import unittest
+
+from fpl26_agent.config import PolicyThresholds
+from fpl26_agent.features.baseline import bucket_design_scale, build_baseline_features
+from fpl26_agent.features.congestion import compute_congestion_features
+from fpl26_agent.features.detour import compute_detour_features
+from fpl26_agent.features.fanout import compute_fanout_features
+from fpl26_agent.features.geometry import compute_geometry_features
+from fpl26_agent.features.path_signature import compute_path_signature
+from fpl26_agent.features.pathology_classifier import classify_pathology, with_classification
+from fpl26_agent.metrics.contest_clock import ContestClockMetrics
+from fpl26_agent.types import DesignScale, FeatureSnapshot, Pathology
+
+
+class FeatureModuleTests(unittest.TestCase):
+    def test_design_scale_bucketing(self) -> None:
+        self.assertEqual(bucket_design_scale(lut_count=1_000, ff_count=2_000), DesignScale.SMALL)
+        self.assertEqual(bucket_design_scale(lut_count=80_000, ff_count=80_000), DesignScale.MEDIUM)
+        self.assertEqual(bucket_design_scale(lut_count=250_000, ff_count=250_000), DesignScale.LARGE)
+        self.assertEqual(bucket_design_scale(lut_count=500_000, ff_count=500_000), DesignScale.HUGE)
+
+    def test_baseline_features_use_worker_counts_and_contest_metrics(self) -> None:
+        contest = _contest()
+        features = build_baseline_features(
+            benchmark_id="fixture",
+            contest=contest,
+            worker_features={
+                "lut_count": 10,
+                "ff_count": 20,
+                "dsp_count": 1,
+                "bram_count": 2,
+                "uram_count": 0,
+            },
+        )
+
+        self.assertEqual(features.benchmark_id, "fixture")
+        self.assertEqual(features.design_scale, DesignScale.SMALL)
+        self.assertIs(features.contest, contest)
+
+    def test_path_signature_counts_repeated_objects(self) -> None:
+        features = compute_path_signature(
+            [
+                {"net_delay_fraction": 0.7, "logic_delay_fraction": 0.3, "nets": ["n1", "n2"], "cells": ["c1"]},
+                {"net_delay_fraction": 0.5, "logic_delay_fraction": 0.5, "nets": ["n1"], "cells": ["c1", "c2"]},
+            ]
+        )
+
+        self.assertEqual(features.net_delay_fraction_top20_mean, 0.6)
+        self.assertEqual(features.logic_delay_fraction_top20_mean, 0.4)
+        self.assertEqual(features.shared_net_count_top20, 1)
+        self.assertEqual(features.shared_cell_count_top20, 1)
+
+    def test_fanout_detour_geometry_and_congestion_calculators(self) -> None:
+        fanout = compute_fanout_features(
+            [
+                {"fanout": 100, "cluster_score": 0.8},
+                {"fanout": 10, "cluster_score": 0.1},
+                {"fanout": 120, "cluster_score": 0.6},
+            ],
+            hot_fanout_min=64,
+        )
+        detour = compute_detour_features(
+            [
+                {"actual_length": 20, "ideal_length": 10},
+                {"detour_ratio": 1.5},
+            ]
+        )
+        geometry = compute_geometry_features(
+            [
+                {
+                    "spread_tiles": 40,
+                    "clock_region_span": 2,
+                    "hard_block_crossing": 0.5,
+                    "endpoint_blocks": ["dsp", "lut"],
+                },
+                {
+                    "spread_tiles": 80,
+                    "clock_region_span": 4,
+                    "hard_block_crossing": 0.0,
+                    "endpoint_blocks": ["dsp"],
+                },
+            ]
+        )
+        congestion = compute_congestion_features(
+            [
+                {"congestion": 0.2, "route_fragility": 0.3},
+                {"congestion": 0.6, "route_fragility": 0.9},
+            ]
+        )
+
+        self.assertEqual(fanout.fanout_hot_net_count, 2)
+        self.assertAlmostEqual(fanout.fanout_cluster_score, 0.7)
+        self.assertEqual(detour.max_detour_ratio, 2.0)
+        self.assertEqual(detour.mean_detour_ratio_top10, 1.75)
+        self.assertEqual(geometry.path_spread_tiles_mean, 60.0)
+        self.assertEqual(geometry.path_spread_tiles_max, 80.0)
+        self.assertEqual(geometry.clock_region_span_mean, 3.0)
+        self.assertEqual(geometry.block_endpoint_mix["dsp"], 2 / 3)
+        self.assertEqual(congestion.congestion_score, 0.4)
+        self.assertEqual(congestion.route_fragility_score, 0.9)
+
+    def test_pathology_classifier_is_deterministic(self) -> None:
+        snapshot = _snapshot(
+            shared_net_count_top20=5,
+            fanout_hot_net_count=2,
+            fanout_cluster_score=0.8,
+        )
+
+        first = classify_pathology(snapshot, _thresholds())
+        second = classify_pathology(snapshot, _thresholds())
+
+        self.assertEqual(first, (Pathology.SHARED_FANOUT, 1.0))
+        self.assertEqual(first, second)
+        classified = with_classification(snapshot, _thresholds())
+        self.assertEqual(classified.pathology_guess, Pathology.SHARED_FANOUT)
+        self.assertEqual(classified.pathology_confidence, 1.0)
+
+    def test_pathology_classifier_handles_detour_and_mixed_cases(self) -> None:
+        thresholds = _thresholds()
+        detour = _snapshot(max_detour_ratio=2.5)
+        mixed = _snapshot(
+            net_delay_fraction_top20_mean=0.1,
+            max_detour_ratio=0.1,
+            path_spread_tiles_mean=1.0,
+            hard_block_crossing_score=0.1,
+        )
+
+        self.assertEqual(classify_pathology(detour, thresholds), (Pathology.DETOUR_DOMINATED, 1.0))
+        self.assertEqual(classify_pathology(mixed, thresholds)[0], Pathology.MIXED)
+
+
+def _contest() -> ContestClockMetrics:
+    return ContestClockMetrics(
+        clock_name="clk_fpl26contest",
+        period_ns=4.0,
+        wns_ns=-0.25,
+        fmax_mhz=235.294118,
+        path_group="clk_fpl26contest",
+    )
+
+
+def _thresholds() -> PolicyThresholds:
+    return PolicyThresholds(
+        shared_net_count_top20_min=3,
+        fanout_cluster_score_min=0.65,
+        routing_dominated_net_delay_fraction_min=0.65,
+        detour_ratio_min=2.0,
+        moderate_spread_tiles_mean_max=60,
+        near_zero_wns_abs_ns_max=0.05,
+        strong_hold_margin_ns_min=0.15,
+        weak_pathology_confidence_max=0.70,
+        llm_action_score_margin_max=0.08,
+        llm_disable_time_remaining_sec=600,
+    )
+
+
+def _snapshot(**overrides) -> FeatureSnapshot:
+    values = {
+        "benchmark_id": "fixture",
+        "design_scale": DesignScale.SMALL,
+        "lut_count": 100,
+        "ff_count": 200,
+        "dsp_count": 1,
+        "bram_count": 2,
+        "uram_count": 0,
+        "contest": _contest(),
+        "net_delay_fraction_top20_mean": 0.2,
+        "logic_delay_fraction_top20_mean": 0.8,
+        "shared_net_count_top20": 0,
+        "shared_cell_count_top20": 0,
+        "max_detour_ratio": 0.0,
+        "mean_detour_ratio_top10": 0.0,
+        "path_spread_tiles_mean": 10.0,
+        "path_spread_tiles_max": 20.0,
+        "fanout_hot_net_count": 0,
+        "fanout_cluster_score": 0.0,
+        "congestion_score": 0.0,
+        "clock_region_span_mean": 1.0,
+        "hard_block_crossing_score": 0.0,
+        "block_endpoint_mix": {},
+        "hold_margin_min_ns": None,
+        "route_fragility_score": 0.0,
+        "pathology_guess": Pathology.MIXED,
+        "pathology_confidence": 0.0,
+    }
+    values.update(overrides)
+    return FeatureSnapshot(**values)
+
+
+if __name__ == "__main__":
+    unittest.main()

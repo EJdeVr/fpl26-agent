@@ -69,6 +69,17 @@ This is a pre-implementation ownership map. It defines what each layer is expect
 | `src/fpl26_agent/history/*` | action memory, candidate memory, regression reasons | history→policy |
 | `src/fpl26_agent/utils/*` | low-level shared helpers | no architecture ownership beyond utilities |
 
+## Python feature-module ownership
+| Path | Owns | Does not own |
+|---|---|---|
+| `features/baseline.py` | resource-count packaging, design-scale bucketing, contest metric packaging | worker transport, Vivado queries |
+| `features/path_signature.py` | delay-fraction means and repeated critical object counts from normalized path records | raw timing-report parsing |
+| `features/fanout.py` | hot fanout net counts and cluster-score aggregation | replication admission or recipe selection |
+| `features/detour.py` | detour ratios and path-length inflation metrics | movement planning |
+| `features/geometry.py` | spread, clock-region span, hard-block crossing, endpoint mix | donor-site ranking or edit planning |
+| `features/congestion.py` | congestion and route-fragility proxy aggregation | Vivado route legality |
+| `features/pathology_classifier.py` | deterministic pathology classification from `FeatureSnapshot` plus thresholds | tool access, policy/action ranking |
+
 ## Java RapidWright worker ownership
 | Path | Owns | Does not own |
 |---|---|---|

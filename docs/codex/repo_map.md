@@ -102,13 +102,13 @@ These files support repository setup and benchmark hygiene. They are not optimiz
 | `src/fpl26_agent/metrics/route_status.py` | route completeness helpers | P1 | P1 | medium | Tcl/Vivado | planned present |
 | `src/fpl26_agent/metrics/hold_pulse.py` | hold/pulse helpers | P1 | P1 | medium | Tcl/Vivado | planned present |
 | `src/fpl26_agent/metrics/promotion_metrics.py` | promotion metric packaging | P4 | P4 | medium | no | planned absent |
-| `src/fpl26_agent/features/baseline.py` | baseline feature extraction | P3 | P3 | medium | Python↔Java | planned absent |
-| `src/fpl26_agent/features/path_signature.py` | critical-path signature extraction | P3 | P3 | medium | Python↔Java | planned absent |
-| `src/fpl26_agent/features/fanout.py` | fanout clustering features | P3 | P3 | medium | Python↔Java | planned absent |
-| `src/fpl26_agent/features/detour.py` | detour metrics | P3 | P7 | medium | Python↔Java | planned absent |
-| `src/fpl26_agent/features/geometry.py` | geometry scoring and donor-site logic | P3 | P7 | high | Python↔Java | planned absent |
-| `src/fpl26_agent/features/congestion.py` | congestion/fragility proxies | P3 | P3 | medium | Python↔Java | planned absent |
-| `src/fpl26_agent/features/pathology_classifier.py` | deterministic pathology labeler | P3 | P3 | medium | no | planned absent |
+| `src/fpl26_agent/features/baseline.py` | baseline feature extraction | P3 | P3 | medium | Python↔Java | planned present; P3 seam 3 |
+| `src/fpl26_agent/features/path_signature.py` | critical-path signature extraction | P3 | P3 | medium | Python↔Java | planned present; P3 seam 3 |
+| `src/fpl26_agent/features/fanout.py` | fanout clustering features | P3 | P3 | medium | Python↔Java | planned present; P3 seam 3 |
+| `src/fpl26_agent/features/detour.py` | detour metrics | P3 | P7 | medium | Python↔Java | planned present; P3 seam 3 calculator only |
+| `src/fpl26_agent/features/geometry.py` | geometry scoring and donor-site logic | P3 | P7 | high | Python↔Java | planned present; P3 seam 3 analysis only |
+| `src/fpl26_agent/features/congestion.py` | congestion/fragility proxies | P3 | P3 | medium | Python↔Java | planned present; P3 seam 3 |
+| `src/fpl26_agent/features/pathology_classifier.py` | deterministic pathology labeler | P3 | P3 | medium | no | planned present; P3 seam 3 |
 | `src/fpl26_agent/policy/rules.py` | deterministic action admission/rules | P4 | P5, P6, P7, P8, P10 | high | config/actions | planned absent |
 | `src/fpl26_agent/policy/bandit.py` | contextual bandit/lightweight ranker | P8 | P8 | medium | no | planned absent |
 | `src/fpl26_agent/policy/llm_policy.py` | bounded LLM arbitration | P9 | P10 | high | schema/runtime LLM | planned absent |
