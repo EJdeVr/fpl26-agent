@@ -5,20 +5,26 @@ public final class FeatureRequest {
 
     public final int schemaVersion;
     public final String requestId;
-    public final String checkpointPath;
-    public final long checkpointByteCount;
-    public final String checkpointSha256;
+    public final Checkpoint checkpoint;
 
     public FeatureRequest(
         String requestId,
-        String checkpointPath,
-        long checkpointByteCount,
-        String checkpointSha256
+        Checkpoint checkpoint
     ) {
         this.schemaVersion = SCHEMA_VERSION;
         this.requestId = requestId;
-        this.checkpointPath = checkpointPath;
-        this.checkpointByteCount = checkpointByteCount;
-        this.checkpointSha256 = checkpointSha256;
+        this.checkpoint = checkpoint;
+    }
+
+    public static final class Checkpoint {
+        public final String path;
+        public final long byteCount;
+        public final String sha256;
+
+        public Checkpoint(String path, long byteCount, String sha256) {
+            this.path = path;
+            this.byteCount = byteCount;
+            this.sha256 = sha256;
+        }
     }
 }

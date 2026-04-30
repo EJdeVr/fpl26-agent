@@ -27,6 +27,7 @@ class MainTests(unittest.TestCase):
                 "clk_fpl26contest",
             ],
             vivado_session_factory=FakeVivadoSession,
+            rw_worker_factory=FakeRwWorker,
         )
 
         self.assertEqual(exit_code, 0)
@@ -94,3 +95,28 @@ class FakeVivadoSession:
             ),
             raw_line="fixture",
         )
+
+
+class FakeRwWorker:
+    def __enter__(self) -> FakeRwWorker:
+        return self
+
+    def __exit__(self, exc_type, exc, tb) -> None:
+        return None
+
+    def reload_from(self, dcp_path: str | Path):
+        path = Path(dcp_path).resolve()
+        data = path.read_bytes()
+        import hashlib
+
+        return type(
+            "Response",
+            (),
+            {
+                "result": {
+                    "current_path": str(path),
+                    "byte_count": len(data),
+                    "sha256": hashlib.sha256(data).hexdigest(),
+                }
+            },
+        )()

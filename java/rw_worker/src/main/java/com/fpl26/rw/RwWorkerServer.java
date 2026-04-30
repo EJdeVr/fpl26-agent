@@ -27,8 +27,13 @@ public final class RwWorkerServer {
 
         String line;
         while ((line = reader.readLine()) != null) {
-            WorkerRequest request = parseRequest(line);
-            boolean shouldExit = handleRequest(request, checkpointService, writer);
+            boolean shouldExit = false;
+            try {
+                WorkerRequest request = parseRequest(line);
+                shouldExit = handleRequest(request, checkpointService, writer);
+            } catch (RuntimeException exc) {
+                writeError(writer, JsonSupport.optionalStringField(line, "id"), exc.getMessage());
+            }
             writer.flush();
             if (shouldExit) {
                 break;
@@ -56,23 +61,23 @@ public final class RwWorkerServer {
                     return false;
                 case "load_current":
                     writeOk(writer, request.id, checkpointService.loadCurrent(
-                        JsonSupport.requiredStringField(request.rawJson, "dcp_path")
+                        JsonSupport.requiredStringField(request.paramsJson, "dcp_path")
                     ));
                     return false;
                 case "write_current":
                     writeOk(writer, request.id, checkpointService.writeCurrent(
-                        JsonSupport.requiredStringField(request.rawJson, "dcp_path")
+                        JsonSupport.requiredStringField(request.paramsJson, "dcp_path")
                     ));
                     return false;
                 case "reload_from":
                     writeOk(writer, request.id, checkpointService.reloadFrom(
-                        JsonSupport.requiredStringField(request.rawJson, "dcp_path")
+                        JsonSupport.requiredStringField(request.paramsJson, "dcp_path")
                     ));
                     return false;
                 case "clone_to_scratch":
                     writeOk(writer, request.id, checkpointService.cloneToScratch(
-                        JsonSupport.requiredStringField(request.rawJson, "source_dcp"),
-                        JsonSupport.requiredStringField(request.rawJson, "scratch_dcp")
+                        JsonSupport.requiredStringField(request.paramsJson, "source_dcp"),
+                        JsonSupport.requiredStringField(request.paramsJson, "scratch_dcp")
                     ));
                     return false;
                 case "shutdown":
@@ -89,9 +94,14 @@ public final class RwWorkerServer {
     }
 
     private static WorkerRequest parseRequest(String line) {
-        String id = JsonSupport.optionalStringField(line, "id");
-        String method = JsonSupport.optionalStringField(line, "method");
-        return new WorkerRequest(id, method, line);
+        int schemaVersion = JsonSupport.requiredIntField(line, "schema_version");
+        if (schemaVersion != PROTOCOL_VERSION) {
+            throw new IllegalArgumentException("Unsupported schema_version: " + schemaVersion);
+        }
+        String id = JsonSupport.requiredStringField(line, "id");
+        String method = JsonSupport.requiredStringField(line, "method");
+        String paramsJson = JsonSupport.requiredObjectField(line, "params");
+        return new WorkerRequest(id, method, paramsJson);
     }
 
     private static void writeOk(BufferedWriter writer, String id, String resultJson) throws IOException {
@@ -119,12 +129,12 @@ public final class RwWorkerServer {
     private static final class WorkerRequest {
         private final String id;
         private final String method;
-        private final String rawJson;
+        private final String paramsJson;
 
-        private WorkerRequest(String id, String method, String rawJson) {
+        private WorkerRequest(String id, String method, String paramsJson) {
             this.id = id;
             this.method = method;
-            this.rawJson = rawJson;
+            this.paramsJson = paramsJson;
         }
     }
 }

@@ -63,8 +63,9 @@ def run_baseline_harness(
     vivado_session_factory: SessionFactory | None = None,
     rw_worker_factory: SessionFactory | None = None,
 ) -> BaselineRunResult:
-    # Phase 1 stops at measurement: create the authoritative checkpoint, load it,
-    # query Vivado, and return without attempting any optimization recipe.
+    # Phase 2 stops at synchronized baseline measurement: create the
+    # authoritative checkpoint, load both warm engines from it, query Vivado,
+    # and return without attempting any optimization recipe.
     manager = CheckpointManager(
         input_dcp=input_dcp,
         official_output=output_dcp,
@@ -73,15 +74,12 @@ def run_baseline_harness(
     )
     initialization = manager.initialize_official()
     factory = vivado_session_factory or (lambda: build_vivado_session(config))
-    rw_factory = rw_worker_factory
+    rw_factory = rw_worker_factory or (lambda: build_rw_worker_client(config))
     session = factory()
     with session:
-        if rw_factory is None:
-            session.open_checkpoint(manager.official_output)
-        else:
-            rw_worker = rw_factory()
-            with rw_worker:
-                manager.reload_engines(session, rw_worker, action="initialize")
+        rw_worker = rw_factory()
+        with rw_worker:
+            manager.reload_engines(session, rw_worker, action="initialize")
         contest_metrics = session.query_contest_clock(contest_clock)
         fast_gate = session.run_fast_gate()
 

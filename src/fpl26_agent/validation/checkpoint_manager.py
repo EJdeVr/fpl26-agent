@@ -80,23 +80,23 @@ class CheckpointManager:
         copy_checkpoint(candidate, self.official_output)
         # Promotion is not complete until Vivado's in-memory design matches the
         # newly authoritative checkpoint on disk.
-        self.reload_engines(vivado_session, rw_worker, action="promote")
+        reload_provenance = self.reload_engines(vivado_session, rw_worker, action="promote")
         return CheckpointProvenance(
             official_output=self.official_output,
             source=candidate,
             action="promote",
-            identity=fingerprint_checkpoint(self.official_output),
+            identity=reload_provenance.checkpoint,
         )
 
     def rollback(self, vivado_session, rw_worker=None) -> CheckpointProvenance:
         if not self.official_output.is_file():
             raise FileNotFoundError(f"Official output not found: {self.official_output}")
-        self.reload_engines(vivado_session, rw_worker, action="rollback")
+        reload_provenance = self.reload_engines(vivado_session, rw_worker, action="rollback")
         return CheckpointProvenance(
             official_output=self.official_output,
             source=self.official_output,
             action="rollback",
-            identity=fingerprint_checkpoint(self.official_output),
+            identity=reload_provenance.checkpoint,
         )
 
     def reload_engines(self, vivado_session, rw_worker=None, *, action: str) -> EngineReloadProvenance:
@@ -108,7 +108,7 @@ class CheckpointManager:
         else:
             response = rw_worker.reload_from(self.official_output)
             rw_identity = identity_from_rw_response(response.result)
-            if rw_identity.sha256 != identity.sha256 or rw_identity.byte_count != identity.byte_count:
+            if rw_identity != identity:
                 raise RuntimeError(
                     "RapidWright checkpoint identity mismatch after reload: "
                     f"expected {identity.to_dict()}, got {rw_identity.to_dict()}"

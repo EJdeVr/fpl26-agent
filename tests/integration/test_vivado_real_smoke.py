@@ -8,6 +8,9 @@ from fpl26_agent.sessions.vivado_session import VivadoSession
 
 
 class RealVivadoSmokeTests(unittest.TestCase):
+    # This smoke test intentionally stays opt-in because Codex/sandboxed
+    # subprocess environments may not inherit a fully usable Vivado setup even
+    # when Vivado works from the user's normal PowerShell session.
     @unittest.skipUnless(
         os.environ.get("FPL26_REAL_DCP"),
         "Set FPL26_REAL_DCP to run the read-only Vivado DCP smoke test.",

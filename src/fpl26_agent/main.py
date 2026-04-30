@@ -51,6 +51,7 @@ def run_optimizer(
     argv: Sequence[str] | None = None,
     *,
     vivado_session_factory: SessionFactory | None = None,
+    rw_worker_factory: SessionFactory | None = None,
 ) -> int:
     args = build_parser().parse_args(argv)
     config = load_config(args.config)
@@ -80,6 +81,7 @@ def run_optimizer(
         contest_clock=contest_clock,
         config=config,
         vivado_session_factory=vivado_session_factory,
+        rw_worker_factory=rw_worker_factory,
     )
     LOGGER.info("official_output=%s", result.official_output)
     LOGGER.info("contest_fmax_mhz=%.6f", result.contest_metrics.fmax_mhz)

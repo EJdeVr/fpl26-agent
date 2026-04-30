@@ -50,3 +50,5 @@ artifacts/qualification/*
 Thumbs.db
 *.swp
 *.tmp
+
+*.egg-info/

@@ -16,7 +16,9 @@ vivado:
 
 rw_worker:
   java_executable: java
-  classpath: java/rw_worker/build/classes/java/main
+  classpath:
+    - java/rw_worker/build/classes/java/main
+    - rapidwright
   main_class: com.fpl26.rw.RwWorkerServer
   startup_timeout_sec: 30
   request_timeout_sec: 10

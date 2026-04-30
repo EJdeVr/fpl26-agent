@@ -196,6 +196,38 @@ class CheckpointManagerTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "identity mismatch"):
             manager.reload_engines(session, bad_worker, action="rollback")
 
+    def test_reload_engines_rejects_rw_path_mismatch_with_same_bytes(self) -> None:
+        manager = CheckpointManager(
+            input_dcp=self.input_dcp,
+            official_output=self.official,
+            scratch_root=self.scratch_root,
+        )
+        manager.initialize_official()
+        session = RecordingSession()
+        identity = fingerprint_checkpoint(self.official)
+        wrong_path = WORK / "same_bytes_wrong_path.dcp"
+        wrong_path.write_text(self.official.read_text(encoding="utf-8"), encoding="utf-8")
+        bad_worker = type(
+            "WrongPathWorker",
+            (),
+            {
+                "reload_from": lambda self, path: type(
+                    "Response",
+                    (),
+                    {
+                        "result": {
+                            "current_path": str(wrong_path.resolve()),
+                            "byte_count": identity.byte_count,
+                            "sha256": identity.sha256,
+                        }
+                    },
+                )()
+            },
+        )()
+
+        with self.assertRaisesRegex(RuntimeError, "identity mismatch"):
+            manager.reload_engines(session, bad_worker, action="rollback")
+
     def test_reload_engines_rejects_malformed_rw_identity(self) -> None:
         manager = CheckpointManager(
             input_dcp=self.input_dcp,

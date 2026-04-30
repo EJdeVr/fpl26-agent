@@ -31,36 +31,51 @@ JAVA_DTO_ROOT = (
 class P2DtoMirrorTests(unittest.TestCase):
     def test_python_dto_shells_serialize_stable_minimal_fields(self) -> None:
         checkpoint = CheckpointIdentity(Path("official_output.dcp"), 12, "a" * 64)
+        checkpoint_json = {
+            "path": str(Path("official_output.dcp")),
+            "byte_count": 12,
+            "sha256": "a" * 64,
+        }
 
         self.assertEqual(
             FeatureRequest("features-1", checkpoint).to_dict(),
             {
                 "schema_version": SCHEMA_VERSION,
                 "request_id": "features-1",
-                "checkpoint": checkpoint.to_dict(),
+                "checkpoint": checkpoint_json,
+            },
+        )
+        self.assertEqual(
+            EditRequest("edit-1", checkpoint, "noop").to_dict(),
+            {
+                "schema_version": SCHEMA_VERSION,
+                "edit_id": "edit-1",
+                "checkpoint": checkpoint_json,
+                "action": "noop",
             },
         )
         self.assertEqual(FeatureResponse("features-1", False, "later").to_dict()["accepted"], False)
-        self.assertEqual(EditRequest("edit-1", checkpoint, "noop").to_dict()["action"], "noop")
         self.assertEqual(EditResponse("edit-1", True, ("net_a",)).to_dict()["changed_objects"], ["net_a"])
         self.assertEqual(PlacementCandidate("SLICE_X1Y2", bel="A6LUT", score=0.5).to_dict()["site"], "SLICE_X1Y2")
 
-    def test_java_dto_shells_have_matching_schema_version_and_fields(self) -> None:
+    def test_java_dto_shells_match_nested_checkpoint_contract(self) -> None:
         expected = {
             "FeatureRequest.java": [
                 "SCHEMA_VERSION = 1",
                 "requestId",
-                "checkpointPath",
-                "checkpointByteCount",
-                "checkpointSha256",
+                "Checkpoint checkpoint",
+                "String path",
+                "long byteCount",
+                "String sha256",
             ],
             "FeatureResponse.java": ["SCHEMA_VERSION = 1", "requestId", "accepted", "message"],
             "EditRequest.java": [
                 "SCHEMA_VERSION = 1",
                 "editId",
-                "checkpointPath",
-                "checkpointByteCount",
-                "checkpointSha256",
+                "Checkpoint checkpoint",
+                "String path",
+                "long byteCount",
+                "String sha256",
                 "action",
             ],
             "EditResponse.java": ["SCHEMA_VERSION = 1", "editId", "accepted", "changedObjects", "message"],

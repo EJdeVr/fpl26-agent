@@ -50,8 +50,8 @@ A boundary is not “done” when code compiles. It is done when all mirrors agr
 - canonicalize accepted input to `official_output.dcp`
 - exit with deterministic status code and logging
 
-### P1 seam 3 concrete process behavior
-- `run_optimizer()` validates paths, initializes the official output checkpoint, opens that official output in Vivado, queries contest-clock metrics, runs the fast gate, logs the baseline outcome, and exits without running optimization recipes.
+### P2 concrete process behavior
+- `run_optimizer()` validates paths, initializes the official output checkpoint, opens that official output in Vivado, reloads the persistent RapidWright worker from the same checkpoint, queries contest-clock metrics, runs the fast gate, logs the baseline outcome, and exits without running optimization recipes.
 
 ### Open shape questions
 - whether benchmark ID is explicit input or derived from input path
@@ -88,7 +88,7 @@ A boundary is not “done” when code compiles. It is done when all mirrors agr
 - `CheckpointManager.promote(candidate_dcp, vivado_session)` overwrites the official output from the candidate and immediately reloads the official output in Vivado.
 - `CheckpointManager.rollback(vivado_session)` leaves the official output untouched and immediately reloads it in Vivado.
 - Checkpoint copies intentionally produce writable outputs and can overwrite an existing read-only `official_output.dcp`; the original input benchmark remains untouched.
-- P2 seam 3 synchronized reload adds `CheckpointManager.reload_engines(...)`, which computes a disk `CheckpointIdentity` for `official_output.dcp`, forces Vivado to `open_checkpoint` that exact path, forces the RW worker to `reload_from` that exact path, and rejects any RW byte-count/SHA-256 mismatch.
+- P2 seam 3 synchronized reload adds `CheckpointManager.reload_engines(...)`, which computes a disk `CheckpointIdentity` for `official_output.dcp`, forces Vivado to `open_checkpoint` that exact path, forces the RW worker to `reload_from` that exact path, and rejects any RW path, byte-count, or SHA-256 mismatch.
 - P2 checkpoint identity is `{path, byte_count, sha256}`. The SHA-256 is a file identity proof for disk and worker reload agreement, not a logical-equivalence proof and not a Vivado signoff substitute.
 
 ### Interface owner
@@ -135,7 +135,7 @@ A boundary is not “done” when code compiles. It is done when all mirrors agr
 - `logging.level`
 - `logging.json`
 
-Relative paths in `configs/default.yaml` are resolved against the repository root by `src/fpl26_agent/config.py`.
+Relative paths in `configs/default.yaml` are resolved against the repository root by `src/fpl26_agent/config.py`. `rw_worker.classpath` may be a string or a list of strings. The special `rapidwright` classpath entry resolves to the standalone RapidWright jar installed by the Python `rapidwright` package, or to `FPL26_RAPIDWRIGHT_JAR` when that environment variable is set.
 
 ### Required threshold keys by no later than P3
 - `policy.shared_net_count_top20_min`
@@ -314,6 +314,8 @@ Request shape:
 - `method`: method name
 - `params`: object
 
+The Java worker validates `schema_version == 1` and requires `params` to be present before dispatching a request. Checkpoint methods read path fields only from `params`, not from the raw top-level request.
+
 Response shape:
 - `schema_version`: integer, currently `1`
 - `id`: matching request ID
@@ -335,7 +337,9 @@ Path normalization rule in P2: Python sends absolute POSIX-style path strings ge
 
 P2 seam 2 backend: `DcpStore` keeps a resident `com.xilinx.rapidwright.design.Design` loaded with `Design.readCheckpoint(Path)` and writes through `Design.writeCheckpoint(Path)`. The worker classpath must include both the compiled worker classes and the RapidWright standalone jar. Tests use the jar installed by the Python `rapidwright` package and override `APPDATA` / `LOCALAPPDATA` plus `user.home` to keep RapidWright support-data writes in test scratch.
 
-P2 seam 3 reload identity: checkpoint responses include `byte_count` and `sha256`; Python compares those fields against the local `CheckpointIdentity` after `reload_from`. A mismatch is a hard boundary error.
+P2 seam 3 reload identity: checkpoint responses include `path`/`current_path`, `byte_count`, and `sha256`; Python compares those fields against the local `CheckpointIdentity` after `reload_from`. A mismatch is a hard boundary error.
+
+P2 seam 4 DTO mirror shape: Python and Java request DTOs use a nested `checkpoint` object with `path`, `byte_count`/`byteCount`, and `sha256`; the boundary is intentionally not flattened into separate checkpoint path/hash fields.
 
 P2 seam 4 Java service shells:
 - `FeatureService.describeShell(...)` returns an unaccepted response noting Phase 3 owns feature extraction.

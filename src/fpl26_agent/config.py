@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import os
+import sysconfig
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Mapping
@@ -27,7 +30,7 @@ class VivadoConfig:
 @dataclass(frozen=True)
 class RwWorkerConfig:
     java_executable: str
-    classpath: Path
+    classpath: tuple[Path, ...]
     main_class: str
     startup_timeout_sec: int
     request_timeout_sec: int
@@ -96,7 +99,7 @@ def load_config(config_path: str | Path | None = None) -> AgentConfig:
         ),
         rw_worker=RwWorkerConfig(
             java_executable=_require_nonempty_str(rw_worker_raw, "java_executable"),
-            classpath=_resolve_config_path(rw_worker_raw, "classpath", root),
+            classpath=_resolve_classpath(rw_worker_raw, root),
             main_class=_require_nonempty_str(rw_worker_raw, "main_class"),
             startup_timeout_sec=_require_positive_int(rw_worker_raw, "startup_timeout_sec"),
             request_timeout_sec=_require_positive_int(rw_worker_raw, "request_timeout_sec"),
@@ -127,6 +130,39 @@ def _load_yaml_mapping(path: Path) -> Mapping[str, Any]:
 
 def _resolve_config_path(mapping: Mapping[str, Any], key: str, base: Path) -> Path:
     return resolve_path(_require_nonempty_str(mapping, key), base=base)
+
+
+def _resolve_classpath(mapping: Mapping[str, Any], base: Path) -> tuple[Path, ...]:
+    value = mapping.get("classpath")
+    if isinstance(value, str):
+        entries: Sequence[str] = [value]
+    elif isinstance(value, list) and all(isinstance(entry, str) and entry.strip() for entry in value):
+        entries = value
+    else:
+        raise ValueError("Config key 'classpath' must be a non-empty string or list of strings")
+    return tuple(_resolve_classpath_entry(entry, base) for entry in entries)
+
+
+def _resolve_classpath_entry(entry: str, base: Path) -> Path:
+    if entry == "rapidwright":
+        return discover_rapidwright_jar()
+    return resolve_path(entry, base=base)
+
+
+def discover_rapidwright_jar() -> Path:
+    override = os.environ.get("FPL26_RAPIDWRIGHT_JAR")
+    candidates: list[Path] = []
+    if override:
+        candidates.append(Path(override).expanduser())
+    site_packages = sysconfig.get_paths().get("purelib")
+    if site_packages:
+        candidates.extend(Path(site_packages).glob("rapidwright/rapidwright-*-standalone-*.jar"))
+    for candidate in candidates:
+        if candidate.is_file():
+            return candidate.resolve()
+    raise FileNotFoundError(
+        "RapidWright standalone jar not found; set FPL26_RAPIDWRIGHT_JAR or install the rapidwright Python package"
+    )
 
 
 def _require_mapping(mapping: Mapping[str, Any], key: str) -> Mapping[str, Any]:

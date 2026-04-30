@@ -99,12 +99,14 @@ class ControllerBaselineTests(unittest.TestCase):
             contest_clock="clk_fpl26contest",
             config=config,
             vivado_session_factory=ControllerFakeSession,
+            rw_worker_factory=ControllerFakeRwWorker,
         )
 
         self.assertEqual(self.input_dcp.read_text(encoding="utf-8"), "input")
         self.assertEqual(self.output_dcp.read_text(encoding="utf-8"), "input")
         self.assertEqual(result.official_output, self.output_dcp.resolve())
         self.assertEqual(ControllerFakeSession.opened, [self.output_dcp.resolve()])
+        self.assertEqual(ControllerFakeRwWorker.reloaded, [self.output_dcp.resolve()])
         self.assertEqual(result.contest_metrics.clock_name, "clk_fpl26contest")
         self.assertTrue(result.fast_gate.ok)
 
