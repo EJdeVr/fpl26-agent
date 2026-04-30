@@ -1,0 +1,247 @@
+from __future__ import annotations
+
+import json
+import os
+import queue
+import shutil
+import subprocess
+import threading
+import time
+import uuid
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from fpl26_agent.config import repo_root
+
+
+PROTOCOL_VERSION = 1
+
+
+@dataclass(frozen=True)
+class RwWorkerResponse:
+    request_id: str
+    result: Mapping[str, Any]
+
+
+class RwWorkerClientError(RuntimeError):
+    pass
+
+
+class RwWorkerClient:
+    def __init__(
+        self,
+        *,
+        java_executable: str = "java",
+        classpath: str | Path | Sequence[str | Path] | None = None,
+        main_class: str = "com.fpl26.rw.RwWorkerServer",
+        startup_timeout_sec: int = 30,
+        request_timeout_sec: int = 10,
+        project_root: Path | None = None,
+    ) -> None:
+        self.java_executable = java_executable
+        self.classpath = classpath
+        self.main_class = main_class
+        self.startup_timeout_sec = startup_timeout_sec
+        self.request_timeout_sec = request_timeout_sec
+        self.project_root = project_root or repo_root()
+        self._process: subprocess.Popen[str] | None = None
+        self._stdout_queue: queue.Queue[str] = queue.Queue()
+        self._stderr_queue: queue.Queue[str] = queue.Queue()
+        self._stdout_thread: threading.Thread | None = None
+        self._stderr_thread: threading.Thread | None = None
+
+    def start(self) -> None:
+        if self._process is not None and self._process.poll() is None:
+            return
+        try:
+            self._process = subprocess.Popen(
+                self.command(),
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                bufsize=1,
+            )
+        except OSError as exc:
+            raise RwWorkerClientError(f"Failed to start RapidWright worker: {exc}") from exc
+        if self._process.stdout is None or self._process.stderr is None:
+            raise RwWorkerClientError("RapidWright worker pipes were not created")
+        self._stdout_thread = threading.Thread(
+            target=self._drain_stream,
+            args=(self._process.stdout, self._stdout_queue),
+            daemon=True,
+        )
+        self._stderr_thread = threading.Thread(
+            target=self._drain_stream,
+            args=(self._process.stderr, self._stderr_queue),
+            daemon=True,
+        )
+        self._stdout_thread.start()
+        self._stderr_thread.start()
+        try:
+            self.health_check(timeout_sec=self.startup_timeout_sec)
+        except Exception:
+            self.close()
+            raise
+
+    def close(self) -> None:
+        process = self._process
+        if process is None:
+            return
+        if process.poll() is None:
+            try:
+                self._request("shutdown", timeout_sec=2)
+            except Exception:
+                pass
+        try:
+            process.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait(timeout=5)
+        finally:
+            if process.stdin is not None:
+                process.stdin.close()
+            if process.stdout is not None:
+                process.stdout.close()
+            if process.stderr is not None:
+                process.stderr.close()
+            self._process = None
+
+    def __enter__(self) -> RwWorkerClient:
+        self.start()
+        return self
+
+    def __exit__(self, exc_type, exc, tb) -> None:
+        self.close()
+
+    def command(self) -> list[str]:
+        return [
+            resolve_executable(self.java_executable),
+            "-cp",
+            build_classpath_arg(self.classpath, project_root=self.project_root),
+            self.main_class,
+        ]
+
+    def health_check(self, *, timeout_sec: int | float | None = None) -> RwWorkerResponse:
+        return self._request("health", timeout_sec=timeout_sec)
+
+    def _request(
+        self,
+        method: str,
+        *,
+        params: Mapping[str, Any] | None = None,
+        timeout_sec: int | float | None = None,
+    ) -> RwWorkerResponse:
+        self._ensure_started()
+        process = self._process
+        if process is None or process.stdin is None:
+            raise RwWorkerClientError("RapidWright worker process is not writable")
+        request_id = uuid.uuid4().hex
+        payload = {
+            "schema_version": PROTOCOL_VERSION,
+            "id": request_id,
+            "method": method,
+            "params": dict(params or {}),
+        }
+        process.stdin.write(json.dumps(payload, separators=(",", ":")) + "\n")
+        process.stdin.flush()
+        response = self._read_response(request_id, timeout_sec or self.request_timeout_sec)
+        if not response.get("ok"):
+            error = response.get("error")
+            raise RwWorkerClientError(f"RapidWright worker request failed: {error!r}")
+        result = response.get("result")
+        if not isinstance(result, Mapping):
+            raise RwWorkerClientError("RapidWright worker response result must be a mapping")
+        return RwWorkerResponse(request_id=request_id, result=result)
+
+    def _read_response(self, request_id: str, timeout_sec: int | float) -> Mapping[str, Any]:
+        deadline = time.monotonic() + float(timeout_sec)
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError(f"Timed out waiting for RapidWright worker response {request_id}")
+            try:
+                line = self._stdout_queue.get(timeout=min(remaining, 0.25))
+            except queue.Empty as exc:
+                if self._process is not None and self._process.poll() is not None:
+                    raise RwWorkerClientError(
+                        "RapidWright worker exited before response "
+                        f"{request_id}; returncode={self._process.returncode}; "
+                        f"stderr={self._stderr_tail()}"
+                    ) from exc
+                continue
+            response = parse_worker_response(line)
+            if response.get("id") != request_id:
+                raise RwWorkerClientError(
+                    "RapidWright worker response id mismatch: "
+                    f"expected {request_id}, got {response.get('id')!r}"
+                )
+            return response
+
+    def _ensure_started(self) -> None:
+        if self._process is None or self._process.poll() is not None:
+            raise RwWorkerClientError("RapidWright worker is not running; call start() first")
+
+    def _stderr_tail(self) -> str:
+        lines: list[str] = []
+        while True:
+            try:
+                lines.append(self._stderr_queue.get_nowait())
+            except queue.Empty:
+                break
+        return "\n".join(lines[-20:])
+
+    @staticmethod
+    def _drain_stream(stream, target: queue.Queue[str]) -> None:
+        for line in stream:
+            target.put(line.rstrip("\r\n"))
+
+
+def parse_worker_response(line: str) -> Mapping[str, Any]:
+    try:
+        response = json.loads(line)
+    except json.JSONDecodeError as exc:
+        raise RwWorkerClientError(f"Malformed RapidWright worker JSON response: {line!r}") from exc
+    if not isinstance(response, Mapping):
+        raise RwWorkerClientError("RapidWright worker response must be a JSON object")
+    if response.get("schema_version") != PROTOCOL_VERSION:
+        raise RwWorkerClientError(
+            "RapidWright worker response schema_version mismatch: "
+            f"{response.get('schema_version')!r}"
+        )
+    if not isinstance(response.get("id"), str) or not response["id"]:
+        raise RwWorkerClientError("RapidWright worker response id must be a non-empty string")
+    if not isinstance(response.get("ok"), bool):
+        raise RwWorkerClientError("RapidWright worker response ok must be boolean")
+    return response
+
+
+def build_classpath_arg(
+    classpath: str | Path | Sequence[str | Path] | None,
+    *,
+    project_root: Path | None = None,
+) -> str:
+    root = project_root or repo_root()
+    entries: list[str | Path]
+    if classpath is None:
+        entries = [root / "java" / "rw_worker" / "build" / "classes" / "java" / "main"]
+    elif isinstance(classpath, (str, Path)):
+        entries = [classpath]
+    else:
+        entries = list(classpath)
+    resolved = [str(resolve_worker_path(entry, project_root=root)) for entry in entries]
+    return os.pathsep.join(resolved)
+
+
+def resolve_worker_path(value: str | Path, *, project_root: Path) -> Path:
+    path = Path(value).expanduser()
+    if not path.is_absolute():
+        path = project_root / path
+    return path.resolve()
+
+
+def resolve_executable(executable: str) -> str:
+    resolved = shutil.which(executable)
+    return resolved if resolved is not None else executable

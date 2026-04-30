@@ -79,6 +79,7 @@ At the pre-implementation baseline:
 - Seam 3 introduced unit coverage for checkpoint initialization, scratch-path generation, promotion, rollback, and input/output path separation. Integration coverage verifies the controller initializes official output and opens that checkpoint through a fake Vivado session.
 - Seam 4 introduced unit coverage for baseline `CandidateResult` serialization and equivalence placeholder taxonomy. Golden/schema coverage validates the serialized baseline result against `schemas/candidate_result.schema.json` and proves equivalence/rollback fields are required.
 - Phase 1 exit hardening added unit coverage for resolving `vivado` through Python path lookup and for overwriting an existing read-only official output checkpoint.
+- P2 seam 1 introduced unit coverage for worker-launch command construction, config parsing for `rw_worker.*`, classpath normalization, and malformed/mismatched worker responses. Integration coverage compiles `RwWorkerServer.java` with `javac` into ignored test scratch space, starts it through `RWWorkerClient`, proves health-check response shape, confirms the process remains warm until shutdown, and verifies startup failure surfaces cleanly.
 
 ## Update rules
 Update this file when:

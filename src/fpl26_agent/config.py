@@ -25,6 +25,15 @@ class VivadoConfig:
 
 
 @dataclass(frozen=True)
+class RwWorkerConfig:
+    java_executable: str
+    classpath: Path
+    main_class: str
+    startup_timeout_sec: int
+    request_timeout_sec: int
+
+
+@dataclass(frozen=True)
 class LoggingConfig:
     level: str
     json: bool
@@ -36,6 +45,7 @@ class AgentConfig:
     contest_clock: str
     paths: PathConfig
     vivado: VivadoConfig
+    rw_worker: RwWorkerConfig
     logging: LoggingConfig
     repo_root: Path
     config_path: Path
@@ -65,6 +75,7 @@ def load_config(config_path: str | Path | None = None) -> AgentConfig:
     contest_clock = _require_nonempty_str(raw, "contest_clock")
     paths_raw = _require_mapping(raw, "paths")
     vivado_raw = _require_mapping(raw, "vivado")
+    rw_worker_raw = _require_mapping(raw, "rw_worker")
     logging_raw = _require_mapping(raw, "logging")
 
     return AgentConfig(
@@ -82,6 +93,13 @@ def load_config(config_path: str | Path | None = None) -> AgentConfig:
             executable=_require_nonempty_str(vivado_raw, "executable"),
             startup_timeout_sec=_require_positive_int(vivado_raw, "startup_timeout_sec"),
             command_timeout_sec=_require_positive_int(vivado_raw, "command_timeout_sec"),
+        ),
+        rw_worker=RwWorkerConfig(
+            java_executable=_require_nonempty_str(rw_worker_raw, "java_executable"),
+            classpath=_resolve_config_path(rw_worker_raw, "classpath", root),
+            main_class=_require_nonempty_str(rw_worker_raw, "main_class"),
+            startup_timeout_sec=_require_positive_int(rw_worker_raw, "startup_timeout_sec"),
+            request_timeout_sec=_require_positive_int(rw_worker_raw, "request_timeout_sec"),
         ),
         logging=LoggingConfig(
             level=_require_nonempty_str(logging_raw, "level").upper(),

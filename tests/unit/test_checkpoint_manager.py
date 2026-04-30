@@ -8,7 +8,7 @@ from fpl26_agent.config import repo_root
 from fpl26_agent.validation.checkpoint_manager import CheckpointManager
 
 
-WORK = repo_root() / "tests" / "integration" / "work"
+WORK = repo_root() / "tests" / "unit" / "_tmp_checkpoint_manager"
 
 
 class RecordingSession:

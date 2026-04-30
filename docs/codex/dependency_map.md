@@ -42,6 +42,13 @@ Python controller
   - edit result omits changed-object scope needed for validation or logging
 - **Review trigger:** separate review required for DTO or worker-surface changes
 
+### P2 seam 1 concrete worker lifecycle boundary
+- **Risk:** High
+- **Current surface:** `RWWorkerClient` starts `RwWorkerServer` as a long-lived local Java process and exchanges one JSON object per line over stdin/stdout.
+- **Current methods:** `health` and `shutdown` only.
+- **Explicitly absent:** DCP load/write/reload, feature extraction, edit planning, checkpoint fingerprints, and DTO mirrors.
+- **Common failure modes:** worker stdout polluted by logs, process exit hidden as timeout, response ID mismatch ignored, or future calls added without updating `interface_inventory.md`.
+
 ### 3. Python dataclasses ↔ JSON schemas ↔ Java DTO mirrors
 - **Risk:** Critical
 - **Why risky:** multiple representations of the same contract exist by design

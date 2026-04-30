@@ -51,7 +51,7 @@ This is a pre-implementation ownership map. It defines what each layer is expect
 | `src/fpl26_agent/types.py` | shared enums/dataclasses mirrored by schemas and DTOs | Python↔schema, Python↔Java |
 | `src/fpl26_agent/controller.py` | top-level control loop, sequencing, stop decisions, and orchestration between tools | all major boundaries; highest-risk file |
 | `src/fpl26_agent/sessions/vivado_session.py` | lifecycle of the persistent Vivado process and authoritative Tcl invocation | Python↔Tcl↔Vivado |
-| `src/fpl26_agent/sessions/rw_worker_client.py` | lifecycle and client contract for the Java RapidWright worker | Python↔Java |
+| `src/fpl26_agent/sessions/rw_worker_client.py` | lifecycle and client contract for the Java RapidWright worker; in P2 seam 1 this is startup, health-check, request/response validation, timeout handling, and shutdown only | Python↔Java |
 | `src/fpl26_agent/sessions/llm_client.py` | bounded OpenRouter client and schema-validated request/response handling | Python↔OpenRouter |
 | `src/fpl26_agent/metrics/*` | authoritative timing and legality measurement packaging | Vivado authoritative output only |
 | `src/fpl26_agent/features/*` | deterministic compact state extraction and pathology classification | Python↔Java feature contracts |
@@ -72,7 +72,7 @@ This is a pre-implementation ownership map. It defines what each layer is expect
 ## Java RapidWright worker ownership
 | Path | Owns | Does not own |
 |---|---|---|
-| `RwWorkerServer.java` | worker process entry point and exposed local service surface | final legality or policy |
+| `RwWorkerServer.java` | worker process entry point and exposed local service surface; in P2 seam 1 this is the stdio JSON health/shutdown service only | final legality, policy, DCP ownership, feature extraction, or ECO planning |
 | `DcpStore.java` | current loaded `Design` ownership and checkpoint metadata | orchestration |
 | `FeatureService.java` | extraction of physical and approximate timing features | final signoff timing |
 | `EditService.java` | application of bounded ECO-style edits | promotion or legality truth |

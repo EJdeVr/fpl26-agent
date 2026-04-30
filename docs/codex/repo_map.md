@@ -52,7 +52,7 @@ Known/expected baseline state:
 | `configs/` | config directory | P1 | planned present | high | policy/config boundary; `default.yaml` created in P1 seam 1 |
 | `schemas/` | JSON schema directory | P1 | planned present | high | schema boundary; `candidate_result.schema.json` created in P1 seam 4 |
 | `src/fpl26_agent/` | Python runtime root | P1 | planned present | high | control-plane root; seam 1 entry/config/utils only |
-| `java/rw_worker/` | Java worker root | P2 | planned absent | high | Python↔Java boundary |
+| `java/rw_worker/` | Java worker root | P2 | planned present | high | Python↔Java boundary; P2 seam 1 server/build scaffold present |
 | `tcl/` | Vivado Tcl helpers | P1 | planned absent | high | Python↔Tcl boundary |
 | `tests/` | test root | P1 | planned present | medium | unit tests created in P1 seam 1 |
 
@@ -96,7 +96,7 @@ These files support repository setup and benchmark hygiene. They are not optimiz
 | `src/fpl26_agent/types.py` | shared dataclasses/enums | P1 | P2, P3, P4 | high | schema/DTO | planned present |
 | `src/fpl26_agent/controller.py` | orchestration loop | P1 | P2, P4, P5, P6, P8, P9, P10 | high | multi-boundary | planned present |
 | `src/fpl26_agent/sessions/vivado_session.py` | persistent Vivado wrapper | P1 | P4, P5 | high | external-tool | planned present |
-| `src/fpl26_agent/sessions/rw_worker_client.py` | Python client for RW worker | P2 | P3 | high | Python↔Java | planned absent |
+| `src/fpl26_agent/sessions/rw_worker_client.py` | Python client for RW worker | P2 | P3 | high | Python↔Java | planned present; P2 seam 1 lifecycle/health only |
 | `src/fpl26_agent/sessions/llm_client.py` | OpenRouter client wrapper | P9 | P9 | high | external service/schema | planned absent |
 | `src/fpl26_agent/metrics/contest_clock.py` | contest timing helpers | P1 | P1 | medium | Tcl/Vivado | planned present |
 | `src/fpl26_agent/metrics/route_status.py` | route completeness helpers | P1 | P1 | medium | Tcl/Vivado | planned present |
@@ -133,8 +133,8 @@ These files support repository setup and benchmark hygiene. They are not optimiz
 | `src/fpl26_agent/utils/logging.py` | structured logging helpers | P1 | P1 | low | no | planned present |
 | `src/fpl26_agent/utils/timing_math.py` | Fmax/timing math helpers | P1 | P1 | low | no | planned present |
 | `src/fpl26_agent/utils/json_io.py` | JSON schema IO helpers | P1 | P1 | low | schema | planned present |
-| `java/rw_worker/build.gradle` | Java build root | P2 | P2 | medium | Java toolchain | planned absent |
-| `java/rw_worker/src/main/java/com/fpl26/rw/RwWorkerServer.java` | persistent worker entry point | P2 | P2 | high | Python↔Java | planned absent |
+| `java/rw_worker/build.gradle` | Java build root | P2 | P2 | medium | Java toolchain | planned present; P2 seam 1 |
+| `java/rw_worker/src/main/java/com/fpl26/rw/RwWorkerServer.java` | persistent worker entry point | P2 | P2 | high | Python↔Java | planned present; P2 seam 1 health/shutdown only |
 | `java/rw_worker/src/main/java/com/fpl26/rw/DcpStore.java` | loaded-design ownership | P2 | P2 | high | checkpoint | planned absent |
 | `java/rw_worker/src/main/java/com/fpl26/rw/FeatureService.java` | feature extraction service | P2 | P3 | high | Python↔Java | planned absent |
 | `java/rw_worker/src/main/java/com/fpl26/rw/EditService.java` | bounded ECO application | P2 | P6, P7 | high | Python↔Java/equiv | planned absent |

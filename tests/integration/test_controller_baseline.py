@@ -11,7 +11,7 @@ from fpl26_agent.metrics.hold_pulse import HoldPulseResult
 from fpl26_agent.metrics.route_status import FastGateResult
 
 
-WORK = repo_root() / "tests" / "integration" / "work"
+WORK = repo_root() / "tests" / "integration" / "work" / "controller_baseline"
 
 
 class ControllerFakeSession:

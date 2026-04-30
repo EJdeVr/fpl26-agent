@@ -17,6 +17,8 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(config.contest_clock, "clk_fpl26contest")
         self.assertEqual(config.paths.official_output_name, "official_output.dcp")
         self.assertEqual(config.paths.scratch_prefix, "scratch_")
+        self.assertEqual(config.rw_worker.main_class, "com.fpl26.rw.RwWorkerServer")
+        self.assertTrue(config.rw_worker.classpath.is_absolute())
         self.assertTrue(config.paths.output_root.is_absolute())
         self.assertTrue(config.paths.scratch_root.is_absolute())
         self.assertTrue(config.paths.log_root.is_absolute())
@@ -28,6 +30,7 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(config.logging.level, "DEBUG")
         self.assertTrue(config.logging.json)
         self.assertEqual(config.vivado.startup_timeout_sec, 10)
+        self.assertEqual(config.rw_worker.request_timeout_sec, 6)
 
     def test_invalid_config_rejects_missing_mapping(self) -> None:
         with self.assertRaisesRegex(ValueError, "paths"):
