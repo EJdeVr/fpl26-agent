@@ -4,6 +4,7 @@ import shutil
 import subprocess
 import unittest
 import uuid
+import sysconfig
 from pathlib import Path
 
 from fpl26_agent.sessions.rw_worker_client import RwWorkerClient, RwWorkerClientError
@@ -25,7 +26,9 @@ class RwWorkerLifecycleIntegrationTests(unittest.TestCase):
             compile_worker(classes_dir)
 
             client = RwWorkerClient(
-                classpath=classes_dir,
+                classpath=[classes_dir, find_rapidwright_jar()],
+                jvm_args=[f"-Duser.home={tmp.as_posix()}"],
+                env={"APPDATA": str(tmp), "LOCALAPPDATA": str(tmp)},
                 startup_timeout_sec=5,
                 request_timeout_sec=5,
                 project_root=REPO_ROOT,
@@ -61,12 +64,27 @@ class RwWorkerLifecycleIntegrationTests(unittest.TestCase):
 
 def compile_worker(classes_dir: Path) -> None:
     sources = [str(path) for path in JAVA_SOURCE_ROOT.rglob("*.java")]
+    rapidwright_jar = find_rapidwright_jar()
     subprocess.run(
-        ["javac", "-d", str(classes_dir), *sources],
+        ["javac", "-cp", str(rapidwright_jar), "-d", str(classes_dir), *sources],
         check=True,
         text=True,
         capture_output=True,
     )
+
+
+def find_rapidwright_jar() -> Path:
+    candidates: list[Path] = []
+    site_packages = sysconfig.get_paths().get("purelib")
+    if site_packages:
+        candidates.extend(Path(site_packages).glob("rapidwright/rapidwright-*-standalone-*.jar"))
+    candidates.extend(Path("C:/Users/emiel/AppData/Local/Programs/Python/Python313/Lib/site-packages").glob(
+        "rapidwright/rapidwright-*-standalone-*.jar"
+    ))
+    for candidate in candidates:
+        if candidate.is_file():
+            return candidate.resolve()
+    raise unittest.SkipTest("RapidWright standalone jar not available")
 
 
 if __name__ == "__main__":

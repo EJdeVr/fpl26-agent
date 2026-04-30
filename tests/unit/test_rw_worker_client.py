@@ -21,6 +21,7 @@ class RwWorkerClientUnitTests(unittest.TestCase):
         client = RwWorkerClient(
             java_executable="java",
             classpath="build/classes",
+            jvm_args=["-Duser.home=C:/tmp/rw"],
             main_class="com.example.Main",
             project_root=Path("C:/repo"),
         )
@@ -32,8 +33,9 @@ class RwWorkerClientUnitTests(unittest.TestCase):
             command = client.command()
 
         self.assertEqual(command[0], "resolved-java")
+        self.assertIn("-Duser.home=C:/tmp/rw", command)
         self.assertEqual(command[-1], "com.example.Main")
-        self.assertIn("build", command[2])
+        self.assertIn("build", command[command.index("-cp") + 1])
 
     def test_classpath_joins_multiple_entries_with_platform_separator(self) -> None:
         classpath = build_classpath_arg(

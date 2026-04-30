@@ -1,18 +1,20 @@
 package com.fpl26.rw;
 
+import com.xilinx.rapidwright.design.Design;
+
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 
 public final class DcpStore {
-    private byte[] currentBytes;
+    private Design currentDesign;
     private Path currentPath;
     private long generation;
     private String lastAction = "none";
 
     public synchronized CheckpointState loadCurrent(Path dcpPath) throws IOException {
         Path normalized = normalizeExistingFile(dcpPath);
-        currentBytes = Files.readAllBytes(normalized);
+        currentDesign = Design.readCheckpoint(normalized);
         currentPath = normalized;
         generation++;
         lastAction = "load_current";
@@ -26,7 +28,7 @@ public final class DcpStore {
         if (parent != null) {
             Files.createDirectories(parent);
         }
-        Files.write(normalized, currentBytes);
+        currentDesign.writeCheckpoint(normalized);
         lastAction = "write_current";
         return stateForPath(normalized);
     }
@@ -39,14 +41,14 @@ public final class DcpStore {
 
     public synchronized CheckpointState cloneToScratch(Path sourceDcp, Path scratchDcp) throws IOException {
         Path source = normalizeExistingFile(sourceDcp);
-        byte[] bytes = Files.readAllBytes(source);
+        Design sourceDesign = Design.readCheckpoint(source);
         Path scratch = scratchDcp.toAbsolutePath().normalize();
         Path parent = scratch.getParent();
         if (parent != null) {
             Files.createDirectories(parent);
         }
-        Files.write(scratch, bytes);
-        currentBytes = bytes;
+        sourceDesign.writeCheckpoint(scratch);
+        currentDesign = sourceDesign;
         currentPath = scratch;
         generation++;
         lastAction = "clone_to_scratch";
@@ -62,7 +64,7 @@ public final class DcpStore {
         return new CheckpointState(
             path.toString(),
             currentPath.toString(),
-            currentBytes.length,
+            fileSize(path),
             generation,
             lastAction
         );
@@ -77,8 +79,16 @@ public final class DcpStore {
     }
 
     private void ensureLoaded() {
-        if (currentBytes == null || currentPath == null) {
+        if (currentDesign == null || currentPath == null) {
             throw new IllegalStateException("No checkpoint is loaded");
+        }
+    }
+
+    private static long fileSize(Path path) {
+        try {
+            return Files.size(path);
+        } catch (IOException exc) {
+            return -1L;
         }
     }
 

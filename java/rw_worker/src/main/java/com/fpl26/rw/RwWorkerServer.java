@@ -20,6 +20,9 @@ public final class RwWorkerServer {
         BufferedWriter writer = new BufferedWriter(
             new OutputStreamWriter(System.out, StandardCharsets.UTF_8)
         );
+        // RapidWright can print banners/progress to stdout. Keep stdout reserved
+        // for protocol frames after the writer has captured the original stream.
+        System.setOut(System.err);
         CheckpointService checkpointService = new CheckpointService(new DcpStore());
 
         String line;

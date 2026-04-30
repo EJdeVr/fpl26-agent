@@ -35,6 +35,8 @@ class RwWorkerClient:
         *,
         java_executable: str = "java",
         classpath: str | Path | Sequence[str | Path] | None = None,
+        jvm_args: Sequence[str] | None = None,
+        env: Mapping[str, str] | None = None,
         main_class: str = "com.fpl26.rw.RwWorkerServer",
         startup_timeout_sec: int = 30,
         request_timeout_sec: int = 10,
@@ -42,6 +44,8 @@ class RwWorkerClient:
     ) -> None:
         self.java_executable = java_executable
         self.classpath = classpath
+        self.jvm_args = list(jvm_args or [])
+        self.env = dict(env or {})
         self.main_class = main_class
         self.startup_timeout_sec = startup_timeout_sec
         self.request_timeout_sec = request_timeout_sec
@@ -63,6 +67,7 @@ class RwWorkerClient:
                 stderr=subprocess.PIPE,
                 text=True,
                 bufsize=1,
+                env={**os.environ, **self.env},
             )
         except OSError as exc:
             raise RwWorkerClientError(f"Failed to start RapidWright worker: {exc}") from exc
@@ -119,6 +124,7 @@ class RwWorkerClient:
     def command(self) -> list[str]:
         return [
             resolve_executable(self.java_executable),
+            *self.jvm_args,
             "-cp",
             build_classpath_arg(self.classpath, project_root=self.project_root),
             self.main_class,

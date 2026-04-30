@@ -4,12 +4,13 @@
 - Added worker-side `DcpStore` and `CheckpointService`.
 - Extended `RWWorkerClient` with `read_checkpoint`, `write_checkpoint`, `reload_from`, and `clone_to_scratch`.
 - Extended `RwWorkerServer` to dispatch checkpoint methods over the existing `stdio-json-v1` transport.
-- Proved a single warm worker can load checkpoint bytes, write them to a new path, reload from that path, and clone to scratch without process restart.
+- Proved a single warm worker can load a real DCP with RapidWright `Design.readCheckpoint`, write it to a new path with `Design.writeCheckpoint`, reload from that path, and clone to scratch without process restart.
 
 ## Boundary notes
 - This seam intentionally does not implement synchronized Vivado/RapidWright rollback; P2 seam 3 owns that.
 - This seam intentionally does not define the final checkpoint fingerprint method; byte count/generation metadata is operational metadata only.
-- `DcpStore` is currently a byte-preserving resident checkpoint mirror because no RapidWright jar/classpath is present in the repo. It does not claim Vivado legality, RapidWright parsing, feature extraction, or signoff truth.
+- `DcpStore` is now a resident RapidWright `Design` holder. It still does not claim Vivado legality, feature extraction, or signoff truth.
+- Tests add the pip-installed RapidWright standalone jar to the Java classpath and override `APPDATA` / `LOCALAPPDATA` / `user.home` to keep RapidWright support-data writes in ignored test scratch.
 - Python sends absolute POSIX-style paths; Java normalizes them with `Path.of(...).toAbsolutePath().normalize()`.
 
 ## Files changed
@@ -26,7 +27,7 @@
 
 ## Commands/tests run
 - `$env:PYTHONPATH='src'; python -m unittest tests.unit.test_rw_worker_client` -> passed, 7 tests.
-- `$env:PYTHONPATH='src'; python -m unittest tests.integration.test_rw_worker_lifecycle tests.integration.test_rw_worker_checkpoint_roundtrip` -> passed, 4 tests.
+- `$env:PYTHONPATH='src'; python -m unittest tests.unit.test_rw_worker_client tests.integration.test_rw_worker_lifecycle tests.integration.test_rw_worker_checkpoint_roundtrip` -> passed, 11 tests.
 - `$env:PYTHONPATH='src'; python -m unittest discover -s tests/unit` -> passed, 38 tests.
 - `$env:PYTHONPATH='src'; python -m unittest discover -s tests/golden` -> passed, 2 tests.
 - `$env:PYTHONPATH='src'; python -m unittest discover -s tests/integration` -> passed, 7 tests, 1 skipped.

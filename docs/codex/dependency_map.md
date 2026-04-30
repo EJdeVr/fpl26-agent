@@ -52,9 +52,9 @@ Python controller
 ### P2 seam 2 concrete checkpoint I/O boundary
 - **Risk:** High
 - **Current surface:** `RWWorkerClient` calls `load_current`, `write_current`, `reload_from`, and `clone_to_scratch` on the persistent Java worker.
-- **Current backend:** byte-preserving resident checkpoint mirror in `DcpStore`; this proves warm process state and file ownership without claiming RapidWright signoff truth.
+- **Current backend:** `DcpStore` keeps a resident RapidWright `Design` loaded with `Design.readCheckpoint(Path)` and writes via `Design.writeCheckpoint(Path)`.
 - **Explicitly absent:** Vivado/RapidWright synchronized rollback, checkpoint identity fingerprinting, feature extraction, edit planning, and promotion decisions.
-- **Common failure modes:** writing without a loaded checkpoint, path normalization drift between Python and Java, confusing worker mirror state with canonical `official_output.dcp`, or treating byte-count metadata as a signoff fingerprint.
+- **Common failure modes:** writing without a loaded checkpoint, path normalization drift between Python and Java, missing RapidWright jar on the worker classpath, RapidWright support-data writes escaping configured scratch/env roots, confusing worker state with canonical `official_output.dcp`, or treating byte-count metadata as a signoff fingerprint.
 
 ### 3. Python dataclasses ↔ JSON schemas ↔ Java DTO mirrors
 - **Risk:** Critical

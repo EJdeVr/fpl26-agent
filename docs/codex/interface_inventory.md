@@ -320,9 +320,9 @@ P2 seam 2 admitted checkpoint methods:
 - `reload_from` with `dcp_path`: replaces the worker mirror from an explicit checkpoint path and returns the same metadata fields.
 - `clone_to_scratch` with `source_dcp` and `scratch_dcp`: copies source to scratch, makes scratch the worker mirror, and returns the same metadata fields.
 
-Path normalization rule in P2: Python sends absolute POSIX-style path strings generated with `Path(...).resolve().as_posix()`. Java consumes them with `Path.of(...).toAbsolutePath().normalize()`. The canonical optimizer checkpoint owner remains Python `CheckpointManager`; Java `DcpStore` is only a warm worker-side mirror.
+Path normalization rule in P2: Python sends absolute POSIX-style path strings generated with `Path(...).resolve().as_posix()`. Java consumes them with `Path.of(...).toAbsolutePath().normalize()`. The canonical optimizer checkpoint owner remains Python `CheckpointManager`; Java `DcpStore` is only a warm worker-side RapidWright mirror.
 
-P2 seam 2 backend note: `DcpStore` currently keeps checkpoint bytes resident and writes them back unchanged because no RapidWright runtime jar/classpath is present in the repo. This proves the service, warm-state, and file-ownership contract but must be replaced or hardened with `Design.readCheckpoint(Path)` / `Design.writeCheckpoint(Path)` before claiming actual RapidWright DCP parsing.
+P2 seam 2 backend: `DcpStore` keeps a resident `com.xilinx.rapidwright.design.Design` loaded with `Design.readCheckpoint(Path)` and writes through `Design.writeCheckpoint(Path)`. The worker classpath must include both the compiled worker classes and the RapidWright standalone jar. Tests use the jar installed by the Python `rapidwright` package and override `APPDATA` / `LOCALAPPDATA` plus `user.home` to keep RapidWright support-data writes in test scratch.
 
 The Java server must write protocol responses to stdout only. Diagnostics belong on stderr so the Python client can treat stdout as the bounded transport stream. Feature extraction, edit planning, checkpoint fingerprints, and DTO mirrors remain outside seam 2.
 

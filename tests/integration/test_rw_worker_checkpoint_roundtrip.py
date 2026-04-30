@@ -7,7 +7,18 @@ from pathlib import Path
 
 from fpl26_agent.sessions.rw_worker_client import RwWorkerClient, RwWorkerClientError
 
-from tests.integration.test_rw_worker_lifecycle import REPO_ROOT, WORK_ROOT, compile_worker
+from tests.integration.test_rw_worker_lifecycle import (
+    REPO_ROOT,
+    WORK_ROOT,
+    compile_worker,
+    find_rapidwright_jar,
+)
+
+
+REAL_DCP = (
+    Path("C:/fpl26/THESIS/fpl26-benchmarks/Input/fpl26_contest_benchmarks")
+    / "vexriscv_re-place_2025.1.dcp"
+)
 
 
 @unittest.skipIf(shutil.which("javac") is None or shutil.which("java") is None, "Java toolchain not available")
@@ -21,32 +32,34 @@ class RwWorkerCheckpointRoundtripTests(unittest.TestCase):
         data_dir.mkdir(parents=True)
         try:
             compile_worker(classes_dir)
-            input_dcp = data_dir / "input.dcp"
             written_dcp = data_dir / "written.dcp"
             scratch_dcp = data_dir / "scratch_7.dcp"
-            input_dcp.write_bytes(b"checkpoint-bytes-v1")
+            if not REAL_DCP.is_file():
+                self.skipTest(f"Real benchmark DCP not available: {REAL_DCP}")
 
             client = RwWorkerClient(
-                classpath=classes_dir,
-                startup_timeout_sec=5,
-                request_timeout_sec=5,
+                classpath=[classes_dir, find_rapidwright_jar()],
+                jvm_args=[f"-Duser.home={tmp.as_posix()}"],
+                env={"APPDATA": str(tmp), "LOCALAPPDATA": str(tmp)},
+                startup_timeout_sec=10,
+                request_timeout_sec=60,
                 project_root=REPO_ROOT,
             )
             client.start()
             process = client._process
             try:
-                loaded = client.read_checkpoint(input_dcp)
+                loaded = client.read_checkpoint(REAL_DCP)
                 written = client.write_checkpoint(written_dcp)
                 reloaded = client.reload_from(written_dcp)
                 cloned = client.clone_to_scratch(written_dcp, scratch_dcp)
 
-                self.assertEqual(written_dcp.read_bytes(), b"checkpoint-bytes-v1")
-                self.assertEqual(scratch_dcp.read_bytes(), b"checkpoint-bytes-v1")
+                self.assertTrue(written_dcp.is_file())
+                self.assertTrue(scratch_dcp.is_file())
                 self.assertEqual(loaded.result["action"], "load_current")
                 self.assertEqual(written.result["action"], "write_current")
                 self.assertEqual(reloaded.result["action"], "reload_from")
                 self.assertEqual(cloned.result["action"], "clone_to_scratch")
-                self.assertEqual(cloned.result["byte_count"], len(b"checkpoint-bytes-v1"))
+                self.assertGreater(cloned.result["byte_count"], 0)
                 self.assertIsNotNone(process)
                 self.assertIsNone(process.poll())
             finally:
@@ -64,7 +77,9 @@ class RwWorkerCheckpointRoundtripTests(unittest.TestCase):
         try:
             compile_worker(classes_dir)
             client = RwWorkerClient(
-                classpath=classes_dir,
+                classpath=[classes_dir, find_rapidwright_jar()],
+                jvm_args=[f"-Duser.home={tmp.as_posix()}"],
+                env={"APPDATA": str(tmp), "LOCALAPPDATA": str(tmp)},
                 startup_timeout_sec=5,
                 request_timeout_sec=5,
                 project_root=REPO_ROOT,
