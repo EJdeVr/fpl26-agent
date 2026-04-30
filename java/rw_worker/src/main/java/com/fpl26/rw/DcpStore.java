@@ -63,6 +63,29 @@ public final class DcpStore {
         return stateForPath(currentPath);
     }
 
+    public synchronized Design requireCurrentForFeatures(
+        Path expectedPath,
+        long expectedByteCount,
+        String expectedSha256
+    ) {
+        ensureLoaded();
+        Path normalized = expectedPath.toAbsolutePath().normalize();
+        if (!currentPath.equals(normalized)) {
+            throw new IllegalArgumentException(
+                "Feature checkpoint path does not match loaded checkpoint: " + normalized
+            );
+        }
+        long actualByteCount = fileSize(currentPath);
+        if (actualByteCount != expectedByteCount) {
+            throw new IllegalArgumentException("Feature checkpoint byte_count mismatch");
+        }
+        String actualSha256 = sha256(currentPath);
+        if (!actualSha256.equals(expectedSha256)) {
+            throw new IllegalArgumentException("Feature checkpoint sha256 mismatch");
+        }
+        return currentDesign;
+    }
+
     private CheckpointState stateForPath(Path path) {
         return new CheckpointState(
             path.toString(),

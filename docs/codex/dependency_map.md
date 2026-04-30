@@ -80,6 +80,13 @@ Python controller
 - **Explicitly absent:** feature snapshot schema, policy schema, action catalog parameters, recipe certificates, and rich geometry output.
 - **Common failure modes:** adding Phase 3 feature semantics early, schema version drift, or changing Java field names without Python mirror tests.
 
+### P3 seam 2 worker feature boundary
+- **Risk:** Critical
+- **Current surface:** `RWWorkerClient.get_feature_snapshot(...)` calls the persistent Java worker method `get_feature_snapshot` through the existing line-delimited JSON transport.
+- **Current backend:** `FeatureService` validates the requested checkpoint identity against the resident `DcpStore` design and returns a compact worker-side feature subset. `TimingGraphService` currently supplies fanout summary data; `GeometryService` supplies site-inst counting only.
+- **Explicitly absent:** full Python `FeatureSnapshot` assembly, Vivado contest timing, pathology classification, policy/ranking, recipe planning, edit application, promotion gating, benchmark overrides, and LLM behavior.
+- **Common failure modes:** treating worker features as signoff truth, widening `RwWorkerServer` into a generic RPC framework, DTO drift between Python and Java, or returning unstable feature data across repeated calls.
+
 ### 4. Recipe outputs → validation/equivalence → promotion gate
 - **Risk:** Critical
 - **Why risky:** this seam decides whether a candidate is promotable

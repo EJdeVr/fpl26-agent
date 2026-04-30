@@ -54,7 +54,24 @@ class P2DtoMirrorTests(unittest.TestCase):
                 "action": "noop",
             },
         )
-        self.assertEqual(FeatureResponse("features-1", False, "later").to_dict()["accepted"], False)
+        feature_response = FeatureResponse(
+            checkpoint_path=Path("official_output.dcp"),
+            checkpoint_byte_count=12,
+            checkpoint_sha256="a" * 64,
+            lut_count=1,
+            ff_count=2,
+            dsp_count=0,
+            bram_count=0,
+            uram_count=0,
+            cell_count=3,
+            net_count=4,
+            site_inst_count=5,
+            clock_net_count=1,
+            max_net_fanout=7,
+            mean_net_fanout=1.25,
+        ).to_dict()
+        self.assertEqual(feature_response["checkpoint_byte_count"], 12)
+        self.assertEqual(feature_response["max_net_fanout"], 7)
         self.assertEqual(EditResponse("edit-1", True, ("net_a",)).to_dict()["changed_objects"], ["net_a"])
         self.assertEqual(PlacementCandidate("SLICE_X1Y2", bel="A6LUT", score=0.5).to_dict()["site"], "SLICE_X1Y2")
 
@@ -68,7 +85,16 @@ class P2DtoMirrorTests(unittest.TestCase):
                 "long byteCount",
                 "String sha256",
             ],
-            "FeatureResponse.java": ["SCHEMA_VERSION = 1", "requestId", "accepted", "message"],
+            "FeatureResponse.java": [
+                "SCHEMA_VERSION = 1",
+                "checkpointPath",
+                "checkpointByteCount",
+                "checkpointSha256",
+                "lutCount",
+                "ffCount",
+                "maxNetFanout",
+                "meanNetFanout",
+            ],
             "EditRequest.java": [
                 "SCHEMA_VERSION = 1",
                 "editId",

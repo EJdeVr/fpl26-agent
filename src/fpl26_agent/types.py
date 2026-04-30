@@ -95,17 +95,39 @@ class FeatureRequest:
 
 @dataclass(frozen=True)
 class FeatureResponse:
-    request_id: str
-    accepted: bool
-    message: str | None = None
+    checkpoint_path: Path
+    checkpoint_byte_count: int
+    checkpoint_sha256: str
+    lut_count: int
+    ff_count: int
+    dsp_count: int
+    bram_count: int
+    uram_count: int
+    cell_count: int
+    net_count: int
+    site_inst_count: int
+    clock_net_count: int
+    max_net_fanout: int
+    mean_net_fanout: float
     schema_version: int = SCHEMA_VERSION
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "schema_version": self.schema_version,
-            "request_id": self.request_id,
-            "accepted": self.accepted,
-            "message": self.message,
+            "checkpoint_path": str(self.checkpoint_path),
+            "checkpoint_byte_count": self.checkpoint_byte_count,
+            "checkpoint_sha256": self.checkpoint_sha256,
+            "lut_count": self.lut_count,
+            "ff_count": self.ff_count,
+            "dsp_count": self.dsp_count,
+            "bram_count": self.bram_count,
+            "uram_count": self.uram_count,
+            "cell_count": self.cell_count,
+            "net_count": self.net_count,
+            "site_inst_count": self.site_inst_count,
+            "clock_net_count": self.clock_net_count,
+            "max_net_fanout": self.max_net_fanout,
+            "mean_net_fanout": self.mean_net_fanout,
         }
 
 

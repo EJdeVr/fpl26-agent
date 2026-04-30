@@ -13,7 +13,9 @@ from fpl26_agent.sessions.rw_worker_client import (
     build_classpath_arg,
     normalize_worker_path,
     parse_worker_response,
+    validate_feature_response,
 )
+from fpl26_agent.types import CheckpointIdentity
 
 
 class RwWorkerClientUnitTests(unittest.TestCase):
@@ -87,6 +89,20 @@ class RwWorkerClientUnitTests(unittest.TestCase):
 
         self.assertIn("/", normalized)
         self.assertTrue(normalized.endswith("input.dcp"))
+
+    def test_incomplete_feature_response_is_rejected(self) -> None:
+        checkpoint = CheckpointIdentity(Path("official_output.dcp"), 12, "a" * 64)
+
+        with self.assertRaisesRegex(RwWorkerClientError, "lut_count"):
+            validate_feature_response(
+                {
+                    "schema_version": PROTOCOL_VERSION,
+                    "checkpoint_path": str(Path("official_output.dcp")),
+                    "checkpoint_byte_count": 12,
+                    "checkpoint_sha256": "a" * 64,
+                },
+                checkpoint,
+            )
 
 
 if __name__ == "__main__":

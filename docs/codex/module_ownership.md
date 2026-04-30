@@ -74,10 +74,10 @@ This is a pre-implementation ownership map. It defines what each layer is expect
 |---|---|---|
 | `RwWorkerServer.java` | worker process entry point and exposed local service surface; in P2 seam 1 this is the stdio JSON health/shutdown service only | final legality, policy, DCP ownership, feature extraction, or ECO planning |
 | `DcpStore.java` | current loaded RapidWright `Design` ownership and checkpoint metadata | orchestration, canonical optimizer state |
-| `FeatureService.java` | P2 shell surface for future feature extraction; real extraction starts in P3 | final signoff timing, Phase 3 feature semantics in P2 |
+| `FeatureService.java` | P3 worker-side feature subset extraction from an explicitly requested checkpoint | final signoff timing, policy, promotion, recipe planning |
 | `EditService.java` | P2 shell surface for future bounded ECO services | promotion, legality truth, recipe planning in P2 |
-| `GeometryService.java` | P2 shell surface for future geometry queries | high-level recipe admission, geometry ranking in P2 |
-| `TimingGraphService.java` | approximate path-family and repeated-object extraction | signoff |
+| `GeometryService.java` | analysis-only geometry support features; in P3 seam 2 this is site-inst counting only | high-level recipe admission, edit planning, site ranking |
+| `TimingGraphService.java` | approximate path-family and repeated-object extraction; in P3 seam 2 this is fanout summary only | signoff |
 | `CheckpointService.java` | load/write/reload/clone service facade over `DcpStore` | official-output policy |
 | `dto/*` | mirrored transport objects | business logic |
 

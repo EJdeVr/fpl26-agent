@@ -23,14 +23,20 @@ public final class RwWorkerServer {
         // RapidWright can print banners/progress to stdout. Keep stdout reserved
         // for protocol frames after the writer has captured the original stream.
         System.setOut(System.err);
-        CheckpointService checkpointService = new CheckpointService(new DcpStore());
+        DcpStore dcpStore = new DcpStore();
+        CheckpointService checkpointService = new CheckpointService(dcpStore);
+        FeatureService featureService = new FeatureService(
+            dcpStore,
+            new TimingGraphService(),
+            new GeometryService()
+        );
 
         String line;
         while ((line = reader.readLine()) != null) {
             boolean shouldExit = false;
             try {
                 WorkerRequest request = parseRequest(line);
-                shouldExit = handleRequest(request, checkpointService, writer);
+                shouldExit = handleRequest(request, checkpointService, featureService, writer);
             } catch (RuntimeException exc) {
                 writeError(writer, JsonSupport.optionalStringField(line, "id"), exc.getMessage());
             }
@@ -44,6 +50,7 @@ public final class RwWorkerServer {
     private static boolean handleRequest(
         WorkerRequest request,
         CheckpointService checkpointService,
+        FeatureService featureService,
         BufferedWriter writer
     ) throws IOException {
         if (request.id.isEmpty()) {
@@ -79,6 +86,9 @@ public final class RwWorkerServer {
                         JsonSupport.requiredStringField(request.paramsJson, "source_dcp"),
                         JsonSupport.requiredStringField(request.paramsJson, "scratch_dcp")
                     ));
+                    return false;
+                case "get_feature_snapshot":
+                    writeOk(writer, request.id, featureService.getFeatureSnapshot(request.paramsJson));
                     return false;
                 case "shutdown":
                     writeOk(writer, request.id, "\"status\":\"shutting_down\"");

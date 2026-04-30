@@ -361,6 +361,15 @@ P2 seam 4 Java service shells:
 
 The Java server must write protocol responses to stdout only. Diagnostics belong on stderr so the Python client can treat stdout as the bounded transport stream. Rich feature extraction, real edit planning, and geometry ranking remain outside Phase 2.
 
+P3 seam 2 admitted feature method:
+- `get_feature_snapshot` with nested `checkpoint` object (`path`, `byte_count`, `sha256`) returns a worker-side feature subset from the requested checkpoint through the existing stdio JSON transport.
+- The approved `RwWorkerServer.java` change is limited to constructing the P3 feature services and dispatching `get_feature_snapshot`; the transport shape and checkpoint methods are unchanged.
+- Python `RWWorkerClient.get_feature_snapshot(...)` validates required fields, schema version, path, byte count, and SHA-256 before returning the response.
+- `FeatureResponse` now mirrors the worker-side subset rather than the full `FeatureSnapshot`: checkpoint identity, LUT/FF/DSP/BRAM/URAM counts, total cell/net/site-inst counts, clock-net count, max net fanout, and mean net fanout.
+- `FeatureService` reads the resident `DcpStore` design only after `DcpStore.requireCurrentForFeatures(...)` verifies that the requested checkpoint path, byte count, and SHA-256 match the currently loaded worker checkpoint. This is feature extraction only; it is not a signoff, promotion, edit, or policy path.
+- `TimingGraphService` is present only for approximate fanout/path-family support data and does not claim Vivado timing truth.
+- `GeometryService` in seam 2 exposes only site-inst counting for feature support, not site ranking or edit planning.
+
 ---
 
 ## 7. Policy schema contract

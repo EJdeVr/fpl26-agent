@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from fpl26_agent.config import repo_root
+from fpl26_agent.types import CheckpointIdentity
 
 
 PROTOCOL_VERSION = 1
@@ -160,6 +161,14 @@ class RwWorkerClient:
             },
         )
 
+    def get_feature_snapshot(self, checkpoint: CheckpointIdentity) -> RwWorkerResponse:
+        response = self._request(
+            "get_feature_snapshot",
+            params={"checkpoint": checkpoint.to_dict()},
+        )
+        validate_feature_response(response.result, checkpoint)
+        return response
+
     def _request(
         self,
         method: str,
@@ -282,3 +291,55 @@ def normalize_worker_path(value: str | Path) -> str:
 def resolve_executable(executable: str) -> str:
     resolved = shutil.which(executable)
     return resolved if resolved is not None else executable
+
+
+def validate_feature_response(result: Mapping[str, Any], checkpoint: CheckpointIdentity) -> None:
+    required_ints = (
+        "schema_version",
+        "lut_count",
+        "ff_count",
+        "dsp_count",
+        "bram_count",
+        "uram_count",
+        "cell_count",
+        "net_count",
+        "site_inst_count",
+        "clock_net_count",
+        "max_net_fanout",
+    )
+    required_numbers = ("mean_net_fanout",)
+    required_strings = ("checkpoint_path", "checkpoint_sha256")
+    for key in required_ints:
+        value = result.get(key)
+        if not isinstance(value, int) or isinstance(value, bool):
+            raise RwWorkerClientError(f"Feature response field {key!r} must be an integer")
+        if key != "schema_version" and value < 0:
+            raise RwWorkerClientError(f"Feature response field {key!r} must be non-negative")
+    for key in required_numbers:
+        value = result.get(key)
+        if not isinstance(value, (int, float)) or isinstance(value, bool):
+            raise RwWorkerClientError(f"Feature response field {key!r} must be a number")
+        if value < 0:
+            raise RwWorkerClientError(f"Feature response field {key!r} must be non-negative")
+    for key in required_strings:
+        value = result.get(key)
+        if not isinstance(value, str) or not value:
+            raise RwWorkerClientError(f"Feature response field {key!r} must be a non-empty string")
+    byte_count = result.get("checkpoint_byte_count")
+    if not isinstance(byte_count, int) or isinstance(byte_count, bool) or byte_count < 0:
+        raise RwWorkerClientError("Feature response field 'checkpoint_byte_count' must be a non-negative integer")
+    if result["schema_version"] != PROTOCOL_VERSION:
+        raise RwWorkerClientError(
+            "Feature response schema_version mismatch: "
+            f"{result['schema_version']!r}"
+        )
+    expected_path = normalize_worker_path(checkpoint.path)
+    if normalize_worker_path(result["checkpoint_path"]) != expected_path:
+        raise RwWorkerClientError(
+            "Feature response checkpoint_path mismatch: "
+            f"expected {expected_path}, got {result['checkpoint_path']!r}"
+        )
+    if result["checkpoint_byte_count"] != checkpoint.byte_count:
+        raise RwWorkerClientError("Feature response checkpoint_byte_count mismatch")
+    if result["checkpoint_sha256"] != checkpoint.sha256:
+        raise RwWorkerClientError("Feature response checkpoint_sha256 mismatch")
