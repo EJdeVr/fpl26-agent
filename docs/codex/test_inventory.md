@@ -82,6 +82,7 @@ At the pre-implementation baseline:
 - P2 seam 1 introduced unit coverage for worker-launch command construction, config parsing for `rw_worker.*`, classpath normalization, and malformed/mismatched worker responses. Integration coverage compiles `RwWorkerServer.java` with `javac` into ignored test scratch space, starts it through `RWWorkerClient`, proves health-check response shape, confirms the process remains warm until shutdown, and verifies startup failure surfaces cleanly.
 - P2 seam 2 introduced unit coverage for Python checkpoint method dispatch/path normalization and integration coverage for a warm Java worker `load_current` -> `write_current` -> `reload_from` -> `clone_to_scratch` roundtrip using real RapidWright `Design.readCheckpoint` / `writeCheckpoint` on the small `vexriscv` public DCP. Negative integration coverage verifies `write_current` fails cleanly when no checkpoint is loaded.
 - P2 seam 3 introduced unit coverage for checkpoint SHA-256 identity generation, synchronized Vivado/RW promote and rollback reloads, and negative RW identity mismatch rejection. Integration coverage verifies the baseline controller can load both fake engines from the initialized official checkpoint.
+- P2 seam 4 introduced unit coverage for Python DTO shell serialization, Java DTO mirror field/schema sanity, and malformed RW identity response rejection.
 
 ## Update rules
 Update this file when:

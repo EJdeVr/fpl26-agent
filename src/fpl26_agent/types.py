@@ -80,6 +80,88 @@ class CheckpointIdentity:
 
 
 @dataclass(frozen=True)
+class FeatureRequest:
+    request_id: str
+    checkpoint: CheckpointIdentity
+    schema_version: int = SCHEMA_VERSION
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "schema_version": self.schema_version,
+            "request_id": self.request_id,
+            "checkpoint": self.checkpoint.to_dict(),
+        }
+
+
+@dataclass(frozen=True)
+class FeatureResponse:
+    request_id: str
+    accepted: bool
+    message: str | None = None
+    schema_version: int = SCHEMA_VERSION
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "schema_version": self.schema_version,
+            "request_id": self.request_id,
+            "accepted": self.accepted,
+            "message": self.message,
+        }
+
+
+@dataclass(frozen=True)
+class EditRequest:
+    edit_id: str
+    checkpoint: CheckpointIdentity
+    action: str
+    schema_version: int = SCHEMA_VERSION
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "schema_version": self.schema_version,
+            "edit_id": self.edit_id,
+            "checkpoint": self.checkpoint.to_dict(),
+            "action": self.action,
+        }
+
+
+@dataclass(frozen=True)
+class EditResponse:
+    edit_id: str
+    accepted: bool
+    changed_objects: tuple[str, ...] = ()
+    message: str | None = None
+    schema_version: int = SCHEMA_VERSION
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "schema_version": self.schema_version,
+            "edit_id": self.edit_id,
+            "accepted": self.accepted,
+            "changed_objects": list(self.changed_objects),
+            "message": self.message,
+        }
+
+
+@dataclass(frozen=True)
+class PlacementCandidate:
+    site: str
+    bel: str | None = None
+    score: float | None = None
+    reason: str | None = None
+    schema_version: int = SCHEMA_VERSION
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "schema_version": self.schema_version,
+            "site": self.site,
+            "bel": self.bel,
+            "score": self.score,
+            "reason": self.reason,
+        }
+
+
+@dataclass(frozen=True)
 class CandidateResult:
     candidate_id: str
     checkpoint_path: Path

@@ -209,6 +209,16 @@ Any shape change here must be mirrored in:
 - relevant tests
 - this inventory
 
+### P2 seam 4 admitted DTO shells
+- `CheckpointIdentity`: `path`, `byte_count`, `sha256`
+- `FeatureRequest`: `request_id`, `checkpoint`
+- `FeatureResponse`: `request_id`, `accepted`, `message`
+- `EditRequest`: `edit_id`, `checkpoint`, `action`
+- `EditResponse`: `edit_id`, `accepted`, `changed_objects`, `message`
+- `PlacementCandidate`: `site`, `bel`, `score`, `reason`
+
+These shells are for checkpoint persistence and service stability only. They do not define Phase 3 feature snapshot content or later recipe edit semantics.
+
 ---
 
 ## 5. Python↔Tcl/Vivado contract
@@ -327,7 +337,12 @@ P2 seam 2 backend: `DcpStore` keeps a resident `com.xilinx.rapidwright.design.De
 
 P2 seam 3 reload identity: checkpoint responses include `byte_count` and `sha256`; Python compares those fields against the local `CheckpointIdentity` after `reload_from`. A mismatch is a hard boundary error.
 
-The Java server must write protocol responses to stdout only. Diagnostics belong on stderr so the Python client can treat stdout as the bounded transport stream. Feature extraction, edit planning, checkpoint fingerprints, and DTO mirrors remain outside seam 2.
+P2 seam 4 Java service shells:
+- `FeatureService.describeShell(...)` returns an unaccepted response noting Phase 3 owns feature extraction.
+- `EditService.describeShell(...)` returns an unaccepted response noting later phases own edit planning.
+- `GeometryService.describeShell(...)` returns a placeholder placement candidate without geometry ranking.
+
+The Java server must write protocol responses to stdout only. Diagnostics belong on stderr so the Python client can treat stdout as the bounded transport stream. Rich feature extraction, real edit planning, and geometry ranking remain outside Phase 2.
 
 ---
 

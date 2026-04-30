@@ -27,6 +27,7 @@ This file tracks unresolved design questions and decision points that are known 
 | O12 | open | P8/P9 | Exact deterministic-confidence metric used to decide whether the LLM may arbitrate is not yet fixed. | LLM restraint depends on a concrete and testable gate. | config + policy docs |
 | O13 | phase-owned | P10 | Exact qualification bar for the final public benchmark suite is not yet written down in repo-native artifacts. | Needed before calling the system competition-ready. | README or benchmark qualification doc |
 | O14 | resolved | P2 | P2 worker path normalization is fixed as Python absolute POSIX-style strings consumed by Java `Path.of(...).toAbsolutePath().normalize()`. | Prevents Windows quoting/path drift across the stdio JSON boundary. | `interface_inventory.md`, `rw_worker_client.py`, Java checkpoint tests |
+| O15 | resolved | P2 | P2 worker-side service shells exist now for feature, edit, and geometry surfaces, but only as explicit placeholders. | Prevents later phases from redesigning the Java surface while avoiding Phase 3/recipe leakage. | `interface_inventory.md`, Java service shell tests |
 
 ## Blockers to avoid settling implicitly
 The following should not be “decided” by whichever implementation happens first:

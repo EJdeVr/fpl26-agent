@@ -73,6 +73,13 @@ Python controller
   - field renamed in one layer only
 - **Review trigger:** separate review required
 
+### P2 seam 4 DTO shell boundary
+- **Risk:** High
+- **Current surface:** Python DTO shells in `types.py` mirror Java DTO classes under `java/rw_worker/.../dto`.
+- **Current fields:** checkpoint identity, feature request/response shell, edit request/response shell, and placement candidate shell only.
+- **Explicitly absent:** feature snapshot schema, policy schema, action catalog parameters, recipe certificates, and rich geometry output.
+- **Common failure modes:** adding Phase 3 feature semantics early, schema version drift, or changing Java field names without Python mirror tests.
+
 ### 4. Recipe outputs → validation/equivalence → promotion gate
 - **Risk:** Critical
 - **Why risky:** this seam decides whether a candidate is promotable

@@ -196,6 +196,23 @@ class CheckpointManagerTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "identity mismatch"):
             manager.reload_engines(session, bad_worker, action="rollback")
 
+    def test_reload_engines_rejects_malformed_rw_identity(self) -> None:
+        manager = CheckpointManager(
+            input_dcp=self.input_dcp,
+            official_output=self.official,
+            scratch_root=self.scratch_root,
+        )
+        manager.initialize_official()
+        session = RecordingSession()
+        malformed_worker = type(
+            "MalformedWorker",
+            (),
+            {"reload_from": lambda self, path: type("Response", (), {"result": {"byte_count": 1}})()},
+        )()
+
+        with self.assertRaisesRegex(RuntimeError, "missing"):
+            manager.reload_engines(session, malformed_worker, action="rollback")
+
     def test_input_and_official_paths_must_differ(self) -> None:
         manager = CheckpointManager(
             input_dcp=self.input_dcp,
