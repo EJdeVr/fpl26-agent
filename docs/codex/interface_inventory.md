@@ -157,6 +157,13 @@ Relative paths in `configs/default.yaml` are resolved against the repository roo
 - preset names not matching action IDs
 - benchmark-specific logic hard-coded outside config
 
+### P3 seam 4 concrete action preset contract
+`configs/action_presets.yaml` is a declarative data artifact with `schema_version: 1` and a `presets` list. Each preset contains only `action_id`, `params`, `estimated_runtime_sec`, and `estimated_risk`. P3 does not interpret this file for action admission, ordering, or ranking.
+
+P3 active-threshold logging:
+- CLI startup logs `policy_thresholds=<json>` from `PolicyThresholds.to_dict()` after config load.
+- This is logging only; it does not create policy admission behavior.
+
 ---
 
 ## 4. Python shared dataclass and enum contract

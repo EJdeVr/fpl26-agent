@@ -85,7 +85,7 @@ These files support repository setup and benchmark hygiene. They are not optimiz
 | `README.md` | repo usage and qualification overview | P1 | P2, P9, P10 | medium | no | planned present |
 | `configs/default.yaml` | default thresholds and run config | P1 | P3, P4, P5, P8, P9 | high | config | planned present |
 | `configs/public_benchmarks.yaml` | benchmark-specific overrides | P8 | P10 | high | config | planned absent |
-| `configs/action_presets.yaml` | action preset catalog | P3 | P5, P6, P7, P8, P9, P10 | high | config | planned absent |
+| `configs/action_presets.yaml` | action preset catalog | P3 | P5, P6, P7, P8, P9, P10 | high | config | planned present; P3 seam 4 declarative only |
 | `schemas/policy_request.schema.json` | LLM request schema | P9 | P9 | high | schema | planned absent |
 | `schemas/policy_response.schema.json` | LLM response schema | P9 | P9 | high | schema | planned absent |
 | `schemas/feature_snapshot.schema.json` | feature snapshot schema | P3 | P3 | high | schema | planned present; P3 seam 1 |

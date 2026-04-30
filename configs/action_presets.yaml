@@ -1,0 +1,35 @@
+schema_version: 1
+
+presets:
+  - action_id: physopt.runtime
+    params:
+      directive: RuntimeOptimized
+    estimated_runtime_sec: 180
+    estimated_risk: low
+
+  - action_id: physopt.explore
+    params:
+      directive: Explore
+    estimated_runtime_sec: 420
+    estimated_risk: medium
+
+  - action_id: reroute.hot_branch
+    params:
+      max_nets: 8
+      route_mode: targeted
+    estimated_runtime_sec: 240
+    estimated_risk: medium
+
+  - action_id: reroute.shared_subpath
+    params:
+      max_subpaths: 4
+      route_mode: targeted
+    estimated_runtime_sec: 300
+    estimated_risk: medium
+
+  - action_id: move.detour_guided
+    params:
+      max_cells: 12
+      preserve_logical_netlist: true
+    estimated_runtime_sec: 360
+    estimated_risk: medium

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import logging
 from pathlib import Path
 from typing import Sequence
@@ -75,6 +76,7 @@ def run_optimizer(
     LOGGER.info("input_dcp=%s", input_dcp)
     LOGGER.info("output_dcp=%s", output_dcp)
     LOGGER.info("contest_clock=%s", contest_clock)
+    LOGGER.info("policy_thresholds=%s", json.dumps(config.policy.to_dict(), sort_keys=True))
     result = run_baseline_harness(
         input_dcp=input_dcp,
         output_dcp=output_dcp,

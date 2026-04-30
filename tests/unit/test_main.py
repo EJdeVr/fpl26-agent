@@ -17,21 +17,23 @@ class MainTests(unittest.TestCase):
         output_dcp = FIXTURES / "official_output.dcp"
         output_dcp.unlink(missing_ok=True)
 
-        exit_code = run_optimizer(
-            [
-                "--input-dcp",
-                str(FIXTURES / "input_placeholder.dcp"),
-                "--output-dcp",
-                str(output_dcp),
-                "--contest-clock",
-                "clk_fpl26contest",
-            ],
-            vivado_session_factory=FakeVivadoSession,
-            rw_worker_factory=FakeRwWorker,
-        )
+        with self.assertLogs("fpl26_agent.main", level="INFO") as logs:
+            exit_code = run_optimizer(
+                [
+                    "--input-dcp",
+                    str(FIXTURES / "input_placeholder.dcp"),
+                    "--output-dcp",
+                    str(output_dcp),
+                    "--contest-clock",
+                    "clk_fpl26contest",
+                ],
+                vivado_session_factory=FakeVivadoSession,
+                rw_worker_factory=FakeRwWorker,
+            )
 
         self.assertEqual(exit_code, 0)
         self.assertTrue(output_dcp.exists())
+        self.assertTrue(any("policy_thresholds=" in line for line in logs.output))
         output_dcp.unlink()
 
     def test_run_optimizer_rejects_missing_input(self) -> None:
