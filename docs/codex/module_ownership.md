@@ -73,12 +73,12 @@ This is a pre-implementation ownership map. It defines what each layer is expect
 | Path | Owns | Does not own |
 |---|---|---|
 | `RwWorkerServer.java` | worker process entry point and exposed local service surface; in P2 seam 1 this is the stdio JSON health/shutdown service only | final legality, policy, DCP ownership, feature extraction, or ECO planning |
-| `DcpStore.java` | current loaded `Design` ownership and checkpoint metadata | orchestration |
+| `DcpStore.java` | current loaded checkpoint ownership and checkpoint metadata; P2 seam 2 stores a byte-preserving mirror until the RapidWright classpath is added | orchestration, canonical optimizer state |
 | `FeatureService.java` | extraction of physical and approximate timing features | final signoff timing |
 | `EditService.java` | application of bounded ECO-style edits | promotion or legality truth |
 | `GeometryService.java` | site searches, legal movement candidates, region scoring | high-level recipe admission |
 | `TimingGraphService.java` | approximate path-family and repeated-object extraction | signoff |
-| `CheckpointService.java` | scratch writes and reload helpers | official-output policy |
+| `CheckpointService.java` | load/write/reload/clone service facade over `DcpStore` | official-output policy |
 | `dto/*` | mirrored transport objects | business logic |
 
 ## Tcl ownership

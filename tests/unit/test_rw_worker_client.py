@@ -11,6 +11,7 @@ from fpl26_agent.sessions.rw_worker_client import (
     RwWorkerClient,
     RwWorkerClientError,
     build_classpath_arg,
+    normalize_worker_path,
     parse_worker_response,
 )
 
@@ -65,6 +66,25 @@ class RwWorkerClientUnitTests(unittest.TestCase):
     def test_parse_worker_response_rejects_schema_mismatch(self) -> None:
         with self.assertRaisesRegex(RwWorkerClientError, "schema_version"):
             parse_worker_response(json.dumps({"schema_version": 99, "id": "abc", "ok": True}))
+
+    def test_checkpoint_methods_send_normalized_paths(self) -> None:
+        client = RwWorkerClient()
+        with mock.patch.object(client, "_request") as request:
+            client.read_checkpoint("input.dcp")
+            client.write_checkpoint("out.dcp")
+            client.reload_from("input.dcp")
+            client.clone_to_scratch("input.dcp", "scratch.dcp")
+
+        methods = [call.args[0] for call in request.call_args_list]
+        self.assertEqual(methods, ["load_current", "write_current", "reload_from", "clone_to_scratch"])
+        first_params = request.call_args_list[0].kwargs["params"]
+        self.assertTrue(first_params["dcp_path"].endswith("input.dcp"))
+
+    def test_normalize_worker_path_returns_absolute_posix_string(self) -> None:
+        normalized = normalize_worker_path("input.dcp")
+
+        self.assertIn("/", normalized)
+        self.assertTrue(normalized.endswith("input.dcp"))
 
 
 if __name__ == "__main__":

@@ -314,7 +314,17 @@ P2 seam 1 admitted methods:
 - `health` returns `status`, `worker`, and `protocol`
 - `shutdown` returns shutdown acknowledgement and lets the Java process exit
 
-The Java server must write protocol responses to stdout only. Diagnostics belong on stderr so the Python client can treat stdout as the bounded transport stream. DCP load/write/reload, feature extraction, edit planning, checkpoint fingerprints, and DTO mirrors remain outside seam 1.
+P2 seam 2 admitted checkpoint methods:
+- `load_current` with `dcp_path`: loads the checkpoint into the warm worker mirror and returns `path`, `current_path`, `byte_count`, `generation`, and `action`.
+- `write_current` with `dcp_path`: writes the currently loaded checkpoint mirror to the destination path and returns the same metadata fields.
+- `reload_from` with `dcp_path`: replaces the worker mirror from an explicit checkpoint path and returns the same metadata fields.
+- `clone_to_scratch` with `source_dcp` and `scratch_dcp`: copies source to scratch, makes scratch the worker mirror, and returns the same metadata fields.
+
+Path normalization rule in P2: Python sends absolute POSIX-style path strings generated with `Path(...).resolve().as_posix()`. Java consumes them with `Path.of(...).toAbsolutePath().normalize()`. The canonical optimizer checkpoint owner remains Python `CheckpointManager`; Java `DcpStore` is only a warm worker-side mirror.
+
+P2 seam 2 backend note: `DcpStore` currently keeps checkpoint bytes resident and writes them back unchanged because no RapidWright runtime jar/classpath is present in the repo. This proves the service, warm-state, and file-ownership contract but must be replaced or hardened with `Design.readCheckpoint(Path)` / `Design.writeCheckpoint(Path)` before claiming actual RapidWright DCP parsing.
+
+The Java server must write protocol responses to stdout only. Diagnostics belong on stderr so the Python client can treat stdout as the bounded transport stream. Feature extraction, edit planning, checkpoint fingerprints, and DTO mirrors remain outside seam 2.
 
 ---
 

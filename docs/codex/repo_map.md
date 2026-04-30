@@ -135,12 +135,12 @@ These files support repository setup and benchmark hygiene. They are not optimiz
 | `src/fpl26_agent/utils/json_io.py` | JSON schema IO helpers | P1 | P1 | low | schema | planned present |
 | `java/rw_worker/build.gradle` | Java build root | P2 | P2 | medium | Java toolchain | planned present; P2 seam 1 |
 | `java/rw_worker/src/main/java/com/fpl26/rw/RwWorkerServer.java` | persistent worker entry point | P2 | P2 | high | Python↔Java | planned present; P2 seam 1 health/shutdown only |
-| `java/rw_worker/src/main/java/com/fpl26/rw/DcpStore.java` | loaded-design ownership | P2 | P2 | high | checkpoint | planned absent |
+| `java/rw_worker/src/main/java/com/fpl26/rw/DcpStore.java` | loaded-design ownership | P2 | P2 | high | checkpoint | planned present; P2 seam 2 byte-preserving resident checkpoint mirror |
 | `java/rw_worker/src/main/java/com/fpl26/rw/FeatureService.java` | feature extraction service | P2 | P3 | high | Python↔Java | planned absent |
 | `java/rw_worker/src/main/java/com/fpl26/rw/EditService.java` | bounded ECO application | P2 | P6, P7 | high | Python↔Java/equiv | planned absent |
 | `java/rw_worker/src/main/java/com/fpl26/rw/GeometryService.java` | site search/region scoring | P2 | P3, P7 | high | Python↔Java | planned absent |
 | `java/rw_worker/src/main/java/com/fpl26/rw/TimingGraphService.java` | path-family approximation | P3 | P3 | medium | Python↔Java | planned absent |
-| `java/rw_worker/src/main/java/com/fpl26/rw/CheckpointService.java` | scratch writes and reloads | P2 | P2 | high | checkpoint | planned absent |
+| `java/rw_worker/src/main/java/com/fpl26/rw/CheckpointService.java` | scratch writes and reloads | P2 | P2 | high | checkpoint | planned present; P2 seam 2 load/write/reload/clone facade |
 | `java/rw_worker/src/main/java/com/fpl26/rw/dto/FeatureRequest.java` | feature request DTO | P2 | P2 | high | DTO/schema | planned absent |
 | `java/rw_worker/src/main/java/com/fpl26/rw/dto/FeatureResponse.java` | feature response DTO | P2 | P3 | high | DTO/schema | planned absent |
 | `java/rw_worker/src/main/java/com/fpl26/rw/dto/EditRequest.java` | edit request DTO | P2 | P6, P7 | high | DTO/schema | planned absent |

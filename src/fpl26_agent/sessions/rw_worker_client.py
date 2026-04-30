@@ -127,6 +127,33 @@ class RwWorkerClient:
     def health_check(self, *, timeout_sec: int | float | None = None) -> RwWorkerResponse:
         return self._request("health", timeout_sec=timeout_sec)
 
+    def read_checkpoint(self, dcp_path: str | Path) -> RwWorkerResponse:
+        return self._request(
+            "load_current",
+            params={"dcp_path": normalize_worker_path(dcp_path)},
+        )
+
+    def write_checkpoint(self, dcp_path: str | Path) -> RwWorkerResponse:
+        return self._request(
+            "write_current",
+            params={"dcp_path": normalize_worker_path(dcp_path)},
+        )
+
+    def reload_from(self, dcp_path: str | Path) -> RwWorkerResponse:
+        return self._request(
+            "reload_from",
+            params={"dcp_path": normalize_worker_path(dcp_path)},
+        )
+
+    def clone_to_scratch(self, source_dcp: str | Path, scratch_dcp: str | Path) -> RwWorkerResponse:
+        return self._request(
+            "clone_to_scratch",
+            params={
+                "source_dcp": normalize_worker_path(source_dcp),
+                "scratch_dcp": normalize_worker_path(scratch_dcp),
+            },
+        )
+
     def _request(
         self,
         method: str,
@@ -240,6 +267,10 @@ def resolve_worker_path(value: str | Path, *, project_root: Path) -> Path:
     if not path.is_absolute():
         path = project_root / path
     return path.resolve()
+
+
+def normalize_worker_path(value: str | Path) -> str:
+    return Path(value).expanduser().resolve().as_posix()
 
 
 def resolve_executable(executable: str) -> str:

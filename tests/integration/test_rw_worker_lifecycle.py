@@ -10,18 +10,7 @@ from fpl26_agent.sessions.rw_worker_client import RwWorkerClient, RwWorkerClient
 
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-SERVER_SOURCE = (
-            REPO_ROOT
-    / "java"
-    / "rw_worker"
-    / "src"
-    / "main"
-    / "java"
-    / "com"
-    / "fpl26"
-    / "rw"
-    / "RwWorkerServer.java"
-)
+JAVA_SOURCE_ROOT = REPO_ROOT / "java" / "rw_worker" / "src" / "main" / "java"
 WORK_ROOT = REPO_ROOT / "tests" / "integration" / "work"
 
 
@@ -33,12 +22,7 @@ class RwWorkerLifecycleIntegrationTests(unittest.TestCase):
         classes_dir = tmp / "classes"
         classes_dir.mkdir(parents=True)
         try:
-            subprocess.run(
-                ["javac", "-d", str(classes_dir), str(SERVER_SOURCE)],
-                check=True,
-                text=True,
-                capture_output=True,
-            )
+            compile_worker(classes_dir)
 
             client = RwWorkerClient(
                 classpath=classes_dir,
@@ -73,6 +57,16 @@ class RwWorkerLifecycleIntegrationTests(unittest.TestCase):
 
         with self.assertRaises((RwWorkerClientError, TimeoutError)):
             client.start()
+
+
+def compile_worker(classes_dir: Path) -> None:
+    sources = [str(path) for path in JAVA_SOURCE_ROOT.rglob("*.java")]
+    subprocess.run(
+        ["javac", "-d", str(classes_dir), *sources],
+        check=True,
+        text=True,
+        capture_output=True,
+    )
 
 
 if __name__ == "__main__":

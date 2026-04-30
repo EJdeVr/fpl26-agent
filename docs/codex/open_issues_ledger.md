@@ -26,6 +26,7 @@ This file tracks unresolved design questions and decision points that are known 
 | O11 | resolved | P0/P1 | Phase 0 support tooling scope now includes git hygiene, benchmark manifest/provenance, setup notes, source caveats, and lightweight PowerShell checks. | Could affect whether environment smoke scripts or setup notes are added next. | `tools/phase0/`, `docs/setup/phase0_windows.md` |
 | O12 | open | P8/P9 | Exact deterministic-confidence metric used to decide whether the LLM may arbitrate is not yet fixed. | LLM restraint depends on a concrete and testable gate. | config + policy docs |
 | O13 | phase-owned | P10 | Exact qualification bar for the final public benchmark suite is not yet written down in repo-native artifacts. | Needed before calling the system competition-ready. | README or benchmark qualification doc |
+| O14 | resolved | P2 | P2 worker path normalization is fixed as Python absolute POSIX-style strings consumed by Java `Path.of(...).toAbsolutePath().normalize()`. | Prevents Windows quoting/path drift across the stdio JSON boundary. | `interface_inventory.md`, `rw_worker_client.py`, Java checkpoint tests |
 
 ## Blockers to avoid settling implicitly
 The following should not be “decided” by whichever implementation happens first:
