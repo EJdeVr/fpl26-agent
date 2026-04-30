@@ -1,0 +1,32 @@
+schema_version: 1
+contest_clock: clk_custom
+
+paths:
+  output_root: out
+  scratch_root: scratch
+  artifact_root: artifacts
+  log_root: logs
+  official_output_name: official_output.dcp
+  scratch_prefix: scratch_
+
+vivado:
+  executable: vivado
+  startup_timeout_sec: 10
+  command_timeout_sec: 20
+
+rw_worker:
+  java_executable: java
+  classpath:
+    - java/rw_worker/build/classes/java/main
+  main_class: com.fpl26.rw.RwWorkerServer
+  startup_timeout_sec: 5
+  request_timeout_sec: 6
+
+policy:
+  shared_net_count_top20_min: 4
+  fanout_cluster_score_min: 0.7
+  routing_dominated_net_delay_fraction_min: 0.6
+
+logging:
+  level: DEBUG
+  json: true

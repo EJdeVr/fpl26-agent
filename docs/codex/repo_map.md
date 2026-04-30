@@ -88,7 +88,7 @@ These files support repository setup and benchmark hygiene. They are not optimiz
 | `configs/action_presets.yaml` | action preset catalog | P3 | P5, P6, P7, P8, P9, P10 | high | config | planned absent |
 | `schemas/policy_request.schema.json` | LLM request schema | P9 | P9 | high | schema | planned absent |
 | `schemas/policy_response.schema.json` | LLM response schema | P9 | P9 | high | schema | planned absent |
-| `schemas/feature_snapshot.schema.json` | feature snapshot schema | P3 | P3 | high | schema | planned absent |
+| `schemas/feature_snapshot.schema.json` | feature snapshot schema | P3 | P3 | high | schema | planned present; P3 seam 1 |
 | `schemas/candidate_result.schema.json` | candidate result schema | P1 | P4 | high | schema | planned present |
 | `schemas/equivalence_result.schema.json` | equivalence result schema | P4 | P4 | high | schema | planned absent |
 | `src/fpl26_agent/main.py` | CLI entry point | P1 | P1 | medium | no | planned present |

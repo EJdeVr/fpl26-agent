@@ -28,6 +28,7 @@ This file tracks unresolved design questions and decision points that are known 
 | O13 | phase-owned | P10 | Exact qualification bar for the final public benchmark suite is not yet written down in repo-native artifacts. | Needed before calling the system competition-ready. | README or benchmark qualification doc |
 | O14 | resolved | P2 | P2 worker path normalization is fixed as Python absolute POSIX-style strings consumed by Java `Path.of(...).toAbsolutePath().normalize()`. | Prevents Windows quoting/path drift across the stdio JSON boundary. | `interface_inventory.md`, `rw_worker_client.py`, Java checkpoint tests |
 | O15 | resolved | P2 | P2 worker-side service shells exist now for feature, edit, and geometry surfaces, but only as explicit placeholders. | Prevents later phases from redesigning the Java surface while avoiding Phase 3/recipe leakage. | `interface_inventory.md`, Java service shell tests |
+| O16 | resolved | P3 | P3 seam 1 fixed `FeatureSnapshot.block_endpoint_mix` as a compact numeric JSON object and made `hold_margin_min_ns` nullable until a later P3 seam wires an authoritative cheap source. | Prevents schema consumers from treating unavailable hold margin as signoff evidence or inventing endpoint-mix shapes. | `interface_inventory.md`, `schemas/feature_snapshot.schema.json` |
 
 ## Blockers to avoid settling implicitly
 The following should not be “decided” by whichever implementation happens first:

@@ -37,6 +37,36 @@ class RwWorkerConfig:
 
 
 @dataclass(frozen=True)
+class PolicyThresholds:
+    shared_net_count_top20_min: int
+    fanout_cluster_score_min: float
+    routing_dominated_net_delay_fraction_min: float
+    detour_ratio_min: float
+    moderate_spread_tiles_mean_max: float
+    near_zero_wns_abs_ns_max: float
+    strong_hold_margin_ns_min: float
+    weak_pathology_confidence_max: float
+    llm_action_score_margin_max: float
+    llm_disable_time_remaining_sec: int
+
+    def to_dict(self) -> dict[str, int | float]:
+        return {
+            "shared_net_count_top20_min": self.shared_net_count_top20_min,
+            "fanout_cluster_score_min": self.fanout_cluster_score_min,
+            "routing_dominated_net_delay_fraction_min": (
+                self.routing_dominated_net_delay_fraction_min
+            ),
+            "detour_ratio_min": self.detour_ratio_min,
+            "moderate_spread_tiles_mean_max": self.moderate_spread_tiles_mean_max,
+            "near_zero_wns_abs_ns_max": self.near_zero_wns_abs_ns_max,
+            "strong_hold_margin_ns_min": self.strong_hold_margin_ns_min,
+            "weak_pathology_confidence_max": self.weak_pathology_confidence_max,
+            "llm_action_score_margin_max": self.llm_action_score_margin_max,
+            "llm_disable_time_remaining_sec": self.llm_disable_time_remaining_sec,
+        }
+
+
+@dataclass(frozen=True)
 class LoggingConfig:
     level: str
     json: bool
@@ -49,6 +79,7 @@ class AgentConfig:
     paths: PathConfig
     vivado: VivadoConfig
     rw_worker: RwWorkerConfig
+    policy: PolicyThresholds
     logging: LoggingConfig
     repo_root: Path
     config_path: Path
@@ -79,6 +110,7 @@ def load_config(config_path: str | Path | None = None) -> AgentConfig:
     paths_raw = _require_mapping(raw, "paths")
     vivado_raw = _require_mapping(raw, "vivado")
     rw_worker_raw = _require_mapping(raw, "rw_worker")
+    policy_raw = _require_mapping(raw, "policy")
     logging_raw = _require_mapping(raw, "logging")
 
     return AgentConfig(
@@ -103,6 +135,36 @@ def load_config(config_path: str | Path | None = None) -> AgentConfig:
             main_class=_require_nonempty_str(rw_worker_raw, "main_class"),
             startup_timeout_sec=_require_positive_int(rw_worker_raw, "startup_timeout_sec"),
             request_timeout_sec=_require_positive_int(rw_worker_raw, "request_timeout_sec"),
+        ),
+        policy=PolicyThresholds(
+            shared_net_count_top20_min=_require_nonnegative_int(
+                policy_raw, "shared_net_count_top20_min"
+            ),
+            fanout_cluster_score_min=_require_number(
+                policy_raw, "fanout_cluster_score_min"
+            ),
+            routing_dominated_net_delay_fraction_min=_require_number(
+                policy_raw, "routing_dominated_net_delay_fraction_min"
+            ),
+            detour_ratio_min=_require_number(policy_raw, "detour_ratio_min"),
+            moderate_spread_tiles_mean_max=_require_number(
+                policy_raw, "moderate_spread_tiles_mean_max"
+            ),
+            near_zero_wns_abs_ns_max=_require_number(
+                policy_raw, "near_zero_wns_abs_ns_max"
+            ),
+            strong_hold_margin_ns_min=_require_number(
+                policy_raw, "strong_hold_margin_ns_min"
+            ),
+            weak_pathology_confidence_max=_require_number(
+                policy_raw, "weak_pathology_confidence_max"
+            ),
+            llm_action_score_margin_max=_require_number(
+                policy_raw, "llm_action_score_margin_max"
+            ),
+            llm_disable_time_remaining_sec=_require_positive_int(
+                policy_raw, "llm_disable_time_remaining_sec"
+            ),
         ),
         logging=LoggingConfig(
             level=_require_nonempty_str(logging_raw, "level").upper(),
@@ -191,6 +253,20 @@ def _require_positive_int(mapping: Mapping[str, Any], key: str) -> int:
     if value <= 0:
         raise ValueError(f"Config key '{key}' must be positive")
     return value
+
+
+def _require_nonnegative_int(mapping: Mapping[str, Any], key: str) -> int:
+    value = _require_int(mapping, key)
+    if value < 0:
+        raise ValueError(f"Config key '{key}' must be non-negative")
+    return value
+
+
+def _require_number(mapping: Mapping[str, Any], key: str) -> float:
+    value = mapping.get(key)
+    if not isinstance(value, (int, float)) or isinstance(value, bool):
+        raise ValueError(f"Config key '{key}' must be a number")
+    return float(value)
 
 
 def _require_bool(mapping: Mapping[str, Any], key: str) -> bool:

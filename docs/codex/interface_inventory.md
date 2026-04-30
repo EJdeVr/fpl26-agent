@@ -149,6 +149,9 @@ Relative paths in `configs/default.yaml` are resolved against the repository roo
 - `policy.llm_action_score_margin_max`
 - `policy.llm_disable_time_remaining_sec`
 
+### P3 seam 1 concrete threshold contract
+`configs/default.yaml` now contains the complete `policy.*` threshold block with the P3-required defaults. `src/fpl26_agent/config.py` exposes it as `PolicyThresholds` on `AgentConfig.policy`; missing keys fail config loading instead of receiving hidden code defaults. `PolicyThresholds.to_dict()` is the loggable active-threshold representation for later run-record wiring.
+
 ### High-risk config drift
 - hidden thresholds in code
 - preset names not matching action IDs
@@ -201,6 +204,16 @@ Relative paths in `configs/default.yaml` are resolved against the repository roo
 - Required equivalence fields in serialized output: `equivalence_required`, `equivalence_mode`, `equivalence_ok`, `equivalence_outcome`, and `equivalence_artifact_path`.
 - Required rollback provenance field in serialized output: `rollback_source`.
 - P1 baseline rows set `equivalence_required=false`, `equivalence_mode=NOT_RUN`, `equivalence_ok=null`, and `equivalence_outcome=NOT_RUN`; later candidates must not omit these fields.
+
+### P3 seam 1 concrete `FeatureSnapshot`
+- Owner: `src/fpl26_agent/types.py`
+- Schema mirror: `schemas/feature_snapshot.schema.json`
+- Schema version: `1`
+- `contest` is serialized from the existing authoritative `ContestClockMetrics` shape; RapidWright timing must not fill or override contest-clock truth.
+- `design_scale` uses the existing compact enum values only: `small`, `medium`, `large`, `huge`. Exact bucketing remains owned by later P3 feature helpers.
+- `pathology_guess` uses the existing compact taxonomy only.
+- `block_endpoint_mix` is a compact JSON object whose keys name endpoint/block categories and whose values are numeric mix scores or ratios.
+- `hold_margin_min_ns` is nullable in the schema and dataclass until a later P3 seam wires a cheap authoritative Vivado-side source; `null` means unavailable, not hold-clean.
 
 ### Synchronization rule
 Any shape change here must be mirrored in:

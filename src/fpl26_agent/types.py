@@ -3,7 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
-from typing import Any
+from typing import Any, Mapping
 
 from fpl26_agent.metrics.contest_clock import ContestClockMetrics
 from fpl26_agent.metrics.route_status import FastGateResult
@@ -106,6 +106,74 @@ class FeatureResponse:
             "request_id": self.request_id,
             "accepted": self.accepted,
             "message": self.message,
+        }
+
+
+@dataclass(frozen=True)
+class FeatureSnapshot:
+    benchmark_id: str
+    design_scale: DesignScale
+    lut_count: int
+    ff_count: int
+    dsp_count: int
+    bram_count: int
+    uram_count: int
+    contest: ContestClockMetrics
+    net_delay_fraction_top20_mean: float
+    logic_delay_fraction_top20_mean: float
+    shared_net_count_top20: int
+    shared_cell_count_top20: int
+    max_detour_ratio: float
+    mean_detour_ratio_top10: float
+    path_spread_tiles_mean: float
+    path_spread_tiles_max: float
+    fanout_hot_net_count: int
+    fanout_cluster_score: float
+    congestion_score: float
+    clock_region_span_mean: float
+    hard_block_crossing_score: float
+    block_endpoint_mix: Mapping[str, float]
+    hold_margin_min_ns: float | None
+    route_fragility_score: float
+    pathology_guess: Pathology
+    pathology_confidence: float
+    schema_version: int = SCHEMA_VERSION
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "schema_version": self.schema_version,
+            "benchmark_id": self.benchmark_id,
+            "design_scale": self.design_scale.value,
+            "lut_count": self.lut_count,
+            "ff_count": self.ff_count,
+            "dsp_count": self.dsp_count,
+            "bram_count": self.bram_count,
+            "uram_count": self.uram_count,
+            "contest": {
+                "clock_name": self.contest.clock_name,
+                "period_ns": self.contest.period_ns,
+                "wns_ns": self.contest.wns_ns,
+                "fmax_mhz": self.contest.fmax_mhz,
+                "path_group": self.contest.path_group,
+            },
+            "net_delay_fraction_top20_mean": self.net_delay_fraction_top20_mean,
+            "logic_delay_fraction_top20_mean": self.logic_delay_fraction_top20_mean,
+            "shared_net_count_top20": self.shared_net_count_top20,
+            "shared_cell_count_top20": self.shared_cell_count_top20,
+            "max_detour_ratio": self.max_detour_ratio,
+            "mean_detour_ratio_top10": self.mean_detour_ratio_top10,
+            "path_spread_tiles_mean": self.path_spread_tiles_mean,
+            "path_spread_tiles_max": self.path_spread_tiles_max,
+            "fanout_hot_net_count": self.fanout_hot_net_count,
+            "fanout_cluster_score": self.fanout_cluster_score,
+            "congestion_score": self.congestion_score,
+            "clock_region_span_mean": self.clock_region_span_mean,
+            "hard_block_crossing_score": self.hard_block_crossing_score,
+            "block_endpoint_mix": dict(self.block_endpoint_mix),
+            "hold_margin_min_ns": self.hold_margin_min_ns,
+            "route_fragility_score": self.route_fragility_score,
+            "pathology_guess": self.pathology_guess.value,
+            "pathology_confidence": self.pathology_confidence,
         }
 
 
