@@ -66,6 +66,20 @@ class EquivalenceOutcome(str, Enum):
 
 
 @dataclass(frozen=True)
+class CheckpointIdentity:
+    path: Path
+    byte_count: int
+    sha256: str
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "path": str(self.path),
+            "byte_count": self.byte_count,
+            "sha256": self.sha256,
+        }
+
+
+@dataclass(frozen=True)
 class CandidateResult:
     candidate_id: str
     checkpoint_path: Path
@@ -83,6 +97,8 @@ class CandidateResult:
     schema_version: int = SCHEMA_VERSION
 
     def to_dict(self) -> dict[str, Any]:
+        # Keep this serializer intentionally explicit so schema drift is visible
+        # when metrics or equivalence fields change.
         return {
             "schema_version": self.schema_version,
             "candidate_id": self.candidate_id,
@@ -127,6 +143,8 @@ class CandidateResult:
         contest_clock: ContestClockMetrics,
         fast_gate: FastGateResult,
     ) -> CandidateResult:
+        # The baseline has no transform to prove equivalent, but the fields are
+        # still present so later promotion paths cannot omit equivalence state.
         return cls(
             candidate_id="baseline",
             checkpoint_path=Path(checkpoint_path),

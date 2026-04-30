@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import shutil
+import hashlib
 import unittest
 import uuid
 from pathlib import Path
@@ -19,6 +20,14 @@ REAL_DCP = (
     Path("C:/fpl26/THESIS/fpl26-benchmarks/Input/fpl26_contest_benchmarks")
     / "vexriscv_re-place_2025.1.dcp"
 )
+
+
+def sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
 
 
 @unittest.skipIf(shutil.which("javac") is None or shutil.which("java") is None, "Java toolchain not available")
@@ -60,6 +69,7 @@ class RwWorkerCheckpointRoundtripTests(unittest.TestCase):
                 self.assertEqual(reloaded.result["action"], "reload_from")
                 self.assertEqual(cloned.result["action"], "clone_to_scratch")
                 self.assertGreater(cloned.result["byte_count"], 0)
+                self.assertEqual(cloned.result["sha256"], sha256_file(scratch_dcp))
                 self.assertIsNotNone(process)
                 self.assertIsNone(process.poll())
             finally:

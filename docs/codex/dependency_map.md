@@ -56,6 +56,13 @@ Python controller
 - **Explicitly absent:** Vivado/RapidWright synchronized rollback, checkpoint identity fingerprinting, feature extraction, edit planning, and promotion decisions.
 - **Common failure modes:** writing without a loaded checkpoint, path normalization drift between Python and Java, missing RapidWright jar on the worker classpath, RapidWright support-data writes escaping configured scratch/env roots, confusing worker state with canonical `official_output.dcp`, or treating byte-count metadata as a signoff fingerprint.
 
+### P2 seam 3 synchronized reload boundary
+- **Risk:** Critical
+- **Current surface:** `CheckpointManager.reload_engines(...)`, `promote(..., rw_worker=...)`, and `rollback(..., rw_worker=...)` force Vivado and the RW worker to reload the same `official_output.dcp`.
+- **Identity check:** Python computes `{path, byte_count, sha256}` from disk; RW worker responses must match `byte_count` and `sha256`.
+- **Explicitly absent:** promotion gate, equivalence gate, recipe execution, and Vivado-side file fingerprint reporting.
+- **Common failure modes:** reloading only one engine, continuing after RW identity mismatch, treating SHA-256 as logical equivalence, or allowing rejected scratch state to remain resident in RW memory.
+
 ### 3. Python dataclasses ↔ JSON schemas ↔ Java DTO mirrors
 - **Risk:** Critical
 - **Why risky:** multiple representations of the same contract exist by design

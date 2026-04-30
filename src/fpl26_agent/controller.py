@@ -7,6 +7,7 @@ from pathlib import Path
 from fpl26_agent.config import AgentConfig
 from fpl26_agent.metrics.contest_clock import ContestClockMetrics
 from fpl26_agent.metrics.route_status import FastGateResult
+from fpl26_agent.sessions.rw_worker_client import RwWorkerClient
 from fpl26_agent.sessions.vivado_session import VivadoSession
 from fpl26_agent.types import CandidateResult
 from fpl26_agent.validation.checkpoint_manager import (
@@ -42,6 +43,17 @@ def build_vivado_session(config: AgentConfig) -> VivadoSession:
     )
 
 
+def build_rw_worker_client(config: AgentConfig) -> RwWorkerClient:
+    return RwWorkerClient(
+        java_executable=config.rw_worker.java_executable,
+        classpath=config.rw_worker.classpath,
+        main_class=config.rw_worker.main_class,
+        startup_timeout_sec=config.rw_worker.startup_timeout_sec,
+        request_timeout_sec=config.rw_worker.request_timeout_sec,
+        project_root=config.repo_root,
+    )
+
+
 def run_baseline_harness(
     *,
     input_dcp: str | Path,
@@ -49,7 +61,10 @@ def run_baseline_harness(
     contest_clock: str,
     config: AgentConfig,
     vivado_session_factory: SessionFactory | None = None,
+    rw_worker_factory: SessionFactory | None = None,
 ) -> BaselineRunResult:
+    # Phase 1 stops at measurement: create the authoritative checkpoint, load it,
+    # query Vivado, and return without attempting any optimization recipe.
     manager = CheckpointManager(
         input_dcp=input_dcp,
         official_output=output_dcp,
@@ -58,9 +73,15 @@ def run_baseline_harness(
     )
     initialization = manager.initialize_official()
     factory = vivado_session_factory or (lambda: build_vivado_session(config))
+    rw_factory = rw_worker_factory
     session = factory()
     with session:
-        session.open_checkpoint(manager.official_output)
+        if rw_factory is None:
+            session.open_checkpoint(manager.official_output)
+        else:
+            rw_worker = rw_factory()
+            with rw_worker:
+                manager.reload_engines(session, rw_worker, action="initialize")
         contest_metrics = session.query_contest_clock(contest_clock)
         fast_gate = session.run_fast_gate()
 

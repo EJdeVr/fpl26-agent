@@ -88,7 +88,8 @@ A boundary is not “done” when code compiles. It is done when all mirrors agr
 - `CheckpointManager.promote(candidate_dcp, vivado_session)` overwrites the official output from the candidate and immediately reloads the official output in Vivado.
 - `CheckpointManager.rollback(vivado_session)` leaves the official output untouched and immediately reloads it in Vivado.
 - Checkpoint copies intentionally produce writable outputs and can overwrite an existing read-only `official_output.dcp`; the original input benchmark remains untouched.
-- P1 has no RapidWright engine; synchronized RapidWright reload joins this contract in P2.
+- P2 seam 3 synchronized reload adds `CheckpointManager.reload_engines(...)`, which computes a disk `CheckpointIdentity` for `official_output.dcp`, forces Vivado to `open_checkpoint` that exact path, forces the RW worker to `reload_from` that exact path, and rejects any RW byte-count/SHA-256 mismatch.
+- P2 checkpoint identity is `{path, byte_count, sha256}`. The SHA-256 is a file identity proof for disk and worker reload agreement, not a logical-equivalence proof and not a Vivado signoff substitute.
 
 ### Interface owner
 - `src/fpl26_agent/validation/checkpoint_manager.py`
@@ -323,6 +324,8 @@ P2 seam 2 admitted checkpoint methods:
 Path normalization rule in P2: Python sends absolute POSIX-style path strings generated with `Path(...).resolve().as_posix()`. Java consumes them with `Path.of(...).toAbsolutePath().normalize()`. The canonical optimizer checkpoint owner remains Python `CheckpointManager`; Java `DcpStore` is only a warm worker-side RapidWright mirror.
 
 P2 seam 2 backend: `DcpStore` keeps a resident `com.xilinx.rapidwright.design.Design` loaded with `Design.readCheckpoint(Path)` and writes through `Design.writeCheckpoint(Path)`. The worker classpath must include both the compiled worker classes and the RapidWright standalone jar. Tests use the jar installed by the Python `rapidwright` package and override `APPDATA` / `LOCALAPPDATA` plus `user.home` to keep RapidWright support-data writes in test scratch.
+
+P2 seam 3 reload identity: checkpoint responses include `byte_count` and `sha256`; Python compares those fields against the local `CheckpointIdentity` after `reload_from`. A mismatch is a hard boundary error.
 
 The Java server must write protocol responses to stdout only. Diagnostics belong on stderr so the Python client can treat stdout as the bounded transport stream. Feature extraction, edit planning, checkpoint fingerprints, and DTO mirrors remain outside seam 2.
 

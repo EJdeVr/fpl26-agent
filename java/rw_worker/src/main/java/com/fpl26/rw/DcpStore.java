@@ -3,8 +3,11 @@ package com.fpl26.rw;
 import com.xilinx.rapidwright.design.Design;
 
 import java.io.IOException;
+import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 
 public final class DcpStore {
     private Design currentDesign;
@@ -65,6 +68,7 @@ public final class DcpStore {
             path.toString(),
             currentPath.toString(),
             fileSize(path),
+            sha256(path),
             generation,
             lastAction
         );
@@ -92,10 +96,32 @@ public final class DcpStore {
         }
     }
 
+    private static String sha256(Path path) {
+        try {
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+            byte[] buffer = new byte[1024 * 1024];
+            try (InputStream stream = Files.newInputStream(path)) {
+                int read;
+                while ((read = stream.read(buffer)) != -1) {
+                    digest.update(buffer, 0, read);
+                }
+            }
+            byte[] bytes = digest.digest();
+            StringBuilder builder = new StringBuilder(bytes.length * 2);
+            for (byte value : bytes) {
+                builder.append(String.format("%02x", value));
+            }
+            return builder.toString();
+        } catch (IOException | NoSuchAlgorithmException exc) {
+            throw new IllegalStateException("Could not fingerprint checkpoint: " + path, exc);
+        }
+    }
+
     public static final class CheckpointState {
         private final String path;
         private final String currentPath;
         private final long byteCount;
+        private final String sha256;
         private final long generation;
         private final String action;
 
@@ -103,24 +129,27 @@ public final class DcpStore {
             String path,
             String currentPath,
             long byteCount,
+            String sha256,
             long generation,
             String action
         ) {
             this.path = path;
             this.currentPath = currentPath;
             this.byteCount = byteCount;
+            this.sha256 = sha256;
             this.generation = generation;
             this.action = action;
         }
 
         private CheckpointState withAction(String newAction) {
-            return new CheckpointState(path, currentPath, byteCount, generation, newAction);
+            return new CheckpointState(path, currentPath, byteCount, sha256, generation, newAction);
         }
 
         public String toJsonFields() {
             return "\"path\":\"" + JsonSupport.escape(path) + "\""
                 + ",\"current_path\":\"" + JsonSupport.escape(currentPath) + "\""
                 + ",\"byte_count\":" + byteCount
+                + ",\"sha256\":\"" + JsonSupport.escape(sha256) + "\""
                 + ",\"generation\":" + generation
                 + ",\"action\":\"" + JsonSupport.escape(action) + "\"";
         }

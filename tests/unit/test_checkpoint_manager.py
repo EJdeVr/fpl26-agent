@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 
 from fpl26_agent.config import repo_root
-from fpl26_agent.validation.checkpoint_manager import CheckpointManager
+from fpl26_agent.validation.checkpoint_manager import CheckpointManager, fingerprint_checkpoint
 
 
 WORK = repo_root() / "tests" / "unit" / "_tmp_checkpoint_manager"
@@ -17,6 +17,27 @@ class RecordingSession:
 
     def open_checkpoint(self, dcp_path: str | Path) -> None:
         self.opened.append(Path(dcp_path).resolve())
+
+
+class RecordingRwWorker:
+    def __init__(self) -> None:
+        self.reloaded: list[Path] = []
+
+    def reload_from(self, dcp_path: str | Path):
+        path = Path(dcp_path).resolve()
+        self.reloaded.append(path)
+        identity = fingerprint_checkpoint(path)
+        return type(
+            "Response",
+            (),
+            {
+                "result": {
+                    "current_path": str(identity.path),
+                    "byte_count": identity.byte_count,
+                    "sha256": identity.sha256,
+                }
+            },
+        )()
 
 
 class CheckpointManagerTests(unittest.TestCase):
@@ -44,6 +65,7 @@ class CheckpointManagerTests(unittest.TestCase):
         provenance = manager.initialize_official()
 
         self.assertEqual(provenance.action, "initialize")
+        self.assertEqual(provenance.identity, fingerprint_checkpoint(self.official))
         self.assertEqual(self.input_dcp.read_text(encoding="utf-8"), "input")
         self.assertEqual(self.official.read_text(encoding="utf-8"), "input")
 
@@ -92,6 +114,24 @@ class CheckpointManagerTests(unittest.TestCase):
         self.assertEqual(self.official.read_text(encoding="utf-8"), "candidate")
         self.assertEqual(session.opened, [self.official.resolve()])
 
+    def test_promote_reloads_vivado_and_rw_worker(self) -> None:
+        manager = CheckpointManager(
+            input_dcp=self.input_dcp,
+            official_output=self.official,
+            scratch_root=self.scratch_root,
+        )
+        manager.initialize_official()
+        scratch = manager.create_scratch(0)
+        scratch.path.write_text("candidate", encoding="utf-8")
+        session = RecordingSession()
+        rw_worker = RecordingRwWorker()
+
+        provenance = manager.promote(scratch.path, session, rw_worker)
+
+        self.assertEqual(provenance.action, "promote")
+        self.assertEqual(session.opened, [self.official.resolve()])
+        self.assertEqual(rw_worker.reloaded, [self.official.resolve()])
+
     def test_rollback_reloads_official_without_copying_scratch(self) -> None:
         manager = CheckpointManager(
             input_dcp=self.input_dcp,
@@ -108,6 +148,53 @@ class CheckpointManagerTests(unittest.TestCase):
         self.assertEqual(provenance.action, "rollback")
         self.assertEqual(self.official.read_text(encoding="utf-8"), "input")
         self.assertEqual(session.opened, [self.official.resolve()])
+
+    def test_rollback_reloads_vivado_and_rw_worker_from_official(self) -> None:
+        manager = CheckpointManager(
+            input_dcp=self.input_dcp,
+            official_output=self.official,
+            scratch_root=self.scratch_root,
+        )
+        manager.initialize_official()
+        scratch = manager.create_scratch(0)
+        scratch.path.write_text("rejected", encoding="utf-8")
+        session = RecordingSession()
+        rw_worker = RecordingRwWorker()
+
+        manager.rollback(session, rw_worker)
+
+        self.assertEqual(self.official.read_text(encoding="utf-8"), "input")
+        self.assertEqual(session.opened, [self.official.resolve()])
+        self.assertEqual(rw_worker.reloaded, [self.official.resolve()])
+
+    def test_reload_engines_rejects_rw_identity_mismatch(self) -> None:
+        manager = CheckpointManager(
+            input_dcp=self.input_dcp,
+            official_output=self.official,
+            scratch_root=self.scratch_root,
+        )
+        manager.initialize_official()
+        session = RecordingSession()
+        bad_worker = type(
+            "BadWorker",
+            (),
+            {
+                "reload_from": lambda self, path: type(
+                    "Response",
+                    (),
+                    {
+                        "result": {
+                            "current_path": str(Path(path).resolve()),
+                            "byte_count": 999,
+                            "sha256": "bad",
+                        }
+                    },
+                )()
+            },
+        )()
+
+        with self.assertRaisesRegex(RuntimeError, "identity mismatch"):
+            manager.reload_engines(session, bad_worker, action="rollback")
 
     def test_input_and_official_paths_must_differ(self) -> None:
         manager = CheckpointManager(
