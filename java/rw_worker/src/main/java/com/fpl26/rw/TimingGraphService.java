@@ -250,35 +250,52 @@ public final class TimingGraphService {
                 explicitBranchPinName(contestPath.netSinkPinNames, netIndex)
             );
         }
-        SitePinInst sourcePin = branchSourcePin(design, net, contestPath, netIndex);
         BoundingBox bbox = new BoundingBox();
         Set<String> clockRegions = new HashSet<>();
-        Node sourceNode = connectedNode(sourcePin);
-        Tile sourceTile = nodeTile(sourceNode);
-        if (sourceNode == null || sourceTile == null) {
-            throw new IllegalStateException(
-                "Selected contest branch evidence unavailable for net " + net.getName()
-                    + ": source connected node could not be resolved"
-            );
-        }
+        SitePinInst sourcePin = null;
+        Node sourceNode = null;
+        Tile sourceTile = null;
         SitePinInst sinkPin = null;
         Node sinkNode = null;
         Tile sinkTile = null;
         BranchWalk branchWalk = null;
-        for (SitePinInst candidate : branchSinkPinCandidates(design, net, contestPath, netIndex)) {
-            Node candidateNode = connectedNode(candidate);
-            Tile candidateTile = nodeTile(candidateNode);
-            if (candidateNode == null || candidateTile == null) {
+        List<SitePinInst> sinkCandidates = branchSinkPinCandidates(design, net, contestPath, netIndex);
+        for (SitePinInst sourceCandidate : branchSourcePinCandidates(design, net, contestPath, netIndex)) {
+            Node candidateSourceNode = connectedNode(sourceCandidate);
+            Tile candidateSourceTile = nodeTile(candidateSourceNode);
+            if (candidateSourceNode == null || candidateSourceTile == null) {
                 continue;
             }
-            BranchWalk candidateWalk = routedBranchWalk(net, sourceNode, candidateNode);
-            if (candidateWalk != null) {
-                sinkPin = candidate;
-                sinkNode = candidateNode;
-                sinkTile = candidateTile;
-                branchWalk = candidateWalk;
+            sourcePin = sourceCandidate;
+            sourceNode = candidateSourceNode;
+            sourceTile = candidateSourceTile;
+            for (SitePinInst candidate : sinkCandidates) {
+                Node candidateNode = connectedNode(candidate);
+                Tile candidateTile = nodeTile(candidateNode);
+                if (candidateNode == null || candidateTile == null) {
+                    continue;
+                }
+                BranchWalk candidateWalk = routedBranchWalk(net, candidateSourceNode, candidateNode);
+                if (candidateWalk != null) {
+                    sourcePin = sourceCandidate;
+                    sourceNode = candidateSourceNode;
+                    sourceTile = candidateSourceTile;
+                    sinkPin = candidate;
+                    sinkNode = candidateNode;
+                    sinkTile = candidateTile;
+                    branchWalk = candidateWalk;
+                    break;
+                }
+            }
+            if (branchWalk != null) {
                 break;
             }
+        }
+        if (sourcePin == null || sourceNode == null || sourceTile == null) {
+            throw new IllegalStateException(
+                "Selected contest branch evidence unavailable for net " + net.getName()
+                    + ": source connected node could not be resolved"
+            );
         }
         if (sinkPin == null || sinkNode == null || sinkTile == null || branchWalk == null) {
             throw new IllegalStateException(
@@ -589,28 +606,46 @@ public final class TimingGraphService {
         return node == null ? null : node.getTile();
     }
 
-    private static SitePinInst branchSourcePin(
+    private static List<SitePinInst> branchSourcePinCandidates(
         Design design,
         Net net,
         ContestPath contestPath,
         int netIndex
     ) {
         String pinName = explicitBranchPinName(contestPath.netSourcePinNames, netIndex);
+        List<SitePinInst> candidates = new ArrayList<>();
         SitePinInst pin = sitePinFromVivadoPin(design, net, pinName);
-        if (pin == null || !pin.isOutPin()) {
-            SitePinInst fromSourceCell = uniqueSitePinForCell(design, net, pinName, true);
-            if (fromSourceCell != null) {
-                return fromSourceCell;
+        SitePinInst preferredPin = null;
+        if (pin != null && pin.isOutPin()) {
+            preferredPin = pin;
+            addUniqueSitePin(candidates, pin);
+        }
+        String cellName = cellNameFromPin(pinName);
+        Cell cell = cellName == null ? null : design.getCell(cellName);
+        if (cell != null && cell.getSiteInst() != null) {
+            for (SitePinInst candidate : net.getPins()) {
+                if (cell.getSiteInst().equals(candidate.getSiteInst()) && candidate.isOutPin()) {
+                    addUniqueSitePin(candidates, candidate);
+                }
             }
         }
-        if (pin == null) {
+        if (candidates.size() > 1) {
+            List<SitePinInst> alternates = new ArrayList<>(candidates);
+            alternates.sort(Comparator.comparing(SitePinInst::getName));
+            candidates = new ArrayList<>();
+            if (preferredPin != null && alternates.remove(preferredPin)) {
+                candidates.add(preferredPin);
+            }
+            candidates.addAll(alternates);
+        }
+        if (candidates.isEmpty()) {
             throw new IllegalStateException(
                 "Selected contest branch evidence unavailable for net " + net.getName()
                     + ": Vivado branch source pin " + pinName
                     + " could not be mapped to a RapidWright SitePinInst"
             );
         }
-        return pin;
+        return candidates;
     }
 
     private static SitePinInst branchSinkPin(
@@ -669,6 +704,12 @@ public final class TimingGraphService {
             );
         }
         return candidates;
+    }
+
+    private static void addUniqueSitePin(List<SitePinInst> pins, SitePinInst pin) {
+        if (pin != null && !pins.contains(pin)) {
+            pins.add(pin);
+        }
     }
 
     private static String explicitBranchPinName(List<String> branchPinNames, int netIndex) {

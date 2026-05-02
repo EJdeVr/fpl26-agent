@@ -217,6 +217,36 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         route_evidence_source = function_body(timing_source, "private static RouteEvidence routeEvidence")
         self.assertNotIn("for (PIP pip : net.getPIPs())", route_evidence_source)
 
+    def test_selected_branch_walk_tries_same_source_cell_physical_egress_candidates(self) -> None:
+        timing_source = (
+            REPO_ROOT
+            / "java"
+            / "rw_worker"
+            / "src"
+            / "main"
+            / "java"
+            / "com"
+            / "fpl26"
+            / "rw"
+            / "TimingGraphService.java"
+        ).read_text(encoding="utf-8")
+
+        route_evidence_source = function_body(timing_source, "private static RouteEvidence routeEvidence")
+        source_candidates_source = function_body(
+            timing_source,
+            "private static List<SitePinInst> branchSourcePinCandidates",
+        )
+
+        self.assertIn("branchSourcePinCandidates(design, net, contestPath, netIndex)", route_evidence_source)
+        self.assertIn("for (SitePinInst sourceCandidate", route_evidence_source)
+        self.assertIn("routedBranchWalk(net, candidateSourceNode, candidateNode)", route_evidence_source)
+        self.assertNotIn("SitePinInst sourcePin = branchSourcePin", route_evidence_source)
+        self.assertIn("sitePinFromVivadoPin(design, net, pinName)", source_candidates_source)
+        self.assertIn("cell.getSiteInst().equals(candidate.getSiteInst())", source_candidates_source)
+        self.assertIn("candidate.isOutPin()", source_candidates_source)
+        self.assertIn("addUniqueSitePin(candidates, candidate)", source_candidates_source)
+        self.assertIn("alternates.sort(Comparator.comparing(SitePinInst::getName))", source_candidates_source)
+
     def test_clock_region_span_uses_coordinate_span_not_unique_region_count(self) -> None:
         timing_source = (
             REPO_ROOT
