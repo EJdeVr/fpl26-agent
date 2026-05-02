@@ -23,8 +23,8 @@ from fpl26_agent.config import AgentConfig, discover_rapidwright_jar, load_confi
 from fpl26_agent.features.snapshot import build_feature_snapshot
 from fpl26_agent.metrics.contest_clock import ContestClockMetrics
 from fpl26_agent.metrics.route_status import FastGateResult
-from fpl26_agent.sessions.rw_worker_client import RwWorkerClient
-from fpl26_agent.sessions.vivado_session import VivadoSession
+from fpl26_agent.sessions.rw_worker_client import RwWorkerClient, RwWorkerClientError
+from fpl26_agent.sessions.vivado_session import VivadoSession, VivadoSessionError
 from fpl26_agent.validation.checkpoint_manager import fingerprint_checkpoint
 
 
@@ -63,7 +63,7 @@ def main() -> int:
     exit_code = 0
 
     try:
-        vivado, record = start_vivado(base_config)
+        vivado, record = start_vivado(base_config, command_timeout_sec=args.vivado_command_timeout_sec)
         records.append(record)
         append_jsonl(jsonl_path, record)
         print_startup_record(record)
@@ -78,7 +78,12 @@ def main() -> int:
             write_summary(summary_path, records, summary_rows)
             return 3
 
-        rw_worker, record = start_rw_worker(base_config, worker_classpath, work_dir)
+        rw_worker, record = start_rw_worker(
+            base_config,
+            worker_classpath,
+            work_dir,
+            request_timeout_sec=args.rw_request_timeout_sec,
+        )
         records.append(record)
         append_jsonl(jsonl_path, record)
         print_startup_record(record)
@@ -95,7 +100,11 @@ def main() -> int:
 
         for index, dcp_path in enumerate(dcp_paths, start=1):
             if vivado is None:
-                vivado, record = start_vivado(base_config, restart=True)
+                vivado, record = start_vivado(
+                    base_config,
+                    restart=True,
+                    command_timeout_sec=args.vivado_command_timeout_sec,
+                )
                 records.append(record)
                 append_jsonl(jsonl_path, record)
                 print_startup_record(record)
@@ -106,7 +115,13 @@ def main() -> int:
                     append_jsonl(jsonl_path, failure)
                     continue
             if rw_worker is None:
-                rw_worker, record = start_rw_worker(base_config, worker_classpath, work_dir, restart=True)
+                rw_worker, record = start_rw_worker(
+                    base_config,
+                    worker_classpath,
+                    work_dir,
+                    restart=True,
+                    request_timeout_sec=args.rw_request_timeout_sec,
+                )
                 records.append(record)
                 append_jsonl(jsonl_path, record)
                 print_startup_record(record)
@@ -132,10 +147,12 @@ def main() -> int:
             print_dcp_record(record)
             if record["status"] != "succeeded":
                 exit_code = 2
-                if session_crashed(vivado):
+                if record.get("restart_vivado") or session_crashed(vivado):
+                    print("Vivado session will be restarted before the next DCP.")
                     vivado.close()
                     vivado = None
-                if worker_crashed(rw_worker):
+                if record.get("restart_rw_worker") or worker_crashed(rw_worker):
+                    print("RapidWright worker will be restarted before the next DCP.")
                     rw_worker.close()
                     rw_worker = None
     finally:
@@ -172,6 +189,18 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--summary", type=Path, default=None, help="Optional markdown summary path.")
     parser.add_argument("--filter", default=None, help="Substring filter applied to absolute DCP paths.")
     parser.add_argument("--max-dcps", type=int, default=None, help="Bounded smoke mode: process at most N DCPs.")
+    parser.add_argument(
+        "--rw-request-timeout-sec",
+        type=int,
+        default=600,
+        help="Timeout for each RapidWright worker request after startup. Default is benchmark-oriented.",
+    )
+    parser.add_argument(
+        "--vivado-command-timeout-sec",
+        type=int,
+        default=None,
+        help="Optional override for each Vivado command after startup.",
+    )
     parser.add_argument(
         "--compile-worker",
         choices=("auto", "always", "never"),
@@ -223,11 +252,16 @@ def prepare_worker_classpath(args: argparse.Namespace, work_dir: Path) -> list[P
     return [classes_dir, rapidwright_jar]
 
 
-def start_vivado(config: AgentConfig, *, restart: bool = False) -> tuple[VivadoSession | None, dict[str, Any]]:
+def start_vivado(
+    config: AgentConfig,
+    *,
+    restart: bool = False,
+    command_timeout_sec: int | None = None,
+) -> tuple[VivadoSession | None, dict[str, Any]]:
     session = VivadoSession(
         executable=config.vivado.executable,
         startup_timeout_sec=config.vivado.startup_timeout_sec,
-        command_timeout_sec=config.vivado.command_timeout_sec,
+        command_timeout_sec=command_timeout_sec or config.vivado.command_timeout_sec,
         project_root=config.repo_root,
     )
     started = time.perf_counter()
@@ -259,6 +293,7 @@ def start_rw_worker(
     work_dir: Path,
     *,
     restart: bool = False,
+    request_timeout_sec: int | None = None,
 ) -> tuple[RwWorkerClient | None, dict[str, Any]]:
     rw_home = work_dir / "rw_worker_home"
     rw_home.mkdir(parents=True, exist_ok=True)
@@ -269,7 +304,7 @@ def start_rw_worker(
         env={"APPDATA": str(rw_home), "LOCALAPPDATA": str(rw_home)},
         main_class=config.rw_worker.main_class or RW_MAIN_CLASS,
         startup_timeout_sec=config.rw_worker.startup_timeout_sec,
-        request_timeout_sec=config.rw_worker.request_timeout_sec,
+        request_timeout_sec=request_timeout_sec or config.rw_worker.request_timeout_sec,
         project_root=config.repo_root,
     )
     started = time.perf_counter()
@@ -312,16 +347,26 @@ def run_one_dcp(
     worker_features: dict[str, Any] | None = None
     snapshot_dict: dict[str, Any] | None = None
     active_config = load_config(config_path, benchmark_id=dcp_path.stem)
+    failure_stage = "not_started"
+    restart_vivado = False
+    restart_rw_worker = False
     try:
+        failure_stage = "fingerprint_checkpoint"
         checkpoint = fingerprint_checkpoint(dcp_path)
+        failure_stage = "vivado_open_checkpoint"
         vivado.open_checkpoint(dcp_path)
+        failure_stage = "rw_load_checkpoint"
         rw_worker.read_checkpoint(dcp_path)
+        failure_stage = "vivado_query_contest_clock"
         contest = vivado.query_contest_clock(active_config.contest_clock or base_config.contest_clock)
+        failure_stage = "vivado_query_contest_critical_paths"
         contest_paths = vivado.query_contest_critical_paths(
             active_config.contest_clock or base_config.contest_clock,
             active_config.feature_extraction.critical_path_count,
         )
+        failure_stage = "vivado_run_fast_gate"
         fast_gate = vivado.run_fast_gate()
+        failure_stage = "rw_get_feature_snapshot"
         worker_features = dict(
             rw_worker.get_feature_snapshot(
                 checkpoint,
@@ -338,6 +383,7 @@ def run_one_dcp(
             thresholds=active_config.policy,
         )
         snapshot_dict = snapshot.to_dict()
+        failure_stage = "complete"
         status = "succeeded"
         error = None
         error_traceback = None
@@ -345,6 +391,8 @@ def run_one_dcp(
         status = "failed"
         error = exception_summary(exc)
         error_traceback = traceback.format_exc()
+        restart_vivado = should_restart_vivado(failure_stage, exc)
+        restart_rw_worker = should_restart_rw_worker(failure_stage, exc)
     elapsed = time.perf_counter() - started
     return {
         "record_type": "dcp",
@@ -358,10 +406,21 @@ def run_one_dcp(
         "fast_gate": fast_gate_to_dict(fast_gate),
         "worker_features": worker_features,
         "feature_snapshot": snapshot_dict,
+        "failure_stage": None if status == "succeeded" else failure_stage,
+        "restart_vivado": restart_vivado,
+        "restart_rw_worker": restart_rw_worker,
         "error": error,
         "traceback": error_traceback,
         "timestamp_utc": now_utc(),
     }
+
+
+def should_restart_vivado(stage: str, exc: BaseException) -> bool:
+    return stage.startswith("vivado_") and isinstance(exc, (TimeoutError, VivadoSessionError))
+
+
+def should_restart_rw_worker(stage: str, exc: BaseException) -> bool:
+    return stage.startswith("rw_") and isinstance(exc, (TimeoutError, RwWorkerClientError))
 
 
 def session_crashed(session: VivadoSession) -> bool:
@@ -421,6 +480,12 @@ def print_dcp_record(record: dict[str, Any]) -> None:
         print("FeatureSnapshot:")
         print_mapping(record["feature_snapshot"], indent="  ")
     if record["error"]:
+        if record.get("failure_stage"):
+            print(f"Failure stage: {record['failure_stage']}")
+        if record.get("restart_vivado"):
+            print("Restart needed: Vivado")
+        if record.get("restart_rw_worker"):
+            print("Restart needed: RapidWright worker")
         print(f"Error: {record['error']}")
 
 
@@ -483,6 +548,9 @@ def failed_without_session_record(
         "fast_gate": None,
         "worker_features": None,
         "feature_snapshot": None,
+        "failure_stage": "session_startup",
+        "restart_vivado": False,
+        "restart_rw_worker": False,
         "error": startup_record.get("error") or "session startup failed",
         "traceback": None,
         "timestamp_utc": now_utc(),
