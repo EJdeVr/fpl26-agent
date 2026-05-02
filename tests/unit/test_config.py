@@ -24,6 +24,9 @@ class ConfigTests(unittest.TestCase):
         self.assertTrue(config.paths.output_root.is_absolute())
         self.assertTrue(config.paths.scratch_root.is_absolute())
         self.assertTrue(config.paths.log_root.is_absolute())
+        self.assertEqual(config.feature_extraction.critical_path_count, 20)
+        self.assertEqual(config.feature_extraction.detour_top_n, 10)
+        self.assertEqual(config.feature_extraction.high_fanout_min, 100)
         self.assertEqual(config.policy.shared_net_count_top20_min, 3)
         self.assertEqual(config.policy.llm_disable_time_remaining_sec, 600)
         self.assertEqual(
@@ -39,6 +42,7 @@ class ConfigTests(unittest.TestCase):
         self.assertTrue(config.logging.json)
         self.assertEqual(config.vivado.startup_timeout_sec, 10)
         self.assertEqual(config.rw_worker.request_timeout_sec, 6)
+        self.assertEqual(config.feature_extraction.high_fanout_min, 80)
         self.assertEqual(config.policy.shared_net_count_top20_min, 4)
         self.assertEqual(config.policy.near_zero_wns_abs_ns_max, 0.04)
 
@@ -49,6 +53,10 @@ class ConfigTests(unittest.TestCase):
     def test_missing_threshold_key_is_rejected(self) -> None:
         with self.assertRaisesRegex(ValueError, "detour_ratio_min"):
             load_config(FIXTURES / "invalid_config_missing_policy_key.yaml")
+
+    def test_missing_feature_extraction_threshold_key_is_rejected(self) -> None:
+        with self.assertRaisesRegex(ValueError, "detour_top_n"):
+            load_config(FIXTURES / "invalid_config_missing_feature_extraction_key.yaml")
 
     def test_resolve_path_uses_repo_root_for_relative_paths(self) -> None:
         resolved = resolve_path("configs/default.yaml")

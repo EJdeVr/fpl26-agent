@@ -82,7 +82,10 @@ def run_baseline_harness(
         rw_worker = rw_factory()
         with rw_worker:
             reload_provenance = manager.reload_engines(session, rw_worker, action="initialize")
-            worker_features = rw_worker.get_feature_snapshot(reload_provenance.checkpoint).result
+            worker_features = rw_worker.get_feature_snapshot(
+                reload_provenance.checkpoint,
+                config.feature_extraction,
+            ).result
         contest_metrics = session.query_contest_clock(contest_clock)
         fast_gate = session.run_fast_gate()
         feature_snapshot = build_feature_snapshot(

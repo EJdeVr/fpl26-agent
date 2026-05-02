@@ -76,6 +76,10 @@ def run_optimizer(
     LOGGER.info("input_dcp=%s", input_dcp)
     LOGGER.info("output_dcp=%s", output_dcp)
     LOGGER.info("contest_clock=%s", contest_clock)
+    LOGGER.info(
+        "feature_extraction=%s",
+        json.dumps(config.feature_extraction.to_dict(), sort_keys=True),
+    )
     LOGGER.info("policy_thresholds=%s", json.dumps(config.policy.to_dict(), sort_keys=True))
     result = run_baseline_harness(
         input_dcp=input_dcp,

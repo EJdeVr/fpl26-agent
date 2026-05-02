@@ -22,6 +22,11 @@ rw_worker:
   startup_timeout_sec: 5
   request_timeout_sec: 6
 
+feature_extraction:
+  critical_path_count: 12
+  detour_top_n: 6
+  high_fanout_min: 80
+
 policy:
   shared_net_count_top20_min: 4
   fanout_cluster_score_min: 0.7

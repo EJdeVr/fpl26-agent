@@ -48,7 +48,7 @@ This is a pre-implementation ownership map. It defines what each layer is expect
 | Path | Owns | Key boundaries |
 |---|---|---|
 | `src/fpl26_agent/main.py` | CLI entry point and process start/exit contract | human/API-facing entry |
-| `src/fpl26_agent/config.py` | loading and exposing config values | YAML→Python contract |
+| `src/fpl26_agent/config.py` | loading and exposing config values, including P3 feature-extraction bounds/thresholds | YAML→Python contract |
 | `src/fpl26_agent/types.py` | shared enums/dataclasses mirrored by schemas and DTOs | Python↔schema, Python↔Java |
 | `src/fpl26_agent/controller.py` | top-level control loop, sequencing, stop decisions, and orchestration between tools | all major boundaries; highest-risk file |
 | `src/fpl26_agent/sessions/vivado_session.py` | lifecycle of the persistent Vivado process and authoritative Tcl invocation | Python↔Tcl↔Vivado |
@@ -87,10 +87,10 @@ This is a pre-implementation ownership map. It defines what each layer is expect
 |---|---|---|
 | `RwWorkerServer.java` | worker process entry point and exposed local service surface; in P2 seam 1 this is the stdio JSON health/shutdown service only | final legality, policy, DCP ownership, feature extraction, or ECO planning |
 | `DcpStore.java` | current loaded RapidWright `Design` ownership and checkpoint metadata | orchestration, canonical optimizer state |
-| `FeatureService.java` | P3 worker-side feature subset extraction from an explicitly requested checkpoint | final signoff timing, policy, promotion, recipe planning |
+| `FeatureService.java` | P3 worker-side feature subset extraction from an explicitly requested checkpoint and config-backed feature-extraction settings | final signoff timing, policy, promotion, recipe planning |
 | `EditService.java` | P2 shell surface for future bounded ECO services | promotion, legality truth, recipe planning in P2 |
-| `GeometryService.java` | analysis-only geometry support features; in P3 seam 2 this is site-inst counting only | high-level recipe admission, edit planning, site ranking |
-| `TimingGraphService.java` | approximate path-family and repeated-object extraction support; in P3 this includes fanout and path-signature proxies | signoff |
+| `GeometryService.java` | analysis-only critical-path geometry, clock-region, hard-block, fabric-density, congestion, and fragility support features | high-level recipe admission, edit planning, site ranking |
+| `TimingGraphService.java` | approximate RapidWright timing-path, repeated-object, high-fanout, and routed-detour support extraction | signoff, Vivado contest truth |
 | `CheckpointService.java` | load/write/reload/clone service facade over `DcpStore` | official-output policy |
 | `dto/*` | mirrored transport objects | business logic |
 
@@ -106,7 +106,7 @@ This is a pre-implementation ownership map. It defines what each layer is expect
 ## Config ownership
 | File | Owns |
 |---|---|
-| `configs/default.yaml` | default thresholds, runtime guards, feature thresholds, LLM caps |
+| `configs/default.yaml` | default thresholds, P3 feature-extraction bounds/thresholds, runtime guards, LLM caps |
 | `configs/public_benchmarks.yaml` | benchmark-specific overrides and calibration exceptions |
 | `configs/action_presets.yaml` | action IDs, discrete preset parameters, estimated risk/runtime metadata |
 

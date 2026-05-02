@@ -13,7 +13,7 @@ This file tracks unresolved design questions and decision points that are known 
 ## Issues
 | ID | Status | Phase owner | Issue | Why it matters | Desired resolution artifact |
 |---|---|---:|---|---|---|
-| O01 | open | P0/P1 | P1 seam 1 fixed the baseline CLI flag names (`--input-dcp`, `--output-dcp`, `--contest-clock`, `--config`, `--log-level`, `--json-logs`); benchmark-ID derivation is not fixed yet. | Benchmark identity still affects run directories, logs, and contest integration. | `interface_inventory.md`, `README.md` |
+| O01 | phase-owned | P8/P10 | P3 baseline snapshot wiring explicitly derives `benchmark_id` as `Path(input_dcp).stem`; richer benchmark-ID and override behavior remains deferred. | Benchmark identity still affects run directories, logs, contest integration, and future benchmark-specific overrides. | `interface_inventory.md`, `README.md`, later benchmark override docs |
 | O02 | resolved | P2 | Exact local transport between Python and the Java RapidWright worker is fixed for P2 seam 1 as line-delimited JSON over stdin/stdout of a persistent local Java subprocess. | This affects client/server lifecycle, error handling, and tests. | `interface_inventory.md` |
 | O03 | resolved | P2 | Checkpoint reload identity is fixed as `{path, byte_count, sha256}` over the checkpoint file, with RW responses checked against the disk identity. | Rollback/promotion correctness depends on verifying both engines reloaded the same state. | `interface_inventory.md`, tests |
 | O04 | phase-owned | P4 | Exact logical-netlist fingerprint extraction method is not fixed. | Physical-only equivalence depends on a stable exact hash/fingerprint. | `interface_inventory.md`, `invariants_checklist.md` |
@@ -30,6 +30,7 @@ This file tracks unresolved design questions and decision points that are known 
 | O15 | resolved | P2 | P2 worker-side service shells exist now for feature, edit, and geometry surfaces, but only as explicit placeholders. | Prevents later phases from redesigning the Java surface while avoiding Phase 3/recipe leakage. | `interface_inventory.md`, Java service shell tests |
 | O16 | resolved | P3 | P3 seam 1 fixed `FeatureSnapshot.block_endpoint_mix` as a compact numeric JSON object and made `hold_margin_min_ns` nullable until a later P3 seam wires an authoritative cheap source. | Prevents schema consumers from treating unavailable hold margin as signoff evidence or inventing endpoint-mix shapes. | `interface_inventory.md`, `schemas/feature_snapshot.schema.json` |
 | O17 | resolved | P3 | P3 seam 2 fixed `FeatureResponse` as a worker-side subset rather than a full `FeatureSnapshot` mirror. | Keeps authoritative Vivado contest timing and Python snapshot assembly out of the Java worker while proving real feature transport. | `interface_inventory.md`, worker feature tests |
+| O18 | resolved | P3 | P3 QA hardening replaced whole-design synthetic worker feature proxies with RapidWright timing-path, routed-detour, critical-object, critical-geometry, and fabric/site evidence. | P3 feature semantics require support data to come from real extractors while keeping Vivado as signoff truth. | `TimingGraphService.java`, `GeometryService.java`, `interface_inventory.md`, worker feature tests |
 
 ## Blockers to avoid settling implicitly
 The following should not be “decided” by whichever implementation happens first:

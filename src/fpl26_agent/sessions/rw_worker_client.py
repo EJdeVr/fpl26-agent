@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from fpl26_agent.config import FeatureExtractionConfig
 from fpl26_agent.config import repo_root
 from fpl26_agent.types import CheckpointIdentity
 
@@ -161,10 +162,17 @@ class RwWorkerClient:
             },
         )
 
-    def get_feature_snapshot(self, checkpoint: CheckpointIdentity) -> RwWorkerResponse:
+    def get_feature_snapshot(
+        self,
+        checkpoint: CheckpointIdentity,
+        feature_extraction: FeatureExtractionConfig,
+    ) -> RwWorkerResponse:
         response = self._request(
             "get_feature_snapshot",
-            params={"checkpoint": checkpoint.to_dict()},
+            params={
+                "checkpoint": checkpoint.to_dict(),
+                "feature_extraction": feature_extraction.to_dict(),
+            },
         )
         validate_feature_response(response.result, checkpoint)
         return response

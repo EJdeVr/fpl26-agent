@@ -49,6 +49,7 @@ class RwWorkerFeatureSnapshotIntegrationTests(unittest.TestCase):
                 project_root=REPO_ROOT,
             )
             client.start()
+            feature_extraction = load_config().feature_extraction
             try:
                 for dcp in REAL_FEATURE_DCPS:
                     with self.subTest(dcp=dcp.name):
@@ -58,8 +59,8 @@ class RwWorkerFeatureSnapshotIntegrationTests(unittest.TestCase):
                             sha256=sha256_file(dcp),
                         )
                         client.read_checkpoint(dcp)
-                        first = client.get_feature_snapshot(checkpoint).result
-                        second = client.get_feature_snapshot(checkpoint).result
+                        first = client.get_feature_snapshot(checkpoint, feature_extraction).result
+                        second = client.get_feature_snapshot(checkpoint, feature_extraction).result
                         first_snapshot = build_feature_snapshot(
                             benchmark_id=dcp.stem,
                             contest=contest(),
@@ -81,6 +82,10 @@ class RwWorkerFeatureSnapshotIntegrationTests(unittest.TestCase):
                         self.assertGreater(first["cell_count"], 0)
                         self.assertGreater(first["net_count"], 0)
                         self.assertGreaterEqual(first["max_net_fanout"], 0)
+                        self.assertNotEqual(
+                            first["max_detour_ratio"],
+                            1.0 + first["net_delay_fraction_top20_mean"],
+                        )
             finally:
                 client.close()
         finally:
@@ -111,7 +116,7 @@ class RwWorkerFeatureSnapshotIntegrationTests(unittest.TestCase):
             client.start()
             try:
                 with self.assertRaisesRegex(RwWorkerClientError, "No checkpoint is loaded"):
-                    client.get_feature_snapshot(checkpoint)
+                    client.get_feature_snapshot(checkpoint, load_config().feature_extraction)
             finally:
                 client.close()
         finally:

@@ -32,19 +32,23 @@ public final class FeatureService {
         ).toAbsolutePath().normalize();
         long expectedByteCount = requiredLongField(checkpointJson, "byte_count");
         String expectedSha256 = JsonSupport.requiredStringField(checkpointJson, "sha256");
+        FeatureExtractionConfig featureConfig = parseFeatureExtractionConfig(paramsJson);
         if (!Files.isRegularFile(checkpointPath)) {
             throw new IOException("Checkpoint file does not exist: " + checkpointPath);
         }
         long byteCount = Files.size(checkpointPath);
         Design design = store.requireCurrentForFeatures(checkpointPath, expectedByteCount, expectedSha256);
         ResourceCounts resourceCounts = countResources(design);
-        TimingGraphService.NetFanoutSummary fanoutSummary =
-            timingGraphService.summarizeFanout(design);
+        TimingGraphService.CriticalPathSummary pathSummary =
+            timingGraphService.extractCriticalPathSummary(
+                design,
+                featureConfig.criticalPathCount,
+                featureConfig.highFanoutMin,
+                featureConfig.detourTopN
+            );
         GeometryService.GeometrySummary geometrySummary =
-            geometryService.summarizeGeometry(design, resourceCounts.cellCount, resourceCounts.netCount);
-        EndpointMix endpointMix = endpointMix(resourceCounts);
-        double maxDetourRatio = 1.0 + fanoutSummary.netDelayFractionTop20Mean;
-        double meanDetourRatioTop10 = 1.0 + (fanoutSummary.netDelayFractionTop20Mean / 2.0);
+            geometryService.summarizeGeometry(design, pathSummary);
+        EndpointMix endpointMix = endpointMix(pathSummary);
         return new FeatureResponse(
             checkpointPath.toString(),
             byteCount,
@@ -57,19 +61,19 @@ public final class FeatureService {
             resourceCounts.cellCount,
             resourceCounts.netCount,
             geometrySummary.siteInstCount,
-            fanoutSummary.clockNetCount,
-            fanoutSummary.maxNetFanout,
-            fanoutSummary.meanNetFanout,
-            fanoutSummary.netDelayFractionTop20Mean,
-            fanoutSummary.logicDelayFractionTop20Mean,
-            fanoutSummary.sharedNetCountTop20,
-            fanoutSummary.sharedCellCountTop20,
-            maxDetourRatio,
-            meanDetourRatioTop10,
+            resourceCounts.clockNetCount,
+            resourceCounts.maxNetFanout,
+            resourceCounts.meanNetFanout,
+            pathSummary.netDelayFractionTop20Mean,
+            pathSummary.logicDelayFractionTop20Mean,
+            pathSummary.sharedNetCountTop20,
+            pathSummary.sharedCellCountTop20,
+            pathSummary.maxDetourRatio,
+            pathSummary.meanDetourRatioTop10,
             geometrySummary.pathSpreadTilesMean,
             geometrySummary.pathSpreadTilesMax,
-            fanoutSummary.fanoutHotNetCount,
-            fanoutSummary.fanoutClusterScore,
+            pathSummary.fanoutHotNetCount,
+            pathSummary.fanoutClusterScore,
             geometrySummary.congestionScore,
             geometrySummary.clockRegionSpanMean,
             geometrySummary.hardBlockCrossingScore,
@@ -109,23 +113,67 @@ public final class FeatureService {
             }
         }
         int netCount = 0;
+        int clockNetCount = 0;
+        int maxNetFanout = 0;
+        long fanoutTotal = 0L;
         for (Net ignored : design.getNets()) {
             netCount++;
+            int fanout = Math.max(0, ignored.getFanOut());
+            fanoutTotal += fanout;
+            maxNetFanout = Math.max(maxNetFanout, fanout);
+            if (ignored.isClockNet()) {
+                clockNetCount++;
+            }
         }
-        return new ResourceCounts(lutCount, ffCount, dspCount, bramCount, uramCount, cellCount, netCount);
+        double meanNetFanout = netCount == 0 ? 0.0 : (double) fanoutTotal / (double) netCount;
+        return new ResourceCounts(
+            lutCount,
+            ffCount,
+            dspCount,
+            bramCount,
+            uramCount,
+            cellCount,
+            netCount,
+            clockNetCount,
+            maxNetFanout,
+            meanNetFanout
+        );
     }
 
-    private static EndpointMix endpointMix(ResourceCounts counts) {
-        int total = counts.lutCount + counts.dspCount + counts.bramCount + counts.uramCount;
+    private static EndpointMix endpointMix(TimingGraphService.CriticalPathSummary pathSummary) {
+        int lut = pathSummary.endpointTypeCounts.getOrDefault("lut", 0);
+        int ff = pathSummary.endpointTypeCounts.getOrDefault("ff", 0);
+        int dsp = pathSummary.endpointTypeCounts.getOrDefault("dsp", 0);
+        int bram = pathSummary.endpointTypeCounts.getOrDefault("bram", 0);
+        int uram = pathSummary.endpointTypeCounts.getOrDefault("uram", 0);
+        int total = lut + ff + dsp + bram + uram
+            + pathSummary.endpointTypeCounts.getOrDefault("other", 0);
         if (total <= 0) {
             return new EndpointMix(0.0, 0.0, 0.0, 0.0);
         }
         return new EndpointMix(
-            (double) counts.lutCount / (double) total,
-            (double) counts.dspCount / (double) total,
-            (double) counts.bramCount / (double) total,
-            (double) counts.uramCount / (double) total
+            (double) lut / (double) total,
+            (double) dsp / (double) total,
+            (double) bram / (double) total,
+            (double) uram / (double) total
         );
+    }
+
+    private static FeatureExtractionConfig parseFeatureExtractionConfig(String paramsJson) {
+        String featureJson = JsonSupport.requiredObjectField(paramsJson, "feature_extraction");
+        int criticalPathCount = JsonSupport.requiredIntField(featureJson, "critical_path_count");
+        int detourTopN = JsonSupport.requiredIntField(featureJson, "detour_top_n");
+        int highFanoutMin = JsonSupport.requiredIntField(featureJson, "high_fanout_min");
+        if (criticalPathCount <= 0) {
+            throw new IllegalArgumentException("feature_extraction.critical_path_count must be positive");
+        }
+        if (detourTopN <= 0) {
+            throw new IllegalArgumentException("feature_extraction.detour_top_n must be positive");
+        }
+        if (highFanoutMin < 0) {
+            throw new IllegalArgumentException("feature_extraction.high_fanout_min must be non-negative");
+        }
+        return new FeatureExtractionConfig(criticalPathCount, detourTopN, highFanoutMin);
     }
 
     private static long requiredLongField(String json, String fieldName) {
@@ -160,6 +208,9 @@ public final class FeatureService {
         private final int uramCount;
         private final int cellCount;
         private final int netCount;
+        private final int clockNetCount;
+        private final int maxNetFanout;
+        private final double meanNetFanout;
 
         private ResourceCounts(
             int lutCount,
@@ -168,7 +219,10 @@ public final class FeatureService {
             int bramCount,
             int uramCount,
             int cellCount,
-            int netCount
+            int netCount,
+            int clockNetCount,
+            int maxNetFanout,
+            double meanNetFanout
         ) {
             this.lutCount = lutCount;
             this.ffCount = ffCount;
@@ -177,6 +231,25 @@ public final class FeatureService {
             this.uramCount = uramCount;
             this.cellCount = cellCount;
             this.netCount = netCount;
+            this.clockNetCount = clockNetCount;
+            this.maxNetFanout = maxNetFanout;
+            this.meanNetFanout = meanNetFanout;
+        }
+    }
+
+    private static final class FeatureExtractionConfig {
+        private final int criticalPathCount;
+        private final int detourTopN;
+        private final int highFanoutMin;
+
+        private FeatureExtractionConfig(
+            int criticalPathCount,
+            int detourTopN,
+            int highFanoutMin
+        ) {
+            this.criticalPathCount = criticalPathCount;
+            this.detourTopN = detourTopN;
+            this.highFanoutMin = highFanoutMin;
         }
     }
 

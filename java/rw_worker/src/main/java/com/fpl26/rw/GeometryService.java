@@ -1,29 +1,138 @@
 package com.fpl26.rw;
 
-import com.xilinx.rapidwright.design.Design;
 import com.fpl26.rw.dto.PlacementCandidate;
+import com.xilinx.rapidwright.design.Design;
+import com.xilinx.rapidwright.design.SiteInst;
+import com.xilinx.rapidwright.device.Site;
+import com.xilinx.rapidwright.device.Tile;
+
+import java.util.Locale;
 
 public final class GeometryService {
+    /*
+     * Source provenance:
+     * - Critical-path spread mirrors the Apache-2.0 contest
+     *   RapidWrightMCP analyze_critical_path_spread primitive: measure tile
+     *   Manhattan distances for ordered cells on critical paths.
+     * - Fabric density uses the documented analyze_fabric_for_pblock/search_sites
+     *   mechanics: count real site resources in the critical-path region and
+     *   compare them with occupied SiteInsts in that same region.
+     */
     public int countSiteInsts(Design design) {
         return design.getSiteInsts().size();
     }
 
-    public GeometrySummary summarizeGeometry(Design design, int cellCount, int netCount) {
+    public GeometrySummary summarizeGeometry(
+        Design design,
+        TimingGraphService.CriticalPathSummary pathSummary
+    ) {
         int siteInstCount = countSiteInsts(design);
-        double spreadMean = Math.sqrt(Math.max(0, siteInstCount));
-        double spreadMax = spreadMean * 2.0;
-        double clockRegionSpan = Math.max(0.0, spreadMean / 12.0);
-        double congestion = bounded((double) netCount / (double) Math.max(1, siteInstCount * 256));
-        double fragility = bounded(congestion + ((double) cellCount / (double) Math.max(1, netCount + cellCount)));
+        TimingGraphService.BoundingBox region = criticalRegion(pathSummary);
+        double spreadMean = spreadMean(pathSummary);
+        double spreadMax = spreadMax(pathSummary);
+        double clockRegionSpan = clockRegionSpanMean(pathSummary);
+        double hardBlockCrossing = pathSummary.pathCount == 0
+            ? 0.0
+            : bounded((double) pathSummary.pathsWithDelayHeavyTiles / (double) pathSummary.pathCount);
+        double congestion = fabricDensity(design, region);
+        double routeFragility = routeFragility(pathSummary);
         return new GeometrySummary(
             siteInstCount,
             spreadMean,
             spreadMax,
             clockRegionSpan,
-            0.0,
+            hardBlockCrossing,
             congestion,
-            fragility
+            routeFragility
         );
+    }
+
+    private static TimingGraphService.BoundingBox criticalRegion(
+        TimingGraphService.CriticalPathSummary pathSummary
+    ) {
+        TimingGraphService.BoundingBox region = new TimingGraphService.BoundingBox();
+        for (TimingGraphService.CriticalPathEvidence path : pathSummary.paths) {
+            region.include(path.boundingBox);
+        }
+        return region;
+    }
+
+    private static double spreadMean(TimingGraphService.CriticalPathSummary pathSummary) {
+        if (pathSummary.paths.isEmpty()) {
+            return 0.0;
+        }
+        double total = 0.0;
+        for (TimingGraphService.CriticalPathEvidence path : pathSummary.paths) {
+            total += path.maxSequentialTileDistance;
+        }
+        return total / (double) pathSummary.paths.size();
+    }
+
+    private static double spreadMax(TimingGraphService.CriticalPathSummary pathSummary) {
+        int max = 0;
+        for (TimingGraphService.CriticalPathEvidence path : pathSummary.paths) {
+            max = Math.max(max, path.maxSequentialTileDistance);
+        }
+        return max;
+    }
+
+    private static double clockRegionSpanMean(TimingGraphService.CriticalPathSummary pathSummary) {
+        if (pathSummary.paths.isEmpty()) {
+            return 0.0;
+        }
+        double total = 0.0;
+        for (TimingGraphService.CriticalPathEvidence path : pathSummary.paths) {
+            total += path.clockRegions.size();
+        }
+        return total / (double) pathSummary.paths.size();
+    }
+
+    private static double fabricDensity(Design design, TimingGraphService.BoundingBox region) {
+        if (region == null || !region.hasTiles()) {
+            return 0.0;
+        }
+        int occupied = 0;
+        for (SiteInst siteInst : design.getSiteInsts()) {
+            if (region.contains(siteInst.getTile())) {
+                occupied++;
+            }
+        }
+        int available = 0;
+        for (Site site : design.getDevice().getAllSites()) {
+            Tile tile = site.getTile();
+            if (region.contains(tile) && isPblockResourceSite(site)) {
+                available++;
+            }
+        }
+        if (available == 0) {
+            return 0.0;
+        }
+        return bounded((double) occupied / (double) available);
+    }
+
+    private static boolean isPblockResourceSite(Site site) {
+        if (site == null || site.getSiteTypeEnum() == null) {
+            return false;
+        }
+        String type = site.getSiteTypeEnum().name().toUpperCase(Locale.ROOT);
+        return type.contains("SLICE")
+            || type.contains("DSP")
+            || type.contains("RAMB")
+            || type.contains("BRAM")
+            || type.contains("URAM");
+    }
+
+    private static double routeFragility(TimingGraphService.CriticalPathSummary pathSummary) {
+        if (pathSummary.netEvidence.isEmpty()) {
+            return 0.0;
+        }
+        int detoured = 0;
+        for (TimingGraphService.NetEvidence evidence : pathSummary.netEvidence) {
+            if (evidence.detourRatio > 1.0) {
+                detoured++;
+            }
+        }
+        return bounded((double) detoured / (double) pathSummary.netEvidence.size());
     }
 
     private static double bounded(double value) {

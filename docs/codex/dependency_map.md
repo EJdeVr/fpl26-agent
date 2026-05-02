@@ -82,11 +82,11 @@ Python controller
 
 ### P3 seam 2 worker feature boundary
 - **Risk:** Critical
-- **Current surface:** `RWWorkerClient.get_feature_snapshot(...)` calls the persistent Java worker method `get_feature_snapshot` through the existing line-delimited JSON transport.
-- **Current backend:** `FeatureService` validates the requested checkpoint identity against the resident `DcpStore` design and returns the P3 worker-side support data needed to construct `FeatureSnapshot`. `TimingGraphService` supplies approximate fanout/path-signature support data; `GeometryService` supplies analysis-only geometry/congestion support data.
+- **Current surface:** `RWWorkerClient.get_feature_snapshot(...)` calls the persistent Java worker method `get_feature_snapshot` through the existing line-delimited JSON transport and sends config-backed `feature_extraction` settings.
+- **Current backend:** `FeatureService` validates the requested checkpoint identity against the resident `DcpStore` design and returns the P3 worker-side support data needed to construct `FeatureSnapshot`. `TimingGraphService` supplies RapidWright timing-path, repeated-object, high-fanout, and routed-detour evidence; `GeometryService` supplies analysis-only critical-path spread, clock-region, hard-block, fabric-density, congestion, and route-fragility evidence.
 - **Current Python assembly:** `features/snapshot.py` combines Vivado `ContestClockMetrics`, fast-gate hold margin, validated worker support data, and deterministic classifier output into a schema-valid `FeatureSnapshot`.
 - **Explicitly absent:** policy/ranking, recipe planning, edit application, promotion gating, benchmark overrides, and LLM behavior.
-- **Common failure modes:** treating worker features as signoff truth, widening `RwWorkerServer` into a generic RPC framework, DTO drift between Python and Java, or returning unstable feature data across repeated calls.
+- **Common failure modes:** treating worker features as signoff truth, reintroducing whole-design proxy formulas for critical-path fields, hiding extractor thresholds in Java, widening `RwWorkerServer` into a generic RPC framework, DTO drift between Python and Java, or returning unstable feature data across repeated calls.
 
 ### 4. Recipe outputs → validation/equivalence → promotion gate
 - **Risk:** Critical

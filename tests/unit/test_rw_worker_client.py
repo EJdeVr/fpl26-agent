@@ -6,6 +6,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from fpl26_agent.config import FeatureExtractionConfig
 from fpl26_agent.sessions.rw_worker_client import (
     PROTOCOL_VERSION,
     RwWorkerClient,
@@ -83,6 +84,22 @@ class RwWorkerClientUnitTests(unittest.TestCase):
         self.assertEqual(methods, ["load_current", "write_current", "reload_from", "clone_to_scratch"])
         first_params = request.call_args_list[0].kwargs["params"]
         self.assertTrue(first_params["dcp_path"].endswith("input.dcp"))
+
+    def test_feature_snapshot_request_sends_config_backed_extractor_thresholds(self) -> None:
+        client = RwWorkerClient()
+        checkpoint = CheckpointIdentity(Path("official_output.dcp"), 12, "a" * 64)
+        feature_extraction = FeatureExtractionConfig(
+            critical_path_count=20,
+            detour_top_n=10,
+            high_fanout_min=100,
+        )
+        with mock.patch.object(client, "_request") as request:
+            request.return_value = type("Response", (), {"result": complete_feature_response()})()
+            client.get_feature_snapshot(checkpoint, feature_extraction)
+
+        params = request.call_args.kwargs["params"]
+        self.assertEqual(params["feature_extraction"]["high_fanout_min"], 100)
+        self.assertEqual(params["feature_extraction"]["critical_path_count"], 20)
 
     def test_normalize_worker_path_returns_absolute_posix_string(self) -> None:
         normalized = normalize_worker_path("input.dcp")

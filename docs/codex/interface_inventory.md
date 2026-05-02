@@ -54,7 +54,7 @@ A boundary is not “done” when code compiles. It is done when all mirrors agr
 - `run_optimizer()` validates paths, initializes the official output checkpoint, opens that official output in Vivado, reloads the persistent RapidWright worker from the same checkpoint, queries contest-clock metrics, runs the fast gate, logs the baseline outcome, and exits without running optimization recipes.
 
 ### Open shape questions
-- whether benchmark ID is explicit input or derived from input path
+- benchmark ID is still derived as `Path(input_dcp).stem` in the P3 baseline snapshot wiring. This is an explicit P3 deferral, not a final contest integration decision; benchmark override/ID infrastructure remains later-phase work.
 - exact artifact-root path conventions
 
 ---
@@ -151,6 +151,9 @@ Relative paths in `configs/default.yaml` are resolved against the repository roo
 
 ### P3 seam 1 concrete threshold contract
 `configs/default.yaml` now contains the complete `policy.*` threshold block with the P3-required defaults. `src/fpl26_agent/config.py` exposes it as `PolicyThresholds` on `AgentConfig.policy`; missing keys fail config loading instead of receiving hidden code defaults. `PolicyThresholds.to_dict()` is the loggable active-threshold representation for later run-record wiring.
+
+### P3 QA hardening feature-extraction threshold contract
+`configs/default.yaml` now also contains `feature_extraction.critical_path_count`, `feature_extraction.detour_top_n`, and `feature_extraction.high_fanout_min`. `src/fpl26_agent/config.py` exposes them as `FeatureExtractionConfig` on `AgentConfig.feature_extraction`; missing keys fail config loading. CLI startup logs `feature_extraction=<json>` so the active worker extractor bounds and high-fanout threshold are visible beside policy thresholds.
 
 ### High-risk config drift
 - hidden thresholds in code
@@ -378,18 +381,19 @@ P2 seam 4 Java service shells, superseded where noted by P3:
 The Java server must write protocol responses to stdout only. Diagnostics belong on stderr so the Python client can treat stdout as the bounded transport stream. Rich feature extraction, real edit planning, and geometry ranking remain outside Phase 2.
 
 P3 seam 2 admitted feature method:
-- `get_feature_snapshot` with nested `checkpoint` object (`path`, `byte_count`, `sha256`) returns a worker-side feature subset from the requested checkpoint through the existing stdio JSON transport.
+- `get_feature_snapshot` with nested `checkpoint` object (`path`, `byte_count`, `sha256`) and nested `feature_extraction` object (`critical_path_count`, `detour_top_n`, `high_fanout_min`) returns a worker-side feature subset from the requested checkpoint through the existing stdio JSON transport.
 - The approved `RwWorkerServer.java` change is limited to constructing the P3 feature services and dispatching `get_feature_snapshot`; the transport shape and checkpoint methods are unchanged.
 - Python `RWWorkerClient.get_feature_snapshot(...)` validates required fields, schema version, path, byte count, and SHA-256 before returning the response.
 - `FeatureResponse` now mirrors the worker-side support subset rather than the full `FeatureSnapshot`: checkpoint identity, resource counts, cell/net/site-inst counts, fanout/path-signature support fields, detour/spread/congestion/fragility proxies, and endpoint block mix.
 - `FeatureService` reads the resident `DcpStore` design only after `DcpStore.requireCurrentForFeatures(...)` verifies that the requested checkpoint path, byte count, and SHA-256 match the currently loaded worker checkpoint. This is feature extraction only; it is not a signoff, promotion, edit, or policy path.
-- `TimingGraphService` is present only for approximate fanout/path-signature support data and does not claim Vivado timing truth.
-- `GeometryService` exposes analysis-only geometry/congestion support data, not site ranking or edit planning.
+- `TimingGraphService` is present only for approximate path-family support data and does not claim Vivado timing truth. Its P3 QA-hardened values are extracted from RapidWright timing graph paths, timing edges, repeated critical nets/cells, routed PIPs, endpoint tiles, and config-backed high-fanout thresholds. Source mechanics are adapted from the Apache-2.0 official contest repo primitives `get_critical_high_fanout_nets`, `extract_critical_path_pins` / `extract_critical_path_cells`, `analyze_critical_path_spread`, and `analyze_net_detour`.
+- `GeometryService` exposes analysis-only geometry/congestion support data, not site ranking or edit planning. Its P3 QA-hardened spread, clock-region span, hard-block crossing, congestion, and route-fragility values come from critical-path tile/clock-region evidence and real fabric/site resources in the critical-path region, using the same official contest repo mechanics documented for `analyze_fabric_for_pblock`, `get_tile_info`, and `search_sites`.
 
 P3 QA hardening:
 - `features/snapshot.py` is the final Python assembly boundary for Phase 3. It combines authoritative Vivado contest metrics, fast-gate hold margin, validated RW worker support data, and deterministic pathology classification.
 - The assembled `FeatureSnapshot` is validated against `schemas/feature_snapshot.schema.json`.
 - `controller.run_baseline_harness(...)` now constructs and returns the classified `FeatureSnapshot` after the official checkpoint is loaded in both Vivado and the RW worker.
+- Prompt-approved P3 scope exception: `src/fpl26_agent/features/snapshot.py` and the minimal `controller.py` baseline snapshot wiring remain admitted P3 runtime files. They are a feature-extraction boundary only and do not introduce policy admission/ranking, recipe execution, promotion gates, history, benchmark overrides, or LLM behavior.
 
 ---
 

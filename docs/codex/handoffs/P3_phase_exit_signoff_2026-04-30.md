@@ -32,5 +32,11 @@
 - No policy admission/ranking, recipe execution, promotion gate, benchmark override, or LLM code was added.
 - RapidWright-derived values remain feature/ranking support only; Vivado remains the authoritative timing/signoff oracle.
 
+## 2026-05-02 QA hardening addendum
+- Worker-side feature support values are now extractor-backed instead of synthetic proxies: RapidWright timing graph paths, timing edges, repeated critical objects, routed PIPs, endpoint tiles, clock regions, and real fabric/site resources replace the previous whole-design fanout and count formulas.
+- `feature_extraction.critical_path_count`, `feature_extraction.detour_top_n`, and `feature_extraction.high_fanout_min` are typed config keys and are logged at startup.
+- The prompt-approved P3 exception for `features/snapshot.py` and minimal `controller.py` snapshot wiring is recorded in repo memory; this remains feature extraction only.
+- Benchmark ID derivation remains explicitly deferred as `Path(input_dcp).stem` until later benchmark/contest integration work.
+
 ## Remaining checkpoint
 - P3 brief calls for human review at phase exit before merge.

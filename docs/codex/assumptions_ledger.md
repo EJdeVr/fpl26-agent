@@ -31,6 +31,9 @@ Documented contest facts and approved architectural rules belong in `invariants_
 | A15 | defer | The exact naming convention for handoff files and future phase briefs can remain open for now because those artifacts are not being created yet. | The user explicitly asked not to create per-phase briefs yet. | Resolve before the first phase-specific implementation begins. |
 | A16 | working | `clockopt.once` may appear in enums/schemas before it is policy-admitted, provided its phase gating is explicit everywhere else. | This matches the revised plan’s clockopt mismatch resolution. | Confirm in P4/P9 action-catalog and schema docs; enforce in P10 implementation. |
 
+| A17 | defer | P3 baseline snapshot wiring derives `benchmark_id` as `Path(input_dcp).stem`. | The user explicitly approved keeping the minimal `controller.py` P3 snapshot wiring, and benchmark override/ID infrastructure is out of scope for this QA hardening pass. | Resolve explicit benchmark-ID/override behavior in the later phase that owns contest integration or public benchmark overrides. |
+| A18 | resolved elsewhere | P3 worker feature support values are real extractor-backed support data rather than whole-design synthetic proxy formulas. | The QA hardening pass now uses RapidWright timing graph paths, timing edges, routed PIPs, endpoint tiles, clock regions, repeated critical objects, and real fabric/site resources; Vivado remains the only contest/signoff truth. | `TimingGraphService.java`, `GeometryService.java`, worker feature tests, and `interface_inventory.md` |
+
 ## Assumptions that should become invariants once confirmed
 These items should move out of this ledger once implemented and tested:
 - checkpoint fingerprint/reload proof method

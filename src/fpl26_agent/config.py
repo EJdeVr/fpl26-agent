@@ -37,6 +37,20 @@ class RwWorkerConfig:
 
 
 @dataclass(frozen=True)
+class FeatureExtractionConfig:
+    critical_path_count: int
+    detour_top_n: int
+    high_fanout_min: int
+
+    def to_dict(self) -> dict[str, int]:
+        return {
+            "critical_path_count": self.critical_path_count,
+            "detour_top_n": self.detour_top_n,
+            "high_fanout_min": self.high_fanout_min,
+        }
+
+
+@dataclass(frozen=True)
 class PolicyThresholds:
     shared_net_count_top20_min: int
     fanout_cluster_score_min: float
@@ -79,6 +93,7 @@ class AgentConfig:
     paths: PathConfig
     vivado: VivadoConfig
     rw_worker: RwWorkerConfig
+    feature_extraction: FeatureExtractionConfig
     policy: PolicyThresholds
     logging: LoggingConfig
     repo_root: Path
@@ -110,6 +125,7 @@ def load_config(config_path: str | Path | None = None) -> AgentConfig:
     paths_raw = _require_mapping(raw, "paths")
     vivado_raw = _require_mapping(raw, "vivado")
     rw_worker_raw = _require_mapping(raw, "rw_worker")
+    feature_extraction_raw = _require_mapping(raw, "feature_extraction")
     policy_raw = _require_mapping(raw, "policy")
     logging_raw = _require_mapping(raw, "logging")
 
@@ -135,6 +151,15 @@ def load_config(config_path: str | Path | None = None) -> AgentConfig:
             main_class=_require_nonempty_str(rw_worker_raw, "main_class"),
             startup_timeout_sec=_require_positive_int(rw_worker_raw, "startup_timeout_sec"),
             request_timeout_sec=_require_positive_int(rw_worker_raw, "request_timeout_sec"),
+        ),
+        feature_extraction=FeatureExtractionConfig(
+            critical_path_count=_require_positive_int(
+                feature_extraction_raw, "critical_path_count"
+            ),
+            detour_top_n=_require_positive_int(feature_extraction_raw, "detour_top_n"),
+            high_fanout_min=_require_nonnegative_int(
+                feature_extraction_raw, "high_fanout_min"
+            ),
         ),
         policy=PolicyThresholds(
             shared_net_count_top20_min=_require_nonnegative_int(

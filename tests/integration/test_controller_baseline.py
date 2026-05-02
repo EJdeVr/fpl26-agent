@@ -74,7 +74,8 @@ class ControllerFakeRwWorker:
             },
         )()
 
-    def get_feature_snapshot(self, checkpoint):
+    def get_feature_snapshot(self, checkpoint, feature_extraction):
+        self.feature_extraction = feature_extraction
         return type("Response", (), {"result": worker_feature_fixture()})()
 
 

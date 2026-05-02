@@ -84,7 +84,7 @@ The table below is the authoritative starting map for planned runtime files. “
 |---|---|---:|---|---|---|---|
 | `pyproject.toml` | Python package/tooling root | P1 | P1 | medium | no | planned present |
 | `README.md` | repo usage and qualification overview | P1 | P2, P9, P10 | medium | no | planned present |
-| `configs/default.yaml` | default thresholds and run config | P1 | P3, P4, P5, P8, P9 | high | config | planned present |
+| `configs/default.yaml` | default thresholds, feature-extraction settings, and run config | P1 | P3, P4, P5, P8, P9 | high | config | planned present |
 | `configs/public_benchmarks.yaml` | benchmark-specific overrides | P8 | P10 | high | config | planned absent |
 | `configs/action_presets.yaml` | action preset catalog | P3 | P5, P6, P7, P8, P9, P10 | high | config | planned present; P3 seam 4 declarative only |
 | `schemas/policy_request.schema.json` | LLM request schema | P9 | P9 | high | schema | planned absent |
@@ -93,7 +93,7 @@ The table below is the authoritative starting map for planned runtime files. “
 | `schemas/candidate_result.schema.json` | candidate result schema | P1 | P4 | high | schema | planned present |
 | `schemas/equivalence_result.schema.json` | equivalence result schema | P4 | P4 | high | schema | planned absent |
 | `src/fpl26_agent/main.py` | CLI entry point | P1 | P1 | medium | no | planned present |
-| `src/fpl26_agent/config.py` | config load/validation helpers | P1 | P2, P3 | medium | config | planned present |
+| `src/fpl26_agent/config.py` | config load/validation helpers, including P3 `FeatureExtractionConfig` | P1 | P2, P3 | medium | config | planned present |
 | `src/fpl26_agent/types.py` | shared dataclasses/enums | P1 | P2, P3, P4 | high | schema/DTO | planned present |
 | `src/fpl26_agent/controller.py` | orchestration loop | P1 | P2, P4, P5, P6, P8, P9, P10 | high | multi-boundary | planned present |
 | `src/fpl26_agent/sessions/vivado_session.py` | persistent Vivado wrapper | P1 | P4, P5 | high | external-tool | planned present |
@@ -138,10 +138,10 @@ The table below is the authoritative starting map for planned runtime files. “
 | `java/rw_worker/build.gradle` | Java build root | P2 | P2 | medium | Java toolchain | planned present; P2 seam 1 |
 | `java/rw_worker/src/main/java/com/fpl26/rw/RwWorkerServer.java` | persistent worker entry point | P2 | P2 | high | Python↔Java | planned present; P2 seam 1 health/shutdown only |
 | `java/rw_worker/src/main/java/com/fpl26/rw/DcpStore.java` | loaded-design ownership | P2 | P2 | high | checkpoint | planned present; P2 seam 2 resident RapidWright `Design` |
-| `java/rw_worker/src/main/java/com/fpl26/rw/FeatureService.java` | feature extraction service | P2 | P3 | high | Python↔Java | planned present; P3 seam 2 worker subset |
+| `java/rw_worker/src/main/java/com/fpl26/rw/FeatureService.java` | feature extraction service | P2 | P3 | high | Python↔Java | planned present; P3 worker subset now backed by critical-path/tile/route extraction |
 | `java/rw_worker/src/main/java/com/fpl26/rw/EditService.java` | bounded ECO application | P2 | P6, P7 | high | Python↔Java/equiv | planned present; P2 seam 4 shell only |
-| `java/rw_worker/src/main/java/com/fpl26/rw/GeometryService.java` | site search/region scoring | P2 | P3, P7 | high | Python↔Java | planned present; P3 analysis-only support data |
-| `java/rw_worker/src/main/java/com/fpl26/rw/TimingGraphService.java` | path-family approximation | P3 | P3 | medium | Python↔Java | planned present; P3 fanout/path-signature support |
+| `java/rw_worker/src/main/java/com/fpl26/rw/GeometryService.java` | site search/region scoring | P2 | P3, P7 | high | Python↔Java | planned present; P3 analysis-only support data from critical-path geometry and fabric/site resources |
+| `java/rw_worker/src/main/java/com/fpl26/rw/TimingGraphService.java` | path-family approximation | P3 | P3 | medium | Python↔Java | planned present; P3 timing-path, repeated-object, high-fanout, and routed-detour support |
 | `java/rw_worker/src/main/java/com/fpl26/rw/CheckpointService.java` | scratch writes and reloads | P2 | P2 | high | checkpoint | planned present; P2 seam 2 load/write/reload/clone facade |
 | `java/rw_worker/src/main/java/com/fpl26/rw/dto/FeatureRequest.java` | feature request DTO | P2 | P2 | high | DTO/schema | planned present; P2 seam 4 shell |
 | `java/rw_worker/src/main/java/com/fpl26/rw/dto/FeatureResponse.java` | feature response DTO | P2 | P3 | high | DTO/schema | planned present; P3 seam 2 worker subset |
