@@ -390,6 +390,25 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertEqual(branch_local_pressure(branch), 0.0)
         self.assertLess(route_fragility_branch_score(branch), 0.05)
 
+    def test_resolve_contest_net_honors_explicit_zero_pip_branch_net(self) -> None:
+        timing_source = (
+            REPO_ROOT
+            / "java"
+            / "rw_worker"
+            / "src"
+            / "main"
+            / "java"
+            / "com"
+            / "fpl26"
+            / "rw"
+            / "TimingGraphService.java"
+        ).read_text(encoding="utf-8")
+        resolve_source = function_body(timing_source, "private static Net resolveContestNet")
+
+        zero_pip_return = "if (net != null && net.getPIPs().isEmpty()) {\n            return net;\n        }"
+        self.assertIn(zero_pip_return, resolve_source)
+        self.assertLess(resolve_source.index(zero_pip_return), resolve_source.index("sitePinFromVivadoPinAnyNet"))
+
     def test_route_fragility_still_detects_risky_low_richness_routes(self) -> None:
         branch = route_branch(
             route_pip_keys=("p0", "p1", "p2"),

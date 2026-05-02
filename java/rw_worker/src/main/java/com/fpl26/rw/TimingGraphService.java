@@ -467,6 +467,9 @@ public final class TimingGraphService {
         if (net != null && !net.getPIPs().isEmpty() && !net.getPins().isEmpty()) {
             return net;
         }
+        if (net != null && net.getPIPs().isEmpty()) {
+            return net;
+        }
         SitePinInst sourcePin = sitePinFromVivadoPinAnyNet(
             design,
             explicitBranchPinName(contestPath.netSourcePinNames, netIndex)

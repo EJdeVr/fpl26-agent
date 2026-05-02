@@ -25,8 +25,10 @@ class TclContractTests(unittest.TestCase):
 
         self.assertIn("proc fpl26_branch_records_for_path {pins}", helper)
         self.assertIn("proc fpl26_branch_net_for_pair {source_pin sink_pin}", helper)
+        self.assertIn("get_nets -segments -quiet -of_objects $pin", helper)
         self.assertIn("set net_name [fpl26_branch_net_for_pair $source_pin $sink_pin]", helper)
         self.assertIn("set nets [fpl26_join_branch_record_net_names $branch_records]", helper)
+        self.assertIn("if {[lsearch -exact $common_names $source_name] >= 0}", helper)
         self.assertIn(
             "nets=%s net_source_pins=%s net_sink_pins=%s",
             helper,
@@ -37,9 +39,12 @@ class TclContractTests(unittest.TestCase):
     def test_contest_path_branch_net_resolution_fails_on_ambiguous_nets(self) -> None:
         helper = self._contest_helper()
 
-        self.assertIn("selected branch pins resolve to multiple common nets", helper)
-        self.assertIn("selected branch pins do not resolve to one aligned net", helper)
-        self.assertIn("source_nets=%s sink_nets=%s", helper)
+        self.assertIn(
+            "selected branch pins resolve to multiple common net segments without an immediate endpoint match",
+            helper,
+        )
+        self.assertIn("selected branch pins do not resolve to one aligned net segment", helper)
+        self.assertIn("source_segments=%s sink_segments=%s", helper)
 
 
 if __name__ == "__main__":

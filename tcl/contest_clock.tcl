@@ -62,15 +62,28 @@ proc fpl26_oriented_branch_pair {pin_a pin_b} {
     return [list $pin_a $pin_b]
 }
 
-proc fpl26_net_name_candidates_for_pin {pin} {
-    set names {}
-    foreach net [get_nets -quiet -of_objects $pin] {
-        set name [get_property NAME $net]
-        if {$name ne ""} {
-            lappend names $name
-        }
+proc fpl26_append_unique {values value} {
+    if {$value eq ""} {
+        return $values
     }
-    return [lsort -unique $names]
+    if {[lsearch -exact $values $value] < 0} {
+        lappend values $value
+    }
+    return $values
+}
+
+proc fpl26_net_name_candidates_for_pin {pin use_segments} {
+    set names {}
+    if {$use_segments} {
+        set nets [get_nets -segments -quiet -of_objects $pin]
+    } else {
+        set nets [get_nets -quiet -of_objects $pin]
+    }
+    foreach net $nets {
+        set name [get_property NAME $net]
+        set names [fpl26_append_unique $names $name]
+    }
+    return $names
 }
 
 proc fpl26_common_net_names {source_names sink_names} {
@@ -87,14 +100,26 @@ proc fpl26_common_net_names {source_names sink_names} {
 }
 
 proc fpl26_branch_net_for_pair {source_pin sink_pin} {
-    set source_names [fpl26_net_name_candidates_for_pin $source_pin]
-    set sink_names [fpl26_net_name_candidates_for_pin $sink_pin]
-    set common_names [fpl26_common_net_names $source_names $sink_names]
+    set source_names [fpl26_net_name_candidates_for_pin $source_pin 0]
+    set sink_names [fpl26_net_name_candidates_for_pin $sink_pin 0]
+    set source_segments [fpl26_net_name_candidates_for_pin $source_pin 1]
+    set sink_segments [fpl26_net_name_candidates_for_pin $sink_pin 1]
+    set common_names [fpl26_common_net_names $source_segments $sink_segments]
+    foreach source_name $source_names {
+        if {[lsearch -exact $common_names $source_name] >= 0} {
+            return $source_name
+        }
+    }
+    foreach sink_name $sink_names {
+        if {[lsearch -exact $common_names $sink_name] >= 0} {
+            return $sink_name
+        }
+    }
     if {[llength $common_names] == 1} {
         return [lindex $common_names 0]
     }
     if {[llength $common_names] > 1} {
-        error [format "selected branch pins resolve to multiple common nets: source_pin=%s sink_pin=%s common_nets=%s" \
+        error [format "selected branch pins resolve to multiple common net segments without an immediate endpoint match: source_pin=%s sink_pin=%s common_nets=%s" \
             [get_property NAME $source_pin] [get_property NAME $sink_pin] [join $common_names ","]]
     }
     if {[llength $source_names] == 1 && [llength $sink_names] == 0} {
@@ -103,8 +128,8 @@ proc fpl26_branch_net_for_pair {source_pin sink_pin} {
     if {[llength $sink_names] == 1 && [llength $source_names] == 0} {
         return [lindex $sink_names 0]
     }
-    error [format "selected branch pins do not resolve to one aligned net: source_pin=%s sink_pin=%s source_nets=%s sink_nets=%s" \
-        [get_property NAME $source_pin] [get_property NAME $sink_pin] [join $source_names ","] [join $sink_names ","]]
+    error [format "selected branch pins do not resolve to one aligned net segment: source_pin=%s sink_pin=%s source_nets=%s sink_nets=%s source_segments=%s sink_segments=%s" \
+        [get_property NAME $source_pin] [get_property NAME $sink_pin] [join $source_names ","] [join $sink_names ","] [join $source_segments ","] [join $sink_segments ","]]
 }
 
 proc fpl26_branch_records_for_path {pins} {
