@@ -1,0 +1,5 @@
+schema_version: 1
+benchmarks:
+  fixture_bench:
+    feature_extraction:
+      hidden_magic: 3

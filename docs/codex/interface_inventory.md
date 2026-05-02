@@ -160,6 +160,9 @@ Relative paths in `configs/default.yaml` are resolved against the repository roo
 - preset names not matching action IDs
 - benchmark-specific logic hard-coded outside config
 
+### P3 benchmark override exception
+`configs/public_benchmarks.yaml` exists as a prompt-approved Phase 3 exception. It has `schema_version: 1` and a `benchmarks` mapping keyed by benchmark ID. A matching benchmark entry may override `policy` thresholds and `feature_extraction` thresholds, including `feature_extraction.design_scale`; unknown benchmark IDs leave defaults unchanged. `load_config(..., benchmark_id=...)` records whether an override was applied, and CLI startup logs the benchmark ID, override file path, active feature-extraction config, and active policy thresholds.
+
 ### P3 seam 4 concrete action preset contract
 `configs/action_presets.yaml` is a declarative data artifact with `schema_version: 1` and a `presets` list. Each preset contains only `action_id`, `params`, `estimated_runtime_sec`, and `estimated_risk`. P3 does not interpret this file for action admission, ordering, or ranking.
 

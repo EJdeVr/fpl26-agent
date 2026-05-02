@@ -1,0 +1,5 @@
+schema_version: 1
+benchmarks:
+  fixture_bench:
+    feature_extraction:
+      route_fragility_detour_ratio_min: too_low

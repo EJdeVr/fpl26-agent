@@ -52,6 +52,38 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(config.policy.shared_net_count_top20_min, 4)
         self.assertEqual(config.policy.near_zero_wns_abs_ns_max, 0.04)
 
+    def test_benchmark_override_merges_policy_and_feature_thresholds(self) -> None:
+        config = load_config(
+            benchmark_id="fixture_bench",
+            benchmark_overrides_path=FIXTURES / "benchmark_overrides_valid.yaml",
+        )
+
+        self.assertTrue(config.benchmark_override_applied)
+        self.assertEqual(config.feature_extraction.high_fanout_min, 77)
+        self.assertEqual(config.feature_extraction.route_fragility_detour_ratio_min, 1.5)
+        self.assertEqual(config.feature_extraction.design_scale.small_lut_ff_max, 10)
+        self.assertEqual(config.policy.fanout_cluster_score_min, 0.8)
+
+    def test_unknown_benchmark_uses_default_config(self) -> None:
+        config = load_config(benchmark_id="not_in_public_benchmarks")
+
+        self.assertFalse(config.benchmark_override_applied)
+        self.assertEqual(config.feature_extraction.high_fanout_min, 100)
+
+    def test_invalid_benchmark_override_key_fails_clearly(self) -> None:
+        with self.assertRaisesRegex(ValueError, "hidden_magic"):
+            load_config(
+                benchmark_id="fixture_bench",
+                benchmark_overrides_path=FIXTURES / "benchmark_overrides_invalid_key.yaml",
+            )
+
+    def test_invalid_benchmark_override_type_fails_clearly(self) -> None:
+        with self.assertRaisesRegex(ValueError, "route_fragility_detour_ratio_min"):
+            load_config(
+                benchmark_id="fixture_bench",
+                benchmark_overrides_path=FIXTURES / "benchmark_overrides_invalid_type.yaml",
+            )
+
     def test_invalid_config_rejects_missing_mapping(self) -> None:
         with self.assertRaisesRegex(ValueError, "paths"):
             load_config(FIXTURES / "invalid_config_missing_paths.yaml")
@@ -67,7 +99,6 @@ class ConfigTests(unittest.TestCase):
     def test_resolve_path_uses_repo_root_for_relative_paths(self) -> None:
         resolved = resolve_path("configs/default.yaml")
         self.assertEqual(resolved, (repo_root() / "configs" / "default.yaml").resolve())
-
 
 if __name__ == "__main__":
     unittest.main()

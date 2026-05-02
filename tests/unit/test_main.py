@@ -35,6 +35,7 @@ class MainTests(unittest.TestCase):
         self.assertTrue(output_dcp.exists())
         self.assertTrue(any("feature_extraction=" in line for line in logs.output))
         self.assertTrue(any("policy_thresholds=" in line for line in logs.output))
+        self.assertTrue(any("benchmark_override_applied=" in line for line in logs.output))
         output_dcp.unlink()
 
     def test_run_optimizer_rejects_missing_input(self) -> None:

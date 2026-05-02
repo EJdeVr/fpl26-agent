@@ -55,12 +55,13 @@ def run_optimizer(
     rw_worker_factory: SessionFactory | None = None,
 ) -> int:
     args = build_parser().parse_args(argv)
-    config = load_config(args.config)
+    input_dcp = resolve_path(args.input_dcp)
+    benchmark_id = input_dcp.stem
+    config = load_config(args.config, benchmark_id=benchmark_id)
     log_level = args.log_level or config.logging.level
     json_logs = args.json_logs or config.logging.json
     configure_logging(level=log_level, json_logs=json_logs)
 
-    input_dcp = resolve_path(args.input_dcp)
     output_dcp = resolve_path(args.output_dcp)
     contest_clock = args.contest_clock.strip()
 
@@ -73,6 +74,9 @@ def run_optimizer(
 
     LOGGER.info("startup_begin")
     LOGGER.info("config_path=%s", config.config_path)
+    LOGGER.info("benchmark_id=%s", benchmark_id)
+    LOGGER.info("benchmark_overrides_path=%s", config.benchmark_overrides_path)
+    LOGGER.info("benchmark_override_applied=%s", config.benchmark_override_applied)
     LOGGER.info("input_dcp=%s", input_dcp)
     LOGGER.info("output_dcp=%s", output_dcp)
     LOGGER.info("contest_clock=%s", contest_clock)
