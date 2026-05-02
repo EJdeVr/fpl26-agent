@@ -62,29 +62,90 @@ proc fpl26_oriented_branch_pair {pin_a pin_b} {
     return [list $pin_a $pin_b]
 }
 
-proc fpl26_branch_pin_pairs_for_path {pins nets} {
-    set pairs {}
+proc fpl26_net_name_candidates_for_pin {pin} {
+    set names {}
+    foreach net [get_nets -quiet -of_objects $pin] {
+        set name [get_property NAME $net]
+        if {$name ne ""} {
+            lappend names $name
+        }
+    }
+    return [lsort -unique $names]
+}
+
+proc fpl26_common_net_names {source_names sink_names} {
+    set common {}
+    foreach source_name $source_names {
+        foreach sink_name $sink_names {
+            if {$source_name eq $sink_name} {
+                lappend common $source_name
+                break
+            }
+        }
+    }
+    return [lsort -unique $common]
+}
+
+proc fpl26_branch_net_for_pair {source_pin sink_pin} {
+    set source_names [fpl26_net_name_candidates_for_pin $source_pin]
+    set sink_names [fpl26_net_name_candidates_for_pin $sink_pin]
+    set common_names [fpl26_common_net_names $source_names $sink_names]
+    if {[llength $common_names] == 1} {
+        return [lindex $common_names 0]
+    }
+    if {[llength $common_names] > 1} {
+        error [format "selected branch pins resolve to multiple common nets: source_pin=%s sink_pin=%s common_nets=%s" \
+            [get_property NAME $source_pin] [get_property NAME $sink_pin] [join $common_names ","]]
+    }
+    if {[llength $source_names] == 1 && [llength $sink_names] == 0} {
+        return [lindex $source_names 0]
+    }
+    if {[llength $sink_names] == 1 && [llength $source_names] == 0} {
+        return [lindex $sink_names 0]
+    }
+    error [format "selected branch pins do not resolve to one aligned net: source_pin=%s sink_pin=%s source_nets=%s sink_nets=%s" \
+        [get_property NAME $source_pin] [get_property NAME $sink_pin] [join $source_names ","] [join $sink_names ","]]
+}
+
+proc fpl26_branch_records_for_path {pins} {
+    set records {}
     set pin_count [llength $pins]
     for {set index 0} {$index < ($pin_count - 1)} {incr index} {
         set pin_a [lindex $pins $index]
         set pin_b [lindex $pins [expr {$index + 1}]]
         if {[fpl26_pin_cell_name $pin_a] ne [fpl26_pin_cell_name $pin_b]} {
-            lappend pairs [fpl26_oriented_branch_pair $pin_a $pin_b]
+            set pair [fpl26_oriented_branch_pair $pin_a $pin_b]
+            set source_pin [lindex $pair 0]
+            set sink_pin [lindex $pair 1]
+            set net_name [fpl26_branch_net_for_pair $source_pin $sink_pin]
+            lappend records [list $net_name $source_pin $sink_pin]
         }
     }
-    if {[llength $pairs] != [llength $nets]} {
-        error [format "could not resolve one source/sink branch pin pair per critical net: nets=%d branch_pairs=%d" [llength $nets] [llength $pairs]]
-    }
-    return $pairs
+    return $records
 }
 
-proc fpl26_join_branch_pin_names {branch_pairs source_or_sink} {
+proc fpl26_join_branch_record_net_names {branch_records} {
     set names {}
-    foreach pair $branch_pairs {
+    foreach record $branch_records {
+        set name [lindex $record 0]
+        if {$name eq ""} {
+            error "could not resolve selected branch net name"
+        }
+        lappend names [fpl26_escape_name $name]
+    }
+    if {[llength $names] == 0} {
+        return "-"
+    }
+    return [join $names "|"]
+}
+
+proc fpl26_join_branch_pin_names {branch_records source_or_sink} {
+    set names {}
+    foreach record $branch_records {
         if {$source_or_sink eq "source"} {
-            set pin [lindex $pair 0]
+            set pin [lindex $record 1]
         } else {
-            set pin [lindex $pair 1]
+            set pin [lindex $record 2]
         }
         set name [get_property NAME $pin]
         if {$name eq ""} {
@@ -92,13 +153,15 @@ proc fpl26_join_branch_pin_names {branch_pairs source_or_sink} {
         }
         lappend names [fpl26_escape_name $name]
     }
+    if {[llength $names] == 0} {
+        return "-"
+    }
     return [join $names "|"]
 }
 
 proc fpl26_emit_contest_path {index path} {
     set pins [get_pins -quiet -of_objects $path]
     set cells [get_cells -quiet -of_objects $path]
-    set nets [get_nets -quiet -of_objects $path]
     set slack_ns [get_property SLACK $path]
     set requirement_ns [get_property REQUIREMENT $path]
     set datapath_delay_ns [get_property DATAPATH_DELAY $path]
@@ -111,13 +174,16 @@ proc fpl26_emit_contest_path {index path} {
     # Critical-path pin ordering follows the official Apache-2.0 contest
     # extract_critical_path_pins convention: adjacent pins on the same cell
     # are cell arcs; adjacent pins on different cells are the routed net
-    # branches used by analyze_net_detour.
-    set branch_pairs [fpl26_branch_pin_pairs_for_path $pins $nets]
-    set net_source_pins [fpl26_join_branch_pin_names $branch_pairs "source"]
-    set net_sink_pins [fpl26_join_branch_pin_names $branch_pairs "sink"]
+    # branches used by analyze_net_detour. Net identity is resolved from the
+    # same source/sink pair so multisink or site-local branches cannot drift
+    # from the selected Vivado branch pins.
+    set branch_records [fpl26_branch_records_for_path $pins]
+    set nets [fpl26_join_branch_record_net_names $branch_records]
+    set net_source_pins [fpl26_join_branch_pin_names $branch_records "source"]
+    set net_sink_pins [fpl26_join_branch_pin_names $branch_records "sink"]
     puts [format "FPL26_CONTEST_PATH schema_version=1 index=%d slack_ns=%.6f requirement_ns=%.6f datapath_delay_ns=%.6f net_delay_ns=%.6f logic_delay_ns=%.6f logic_levels=%d group=%s startpoint_pin=%s endpoint_pin=%s pins=%s cells=%s nets=%s net_source_pins=%s net_sink_pins=%s" \
         $index $slack_ns $requirement_ns $datapath_delay_ns $net_delay_ns $logic_delay_ns $logic_levels $group [fpl26_escape_name $startpoint_pin] [fpl26_escape_name $endpoint_pin] \
-        [fpl26_join_object_names $pins] [fpl26_join_object_names $cells] [fpl26_join_object_names $nets] $net_source_pins $net_sink_pins]
+        [fpl26_join_object_names $pins] [fpl26_join_object_names $cells] $nets $net_source_pins $net_sink_pins]
 }
 
 proc fpl26_query_contest_critical_paths {clock_name max_paths} {
