@@ -11,7 +11,8 @@ import java.util.Locale;
 public final class GeometryService {
     /*
      * Source provenance:
-     * - Critical-path spread is analysis-only critical-path geometry evidence.
+     * - Critical-path spread mirrors the compact-state PDF meaning: per-path
+     *   physical footprint measured as critical-path bounding-box span in tiles.
      * - Hard-block crossing is hard-block involvement (DSP/BRAM/URAM cells or
      *   tiles) on critical paths, not a generic delay-heavy or IO-column score.
      * - Fabric density uses the documented analyze_fabric_for_pblock/search_sites
@@ -66,7 +67,7 @@ public final class GeometryService {
         }
         double total = 0.0;
         for (TimingGraphService.CriticalPathEvidence path : pathSummary.paths) {
-            total += path.maxSequentialTileDistance;
+            total += path.pathSpreadTiles;
         }
         return total / (double) pathSummary.paths.size();
     }
@@ -74,7 +75,7 @@ public final class GeometryService {
     private static double spreadMax(TimingGraphService.CriticalPathSummary pathSummary) {
         int max = 0;
         for (TimingGraphService.CriticalPathEvidence path : pathSummary.paths) {
-            max = Math.max(max, path.maxSequentialTileDistance);
+            max = Math.max(max, path.pathSpreadTiles);
         }
         return max;
     }

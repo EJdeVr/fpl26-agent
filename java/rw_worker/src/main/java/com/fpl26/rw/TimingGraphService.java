@@ -167,11 +167,9 @@ public final class TimingGraphService {
         Set<String> netNames = new HashSet<>(contestPath.netNames);
         Set<String> cellNames = new HashSet<>(contestPath.cellNames);
         List<NetEvidence> netEvidence = new ArrayList<>();
-        int maxSequentialDistance = 0;
         boolean hasHardBlockInvolvement = false;
         BoundingBox bbox = new BoundingBox();
         Set<String> clockRegions = new HashSet<>();
-        Tile previousTile = null;
 
         for (String cellName : contestPath.cellNames) {
             Cell cell = design.getCell(cellName);
@@ -180,15 +178,6 @@ public final class TimingGraphService {
             hasHardBlockInvolvement = hasHardBlockInvolvement
                 || isHardBlockTile(tile)
                 || isHardBlockCell(cell);
-            if (previousTile != null && tile != null) {
-                maxSequentialDistance = Math.max(
-                    maxSequentialDistance,
-                    previousTile.getManhattanDistance(tile)
-                );
-            }
-            if (tile != null) {
-                previousTile = tile;
-            }
         }
 
         List<String> orderedNets = contestPath.netNames;
@@ -230,7 +219,7 @@ public final class TimingGraphService {
             contestPath.pathIndex,
             netFraction,
             logicFraction,
-            maxSequentialDistance,
+            bbox.span(),
             hasHardBlockInvolvement,
             bbox,
             clockRegions,
@@ -772,7 +761,7 @@ public final class TimingGraphService {
         public final int pathIndex;
         public final double netDelayFraction;
         public final double logicDelayFraction;
-        public final int maxSequentialTileDistance;
+        public final int pathSpreadTiles;
         public final boolean hasHardBlockInvolvement;
         public final BoundingBox boundingBox;
         public final Set<String> clockRegions;
@@ -785,7 +774,7 @@ public final class TimingGraphService {
             int pathIndex,
             double netDelayFraction,
             double logicDelayFraction,
-            int maxSequentialTileDistance,
+            int pathSpreadTiles,
             boolean hasHardBlockInvolvement,
             BoundingBox boundingBox,
             Set<String> clockRegions,
@@ -797,7 +786,7 @@ public final class TimingGraphService {
             this.pathIndex = pathIndex;
             this.netDelayFraction = netDelayFraction;
             this.logicDelayFraction = logicDelayFraction;
-            this.maxSequentialTileDistance = maxSequentialTileDistance;
+            this.pathSpreadTiles = pathSpreadTiles;
             this.hasHardBlockInvolvement = hasHardBlockInvolvement;
             this.boundingBox = boundingBox;
             this.clockRegions = Collections.unmodifiableSet(clockRegions);

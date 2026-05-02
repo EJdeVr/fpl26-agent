@@ -170,6 +170,36 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertNotIn("HDIO", timing_source)
         self.assertNotIn("HRIO", timing_source)
 
+    def test_path_spread_source_uses_bounding_box_span_not_sequential_hop(self) -> None:
+        timing_source = (
+            REPO_ROOT
+            / "java"
+            / "rw_worker"
+            / "src"
+            / "main"
+            / "java"
+            / "com"
+            / "fpl26"
+            / "rw"
+            / "TimingGraphService.java"
+        ).read_text(encoding="utf-8")
+        geometry_source = (
+            REPO_ROOT
+            / "java"
+            / "rw_worker"
+            / "src"
+            / "main"
+            / "java"
+            / "com"
+            / "fpl26"
+            / "rw"
+            / "GeometryService.java"
+        ).read_text(encoding="utf-8")
+
+        self.assertIn("bbox.span()", timing_source)
+        self.assertIn("path.pathSpreadTiles", geometry_source)
+        self.assertNotIn("maxSequentialTileDistance", timing_source + geometry_source)
+
     def test_fanout_cluster_score_uses_sink_separability_not_path_fraction(self) -> None:
         timing_source = (
             REPO_ROOT

@@ -117,6 +117,17 @@ class FeatureModuleTests(unittest.TestCase):
         self.assertEqual(geometry.block_endpoint_mix["bram"], 1 / 6)
         self.assertEqual(geometry.block_endpoint_mix["uram"], 1 / 6)
 
+    def test_path_spread_accepts_bbox_footprint_and_missing_tiles(self) -> None:
+        geometry = compute_geometry_features(
+            [
+                {"spread_tiles": 120, "clock_region_span": 1, "endpoint_blocks": ()},
+                {"spread_tiles": 0, "clock_region_span": 0, "endpoint_blocks": ()},
+            ]
+        )
+
+        self.assertEqual(geometry.path_spread_tiles_mean, 60.0)
+        self.assertEqual(geometry.path_spread_tiles_max, 120.0)
+
     def test_pathology_classifier_is_deterministic(self) -> None:
         snapshot = _snapshot(
             shared_net_count_top20=5,
