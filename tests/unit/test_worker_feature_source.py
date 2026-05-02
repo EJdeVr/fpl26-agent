@@ -236,9 +236,26 @@ class WorkerFeatureSourceTests(unittest.TestCase):
 
         self.assertIn("sinkClusterScore(Net net)", timing_source)
         self.assertIn("net.getSinkPins()", timing_source)
-        self.assertIn("pairwiseTotal", timing_source)
-        self.assertIn("/ (double) bbox.span()", timing_source)
+        self.assertIn("farthestApartSinkPoints", timing_source)
+        self.assertIn("centroidSeparation", timing_source)
+        self.assertIn("balancePenalty", timing_source)
+        self.assertIn("compactnessPenalty", timing_source)
+        self.assertNotIn("pairwiseTotal", timing_source)
         self.assertNotIn("hotNets.get(0).pathCount / (double) pathCount", timing_source)
+
+    def test_fanout_cluster_formula_prefers_two_separable_groups_over_smear(self) -> None:
+        separated = sink_cluster_score(
+            [(0, 0), (0, 1), (1, 0), (1, 1), (100, 0), (100, 1), (101, 0), (101, 1)]
+        )
+        smear = sink_cluster_score([(col, 0) for col in range(0, 101, 10)])
+
+        self.assertGreater(separated, 0.65)
+        self.assertLess(smear, separated)
+
+    def test_fanout_cluster_formula_degenerate_cases_score_zero(self) -> None:
+        self.assertEqual(sink_cluster_score([]), 0.0)
+        self.assertEqual(sink_cluster_score([(1, 1)]), 0.0)
+        self.assertEqual(sink_cluster_score([(1, 1), (1, 1), (1, 1)]), 0.0)
 
 
 def feature_source() -> str:
@@ -254,6 +271,70 @@ def feature_source() -> str:
         / "rw"
         / "FeatureService.java"
     ).read_text(encoding="utf-8")
+
+
+def sink_cluster_score(points: list[tuple[int, int]]) -> float:
+    if len(points) < 2:
+        return 0.0
+    bbox_span = (max(col for col, _ in points) - min(col for col, _ in points)) + (
+        max(row for _, row in points) - min(row for _, row in points)
+    )
+    if bbox_span <= 0:
+        return 0.0
+    sorted_points = sorted(points)
+    first, second = farthest_apart_points(sorted_points)
+    if manhattan(first, second) == 0:
+        return 0.0
+    first_cluster: list[tuple[int, int]] = []
+    second_cluster: list[tuple[int, int]] = []
+    for point in sorted_points:
+        if manhattan(point, first) <= manhattan(point, second):
+            first_cluster.append(point)
+        else:
+            second_cluster.append(point)
+    if not first_cluster or not second_cluster:
+        return 0.0
+    first_centroid = centroid(first_cluster)
+    second_centroid = centroid(second_cluster)
+    separation_score = bounded(centroid_distance(first_centroid, second_centroid) / bbox_span)
+    balance_penalty = 2.0 * min(len(first_cluster), len(second_cluster)) / len(sorted_points)
+    within_spread = sum(centroid_distance(first_centroid, point) for point in first_cluster) + sum(
+        centroid_distance(second_centroid, point) for point in second_cluster
+    )
+    mean_within_spread = within_spread / len(sorted_points)
+    compactness_penalty = 1.0 - bounded((2.0 * mean_within_spread) / bbox_span)
+    return bounded(separation_score * balance_penalty * compactness_penalty)
+
+
+def farthest_apart_points(points: list[tuple[int, int]]) -> tuple[tuple[int, int], tuple[int, int]]:
+    best = (points[0], points[1])
+    best_distance = manhattan(*best)
+    for left_index, left in enumerate(points):
+        for right in points[left_index + 1 :]:
+            distance = manhattan(left, right)
+            if distance > best_distance:
+                best = (left, right)
+                best_distance = distance
+    return best
+
+
+def centroid(points: list[tuple[int, int]]) -> tuple[float, float]:
+    return (
+        sum(col for col, _ in points) / len(points),
+        sum(row for _, row in points) / len(points),
+    )
+
+
+def manhattan(left: tuple[int, int], right: tuple[int, int]) -> int:
+    return abs(left[0] - right[0]) + abs(left[1] - right[1])
+
+
+def centroid_distance(left: tuple[float, float], right: tuple[float, float] | tuple[int, int]) -> float:
+    return abs(left[0] - right[0]) + abs(left[1] - right[1])
+
+
+def bounded(value: float) -> float:
+    return max(0.0, min(1.0, value))
 
 
 if __name__ == "__main__":

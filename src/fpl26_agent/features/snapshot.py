@@ -60,7 +60,7 @@ def build_feature_snapshot(
         path_spread_tiles_mean=_number(worker_features, "path_spread_tiles_mean"),
         path_spread_tiles_max=_number(worker_features, "path_spread_tiles_max"),
         fanout_hot_net_count=_nonnegative_int(worker_features, "fanout_hot_net_count"),
-        fanout_cluster_score=_number(worker_features, "fanout_cluster_score"),
+        fanout_cluster_score=_normalized_number(worker_features, "fanout_cluster_score"),
         congestion_score=_number(worker_features, "congestion_score"),
         clock_region_span_mean=_number(worker_features, "clock_region_span_mean"),
         hard_block_crossing_score=_number(worker_features, "hard_block_crossing_score"),
@@ -100,6 +100,13 @@ def _number(mapping: Mapping[str, Any], key: str) -> float:
     if not _is_finite_number(value):
         raise ValueError(f"Feature field {key!r} must be a finite number")
     return float(value)
+
+
+def _normalized_number(mapping: Mapping[str, Any], key: str) -> float:
+    value = _number(mapping, key)
+    if value < 0 or value > 1:
+        raise ValueError(f"Feature field {key!r} must be a finite number in [0, 1]")
+    return value
 
 
 def _block_endpoint_mix(mapping: Mapping[str, Any]) -> Mapping[str, float]:

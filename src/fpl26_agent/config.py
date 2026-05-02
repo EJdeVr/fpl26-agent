@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 import os
 import sysconfig
 from copy import deepcopy
@@ -439,6 +440,8 @@ def _require_number(mapping: Mapping[str, Any], key: str) -> float:
     value = mapping.get(key)
     if not isinstance(value, (int, float)) or isinstance(value, bool):
         raise ValueError(f"Config key '{key}' must be a number")
+    if not math.isfinite(value):
+        raise ValueError(f"Config key '{key}' must be finite")
     return float(value)
 
 

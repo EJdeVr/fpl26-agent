@@ -65,7 +65,7 @@
     "path_spread_tiles_mean": { "type": "number", "minimum": 0.0 },
     "path_spread_tiles_max": { "type": "number", "minimum": 0.0 },
     "fanout_hot_net_count": { "type": "integer", "minimum": 0 },
-    "fanout_cluster_score": { "type": "number", "minimum": 0.0 },
+    "fanout_cluster_score": { "type": "number", "minimum": 0.0, "maximum": 1.0 },
     "congestion_score": { "type": "number", "minimum": 0.0 },
     "clock_region_span_mean": { "type": "number", "minimum": 0.0 },
     "hard_block_crossing_score": { "type": "number", "minimum": 0.0 },

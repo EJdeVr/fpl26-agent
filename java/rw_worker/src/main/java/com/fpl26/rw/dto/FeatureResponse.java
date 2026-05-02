@@ -116,7 +116,10 @@ public final class FeatureResponse {
         this.pathSpreadTilesMean = requireFinite("path_spread_tiles_mean", pathSpreadTilesMean);
         this.pathSpreadTilesMax = requireFinite("path_spread_tiles_max", pathSpreadTilesMax);
         this.fanoutHotNetCount = fanoutHotNetCount;
-        this.fanoutClusterScore = requireFinite("fanout_cluster_score", fanoutClusterScore);
+        this.fanoutClusterScore = requireNormalized(
+            "fanout_cluster_score",
+            fanoutClusterScore
+        );
         this.congestionScore = requireFinite("congestion_score", congestionScore);
         this.clockRegionSpanMean = requireFinite(
             "clock_region_span_mean",
@@ -189,6 +192,16 @@ public final class FeatureResponse {
         if (!Double.isFinite(value)) {
             throw new IllegalArgumentException(
                 "Feature response field '" + fieldName + "' must be finite"
+            );
+        }
+        return value;
+    }
+
+    private static double requireNormalized(String fieldName, double value) {
+        requireFinite(fieldName, value);
+        if (value < 0.0 || value > 1.0) {
+            throw new IllegalArgumentException(
+                "Feature response field '" + fieldName + "' must be in [0, 1]"
             );
         }
         return value;

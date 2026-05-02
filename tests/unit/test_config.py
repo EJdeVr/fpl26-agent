@@ -96,6 +96,14 @@ class ConfigTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "detour_top_n"):
             load_config(FIXTURES / "invalid_config_missing_feature_extraction_key.yaml")
 
+    def test_non_finite_policy_threshold_is_rejected(self) -> None:
+        with self.assertRaisesRegex(ValueError, "fanout_cluster_score_min.*finite"):
+            load_config(FIXTURES / "invalid_config_nan_policy_threshold.yaml")
+
+    def test_non_finite_feature_threshold_is_rejected(self) -> None:
+        with self.assertRaisesRegex(ValueError, "route_fragility_detour_ratio_min.*finite"):
+            load_config(FIXTURES / "invalid_config_inf_feature_threshold.yaml")
+
     def test_resolve_path_uses_repo_root_for_relative_paths(self) -> None:
         resolved = resolve_path("configs/default.yaml")
         self.assertEqual(resolved, (repo_root() / "configs" / "default.yaml").resolve())

@@ -81,6 +81,21 @@ class FeatureSnapshotPipelineTests(unittest.TestCase):
                 thresholds=thresholds(),
             )
 
+    def test_final_snapshot_rejects_out_of_range_fanout_cluster_score(self) -> None:
+        for value in (-0.1, 1.1):
+            with self.subTest(value=value):
+                worker = worker_feature_fixture(fanout_cluster_score=value)
+
+                with self.assertRaisesRegex(ValueError, "fanout_cluster_score.*\\[0, 1\\]"):
+                    build_feature_snapshot(
+                        benchmark_id="fixture_a",
+                        contest=contest(),
+                        fast_gate=fast_gate(),
+                        worker_features=worker,
+                        feature_extraction=feature_extraction(),
+                        thresholds=thresholds(),
+                    )
+
     def test_non_finite_block_endpoint_mix_value_is_rejected(self) -> None:
         worker = worker_feature_fixture(block_endpoint_mix={"clb": float("inf")})
 

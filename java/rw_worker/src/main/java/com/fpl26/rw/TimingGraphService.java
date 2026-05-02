@@ -330,36 +330,106 @@ public final class TimingGraphService {
 
     /*
      * Sink-cluster separability is pure geometry: placed sink tile locations are
-     * compared by mean pairwise Manhattan distance and normalized by the sink
-     * bounding-box span. This keeps the score in [0, 1] without introducing a
-     * policy threshold. Empty, single-location, and unplaced cases return 0.0.
+     * split into two deterministic clusters seeded by the farthest-apart tiles.
+     * The normalized centroid separation is reduced by cluster imbalance and
+     * within-cluster spread. This keeps the score in [0, 1] without introducing
+     * a policy threshold. Empty, single-location, and unplaced cases return 0.0.
      */
     private static double sinkClusterScore(Net net) {
-        List<Tile> sinkTiles = new ArrayList<>();
+        List<SinkPoint> sinkPoints = new ArrayList<>();
         BoundingBox bbox = new BoundingBox();
         for (SitePinInst sinkPin : net.getSinkPins()) {
             Tile tile = sinkPin == null ? null : sinkPin.getTile();
             if (tile == null) {
                 continue;
             }
-            sinkTiles.add(tile);
+            sinkPoints.add(new SinkPoint(tile.getColumn(), tile.getRow()));
             bbox.include(tile);
         }
-        if (sinkTiles.size() < 2 || !bbox.hasTiles() || bbox.span() == 0) {
+        if (sinkPoints.size() < 2 || !bbox.hasTiles() || bbox.span() == 0) {
             return 0.0;
         }
-        double pairwiseTotal = 0.0;
-        int pairCount = 0;
-        for (int left = 0; left < sinkTiles.size(); left++) {
-            for (int right = left + 1; right < sinkTiles.size(); right++) {
-                pairwiseTotal += sinkTiles.get(left).getManhattanDistance(sinkTiles.get(right));
-                pairCount++;
+        return sinkClusterScore(sinkPoints, bbox.span());
+    }
+
+    private static double sinkClusterScore(List<SinkPoint> sinkPoints, int bboxSpan) {
+        if (sinkPoints.size() < 2 || bboxSpan <= 0) {
+            return 0.0;
+        }
+        List<SinkPoint> sortedPoints = new ArrayList<>(sinkPoints);
+        sortedPoints.sort(SinkPoint.ORDER);
+        SinkPoint[] centers = farthestApartSinkPoints(sortedPoints);
+        if (centers[0].distanceTo(centers[1]) == 0) {
+            return 0.0;
+        }
+
+        List<SinkPoint> firstCluster = new ArrayList<>();
+        List<SinkPoint> secondCluster = new ArrayList<>();
+        for (SinkPoint point : sortedPoints) {
+            int firstDistance = point.distanceTo(centers[0]);
+            int secondDistance = point.distanceTo(centers[1]);
+            if (firstDistance <= secondDistance) {
+                firstCluster.add(point);
+            } else {
+                secondCluster.add(point);
             }
         }
-        if (pairCount == 0) {
+        if (firstCluster.isEmpty() || secondCluster.isEmpty()) {
             return 0.0;
         }
-        return bounded((pairwiseTotal / (double) pairCount) / (double) bbox.span());
+
+        Centroid firstCentroid = centroid(firstCluster);
+        Centroid secondCentroid = centroid(secondCluster);
+        double centroidSeparation = firstCentroid.distanceTo(secondCentroid);
+        double separationScore = bounded(centroidSeparation / (double) bboxSpan);
+        double balancePenalty =
+            (2.0 * (double) Math.min(firstCluster.size(), secondCluster.size()))
+                / (double) sortedPoints.size();
+        double withinSpread = totalCentroidDistance(firstCluster, firstCentroid)
+            + totalCentroidDistance(secondCluster, secondCentroid);
+        double meanWithinSpread = withinSpread / (double) sortedPoints.size();
+        double compactnessPenalty = 1.0 - bounded((2.0 * meanWithinSpread) / (double) bboxSpan);
+        return bounded(separationScore * balancePenalty * compactnessPenalty);
+    }
+
+    private static SinkPoint[] farthestApartSinkPoints(List<SinkPoint> sortedPoints) {
+        SinkPoint first = sortedPoints.get(0);
+        SinkPoint second = sortedPoints.get(1);
+        int bestDistance = first.distanceTo(second);
+        for (int left = 0; left < sortedPoints.size(); left++) {
+            for (int right = left + 1; right < sortedPoints.size(); right++) {
+                SinkPoint candidateFirst = sortedPoints.get(left);
+                SinkPoint candidateSecond = sortedPoints.get(right);
+                int distance = candidateFirst.distanceTo(candidateSecond);
+                if (distance > bestDistance) {
+                    first = candidateFirst;
+                    second = candidateSecond;
+                    bestDistance = distance;
+                }
+            }
+        }
+        return new SinkPoint[] { first, second };
+    }
+
+    private static Centroid centroid(List<SinkPoint> points) {
+        double colTotal = 0.0;
+        double rowTotal = 0.0;
+        for (SinkPoint point : points) {
+            colTotal += point.col;
+            rowTotal += point.row;
+        }
+        return new Centroid(
+            colTotal / (double) points.size(),
+            rowTotal / (double) points.size()
+        );
+    }
+
+    private static double totalCentroidDistance(List<SinkPoint> points, Centroid centroid) {
+        double total = 0.0;
+        for (SinkPoint point : points) {
+            total += centroid.distanceTo(point);
+        }
+        return total;
     }
 
     private static Tile nodeTile(Node node) {
@@ -874,6 +944,42 @@ public final class TimingGraphService {
             int col = tile.getColumn();
             int row = tile.getRow();
             return minCol <= col && col <= maxCol && minRow <= row && row <= maxRow;
+        }
+    }
+
+    private static final class SinkPoint {
+        private static final Comparator<SinkPoint> ORDER =
+            Comparator.comparingInt((SinkPoint point) -> point.col)
+                .thenComparingInt(point -> point.row);
+
+        private final int col;
+        private final int row;
+
+        SinkPoint(int col, int row) {
+            this.col = col;
+            this.row = row;
+        }
+
+        private int distanceTo(SinkPoint other) {
+            return Math.abs(col - other.col) + Math.abs(row - other.row);
+        }
+    }
+
+    private static final class Centroid {
+        private final double col;
+        private final double row;
+
+        Centroid(double col, double row) {
+            this.col = col;
+            this.row = row;
+        }
+
+        private double distanceTo(Centroid other) {
+            return Math.abs(col - other.col) + Math.abs(row - other.row);
+        }
+
+        private double distanceTo(SinkPoint point) {
+            return Math.abs(col - (double) point.col) + Math.abs(row - (double) point.row);
         }
     }
 

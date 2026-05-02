@@ -355,6 +355,10 @@ def validate_feature_response(result: Mapping[str, Any], checkpoint: CheckpointI
             raise RwWorkerClientError(
                 f"Feature response field {key!r} must be a finite number"
             )
+        if key == "fanout_cluster_score" and (value < 0 or value > 1):
+            raise RwWorkerClientError(
+                "Feature response field 'fanout_cluster_score' must be a finite number in [0, 1]"
+            )
         if value < 0:
             raise RwWorkerClientError(f"Feature response field {key!r} must be non-negative")
     for key in required_strings:

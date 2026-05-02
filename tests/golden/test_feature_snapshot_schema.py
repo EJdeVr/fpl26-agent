@@ -99,6 +99,19 @@ class FeatureSnapshotSchemaTests(unittest.TestCase):
 
         self.assertTrue(any("lut" in error.message for error in errors))
 
+    def test_schema_rejects_out_of_range_fanout_cluster_score(self) -> None:
+        schema = read_json(repo_root() / "schemas" / "feature_snapshot.schema.json")
+        validator = Draft202012Validator(schema)
+
+        for value in (-0.1, 1.1):
+            with self.subTest(value=value):
+                invalid = feature_snapshot_fixture().to_dict()
+                invalid["fanout_cluster_score"] = value
+
+                errors = list(validator.iter_errors(invalid))
+
+                self.assertTrue(any("fanout_cluster_score" in ".".join(error.path) for error in errors))
+
 
 def feature_snapshot_fixture() -> FeatureSnapshot:
     return FeatureSnapshot(

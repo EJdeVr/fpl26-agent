@@ -151,6 +151,16 @@ class RwWorkerClientUnitTests(unittest.TestCase):
                 with self.assertRaisesRegex(RwWorkerClientError, f"{field_name!r}.*finite"):
                     validate_feature_response(response, checkpoint)
 
+    def test_fanout_cluster_score_must_be_normalized(self) -> None:
+        checkpoint = CheckpointIdentity(Path("official_output.dcp"), 12, "a" * 64)
+        for value in (-0.1, 1.1):
+            with self.subTest(value=value):
+                response = complete_feature_response()
+                response["fanout_cluster_score"] = value
+
+                with self.assertRaisesRegex(RwWorkerClientError, "fanout_cluster_score.*\\[0, 1\\]"):
+                    validate_feature_response(response, checkpoint)
+
     def test_non_finite_feature_response_block_mix_value_is_rejected(self) -> None:
         checkpoint = CheckpointIdentity(Path("official_output.dcp"), 12, "a" * 64)
         response = complete_feature_response()
