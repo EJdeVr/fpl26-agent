@@ -1,5 +1,11 @@
 package com.fpl26.rw.dto;
 
+/*
+ * Worker-side feature support response, not the full policy-facing
+ * FeatureSnapshot. Vivado contest metrics, hold margin, benchmark identity,
+ * design scale, and pathology classification are assembled and schema-checked
+ * on the Python side.
+ */
 public final class FeatureResponse {
     public static final int SCHEMA_VERSION = 1;
 

@@ -9,6 +9,7 @@ from fpl26_agent.types import (
     EditResponse,
     FeatureRequest,
     FeatureResponse,
+    FeatureSnapshot,
     PlacementCandidate,
     SCHEMA_VERSION,
 )
@@ -91,6 +92,22 @@ class P2DtoMirrorTests(unittest.TestCase):
         self.assertEqual(feature_response["max_net_fanout"], 7)
         self.assertEqual(EditResponse("edit-1", True, ("net_a",)).to_dict()["changed_objects"], ["net_a"])
         self.assertEqual(PlacementCandidate("SLICE_X1Y2", bel="A6LUT", score=0.5).to_dict()["site"], "SLICE_X1Y2")
+
+    def test_worker_feature_response_is_support_subset_not_full_snapshot(self) -> None:
+        java_body = (JAVA_DTO_ROOT / "FeatureResponse.java").read_text(encoding="utf-8")
+        python_fields = set(FeatureResponse.__dataclass_fields__)
+        snapshot_fields = set(FeatureSnapshot.__dataclass_fields__)
+
+        self.assertIn("Worker-side feature support response", java_body)
+        self.assertIn("not the full policy-facing", java_body)
+        self.assertNotIn("benchmark_id", python_fields)
+        self.assertNotIn("contest", python_fields)
+        self.assertNotIn("hold_margin_min_ns", python_fields)
+        self.assertNotIn("pathology_guess", python_fields)
+        self.assertIn("benchmark_id", snapshot_fields)
+        self.assertIn("contest", snapshot_fields)
+        self.assertIn("hold_margin_min_ns", snapshot_fields)
+        self.assertIn("pathology_guess", snapshot_fields)
 
     def test_java_dto_shells_match_nested_checkpoint_contract(self) -> None:
         expected = {

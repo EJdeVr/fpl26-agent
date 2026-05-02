@@ -96,6 +96,8 @@ class FeatureRequest:
 
 @dataclass(frozen=True)
 class FeatureResponse:
+    """RapidWright worker support data, not the final FeatureSnapshot."""
+
     checkpoint_path: Path
     checkpoint_byte_count: int
     checkpoint_sha256: str
