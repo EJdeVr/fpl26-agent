@@ -11,6 +11,22 @@ for raw_line in sys.stdin:
         pass
     elif line.startswith("save_checkpoint "):
         pass
+    elif "fpl26_query_contest_clock_and_critical_paths" in line:
+        print(
+            "FPL26_CONTEST_CLOCK schema_version=1 clock_name=clk_fpl26contest "
+            "period_ns=4.000000 wns_ns=-0.250000 fmax_mhz=235.294118 "
+            "path_group=clk_fpl26contest",
+            flush=True,
+        )
+        print(
+            "FPL26_CONTEST_PATH schema_version=1 index=1 slack_ns=-0.250000 "
+            "requirement_ns=4.000000 datapath_delay_ns=4.250000 "
+            "net_delay_ns=2.000000 logic_delay_ns=2.250000 logic_levels=3 "
+            "group=clk_fpl26contest startpoint_pin=a/C endpoint_pin=b/D "
+            "pins=a/Q|b/D cells=a|b nets=a_to_b "
+            "net_source_pins=a/Q net_sink_pins=b/D",
+            flush=True,
+        )
     elif "fpl26_query_contest_clock" in line:
         print(
             "FPL26_CONTEST_CLOCK schema_version=1 clock_name=clk_fpl26contest "

@@ -21,6 +21,8 @@ import java.util.Map;
 import java.util.Set;
 
 public final class TimingGraphService {
+    private static final int ALTERNATE_ROUTING_SAMPLE_LIMIT = 32;
+
     /*
      * Source provenance:
      * - Critical-object and high-fanout mechanics are adapted from the Apache-2.0
@@ -37,9 +39,12 @@ public final class TimingGraphService {
         int detourTopN,
         List<ContestPath> contestPaths
     ) {
+        Map<Net, RoutedNetGraph> routedNetGraphs = new HashMap<>();
         List<CriticalPathEvidence> paths = collectContestTimingPaths(
             design,
             criticalPathCount,
+            highFanoutMin,
+            routedNetGraphs,
             contestPaths
         );
         Map<String, Set<Integer>> netPathIds = new HashMap<>();
@@ -147,6 +152,8 @@ public final class TimingGraphService {
     private static List<CriticalPathEvidence> collectContestTimingPaths(
         Design design,
         int criticalPathCount,
+        int highFanoutMin,
+        Map<Net, RoutedNetGraph> routedNetGraphs,
         List<ContestPath> contestPaths
     ) {
         if (contestPaths == null || contestPaths.isEmpty()) {
@@ -161,7 +168,7 @@ public final class TimingGraphService {
         List<CriticalPathEvidence> paths = new ArrayList<>();
         int limit = Math.min(criticalPathCount, sorted.size());
         for (int index = 0; index < limit; index++) {
-            paths.add(fromContestPath(design, sorted.get(index)));
+            paths.add(fromContestPath(design, sorted.get(index), highFanoutMin, routedNetGraphs));
         }
         if (paths.isEmpty()) {
             throw new IllegalStateException("Vivado contest critical-path evidence produced no paths");
@@ -169,7 +176,12 @@ public final class TimingGraphService {
         return paths;
     }
 
-    private static CriticalPathEvidence fromContestPath(Design design, ContestPath contestPath) {
+    private static CriticalPathEvidence fromContestPath(
+        Design design,
+        ContestPath contestPath,
+        int highFanoutMin,
+        Map<Net, RoutedNetGraph> routedNetGraphs
+    ) {
         Set<String> netNames = new HashSet<>(contestPath.netNames);
         Set<String> cellNames = new HashSet<>(contestPath.cellNames);
         List<NetEvidence> netEvidence = new ArrayList<>();
@@ -192,22 +204,25 @@ public final class TimingGraphService {
                 design,
                 net,
                 contestPath,
-                netIndex
+                netIndex,
+                routedNetGraphs
             );
             bbox.include(route.boundingBox);
             clockRegions.addAll(route.clockRegions);
             clockRegionSpan.include(route.clockRegionSpan);
             hasHardBlockInvolvement = hasHardBlockInvolvement || route.hasHardBlockInvolvement;
+            int fanout = Math.max(0, net.getFanOut());
+            boolean clockLike = isClockLike(net);
             netEvidence.add(
                 new NetEvidence(
                     netName,
-                    Math.max(0, net.getFanOut()),
+                    fanout,
                     route.detourRatio,
                     route.routedPathLength,
                     route.directTileDistance,
-                    isClockLike(net),
+                    clockLike,
                     1,
-                    sinkClusterScore(net),
+                    fanout >= highFanoutMin && !clockLike ? sinkClusterScore(net) : 0.0,
                     route.hardBlockCrossingSeverity,
                     route.clockRegionSpan.span(),
                     route.alternateRoutingRichness,
@@ -240,7 +255,8 @@ public final class TimingGraphService {
         Design design,
         Net net,
         ContestPath contestPath,
-        int netIndex
+        int netIndex,
+        Map<Net, RoutedNetGraph> routedNetGraphs
     ) {
         if (net.getPIPs().isEmpty()) {
             return zeroPipBranchEvidence(
@@ -259,6 +275,7 @@ public final class TimingGraphService {
         Node sinkNode = null;
         Tile sinkTile = null;
         BranchWalk branchWalk = null;
+        RoutedNetGraph routedNetGraph = routedNetGraphs.computeIfAbsent(net, RoutedNetGraph::new);
         List<SitePinInst> sinkCandidates = branchSinkPinCandidates(design, net, contestPath, netIndex);
         for (SitePinInst sourceCandidate : branchSourcePinCandidates(design, net, contestPath, netIndex)) {
             Node candidateSourceNode = connectedNode(sourceCandidate);
@@ -275,7 +292,7 @@ public final class TimingGraphService {
                 if (candidateNode == null || candidateTile == null) {
                     continue;
                 }
-                BranchWalk candidateWalk = routedBranchWalk(net, candidateSourceNode, candidateNode);
+                BranchWalk candidateWalk = routedBranchWalk(routedNetGraph, candidateSourceNode, candidateNode);
                 if (candidateWalk != null) {
                     sourcePin = sourceCandidate;
                     sourceNode = candidateSourceNode;
@@ -395,28 +412,20 @@ public final class TimingGraphService {
     }
 
     private static BranchWalk routedBranchWalk(Net net, Node sourceNode, Node sinkNode) {
+        return routedBranchWalk(new RoutedNetGraph(net), sourceNode, sinkNode);
+    }
+
+    private static BranchWalk routedBranchWalk(RoutedNetGraph routedNetGraph, Node sourceNode, Node sinkNode) {
         if (sourceNode == null || sinkNode == null) {
+            return null;
+        }
+        if (routedNetGraph.ambiguous) {
             return null;
         }
         if (sourceNode.equals(sinkNode)) {
             List<Node> nodes = new ArrayList<>();
             nodes.add(sourceNode);
             return new BranchWalk(Collections.emptyList(), nodes, 0);
-        }
-        Map<Node, BranchStep> upstreamByDownstream = new HashMap<>();
-        for (PIP pip : net.getPIPs()) {
-            Node upstreamNode = pip.isReversed() ? pip.getEndNode() : pip.getStartNode();
-            Node downstreamNode = pip.isReversed() ? pip.getStartNode() : pip.getEndNode();
-            if (upstreamNode == null || downstreamNode == null) {
-                continue;
-            }
-            BranchStep previous = upstreamByDownstream.put(
-                downstreamNode,
-                new BranchStep(upstreamNode, pip)
-            );
-            if (previous != null && !previous.upstreamNode.equals(upstreamNode)) {
-                return null;
-            }
         }
         int routedPathLength = 0;
         Node currentNode = sinkNode;
@@ -428,7 +437,7 @@ public final class TimingGraphService {
             if (!visited.add(currentNode)) {
                 return null;
             }
-            BranchStep step = upstreamByDownstream.get(currentNode);
+            BranchStep step = routedNetGraph.upstreamByDownstream.get(currentNode);
             if (step == null) {
                 return null;
             }
@@ -563,22 +572,29 @@ public final class TimingGraphService {
     }
 
     private static SinkPoint[] farthestApartSinkPoints(List<SinkPoint> sortedPoints) {
-        SinkPoint first = sortedPoints.get(0);
-        SinkPoint second = sortedPoints.get(1);
-        int bestDistance = first.distanceTo(second);
-        for (int left = 0; left < sortedPoints.size(); left++) {
-            for (int right = left + 1; right < sortedPoints.size(); right++) {
-                SinkPoint candidateFirst = sortedPoints.get(left);
-                SinkPoint candidateSecond = sortedPoints.get(right);
-                int distance = candidateFirst.distanceTo(candidateSecond);
-                if (distance > bestDistance) {
-                    first = candidateFirst;
-                    second = candidateSecond;
-                    bestDistance = distance;
-                }
+        SinkPoint minSum = sortedPoints.get(0);
+        SinkPoint maxSum = sortedPoints.get(0);
+        SinkPoint minDiff = sortedPoints.get(0);
+        SinkPoint maxDiff = sortedPoints.get(0);
+        for (SinkPoint point : sortedPoints) {
+            int sum = point.col + point.row;
+            if (sum < minSum.col + minSum.row) {
+                minSum = point;
+            }
+            if (sum > maxSum.col + maxSum.row) {
+                maxSum = point;
+            }
+            int diff = point.col - point.row;
+            if (diff < minDiff.col - minDiff.row) {
+                minDiff = point;
+            }
+            if (diff > maxDiff.col - maxDiff.row) {
+                maxDiff = point;
             }
         }
-        return new SinkPoint[] { first, second };
+        return minSum.distanceTo(maxSum) >= minDiff.distanceTo(maxDiff)
+            ? new SinkPoint[] { minSum, maxSum }
+            : new SinkPoint[] { minDiff, maxDiff };
     }
 
     private static Centroid centroid(List<SinkPoint> points) {
@@ -1000,11 +1016,31 @@ public final class TimingGraphService {
             return 0.0;
         }
         double total = 0.0;
-        for (Node node : branchNodes) {
-            int degree = node.getAllUphillPIPs().size() + node.getAllDownhillPIPs().size();
-            total += bounded(Math.log1p((double) degree) / Math.log1p(16.0));
+        int sampleCount = Math.min(branchNodes.size(), ALTERNATE_ROUTING_SAMPLE_LIMIT);
+        if (sampleCount == branchNodes.size()) {
+            for (Node node : branchNodes) {
+                total += alternateRoutingRichnessSample(node);
+            }
+        } else {
+            int previousIndex = -1;
+            for (int sampleIndex = 0; sampleIndex < sampleCount; sampleIndex++) {
+                int nodeIndex = (int) Math.round(
+                    ((double) sampleIndex * (double) (branchNodes.size() - 1))
+                        / (double) (sampleCount - 1)
+                );
+                if (nodeIndex == previousIndex) {
+                    continue;
+                }
+                previousIndex = nodeIndex;
+                total += alternateRoutingRichnessSample(branchNodes.get(nodeIndex));
+            }
         }
-        return bounded(total / (double) branchNodes.size());
+        return bounded(total / (double) sampleCount);
+    }
+
+    private static double alternateRoutingRichnessSample(Node node) {
+        int degree = node.getAllUphillPIPs().size() + node.getAllDownhillPIPs().size();
+        return bounded(Math.log1p((double) degree) / Math.log1p(16.0));
     }
 
     private static String tileKey(Tile tile) {
@@ -1478,6 +1514,32 @@ public final class TimingGraphService {
         BranchStep(Node upstreamNode, PIP pip) {
             this.upstreamNode = upstreamNode;
             this.pip = pip;
+        }
+    }
+
+    private static final class RoutedNetGraph {
+        private final Map<Node, BranchStep> upstreamByDownstream;
+        private final boolean ambiguous;
+
+        RoutedNetGraph(Net net) {
+            Map<Node, BranchStep> steps = new HashMap<>();
+            boolean hasAmbiguousStep = false;
+            for (PIP pip : net.getPIPs()) {
+                Node upstreamNode = pip.isReversed() ? pip.getEndNode() : pip.getStartNode();
+                Node downstreamNode = pip.isReversed() ? pip.getStartNode() : pip.getEndNode();
+                if (upstreamNode == null || downstreamNode == null) {
+                    continue;
+                }
+                BranchStep previous = steps.put(
+                    downstreamNode,
+                    new BranchStep(upstreamNode, pip)
+                );
+                if (previous != null && !previous.upstreamNode.equals(upstreamNode)) {
+                    hasAmbiguousStep = true;
+                }
+            }
+            this.upstreamByDownstream = Collections.unmodifiableMap(steps);
+            this.ambiguous = hasAmbiguousStep;
         }
     }
 

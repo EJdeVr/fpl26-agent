@@ -132,6 +132,23 @@ class VivadoSession:
         )
         return parse_contest_critical_paths_output(self.run_tcl(script).stdout)
 
+    def query_contest_clock_and_critical_paths(
+        self,
+        clock_name: str,
+        max_paths: int,
+    ) -> tuple[ContestClockMetrics, tuple[ContestCriticalPath, ...]]:
+        script = "\n".join(
+            [
+                f"source {tcl_word(self.project_root / 'tcl' / 'contest_clock.tcl')}",
+                (
+                    "fpl26_query_contest_clock_and_critical_paths "
+                    f"{tcl_word(clock_name)} {int(max_paths)}"
+                ),
+            ]
+        )
+        output = self.run_tcl(script).stdout
+        return parse_contest_clock_output(output), parse_contest_critical_paths_output(output)
+
     def run_fast_gate(self) -> FastGateResult:
         script = "\n".join(
             [

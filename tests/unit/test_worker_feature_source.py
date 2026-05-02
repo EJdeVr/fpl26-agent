@@ -86,7 +86,8 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         ).read_text(encoding="utf-8")
 
         self.assertIn("Map<Node, BranchStep> upstreamByDownstream", timing_source)
-        self.assertIn("upstreamByDownstream.put(", timing_source)
+        self.assertIn("RoutedNetGraph", timing_source)
+        self.assertIn("steps.put(", timing_source)
         self.assertIn("new BranchStep(upstreamNode, pip)", timing_source)
         self.assertIn("Node currentNode = sinkNode", timing_source)
         self.assertIn(
@@ -239,7 +240,7 @@ class WorkerFeatureSourceTests(unittest.TestCase):
 
         self.assertIn("branchSourcePinCandidates(design, net, contestPath, netIndex)", route_evidence_source)
         self.assertIn("for (SitePinInst sourceCandidate", route_evidence_source)
-        self.assertIn("routedBranchWalk(net, candidateSourceNode, candidateNode)", route_evidence_source)
+        self.assertIn("routedBranchWalk(routedNetGraph, candidateSourceNode, candidateNode)", route_evidence_source)
         self.assertNotIn("SitePinInst sourcePin = branchSourcePin", route_evidence_source)
         self.assertIn("sitePinFromVivadoPin(design, net, pinName)", source_candidates_source)
         self.assertIn("cell.getSiteInst().equals(candidate.getSiteInst())", source_candidates_source)
@@ -505,6 +506,32 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("compactnessPenalty", timing_source)
         self.assertNotIn("pairwiseTotal", timing_source)
         self.assertNotIn("hotNets.get(0).pathCount / (double) pathCount", timing_source)
+
+    def test_worker_feature_extractor_uses_bounded_runtime_hot_path_helpers(self) -> None:
+        timing_source = (
+            REPO_ROOT
+            / "java"
+            / "rw_worker"
+            / "src"
+            / "main"
+            / "java"
+            / "com"
+            / "fpl26"
+            / "rw"
+            / "TimingGraphService.java"
+        ).read_text(encoding="utf-8")
+        farthest_source = function_body(timing_source, "private static SinkPoint[] farthestApartSinkPoints")
+        route_walk_source = function_body(timing_source, "private static RouteEvidence routeEvidence")
+
+        self.assertIn("Map<Net, RoutedNetGraph> routedNetGraphs", timing_source)
+        self.assertIn("computeIfAbsent(net, RoutedNetGraph::new)", route_walk_source)
+        self.assertIn("private static final class RoutedNetGraph", timing_source)
+        self.assertIn("fanout >= highFanoutMin && !clockLike ? sinkClusterScore(net) : 0.0", timing_source)
+        self.assertIn("ALTERNATE_ROUTING_SAMPLE_LIMIT", timing_source)
+        self.assertIn("alternateRoutingRichnessSample", timing_source)
+        self.assertIn("point.col + point.row", farthest_source)
+        self.assertIn("point.col - point.row", farthest_source)
+        self.assertNotIn("for (int right = left + 1", farthest_source)
 
     def test_fanout_cluster_formula_prefers_two_separable_groups_over_smear(self) -> None:
         separated = sink_cluster_score(

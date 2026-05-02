@@ -38,6 +38,29 @@ class VivadoSessionTests(unittest.TestCase):
         self.assertIn("fpl26_query_contest_clock", script)
         self.assertEqual(metrics.clock_name, "clk")
 
+    def test_query_contest_clock_and_paths_uses_one_combined_helper(self) -> None:
+        session = VivadoSession()
+        sample = "\n".join(
+            [
+                "FPL26_CONTEST_CLOCK schema_version=1 clock_name=clk "
+                "period_ns=4.000000 wns_ns=-0.250000 fmax_mhz=235.294118 path_group=clk",
+                "FPL26_CONTEST_PATH schema_version=1 index=1 slack_ns=-0.250000 "
+                "requirement_ns=4.000000 datapath_delay_ns=4.250000 "
+                "net_delay_ns=2.000000 logic_delay_ns=2.250000 logic_levels=3 "
+                "group=clk startpoint_pin=a/C endpoint_pin=b/D pins=a/Q|b/D "
+                "cells=a|b nets=a_to_b net_source_pins=a/Q net_sink_pins=b/D",
+            ]
+        )
+        with mock.patch.object(session, "run_tcl", return_value=TclRunResult(sample)) as run:
+            metrics, paths = session.query_contest_clock_and_critical_paths("clk", 20)
+
+        script = run.call_args.args[0]
+        self.assertIn("contest_clock.tcl", script)
+        self.assertIn("fpl26_query_contest_clock_and_critical_paths", script)
+        self.assertNotIn("fpl26_query_contest_clock {clk}", script)
+        self.assertEqual(metrics.clock_name, "clk")
+        self.assertEqual(paths[0].net_source_pins, ("a/Q",))
+
     def test_fast_gate_sources_helper_and_parses_output(self) -> None:
         session = VivadoSession()
         sample = (

@@ -46,6 +46,7 @@ def main() -> int:
 
     records: list[dict[str, Any]] = []
     summary_rows: list[dict[str, Any]] = []
+    fast_gate_cache: dict[tuple[int, str], FastGateResult] = {}
     dcp_paths = discover_dcps(args.benchmarks_root.resolve(), args.filter, args.max_dcps)
     print(f"Repo root: {REPO_ROOT}")
     print(f"Benchmark root: {args.benchmarks_root.resolve()}")
@@ -140,6 +141,7 @@ def main() -> int:
                 base_config=base_config,
                 vivado=vivado,
                 rw_worker=rw_worker,
+                fast_gate_cache=fast_gate_cache,
             )
             records.append(record)
             summary_rows.append(summary_row(record))
@@ -339,6 +341,7 @@ def run_one_dcp(
     base_config: AgentConfig,
     vivado: VivadoSession,
     rw_worker: RwWorkerClient,
+    fast_gate_cache: dict[tuple[int, str], FastGateResult],
 ) -> dict[str, Any]:
     print(f"\n[{index}/{total}] {dcp_path}")
     started = time.perf_counter()
@@ -346,41 +349,79 @@ def run_one_dcp(
     fast_gate: FastGateResult | None = None
     worker_features: dict[str, Any] | None = None
     snapshot_dict: dict[str, Any] | None = None
+    stage_timings: dict[str, float] = {}
+    fast_gate_cache_hit = False
     active_config = load_config(config_path, benchmark_id=dcp_path.stem)
     failure_stage = "not_started"
     restart_vivado = False
     restart_rw_worker = False
     try:
         failure_stage = "fingerprint_checkpoint"
-        checkpoint = fingerprint_checkpoint(dcp_path)
+        checkpoint = timed_stage(stage_timings, failure_stage, lambda: fingerprint_checkpoint(dcp_path))
         failure_stage = "vivado_open_checkpoint"
-        vivado.open_checkpoint(dcp_path)
+        timed_stage(stage_timings, failure_stage, lambda: vivado.open_checkpoint(dcp_path))
         failure_stage = "rw_load_checkpoint"
-        rw_worker.read_checkpoint(dcp_path)
-        failure_stage = "vivado_query_contest_clock"
-        contest = vivado.query_contest_clock(active_config.contest_clock or base_config.contest_clock)
-        failure_stage = "vivado_query_contest_critical_paths"
-        contest_paths = vivado.query_contest_critical_paths(
-            active_config.contest_clock or base_config.contest_clock,
-            active_config.feature_extraction.critical_path_count,
-        )
+        timed_stage(stage_timings, failure_stage, lambda: rw_worker.read_checkpoint(dcp_path))
+        clock_name = active_config.contest_clock or base_config.contest_clock
+        failure_stage = "vivado_query_contest_timing"
+        if hasattr(vivado, "query_contest_clock_and_critical_paths"):
+            contest, contest_paths = timed_stage(
+                stage_timings,
+                failure_stage,
+                lambda: vivado.query_contest_clock_and_critical_paths(
+                    clock_name,
+                    active_config.feature_extraction.critical_path_count,
+                ),
+            )
+        else:
+            failure_stage = "vivado_query_contest_clock"
+            contest = timed_stage(
+                stage_timings,
+                failure_stage,
+                lambda: vivado.query_contest_clock(clock_name),
+            )
+            failure_stage = "vivado_query_contest_critical_paths"
+            contest_paths = timed_stage(
+                stage_timings,
+                failure_stage,
+                lambda: vivado.query_contest_critical_paths(
+                    clock_name,
+                    active_config.feature_extraction.critical_path_count,
+                ),
+            )
         failure_stage = "vivado_run_fast_gate"
-        fast_gate = vivado.run_fast_gate()
+        cache_key = (checkpoint.byte_count, checkpoint.sha256)
+        if cache_key in fast_gate_cache:
+            fast_gate = fast_gate_cache[cache_key]
+            fast_gate_cache_hit = True
+            stage_timings[failure_stage] = 0.0
+        else:
+            fast_gate = timed_stage(stage_timings, failure_stage, vivado.run_fast_gate)
+            fast_gate_cache[cache_key] = fast_gate
         failure_stage = "rw_get_feature_snapshot"
-        worker_features = dict(
-            rw_worker.get_feature_snapshot(
-                checkpoint,
-                active_config.feature_extraction,
-                contest_paths,
-            ).result
+        worker_features = timed_stage(
+            stage_timings,
+            failure_stage,
+            lambda: dict(
+                rw_worker.get_feature_snapshot(
+                    checkpoint,
+                    active_config.feature_extraction,
+                    contest_paths,
+                ).result
+            ),
         )
-        snapshot = build_feature_snapshot(
-            benchmark_id=dcp_path.stem,
-            contest=contest,
-            fast_gate=fast_gate,
-            worker_features=worker_features,
-            feature_extraction=active_config.feature_extraction,
-            thresholds=active_config.policy,
+        failure_stage = "build_feature_snapshot"
+        snapshot = timed_stage(
+            stage_timings,
+            failure_stage,
+            lambda: build_feature_snapshot(
+                benchmark_id=dcp_path.stem,
+                contest=contest,
+                fast_gate=fast_gate,
+                worker_features=worker_features,
+                feature_extraction=active_config.feature_extraction,
+                thresholds=active_config.policy,
+            ),
         )
         snapshot_dict = snapshot.to_dict()
         failure_stage = "complete"
@@ -402,6 +443,8 @@ def run_one_dcp(
         "benchmark_id": dcp_path.stem,
         "status": status,
         "elapsed_sec": elapsed,
+        "stage_timings_sec": stage_timings,
+        "fast_gate_cache_hit": fast_gate_cache_hit,
         "contest_clock": contest_to_dict(contest),
         "fast_gate": fast_gate_to_dict(fast_gate),
         "worker_features": worker_features,
@@ -413,6 +456,14 @@ def run_one_dcp(
         "traceback": error_traceback,
         "timestamp_utc": now_utc(),
     }
+
+
+def timed_stage(stage_timings: dict[str, float], name: str, func):
+    started = time.perf_counter()
+    try:
+        return func()
+    finally:
+        stage_timings[name] = time.perf_counter() - started
 
 
 def should_restart_vivado(stage: str, exc: BaseException) -> bool:
@@ -470,6 +521,11 @@ def print_dcp_record(record: dict[str, Any]) -> None:
     print(f"Benchmark: {record['benchmark_id']}")
     print(f"Status: {record['status']}")
     print(f"Elapsed: {record['elapsed_sec']:.3f}s")
+    if record.get("stage_timings_sec"):
+        print("Stage timings:")
+        print_mapping(record["stage_timings_sec"], indent="  ")
+    if record.get("fast_gate_cache_hit"):
+        print("Fast gate: reused cached result for identical checkpoint content")
     if record["contest_clock"] is not None:
         print("Contest clock metrics:")
         print_mapping(record["contest_clock"], indent="  ")
