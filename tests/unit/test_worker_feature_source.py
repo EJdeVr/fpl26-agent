@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import math
 import unittest
 from pathlib import Path
 
@@ -168,15 +169,19 @@ class WorkerFeatureSourceTests(unittest.TestCase):
             / "GeometryService.java"
         ).read_text(encoding="utf-8")
 
-        self.assertIn("isHardBlockTile", timing_source)
+        self.assertIn("isHardBlockColumnTile", timing_source)
+        self.assertIn("isHardBlockInterfaceTileType", timing_source)
+        self.assertIn("isIoOnlyTileType", timing_source)
+        self.assertIn("isGenericIntOnlyTileType", timing_source)
         self.assertIn("hardBlockColumnCrossingSeverity", timing_source)
         self.assertIn("hardBlockCrossingScore", geometry_source)
         self.assertIn("evidence.hardBlockCrossingSeverity", geometry_source)
         self.assertIn("Endpoint hard-block cells are counted by", geometry_source)
         self.assertNotIn("isHardBlockCell", timing_source)
-        self.assertNotIn("HPIO", timing_source)
-        self.assertNotIn("HDIO", timing_source)
-        self.assertNotIn("HRIO", timing_source)
+        self.assertIn("HPIO", timing_source)
+        self.assertIn("HDIO", timing_source)
+        self.assertIn("HRIO", timing_source)
+        self.assertIn('tileType.equals("INT")', timing_source)
 
     def test_path_spread_source_uses_selected_branch_bbox_not_whole_multisink_net(self) -> None:
         timing_source = (
@@ -274,9 +279,13 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("routeTileKeys", timing_source)
         self.assertIn("routePipKeys", timing_source)
         self.assertIn("routePressureSummary", geometry_source)
-        self.assertIn("reuseFraction(evidence.routeTileKeys", geometry_source)
-        self.assertIn("reuseFraction(evidence.routePipKeys", geometry_source)
-        self.assertIn("0.10 * occupancyDensity", geometry_source)
+        self.assertIn("? evidence.routeTileKeys : Collections.emptySet()", geometry_source)
+        self.assertIn("? evidence.routePipKeys : Collections.emptySet()", geometry_source)
+        self.assertIn("branchLocalPressure(evidence)", geometry_source)
+        self.assertIn("meanBranchLocalPressure", geometry_source)
+        self.assertIn("maxBranchLocalPressure", geometry_source)
+        self.assertIn("hasInterSiteRouteEvidence(evidence)", geometry_source)
+        self.assertIn("0.05 * occupancyDensity", geometry_source)
         self.assertNotIn("double congestion = fabricDensity(design, region);", geometry_source)
 
     def test_route_fragility_cutoff_is_config_backed(self) -> None:
@@ -328,11 +337,101 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("alternateRoutingRichness", timing_source)
         self.assertIn("routePressure.branchPressure(evidence)", geometry_source)
         self.assertIn("lowAlternateRoutingComponent", geometry_source)
+        self.assertIn("hasInterSiteRouteEvidence(evidence)", geometry_source)
         self.assertIn("clockRegionComponent", geometry_source)
         self.assertIn("fanoutSharedPressure", geometry_source)
         self.assertIn("evidence.hardBlockCrossingSeverity", geometry_source)
         self.assertNotIn("int detoured = 0", geometry_source)
         self.assertNotIn("detoured++", geometry_source)
+
+    def test_zero_pip_branch_does_not_inflate_route_fragility(self) -> None:
+        branch = route_branch(
+            route_pip_keys=(),
+            alternate_routing_richness=0.0,
+            detour_ratio=1.0,
+            hard_block_crossing_severity=0.0,
+            clock_region_span=0,
+            routed_path_length=0,
+            route_tile_count=2,
+        )
+
+        self.assertEqual(low_alternate_routing_component(branch), 0.0)
+        self.assertEqual(branch_local_pressure(branch), 0.0)
+        self.assertLess(route_fragility_branch_score(branch), 0.05)
+
+    def test_route_fragility_still_detects_risky_low_richness_routes(self) -> None:
+        branch = route_branch(
+            route_pip_keys=("p0", "p1", "p2"),
+            alternate_routing_richness=0.05,
+            detour_ratio=2.5,
+            hard_block_crossing_severity=0.5,
+            clock_region_span=2,
+            routed_path_length=96,
+            route_tile_count=18,
+            fanout=96,
+        )
+
+        self.assertGreater(branch_local_pressure(branch), 0.20)
+        self.assertGreater(route_fragility_branch_score(branch), 0.30)
+
+    def test_congestion_formula_is_not_site_density_or_overlap_only(self) -> None:
+        thin_branch = route_branch(
+            route_pip_keys=("p0",),
+            alternate_routing_richness=0.05,
+            detour_ratio=2.0,
+            hard_block_crossing_severity=0.4,
+            clock_region_span=1,
+            routed_path_length=64,
+            route_tile_count=12,
+        )
+        local_pressure = branch_local_pressure(thin_branch)
+        reuse_free_score = congestion_score(
+            mean_tile_reuse=0.0,
+            mean_pip_reuse=0.0,
+            max_tile_sharing=0.0,
+            mean_hard_block_crossing=thin_branch["hard_block_crossing_severity"],
+            mean_branch_local_pressure=local_pressure,
+            max_branch_local_pressure=local_pressure,
+            occupancy_density=0.0,
+        )
+        density_only_score = congestion_score(
+            mean_tile_reuse=0.0,
+            mean_pip_reuse=0.0,
+            max_tile_sharing=0.0,
+            mean_hard_block_crossing=0.0,
+            mean_branch_local_pressure=0.0,
+            max_branch_local_pressure=0.0,
+            occupancy_density=0.8,
+        )
+
+        self.assertGreater(local_pressure, 0.15)
+        self.assertGreater(reuse_free_score, density_only_score)
+        self.assertGreater(reuse_free_score, 0.05)
+
+    def test_zero_pip_direct_branch_does_not_raise_congestion(self) -> None:
+        direct_branch = route_branch(
+            route_pip_keys=(),
+            alternate_routing_richness=0.0,
+            detour_ratio=1.0,
+            hard_block_crossing_severity=0.0,
+            clock_region_span=0,
+            routed_path_length=0,
+            route_tile_count=2,
+        )
+
+        self.assertEqual(branch_local_pressure(direct_branch), 0.0)
+        self.assertEqual(
+            congestion_score(
+                mean_tile_reuse=0.0,
+                mean_pip_reuse=0.0,
+                max_tile_sharing=0.0,
+                mean_hard_block_crossing=0.0,
+                mean_branch_local_pressure=branch_local_pressure(direct_branch),
+                max_branch_local_pressure=branch_local_pressure(direct_branch),
+                occupancy_density=0.0,
+            ),
+            0.0,
+        )
 
     def test_feature_snapshot_public_field_names_remain_unchanged(self) -> None:
         schema = json.loads(
@@ -480,6 +579,97 @@ def manhattan(left: tuple[int, int], right: tuple[int, int]) -> int:
 
 def centroid_distance(left: tuple[float, float], right: tuple[float, float] | tuple[int, int]) -> float:
     return abs(left[0] - right[0]) + abs(left[1] - right[1])
+
+
+def route_branch(
+    *,
+    route_pip_keys: tuple[str, ...],
+    alternate_routing_richness: float,
+    detour_ratio: float,
+    hard_block_crossing_severity: float,
+    clock_region_span: int,
+    routed_path_length: int,
+    route_tile_count: int,
+    fanout: int = 0,
+) -> dict[str, float | int | tuple[str, ...]]:
+    return {
+        "route_pip_keys": route_pip_keys,
+        "alternate_routing_richness": alternate_routing_richness,
+        "detour_ratio": detour_ratio,
+        "hard_block_crossing_severity": hard_block_crossing_severity,
+        "clock_region_span": clock_region_span,
+        "routed_path_length": routed_path_length,
+        "route_tile_count": route_tile_count,
+        "fanout": fanout,
+    }
+
+
+def has_inter_site_route_evidence(branch: dict[str, float | int | tuple[str, ...]]) -> bool:
+    return bool(branch["route_pip_keys"])
+
+
+def low_alternate_routing_component(branch: dict[str, float | int | tuple[str, ...]]) -> float:
+    if not has_inter_site_route_evidence(branch):
+        return 0.0
+    return 1.0 - float(branch["alternate_routing_richness"])
+
+
+def branch_local_pressure(branch: dict[str, float | int | tuple[str, ...]]) -> float:
+    if not has_inter_site_route_evidence(branch):
+        return 0.0
+    low_alternate_routing = 1.0 - float(branch["alternate_routing_richness"])
+    detour_component = bounded((float(branch["detour_ratio"]) - 1.0) / 2.0)
+    clock_region_component = bounded(float(branch["clock_region_span"]) / 4.0)
+    route_length_component = bounded(math.log1p(max(0, int(branch["routed_path_length"]))) / math.log1p(128.0))
+    route_tile_component = bounded(math.log1p(int(branch["route_tile_count"])) / math.log1p(32.0))
+    route_extent_component = max(route_length_component, route_tile_component)
+    risk_evidence = bounded(
+        (0.35 * detour_component)
+        + (0.25 * float(branch["hard_block_crossing_severity"]))
+        + (0.20 * clock_region_component)
+        + (0.20 * route_extent_component)
+    )
+    return bounded(low_alternate_routing * risk_evidence)
+
+
+def route_fragility_branch_score(branch: dict[str, float | int | tuple[str, ...]]) -> float:
+    detour_component = bounded((float(branch["detour_ratio"]) - 1.0) / max(0.25, 1.25 - 1.0))
+    route_pressure_component = bounded(
+        (0.20 * branch_local_pressure(branch))
+        + (0.20 * float(branch["hard_block_crossing_severity"]))
+    )
+    clock_region_component = bounded(float(branch["clock_region_span"]) / 4.0)
+    fanout_component = bounded(math.log1p(float(branch["fanout"])) / math.log1p(256.0))
+    fanout_shared_pressure = bounded(fanout_component / 2.0)
+    return bounded(
+        (0.25 * detour_component)
+        + (0.25 * route_pressure_component)
+        + (0.20 * low_alternate_routing_component(branch))
+        + (0.10 * float(branch["hard_block_crossing_severity"]))
+        + (0.10 * clock_region_component)
+        + (0.10 * fanout_shared_pressure)
+    )
+
+
+def congestion_score(
+    *,
+    mean_tile_reuse: float,
+    mean_pip_reuse: float,
+    max_tile_sharing: float,
+    mean_hard_block_crossing: float,
+    mean_branch_local_pressure: float,
+    max_branch_local_pressure: float,
+    occupancy_density: float,
+) -> float:
+    return bounded(
+        (0.25 * mean_tile_reuse)
+        + (0.20 * mean_pip_reuse)
+        + (0.15 * max_tile_sharing)
+        + (0.20 * mean_branch_local_pressure)
+        + (0.10 * max_branch_local_pressure)
+        + (0.05 * mean_hard_block_crossing)
+        + (0.05 * occupancy_density)
+    )
 
 
 def bounded(value: float) -> float:

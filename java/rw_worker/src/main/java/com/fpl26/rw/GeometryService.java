@@ -6,6 +6,7 @@ import com.xilinx.rapidwright.design.SiteInst;
 import com.xilinx.rapidwright.device.Site;
 import com.xilinx.rapidwright.device.Tile;
 
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
@@ -161,7 +162,9 @@ public final class GeometryService {
                 (evidence.detourRatio - 1.0) / Math.max(0.25, detourRatioMin - 1.0)
             );
             double routePressureComponent = routePressure.branchPressure(evidence);
-            double lowAlternateRoutingComponent = 1.0 - evidence.alternateRoutingRichness;
+            double lowAlternateRoutingComponent = hasInterSiteRouteEvidence(evidence)
+                ? 1.0 - evidence.alternateRoutingRichness
+                : 0.0;
             double clockRegionComponent = bounded((double) evidence.clockRegionSpan / 4.0);
             double fanoutComponent = bounded(Math.log1p((double) evidence.fanout) / Math.log1p(256.0));
             double sharedCriticalComponent = bounded(
@@ -189,11 +192,13 @@ public final class GeometryService {
         double occupancyDensity
     ) {
         return bounded(
-            (0.35 * routePressure.meanTileReuse)
-                + (0.25 * routePressure.meanPipReuse)
-                + (0.20 * routePressure.maxTileSharing)
-                + (0.10 * routePressure.meanHardBlockCrossing)
-                + (0.10 * occupancyDensity)
+            (0.25 * routePressure.meanTileReuse)
+                + (0.20 * routePressure.meanPipReuse)
+                + (0.15 * routePressure.maxTileSharing)
+                + (0.20 * routePressure.meanBranchLocalPressure)
+                + (0.10 * routePressure.maxBranchLocalPressure)
+                + (0.05 * routePressure.meanHardBlockCrossing)
+                + (0.05 * occupancyDensity)
         );
     }
 
@@ -204,6 +209,9 @@ public final class GeometryService {
         Map<String, Integer> tileUseCounts = new HashMap<>();
         Map<String, Integer> pipUseCounts = new HashMap<>();
         for (TimingGraphService.NetEvidence evidence : branches) {
+            if (!hasInterSiteRouteEvidence(evidence)) {
+                continue;
+            }
             for (String tileKey : evidence.routeTileKeys) {
                 tileUseCounts.put(tileKey, tileUseCounts.getOrDefault(tileKey, 0) + 1);
             }
@@ -214,19 +222,32 @@ public final class GeometryService {
         double tileReuseTotal = 0.0;
         double pipReuseTotal = 0.0;
         double hardBlockTotal = 0.0;
+        double localPressureTotal = 0.0;
+        double maxLocalPressure = 0.0;
         Map<TimingGraphService.NetEvidence, Double> branchPressure = new HashMap<>();
         for (TimingGraphService.NetEvidence evidence : branches) {
-            double tileReuse = reuseFraction(evidence.routeTileKeys, tileUseCounts);
-            double pipReuse = reuseFraction(evidence.routePipKeys, pipUseCounts);
+            boolean hasInterSiteRouteEvidence = hasInterSiteRouteEvidence(evidence);
+            double tileReuse = reuseFraction(
+                hasInterSiteRouteEvidence ? evidence.routeTileKeys : Collections.emptySet(),
+                tileUseCounts
+            );
+            double pipReuse = reuseFraction(
+                hasInterSiteRouteEvidence ? evidence.routePipKeys : Collections.emptySet(),
+                pipUseCounts
+            );
+            double branchLocalPressure = branchLocalPressure(evidence);
             double pressure = bounded(
-                (0.45 * tileReuse)
-                    + (0.35 * pipReuse)
+                (0.35 * tileReuse)
+                    + (0.25 * pipReuse)
+                    + (0.20 * branchLocalPressure)
                     + (0.20 * evidence.hardBlockCrossingSeverity)
             );
             branchPressure.put(evidence, pressure);
             tileReuseTotal += tileReuse;
             pipReuseTotal += pipReuse;
             hardBlockTotal += evidence.hardBlockCrossingSeverity;
+            localPressureTotal += branchLocalPressure;
+            maxLocalPressure = Math.max(maxLocalPressure, branchLocalPressure);
         }
         int maxTileUse = 0;
         for (int count : tileUseCounts.values()) {
@@ -238,8 +259,37 @@ public final class GeometryService {
             branches.isEmpty() ? 0.0 : pipReuseTotal / (double) branches.size(),
             bounded((double) Math.max(0, maxTileUse - 1) / (double) branchCount),
             branches.isEmpty() ? 0.0 : hardBlockTotal / (double) branches.size(),
+            branches.isEmpty() ? 0.0 : localPressureTotal / (double) branches.size(),
+            maxLocalPressure,
             branchPressure
         );
+    }
+
+    private static double branchLocalPressure(TimingGraphService.NetEvidence evidence) {
+        if (!hasInterSiteRouteEvidence(evidence)) {
+            return 0.0;
+        }
+        double lowAlternateRouting = 1.0 - evidence.alternateRoutingRichness;
+        double detourComponent = bounded((evidence.detourRatio - 1.0) / 2.0);
+        double clockRegionComponent = bounded((double) evidence.clockRegionSpan / 4.0);
+        double routeLengthComponent = bounded(
+            Math.log1p((double) Math.max(0, evidence.routedPathLength)) / Math.log1p(128.0)
+        );
+        double routeTileComponent = bounded(
+            Math.log1p((double) evidence.routeTileKeys.size()) / Math.log1p(32.0)
+        );
+        double routeExtentComponent = Math.max(routeLengthComponent, routeTileComponent);
+        double riskEvidence = bounded(
+            (0.35 * detourComponent)
+                + (0.25 * evidence.hardBlockCrossingSeverity)
+                + (0.20 * clockRegionComponent)
+                + (0.20 * routeExtentComponent)
+        );
+        return bounded(lowAlternateRouting * riskEvidence);
+    }
+
+    private static boolean hasInterSiteRouteEvidence(TimingGraphService.NetEvidence evidence) {
+        return !evidence.routePipKeys.isEmpty();
     }
 
     private static double reuseFraction(Iterable<String> keys, Map<String, Integer> useCounts) {
@@ -324,6 +374,8 @@ public final class GeometryService {
         private final double meanPipReuse;
         private final double maxTileSharing;
         private final double meanHardBlockCrossing;
+        private final double meanBranchLocalPressure;
+        private final double maxBranchLocalPressure;
         private final Map<TimingGraphService.NetEvidence, Double> branchPressure;
 
         RoutePressureSummary(
@@ -331,12 +383,16 @@ public final class GeometryService {
             double meanPipReuse,
             double maxTileSharing,
             double meanHardBlockCrossing,
+            double meanBranchLocalPressure,
+            double maxBranchLocalPressure,
             Map<TimingGraphService.NetEvidence, Double> branchPressure
         ) {
             this.meanTileReuse = bounded(meanTileReuse);
             this.meanPipReuse = bounded(meanPipReuse);
             this.maxTileSharing = bounded(maxTileSharing);
             this.meanHardBlockCrossing = bounded(meanHardBlockCrossing);
+            this.meanBranchLocalPressure = bounded(meanBranchLocalPressure);
+            this.maxBranchLocalPressure = bounded(maxBranchLocalPressure);
             this.branchPressure = branchPressure;
         }
 

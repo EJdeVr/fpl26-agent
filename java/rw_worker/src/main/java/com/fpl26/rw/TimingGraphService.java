@@ -947,7 +947,7 @@ public final class TimingGraphService {
             }
             int column = tile.getColumn();
             columns.add(column);
-            if (isHardBlockTile(tile)) {
+            if (isHardBlockColumnTile(tile)) {
                 hardBlockColumns.add(column);
             }
         }
@@ -1010,15 +1010,57 @@ public final class TimingGraphService {
         counts.put(key, counts.getOrDefault(key, 0) + 1);
     }
 
-    static boolean isHardBlockTile(Tile tile) {
+    static boolean isHardBlockColumnTile(Tile tile) {
         if (tile == null || tile.getTileTypeEnum() == null) {
             return false;
         }
-        String tileType = tile.getTileTypeEnum().name();
-        return tileType.contains("URAM")
-            || tileType.contains("DSP")
-            || tileType.contains("RAMB")
-            || tileType.contains("BRAM");
+        String tileType = tile.getTileTypeEnum().name().toUpperCase(Locale.ROOT);
+        String tileName = tile.getName() == null ? "" : tile.getName().toUpperCase(Locale.ROOT);
+        if (isIoOnlyTileType(tileType)) {
+            return false;
+        }
+        if (hasHardBlockToken(tileType)) {
+            return true;
+        }
+        if (hasHardBlockToken(tileName) && isHardBlockInterfaceTileType(tileType)) {
+            return true;
+        }
+        if (isGenericIntOnlyTileType(tileType)) {
+            return false;
+        }
+        return false;
+    }
+
+    private static boolean hasHardBlockToken(String value) {
+        return value.contains("URAM")
+            || value.contains("DSP")
+            || value.contains("RAMB")
+            || value.contains("BRAM");
+    }
+
+    private static boolean isHardBlockInterfaceTileType(String tileType) {
+        return tileType.contains("INTERFACE")
+            || tileType.contains("INTF")
+            || tileType.contains("TERM")
+            || tileType.contains("ROUTE");
+    }
+
+    private static boolean isGenericIntOnlyTileType(String tileType) {
+        return tileType.equals("INT")
+            || (
+                tileType.startsWith("INT_")
+                    && !isHardBlockInterfaceTileType(tileType)
+                    && !hasHardBlockToken(tileType)
+            );
+    }
+
+    private static boolean isIoOnlyTileType(String tileType) {
+        return tileType.contains("HPIO")
+            || tileType.contains("HDIO")
+            || tileType.contains("HRIO")
+            || tileType.contains("IOB")
+            || tileType.contains("XIPHY")
+            || tileType.contains("BITSLICE");
     }
 
     private static boolean isClbCellType(String type) {
