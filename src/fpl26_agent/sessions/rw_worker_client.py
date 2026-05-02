@@ -390,9 +390,13 @@ def validate_feature_response(result: Mapping[str, Any], checkpoint: CheckpointI
     for key, value in block_mix.items():
         if not isinstance(key, str) or not key:
             raise RwWorkerClientError("Feature response block_endpoint_mix keys must be non-empty strings")
-        if not _is_finite_number(value) or value < 0:
+        if key not in {"clb", "dsp", "bram", "uram"}:
             raise RwWorkerClientError(
-                f"Feature response field 'block_endpoint_mix.{key}' must be a finite non-negative number"
+                "Feature response block_endpoint_mix keys must be one of clb, dsp, bram, uram"
+            )
+        if not _is_finite_number(value) or value < 0 or value > 1:
+            raise RwWorkerClientError(
+                f"Feature response field 'block_endpoint_mix.{key}' must be a finite number in [0, 1]"
             )
 
 

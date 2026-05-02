@@ -133,6 +133,42 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("path.endpointCellNames", timing_source)
         self.assertIn("cellNameFromPin(contestPath.startpointPin)", timing_source)
         self.assertIn("cellNameFromPin(contestPath.endpointPin)", timing_source)
+        self.assertIn('pathSummary.endpointTypeCounts.getOrDefault("clb", 0)', feature_source())
+        self.assertNotIn('endpointTypeCounts.getOrDefault("ff"', feature_source())
+        self.assertNotIn('endpointTypeCounts.getOrDefault("lut"', feature_source())
+
+    def test_hard_block_crossing_source_excludes_io_columns(self) -> None:
+        timing_source = (
+            REPO_ROOT
+            / "java"
+            / "rw_worker"
+            / "src"
+            / "main"
+            / "java"
+            / "com"
+            / "fpl26"
+            / "rw"
+            / "TimingGraphService.java"
+        ).read_text(encoding="utf-8")
+        geometry_source = (
+            REPO_ROOT
+            / "java"
+            / "rw_worker"
+            / "src"
+            / "main"
+            / "java"
+            / "com"
+            / "fpl26"
+            / "rw"
+            / "GeometryService.java"
+        ).read_text(encoding="utf-8")
+
+        self.assertIn("isHardBlockTile", timing_source)
+        self.assertIn("pathsWithHardBlockInvolvement", geometry_source)
+        self.assertIn("not a generic delay-heavy or IO-column score", geometry_source)
+        self.assertNotIn("HPIO", timing_source)
+        self.assertNotIn("HDIO", timing_source)
+        self.assertNotIn("HRIO", timing_source)
 
     def test_fanout_cluster_score_uses_sink_separability_not_path_fraction(self) -> None:
         timing_source = (
@@ -153,6 +189,21 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("pairwiseTotal", timing_source)
         self.assertIn("/ (double) bbox.span()", timing_source)
         self.assertNotIn("hotNets.get(0).pathCount / (double) pathCount", timing_source)
+
+
+def feature_source() -> str:
+    return (
+        REPO_ROOT
+        / "java"
+        / "rw_worker"
+        / "src"
+        / "main"
+        / "java"
+        / "com"
+        / "fpl26"
+        / "rw"
+        / "FeatureService.java"
+    ).read_text(encoding="utf-8")
 
 
 if __name__ == "__main__":

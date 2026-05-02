@@ -83,7 +83,7 @@ public final class FeatureService {
             geometrySummary.congestionScore,
             geometrySummary.clockRegionSpanMean,
             geometrySummary.hardBlockCrossingScore,
-            endpointMix.lut,
+            endpointMix.clb,
             endpointMix.dsp,
             endpointMix.bram,
             endpointMix.uram,
@@ -178,18 +178,16 @@ public final class FeatureService {
     }
 
     private static EndpointMix endpointMix(TimingGraphService.CriticalPathSummary pathSummary) {
-        int lut = pathSummary.endpointTypeCounts.getOrDefault("lut", 0);
-        int ff = pathSummary.endpointTypeCounts.getOrDefault("ff", 0);
+        int clb = pathSummary.endpointTypeCounts.getOrDefault("clb", 0);
         int dsp = pathSummary.endpointTypeCounts.getOrDefault("dsp", 0);
         int bram = pathSummary.endpointTypeCounts.getOrDefault("bram", 0);
         int uram = pathSummary.endpointTypeCounts.getOrDefault("uram", 0);
-        int total = lut + ff + dsp + bram + uram
-            + pathSummary.endpointTypeCounts.getOrDefault("other", 0);
+        int total = clb + dsp + bram + uram;
         if (total <= 0) {
             return new EndpointMix(0.0, 0.0, 0.0, 0.0);
         }
         return new EndpointMix(
-            (double) lut / (double) total,
+            (double) clb / (double) total,
             (double) dsp / (double) total,
             (double) bram / (double) total,
             (double) uram / (double) total
@@ -291,13 +289,13 @@ public final class FeatureService {
     }
 
     private static final class EndpointMix {
-        private final double lut;
+        private final double clb;
         private final double dsp;
         private final double bram;
         private final double uram;
 
-        private EndpointMix(double lut, double dsp, double bram, double uram) {
-            this.lut = lut;
+        private EndpointMix(double clb, double dsp, double bram, double uram) {
+            this.clb = clb;
             this.dsp = dsp;
             this.bram = bram;
             this.uram = uram;

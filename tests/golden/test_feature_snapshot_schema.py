@@ -89,6 +89,16 @@ class FeatureSnapshotSchemaTests(unittest.TestCase):
 
         self.assertTrue(any("too_specific" in error.message for error in errors))
 
+    def test_schema_rejects_retired_lut_endpoint_mix_key(self) -> None:
+        schema = read_json(repo_root() / "schemas" / "feature_snapshot.schema.json")
+        validator = Draft202012Validator(schema)
+        invalid = feature_snapshot_fixture().to_dict()
+        invalid["block_endpoint_mix"] = {"lut": 1.0}
+
+        errors = list(validator.iter_errors(invalid))
+
+        self.assertTrue(any("lut" in error.message for error in errors))
+
 
 def feature_snapshot_fixture() -> FeatureSnapshot:
     return FeatureSnapshot(
@@ -119,7 +129,7 @@ def feature_snapshot_fixture() -> FeatureSnapshot:
         congestion_score=0.4,
         clock_region_span_mean=2.0,
         hard_block_crossing_score=0.3,
-        block_endpoint_mix={"lut": 0.7, "dsp": 0.3},
+        block_endpoint_mix={"clb": 0.7, "dsp": 0.3},
         hold_margin_min_ns=0.12,
         route_fragility_score=0.2,
         pathology_guess=Pathology.DETOUR_DOMINATED,

@@ -33,7 +33,7 @@ public final class FeatureResponse {
     public final double congestionScore;
     public final double clockRegionSpanMean;
     public final double hardBlockCrossingScore;
-    public final double blockEndpointMixLut;
+    public final double blockEndpointMixClb;
     public final double blockEndpointMixDsp;
     public final double blockEndpointMixBram;
     public final double blockEndpointMixUram;
@@ -69,7 +69,7 @@ public final class FeatureResponse {
         double congestionScore,
         double clockRegionSpanMean,
         double hardBlockCrossingScore,
-        double blockEndpointMixLut,
+        double blockEndpointMixClb,
         double blockEndpointMixDsp,
         double blockEndpointMixBram,
         double blockEndpointMixUram,
@@ -120,9 +120,9 @@ public final class FeatureResponse {
             "hard_block_crossing_score",
             hardBlockCrossingScore
         );
-        this.blockEndpointMixLut = requireFinite(
-            "block_endpoint_mix.lut",
-            blockEndpointMixLut
+        this.blockEndpointMixClb = requireFinite(
+            "block_endpoint_mix.clb",
+            blockEndpointMixClb
         );
         this.blockEndpointMixDsp = requireFinite(
             "block_endpoint_mix.dsp",
@@ -171,7 +171,7 @@ public final class FeatureResponse {
             + ",\"clock_region_span_mean\":" + clockRegionSpanMean
             + ",\"hard_block_crossing_score\":" + hardBlockCrossingScore
             + ",\"block_endpoint_mix\":{"
-            + "\"lut\":" + blockEndpointMixLut
+            + "\"clb\":" + blockEndpointMixClb
             + ",\"dsp\":" + blockEndpointMixDsp
             + ",\"bram\":" + blockEndpointMixBram
             + ",\"uram\":" + blockEndpointMixUram

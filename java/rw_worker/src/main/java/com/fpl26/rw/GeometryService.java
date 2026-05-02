@@ -11,9 +11,9 @@ import java.util.Locale;
 public final class GeometryService {
     /*
      * Source provenance:
-     * - Critical-path spread mirrors the Apache-2.0 contest
-     *   RapidWrightMCP analyze_critical_path_spread primitive: measure tile
-     *   Manhattan distances for ordered cells on critical paths.
+     * - Critical-path spread is analysis-only critical-path geometry evidence.
+     * - Hard-block crossing is hard-block involvement (DSP/BRAM/URAM cells or
+     *   tiles) on critical paths, not a generic delay-heavy or IO-column score.
      * - Fabric density uses the documented analyze_fabric_for_pblock/search_sites
      *   mechanics: count real site resources in the critical-path region and
      *   compare them with occupied SiteInsts in that same region.
@@ -33,7 +33,10 @@ public final class GeometryService {
         double clockRegionSpan = clockRegionSpanMean(pathSummary);
         double hardBlockCrossing = pathSummary.pathCount == 0
             ? 0.0
-            : bounded((double) pathSummary.pathsWithDelayHeavyTiles / (double) pathSummary.pathCount);
+            : bounded(
+                (double) pathSummary.pathsWithHardBlockInvolvement
+                    / (double) pathSummary.pathCount
+            );
         double congestion = fabricDensity(design, region);
         double routeFragility = routeFragility(pathSummary);
         return new GeometrySummary(

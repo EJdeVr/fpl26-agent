@@ -108,9 +108,13 @@ def _block_endpoint_mix(mapping: Mapping[str, Any]) -> Mapping[str, float]:
     for key, item in value.items():
         if not isinstance(key, str) or not key:
             raise ValueError("block_endpoint_mix keys must be non-empty strings")
-        if not _is_finite_number(item) or item < 0:
+        if key not in {"clb", "dsp", "bram", "uram"}:
             raise ValueError(
-                f"Feature field 'block_endpoint_mix.{key}' must be a finite non-negative number"
+                "block_endpoint_mix keys must be one of clb, dsp, bram, uram"
+            )
+        if not _is_finite_number(item) or item < 0 or item > 1:
+            raise ValueError(
+                f"Feature field 'block_endpoint_mix.{key}' must be a finite number in [0, 1]"
             )
         result[key] = float(item)
     return result

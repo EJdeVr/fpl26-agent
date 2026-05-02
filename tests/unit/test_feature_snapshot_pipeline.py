@@ -78,9 +78,9 @@ class FeatureSnapshotPipelineTests(unittest.TestCase):
             )
 
     def test_non_finite_block_endpoint_mix_value_is_rejected(self) -> None:
-        worker = worker_feature_fixture(block_endpoint_mix={"lut": float("inf")})
+        worker = worker_feature_fixture(block_endpoint_mix={"clb": float("inf")})
 
-        with self.assertRaisesRegex(ValueError, "block_endpoint_mix\\.lut.*finite"):
+        with self.assertRaisesRegex(ValueError, "block_endpoint_mix\\.clb.*finite"):
             build_feature_snapshot(
                 benchmark_id="fixture_a",
                 contest=contest(),
@@ -199,7 +199,7 @@ def worker_feature_fixture(**overrides):
         "congestion_score": 0.2,
         "clock_region_span_mean": 1.0,
         "hard_block_crossing_score": 0.0,
-        "block_endpoint_mix": {"lut": 1.0},
+        "block_endpoint_mix": {"clb": 1.0},
         "route_fragility_score": 0.3,
     }
     values.update(overrides)

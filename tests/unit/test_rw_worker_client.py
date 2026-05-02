@@ -126,9 +126,9 @@ class RwWorkerClientUnitTests(unittest.TestCase):
     def test_malformed_feature_support_response_is_rejected(self) -> None:
         checkpoint = CheckpointIdentity(Path("official_output.dcp"), 12, "a" * 64)
         response = complete_feature_response()
-        response["block_endpoint_mix"] = {"lut": -1.0}
+        response["block_endpoint_mix"] = {"clb": -1.0}
 
-        with self.assertRaisesRegex(RwWorkerClientError, "block_endpoint_mix\\.lut"):
+        with self.assertRaisesRegex(RwWorkerClientError, "block_endpoint_mix\\.clb"):
             validate_feature_response(response, checkpoint)
 
     def test_non_finite_feature_support_response_field_is_rejected(self) -> None:
@@ -147,9 +147,9 @@ class RwWorkerClientUnitTests(unittest.TestCase):
     def test_non_finite_feature_response_block_mix_value_is_rejected(self) -> None:
         checkpoint = CheckpointIdentity(Path("official_output.dcp"), 12, "a" * 64)
         response = complete_feature_response()
-        response["block_endpoint_mix"] = {"lut": float("-inf")}
+        response["block_endpoint_mix"] = {"clb": float("-inf")}
 
-        with self.assertRaisesRegex(RwWorkerClientError, "block_endpoint_mix\\.lut.*finite"):
+        with self.assertRaisesRegex(RwWorkerClientError, "block_endpoint_mix\\.clb.*finite"):
             validate_feature_response(response, checkpoint)
 
     def test_non_vivado_critical_path_source_is_rejected(self) -> None:
@@ -193,7 +193,7 @@ def complete_feature_response():
         "congestion_score": 0.2,
         "clock_region_span_mean": 1.0,
         "hard_block_crossing_score": 0.0,
-        "block_endpoint_mix": {"lut": 1.0},
+        "block_endpoint_mix": {"clb": 1.0},
         "route_fragility_score": 0.3,
     }
 

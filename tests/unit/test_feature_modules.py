@@ -73,7 +73,7 @@ class FeatureModuleTests(unittest.TestCase):
                     "spread_tiles": 40,
                     "clock_region_span": 2,
                     "hard_block_crossing": 0.5,
-                    "endpoint_blocks": ["dsp", "lut"],
+                    "endpoint_blocks": ["dsp", "clb"],
                 },
                 {
                     "spread_tiles": 80,
@@ -98,8 +98,24 @@ class FeatureModuleTests(unittest.TestCase):
         self.assertEqual(geometry.path_spread_tiles_max, 80.0)
         self.assertEqual(geometry.clock_region_span_mean, 3.0)
         self.assertEqual(geometry.block_endpoint_mix["dsp"], 2 / 3)
+        self.assertEqual(geometry.block_endpoint_mix["clb"], 1 / 3)
         self.assertEqual(congestion.congestion_score, 0.4)
         self.assertEqual(congestion.route_fragility_score, 0.9)
+
+    def test_endpoint_mix_supports_clb_and_hard_blocks(self) -> None:
+        geometry = compute_geometry_features(
+            [
+                {"spread_tiles": 1, "endpoint_blocks": ["clb", "clb"]},
+                {"spread_tiles": 1, "endpoint_blocks": ["dsp", "bram"]},
+                {"spread_tiles": 1, "endpoint_blocks": ["uram", "clb"]},
+            ]
+        )
+
+        self.assertAlmostEqual(sum(geometry.block_endpoint_mix.values()), 1.0)
+        self.assertEqual(geometry.block_endpoint_mix["clb"], 3 / 6)
+        self.assertEqual(geometry.block_endpoint_mix["dsp"], 1 / 6)
+        self.assertEqual(geometry.block_endpoint_mix["bram"], 1 / 6)
+        self.assertEqual(geometry.block_endpoint_mix["uram"], 1 / 6)
 
     def test_pathology_classifier_is_deterministic(self) -> None:
         snapshot = _snapshot(

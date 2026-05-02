@@ -122,8 +122,9 @@ class RwWorkerFeatureSnapshotIntegrationTests(unittest.TestCase):
                         if dcp.name.startswith("amd_mini-isp"):
                             self.assertAlmostEqual(first["max_detour_ratio"], 1.5)
                             self.assertAlmostEqual(first["mean_detour_ratio_top10"], 1.1704545454545454)
-                            self.assertEqual(first["block_endpoint_mix"].get("lut"), 0.0)
+                            self.assertGreater(first["block_endpoint_mix"].get("clb"), 0.0)
                             self.assertGreater(first["block_endpoint_mix"].get("bram"), 0.0)
+                            self.assertAlmostEqual(sum(first["block_endpoint_mix"].values()), 1.0)
             finally:
                 client.close()
         finally:

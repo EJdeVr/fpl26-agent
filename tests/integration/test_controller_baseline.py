@@ -168,7 +168,7 @@ def worker_feature_fixture():
         "congestion_score": 0.2,
         "clock_region_span_mean": 1.0,
         "hard_block_crossing_score": 0.0,
-        "block_endpoint_mix": {"lut": 1.0},
+        "block_endpoint_mix": {"clb": 1.0},
         "route_fragility_score": 0.3,
     }
 

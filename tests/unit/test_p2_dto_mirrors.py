@@ -84,7 +84,7 @@ class P2DtoMirrorTests(unittest.TestCase):
             congestion_score=0.1,
             clock_region_span_mean=1.0,
             hard_block_crossing_score=0.0,
-            block_endpoint_mix={"lut": 1.0},
+            block_endpoint_mix={"clb": 1.0},
             route_fragility_score=0.2,
         ).to_dict()
         self.assertEqual(feature_response["checkpoint_byte_count"], 12)
@@ -115,7 +115,7 @@ class P2DtoMirrorTests(unittest.TestCase):
                 "criticalPathSource",
                 "netDelayFractionTop20Mean",
                 "sharedNetCountTop20",
-                "blockEndpointMixLut",
+                "blockEndpointMixClb",
                 "routeFragilityScore",
             ],
             "EditRequest.java": [

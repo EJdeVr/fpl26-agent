@@ -71,8 +71,8 @@
     "hard_block_crossing_score": { "type": "number", "minimum": 0.0 },
     "block_endpoint_mix": {
       "type": "object",
-      "additionalProperties": { "type": "number", "minimum": 0.0 },
-      "propertyNames": { "minLength": 1 }
+      "additionalProperties": { "type": "number", "minimum": 0.0, "maximum": 1.0 },
+      "propertyNames": { "enum": ["clb", "dsp", "bram", "uram"] }
     },
     "hold_margin_min_ns": { "type": ["number", "null"] },
     "route_fragility_score": { "type": "number", "minimum": 0.0 },

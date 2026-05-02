@@ -47,13 +47,13 @@ public final class TimingGraphService {
         Map<String, Integer> endpointTypeCounts = new LinkedHashMap<>();
         double netFractionTotal = 0.0;
         double logicFractionTotal = 0.0;
-        int pathsWithDelayHeavyTiles = 0;
+        int pathsWithHardBlockInvolvement = 0;
 
         for (CriticalPathEvidence path : paths) {
             netFractionTotal += path.netDelayFraction;
             logicFractionTotal += path.logicDelayFraction;
-            if (path.crossesDelayHeavyTile) {
-                pathsWithDelayHeavyTiles++;
+            if (path.hasHardBlockInvolvement) {
+                pathsWithHardBlockInvolvement++;
             }
             for (String netName : path.netNames) {
                 netPathIds.computeIfAbsent(netName, ignored -> new HashSet<>()).add(path.pathIndex);
@@ -131,7 +131,7 @@ public final class TimingGraphService {
             detourLimit == 0 ? 0.0 : topDetourTotal / (double) detourLimit,
             hotNets.size(),
             fanoutClusterScore,
-            pathsWithDelayHeavyTiles,
+            pathsWithHardBlockInvolvement,
             sortedNets,
             Collections.unmodifiableList(paths),
             Collections.unmodifiableMap(endpointTypeCounts)
@@ -168,7 +168,7 @@ public final class TimingGraphService {
         Set<String> cellNames = new HashSet<>(contestPath.cellNames);
         List<NetEvidence> netEvidence = new ArrayList<>();
         int maxSequentialDistance = 0;
-        boolean crossesDelayHeavyTile = false;
+        boolean hasHardBlockInvolvement = false;
         BoundingBox bbox = new BoundingBox();
         Set<String> clockRegions = new HashSet<>();
         Tile previousTile = null;
@@ -177,7 +177,9 @@ public final class TimingGraphService {
             Cell cell = design.getCell(cellName);
             Tile tile = cell == null ? null : cell.getTile();
             includeTileEvidence(bbox, clockRegions, tile);
-            crossesDelayHeavyTile = crossesDelayHeavyTile || isDelayHeavyTile(tile);
+            hasHardBlockInvolvement = hasHardBlockInvolvement
+                || isHardBlockTile(tile)
+                || isHardBlockCell(cell);
             if (previousTile != null && tile != null) {
                 maxSequentialDistance = Math.max(
                     maxSequentialDistance,
@@ -206,7 +208,7 @@ public final class TimingGraphService {
             }
             bbox.include(route.boundingBox);
             clockRegions.addAll(route.clockRegions);
-            crossesDelayHeavyTile = crossesDelayHeavyTile || route.crossesDelayHeavyTile;
+            hasHardBlockInvolvement = hasHardBlockInvolvement || route.hasHardBlockInvolvement;
             netEvidence.add(
                 new NetEvidence(
                     netName,
@@ -229,7 +231,7 @@ public final class TimingGraphService {
             netFraction,
             logicFraction,
             maxSequentialDistance,
-            crossesDelayHeavyTile,
+            hasHardBlockInvolvement,
             bbox,
             clockRegions,
             netNames,
@@ -258,14 +260,14 @@ public final class TimingGraphService {
         if (sinkTile != null) {
             includeTileEvidence(bbox, clockRegions, sinkTile);
         }
-        boolean crossesDelayHeavyTile = false;
+        boolean hasHardBlockInvolvement = false;
         for (PIP pip : net.getPIPs()) {
             Tile tile = pip.getTile();
             if (tile == null) {
                 continue;
             }
             includeTileEvidence(bbox, clockRegions, tile);
-            crossesDelayHeavyTile = crossesDelayHeavyTile || isDelayHeavyTile(tile);
+            hasHardBlockInvolvement = hasHardBlockInvolvement || isHardBlockTile(tile);
         }
         if (sourceNode == null || sinkNode == null || sourceTile == null || sinkTile == null) {
             throw new IllegalStateException(
@@ -288,7 +290,7 @@ public final class TimingGraphService {
             ratio,
             routedPathLength,
             directDistance,
-            crossesDelayHeavyTile,
+            hasHardBlockInvolvement,
             bbox,
             clockRegions
         );
@@ -587,11 +589,8 @@ public final class TimingGraphService {
         if (type.contains("URAM")) {
             return "uram";
         }
-        if (type.startsWith("FD") || type.contains("FDRE") || type.contains("FDSE")) {
-            return "ff";
-        }
-        if (type.contains("LUT")) {
-            return "lut";
+        if (isClbCellType(type)) {
+            return "clb";
         }
         return "other";
     }
@@ -600,7 +599,7 @@ public final class TimingGraphService {
         counts.put(key, counts.getOrDefault(key, 0) + 1);
     }
 
-    static boolean isDelayHeavyTile(Tile tile) {
+    static boolean isHardBlockTile(Tile tile) {
         if (tile == null || tile.getTileTypeEnum() == null) {
             return false;
         }
@@ -608,10 +607,21 @@ public final class TimingGraphService {
         return tileType.contains("URAM")
             || tileType.contains("DSP")
             || tileType.contains("RAMB")
-            || tileType.contains("BRAM")
-            || tileType.contains("HPIO")
-            || tileType.contains("HDIO")
-            || tileType.contains("HRIO");
+            || tileType.contains("BRAM");
+    }
+
+    private static boolean isHardBlockCell(Cell cell) {
+        String category = classifyCell(cell);
+        return "dsp".equals(category) || "bram".equals(category) || "uram".equals(category);
+    }
+
+    private static boolean isClbCellType(String type) {
+        return type.startsWith("FD")
+            || type.contains("FDRE")
+            || type.contains("FDSE")
+            || type.contains("LUT")
+            || type.contains("CARRY")
+            || type.contains("MUXF");
     }
 
     private static boolean isClockLike(Net net) {
@@ -720,7 +730,7 @@ public final class TimingGraphService {
         public final double meanDetourRatioTop10;
         public final int fanoutHotNetCount;
         public final double fanoutClusterScore;
-        public final int pathsWithDelayHeavyTiles;
+        public final int pathsWithHardBlockInvolvement;
         public final List<NetEvidence> netEvidence;
         public final List<CriticalPathEvidence> paths;
         public final Map<String, Integer> endpointTypeCounts;
@@ -736,7 +746,7 @@ public final class TimingGraphService {
             double meanDetourRatioTop10,
             int fanoutHotNetCount,
             double fanoutClusterScore,
-            int pathsWithDelayHeavyTiles,
+            int pathsWithHardBlockInvolvement,
             List<NetEvidence> netEvidence,
             List<CriticalPathEvidence> paths,
             Map<String, Integer> endpointTypeCounts
@@ -751,7 +761,7 @@ public final class TimingGraphService {
             this.meanDetourRatioTop10 = meanDetourRatioTop10;
             this.fanoutHotNetCount = fanoutHotNetCount;
             this.fanoutClusterScore = fanoutClusterScore;
-            this.pathsWithDelayHeavyTiles = pathsWithDelayHeavyTiles;
+            this.pathsWithHardBlockInvolvement = pathsWithHardBlockInvolvement;
             this.netEvidence = Collections.unmodifiableList(netEvidence);
             this.paths = paths;
             this.endpointTypeCounts = endpointTypeCounts;
@@ -763,7 +773,7 @@ public final class TimingGraphService {
         public final double netDelayFraction;
         public final double logicDelayFraction;
         public final int maxSequentialTileDistance;
-        public final boolean crossesDelayHeavyTile;
+        public final boolean hasHardBlockInvolvement;
         public final BoundingBox boundingBox;
         public final Set<String> clockRegions;
         public final Set<String> netNames;
@@ -776,7 +786,7 @@ public final class TimingGraphService {
             double netDelayFraction,
             double logicDelayFraction,
             int maxSequentialTileDistance,
-            boolean crossesDelayHeavyTile,
+            boolean hasHardBlockInvolvement,
             BoundingBox boundingBox,
             Set<String> clockRegions,
             Set<String> netNames,
@@ -788,7 +798,7 @@ public final class TimingGraphService {
             this.netDelayFraction = netDelayFraction;
             this.logicDelayFraction = logicDelayFraction;
             this.maxSequentialTileDistance = maxSequentialTileDistance;
-            this.crossesDelayHeavyTile = crossesDelayHeavyTile;
+            this.hasHardBlockInvolvement = hasHardBlockInvolvement;
             this.boundingBox = boundingBox;
             this.clockRegions = Collections.unmodifiableSet(clockRegions);
             this.netNames = Collections.unmodifiableSet(netNames);
@@ -882,7 +892,7 @@ public final class TimingGraphService {
         private final double detourRatio;
         private final int routedPathLength;
         private final int directTileDistance;
-        private final boolean crossesDelayHeavyTile;
+        private final boolean hasHardBlockInvolvement;
         private final BoundingBox boundingBox;
         private final Set<String> clockRegions;
 
@@ -890,14 +900,14 @@ public final class TimingGraphService {
             double detourRatio,
             int routedPathLength,
             int directTileDistance,
-            boolean crossesDelayHeavyTile,
+            boolean hasHardBlockInvolvement,
             BoundingBox boundingBox,
             Set<String> clockRegions
         ) {
             this.detourRatio = detourRatio;
             this.routedPathLength = routedPathLength;
             this.directTileDistance = directTileDistance;
-            this.crossesDelayHeavyTile = crossesDelayHeavyTile;
+            this.hasHardBlockInvolvement = hasHardBlockInvolvement;
             this.boundingBox = boundingBox;
             this.clockRegions = clockRegions;
         }
