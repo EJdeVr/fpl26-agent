@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
@@ -109,6 +110,8 @@ class FeatureResponse:
     clock_net_count: int
     max_net_fanout: int
     mean_net_fanout: float
+    critical_path_count: int
+    critical_path_source: str
     net_delay_fraction_top20_mean: float
     logic_delay_fraction_top20_mean: float
     shared_net_count_top20: int
@@ -143,6 +146,8 @@ class FeatureResponse:
             "clock_net_count": self.clock_net_count,
             "max_net_fanout": self.max_net_fanout,
             "mean_net_fanout": self.mean_net_fanout,
+            "critical_path_count": self.critical_path_count,
+            "critical_path_source": self.critical_path_source,
             "net_delay_fraction_top20_mean": self.net_delay_fraction_top20_mean,
             "logic_delay_fraction_top20_mean": self.logic_delay_fraction_top20_mean,
             "shared_net_count_top20": self.shared_net_count_top20,
@@ -192,7 +197,7 @@ class FeatureSnapshot:
     schema_version: int = SCHEMA_VERSION
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        data = {
             "schema_version": self.schema_version,
             "benchmark_id": self.benchmark_id,
             "design_scale": self.design_scale.value,
@@ -227,6 +232,8 @@ class FeatureSnapshot:
             "pathology_guess": self.pathology_guess.value,
             "pathology_confidence": self.pathology_confidence,
         }
+        _validate_feature_snapshot_finite(data, path=())
+        return data
 
 
 @dataclass(frozen=True)
@@ -361,3 +368,22 @@ class CandidateResult:
             equivalence_ok=None,
             equivalence_outcome=EquivalenceOutcome.NOT_RUN,
         )
+
+
+def _validate_feature_snapshot_finite(value: Any, *, path: tuple[str, ...]) -> None:
+    if value is None:
+        return
+    if isinstance(value, Mapping):
+        for key, item in value.items():
+            _validate_feature_snapshot_finite(item, path=(*path, str(key)))
+        return
+    if isinstance(value, list):
+        for index, item in enumerate(value):
+            _validate_feature_snapshot_finite(item, path=(*path, str(index)))
+        return
+    if (
+        isinstance(value, (int, float))
+        and not isinstance(value, bool)
+        and not math.isfinite(value)
+    ):
+        raise ValueError(f"FeatureSnapshot field '{'.'.join(path)}' must be finite")

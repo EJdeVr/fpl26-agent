@@ -11,7 +11,12 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from fpl26_agent.config import repo_root
-from fpl26_agent.metrics.contest_clock import ContestClockMetrics, parse_contest_clock_output
+from fpl26_agent.metrics.contest_clock import (
+    ContestClockMetrics,
+    ContestCriticalPath,
+    parse_contest_clock_output,
+    parse_contest_critical_paths_output,
+)
 from fpl26_agent.metrics.route_status import FastGateResult, parse_fast_gate_output
 
 
@@ -55,6 +60,8 @@ class VivadoSession:
         )
         if self._process.stdout is None:
             raise VivadoSessionError("Vivado stdout pipe was not created")
+        # Vivado is kept warm, so stdout is drained continuously and individual
+        # commands synchronize on explicit markers instead of process exit.
         self._reader_thread = threading.Thread(
             target=self._drain_stdout,
             args=(self._process.stdout,),
@@ -112,6 +119,19 @@ class VivadoSession:
         )
         return parse_contest_clock_output(self.run_tcl(script).stdout)
 
+    def query_contest_critical_paths(
+        self,
+        clock_name: str,
+        max_paths: int,
+    ) -> tuple[ContestCriticalPath, ...]:
+        script = "\n".join(
+            [
+                f"source {tcl_word(self.project_root / 'tcl' / 'contest_clock.tcl')}",
+                f"fpl26_query_contest_critical_paths {tcl_word(clock_name)} {int(max_paths)}",
+            ]
+        )
+        return parse_contest_critical_paths_output(self.run_tcl(script).stdout)
+
     def run_fast_gate(self) -> FastGateResult:
         script = "\n".join(
             [
@@ -131,6 +151,8 @@ class VivadoSession:
         process = self._process
         if process is None or process.stdin is None:
             raise VivadoSessionError("Vivado process is not writable")
+        # A unique marker gives each Tcl snippet a bounded response without
+        # exposing a broader arbitrary-report parsing surface to callers.
         marker = f"FPL26_DONE_{uuid.uuid4().hex}"
         process.stdin.write(f"{script}\nputs {marker}\n")
         process.stdin.flush()
@@ -192,5 +214,7 @@ def tcl_word(value: str | Path) -> str:
 
 
 def resolve_executable(executable: str) -> str:
+    # Python does not always resolve Windows batch shims the same way an
+    # interactive shell does; path lookup makes "vivado" find vivado.bat.
     resolved = shutil.which(executable)
     return resolved if resolved is not None else executable

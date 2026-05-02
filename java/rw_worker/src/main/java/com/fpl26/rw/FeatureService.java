@@ -8,6 +8,8 @@ import com.xilinx.rapidwright.design.Net;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Locale;
 
 public final class FeatureService {
@@ -38,13 +40,15 @@ public final class FeatureService {
         }
         long byteCount = Files.size(checkpointPath);
         Design design = store.requireCurrentForFeatures(checkpointPath, expectedByteCount, expectedSha256);
+        List<TimingGraphService.ContestPath> contestPaths = parseContestPaths(paramsJson);
         ResourceCounts resourceCounts = countResources(design);
         TimingGraphService.CriticalPathSummary pathSummary =
             timingGraphService.extractCriticalPathSummary(
                 design,
                 featureConfig.criticalPathCount,
                 featureConfig.highFanoutMin,
-                featureConfig.detourTopN
+                featureConfig.detourTopN,
+                contestPaths
             );
         GeometryService.GeometrySummary geometrySummary =
             geometryService.summarizeGeometry(design, pathSummary);
@@ -64,6 +68,8 @@ public final class FeatureService {
             resourceCounts.clockNetCount,
             resourceCounts.maxNetFanout,
             resourceCounts.meanNetFanout,
+            pathSummary.pathCount,
+            pathSummary.source,
             pathSummary.netDelayFractionTop20Mean,
             pathSummary.logicDelayFractionTop20Mean,
             pathSummary.sharedNetCountTop20,
@@ -83,6 +89,37 @@ public final class FeatureService {
             endpointMix.uram,
             geometrySummary.routeFragilityScore
         ).toJsonFields();
+    }
+
+    private static List<TimingGraphService.ContestPath> parseContestPaths(String paramsJson) {
+        String pathsJson = JsonSupport.requiredArrayField(paramsJson, "contest_critical_paths");
+        List<String> pathObjects = JsonSupport.objectArrayItems(pathsJson);
+        if (pathObjects.isEmpty()) {
+            throw new IllegalArgumentException("contest_critical_paths must contain at least one path");
+        }
+        List<TimingGraphService.ContestPath> paths = new ArrayList<>();
+        for (String pathJson : pathObjects) {
+            paths.add(
+                new TimingGraphService.ContestPath(
+                    JsonSupport.requiredIntField(pathJson, "path_index"),
+                    JsonSupport.requiredDoubleField(pathJson, "slack_ns"),
+                    JsonSupport.requiredDoubleField(pathJson, "requirement_ns"),
+                    JsonSupport.requiredDoubleField(pathJson, "datapath_delay_ns"),
+                    JsonSupport.requiredDoubleField(pathJson, "net_delay_ns"),
+                    JsonSupport.requiredDoubleField(pathJson, "logic_delay_ns"),
+                    JsonSupport.requiredIntField(pathJson, "logic_levels"),
+                    JsonSupport.requiredStringField(pathJson, "group"),
+                    JsonSupport.requiredStringField(pathJson, "startpoint_pin"),
+                    JsonSupport.requiredStringField(pathJson, "endpoint_pin"),
+                    JsonSupport.stringArrayField(pathJson, "pins"),
+                    JsonSupport.stringArrayField(pathJson, "cells"),
+                    JsonSupport.stringArrayField(pathJson, "nets"),
+                    JsonSupport.stringArrayField(pathJson, "net_source_pins"),
+                    JsonSupport.stringArrayField(pathJson, "net_sink_pins")
+                )
+            );
+        }
+        return paths;
     }
 
     private static ResourceCounts countResources(Design design) {

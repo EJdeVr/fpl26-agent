@@ -222,13 +222,13 @@ P3 active-threshold logging:
 - `contest` is serialized from the existing authoritative `ContestClockMetrics` shape; RapidWright timing must not fill or override contest-clock truth.
 - `design_scale` uses the existing compact enum values only: `small`, `medium`, `large`, `huge`. Exact bucketing remains owned by later P3 feature helpers.
 - `pathology_guess` uses the existing compact taxonomy only.
-- `block_endpoint_mix` is a compact JSON object whose keys name endpoint/block categories and whose values are numeric mix scores or ratios.
+- `block_endpoint_mix` is a compact JSON object whose keys name endpoint/block categories and whose values are numeric mix scores or ratios. In P3 it is endpoint-only: values are derived from Vivado startpoint/endpoint cells, not from all interior path cells.
 - `hold_margin_min_ns` is nullable in the schema and dataclass until a later P3 seam wires a cheap authoritative Vivado-side source; `null` means unavailable, not hold-clean.
 
 ### P3 seam 3 concrete feature helper contract
 - `features/baseline.py` owns resource-count packaging and the concrete design-scale bucketing policy: `small < 50k`, `medium < 200k`, `large < 750k`, and `huge >= 750k`, where size is `lut_count + ff_count`.
 - `features/path_signature.py` owns delay-fraction means and repeated critical net/cell counts from already-normalized path records.
-- `features/fanout.py` owns hot-net counting and cluster-score averaging from already-normalized net records.
+- `features/fanout.py` owns hot-net counting and cluster-score averaging from already-normalized net records. Worker-side `fanout_cluster_score` now means physical sink-cluster separability for critical high-fanout non-clock nets, not the fraction of top paths containing the hottest net.
 - `features/detour.py` owns detour ratios from explicit ratios or actual/ideal path lengths.
 - `features/geometry.py` owns spread, clock-region span, hard-block crossing score, and endpoint block mix from already-normalized path geometry records.
 - `features/congestion.py` owns bounded congestion and route-fragility proxy aggregation.
@@ -289,8 +289,10 @@ These shells are for checkpoint persistence and service stability only. They do 
 - `VivadoSession.open_checkpoint(dcp_path)` emits `open_checkpoint <path>`.
 - `VivadoSession.save_checkpoint(dcp_path)` emits `save_checkpoint -force <path>`.
 - `VivadoSession.query_contest_clock(clock_name)` sources `tcl/contest_clock.tcl` and parses exactly one `FPL26_CONTEST_CLOCK ...` line.
+- `VivadoSession.query_contest_critical_paths(clock_name, max_paths)` sources `tcl/contest_clock.tcl`, scopes setup paths to `-from/-to` the resolved contest clock, and parses one `FPL26_CONTEST_PATH ...` line per path with Vivado `DATAPATH_NET_DELAY`, `DATAPATH_LOGIC_DELAY`, escaped startpoint/endpoint pins, pins, cells, nets, and positional per-net `net_source_pins` / `net_sink_pins`.
 - `VivadoSession.run_fast_gate()` sources `tcl/fast_gate.tcl` and parses exactly one `FPL26_FAST_GATE ...` line.
 - `tcl/contest_clock.tcl` exposes `fpl26_query_contest_clock clock_name`, requires at least one matching contest clock, allows multiple matching contest clocks, scopes setup timing to that matching clock collection, and returns `schema_version`, `clock_name`, `clock_count`, `period_ns`, `wns_ns`, `fmax_mhz`, and `path_group`. `period_ns` comes from the selected timing path `REQUIREMENT` to avoid ambiguity when the matching contest-clock collection has more than one clock object.
+- `tcl/contest_clock.tcl` exports one branch source and one branch sink for every emitted critical-path net. Branch pairs are derived from adjacent different-cell pins in the Vivado timing pin sequence, following the official contest `extract_critical_path_pins` convention, and oriented by Vivado pin direction where available. If the branch-pair count does not equal the net count, Tcl errors before emitting a shifted/compacted `FPL26_CONTEST_PATH` row.
 - `tcl/fast_gate.tcl` exposes `fpl26_fast_gate` and returns `schema_version`, `route_ok`, `hold_ok`, `pulse_width_ok`, `hold_wns_ns`, and `pulse_width_violations`.
 - `ContestClockMetrics.fmax_mhz` is validated in Python as `1000.0 / (period_ns - wns_ns)`.
 
@@ -334,7 +336,7 @@ The Java side is a persistent local service, not a one-shot CLI wrapper.
 - `FeatureService` — path/fanout/detour/geometry/congestion features
 - `EditService` — bounded ECO applications and changed-object summaries
 - `GeometryService` — site searches and fence-aware movement candidates
-- `TimingGraphService` — approximate path-family and repeated-object extraction
+- `TimingGraphService` — physical support extraction around Vivado contest critical paths
 - `CheckpointService` — scratch DCP writes and reload support
 
 ### Unresolved transport detail
@@ -381,16 +383,17 @@ P2 seam 4 Java service shells, superseded where noted by P3:
 The Java server must write protocol responses to stdout only. Diagnostics belong on stderr so the Python client can treat stdout as the bounded transport stream. Rich feature extraction, real edit planning, and geometry ranking remain outside Phase 2.
 
 P3 seam 2 admitted feature method:
-- `get_feature_snapshot` with nested `checkpoint` object (`path`, `byte_count`, `sha256`) and nested `feature_extraction` object (`critical_path_count`, `detour_top_n`, `high_fanout_min`) returns a worker-side feature subset from the requested checkpoint through the existing stdio JSON transport.
+- `get_feature_snapshot` with nested `checkpoint` object (`path`, `byte_count`, `sha256`), nested `feature_extraction` object (`critical_path_count`, `detour_top_n`, `high_fanout_min`), and `contest_critical_paths` array from Vivado returns a worker-side feature subset from the requested checkpoint through the existing stdio JSON transport.
 - The approved `RwWorkerServer.java` change is limited to constructing the P3 feature services and dispatching `get_feature_snapshot`; the transport shape and checkpoint methods are unchanged.
 - Python `RWWorkerClient.get_feature_snapshot(...)` validates required fields, schema version, path, byte count, and SHA-256 before returning the response.
-- `FeatureResponse` now mirrors the worker-side support subset rather than the full `FeatureSnapshot`: checkpoint identity, resource counts, cell/net/site-inst counts, fanout/path-signature support fields, detour/spread/congestion/fragility proxies, and endpoint block mix.
+- `FeatureResponse` now mirrors the worker-side support subset rather than the full `FeatureSnapshot`: checkpoint identity, resource counts, cell/net/site-inst counts, `critical_path_count`/`critical_path_source`, fanout/path-signature support fields, detour/spread/congestion/fragility proxies, and endpoint block mix.
 - `FeatureService` reads the resident `DcpStore` design only after `DcpStore.requireCurrentForFeatures(...)` verifies that the requested checkpoint path, byte count, and SHA-256 match the currently loaded worker checkpoint. This is feature extraction only; it is not a signoff, promotion, edit, or policy path.
-- `TimingGraphService` is present only for approximate path-family support data and does not claim Vivado timing truth. Its P3 QA-hardened values are extracted from RapidWright timing graph paths, timing edges, repeated critical nets/cells, routed PIPs, endpoint tiles, and config-backed high-fanout thresholds. Source mechanics are adapted from the Apache-2.0 official contest repo primitives `get_critical_high_fanout_nets`, `extract_critical_path_pins` / `extract_critical_path_cells`, `analyze_critical_path_spread`, and `analyze_net_detour`.
+- `TimingGraphService` is present only for physical/routing support data around Vivado contest critical paths and does not claim Vivado timing truth. Its P3 corrected values use Vivado contest path identity and Vivado path net/logic delay split, then use RapidWright only for repeated critical nets/cells, routed PIPs on the explicit Vivado contest source/sink branch, endpoint/cell tiles, clock regions, hard-block/resource classification, and config-backed high-fanout thresholds. `fanout_cluster_score` is the mean sink separability of critical high-fanout non-clock nets: placed sink tiles are scored as mean pairwise Manhattan distance normalized by their sink bounding-box span, with no hot nets, fewer than two placed sinks, or a single sink location returning `0.0`. Detour ratios are contest-style: select aligned `net_source_pins[i]` / `net_sink_pins[i]` for `nets[i]`, build an end-node to start-node map from `net.getPIPs()`, walk from the selected sink pin connected node back to the source node, sum tile-to-tile Manhattan distances along the actual routed chain, and divide by direct source/sink tile Manhattan distance. Detour must not use global `pins[2*i]` ordering, PIP count, shortest hop count, corridor fallback, whole-net fallback, or an arbitrary first sink. Endpoint mix is derived from startpoint/endpoint cells only. Missing contest critical-path evidence is a worker error, not an all-zero snapshot; parser/client/worker checks reject branch-pin lists whose counts do not match `nets`, and routed nets whose exact source/sink node chain cannot be resolved fail instead of returning proxy detour evidence. Source mechanics are adapted from the Apache-2.0 official contest repo primitives `get_critical_high_fanout_nets`, `extract_critical_path_pins` / `extract_critical_path_cells`, `analyze_critical_path_spread`, and `analyze_net_detour`.
 - `GeometryService` exposes analysis-only geometry/congestion support data, not site ranking or edit planning. Its P3 QA-hardened spread, clock-region span, hard-block crossing, congestion, and route-fragility values come from critical-path tile/clock-region evidence and real fabric/site resources in the critical-path region, using the same official contest repo mechanics documented for `analyze_fabric_for_pblock`, `get_tile_info`, and `search_sites`.
 
 P3 QA hardening:
 - `features/snapshot.py` is the final Python assembly boundary for Phase 3. It combines authoritative Vivado contest metrics, fast-gate hold margin, validated RW worker support data, and deterministic pathology classification.
+- `critical_path_source` is an enum-like P3 contract value and must be exactly `vivado_contest_paths`; `RWWorkerClient` and `features/snapshot.py` reject missing, empty, or alternate values before a final snapshot is assembled.
 - The assembled `FeatureSnapshot` is validated against `schemas/feature_snapshot.schema.json`.
 - `controller.run_baseline_harness(...)` now constructs and returns the classified `FeatureSnapshot` after the official checkpoint is loaded in both Vivado and the RW worker.
 - Prompt-approved P3 scope exception: `src/fpl26_agent/features/snapshot.py` and the minimal `controller.py` baseline snapshot wiring remain admitted P3 runtime files. They are a feature-extraction boundary only and do not introduce policy admission/ranking, recipe execution, promotion gates, history, benchmark overrides, or LLM behavior.

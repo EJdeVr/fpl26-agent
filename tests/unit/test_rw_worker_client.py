@@ -7,6 +7,7 @@ from pathlib import Path
 from unittest import mock
 
 from fpl26_agent.config import FeatureExtractionConfig
+from fpl26_agent.metrics.contest_clock import ContestCriticalPath
 from fpl26_agent.sessions.rw_worker_client import (
     PROTOCOL_VERSION,
     RwWorkerClient,
@@ -95,11 +96,12 @@ class RwWorkerClientUnitTests(unittest.TestCase):
         )
         with mock.patch.object(client, "_request") as request:
             request.return_value = type("Response", (), {"result": complete_feature_response()})()
-            client.get_feature_snapshot(checkpoint, feature_extraction)
+            client.get_feature_snapshot(checkpoint, feature_extraction, contest_paths())
 
         params = request.call_args.kwargs["params"]
         self.assertEqual(params["feature_extraction"]["high_fanout_min"], 100)
         self.assertEqual(params["feature_extraction"]["critical_path_count"], 20)
+        self.assertEqual(params["contest_critical_paths"][0]["path_index"], 1)
 
     def test_normalize_worker_path_returns_absolute_posix_string(self) -> None:
         normalized = normalize_worker_path("input.dcp")
@@ -126,7 +128,36 @@ class RwWorkerClientUnitTests(unittest.TestCase):
         response = complete_feature_response()
         response["block_endpoint_mix"] = {"lut": -1.0}
 
-        with self.assertRaisesRegex(RwWorkerClientError, "block_endpoint_mix values"):
+        with self.assertRaisesRegex(RwWorkerClientError, "block_endpoint_mix\\.lut"):
+            validate_feature_response(response, checkpoint)
+
+    def test_non_finite_feature_support_response_field_is_rejected(self) -> None:
+        checkpoint = CheckpointIdentity(Path("official_output.dcp"), 12, "a" * 64)
+        for field_name, value in (
+            ("mean_net_fanout", float("nan")),
+            ("route_fragility_score", float("inf")),
+        ):
+            with self.subTest(field_name=field_name):
+                response = complete_feature_response()
+                response[field_name] = value
+
+                with self.assertRaisesRegex(RwWorkerClientError, f"{field_name!r}.*finite"):
+                    validate_feature_response(response, checkpoint)
+
+    def test_non_finite_feature_response_block_mix_value_is_rejected(self) -> None:
+        checkpoint = CheckpointIdentity(Path("official_output.dcp"), 12, "a" * 64)
+        response = complete_feature_response()
+        response["block_endpoint_mix"] = {"lut": float("-inf")}
+
+        with self.assertRaisesRegex(RwWorkerClientError, "block_endpoint_mix\\.lut.*finite"):
+            validate_feature_response(response, checkpoint)
+
+    def test_non_vivado_critical_path_source_is_rejected(self) -> None:
+        checkpoint = CheckpointIdentity(Path("official_output.dcp"), 12, "a" * 64)
+        response = complete_feature_response()
+        response["critical_path_source"] = "rapidwright_global_paths"
+
+        with self.assertRaisesRegex(RwWorkerClientError, "critical_path_source"):
             validate_feature_response(response, checkpoint)
 
 
@@ -147,6 +178,8 @@ def complete_feature_response():
         "clock_net_count": 1,
         "max_net_fanout": 7,
         "mean_net_fanout": 1.25,
+        "critical_path_count": 1,
+        "critical_path_source": "vivado_contest_paths",
         "net_delay_fraction_top20_mean": 0.6,
         "logic_delay_fraction_top20_mean": 0.4,
         "shared_net_count_top20": 3,
@@ -163,6 +196,28 @@ def complete_feature_response():
         "block_endpoint_mix": {"lut": 1.0},
         "route_fragility_score": 0.3,
     }
+
+
+def contest_paths():
+    return (
+        ContestCriticalPath(
+            path_index=1,
+            slack_ns=-0.1,
+            requirement_ns=4.0,
+            datapath_delay_ns=4.1,
+            net_delay_ns=2.6,
+            logic_delay_ns=1.5,
+            logic_levels=3,
+            group="clk_fpl26contest",
+            startpoint_pin="a/C",
+            endpoint_pin="b/D",
+            pins=("a/Q", "b/D"),
+            cells=("a", "b"),
+            nets=("a_to_b",),
+            net_source_pins=("a/Q",),
+            net_sink_pins=("b/D",),
+        ),
+    )
 
 
 if __name__ == "__main__":

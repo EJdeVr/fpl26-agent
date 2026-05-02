@@ -29,11 +29,22 @@ class RealVivadoSmokeTests(unittest.TestCase):
         with session:
             session.open_checkpoint(dcp_path)
             metrics = session.query_contest_clock(clock_name)
+            paths = session.query_contest_critical_paths(clock_name, 3)
             gate = session.run_fast_gate()
 
         self.assertEqual(metrics.clock_name, clock_name)
         self.assertGreater(metrics.period_ns, 0.0)
         self.assertGreater(metrics.fmax_mhz, 0.0)
+        self.assertGreater(len(paths), 0)
+        self.assertGreater(paths[0].net_delay_ns, 0.0)
+        self.assertGreater(paths[0].logic_delay_ns, 0.0)
+        self.assertGreater(len(paths[0].cells), 0)
+        self.assertGreater(len(paths[0].nets), 0)
+        for path in paths:
+            self.assertEqual(len(path.net_source_pins), len(path.nets), path)
+            self.assertEqual(len(path.net_sink_pins), len(path.nets), path)
+            self.assertTrue(all(pin for pin in path.net_source_pins), path)
+            self.assertTrue(all(pin for pin in path.net_sink_pins), path)
         self.assertIsInstance(gate.route_ok, bool)
         self.assertIsInstance(gate.hold_ok, bool)
         self.assertIsInstance(gate.pulse_width_ok, bool)

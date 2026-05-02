@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import queue
 import shutil
@@ -15,10 +16,12 @@ from typing import Any
 
 from fpl26_agent.config import FeatureExtractionConfig
 from fpl26_agent.config import repo_root
+from fpl26_agent.metrics.contest_clock import ContestCriticalPath
 from fpl26_agent.types import CheckpointIdentity
 
 
 PROTOCOL_VERSION = 1
+CRITICAL_PATH_SOURCE = "vivado_contest_paths"
 
 
 @dataclass(frozen=True)
@@ -166,12 +169,16 @@ class RwWorkerClient:
         self,
         checkpoint: CheckpointIdentity,
         feature_extraction: FeatureExtractionConfig,
+        contest_critical_paths: Sequence[ContestCriticalPath],
     ) -> RwWorkerResponse:
         response = self._request(
             "get_feature_snapshot",
             params={
                 "checkpoint": checkpoint.to_dict(),
                 "feature_extraction": feature_extraction.to_dict(),
+                "contest_critical_paths": [
+                    path.to_dict() for path in contest_critical_paths
+                ],
             },
         )
         validate_feature_response(response.result, checkpoint)
@@ -195,7 +202,7 @@ class RwWorkerClient:
             "method": method,
             "params": dict(params or {}),
         }
-        process.stdin.write(json.dumps(payload, separators=(",", ":")) + "\n")
+        process.stdin.write(json.dumps(payload, separators=(",", ":"), allow_nan=False) + "\n")
         process.stdin.flush()
         response = self._read_response(request_id, timeout_sec or self.request_timeout_sec)
         if not response.get("ok"):
@@ -314,6 +321,7 @@ def validate_feature_response(result: Mapping[str, Any], checkpoint: CheckpointI
         "site_inst_count",
         "clock_net_count",
         "max_net_fanout",
+        "critical_path_count",
         "shared_net_count_top20",
         "shared_cell_count_top20",
         "fanout_hot_net_count",
@@ -332,23 +340,32 @@ def validate_feature_response(result: Mapping[str, Any], checkpoint: CheckpointI
         "hard_block_crossing_score",
         "route_fragility_score",
     )
-    required_strings = ("checkpoint_path", "checkpoint_sha256")
+    required_strings = ("checkpoint_path", "checkpoint_sha256", "critical_path_source")
     for key in required_ints:
         value = result.get(key)
         if not isinstance(value, int) or isinstance(value, bool):
             raise RwWorkerClientError(f"Feature response field {key!r} must be an integer")
         if key != "schema_version" and value < 0:
             raise RwWorkerClientError(f"Feature response field {key!r} must be non-negative")
+    if result.get("critical_path_count") <= 0:
+        raise RwWorkerClientError("Feature response critical_path_count must be positive")
     for key in required_numbers:
         value = result.get(key)
-        if not isinstance(value, (int, float)) or isinstance(value, bool):
-            raise RwWorkerClientError(f"Feature response field {key!r} must be a number")
+        if not _is_finite_number(value):
+            raise RwWorkerClientError(
+                f"Feature response field {key!r} must be a finite number"
+            )
         if value < 0:
             raise RwWorkerClientError(f"Feature response field {key!r} must be non-negative")
     for key in required_strings:
         value = result.get(key)
         if not isinstance(value, str) or not value:
             raise RwWorkerClientError(f"Feature response field {key!r} must be a non-empty string")
+    if result["critical_path_source"] != CRITICAL_PATH_SOURCE:
+        raise RwWorkerClientError(
+            "Feature response critical_path_source must be "
+            f"{CRITICAL_PATH_SOURCE!r}"
+        )
     byte_count = result.get("checkpoint_byte_count")
     if not isinstance(byte_count, int) or isinstance(byte_count, bool) or byte_count < 0:
         raise RwWorkerClientError("Feature response field 'checkpoint_byte_count' must be a non-negative integer")
@@ -373,5 +390,15 @@ def validate_feature_response(result: Mapping[str, Any], checkpoint: CheckpointI
     for key, value in block_mix.items():
         if not isinstance(key, str) or not key:
             raise RwWorkerClientError("Feature response block_endpoint_mix keys must be non-empty strings")
-        if not isinstance(value, (int, float)) or isinstance(value, bool) or value < 0:
-            raise RwWorkerClientError("Feature response block_endpoint_mix values must be non-negative numbers")
+        if not _is_finite_number(value) or value < 0:
+            raise RwWorkerClientError(
+                f"Feature response field 'block_endpoint_mix.{key}' must be a finite non-negative number"
+            )
+
+
+def _is_finite_number(value: Any) -> bool:
+    return (
+        isinstance(value, (int, float))
+        and not isinstance(value, bool)
+        and math.isfinite(value)
+    )

@@ -23,7 +23,7 @@ def write_json_atomic(path: str | Path, data: Any) -> Path:
     )
     try:
         with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
-            json.dump(data, handle, indent=2, sort_keys=True)
+            json.dump(data, handle, indent=2, sort_keys=True, allow_nan=False)
             handle.write("\n")
         Path(temp_name).replace(destination)
     except Exception:

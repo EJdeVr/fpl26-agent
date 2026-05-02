@@ -41,6 +41,73 @@ class FeatureSnapshotPipelineTests(unittest.TestCase):
         self.assertEqual(snapshot.hold_margin_min_ns, 0.01)
         self.assertEqual(snapshot.pathology_guess, Pathology.SHARED_FANOUT)
 
+    def test_missing_critical_path_evidence_is_rejected(self) -> None:
+        worker = worker_feature_fixture(critical_path_count=0)
+
+        with self.assertRaisesRegex(ValueError, "critical_path_count"):
+            build_feature_snapshot(
+                benchmark_id="fixture_a",
+                contest=contest(),
+                fast_gate=fast_gate(),
+                worker_features=worker,
+                thresholds=thresholds(),
+            )
+
+    def test_non_vivado_critical_path_source_is_rejected(self) -> None:
+        worker = worker_feature_fixture(critical_path_source="rapidwright_global_paths")
+
+        with self.assertRaisesRegex(ValueError, "critical_path_source"):
+            build_feature_snapshot(
+                benchmark_id="fixture_a",
+                contest=contest(),
+                fast_gate=fast_gate(),
+                worker_features=worker,
+                thresholds=thresholds(),
+            )
+
+    def test_non_finite_worker_snapshot_field_is_rejected(self) -> None:
+        worker = worker_feature_fixture(route_fragility_score=float("nan"))
+
+        with self.assertRaisesRegex(ValueError, "route_fragility_score.*finite"):
+            build_feature_snapshot(
+                benchmark_id="fixture_a",
+                contest=contest(),
+                fast_gate=fast_gate(),
+                worker_features=worker,
+                thresholds=thresholds(),
+            )
+
+    def test_non_finite_block_endpoint_mix_value_is_rejected(self) -> None:
+        worker = worker_feature_fixture(block_endpoint_mix={"lut": float("inf")})
+
+        with self.assertRaisesRegex(ValueError, "block_endpoint_mix\\.lut.*finite"):
+            build_feature_snapshot(
+                benchmark_id="fixture_a",
+                contest=contest(),
+                fast_gate=fast_gate(),
+                worker_features=worker,
+                thresholds=thresholds(),
+            )
+
+    def test_final_snapshot_rejects_non_finite_hold_margin_but_allows_null(self) -> None:
+        null_hold = build_feature_snapshot(
+            benchmark_id="fixture_a",
+            contest=contest(),
+            fast_gate=fast_gate(hold_wns_ns=None),
+            worker_features=worker_feature_fixture(),
+            thresholds=thresholds(),
+        )
+        self.assertIsNone(null_hold.hold_margin_min_ns)
+
+        with self.assertRaisesRegex(ValueError, "hold_margin_min_ns.*finite"):
+            build_feature_snapshot(
+                benchmark_id="fixture_a",
+                contest=contest(),
+                fast_gate=fast_gate(hold_wns_ns=float("nan")),
+                worker_features=worker_feature_fixture(),
+                thresholds=thresholds(),
+            )
+
     def test_two_benchmark_like_fixtures_build_distinct_valid_snapshots(self) -> None:
         first = build_feature_snapshot(
             benchmark_id="fixture_small",
@@ -72,13 +139,13 @@ def contest() -> ContestClockMetrics:
     )
 
 
-def fast_gate() -> FastGateResult:
+def fast_gate(*, hold_wns_ns=0.01) -> FastGateResult:
     return FastGateResult(
         route_ok=True,
         hold_pulse=HoldPulseResult(
             hold_ok=True,
             pulse_width_ok=True,
-            hold_wns_ns=0.01,
+            hold_wns_ns=hold_wns_ns,
             pulse_width_violations=0,
         ),
         raw_line="fixture",
@@ -117,6 +184,8 @@ def worker_feature_fixture(**overrides):
         "clock_net_count": 1,
         "max_net_fanout": 7,
         "mean_net_fanout": 1.25,
+        "critical_path_count": 1,
+        "critical_path_source": "vivado_contest_paths",
         "net_delay_fraction_top20_mean": 0.6,
         "logic_delay_fraction_top20_mean": 0.4,
         "shared_net_count_top20": 3,

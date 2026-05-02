@@ -42,11 +42,117 @@ class WorkerFeatureSourceTests(unittest.TestCase):
             / "TimingGraphService.java"
         ).read_text(encoding="utf-8")
 
-        self.assertIn("TimingManager", timing_source)
-        self.assertIn("GraphPath<TimingVertex, TimingEdge>", timing_source)
-        self.assertIn("edge.getNetDelay()", timing_source)
+        self.assertIn("ContestPath", timing_source)
+        self.assertIn("contestPath.netDelayNs", timing_source)
+        self.assertIn("contestPath.logicDelayNs", timing_source)
         self.assertIn("net.getPIPs()", timing_source)
         self.assertIn("getManhattanDistance", timing_source)
+        self.assertNotIn("getMaxDelayPath", timing_source)
+
+    def test_worker_does_not_silently_convert_extractor_failure_to_empty_paths(self) -> None:
+        timing_source = (
+            REPO_ROOT
+            / "java"
+            / "rw_worker"
+            / "src"
+            / "main"
+            / "java"
+            / "com"
+            / "fpl26"
+            / "rw"
+            / "TimingGraphService.java"
+        ).read_text(encoding="utf-8")
+
+        self.assertNotIn("return Collections.emptyList();", timing_source)
+        self.assertIn("Vivado contest critical-path evidence is required", timing_source)
+        self.assertIn("vivado_contest_paths", timing_source)
+
+    def test_detour_source_uses_contest_node_chain_formula(self) -> None:
+        timing_source = (
+            REPO_ROOT
+            / "java"
+            / "rw_worker"
+            / "src"
+            / "main"
+            / "java"
+            / "com"
+            / "fpl26"
+            / "rw"
+            / "TimingGraphService.java"
+        ).read_text(encoding="utf-8")
+
+        self.assertIn("Map<Node, Node> upstreamByDownstream", timing_source)
+        self.assertIn("upstreamByDownstream.put(downstreamNode, upstreamNode)", timing_source)
+        self.assertIn("Node currentNode = sinkNode", timing_source)
+        self.assertIn(
+            "currentNode.getTile().getManhattanDistance(upstreamNode.getTile())",
+            timing_source,
+        )
+        self.assertIn("explicitBranchPinName(contestPath.netSourcePinNames, netIndex)", timing_source)
+        self.assertIn("explicitBranchPinName(contestPath.netSinkPinNames, netIndex)", timing_source)
+        self.assertIn("getConnectedNode()", timing_source)
+
+    def test_detour_source_rejects_pip_count_and_fallback_proxies(self) -> None:
+        timing_source = (
+            REPO_ROOT
+            / "java"
+            / "rw_worker"
+            / "src"
+            / "main"
+            / "java"
+            / "com"
+            / "fpl26"
+            / "rw"
+            / "TimingGraphService.java"
+        ).read_text(encoding="utf-8")
+
+        self.assertNotIn("shortestRoutedBranchPips", timing_source)
+        self.assertNotIn("branchPipCount", timing_source)
+        self.assertNotIn("corridorPipCount", timing_source)
+        self.assertNotIn("RouteSearchState", timing_source)
+        self.assertNotIn("routePipCount", timing_source)
+        self.assertNotIn("private static String branchPinName", timing_source)
+        self.assertNotIn("netIndex * 2", timing_source)
+        self.assertNotIn("for (SitePinInst sink : net.getSinkPins())", timing_source)
+        self.assertNotIn("totalRoutePipCount", timing_source)
+
+    def test_endpoint_mix_source_counts_endpoint_cells_only(self) -> None:
+        timing_source = (
+            REPO_ROOT
+            / "java"
+            / "rw_worker"
+            / "src"
+            / "main"
+            / "java"
+            / "com"
+            / "fpl26"
+            / "rw"
+            / "TimingGraphService.java"
+        ).read_text(encoding="utf-8")
+
+        self.assertIn("path.endpointCellNames", timing_source)
+        self.assertIn("cellNameFromPin(contestPath.startpointPin)", timing_source)
+        self.assertIn("cellNameFromPin(contestPath.endpointPin)", timing_source)
+
+    def test_fanout_cluster_score_uses_sink_separability_not_path_fraction(self) -> None:
+        timing_source = (
+            REPO_ROOT
+            / "java"
+            / "rw_worker"
+            / "src"
+            / "main"
+            / "java"
+            / "com"
+            / "fpl26"
+            / "rw"
+            / "TimingGraphService.java"
+        ).read_text(encoding="utf-8")
+
+        self.assertIn("sinkClusterScore(Net net)", timing_source)
+        self.assertIn("net.getSinkPins()", timing_source)
+        self.assertIn("pairwiseTotal", timing_source)
+        self.assertIn("/ (double) bbox.span()", timing_source)
+        self.assertNotIn("hotNets.get(0).pathCount / (double) pathCount", timing_source)
 
 
 if __name__ == "__main__":

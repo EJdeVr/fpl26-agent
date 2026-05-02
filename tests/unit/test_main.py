@@ -3,7 +3,7 @@ from __future__ import annotations
 import unittest
 from pathlib import Path
 
-from fpl26_agent.metrics.contest_clock import ContestClockMetrics
+from fpl26_agent.metrics.contest_clock import ContestClockMetrics, ContestCriticalPath
 from fpl26_agent.metrics.hold_pulse import HoldPulseResult
 from fpl26_agent.metrics.route_status import FastGateResult
 from fpl26_agent.main import run_optimizer
@@ -87,6 +87,9 @@ class FakeVivadoSession:
             path_group=clock_name,
         )
 
+    def query_contest_critical_paths(self, clock_name: str, max_paths: int):
+        return contest_paths(clock_name)
+
     def run_fast_gate(self) -> FastGateResult:
         return FastGateResult(
             route_ok=True,
@@ -124,8 +127,9 @@ class FakeRwWorker:
             },
         )()
 
-    def get_feature_snapshot(self, checkpoint, feature_extraction):
+    def get_feature_snapshot(self, checkpoint, feature_extraction, contest_critical_paths):
         self.feature_extraction = feature_extraction
+        self.contest_critical_paths = contest_critical_paths
         return type("Response", (), {"result": worker_feature_fixture()})()
 
 
@@ -146,6 +150,8 @@ def worker_feature_fixture():
         "clock_net_count": 1,
         "max_net_fanout": 7,
         "mean_net_fanout": 1.25,
+        "critical_path_count": 1,
+        "critical_path_source": "vivado_contest_paths",
         "net_delay_fraction_top20_mean": 0.6,
         "logic_delay_fraction_top20_mean": 0.4,
         "shared_net_count_top20": 3,
@@ -162,3 +168,25 @@ def worker_feature_fixture():
         "block_endpoint_mix": {"lut": 1.0},
         "route_fragility_score": 0.3,
     }
+
+
+def contest_paths(clock_name: str):
+    return (
+        ContestCriticalPath(
+            path_index=1,
+            slack_ns=-0.1,
+            requirement_ns=4.0,
+            datapath_delay_ns=4.1,
+            net_delay_ns=2.6,
+            logic_delay_ns=1.5,
+            logic_levels=3,
+            group=clock_name,
+            startpoint_pin="a/C",
+            endpoint_pin="b/D",
+            pins=("a/Q", "b/D"),
+            cells=("a", "b"),
+            nets=("a_to_b",),
+            net_source_pins=("a/Q",),
+            net_sink_pins=("b/D",),
+        ),
+    )

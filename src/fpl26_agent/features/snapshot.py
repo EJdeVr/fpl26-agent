@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 from collections.abc import Mapping
 from typing import Any
 
@@ -13,6 +14,8 @@ from fpl26_agent.metrics.route_status import FastGateResult
 from fpl26_agent.types import FeatureSnapshot, Pathology
 from fpl26_agent.utils.json_io import read_json
 
+CRITICAL_PATH_SOURCE = "vivado_contest_paths"
+
 
 def build_feature_snapshot(
     *,
@@ -23,6 +26,15 @@ def build_feature_snapshot(
     thresholds: PolicyThresholds,
     validate_schema: bool = True,
 ) -> FeatureSnapshot:
+    critical_path_count = _nonnegative_int(worker_features, "critical_path_count")
+    if critical_path_count <= 0:
+        raise ValueError("Feature field 'critical_path_count' must be positive")
+    critical_path_source = worker_features.get("critical_path_source")
+    if critical_path_source != CRITICAL_PATH_SOURCE:
+        raise ValueError(
+            "Feature field 'critical_path_source' must be "
+            f"{CRITICAL_PATH_SOURCE!r}"
+        )
     baseline = build_baseline_features(
         benchmark_id=benchmark_id,
         contest=contest,
@@ -59,12 +71,19 @@ def build_feature_snapshot(
     snapshot = with_classification(snapshot, thresholds)
     if validate_schema:
         validate_feature_snapshot(snapshot)
+    else:
+        validate_feature_snapshot_finite(snapshot)
     return snapshot
 
 
 def validate_feature_snapshot(snapshot: FeatureSnapshot) -> None:
+    validate_feature_snapshot_finite(snapshot)
     schema = read_json(repo_root() / "schemas" / "feature_snapshot.schema.json")
     Draft202012Validator(schema).validate(snapshot.to_dict())
+
+
+def validate_feature_snapshot_finite(snapshot: FeatureSnapshot) -> None:
+    snapshot.to_dict()
 
 
 def _nonnegative_int(mapping: Mapping[str, Any], key: str) -> int:
@@ -76,8 +95,8 @@ def _nonnegative_int(mapping: Mapping[str, Any], key: str) -> int:
 
 def _number(mapping: Mapping[str, Any], key: str) -> float:
     value = mapping.get(key)
-    if not isinstance(value, (int, float)) or isinstance(value, bool):
-        raise ValueError(f"Feature field {key!r} must be a number")
+    if not _is_finite_number(value):
+        raise ValueError(f"Feature field {key!r} must be a finite number")
     return float(value)
 
 
@@ -89,7 +108,17 @@ def _block_endpoint_mix(mapping: Mapping[str, Any]) -> Mapping[str, float]:
     for key, item in value.items():
         if not isinstance(key, str) or not key:
             raise ValueError("block_endpoint_mix keys must be non-empty strings")
-        if not isinstance(item, (int, float)) or isinstance(item, bool) or item < 0:
-            raise ValueError("block_endpoint_mix values must be non-negative numbers")
+        if not _is_finite_number(item) or item < 0:
+            raise ValueError(
+                f"Feature field 'block_endpoint_mix.{key}' must be a finite non-negative number"
+            )
         result[key] = float(item)
     return result
+
+
+def _is_finite_number(value: Any) -> bool:
+    return (
+        isinstance(value, (int, float))
+        and not isinstance(value, bool)
+        and math.isfinite(value)
+    )

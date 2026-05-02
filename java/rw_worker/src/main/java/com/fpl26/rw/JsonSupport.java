@@ -72,6 +72,115 @@ public final class JsonSupport {
         throw new IllegalArgumentException("Request object field is unterminated: " + fieldName);
     }
 
+    public static String requiredArrayField(String json, String fieldName) {
+        int nameIndex = json.indexOf("\"" + fieldName + "\"");
+        if (nameIndex < 0) {
+            throw new IllegalArgumentException("Request array field is required: " + fieldName);
+        }
+        int colonIndex = json.indexOf(':', nameIndex);
+        if (colonIndex < 0) {
+            throw new IllegalArgumentException("Request array field is malformed: " + fieldName);
+        }
+        int startIndex = colonIndex + 1;
+        while (startIndex < json.length() && Character.isWhitespace(json.charAt(startIndex))) {
+            startIndex++;
+        }
+        if (startIndex >= json.length() || json.charAt(startIndex) != '[') {
+            throw new IllegalArgumentException("Request array field must be an array: " + fieldName);
+        }
+        int depth = 0;
+        boolean inString = false;
+        boolean escaping = false;
+        for (int index = startIndex; index < json.length(); index++) {
+            char ch = json.charAt(index);
+            if (escaping) {
+                escaping = false;
+                continue;
+            }
+            if (ch == '\\') {
+                escaping = inString;
+                continue;
+            }
+            if (ch == '"') {
+                inString = !inString;
+                continue;
+            }
+            if (inString) {
+                continue;
+            }
+            if (ch == '[') {
+                depth++;
+            } else if (ch == ']') {
+                depth--;
+                if (depth == 0) {
+                    return json.substring(startIndex, index + 1);
+                }
+            }
+        }
+        throw new IllegalArgumentException("Request array field is unterminated: " + fieldName);
+    }
+
+    public static double requiredDoubleField(String json, String fieldName) {
+        Pattern pattern = Pattern.compile(
+            "\"" + Pattern.quote(fieldName) + "\"\\s*:\\s*([-+]?(?:[0-9]+(?:\\.[0-9]*)?|\\.[0-9]+)(?:[eE][-+]?[0-9]+)?)"
+        );
+        Matcher matcher = pattern.matcher(json);
+        if (!matcher.find()) {
+            throw new IllegalArgumentException("Request number field is required: " + fieldName);
+        }
+        return Double.parseDouble(matcher.group(1));
+    }
+
+    public static java.util.List<String> stringArrayField(String json, String fieldName) {
+        String array = requiredArrayField(json, fieldName);
+        java.util.List<String> values = new java.util.ArrayList<>();
+        Pattern pattern = Pattern.compile("\"((?:\\\\.|[^\"])*)\"");
+        Matcher matcher = pattern.matcher(array);
+        while (matcher.find()) {
+            values.add(unescape(matcher.group(1)));
+        }
+        return values;
+    }
+
+    public static java.util.List<String> objectArrayItems(String arrayJson) {
+        java.util.List<String> objects = new java.util.ArrayList<>();
+        int depth = 0;
+        int startIndex = -1;
+        boolean inString = false;
+        boolean escaping = false;
+        for (int index = 0; index < arrayJson.length(); index++) {
+            char ch = arrayJson.charAt(index);
+            if (escaping) {
+                escaping = false;
+                continue;
+            }
+            if (ch == '\\') {
+                escaping = inString;
+                continue;
+            }
+            if (ch == '"') {
+                inString = !inString;
+                continue;
+            }
+            if (inString) {
+                continue;
+            }
+            if (ch == '{') {
+                if (depth == 0) {
+                    startIndex = index;
+                }
+                depth++;
+            } else if (ch == '}') {
+                depth--;
+                if (depth == 0 && startIndex >= 0) {
+                    objects.add(arrayJson.substring(startIndex, index + 1));
+                    startIndex = -1;
+                }
+            }
+        }
+        return objects;
+    }
+
     public static String optionalStringField(String json, String fieldName) {
         Pattern pattern = Pattern.compile("\"" + Pattern.quote(fieldName) + "\"\\s*:\\s*\"((?:\\\\.|[^\"])*)\"");
         Matcher matcher = pattern.matcher(json);

@@ -18,6 +18,8 @@ public final class FeatureResponse {
     public final int clockNetCount;
     public final int maxNetFanout;
     public final double meanNetFanout;
+    public final int criticalPathCount;
+    public final String criticalPathSource;
     public final double netDelayFractionTop20Mean;
     public final double logicDelayFractionTop20Mean;
     public final int sharedNetCountTop20;
@@ -52,6 +54,8 @@ public final class FeatureResponse {
         int clockNetCount,
         int maxNetFanout,
         double meanNetFanout,
+        int criticalPathCount,
+        String criticalPathSource,
         double netDelayFractionTop20Mean,
         double logicDelayFractionTop20Mean,
         int sharedNetCountTop20,
@@ -85,25 +89,54 @@ public final class FeatureResponse {
         this.siteInstCount = siteInstCount;
         this.clockNetCount = clockNetCount;
         this.maxNetFanout = maxNetFanout;
-        this.meanNetFanout = meanNetFanout;
-        this.netDelayFractionTop20Mean = netDelayFractionTop20Mean;
-        this.logicDelayFractionTop20Mean = logicDelayFractionTop20Mean;
+        this.meanNetFanout = requireFinite("mean_net_fanout", meanNetFanout);
+        this.criticalPathCount = criticalPathCount;
+        this.criticalPathSource = criticalPathSource;
+        this.netDelayFractionTop20Mean = requireFinite(
+            "net_delay_fraction_top20_mean",
+            netDelayFractionTop20Mean
+        );
+        this.logicDelayFractionTop20Mean = requireFinite(
+            "logic_delay_fraction_top20_mean",
+            logicDelayFractionTop20Mean
+        );
         this.sharedNetCountTop20 = sharedNetCountTop20;
         this.sharedCellCountTop20 = sharedCellCountTop20;
-        this.maxDetourRatio = maxDetourRatio;
-        this.meanDetourRatioTop10 = meanDetourRatioTop10;
-        this.pathSpreadTilesMean = pathSpreadTilesMean;
-        this.pathSpreadTilesMax = pathSpreadTilesMax;
+        this.maxDetourRatio = requireFinite("max_detour_ratio", maxDetourRatio);
+        this.meanDetourRatioTop10 = requireFinite(
+            "mean_detour_ratio_top10",
+            meanDetourRatioTop10
+        );
+        this.pathSpreadTilesMean = requireFinite("path_spread_tiles_mean", pathSpreadTilesMean);
+        this.pathSpreadTilesMax = requireFinite("path_spread_tiles_max", pathSpreadTilesMax);
         this.fanoutHotNetCount = fanoutHotNetCount;
-        this.fanoutClusterScore = fanoutClusterScore;
-        this.congestionScore = congestionScore;
-        this.clockRegionSpanMean = clockRegionSpanMean;
-        this.hardBlockCrossingScore = hardBlockCrossingScore;
-        this.blockEndpointMixLut = blockEndpointMixLut;
-        this.blockEndpointMixDsp = blockEndpointMixDsp;
-        this.blockEndpointMixBram = blockEndpointMixBram;
-        this.blockEndpointMixUram = blockEndpointMixUram;
-        this.routeFragilityScore = routeFragilityScore;
+        this.fanoutClusterScore = requireFinite("fanout_cluster_score", fanoutClusterScore);
+        this.congestionScore = requireFinite("congestion_score", congestionScore);
+        this.clockRegionSpanMean = requireFinite(
+            "clock_region_span_mean",
+            clockRegionSpanMean
+        );
+        this.hardBlockCrossingScore = requireFinite(
+            "hard_block_crossing_score",
+            hardBlockCrossingScore
+        );
+        this.blockEndpointMixLut = requireFinite(
+            "block_endpoint_mix.lut",
+            blockEndpointMixLut
+        );
+        this.blockEndpointMixDsp = requireFinite(
+            "block_endpoint_mix.dsp",
+            blockEndpointMixDsp
+        );
+        this.blockEndpointMixBram = requireFinite(
+            "block_endpoint_mix.bram",
+            blockEndpointMixBram
+        );
+        this.blockEndpointMixUram = requireFinite(
+            "block_endpoint_mix.uram",
+            blockEndpointMixUram
+        );
+        this.routeFragilityScore = requireFinite("route_fragility_score", routeFragilityScore);
     }
 
     public String toJsonFields() {
@@ -122,6 +155,8 @@ public final class FeatureResponse {
             + ",\"clock_net_count\":" + clockNetCount
             + ",\"max_net_fanout\":" + maxNetFanout
             + ",\"mean_net_fanout\":" + meanNetFanout
+            + ",\"critical_path_count\":" + criticalPathCount
+            + ",\"critical_path_source\":\"" + JsonEscaping.escape(criticalPathSource) + "\""
             + ",\"net_delay_fraction_top20_mean\":" + netDelayFractionTop20Mean
             + ",\"logic_delay_fraction_top20_mean\":" + logicDelayFractionTop20Mean
             + ",\"shared_net_count_top20\":" + sharedNetCountTop20
@@ -142,6 +177,15 @@ public final class FeatureResponse {
             + ",\"uram\":" + blockEndpointMixUram
             + "}"
             + ",\"route_fragility_score\":" + routeFragilityScore;
+    }
+
+    private static double requireFinite(String fieldName, double value) {
+        if (!Double.isFinite(value)) {
+            throw new IllegalArgumentException(
+                "Feature response field '" + fieldName + "' must be finite"
+            );
+        }
+        return value;
     }
 
     private static final class JsonEscaping {
