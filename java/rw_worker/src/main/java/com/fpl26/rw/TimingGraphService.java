@@ -4,6 +4,7 @@ import com.xilinx.rapidwright.design.Cell;
 import com.xilinx.rapidwright.design.Design;
 import com.xilinx.rapidwright.design.Net;
 import com.xilinx.rapidwright.design.SitePinInst;
+import com.xilinx.rapidwright.device.ClockRegion;
 import com.xilinx.rapidwright.device.Node;
 import com.xilinx.rapidwright.device.PIP;
 import com.xilinx.rapidwright.device.Tile;
@@ -99,7 +100,12 @@ public final class TimingGraphService {
                         evidence.directTileDistance,
                         evidence.clockLike,
                         netPathIds.getOrDefault(evidence.netName, Collections.emptySet()).size(),
-                        evidence.sinkClusterScore
+                        evidence.sinkClusterScore,
+                        evidence.hardBlockCrossingSeverity,
+                        evidence.clockRegionSpan,
+                        evidence.alternateRoutingRichness,
+                        evidence.routeTileKeys,
+                        evidence.routePipKeys
                     )
                 );
             }
@@ -170,33 +176,27 @@ public final class TimingGraphService {
         boolean hasHardBlockInvolvement = false;
         BoundingBox bbox = new BoundingBox();
         Set<String> clockRegions = new HashSet<>();
+        ClockRegionSpan clockRegionSpan = new ClockRegionSpan();
 
         for (String cellName : contestPath.cellNames) {
             Cell cell = design.getCell(cellName);
             Tile tile = cell == null ? null : cell.getTile();
-            includeTileEvidence(bbox, clockRegions, tile);
-            hasHardBlockInvolvement = hasHardBlockInvolvement
-                || isHardBlockTile(tile)
-                || isHardBlockCell(cell);
+            includeTileEvidence(bbox, clockRegions, clockRegionSpan, tile);
         }
 
         List<String> orderedNets = contestPath.netNames;
         for (int netIndex = 0; netIndex < orderedNets.size(); netIndex++) {
             String netName = orderedNets.get(netIndex);
-            Net net = design.getNet(netName);
-            if (net == null) {
-                continue;
-            }
+            Net net = resolveContestNet(design, contestPath, netIndex);
             RouteEvidence route = routeEvidence(
+                design,
                 net,
-                branchSourcePin(design, net, contestPath, netIndex),
-                branchSinkPin(design, net, contestPath, netIndex)
+                contestPath,
+                netIndex
             );
-            if (route == null) {
-                continue;
-            }
             bbox.include(route.boundingBox);
             clockRegions.addAll(route.clockRegions);
+            clockRegionSpan.include(route.clockRegionSpan);
             hasHardBlockInvolvement = hasHardBlockInvolvement || route.hasHardBlockInvolvement;
             netEvidence.add(
                 new NetEvidence(
@@ -207,7 +207,12 @@ public final class TimingGraphService {
                     route.directTileDistance,
                     isClockLike(net),
                     1,
-                    sinkClusterScore(net)
+                    sinkClusterScore(net),
+                    route.hardBlockCrossingSeverity,
+                    route.clockRegionSpan.span(),
+                    route.alternateRoutingRichness,
+                    route.routeTileKeys,
+                    route.routePipKeys
                 )
             );
         }
@@ -223,6 +228,7 @@ public final class TimingGraphService {
             hasHardBlockInvolvement,
             bbox,
             clockRegions,
+            clockRegionSpan.span(),
             netNames,
             cellNames,
             endpointCellNames(design, contestPath),
@@ -230,48 +236,79 @@ public final class TimingGraphService {
         );
     }
 
-    private static RouteEvidence routeEvidence(Net net, SitePinInst sourcePin, SitePinInst sinkPin) {
+    private static RouteEvidence routeEvidence(
+        Design design,
+        Net net,
+        ContestPath contestPath,
+        int netIndex
+    ) {
+        if (net.getPIPs().isEmpty()) {
+            return zeroPipBranchEvidence(
+                design,
+                net,
+                explicitBranchPinName(contestPath.netSourcePinNames, netIndex),
+                explicitBranchPinName(contestPath.netSinkPinNames, netIndex)
+            );
+        }
+        SitePinInst sourcePin = branchSourcePin(design, net, contestPath, netIndex);
         BoundingBox bbox = new BoundingBox();
         Set<String> clockRegions = new HashSet<>();
-        if (net.getPIPs().isEmpty()) {
-            return null;
-        }
-        if (sourcePin == null) {
-            sourcePin = net.getSource();
-        }
         Node sourceNode = connectedNode(sourcePin);
-        Node sinkNode = connectedNode(sinkPin);
         Tile sourceTile = nodeTile(sourceNode);
-        Tile sinkTile = nodeTile(sinkNode);
-        if (sourceTile != null) {
-            includeTileEvidence(bbox, clockRegions, sourceTile);
+        if (sourceNode == null || sourceTile == null) {
+            throw new IllegalStateException(
+                "Selected contest branch evidence unavailable for net " + net.getName()
+                    + ": source connected node could not be resolved"
+            );
         }
-        if (sinkTile != null) {
-            includeTileEvidence(bbox, clockRegions, sinkTile);
-        }
-        boolean hasHardBlockInvolvement = false;
-        for (PIP pip : net.getPIPs()) {
-            Tile tile = pip.getTile();
-            if (tile == null) {
+        SitePinInst sinkPin = null;
+        Node sinkNode = null;
+        Tile sinkTile = null;
+        BranchWalk branchWalk = null;
+        for (SitePinInst candidate : branchSinkPinCandidates(design, net, contestPath, netIndex)) {
+            Node candidateNode = connectedNode(candidate);
+            Tile candidateTile = nodeTile(candidateNode);
+            if (candidateNode == null || candidateTile == null) {
                 continue;
             }
-            includeTileEvidence(bbox, clockRegions, tile);
-            hasHardBlockInvolvement = hasHardBlockInvolvement || isHardBlockTile(tile);
+            BranchWalk candidateWalk = routedBranchWalk(net, sourceNode, candidateNode);
+            if (candidateWalk != null) {
+                sinkPin = candidate;
+                sinkNode = candidateNode;
+                sinkTile = candidateTile;
+                branchWalk = candidateWalk;
+                break;
+            }
         }
-        if (sourceNode == null || sinkNode == null || sourceTile == null || sinkTile == null) {
+        if (sinkPin == null || sinkNode == null || sinkTile == null || branchWalk == null) {
             throw new IllegalStateException(
-                "Contest detour evidence unavailable for net " + net.getName()
-                    + ": source/sink connected nodes could not be resolved"
+                "Selected contest branch evidence unavailable for net " + net.getName()
+                    + ": routed node chain from selected branch sink to source could not be resolved"
             );
         }
+        ClockRegionSpan clockRegionSpan = new ClockRegionSpan();
+        includeTileEvidence(bbox, clockRegions, clockRegionSpan, sourceTile);
+        includeTileEvidence(bbox, clockRegions, clockRegionSpan, sinkTile);
+        Set<String> routeTileKeys = new HashSet<>();
+        Set<String> routePipKeys = new HashSet<>();
+        for (Node node : branchWalk.nodes) {
+            Tile nodeTile = nodeTile(node);
+            includeTileEvidence(bbox, clockRegions, clockRegionSpan, nodeTile);
+            if (nodeTile != null) {
+                routeTileKeys.add(tileKey(nodeTile));
+            }
+        }
+        for (PIP pip : branchWalk.pips) {
+            Tile tile = pip.getTile();
+            includeTileEvidence(bbox, clockRegions, clockRegionSpan, tile);
+            if (tile != null) {
+                routeTileKeys.add(tileKey(tile));
+            }
+            routePipKeys.add(pipKey(pip));
+        }
+        double hardBlockCrossingSeverity = hardBlockColumnCrossingSeverity(branchWalk.pips);
         int directDistance = sourceTile.getManhattanDistance(sinkTile);
-        int routedPathLength = routedBranchLength(net, sourceNode, sinkNode);
-        if (routedPathLength < 0) {
-            throw new IllegalStateException(
-                "Contest detour evidence unavailable for net " + net.getName()
-                    + ": routed node chain from sink to source could not be resolved"
-            );
-        }
+        int routedPathLength = branchWalk.routedPathLength;
         double ratio = routedPathLength == 0
             ? 1.0
             : Math.max(1.0, (double) routedPathLength / (double) Math.max(1, directDistance));
@@ -279,9 +316,53 @@ public final class TimingGraphService {
             ratio,
             routedPathLength,
             directDistance,
-            hasHardBlockInvolvement,
+            hardBlockCrossingSeverity > 0.0,
             bbox,
-            clockRegions
+            clockRegions,
+            clockRegionSpan,
+            hardBlockCrossingSeverity,
+            alternateRoutingRichness(branchWalk.nodes),
+            routeTileKeys,
+            routePipKeys
+        );
+    }
+
+    private static RouteEvidence zeroPipBranchEvidence(
+        Design design,
+        Net net,
+        String sourcePinName,
+        String sinkPinName
+    ) {
+        Cell sourceCell = design.getCell(cellNameFromPin(sourcePinName));
+        Cell sinkCell = design.getCell(cellNameFromPin(sinkPinName));
+        Tile sourceTile = sourceCell == null ? null : sourceCell.getTile();
+        Tile sinkTile = sinkCell == null ? null : sinkCell.getTile();
+        if (sourceTile == null || sinkTile == null) {
+            throw new IllegalStateException(
+                "Selected contest branch evidence unavailable for net " + net.getName()
+                    + ": zero-PIP branch source/sink cell tiles could not be resolved"
+            );
+        }
+        BoundingBox bbox = new BoundingBox();
+        Set<String> clockRegions = new HashSet<>();
+        ClockRegionSpan clockRegionSpan = new ClockRegionSpan();
+        includeTileEvidence(bbox, clockRegions, clockRegionSpan, sourceTile);
+        includeTileEvidence(bbox, clockRegions, clockRegionSpan, sinkTile);
+        Set<String> routeTileKeys = new HashSet<>();
+        routeTileKeys.add(tileKey(sourceTile));
+        routeTileKeys.add(tileKey(sinkTile));
+        return new RouteEvidence(
+            1.0,
+            0,
+            sourceTile.getManhattanDistance(sinkTile),
+            false,
+            bbox,
+            clockRegions,
+            clockRegionSpan,
+            0.0,
+            0.0,
+            routeTileKeys,
+            Collections.emptySet()
         );
     }
 
@@ -292,40 +373,112 @@ public final class TimingGraphService {
      * sum tile-to-tile Manhattan distances along that actual route.
      */
     private static int routedBranchLength(Net net, Node sourceNode, Node sinkNode) {
+        BranchWalk branchWalk = routedBranchWalk(net, sourceNode, sinkNode);
+        return branchWalk == null ? -1 : branchWalk.routedPathLength;
+    }
+
+    private static BranchWalk routedBranchWalk(Net net, Node sourceNode, Node sinkNode) {
         if (sourceNode == null || sinkNode == null) {
-            return -1;
+            return null;
         }
         if (sourceNode.equals(sinkNode)) {
-            return 0;
+            List<Node> nodes = new ArrayList<>();
+            nodes.add(sourceNode);
+            return new BranchWalk(Collections.emptyList(), nodes, 0);
         }
-        Map<Node, Node> upstreamByDownstream = new HashMap<>();
+        Map<Node, BranchStep> upstreamByDownstream = new HashMap<>();
         for (PIP pip : net.getPIPs()) {
             Node upstreamNode = pip.isReversed() ? pip.getEndNode() : pip.getStartNode();
             Node downstreamNode = pip.isReversed() ? pip.getStartNode() : pip.getEndNode();
             if (upstreamNode == null || downstreamNode == null) {
                 continue;
             }
-            upstreamByDownstream.put(downstreamNode, upstreamNode);
+            BranchStep previous = upstreamByDownstream.put(
+                downstreamNode,
+                new BranchStep(upstreamNode, pip)
+            );
+            if (previous != null && !previous.upstreamNode.equals(upstreamNode)) {
+                return null;
+            }
         }
         int routedPathLength = 0;
         Node currentNode = sinkNode;
         Set<Node> visited = new HashSet<>();
+        List<PIP> pips = new ArrayList<>();
+        List<Node> nodes = new ArrayList<>();
+        nodes.add(currentNode);
         while (!currentNode.equals(sourceNode)) {
             if (!visited.add(currentNode)) {
-                return -1;
+                return null;
             }
-            Node upstreamNode = upstreamByDownstream.get(currentNode);
+            BranchStep step = upstreamByDownstream.get(currentNode);
+            if (step == null) {
+                return null;
+            }
+            Node upstreamNode = step.upstreamNode;
             if (upstreamNode == null || currentNode.getTile() == null || upstreamNode.getTile() == null) {
-                return -1;
+                return null;
             }
             routedPathLength += currentNode.getTile().getManhattanDistance(upstreamNode.getTile());
+            pips.add(step.pip);
             currentNode = upstreamNode;
+            nodes.add(currentNode);
         }
-        return routedPathLength;
+        return new BranchWalk(pips, nodes, routedPathLength);
     }
 
     private static Node connectedNode(SitePinInst pin) {
         return pin == null ? null : pin.getConnectedNode();
+    }
+
+    private static Net resolveContestNet(
+        Design design,
+        ContestPath contestPath,
+        int netIndex
+    ) {
+        String netName = contestPath.netNames.get(netIndex);
+        Net net = design.getNet(netName);
+        if (net != null && !net.getPIPs().isEmpty() && !net.getPins().isEmpty()) {
+            return net;
+        }
+        SitePinInst sourcePin = sitePinFromVivadoPinAnyNet(
+            design,
+            explicitBranchPinName(contestPath.netSourcePinNames, netIndex)
+        );
+        if (sourcePin == null) {
+            sourcePin = uniqueAnyNetPinForCell(
+                design,
+                explicitBranchPinName(contestPath.netSourcePinNames, netIndex),
+                true
+            );
+        }
+        SitePinInst sinkPin = sitePinFromVivadoPinAnyNet(
+            design,
+            explicitBranchPinName(contestPath.netSinkPinNames, netIndex)
+        );
+        if (sinkPin == null) {
+            sinkPin = uniqueAnyNetPinForCell(
+                design,
+                explicitBranchPinName(contestPath.netSinkPinNames, netIndex),
+                false
+            );
+        }
+        Net sourceNet = sourcePin == null ? null : sourcePin.getNet();
+        Net sinkNet = sinkPin == null ? null : sinkPin.getNet();
+        if (net != null && (sourceNet == null || sourceNet.equals(net)) && (sinkNet == null || sinkNet.equals(net))) {
+            return net;
+        }
+        if (sourceNet != null) {
+            return sourceNet;
+        }
+        if (sinkNet != null && sourceNet == null) {
+            return sinkNet;
+        }
+        throw new IllegalStateException(
+            "Selected contest branch evidence unavailable: RapidWright net not found for "
+                + netName
+                + " and branch pins could not resolve a unique routed net"
+        );
     }
 
     /*
@@ -444,11 +597,20 @@ public final class TimingGraphService {
     ) {
         String pinName = explicitBranchPinName(contestPath.netSourcePinNames, netIndex);
         SitePinInst pin = sitePinFromVivadoPin(design, net, pinName);
-        if (pin != null && pin.isOutPin()) {
-            return pin;
+        if (pin == null || !pin.isOutPin()) {
+            SitePinInst fromSourceCell = uniqueSitePinForCell(design, net, pinName, true);
+            if (fromSourceCell != null) {
+                return fromSourceCell;
+            }
         }
-        SitePinInst source = net.getSource();
-        return source != null ? source : pin;
+        if (pin == null) {
+            throw new IllegalStateException(
+                "Selected contest branch evidence unavailable for net " + net.getName()
+                    + ": Vivado branch source pin " + pinName
+                    + " could not be mapped to a RapidWright SitePinInst"
+            );
+        }
+        return pin;
     }
 
     private static SitePinInst branchSinkPin(
@@ -462,11 +624,51 @@ public final class TimingGraphService {
         if (pin != null && !pin.isOutPin()) {
             return pin;
         }
-        SitePinInst fromSinkCell = uniqueSinkPinForCell(design, net, pinName);
+        SitePinInst fromSinkCell = uniqueSitePinForCell(design, net, pinName, false);
         if (fromSinkCell != null) {
             return fromSinkCell;
         }
-        return pin != null ? pin : sitePinFromVivadoPin(design, net, contestPath.endpointPin);
+        throw new IllegalStateException(
+            "Selected contest branch evidence unavailable for net " + net.getName()
+                + ": Vivado branch sink pin " + pinName
+            + " could not be mapped to a RapidWright SitePinInst"
+        );
+    }
+
+    private static List<SitePinInst> branchSinkPinCandidates(
+        Design design,
+        Net net,
+        ContestPath contestPath,
+        int netIndex
+    ) {
+        String pinName = explicitBranchPinName(contestPath.netSinkPinNames, netIndex);
+        List<SitePinInst> candidates = new ArrayList<>();
+        SitePinInst pin = sitePinFromVivadoPin(design, net, pinName);
+        if (pin != null && !pin.isOutPin()) {
+            candidates.add(pin);
+        }
+        String cellName = cellNameFromPin(pinName);
+        Cell cell = cellName == null ? null : design.getCell(cellName);
+        if (cell != null && cell.getSiteInst() != null) {
+            for (SitePinInst candidate : net.getPins()) {
+                if (
+                    cell.getSiteInst().equals(candidate.getSiteInst())
+                        && !candidate.isOutPin()
+                        && !candidates.contains(candidate)
+                ) {
+                    candidates.add(candidate);
+                }
+            }
+        }
+        candidates.sort(Comparator.comparing(SitePinInst::getName));
+        if (candidates.isEmpty()) {
+            throw new IllegalStateException(
+                "Selected contest branch evidence unavailable for net " + net.getName()
+                    + ": Vivado branch sink pin " + pinName
+                    + " could not be mapped to a RapidWright SitePinInst"
+            );
+        }
+        return candidates;
     }
 
     private static String explicitBranchPinName(List<String> branchPinNames, int netIndex) {
@@ -476,7 +678,12 @@ public final class TimingGraphService {
         return branchPinNames.get(netIndex);
     }
 
-    private static SitePinInst uniqueSinkPinForCell(Design design, Net net, String vivadoPinName) {
+    private static SitePinInst uniqueSitePinForCell(
+        Design design,
+        Net net,
+        String vivadoPinName,
+        boolean wantOutPin
+    ) {
         String cellName = cellNameFromPin(vivadoPinName);
         Cell cell = cellName == null ? null : design.getCell(cellName);
         if (cell == null || cell.getSiteInst() == null) {
@@ -484,19 +691,42 @@ public final class TimingGraphService {
         }
         SitePinInst match = null;
         List<String> candidateNames = new ArrayList<>();
-        for (SitePinInst candidate : net.getSinkPins()) {
-            if (cell.getSiteInst().equals(candidate.getSiteInst())) {
+        for (SitePinInst candidate : net.getPins()) {
+            if (cell.getSiteInst().equals(candidate.getSiteInst()) && candidate.isOutPin() == wantOutPin) {
                 candidateNames.add(candidate.getName());
                 if (match != null && !match.equals(candidate)) {
                     throw new IllegalStateException(
                         "Contest detour evidence unavailable for net " + net.getName()
-                            + ": Vivado sink pin " + vivadoPinName
-                            + " maps to multiple RapidWright sink site pins "
+                            + ": Vivado branch pin " + vivadoPinName
+                            + " maps to multiple RapidWright site pins "
                             + candidateNames
                     );
                 }
                 match = candidate;
             }
+        }
+        return match;
+    }
+
+    private static SitePinInst uniqueAnyNetPinForCell(
+        Design design,
+        String vivadoPinName,
+        boolean wantOutPin
+    ) {
+        String cellName = cellNameFromPin(vivadoPinName);
+        Cell cell = cellName == null ? null : design.getCell(cellName);
+        if (cell == null || cell.getSiteInst() == null) {
+            return null;
+        }
+        SitePinInst match = null;
+        for (SitePinInst candidate : cell.getSiteInst().getSitePinInsts()) {
+            if (candidate.getNet() == null || candidate.isOutPin() != wantOutPin) {
+                continue;
+            }
+            if (match != null && !match.equals(candidate)) {
+                return null;
+            }
+            match = candidate;
         }
         return match;
     }
@@ -530,6 +760,27 @@ public final class TimingGraphService {
         return null;
     }
 
+    private static SitePinInst sitePinFromVivadoPinAnyNet(Design design, String pinName) {
+        if (pinName == null) {
+            return null;
+        }
+        String cellName = cellNameFromPin(pinName);
+        String logicalPinName = logicalPinName(pinName);
+        Cell cell = cellName == null ? null : design.getCell(cellName);
+        if (cell == null || logicalPinName == null) {
+            return null;
+        }
+        SitePinInst fromCell = safeSitePinFromLogicalPin(cell, logicalPinName);
+        if (fromCell != null && fromCell.getNet() != null) {
+            return fromCell;
+        }
+        SitePinInst fromPhysical = sitePinFromPhysicalMapping(cell, logicalPinName);
+        if (fromPhysical != null && fromPhysical.getNet() != null) {
+            return fromPhysical;
+        }
+        return null;
+    }
+
     private static SitePinInst safeSitePinFromLogicalPin(Cell cell, String logicalPinName) {
         try {
             return cell.getSitePinFromLogicalPin(logicalPinName, Collections.emptyList());
@@ -553,10 +804,26 @@ public final class TimingGraphService {
             if (pin != null) {
                 return pin;
             }
+            pin = sitePinFromSiteWireName(cell, safeSiteWireNameFromPhysicalPin(cell, physicalPinName));
+            if (pin != null) {
+                return pin;
+            }
+            pin = sitePinFromSiteWireNet(cell, safeSiteWireNameFromPhysicalPin(cell, physicalPinName));
+            if (pin != null) {
+                return pin;
+            }
+        }
+        SitePinInst pin = sitePinFromSiteWireName(cell, safeSiteWireNameFromLogicalPin(cell, logicalPinName));
+        if (pin != null) {
+            return pin;
+        }
+        pin = sitePinFromSiteWireNet(cell, safeSiteWireNameFromLogicalPin(cell, logicalPinName));
+        if (pin != null) {
+            return pin;
         }
         try {
             for (String sitePinName : cell.getAllCorrespondingSitePinNames(logicalPinName)) {
-                SitePinInst pin = cell.getSiteInst().getSitePinInst(sitePinName);
+                pin = cell.getSiteInst().getSitePinInst(sitePinName);
                 if (pin != null) {
                     return pin;
                 }
@@ -565,6 +832,50 @@ public final class TimingGraphService {
             return null;
         }
         return null;
+    }
+
+    private static SitePinInst sitePinFromSiteWireName(Cell cell, String siteWireName) {
+        if (cell.getSiteInst() == null || siteWireName == null) {
+            return null;
+        }
+        return cell.getSiteInst().getSitePinInst(siteWireName);
+    }
+
+    private static String safeSiteWireNameFromPhysicalPin(Cell cell, String physicalPinName) {
+        try {
+            return cell.getSiteWireNameFromPhysicalPin(physicalPinName);
+        } catch (RuntimeException ignored) {
+            return null;
+        }
+    }
+
+    private static String safeSiteWireNameFromLogicalPin(Cell cell, String logicalPinName) {
+        try {
+            return cell.getSiteWireNameFromLogicalPin(logicalPinName);
+        } catch (RuntimeException ignored) {
+            return null;
+        }
+    }
+
+    private static SitePinInst sitePinFromSiteWireNet(Cell cell, String siteWireName) {
+        if (cell.getSiteInst() == null || siteWireName == null) {
+            return null;
+        }
+        Net net = cell.getSiteInst().getNetFromSiteWire(siteWireName);
+        if (net == null) {
+            return null;
+        }
+        SitePinInst match = null;
+        for (SitePinInst candidate : cell.getSiteInst().getSitePinInsts()) {
+            if (!net.equals(candidate.getNet())) {
+                continue;
+            }
+            if (match != null && !match.equals(candidate)) {
+                return null;
+            }
+            match = candidate;
+        }
+        return match;
     }
 
     private static boolean isNetPin(Net net, SitePinInst pin) {
@@ -613,6 +924,7 @@ public final class TimingGraphService {
     private static void includeTileEvidence(
         BoundingBox bbox,
         Set<String> clockRegions,
+        ClockRegionSpan clockRegionSpan,
         Tile tile
     ) {
         if (tile == null) {
@@ -621,7 +933,47 @@ public final class TimingGraphService {
         bbox.include(tile);
         if (tile.getClockRegion() != null) {
             clockRegions.add(tile.getClockRegion().getName());
+            clockRegionSpan.include(tile.getClockRegion());
         }
+    }
+
+    private static double hardBlockColumnCrossingSeverity(List<PIP> branchPips) {
+        Set<Integer> columns = new HashSet<>();
+        Set<Integer> hardBlockColumns = new HashSet<>();
+        for (PIP pip : branchPips) {
+            Tile tile = pip.getTile();
+            if (tile == null) {
+                continue;
+            }
+            int column = tile.getColumn();
+            columns.add(column);
+            if (isHardBlockTile(tile)) {
+                hardBlockColumns.add(column);
+            }
+        }
+        return bounded((double) hardBlockColumns.size() / (double) Math.max(1, columns.size()));
+    }
+
+    private static double alternateRoutingRichness(List<Node> branchNodes) {
+        if (branchNodes.isEmpty()) {
+            return 0.0;
+        }
+        double total = 0.0;
+        for (Node node : branchNodes) {
+            int degree = node.getAllUphillPIPs().size() + node.getAllDownhillPIPs().size();
+            total += bounded(Math.log1p((double) degree) / Math.log1p(16.0));
+        }
+        return bounded(total / (double) branchNodes.size());
+    }
+
+    private static String tileKey(Tile tile) {
+        return tile.getName();
+    }
+
+    private static String pipKey(PIP pip) {
+        Tile tile = pip.getTile();
+        String tileName = tile == null ? "<no-tile>" : tile.getName();
+        return tileName + ":" + pip.getStartWireIndex() + "->" + pip.getEndWireIndex();
     }
 
     private static int countRepeatedObjects(Map<String, Set<Integer>> pathIdsByObject) {
@@ -667,11 +1019,6 @@ public final class TimingGraphService {
             || tileType.contains("DSP")
             || tileType.contains("RAMB")
             || tileType.contains("BRAM");
-    }
-
-    private static boolean isHardBlockCell(Cell cell) {
-        String category = classifyCell(cell);
-        return "dsp".equals(category) || "bram".equals(category) || "uram".equals(category);
     }
 
     private static boolean isClbCellType(String type) {
@@ -835,6 +1182,7 @@ public final class TimingGraphService {
         public final boolean hasHardBlockInvolvement;
         public final BoundingBox boundingBox;
         public final Set<String> clockRegions;
+        public final int clockRegionSpan;
         public final Set<String> netNames;
         public final Set<String> cellNames;
         public final Set<String> endpointCellNames;
@@ -848,6 +1196,7 @@ public final class TimingGraphService {
             boolean hasHardBlockInvolvement,
             BoundingBox boundingBox,
             Set<String> clockRegions,
+            int clockRegionSpan,
             Set<String> netNames,
             Set<String> cellNames,
             Set<String> endpointCellNames,
@@ -860,6 +1209,7 @@ public final class TimingGraphService {
             this.hasHardBlockInvolvement = hasHardBlockInvolvement;
             this.boundingBox = boundingBox;
             this.clockRegions = Collections.unmodifiableSet(clockRegions);
+            this.clockRegionSpan = clockRegionSpan;
             this.netNames = Collections.unmodifiableSet(netNames);
             this.cellNames = Collections.unmodifiableSet(cellNames);
             this.endpointCellNames = Collections.unmodifiableSet(endpointCellNames);
@@ -876,6 +1226,11 @@ public final class TimingGraphService {
         public final boolean clockLike;
         public final int pathCount;
         public final double sinkClusterScore;
+        public final double hardBlockCrossingSeverity;
+        public final int clockRegionSpan;
+        public final double alternateRoutingRichness;
+        public final Set<String> routeTileKeys;
+        public final Set<String> routePipKeys;
 
         NetEvidence(
             String netName,
@@ -885,7 +1240,12 @@ public final class TimingGraphService {
             int directTileDistance,
             boolean clockLike,
             int pathCount,
-            double sinkClusterScore
+            double sinkClusterScore,
+            double hardBlockCrossingSeverity,
+            int clockRegionSpan,
+            double alternateRoutingRichness,
+            Set<String> routeTileKeys,
+            Set<String> routePipKeys
         ) {
             this.netName = netName;
             this.fanout = fanout;
@@ -895,6 +1255,11 @@ public final class TimingGraphService {
             this.clockLike = clockLike;
             this.pathCount = pathCount;
             this.sinkClusterScore = sinkClusterScore;
+            this.hardBlockCrossingSeverity = bounded(hardBlockCrossingSeverity);
+            this.clockRegionSpan = Math.max(0, clockRegionSpan);
+            this.alternateRoutingRichness = bounded(alternateRoutingRichness);
+            this.routeTileKeys = Collections.unmodifiableSet(routeTileKeys);
+            this.routePipKeys = Collections.unmodifiableSet(routePipKeys);
         }
     }
 
@@ -990,6 +1355,11 @@ public final class TimingGraphService {
         private final boolean hasHardBlockInvolvement;
         private final BoundingBox boundingBox;
         private final Set<String> clockRegions;
+        private final ClockRegionSpan clockRegionSpan;
+        private final double hardBlockCrossingSeverity;
+        private final double alternateRoutingRichness;
+        private final Set<String> routeTileKeys;
+        private final Set<String> routePipKeys;
 
         RouteEvidence(
             double detourRatio,
@@ -997,7 +1367,12 @@ public final class TimingGraphService {
             int directTileDistance,
             boolean hasHardBlockInvolvement,
             BoundingBox boundingBox,
-            Set<String> clockRegions
+            Set<String> clockRegions,
+            ClockRegionSpan clockRegionSpan,
+            double hardBlockCrossingSeverity,
+            double alternateRoutingRichness,
+            Set<String> routeTileKeys,
+            Set<String> routePipKeys
         ) {
             this.detourRatio = detourRatio;
             this.routedPathLength = routedPathLength;
@@ -1005,6 +1380,73 @@ public final class TimingGraphService {
             this.hasHardBlockInvolvement = hasHardBlockInvolvement;
             this.boundingBox = boundingBox;
             this.clockRegions = clockRegions;
+            this.clockRegionSpan = clockRegionSpan;
+            this.hardBlockCrossingSeverity = hardBlockCrossingSeverity;
+            this.alternateRoutingRichness = alternateRoutingRichness;
+            this.routeTileKeys = routeTileKeys;
+            this.routePipKeys = routePipKeys;
+        }
+    }
+
+    private static final class BranchStep {
+        private final Node upstreamNode;
+        private final PIP pip;
+
+        BranchStep(Node upstreamNode, PIP pip) {
+            this.upstreamNode = upstreamNode;
+            this.pip = pip;
+        }
+    }
+
+    private static final class BranchWalk {
+        private final List<PIP> pips;
+        private final List<Node> nodes;
+        private final int routedPathLength;
+
+        BranchWalk(List<PIP> pips, List<Node> nodes, int routedPathLength) {
+            this.pips = pips;
+            this.nodes = nodes;
+            this.routedPathLength = routedPathLength;
+        }
+    }
+
+    private static final class ClockRegionSpan {
+        private int minX = Integer.MAX_VALUE;
+        private int maxX = Integer.MIN_VALUE;
+        private int minY = Integer.MAX_VALUE;
+        private int maxY = Integer.MIN_VALUE;
+
+        private void include(ClockRegion clockRegion) {
+            if (clockRegion == null) {
+                return;
+            }
+            int x = clockRegion.getInstanceX();
+            int y = clockRegion.getInstanceY();
+            minX = Math.min(minX, x);
+            maxX = Math.max(maxX, x);
+            minY = Math.min(minY, y);
+            maxY = Math.max(maxY, y);
+        }
+
+        private void include(ClockRegionSpan other) {
+            if (other == null || !other.hasRegions()) {
+                return;
+            }
+            minX = Math.min(minX, other.minX);
+            maxX = Math.max(maxX, other.maxX);
+            minY = Math.min(minY, other.minY);
+            maxY = Math.max(maxY, other.maxY);
+        }
+
+        private boolean hasRegions() {
+            return minX <= maxX && minY <= maxY;
+        }
+
+        private int span() {
+            if (!hasRegions()) {
+                return 0;
+            }
+            return (maxX - minX) + (maxY - minY);
         }
     }
 }

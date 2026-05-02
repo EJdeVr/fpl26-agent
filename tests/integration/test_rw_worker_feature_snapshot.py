@@ -119,11 +119,11 @@ class RwWorkerFeatureSnapshotIntegrationTests(unittest.TestCase):
                             1.0 + first["net_delay_fraction_top20_mean"],
                         )
                         if dcp.name.startswith("vexriscv"):
-                            self.assertAlmostEqual(first["max_detour_ratio"], 1.1333333333333333)
-                            self.assertAlmostEqual(first["mean_detour_ratio_top10"], 1.0444444444444445)
+                            self.assertAlmostEqual(first["max_detour_ratio"], 1.588235294117647)
+                            self.assertAlmostEqual(first["mean_detour_ratio_top10"], 1.1535947712418302)
                         if dcp.name.startswith("amd_mini-isp"):
-                            self.assertAlmostEqual(first["max_detour_ratio"], 1.5)
-                            self.assertAlmostEqual(first["mean_detour_ratio_top10"], 1.1704545454545454)
+                            self.assertAlmostEqual(first["max_detour_ratio"], 3.0)
+                            self.assertAlmostEqual(first["mean_detour_ratio_top10"], 1.409090909090909)
                             self.assertGreater(first["block_endpoint_mix"].get("clb"), 0.0)
                             self.assertGreater(first["block_endpoint_mix"].get("bram"), 0.0)
                             self.assertAlmostEqual(sum(first["block_endpoint_mix"].values()), 1.0)

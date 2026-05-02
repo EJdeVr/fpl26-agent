@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+import json
 import unittest
 from pathlib import Path
+
+from fpl26_agent.types import FeatureSnapshot
 
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -81,13 +84,15 @@ class WorkerFeatureSourceTests(unittest.TestCase):
             / "TimingGraphService.java"
         ).read_text(encoding="utf-8")
 
-        self.assertIn("Map<Node, Node> upstreamByDownstream", timing_source)
-        self.assertIn("upstreamByDownstream.put(downstreamNode, upstreamNode)", timing_source)
+        self.assertIn("Map<Node, BranchStep> upstreamByDownstream", timing_source)
+        self.assertIn("upstreamByDownstream.put(", timing_source)
+        self.assertIn("new BranchStep(upstreamNode, pip)", timing_source)
         self.assertIn("Node currentNode = sinkNode", timing_source)
         self.assertIn(
             "currentNode.getTile().getManhattanDistance(upstreamNode.getTile())",
             timing_source,
         )
+        self.assertIn("BranchWalk branchWalk = routedBranchWalk", timing_source)
         self.assertIn("explicitBranchPinName(contestPath.netSourcePinNames, netIndex)", timing_source)
         self.assertIn("explicitBranchPinName(contestPath.netSinkPinNames, netIndex)", timing_source)
         self.assertIn("getConnectedNode()", timing_source)
@@ -164,13 +169,16 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         ).read_text(encoding="utf-8")
 
         self.assertIn("isHardBlockTile", timing_source)
-        self.assertIn("pathsWithHardBlockInvolvement", geometry_source)
-        self.assertIn("not a generic delay-heavy or IO-column score", geometry_source)
+        self.assertIn("hardBlockColumnCrossingSeverity", timing_source)
+        self.assertIn("hardBlockCrossingScore", geometry_source)
+        self.assertIn("evidence.hardBlockCrossingSeverity", geometry_source)
+        self.assertIn("Endpoint hard-block cells are counted by", geometry_source)
+        self.assertNotIn("isHardBlockCell", timing_source)
         self.assertNotIn("HPIO", timing_source)
         self.assertNotIn("HDIO", timing_source)
         self.assertNotIn("HRIO", timing_source)
 
-    def test_path_spread_source_uses_bounding_box_span_not_sequential_hop(self) -> None:
+    def test_path_spread_source_uses_selected_branch_bbox_not_whole_multisink_net(self) -> None:
         timing_source = (
             REPO_ROOT
             / "java"
@@ -197,8 +205,79 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         ).read_text(encoding="utf-8")
 
         self.assertIn("bbox.span()", timing_source)
+        self.assertIn("routedBranchWalk(net, sourceNode, sinkNode)", timing_source)
+        self.assertIn("route.boundingBox", timing_source)
         self.assertIn("path.pathSpreadTiles", geometry_source)
         self.assertNotIn("maxSequentialTileDistance", timing_source + geometry_source)
+        route_evidence_source = function_body(timing_source, "private static RouteEvidence routeEvidence")
+        self.assertNotIn("for (PIP pip : net.getPIPs())", route_evidence_source)
+
+    def test_clock_region_span_uses_coordinate_span_not_unique_region_count(self) -> None:
+        timing_source = (
+            REPO_ROOT
+            / "java"
+            / "rw_worker"
+            / "src"
+            / "main"
+            / "java"
+            / "com"
+            / "fpl26"
+            / "rw"
+            / "TimingGraphService.java"
+        ).read_text(encoding="utf-8")
+        geometry_source = (
+            REPO_ROOT
+            / "java"
+            / "rw_worker"
+            / "src"
+            / "main"
+            / "java"
+            / "com"
+            / "fpl26"
+            / "rw"
+            / "GeometryService.java"
+        ).read_text(encoding="utf-8")
+
+        self.assertIn("ClockRegionSpan", timing_source)
+        self.assertIn("clockRegion.getInstanceX()", timing_source)
+        self.assertIn("clockRegion.getInstanceY()", timing_source)
+        self.assertIn("(maxX - minX) + (maxY - minY)", timing_source)
+        self.assertIn("path.clockRegionSpan", geometry_source)
+        self.assertNotIn("path.clockRegions.size()", geometry_source)
+
+    def test_congestion_source_uses_branch_route_pressure_not_site_density_only(self) -> None:
+        geometry_source = (
+            REPO_ROOT
+            / "java"
+            / "rw_worker"
+            / "src"
+            / "main"
+            / "java"
+            / "com"
+            / "fpl26"
+            / "rw"
+            / "GeometryService.java"
+        ).read_text(encoding="utf-8")
+        timing_source = (
+            REPO_ROOT
+            / "java"
+            / "rw_worker"
+            / "src"
+            / "main"
+            / "java"
+            / "com"
+            / "fpl26"
+            / "rw"
+            / "TimingGraphService.java"
+        ).read_text(encoding="utf-8")
+
+        self.assertIn("routeTileKeys", timing_source)
+        self.assertIn("routePipKeys", timing_source)
+        self.assertIn("routePressureSummary", geometry_source)
+        self.assertIn("reuseFraction(evidence.routeTileKeys", geometry_source)
+        self.assertIn("reuseFraction(evidence.routePipKeys", geometry_source)
+        self.assertIn("0.10 * occupancyDensity", geometry_source)
+        self.assertNotIn("double congestion = fabricDensity(design, region);", geometry_source)
 
     def test_route_fragility_cutoff_is_config_backed(self) -> None:
         geometry_source = (
@@ -217,8 +296,63 @@ class WorkerFeatureSourceTests(unittest.TestCase):
 
         self.assertIn("routeFragilityDetourRatioMin", feature_source_text)
         self.assertIn("feature_extraction.route_fragility_detour_ratio_min", feature_source_text)
-        self.assertIn("evidence.detourRatio > detourRatioMin", geometry_source)
+        self.assertIn("detourRatioMin", geometry_source)
         self.assertNotIn("evidence.detourRatio > 1.0", geometry_source)
+
+    def test_route_fragility_source_is_not_detour_fraction_only(self) -> None:
+        geometry_source = (
+            REPO_ROOT
+            / "java"
+            / "rw_worker"
+            / "src"
+            / "main"
+            / "java"
+            / "com"
+            / "fpl26"
+            / "rw"
+            / "GeometryService.java"
+        ).read_text(encoding="utf-8")
+        timing_source = (
+            REPO_ROOT
+            / "java"
+            / "rw_worker"
+            / "src"
+            / "main"
+            / "java"
+            / "com"
+            / "fpl26"
+            / "rw"
+            / "TimingGraphService.java"
+        ).read_text(encoding="utf-8")
+
+        self.assertIn("alternateRoutingRichness", timing_source)
+        self.assertIn("routePressure.branchPressure(evidence)", geometry_source)
+        self.assertIn("lowAlternateRoutingComponent", geometry_source)
+        self.assertIn("clockRegionComponent", geometry_source)
+        self.assertIn("fanoutSharedPressure", geometry_source)
+        self.assertIn("evidence.hardBlockCrossingSeverity", geometry_source)
+        self.assertNotIn("int detoured = 0", geometry_source)
+        self.assertNotIn("detoured++", geometry_source)
+
+    def test_feature_snapshot_public_field_names_remain_unchanged(self) -> None:
+        schema = json.loads(
+            (REPO_ROOT / "schemas" / "feature_snapshot.schema.json").read_text(encoding="utf-8")
+        )
+
+        self.assertEqual(
+            set(schema["properties"]),
+            set(FeatureSnapshot.__dataclass_fields__),
+        )
+        for field_name in (
+            "congestion_score",
+            "route_fragility_score",
+            "hard_block_crossing_score",
+            "path_spread_tiles_mean",
+            "path_spread_tiles_max",
+            "clock_region_span_mean",
+        ):
+            self.assertIn(field_name, schema["properties"])
+            self.assertIn(field_name, FeatureSnapshot.__dataclass_fields__)
 
     def test_fanout_cluster_score_uses_sink_separability_not_path_fraction(self) -> None:
         timing_source = (
@@ -271,6 +405,21 @@ def feature_source() -> str:
         / "rw"
         / "FeatureService.java"
     ).read_text(encoding="utf-8")
+
+
+def function_body(source: str, signature: str) -> str:
+    start = source.index(signature)
+    brace = source.index("{", start)
+    depth = 0
+    for index in range(brace, len(source)):
+        char = source[index]
+        if char == "{":
+            depth += 1
+        elif char == "}":
+            depth -= 1
+            if depth == 0:
+                return source[start : index + 1]
+    raise AssertionError(f"Function body not found: {signature}")
 
 
 def sink_cluster_score(points: list[tuple[int, int]]) -> float:
