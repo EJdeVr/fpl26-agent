@@ -25,7 +25,8 @@ public final class GeometryService {
 
     public GeometrySummary summarizeGeometry(
         Design design,
-        TimingGraphService.CriticalPathSummary pathSummary
+        TimingGraphService.CriticalPathSummary pathSummary,
+        double routeFragilityDetourRatioMin
     ) {
         int siteInstCount = countSiteInsts(design);
         TimingGraphService.BoundingBox region = criticalRegion(pathSummary);
@@ -39,7 +40,7 @@ public final class GeometryService {
                     / (double) pathSummary.pathCount
             );
         double congestion = fabricDensity(design, region);
-        double routeFragility = routeFragility(pathSummary);
+        double routeFragility = routeFragility(pathSummary, routeFragilityDetourRatioMin);
         return new GeometrySummary(
             siteInstCount,
             spreadMean,
@@ -126,13 +127,16 @@ public final class GeometryService {
             || type.contains("URAM");
     }
 
-    private static double routeFragility(TimingGraphService.CriticalPathSummary pathSummary) {
+    private static double routeFragility(
+        TimingGraphService.CriticalPathSummary pathSummary,
+        double detourRatioMin
+    ) {
         if (pathSummary.netEvidence.isEmpty()) {
             return 0.0;
         }
         int detoured = 0;
         for (TimingGraphService.NetEvidence evidence : pathSummary.netEvidence) {
-            if (evidence.detourRatio > 1.0) {
+            if (evidence.detourRatio > detourRatioMin) {
                 detoured++;
             }
         }

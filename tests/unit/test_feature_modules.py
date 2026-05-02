@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import unittest
 
-from fpl26_agent.config import PolicyThresholds
+from fpl26_agent.config import DesignScaleThresholds, PolicyThresholds
 from fpl26_agent.features.baseline import bucket_design_scale, build_baseline_features
 from fpl26_agent.features.congestion import compute_congestion_features
 from fpl26_agent.features.detour import compute_detour_features
@@ -16,10 +16,12 @@ from fpl26_agent.types import DesignScale, FeatureSnapshot, Pathology
 
 class FeatureModuleTests(unittest.TestCase):
     def test_design_scale_bucketing(self) -> None:
-        self.assertEqual(bucket_design_scale(lut_count=1_000, ff_count=2_000), DesignScale.SMALL)
-        self.assertEqual(bucket_design_scale(lut_count=80_000, ff_count=80_000), DesignScale.MEDIUM)
-        self.assertEqual(bucket_design_scale(lut_count=250_000, ff_count=250_000), DesignScale.LARGE)
-        self.assertEqual(bucket_design_scale(lut_count=500_000, ff_count=500_000), DesignScale.HUGE)
+        scale = scale_thresholds()
+
+        self.assertEqual(bucket_design_scale(lut_count=1_000, ff_count=2_000, thresholds=scale), DesignScale.SMALL)
+        self.assertEqual(bucket_design_scale(lut_count=80_000, ff_count=80_000, thresholds=scale), DesignScale.MEDIUM)
+        self.assertEqual(bucket_design_scale(lut_count=250_000, ff_count=250_000, thresholds=scale), DesignScale.LARGE)
+        self.assertEqual(bucket_design_scale(lut_count=500_000, ff_count=500_000, thresholds=scale), DesignScale.HUGE)
 
     def test_baseline_features_use_worker_counts_and_contest_metrics(self) -> None:
         contest = _contest()
@@ -33,6 +35,7 @@ class FeatureModuleTests(unittest.TestCase):
                 "bram_count": 2,
                 "uram_count": 0,
             },
+            scale_thresholds=scale_thresholds(),
         )
 
         self.assertEqual(features.benchmark_id, "fixture")
@@ -180,6 +183,14 @@ def _thresholds() -> PolicyThresholds:
         weak_pathology_confidence_max=0.70,
         llm_action_score_margin_max=0.08,
         llm_disable_time_remaining_sec=600,
+    )
+
+
+def scale_thresholds() -> DesignScaleThresholds:
+    return DesignScaleThresholds(
+        small_lut_ff_max=50_000,
+        medium_lut_ff_max=200_000,
+        large_lut_ff_max=750_000,
     )
 
 

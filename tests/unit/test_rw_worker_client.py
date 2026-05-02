@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from fpl26_agent.config import FeatureExtractionConfig
+from fpl26_agent.config import DesignScaleThresholds, FeatureExtractionConfig
 from fpl26_agent.metrics.contest_clock import ContestCriticalPath
 from fpl26_agent.sessions.rw_worker_client import (
     PROTOCOL_VERSION,
@@ -93,6 +93,8 @@ class RwWorkerClientUnitTests(unittest.TestCase):
             critical_path_count=20,
             detour_top_n=10,
             high_fanout_min=100,
+            route_fragility_detour_ratio_min=1.1,
+            design_scale=DesignScaleThresholds(50_000, 200_000, 750_000),
         )
         with mock.patch.object(client, "_request") as request:
             request.return_value = type("Response", (), {"result": complete_feature_response()})()
@@ -101,6 +103,11 @@ class RwWorkerClientUnitTests(unittest.TestCase):
         params = request.call_args.kwargs["params"]
         self.assertEqual(params["feature_extraction"]["high_fanout_min"], 100)
         self.assertEqual(params["feature_extraction"]["critical_path_count"], 20)
+        self.assertEqual(params["feature_extraction"]["route_fragility_detour_ratio_min"], 1.1)
+        self.assertEqual(
+            params["feature_extraction"]["design_scale"]["medium_lut_ff_max"],
+            200_000,
+        )
         self.assertEqual(params["contest_critical_paths"][0]["path_index"], 1)
 
     def test_normalize_worker_path_returns_absolute_posix_string(self) -> None:

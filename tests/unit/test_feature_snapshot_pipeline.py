@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import unittest
 
-from fpl26_agent.config import PolicyThresholds
+from fpl26_agent.config import DesignScaleThresholds, FeatureExtractionConfig, PolicyThresholds
 from fpl26_agent.features.snapshot import build_feature_snapshot
 from fpl26_agent.metrics.contest_clock import ContestClockMetrics
 from fpl26_agent.metrics.hold_pulse import HoldPulseResult
@@ -33,6 +33,7 @@ class FeatureSnapshotPipelineTests(unittest.TestCase):
             contest=contest,
             fast_gate=fast_gate(),
             worker_features=worker,
+            feature_extraction=feature_extraction(),
             thresholds=thresholds(),
         )
 
@@ -50,6 +51,7 @@ class FeatureSnapshotPipelineTests(unittest.TestCase):
                 contest=contest(),
                 fast_gate=fast_gate(),
                 worker_features=worker,
+                feature_extraction=feature_extraction(),
                 thresholds=thresholds(),
             )
 
@@ -62,6 +64,7 @@ class FeatureSnapshotPipelineTests(unittest.TestCase):
                 contest=contest(),
                 fast_gate=fast_gate(),
                 worker_features=worker,
+                feature_extraction=feature_extraction(),
                 thresholds=thresholds(),
             )
 
@@ -74,6 +77,7 @@ class FeatureSnapshotPipelineTests(unittest.TestCase):
                 contest=contest(),
                 fast_gate=fast_gate(),
                 worker_features=worker,
+                feature_extraction=feature_extraction(),
                 thresholds=thresholds(),
             )
 
@@ -86,6 +90,7 @@ class FeatureSnapshotPipelineTests(unittest.TestCase):
                 contest=contest(),
                 fast_gate=fast_gate(),
                 worker_features=worker,
+                feature_extraction=feature_extraction(),
                 thresholds=thresholds(),
             )
 
@@ -95,6 +100,7 @@ class FeatureSnapshotPipelineTests(unittest.TestCase):
             contest=contest(),
             fast_gate=fast_gate(hold_wns_ns=None),
             worker_features=worker_feature_fixture(),
+            feature_extraction=feature_extraction(),
             thresholds=thresholds(),
         )
         self.assertIsNone(null_hold.hold_margin_min_ns)
@@ -105,6 +111,7 @@ class FeatureSnapshotPipelineTests(unittest.TestCase):
                 contest=contest(),
                 fast_gate=fast_gate(hold_wns_ns=float("nan")),
                 worker_features=worker_feature_fixture(),
+                feature_extraction=feature_extraction(),
                 thresholds=thresholds(),
             )
 
@@ -114,6 +121,7 @@ class FeatureSnapshotPipelineTests(unittest.TestCase):
             contest=contest(),
             fast_gate=fast_gate(),
             worker_features=worker_feature_fixture(lut_count=10, ff_count=20),
+            feature_extraction=feature_extraction(),
             thresholds=thresholds(),
         )
         second = build_feature_snapshot(
@@ -121,6 +129,7 @@ class FeatureSnapshotPipelineTests(unittest.TestCase):
             contest=contest(),
             fast_gate=fast_gate(),
             worker_features=worker_feature_fixture(lut_count=80_000, ff_count=80_000),
+            feature_extraction=feature_extraction(),
             thresholds=thresholds(),
         )
 
@@ -164,6 +173,20 @@ def thresholds() -> PolicyThresholds:
         weak_pathology_confidence_max=0.70,
         llm_action_score_margin_max=0.08,
         llm_disable_time_remaining_sec=600,
+    )
+
+
+def feature_extraction() -> FeatureExtractionConfig:
+    return FeatureExtractionConfig(
+        critical_path_count=20,
+        detour_top_n=10,
+        high_fanout_min=100,
+        route_fragility_detour_ratio_min=1.0,
+        design_scale=DesignScaleThresholds(
+            small_lut_ff_max=50_000,
+            medium_lut_ff_max=200_000,
+            large_lut_ff_max=750_000,
+        ),
     )
 
 

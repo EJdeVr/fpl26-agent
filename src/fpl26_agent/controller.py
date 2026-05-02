@@ -98,6 +98,7 @@ def run_baseline_harness(
             contest=contest_metrics,
             fast_gate=fast_gate,
             worker_features=worker_features,
+            feature_extraction=config.feature_extraction,
             thresholds=config.policy,
         )
 

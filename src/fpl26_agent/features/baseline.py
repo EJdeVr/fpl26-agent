@@ -4,6 +4,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
+from fpl26_agent.config import DesignScaleThresholds
 from fpl26_agent.metrics.contest_clock import ContestClockMetrics
 from fpl26_agent.types import DesignScale
 
@@ -20,13 +21,18 @@ class BaselineFeatures:
     contest: ContestClockMetrics
 
 
-def bucket_design_scale(*, lut_count: int, ff_count: int) -> DesignScale:
+def bucket_design_scale(
+    *,
+    lut_count: int,
+    ff_count: int,
+    thresholds: DesignScaleThresholds,
+) -> DesignScale:
     size = lut_count + ff_count
-    if size < 50_000:
+    if size < thresholds.small_lut_ff_max:
         return DesignScale.SMALL
-    if size < 200_000:
+    if size < thresholds.medium_lut_ff_max:
         return DesignScale.MEDIUM
-    if size < 750_000:
+    if size < thresholds.large_lut_ff_max:
         return DesignScale.LARGE
     return DesignScale.HUGE
 
@@ -36,12 +42,17 @@ def build_baseline_features(
     benchmark_id: str,
     contest: ContestClockMetrics,
     worker_features: Mapping[str, Any],
+    scale_thresholds: DesignScaleThresholds,
 ) -> BaselineFeatures:
     lut_count = _nonnegative_int(worker_features, "lut_count")
     ff_count = _nonnegative_int(worker_features, "ff_count")
     return BaselineFeatures(
         benchmark_id=benchmark_id,
-        design_scale=bucket_design_scale(lut_count=lut_count, ff_count=ff_count),
+        design_scale=bucket_design_scale(
+            lut_count=lut_count,
+            ff_count=ff_count,
+            thresholds=scale_thresholds,
+        ),
         lut_count=lut_count,
         ff_count=ff_count,
         dsp_count=_nonnegative_int(worker_features, "dsp_count"),

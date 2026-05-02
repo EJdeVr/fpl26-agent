@@ -200,6 +200,26 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("path.pathSpreadTiles", geometry_source)
         self.assertNotIn("maxSequentialTileDistance", timing_source + geometry_source)
 
+    def test_route_fragility_cutoff_is_config_backed(self) -> None:
+        geometry_source = (
+            REPO_ROOT
+            / "java"
+            / "rw_worker"
+            / "src"
+            / "main"
+            / "java"
+            / "com"
+            / "fpl26"
+            / "rw"
+            / "GeometryService.java"
+        ).read_text(encoding="utf-8")
+        feature_source_text = feature_source()
+
+        self.assertIn("routeFragilityDetourRatioMin", feature_source_text)
+        self.assertIn("feature_extraction.route_fragility_detour_ratio_min", feature_source_text)
+        self.assertIn("evidence.detourRatio > detourRatioMin", geometry_source)
+        self.assertNotIn("evidence.detourRatio > 1.0", geometry_source)
+
     def test_fanout_cluster_score_uses_sink_separability_not_path_fraction(self) -> None:
         timing_source = (
             REPO_ROOT

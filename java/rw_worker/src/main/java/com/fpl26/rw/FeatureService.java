@@ -51,7 +51,11 @@ public final class FeatureService {
                 contestPaths
             );
         GeometryService.GeometrySummary geometrySummary =
-            geometryService.summarizeGeometry(design, pathSummary);
+            geometryService.summarizeGeometry(
+                design,
+                pathSummary,
+                featureConfig.routeFragilityDetourRatioMin
+            );
         EndpointMix endpointMix = endpointMix(pathSummary);
         return new FeatureResponse(
             checkpointPath.toString(),
@@ -199,6 +203,10 @@ public final class FeatureService {
         int criticalPathCount = JsonSupport.requiredIntField(featureJson, "critical_path_count");
         int detourTopN = JsonSupport.requiredIntField(featureJson, "detour_top_n");
         int highFanoutMin = JsonSupport.requiredIntField(featureJson, "high_fanout_min");
+        double routeFragilityDetourRatioMin = JsonSupport.requiredDoubleField(
+            featureJson,
+            "route_fragility_detour_ratio_min"
+        );
         if (criticalPathCount <= 0) {
             throw new IllegalArgumentException("feature_extraction.critical_path_count must be positive");
         }
@@ -208,7 +216,17 @@ public final class FeatureService {
         if (highFanoutMin < 0) {
             throw new IllegalArgumentException("feature_extraction.high_fanout_min must be non-negative");
         }
-        return new FeatureExtractionConfig(criticalPathCount, detourTopN, highFanoutMin);
+        if (!Double.isFinite(routeFragilityDetourRatioMin) || routeFragilityDetourRatioMin < 1.0) {
+            throw new IllegalArgumentException(
+                "feature_extraction.route_fragility_detour_ratio_min must be finite and >= 1.0"
+            );
+        }
+        return new FeatureExtractionConfig(
+            criticalPathCount,
+            detourTopN,
+            highFanoutMin,
+            routeFragilityDetourRatioMin
+        );
     }
 
     private static long requiredLongField(String json, String fieldName) {
@@ -276,15 +294,18 @@ public final class FeatureService {
         private final int criticalPathCount;
         private final int detourTopN;
         private final int highFanoutMin;
+        private final double routeFragilityDetourRatioMin;
 
         private FeatureExtractionConfig(
             int criticalPathCount,
             int detourTopN,
-            int highFanoutMin
+            int highFanoutMin,
+            double routeFragilityDetourRatioMin
         ) {
             this.criticalPathCount = criticalPathCount;
             this.detourTopN = detourTopN;
             this.highFanoutMin = highFanoutMin;
+            this.routeFragilityDetourRatioMin = routeFragilityDetourRatioMin;
         }
     }
 

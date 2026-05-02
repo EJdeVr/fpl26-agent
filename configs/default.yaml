@@ -27,6 +27,11 @@ feature_extraction:
   critical_path_count: 20
   detour_top_n: 10
   high_fanout_min: 100
+  route_fragility_detour_ratio_min: 1.0
+  design_scale:
+    small_lut_ff_max: 50000
+    medium_lut_ff_max: 200000
+    large_lut_ff_max: 750000
 
 policy:
   shared_net_count_top20_min: 3

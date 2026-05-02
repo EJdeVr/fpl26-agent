@@ -6,7 +6,7 @@ from typing import Any
 
 from jsonschema import Draft202012Validator
 
-from fpl26_agent.config import PolicyThresholds, repo_root
+from fpl26_agent.config import FeatureExtractionConfig, PolicyThresholds, repo_root
 from fpl26_agent.features.baseline import build_baseline_features
 from fpl26_agent.features.pathology_classifier import with_classification
 from fpl26_agent.metrics.contest_clock import ContestClockMetrics
@@ -23,6 +23,7 @@ def build_feature_snapshot(
     contest: ContestClockMetrics,
     fast_gate: FastGateResult,
     worker_features: Mapping[str, Any],
+    feature_extraction: FeatureExtractionConfig,
     thresholds: PolicyThresholds,
     validate_schema: bool = True,
 ) -> FeatureSnapshot:
@@ -39,6 +40,7 @@ def build_feature_snapshot(
         benchmark_id=benchmark_id,
         contest=contest,
         worker_features=worker_features,
+        scale_thresholds=feature_extraction.design_scale,
     )
     snapshot = FeatureSnapshot(
         benchmark_id=baseline.benchmark_id,

@@ -79,6 +79,7 @@ class RwWorkerFeatureSnapshotIntegrationTests(unittest.TestCase):
                             contest=contest(),
                             fast_gate=fast_gate(),
                             worker_features=first,
+                            feature_extraction=load_config().feature_extraction,
                             thresholds=load_config().policy,
                         )
                         second_snapshot = build_feature_snapshot(
@@ -86,6 +87,7 @@ class RwWorkerFeatureSnapshotIntegrationTests(unittest.TestCase):
                             contest=contest(),
                             fast_gate=fast_gate(),
                             worker_features=second,
+                            feature_extraction=load_config().feature_extraction,
                             thresholds=load_config().policy,
                         )
 

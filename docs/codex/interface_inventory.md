@@ -153,7 +153,7 @@ Relative paths in `configs/default.yaml` are resolved against the repository roo
 `configs/default.yaml` now contains the complete `policy.*` threshold block with the P3-required defaults. `src/fpl26_agent/config.py` exposes it as `PolicyThresholds` on `AgentConfig.policy`; missing keys fail config loading instead of receiving hidden code defaults. `PolicyThresholds.to_dict()` is the loggable active-threshold representation for later run-record wiring.
 
 ### P3 QA hardening feature-extraction threshold contract
-`configs/default.yaml` now also contains `feature_extraction.critical_path_count`, `feature_extraction.detour_top_n`, and `feature_extraction.high_fanout_min`. `src/fpl26_agent/config.py` exposes them as `FeatureExtractionConfig` on `AgentConfig.feature_extraction`; missing keys fail config loading. CLI startup logs `feature_extraction=<json>` so the active worker extractor bounds and high-fanout threshold are visible beside policy thresholds.
+`configs/default.yaml` now also contains `feature_extraction.critical_path_count`, `feature_extraction.detour_top_n`, `feature_extraction.high_fanout_min`, `feature_extraction.route_fragility_detour_ratio_min`, and `feature_extraction.design_scale.{small_lut_ff_max,medium_lut_ff_max,large_lut_ff_max}`. `src/fpl26_agent/config.py` exposes them as `FeatureExtractionConfig` on `AgentConfig.feature_extraction`; missing keys fail config loading. CLI startup logs `feature_extraction=<json>` so the active worker extractor bounds, design-scale buckets, route-fragility cutoff, and high-fanout threshold are visible beside policy thresholds.
 
 ### High-risk config drift
 - hidden thresholds in code
@@ -226,7 +226,7 @@ P3 active-threshold logging:
 - `hold_margin_min_ns` is nullable in the schema and dataclass until a later P3 seam wires a cheap authoritative Vivado-side source; `null` means unavailable, not hold-clean.
 
 ### P3 seam 3 concrete feature helper contract
-- `features/baseline.py` owns resource-count packaging and the concrete design-scale bucketing policy: `small < 50k`, `medium < 200k`, `large < 750k`, and `huge >= 750k`, where size is `lut_count + ff_count`.
+- `features/baseline.py` owns resource-count packaging and config-governed design-scale bucketing using `feature_extraction.design_scale`; the default thresholds preserve `small < 50k`, `medium < 200k`, `large < 750k`, and `huge >= 750k`, where size is `lut_count + ff_count`.
 - `features/path_signature.py` owns delay-fraction means and repeated critical net/cell counts from already-normalized path records.
 - `features/fanout.py` owns hot-net counting and cluster-score averaging from already-normalized net records. Worker-side `fanout_cluster_score` now means physical sink-cluster separability for critical high-fanout non-clock nets, not the fraction of top paths containing the hottest net.
 - `features/detour.py` owns detour ratios from explicit ratios or actual/ideal path lengths.
@@ -383,7 +383,7 @@ P2 seam 4 Java service shells, superseded where noted by P3:
 The Java server must write protocol responses to stdout only. Diagnostics belong on stderr so the Python client can treat stdout as the bounded transport stream. Rich feature extraction, real edit planning, and geometry ranking remain outside Phase 2.
 
 P3 seam 2 admitted feature method:
-- `get_feature_snapshot` with nested `checkpoint` object (`path`, `byte_count`, `sha256`), nested `feature_extraction` object (`critical_path_count`, `detour_top_n`, `high_fanout_min`), and `contest_critical_paths` array from Vivado returns a worker-side feature subset from the requested checkpoint through the existing stdio JSON transport.
+- `get_feature_snapshot` with nested `checkpoint` object (`path`, `byte_count`, `sha256`), nested `feature_extraction` object (`critical_path_count`, `detour_top_n`, `high_fanout_min`, `route_fragility_detour_ratio_min`, and logged Python-side `design_scale` thresholds), and `contest_critical_paths` array from Vivado returns a worker-side feature subset from the requested checkpoint through the existing stdio JSON transport.
 - The approved `RwWorkerServer.java` change is limited to constructing the P3 feature services and dispatching `get_feature_snapshot`; the transport shape and checkpoint methods are unchanged.
 - Python `RWWorkerClient.get_feature_snapshot(...)` validates required fields, schema version, path, byte count, and SHA-256 before returning the response.
 - `FeatureResponse` now mirrors the worker-side support subset rather than the full `FeatureSnapshot`: checkpoint identity, resource counts, cell/net/site-inst counts, `critical_path_count`/`critical_path_source`, fanout/path-signature support fields, detour/spread/congestion/fragility proxies, and endpoint block mix. Endpoint mix uses the schema-compatible keys `clb`, `dsp`, `bram`, and `uram`; the old `lut` key is retired.

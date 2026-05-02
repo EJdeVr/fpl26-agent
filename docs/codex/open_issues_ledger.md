@@ -19,9 +19,9 @@ This file tracks unresolved design questions and decision points that are known 
 | O04 | phase-owned | P4 | Exact logical-netlist fingerprint extraction method is not fixed. | Physical-only equivalence depends on a stable exact hash/fingerprint. | `interface_inventory.md`, `invariants_checklist.md` |
 | O05 | phase-owned | P6 | Exact recipe-certificate format for clustered replication and future topology-changing actions is not fixed. | Promotion cannot trust topology-changing recipes without a validated certificate shape. | `interface_inventory.md`, schema or certificate doc |
 | O06 | resolved | P0 | Benchmark input/output/artifact directory convention is fixed for Phase 0: original public DCPs live under `C:\THESIS\fpl26-benchmarks\Input\`; mutable outputs belong under `C:\THESIS\fpl26-benchmarks\Output\`; scratch checkpoints belong under `C:\THESIS\fpl26-benchmarks\Scratch\`. | Prevents accidental mutation of original benchmarks and affects smoke/setup documentation. | `AGENTS.md`, `docs/setup/phase0_windows.md`, `benchmarks/public/manifest.yaml` |
-| O07 | open | P0 | Naming convention for future phase briefs and handoff files is not fixed. | AGENTS refers to them, but the user explicitly asked not to create them yet. | repo-memory convention note later |
+| O07 | open | P0 | Handoff file naming convention is not fixed. Phase briefs are human-authored and must not be created or filled by Codex. | Prevents agents from inventing scope docs or inconsistent handoff names during implementation. | repo-memory convention note later |
 | O08 | open | P1/P4 | Exact structure and destination of run logs, equivalence artifacts, and qualification artifacts are not fixed. | Logging and artifact paths should stabilize before too much code accumulates around them. | `interface_inventory.md` or setup doc |
-| O09 | resolved | P3 | Exact design-scale bucketing policy is fixed in P3 seam 3 as `small < 50k`, `medium < 200k`, `large < 750k`, and `huge >= 750k` using `lut_count + ff_count`. | Action admission and conservatism depend on scale. | `features/baseline.py`, `interface_inventory.md` |
+| O09 | resolved | P3 | Exact design-scale bucketing policy is config-governed in P3: defaults preserve `small < 50k`, `medium < 200k`, `large < 750k`, and `huge >= 750k` using `lut_count + ff_count`, with thresholds exposed under `feature_extraction.design_scale`. | Action admission and conservatism depend on scale. | `features/baseline.py`, `config.py`, `interface_inventory.md` |
 | O10 | phase-owned | P5/P10 | Exact preset naming and grouping for physopt, route directives, and specialist wrappers are not yet fixed. | Action IDs, config presets, Tcl wrappers, and tests must align. | `configs/action_presets.yaml`, `interface_inventory.md` |
 | O11 | resolved | P0/P1 | Phase 0 support tooling scope now includes git hygiene, benchmark manifest/provenance, setup notes, source caveats, and lightweight PowerShell checks. | Could affect whether environment smoke scripts or setup notes are added next. | `tools/phase0/`, `docs/setup/phase0_windows.md` |
 | O12 | open | P8/P9 | Exact deterministic-confidence metric used to decide whether the LLM may arbitrate is not yet fixed. | LLM restraint depends on a concrete and testable gate. | config + policy docs |
@@ -30,7 +30,7 @@ This file tracks unresolved design questions and decision points that are known 
 | O15 | resolved | P2 | P2 worker-side service shells exist now for feature, edit, and geometry surfaces, but only as explicit placeholders. | Prevents later phases from redesigning the Java surface while avoiding Phase 3/recipe leakage. | `interface_inventory.md`, Java service shell tests |
 | O16 | resolved | P3 | P3 seam 1 fixed `FeatureSnapshot.block_endpoint_mix` as a compact numeric JSON object and made `hold_margin_min_ns` nullable until a later P3 seam wires an authoritative cheap source. | Prevents schema consumers from treating unavailable hold margin as signoff evidence or inventing endpoint-mix shapes. | `interface_inventory.md`, `schemas/feature_snapshot.schema.json` |
 | O17 | resolved | P3 | P3 seam 2 fixed `FeatureResponse` as a worker-side subset rather than a full `FeatureSnapshot` mirror. | Keeps authoritative Vivado contest timing and Python snapshot assembly out of the Java worker while proving real feature transport. | `interface_inventory.md`, worker feature tests |
-| O18 | resolved | P3 | P3 QA hardening replaced whole-design synthetic worker feature proxies with RapidWright timing-path, routed-detour, critical-object, critical-geometry, and fabric/site evidence. | P3 feature semantics require support data to come from real extractors while keeping Vivado as signoff truth. | `TimingGraphService.java`, `GeometryService.java`, `interface_inventory.md`, worker feature tests |
+| O18 | resolved | P3 | P3 QA hardening replaced whole-design synthetic worker feature proxies with Vivado contest critical-path identity, aligned explicit per-net branch pins, RapidWright critical-object evidence, official contest-style node-chain branch detour, critical-geometry, endpoint-only resource mix, and fabric/site support evidence. | P3 feature semantics require contest-clock path populations to come from Vivado and support data to come from real extractors while keeping Vivado as signoff truth. Detour must not use global pin-list order, compacted/shifted branch fields, whole routing-tree PIP count, shortest hop count, corridor fallback, or an arbitrary sink, and endpoint mix must not count interior path cells. | `contest_clock.tcl`, `TimingGraphService.java`, `GeometryService.java`, `interface_inventory.md`, worker feature tests, live Vivado smoke |
 
 ## Blockers to avoid settling implicitly
 The following should not be “decided” by whichever implementation happens first:
@@ -40,12 +40,12 @@ The following should not be “decided” by whichever implementation happens fi
 - the logical fingerprint method for physical-only equivalence
 - the topology-changing certificate format
 - benchmark directory conventions are resolved for Phase 0; revisit only if contest integration requires a different runtime entry shape
-- phase brief and handoff naming conventions
+- handoff naming conventions
 
 If work touches one of those seams, stop and record the decision explicitly in the appropriate repo-memory artifact.
 
 ## What is intentionally absent right now
-Because the user explicitly requested no per-phase implementation briefs yet, this ledger does not reference any phase-brief files that do not exist. It also does not contain handoff notes, because those are created during actual work.
+Phase briefs are human-authored scope controls. This ledger does not contain handoff notes, because those are created during actual work.
 
 ## Update rules
 Update this ledger when:

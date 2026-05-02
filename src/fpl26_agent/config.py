@@ -37,16 +37,34 @@ class RwWorkerConfig:
 
 
 @dataclass(frozen=True)
+class DesignScaleThresholds:
+    small_lut_ff_max: int
+    medium_lut_ff_max: int
+    large_lut_ff_max: int
+
+    def to_dict(self) -> dict[str, int]:
+        return {
+            "small_lut_ff_max": self.small_lut_ff_max,
+            "medium_lut_ff_max": self.medium_lut_ff_max,
+            "large_lut_ff_max": self.large_lut_ff_max,
+        }
+
+
+@dataclass(frozen=True)
 class FeatureExtractionConfig:
     critical_path_count: int
     detour_top_n: int
     high_fanout_min: int
+    route_fragility_detour_ratio_min: float
+    design_scale: DesignScaleThresholds
 
-    def to_dict(self) -> dict[str, int]:
+    def to_dict(self) -> dict[str, int | float | dict[str, int]]:
         return {
             "critical_path_count": self.critical_path_count,
             "detour_top_n": self.detour_top_n,
             "high_fanout_min": self.high_fanout_min,
+            "route_fragility_detour_ratio_min": self.route_fragility_detour_ratio_min,
+            "design_scale": self.design_scale.to_dict(),
         }
 
 
@@ -126,8 +144,10 @@ def load_config(config_path: str | Path | None = None) -> AgentConfig:
     vivado_raw = _require_mapping(raw, "vivado")
     rw_worker_raw = _require_mapping(raw, "rw_worker")
     feature_extraction_raw = _require_mapping(raw, "feature_extraction")
+    design_scale_raw = _require_mapping(feature_extraction_raw, "design_scale")
     policy_raw = _require_mapping(raw, "policy")
     logging_raw = _require_mapping(raw, "logging")
+    design_scale = _design_scale_thresholds(design_scale_raw)
 
     return AgentConfig(
         schema_version=schema_version,
@@ -160,6 +180,12 @@ def load_config(config_path: str | Path | None = None) -> AgentConfig:
             high_fanout_min=_require_nonnegative_int(
                 feature_extraction_raw, "high_fanout_min"
             ),
+            route_fragility_detour_ratio_min=_require_minimum_number(
+                feature_extraction_raw,
+                "route_fragility_detour_ratio_min",
+                minimum=1.0,
+            ),
+            design_scale=design_scale,
         ),
         policy=PolicyThresholds(
             shared_net_count_top20_min=_require_nonnegative_int(
@@ -292,6 +318,29 @@ def _require_number(mapping: Mapping[str, Any], key: str) -> float:
     if not isinstance(value, (int, float)) or isinstance(value, bool):
         raise ValueError(f"Config key '{key}' must be a number")
     return float(value)
+
+
+def _require_minimum_number(mapping: Mapping[str, Any], key: str, *, minimum: float) -> float:
+    value = _require_number(mapping, key)
+    if value < minimum:
+        raise ValueError(f"Config key '{key}' must be >= {minimum}")
+    return value
+
+
+def _design_scale_thresholds(mapping: Mapping[str, Any]) -> DesignScaleThresholds:
+    small = _require_positive_int(mapping, "small_lut_ff_max")
+    medium = _require_positive_int(mapping, "medium_lut_ff_max")
+    large = _require_positive_int(mapping, "large_lut_ff_max")
+    if not small < medium < large:
+        raise ValueError(
+            "Config feature_extraction.design_scale thresholds must satisfy "
+            "small_lut_ff_max < medium_lut_ff_max < large_lut_ff_max"
+        )
+    return DesignScaleThresholds(
+        small_lut_ff_max=small,
+        medium_lut_ff_max=medium,
+        large_lut_ff_max=large,
+    )
 
 
 def _require_bool(mapping: Mapping[str, Any], key: str) -> bool:
