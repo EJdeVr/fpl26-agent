@@ -262,8 +262,15 @@ def build_logical_fingerprint(
     safe_label = _safe_label(label)
     source_edif_path = evidence_dir / f"{safe_label}.logical.edn"
     canonical_edif_path = evidence_dir / f"{safe_label}.logical.canonical.edn"
-    vivado_session.write_logical_edif(checkpoint_path, source_edif_path)
-    if not source_edif_path.exists():
+    _remove_existing_fingerprint_artifact(source_edif_path)
+    _remove_existing_fingerprint_artifact(canonical_edif_path)
+    try:
+        vivado_session.write_logical_edif(checkpoint_path, source_edif_path)
+    except Exception as exc:
+        raise LogicalFingerprintError(
+            f"Vivado logical EDIF export failed for {checkpoint_path}"
+        ) from exc
+    if not source_edif_path.is_file():
         raise LogicalFingerprintError(
             f"Vivado did not create logical EDIF artifact {source_edif_path}"
         )
@@ -281,6 +288,15 @@ def build_logical_fingerprint(
         canonical_byte_count=len(canonical.encode("utf-8")),
         canonical_token_count=len(canonical.splitlines()),
     )
+
+
+def _remove_existing_fingerprint_artifact(path: Path) -> None:
+    try:
+        path.unlink(missing_ok=True)
+    except OSError as exc:
+        raise LogicalFingerprintError(
+            f"Could not remove stale logical fingerprint artifact {path}"
+        ) from exc
 
 
 def canonicalize_edif_text(text: str) -> str:

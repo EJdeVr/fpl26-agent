@@ -120,15 +120,65 @@ class VivadoSession:
         checkpoint = Path(checkpoint_path)
         edif = Path(edif_path)
         edif.parent.mkdir(parents=True, exist_ok=True)
+        checkpoint_word = tcl_word(checkpoint)
+        edif_word = tcl_word(edif)
         script = "\n".join(
             [
+                "set fpl26_logical_edif_status ok",
+                "set fpl26_logical_edif_step complete",
+                "set fpl26_logical_edif_message {}",
                 "if {![catch {current_design} fpl26_current_design] "
-                '&& [string length $fpl26_current_design] > 0} { close_design }',
-                f"open_checkpoint {tcl_word(checkpoint)}",
-                f"write_edif -force -security_mode all {tcl_word(edif)}",
+                "&& [string length $fpl26_current_design] > 0} {",
+                "  if {[catch {close_design} fpl26_logical_edif_message]} {",
+                "    set fpl26_logical_edif_status error",
+                "    set fpl26_logical_edif_step close_design",
+                "  }",
+                "}",
+                'if {$fpl26_logical_edif_status eq "ok"} {',
+                f"  if {{[catch {{open_checkpoint {checkpoint_word}}} "
+                "fpl26_logical_edif_message]} {",
+                "    set fpl26_logical_edif_status error",
+                "    set fpl26_logical_edif_step open_checkpoint",
+                "  }",
+                "}",
+                'if {$fpl26_logical_edif_status eq "ok"} {',
+                f"  if {{[catch {{write_edif -force -security_mode all {edif_word}}} "
+                "fpl26_logical_edif_message]} {",
+                "    set fpl26_logical_edif_status error",
+                "    set fpl26_logical_edif_step write_edif",
+                "  }",
+                "}",
+                'if {$fpl26_logical_edif_status eq "ok"} {',
+                (
+                    "  puts \"FPL26_LOGICAL_EDIF schema_version=1 "
+                    f"status=ok step=complete checkpoint={checkpoint_word} edif={edif_word}\""
+                ),
+                "} else {",
+                (
+                    "  puts \"FPL26_LOGICAL_EDIF_ERROR schema_version=1 "
+                    "status=error step=$fpl26_logical_edif_step "
+                    "message=[string map {\\n { } \\r { }} $fpl26_logical_edif_message]\""
+                ),
+                "}",
             ]
         )
-        return self.run_tcl(script)
+        result = self.run_tcl(script)
+        output_lines = result.stdout.splitlines()
+        error_line = next(
+            (line for line in output_lines if line.startswith("FPL26_LOGICAL_EDIF_ERROR")),
+            None,
+        )
+        if error_line is not None:
+            raise VivadoSessionError(f"Vivado logical EDIF export failed: {error_line}")
+        success = any(
+            line.startswith("FPL26_LOGICAL_EDIF schema_version=1 status=ok")
+            for line in output_lines
+        )
+        if not success:
+            raise VivadoSessionError(
+                "Vivado logical EDIF export did not emit a success record"
+            )
+        return result
 
     def query_contest_clock(self, clock_name: str) -> ContestClockMetrics:
         script = "\n".join(

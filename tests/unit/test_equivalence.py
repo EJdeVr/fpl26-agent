@@ -14,6 +14,8 @@ from fpl26_agent.types import (
     EquivalenceResult,
 )
 from fpl26_agent.validation.equivalence import (
+    LogicalFingerprintError,
+    build_logical_fingerprint,
     canonicalize_edif_text,
     certificate_required,
     compare_exact_logical_hash,
@@ -41,6 +43,24 @@ class FakeVivadoEdifSession:
             encoding="utf-8",
             newline="\n",
         )
+
+
+class FailingVivadoEdifSession:
+    def write_logical_edif(
+        self,
+        checkpoint_path: str | Path,
+        edif_path: str | Path,
+    ) -> None:
+        raise RuntimeError("export failed")
+
+
+class SilentVivadoEdifSession:
+    def write_logical_edif(
+        self,
+        checkpoint_path: str | Path,
+        edif_path: str | Path,
+    ) -> None:
+        return None
 
 
 @contextmanager
@@ -220,6 +240,44 @@ class LogicalFingerprintTests(unittest.TestCase):
                 EquivalenceReasonCode.LOGICAL_FINGERPRINT_FAILED,
             )
             self.assertTrue(Path(result.artifact_path or "").exists())
+
+    def test_stale_edif_artifacts_are_not_reused_when_exporter_fails(self) -> None:
+        with repo_temp_dir() as tmp:
+            root = Path(tmp)
+            raw = root / "candidate_before.logical.edn"
+            canonical = root / "candidate_before.logical.canonical.edn"
+            raw.write_text("(edif stale)", encoding="utf-8")
+            canonical.write_text("(edif stale)", encoding="utf-8")
+
+            with self.assertRaises(LogicalFingerprintError):
+                build_logical_fingerprint(
+                    vivado_session=FailingVivadoEdifSession(),
+                    checkpoint_path=root / "official_output.dcp",
+                    artifact_dir=root,
+                    label="candidate_before",
+                )
+
+            self.assertFalse(raw.exists())
+            self.assertFalse(canonical.exists())
+
+    def test_stale_edif_artifacts_are_not_reused_when_exporter_writes_nothing(self) -> None:
+        with repo_temp_dir() as tmp:
+            root = Path(tmp)
+            raw = root / "candidate_after.logical.edn"
+            canonical = root / "candidate_after.logical.canonical.edn"
+            raw.write_text("(edif stale)", encoding="utf-8")
+            canonical.write_text("(edif stale)", encoding="utf-8")
+
+            with self.assertRaises(LogicalFingerprintError):
+                build_logical_fingerprint(
+                    vivado_session=SilentVivadoEdifSession(),
+                    checkpoint_path=root / "scratch_1.dcp",
+                    artifact_dir=root,
+                    label="candidate_after",
+                )
+
+            self.assertFalse(raw.exists())
+            self.assertFalse(canonical.exists())
 
     def test_recipe_certificate_mode_fails_closed_when_missing(self) -> None:
         with repo_temp_dir() as tmp:
