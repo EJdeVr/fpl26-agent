@@ -13,7 +13,7 @@ class FeatureSnapshotDeterminismGoldenTests(unittest.TestCase):
     def test_high_fanout_snapshot_serializes_repeatably(self) -> None:
         snapshot = with_classification(
             _snapshot(
-                shared_net_count_top20=5,
+                shared_net_count_top20=12,
                 fanout_hot_net_count=3,
                 fanout_cluster_score=0.8,
             ),
@@ -29,7 +29,7 @@ class FeatureSnapshotDeterminismGoldenTests(unittest.TestCase):
     def test_detour_heavy_snapshot_classifies_repeatably(self) -> None:
         snapshot = with_classification(
             _snapshot(
-                max_detour_ratio=2.6,
+                max_detour_ratio=2.8,
                 mean_detour_ratio_top10=2.2,
             ),
             _thresholds(),
@@ -44,11 +44,11 @@ class FeatureSnapshotDeterminismGoldenTests(unittest.TestCase):
 
 def _thresholds() -> PolicyThresholds:
     return PolicyThresholds(
-        shared_net_count_top20_min=3,
-        fanout_cluster_score_min=0.65,
-        routing_dominated_net_delay_fraction_min=0.65,
-        detour_ratio_min=2.0,
-        moderate_spread_tiles_mean_max=60,
+        shared_net_count_top20_min=10,
+        fanout_cluster_score_min=0.40,
+        routing_dominated_net_delay_fraction_min=0.80,
+        detour_ratio_min=2.5,
+        moderate_spread_tiles_mean_max=150,
         near_zero_wns_abs_ns_max=0.05,
         strong_hold_margin_ns_min=0.15,
         weak_pathology_confidence_max=0.70,

@@ -47,10 +47,20 @@ def main() -> int:
     records: list[dict[str, Any]] = []
     summary_rows: list[dict[str, Any]] = []
     fast_gate_cache: dict[tuple[int, str], FastGateResult] = {}
-    dcp_paths = discover_dcps(args.benchmarks_root.resolve(), args.filter, args.max_dcps)
+    dcp_paths, skipped_dcp_paths = discover_dcps(
+        args.benchmarks_root.resolve(),
+        args.filter,
+        args.max_dcps,
+        include_output_dcps=args.include_output_dcps,
+    )
     print(f"Repo root: {REPO_ROOT}")
     print(f"Benchmark root: {args.benchmarks_root.resolve()}")
     print(f"DCP count: {len(dcp_paths)}")
+    if skipped_dcp_paths:
+        print(
+            "Skipped generated Output/Scratch DCPs: "
+            f"{len(skipped_dcp_paths)} (use --include-output-dcps to include them)"
+        )
     print(f"JSONL output: {jsonl_path}")
     print(f"Summary output: {summary_path}")
     if not dcp_paths:
@@ -192,6 +202,14 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--filter", default=None, help="Substring filter applied to absolute DCP paths.")
     parser.add_argument("--max-dcps", type=int, default=None, help="Bounded smoke mode: process at most N DCPs.")
     parser.add_argument(
+        "--include-output-dcps",
+        action="store_true",
+        help=(
+            "Include DCPs under benchmark Output/Scratch directories. "
+            "By default, generated optimizer outputs are skipped so public input benchmarks are not double counted."
+        ),
+    )
+    parser.add_argument(
         "--rw-request-timeout-sec",
         type=int,
         default=600,
@@ -215,17 +233,45 @@ def parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
-def discover_dcps(root: Path, path_filter: str | None, max_dcps: int | None) -> list[Path]:
+def discover_dcps(
+    root: Path,
+    path_filter: str | None,
+    max_dcps: int | None,
+    *,
+    include_output_dcps: bool = False,
+) -> tuple[list[Path], list[Path]]:
     if not root.is_dir():
         raise FileNotFoundError(f"Benchmark root not found: {root}")
-    paths = sorted(path.resolve() for path in root.rglob("*.dcp") if path.is_file())
+    all_paths = sorted(path.resolve() for path in root.rglob("*.dcp") if path.is_file())
+    skipped_paths: list[Path] = []
+    if include_output_dcps:
+        paths = all_paths
+    else:
+        paths = []
+        for path in all_paths:
+            if is_generated_benchmark_dcp(path, root):
+                skipped_paths.append(path)
+            else:
+                paths.append(path)
     if path_filter:
         paths = [path for path in paths if path_filter.lower() in str(path).lower()]
+        skipped_paths = [
+            path for path in skipped_paths if path_filter.lower() in str(path).lower()
+        ]
     if max_dcps is not None:
         if max_dcps <= 0:
             raise ValueError("--max-dcps must be positive when provided")
         paths = paths[:max_dcps]
-    return paths
+    return paths, skipped_paths
+
+
+def is_generated_benchmark_dcp(path: Path, root: Path) -> bool:
+    try:
+        relative_parts = path.resolve().relative_to(root.resolve()).parts
+    except ValueError:
+        relative_parts = path.resolve().parts
+    generated_roots = {"output", "scratch"}
+    return any(part.lower() in generated_roots for part in relative_parts)
 
 
 def prepare_worker_classpath(args: argparse.Namespace, work_dir: Path) -> list[Path] | None:

@@ -170,6 +170,9 @@ P3 active-threshold logging:
 - CLI startup logs `policy_thresholds=<json>` from `PolicyThresholds.to_dict()` after config load.
 - This is logging only; it does not create policy admission behavior.
 
+P3 classifier calibration update:
+- The prompt-approved 2026-05-03 calibration changed only default threshold values, not keys or schema shape: `shared_net_count_top20_min=10`, `fanout_cluster_score_min=0.40`, `routing_dominated_net_delay_fraction_min=0.80`, `detour_ratio_min=2.5`, and `moderate_spread_tiles_mean_max=150`. The change reduces real-benchmark pathology saturation while preserving config-governed threshold ownership and benchmark override plumbing.
+
 ---
 
 ## 4. Python shared dataclass and enum contract
@@ -235,7 +238,7 @@ P3 active-threshold logging:
 - `features/detour.py` owns detour ratios from explicit ratios or actual/ideal path lengths.
 - `features/geometry.py` owns spread, clock-region coordinate span, hard-block crossing score, and endpoint block mix from already-normalized path geometry records. `path_spread_tiles_mean` and `path_spread_tiles_max` are mean/max per-critical-path bounding-box spans in tile units over timing-path cells plus selected Vivado source-to-sink branch-route tiles only; unrelated branches of multisink nets are excluded. `clock_region_span_mean` is the mean coordinate span `(max_cr_x - min_cr_x) + (max_cr_y - min_cr_y)`, so one clock region contributes `0`. `hard_block_crossing_score` means selected critical branches crossing DSP/BRAM/URAM route columns, not endpoint hard-block involvement and not IO/delay-heavy column traversal.
 - `features/congestion.py` owns bounded congestion and route-fragility proxy aggregation from selected critical branch route-resource pressure. Zero-PIP/site-local branches do not become fragile merely because alternate-route richness is unavailable. Congestion includes selected-branch tile/PIP reuse plus local thin-route pressure from low alternate-routing richness combined with detour, hard-block crossing, clock-region span, or nontrivial route extent; site occupancy density may contribute only as a minor subcomponent.
-- `features/pathology_classifier.py` owns deterministic classification from a completed `FeatureSnapshot` plus `PolicyThresholds`; it does not talk to Vivado or the RW worker.
+- `features/pathology_classifier.py` owns deterministic classification from a completed `FeatureSnapshot` plus `PolicyThresholds`; it does not talk to Vivado or the RW worker. The classifier reports confidence in a single dominant pathology, not raw threshold saturation: near-ties return `mixed` with reduced confidence. Shared-fanout classification requires repeated critical-net evidence plus actual hot-fanout or sink-cluster evidence, and block-endpoint classification is derived from `block_endpoint_mix` endpoint fractions rather than `hard_block_crossing_score`.
 
 ### Synchronization rule
 Any shape change here must be mirrored in:

@@ -31,11 +31,14 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(config.feature_extraction.design_scale.small_lut_ff_max, 50_000)
         self.assertEqual(config.feature_extraction.design_scale.medium_lut_ff_max, 200_000)
         self.assertEqual(config.feature_extraction.design_scale.large_lut_ff_max, 750_000)
-        self.assertEqual(config.policy.shared_net_count_top20_min, 3)
+        self.assertEqual(config.policy.shared_net_count_top20_min, 10)
+        self.assertEqual(config.policy.fanout_cluster_score_min, 0.40)
+        self.assertEqual(config.policy.detour_ratio_min, 2.5)
+        self.assertEqual(config.policy.moderate_spread_tiles_mean_max, 150)
         self.assertEqual(config.policy.llm_disable_time_remaining_sec, 600)
         self.assertEqual(
             config.policy.to_dict()["routing_dominated_net_delay_fraction_min"],
-            0.65,
+            0.80,
         )
 
     def test_custom_config_validates_required_fields(self) -> None:

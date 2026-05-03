@@ -133,7 +133,7 @@ class FeatureModuleTests(unittest.TestCase):
 
     def test_pathology_classifier_is_deterministic(self) -> None:
         snapshot = _snapshot(
-            shared_net_count_top20=5,
+            shared_net_count_top20=12,
             fanout_hot_net_count=2,
             fanout_cluster_score=0.8,
         )
@@ -147,9 +147,39 @@ class FeatureModuleTests(unittest.TestCase):
         self.assertEqual(classified.pathology_guess, Pathology.SHARED_FANOUT)
         self.assertEqual(classified.pathology_confidence, 1.0)
 
+    def test_pathology_classifier_uses_margin_for_confidence(self) -> None:
+        thresholds = _thresholds()
+        tied = _snapshot(
+            max_detour_ratio=2.8,
+            path_spread_tiles_mean=170.0,
+        )
+        clear = _snapshot(path_spread_tiles_mean=170.0)
+
+        self.assertEqual(classify_pathology(tied, thresholds), (Pathology.MIXED, 0.0))
+        self.assertEqual(classify_pathology(clear, thresholds), (Pathology.SPREAD_DOMINATED, 1.0))
+
+    def test_pathology_classifier_requires_fanout_evidence_for_shared_fanout(self) -> None:
+        thresholds = _thresholds()
+        repeated_only = _snapshot(shared_net_count_top20=30)
+        hot_shared = _snapshot(shared_net_count_top20=30, fanout_hot_net_count=1)
+
+        self.assertNotEqual(classify_pathology(repeated_only, thresholds)[0], Pathology.SHARED_FANOUT)
+        self.assertEqual(classify_pathology(hot_shared, thresholds), (Pathology.SHARED_FANOUT, 1.0))
+
+    def test_pathology_classifier_uses_endpoint_mix_for_block_endpoint(self) -> None:
+        thresholds = _thresholds()
+        endpoint_only = _snapshot(
+            block_endpoint_mix={"clb": 0.0, "dsp": 0.0, "bram": 1.0, "uram": 0.0},
+            hard_block_crossing_score=0.0,
+        )
+        crossing_only = _snapshot(hard_block_crossing_score=1.0)
+
+        self.assertEqual(classify_pathology(endpoint_only, thresholds), (Pathology.BLOCK_ENDPOINT, 1.0))
+        self.assertNotEqual(classify_pathology(crossing_only, thresholds)[0], Pathology.BLOCK_ENDPOINT)
+
     def test_pathology_classifier_handles_detour_and_mixed_cases(self) -> None:
         thresholds = _thresholds()
-        detour = _snapshot(max_detour_ratio=2.5)
+        detour = _snapshot(max_detour_ratio=2.8)
         mixed = _snapshot(
             net_delay_fraction_top20_mean=0.1,
             max_detour_ratio=0.1,
@@ -173,11 +203,11 @@ def _contest() -> ContestClockMetrics:
 
 def _thresholds() -> PolicyThresholds:
     return PolicyThresholds(
-        shared_net_count_top20_min=3,
-        fanout_cluster_score_min=0.65,
-        routing_dominated_net_delay_fraction_min=0.65,
-        detour_ratio_min=2.0,
-        moderate_spread_tiles_mean_max=60,
+        shared_net_count_top20_min=10,
+        fanout_cluster_score_min=0.40,
+        routing_dominated_net_delay_fraction_min=0.80,
+        detour_ratio_min=2.5,
+        moderate_spread_tiles_mean_max=150,
         near_zero_wns_abs_ns_max=0.05,
         strong_hold_margin_ns_min=0.15,
         weak_pathology_confidence_max=0.70,

@@ -34,11 +34,11 @@ feature_extraction:
     large_lut_ff_max: 750000
 
 policy:
-  shared_net_count_top20_min: 3
-  fanout_cluster_score_min: 0.65
-  routing_dominated_net_delay_fraction_min: 0.65
-  detour_ratio_min: 2.0
-  moderate_spread_tiles_mean_max: 60
+  shared_net_count_top20_min: 10
+  fanout_cluster_score_min: 0.40
+  routing_dominated_net_delay_fraction_min: 0.80
+  detour_ratio_min: 2.5
+  moderate_spread_tiles_mean_max: 150
   near_zero_wns_abs_ns_max: 0.05
   strong_hold_margin_ns_min: 0.15
   weak_pathology_confidence_max: 0.70
