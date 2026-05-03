@@ -69,12 +69,17 @@ class FeatureSnapshotSchemaTests(unittest.TestCase):
             "logic_delay_fraction_top20_mean": 0.5,
             "shared_net_count_top20": 0,
             "shared_cell_count_top20": 0,
+            "max_shared_net_path_count": 0,
+            "max_shared_cell_path_count": 0,
             "max_detour_ratio": 1.0,
             "mean_detour_ratio_top10": 1.0,
             "path_spread_tiles_mean": 1.0,
             "path_spread_tiles_max": 1.0,
+            "critical_region_clb_site_headroom": 0.0,
             "fanout_hot_net_count": 0,
+            "max_hot_net_fanout": 0,
             "fanout_cluster_score": 0.0,
+            "fanout_cluster_score_max": 0.0,
             "congestion_score": 0.0,
             "clock_region_span_mean": 0.0,
             "hard_block_crossing_score": 0.0,
@@ -103,14 +108,23 @@ class FeatureSnapshotSchemaTests(unittest.TestCase):
         schema = read_json(repo_root() / "schemas" / "feature_snapshot.schema.json")
         validator = Draft202012Validator(schema)
 
-        for value in (-0.1, 1.1):
-            with self.subTest(value=value):
-                invalid = feature_snapshot_fixture().to_dict()
-                invalid["fanout_cluster_score"] = value
+        fields = (
+            "fanout_cluster_score",
+            "fanout_cluster_score_max",
+            "congestion_score",
+            "hard_block_crossing_score",
+            "critical_region_clb_site_headroom",
+            "route_fragility_score",
+        )
+        for field in fields:
+            for value in (-0.1, 1.1):
+                with self.subTest(field=field, value=value):
+                    invalid = feature_snapshot_fixture().to_dict()
+                    invalid[field] = value
 
-                errors = list(validator.iter_errors(invalid))
+                    errors = list(validator.iter_errors(invalid))
 
-                self.assertTrue(any("fanout_cluster_score" in ".".join(error.path) for error in errors))
+                    self.assertTrue(any(field in ".".join(error.path) for error in errors))
 
 
 def feature_snapshot_fixture() -> FeatureSnapshot:
@@ -133,12 +147,17 @@ def feature_snapshot_fixture() -> FeatureSnapshot:
         logic_delay_fraction_top20_mean=0.35,
         shared_net_count_top20=5,
         shared_cell_count_top20=2,
+        max_shared_net_path_count=4,
+        max_shared_cell_path_count=2,
         max_detour_ratio=2.4,
         mean_detour_ratio_top10=1.7,
         path_spread_tiles_mean=40.0,
         path_spread_tiles_max=90.0,
+        critical_region_clb_site_headroom=0.35,
         fanout_hot_net_count=6,
+        max_hot_net_fanout=240,
         fanout_cluster_score=0.75,
+        fanout_cluster_score_max=0.9,
         congestion_score=0.4,
         clock_region_span_mean=2.0,
         hard_block_crossing_score=0.3,

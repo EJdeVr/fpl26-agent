@@ -32,8 +32,7 @@ Do not optimize generic whole-design WNS. The primary objective is the configure
 - `worst_path = lindex [get_timing_paths -setup -nworst 1 -max_paths 1 -from [get_clocks clk_fpl26contest] -to [get_clocks clk_fpl26contest]] 0`
 - `slack_ns = get_property SLACK $worst_path`
 - Derived Fmax in MHz:
-  - if `slack_ns >= 0`, use `1000.0 / period_ns`
-  - if `slack_ns < 0`, use `1000.0 / (period_ns - slack_ns)`
+  - `fmax_mhz = 1000.0 / (period_ns - slack_ns)`
 
 ## Domain-scoping guidance
 - Same-domain setup paths: `-from [get_clocks contest] -to [get_clocks contest]`
@@ -52,11 +51,13 @@ Do not optimize generic whole-design WNS. The primary objective is the configure
 - Exact `get_timing_paths` option spellings are version-sensitive; the command family is verified, but keep installed UG835 handy when scripting filters beyond the common `-nworst` and `-max_paths` patterns.
 - Clock-domain scoping must be explicit; otherwise Vivado may return unrelated worst paths.
 - Contest-clock Fmax is a derived metric for ranking. Final authority is still Vivado timing signoff on the original contest constraint.
+- The contest-source scoring relation uses `PERIOD - WNS` for all WNS signs, including positive slack.
 
 ## Sources
 - AMD UG835, `get_clocks`, `get_timing_paths`, `report_timing`, `report_timing_summary`
 - AMD UG912, timing-path object properties
 - AMD UG906, timing analysis and path interpretation
+- Contest strategy/source material in `docs/sources/1_Contest_description_and_strategy_exploration.pdf`
 - https://docs.amd.com/r/en-US/ug835-vivado-tcl-commands/get_clocks
 - https://docs.amd.com/r/en-US/ug835-vivado-tcl-commands/report_timing_summary
 - https://docs.amd.com/r/en-US/ug835-vivado-tcl-commands/report_timing

@@ -8,6 +8,7 @@ This file is intentionally stable and compact. It is not the place for detailed 
 ## Companion repo-memory files
 Keep detailed and fast-changing project memory in these artifacts instead of growing this file:
 
+- `docs/codex/README.md` - routing map for choosing the smallest relevant repo-memory context
 - `docs/codex/repo_map.md` — planned vs actual tree, create/edit phase per path, phase alignment status
 - `docs/codex/module_ownership.md` — module responsibilities and ownership boundaries
 - `docs/codex/dependency_map.md` — risky seams, dependency edges, and review-trigger boundaries
@@ -59,7 +60,7 @@ If there is any ambiguity between a convenience implementation choice and these 
 - Use `docs/api_refs/CONTRACTS.md` for shared input/output/type/side-effect conventions.
 - Before writing tool-facing code, open the relevant Vivado or RapidWright method card and its `Contract` section.
 - Search first with patterns like `rg "timing|clock|route|phys_opt" docs/api_refs/vivado` or `rg "Design|SiteInst|BEL|PIP|checkpoint" docs/api_refs/rapidwright`.
-- If you find any information to be incorrect, or when you find useful methods not in the api_refs, change the api_refs accordingly
+- If you find any information to be incorrect, or when you find useful methods not in the api_refs, update the relevant api_ref and note the source.
 
 ## Durable implementation lessons from the public materials
 The public contest materials imply a flow that is:
@@ -233,46 +234,11 @@ Treat measurement as a first-class subsystem.
 - Always log enough data to explain why a candidate was rejected, promoted, or abandoned.
 
 ## Repo-memory maintenance rules
-`AGENTS.md` is not the execution log. Keep it stable. Update the repo-memory files when the following happens.
+`AGENTS.md` is not the execution log. Keep it stable and let `docs/codex/README.md` route agents to the right memory artifact for each task.
 
-### Always update after a bounded seam that changes repo truth
-Update the affected `docs/codex/` files in the same seam whenever code, interfaces, or project memory changed materially.
+If a bounded seam changes repo truth, update the affected `docs/codex/` memory artifact in the same seam. Artifact-specific update rules live in the relevant files and in `docs/codex/README.md`.
 
-Minimum rule:
-- if code changed but the relevant repo-memory artifact is now stale, the seam is not complete.
-
-### Update rules by artifact
-- Update `docs/codex/repo_map.md` when:
-  - a new file or directory is created,
-  - a planned file appears,
-  - a file is renamed, moved, or deleted,
-  - a file becomes phase-misaligned relative to the plan.
-- Update `docs/codex/module_ownership.md` when:
-  - a module responsibility changes,
-  - ownership shifts across directories or layers,
-  - a new stable module or subsystem appears.
-- Update `docs/codex/dependency_map.md` when:
-  - a new risky seam appears,
-  - a new cross-language boundary is introduced,
-  - rollback, equivalence, validation, or external-tool coupling changes.
-- Update `docs/codex/interface_inventory.md` when:
-  - a dataclass, schema, DTO, Tcl contract, config schema, or filesystem contract changes,
-  - a new boundary interface is introduced,
-  - a versioned contract changes shape or semantics.
-- Update `docs/codex/invariants_checklist.md` when:
-  - a durable repo invariant is added, clarified, split, or retired,
-  - a prior ambiguity in a non-negotiable rule is resolved.
-- Update `docs/codex/test_inventory.md` when:
-  - a phase introduces new required coverage,
-  - a new failure mode requires a new test class,
-  - benchmark qualification scope changes.
-- Update `docs/codex/assumptions_ledger.md` when:
-  - work proceeds on a documented assumption,
-  - an assumption is confirmed, disproved, narrowed, or replaced,
-  - a temporary working assumption is needed to proceed safely.
-- Update `docs/codex/open_issues_ledger.md` when:
-  - a new unresolved issue or decision point appears,
-  - an old issue is resolved, deferred, or invalidated.
+Minimum rule: if code changed but the relevant repo-memory artifact is now stale, the seam is not complete.
 
 ### Handoffs and review notes
 Create or update a handoff note under `docs/codex/handoffs/` when:
@@ -293,17 +259,9 @@ A handoff note should capture:
 - the next smallest bounded task.
 
 ### Phase briefs
-Do not invent or rewrite phase briefs casually.
+Phase briefs are human-authored scope controls. Codex must not create missing phase briefs, fill skeletal placeholders, or rewrite phase boundaries.
 
-Create the missing phase brief under `docs/codex/phase_briefs/` before starting implementation for a phase if it does not already exist.
-
-Update a phase brief only when:
-- the approved phase boundary changes,
-- the allowed or blocked file list changes,
-- the acceptance checks change,
-- a human explicitly approves a resequencing or scope correction.
-
-Do not let ad hoc code changes silently redefine the phase brief.
+If the current phase brief is missing or still a placeholder, do not treat it as implementation approval. Ask for the human-authored brief or work only within an explicit user-provided scope.
 
 ## Default operating model
 Default repo workflow:
@@ -324,17 +282,9 @@ Use separate read-only review plus human review for cross-language, schema, exte
 ## Required pre-task context
 Do not rely on `AGENTS.md` alone when the task depends on phase status, recent boundary decisions, unresolved issues, or prior review findings.
 
-Before touching code, load the smallest repo-native context bundle that fully covers the task. As a default minimum, consult:
+Before touching code, use `docs/codex/README.md` to choose the smallest repo-native context bundle that fully covers the task. Always include the exact files in scope and the exact tests or checks appropriate to the boundary.
 
-- the current phase brief,
-- `docs/codex/invariants_checklist.md`,
-- the relevant slice of `docs/codex/repo_map.md`,
-- the relevant slice of `docs/codex/interface_inventory.md`,
-- the last relevant handoff note,
-- the exact files in scope,
-- the exact tests to run.
-
-If a required handoff or phase brief does not exist yet, create the missing artifact before implementation begins.
+If a required phase brief is missing or skeletal, do not create it. Pause for human scope or proceed only if the user has provided an explicit bounded task that does not depend on the missing brief.
 
 ## Bounded-seam exit rule
 Every bounded seam must end with all three of the following:

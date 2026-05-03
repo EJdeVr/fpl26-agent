@@ -35,7 +35,7 @@
 - `docs/codex/module_ownership.md`
 - `docs/codex/repo_map.md`
 - `docs/codex/test_inventory.md`
-- `docs/codex/handoffs/P3_phase_exit_signoff_2026-04-30.md`
+- `docs/codex/handoffs/signoffs/P3_phase_exit_signoff_2026-04-30.md`
 
 ## Tests run
 - `$env:PYTHONPATH='src'; python -m unittest tests.unit.test_feature_snapshot_pipeline tests.unit.test_rw_worker_client tests.unit.test_p2_dto_mirrors tests.unit.test_main` -> passed, 16 tests.

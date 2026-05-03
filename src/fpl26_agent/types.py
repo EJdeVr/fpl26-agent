@@ -118,12 +118,17 @@ class FeatureResponse:
     logic_delay_fraction_top20_mean: float
     shared_net_count_top20: int
     shared_cell_count_top20: int
+    max_shared_net_path_count: int
+    max_shared_cell_path_count: int
     max_detour_ratio: float
     mean_detour_ratio_top10: float
     path_spread_tiles_mean: float
     path_spread_tiles_max: float
+    critical_region_clb_site_headroom: float
     fanout_hot_net_count: int
+    max_hot_net_fanout: int
     fanout_cluster_score: float
+    fanout_cluster_score_max: float
     congestion_score: float
     clock_region_span_mean: float
     hard_block_crossing_score: float
@@ -154,12 +159,17 @@ class FeatureResponse:
             "logic_delay_fraction_top20_mean": self.logic_delay_fraction_top20_mean,
             "shared_net_count_top20": self.shared_net_count_top20,
             "shared_cell_count_top20": self.shared_cell_count_top20,
+            "max_shared_net_path_count": self.max_shared_net_path_count,
+            "max_shared_cell_path_count": self.max_shared_cell_path_count,
             "max_detour_ratio": self.max_detour_ratio,
             "mean_detour_ratio_top10": self.mean_detour_ratio_top10,
             "path_spread_tiles_mean": self.path_spread_tiles_mean,
             "path_spread_tiles_max": self.path_spread_tiles_max,
+            "critical_region_clb_site_headroom": self.critical_region_clb_site_headroom,
             "fanout_hot_net_count": self.fanout_hot_net_count,
+            "max_hot_net_fanout": self.max_hot_net_fanout,
             "fanout_cluster_score": self.fanout_cluster_score,
+            "fanout_cluster_score_max": self.fanout_cluster_score_max,
             "congestion_score": self.congestion_score,
             "clock_region_span_mean": self.clock_region_span_mean,
             "hard_block_crossing_score": self.hard_block_crossing_score,
@@ -182,12 +192,17 @@ class FeatureSnapshot:
     logic_delay_fraction_top20_mean: float
     shared_net_count_top20: int
     shared_cell_count_top20: int
+    max_shared_net_path_count: int
+    max_shared_cell_path_count: int
     max_detour_ratio: float
     mean_detour_ratio_top10: float
     path_spread_tiles_mean: float
     path_spread_tiles_max: float
+    critical_region_clb_site_headroom: float
     fanout_hot_net_count: int
+    max_hot_net_fanout: int
     fanout_cluster_score: float
+    fanout_cluster_score_max: float
     congestion_score: float
     clock_region_span_mean: float
     hard_block_crossing_score: float
@@ -219,12 +234,17 @@ class FeatureSnapshot:
             "logic_delay_fraction_top20_mean": self.logic_delay_fraction_top20_mean,
             "shared_net_count_top20": self.shared_net_count_top20,
             "shared_cell_count_top20": self.shared_cell_count_top20,
+            "max_shared_net_path_count": self.max_shared_net_path_count,
+            "max_shared_cell_path_count": self.max_shared_cell_path_count,
             "max_detour_ratio": self.max_detour_ratio,
             "mean_detour_ratio_top10": self.mean_detour_ratio_top10,
             "path_spread_tiles_mean": self.path_spread_tiles_mean,
             "path_spread_tiles_max": self.path_spread_tiles_max,
+            "critical_region_clb_site_headroom": self.critical_region_clb_site_headroom,
             "fanout_hot_net_count": self.fanout_hot_net_count,
+            "max_hot_net_fanout": self.max_hot_net_fanout,
             "fanout_cluster_score": self.fanout_cluster_score,
+            "fanout_cluster_score_max": self.fanout_cluster_score_max,
             "congestion_score": self.congestion_score,
             "clock_region_span_mean": self.clock_region_span_mean,
             "hard_block_crossing_score": self.hard_block_crossing_score,

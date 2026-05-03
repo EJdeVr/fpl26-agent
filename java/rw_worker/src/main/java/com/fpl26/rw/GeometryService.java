@@ -13,6 +13,42 @@ import java.util.Locale;
 import java.util.Map;
 
 public final class GeometryService {
+    private static final double ROUTE_FRAGILITY_DETOUR_WEIGHT = 0.25;
+    private static final double ROUTE_FRAGILITY_PRESSURE_WEIGHT = 0.25;
+    private static final double ROUTE_FRAGILITY_LOW_ALT_WEIGHT = 0.20;
+    private static final double ROUTE_FRAGILITY_HARD_BLOCK_WEIGHT = 0.10;
+    private static final double ROUTE_FRAGILITY_CLOCK_SPAN_WEIGHT = 0.10;
+    private static final double ROUTE_FRAGILITY_FANOUT_SHARED_WEIGHT = 0.10;
+
+    private static final double CLOCK_REGION_SPAN_NORMALIZER = 4.0;
+    private static final double FANOUT_FRAGILITY_NORMALIZER = 256.0;
+    private static final double ROUTE_FRAGILITY_DETOUR_MIN_DENOMINATOR = 0.25;
+    private static final double FANOUT_SHARED_COMPONENT_COUNT = 2.0;
+    private static final double ROUTE_LENGTH_NORMALIZER = 128.0;
+    private static final double ROUTE_TILE_COUNT_NORMALIZER = 32.0;
+    private static final double ROUTE_LOCAL_DETOUR_NORMALIZER = 2.0;
+
+    private static final double CONGESTION_TILE_REUSE_WEIGHT = 0.25;
+    private static final double CONGESTION_PIP_REUSE_WEIGHT = 0.20;
+    private static final double CONGESTION_MAX_TILE_SHARING_WEIGHT = 0.15;
+    private static final double CONGESTION_MEAN_BRANCH_LOCAL_WEIGHT = 0.20;
+    private static final double CONGESTION_MAX_BRANCH_LOCAL_WEIGHT = 0.10;
+    private static final double CONGESTION_HARD_BLOCK_WEIGHT = 0.05;
+    private static final double CONGESTION_OCCUPANCY_DENSITY_WEIGHT = 0.05;
+
+    private static final double ROUTE_PRESSURE_TILE_REUSE_WEIGHT = 0.35;
+    private static final double ROUTE_PRESSURE_PIP_REUSE_WEIGHT = 0.25;
+    private static final double ROUTE_PRESSURE_BRANCH_LOCAL_WEIGHT = 0.20;
+    private static final double ROUTE_PRESSURE_HARD_BLOCK_WEIGHT = 0.20;
+
+    private static final double BRANCH_LOCAL_DETOUR_WEIGHT = 0.35;
+    private static final double BRANCH_LOCAL_HARD_BLOCK_WEIGHT = 0.25;
+    private static final double BRANCH_LOCAL_CLOCK_SPAN_WEIGHT = 0.20;
+    private static final double BRANCH_LOCAL_ROUTE_EXTENT_WEIGHT = 0.20;
+
+    private static final double ROUTE_FRAGILITY_MEAN_WEIGHT = 0.75;
+    private static final double ROUTE_FRAGILITY_MAX_WEIGHT = 0.25;
+
     /*
      * Source provenance:
      * - Critical-path spread mirrors the compact-state PDF meaning: per-path
@@ -31,16 +67,19 @@ public final class GeometryService {
     public GeometrySummary summarizeGeometry(
         Design design,
         TimingGraphService.CriticalPathSummary pathSummary,
-        double routeFragilityDetourRatioMin
+        double routeFragilityDetourRatioMin,
+        int siteHeadroomMarginTiles
     ) {
         int siteInstCount = countSiteInsts(design);
         TimingGraphService.BoundingBox region = criticalRegion(pathSummary);
+        TimingGraphService.BoundingBox expandedRegion = region.expandedBy(siteHeadroomMarginTiles);
         double spreadMean = spreadMean(pathSummary);
         double spreadMax = spreadMax(pathSummary);
         double clockRegionSpan = clockRegionSpanMean(pathSummary);
         RoutePressureSummary routePressure = routePressureSummary(pathSummary);
         double hardBlockCrossing = hardBlockCrossingScore(pathSummary);
         double occupancyDensity = fabricDensity(design, region);
+        double criticalRegionClbSiteHeadroom = clbSiteHeadroom(design, expandedRegion);
         double congestion = congestionScore(routePressure, occupancyDensity);
         double routeFragility = routeFragility(
             pathSummary,
@@ -51,6 +90,7 @@ public final class GeometryService {
             siteInstCount,
             spreadMean,
             spreadMax,
+            criticalRegionClbSiteHeadroom,
             clockRegionSpan,
             hardBlockCrossing,
             congestion,
@@ -133,6 +173,27 @@ public final class GeometryService {
         return bounded((double) occupied / (double) available);
     }
 
+    private static double clbSiteHeadroom(Design design, TimingGraphService.BoundingBox region) {
+        if (region == null || !region.hasTiles()) {
+            return 0.0;
+        }
+        int available = 0;
+        int occupied = 0;
+        for (Site site : design.getDevice().getAllSites()) {
+            Tile tile = site.getTile();
+            if (region.contains(tile) && isClbLikeSite(site)) {
+                available++;
+                if (design.getSiteInstFromSite(site) != null) {
+                    occupied++;
+                }
+            }
+        }
+        if (available == 0) {
+            return 0.0;
+        }
+        return bounded((double) (available - occupied) / (double) available);
+    }
+
     private static boolean isPblockResourceSite(Site site) {
         if (site == null || site.getSiteTypeEnum() == null) {
             return false;
@@ -143,6 +204,14 @@ public final class GeometryService {
             || type.contains("RAMB")
             || type.contains("BRAM")
             || type.contains("URAM");
+    }
+
+    private static boolean isClbLikeSite(Site site) {
+        if (site == null || site.getSiteTypeEnum() == null) {
+            return false;
+        }
+        String type = site.getSiteTypeEnum().name().toUpperCase(Locale.ROOT);
+        return type.contains("SLICE");
     }
 
     private static double routeFragility(
@@ -159,32 +228,39 @@ public final class GeometryService {
         double max = 0.0;
         for (TimingGraphService.NetEvidence evidence : branches) {
             double detourComponent = bounded(
-                (evidence.detourRatio - 1.0) / Math.max(0.25, detourRatioMin - 1.0)
+                (evidence.detourRatio - 1.0)
+                    / Math.max(ROUTE_FRAGILITY_DETOUR_MIN_DENOMINATOR, detourRatioMin - 1.0)
             );
             double routePressureComponent = routePressure.branchPressure(evidence);
             double lowAlternateRoutingComponent = hasInterSiteRouteEvidence(evidence)
                 ? 1.0 - evidence.alternateRoutingRichness
                 : 0.0;
-            double clockRegionComponent = bounded((double) evidence.clockRegionSpan / 4.0);
-            double fanoutComponent = bounded(Math.log1p((double) evidence.fanout) / Math.log1p(256.0));
+            double clockRegionComponent = bounded(
+                (double) evidence.clockRegionSpan / CLOCK_REGION_SPAN_NORMALIZER
+            );
+            double fanoutComponent = bounded(
+                Math.log1p((double) evidence.fanout) / Math.log1p(FANOUT_FRAGILITY_NORMALIZER)
+            );
             double sharedCriticalComponent = bounded(
                 ((double) branchCountsByNet.getOrDefault(evidence.netName, 1) - 1.0)
                     / Math.max(1.0, (double) branches.size() - 1.0)
             );
-            double fanoutSharedPressure = bounded((fanoutComponent + sharedCriticalComponent) / 2.0);
+            double fanoutSharedPressure = bounded(
+                (fanoutComponent + sharedCriticalComponent) / FANOUT_SHARED_COMPONENT_COUNT
+            );
             double score = bounded(
-                (0.25 * detourComponent)
-                    + (0.25 * routePressureComponent)
-                    + (0.20 * lowAlternateRoutingComponent)
-                    + (0.10 * evidence.hardBlockCrossingSeverity)
-                    + (0.10 * clockRegionComponent)
-                    + (0.10 * fanoutSharedPressure)
+                (ROUTE_FRAGILITY_DETOUR_WEIGHT * detourComponent)
+                    + (ROUTE_FRAGILITY_PRESSURE_WEIGHT * routePressureComponent)
+                    + (ROUTE_FRAGILITY_LOW_ALT_WEIGHT * lowAlternateRoutingComponent)
+                    + (ROUTE_FRAGILITY_HARD_BLOCK_WEIGHT * evidence.hardBlockCrossingSeverity)
+                    + (ROUTE_FRAGILITY_CLOCK_SPAN_WEIGHT * clockRegionComponent)
+                    + (ROUTE_FRAGILITY_FANOUT_SHARED_WEIGHT * fanoutSharedPressure)
             );
             total += score;
             max = Math.max(max, score);
         }
         double mean = total / (double) branches.size();
-        return bounded((0.75 * mean) + (0.25 * max));
+        return bounded((ROUTE_FRAGILITY_MEAN_WEIGHT * mean) + (ROUTE_FRAGILITY_MAX_WEIGHT * max));
     }
 
     private static double congestionScore(
@@ -192,13 +268,13 @@ public final class GeometryService {
         double occupancyDensity
     ) {
         return bounded(
-            (0.25 * routePressure.meanTileReuse)
-                + (0.20 * routePressure.meanPipReuse)
-                + (0.15 * routePressure.maxTileSharing)
-                + (0.20 * routePressure.meanBranchLocalPressure)
-                + (0.10 * routePressure.maxBranchLocalPressure)
-                + (0.05 * routePressure.meanHardBlockCrossing)
-                + (0.05 * occupancyDensity)
+            (CONGESTION_TILE_REUSE_WEIGHT * routePressure.meanTileReuse)
+                + (CONGESTION_PIP_REUSE_WEIGHT * routePressure.meanPipReuse)
+                + (CONGESTION_MAX_TILE_SHARING_WEIGHT * routePressure.maxTileSharing)
+                + (CONGESTION_MEAN_BRANCH_LOCAL_WEIGHT * routePressure.meanBranchLocalPressure)
+                + (CONGESTION_MAX_BRANCH_LOCAL_WEIGHT * routePressure.maxBranchLocalPressure)
+                + (CONGESTION_HARD_BLOCK_WEIGHT * routePressure.meanHardBlockCrossing)
+                + (CONGESTION_OCCUPANCY_DENSITY_WEIGHT * occupancyDensity)
         );
     }
 
@@ -237,10 +313,10 @@ public final class GeometryService {
             );
             double branchLocalPressure = branchLocalPressure(evidence);
             double pressure = bounded(
-                (0.35 * tileReuse)
-                    + (0.25 * pipReuse)
-                    + (0.20 * branchLocalPressure)
-                    + (0.20 * evidence.hardBlockCrossingSeverity)
+                (ROUTE_PRESSURE_TILE_REUSE_WEIGHT * tileReuse)
+                    + (ROUTE_PRESSURE_PIP_REUSE_WEIGHT * pipReuse)
+                    + (ROUTE_PRESSURE_BRANCH_LOCAL_WEIGHT * branchLocalPressure)
+                    + (ROUTE_PRESSURE_HARD_BLOCK_WEIGHT * evidence.hardBlockCrossingSeverity)
             );
             branchPressure.put(evidence, pressure);
             tileReuseTotal += tileReuse;
@@ -270,20 +346,23 @@ public final class GeometryService {
             return 0.0;
         }
         double lowAlternateRouting = 1.0 - evidence.alternateRoutingRichness;
-        double detourComponent = bounded((evidence.detourRatio - 1.0) / 2.0);
-        double clockRegionComponent = bounded((double) evidence.clockRegionSpan / 4.0);
+        double detourComponent = bounded((evidence.detourRatio - 1.0) / ROUTE_LOCAL_DETOUR_NORMALIZER);
+        double clockRegionComponent = bounded(
+            (double) evidence.clockRegionSpan / CLOCK_REGION_SPAN_NORMALIZER
+        );
         double routeLengthComponent = bounded(
-            Math.log1p((double) Math.max(0, evidence.routedPathLength)) / Math.log1p(128.0)
+            Math.log1p((double) Math.max(0, evidence.routedPathLength))
+                / Math.log1p(ROUTE_LENGTH_NORMALIZER)
         );
         double routeTileComponent = bounded(
-            Math.log1p((double) evidence.routeTileKeys.size()) / Math.log1p(32.0)
+            Math.log1p((double) evidence.routeTileKeys.size()) / Math.log1p(ROUTE_TILE_COUNT_NORMALIZER)
         );
         double routeExtentComponent = Math.max(routeLengthComponent, routeTileComponent);
         double riskEvidence = bounded(
-            (0.35 * detourComponent)
-                + (0.25 * evidence.hardBlockCrossingSeverity)
-                + (0.20 * clockRegionComponent)
-                + (0.20 * routeExtentComponent)
+            (BRANCH_LOCAL_DETOUR_WEIGHT * detourComponent)
+                + (BRANCH_LOCAL_HARD_BLOCK_WEIGHT * evidence.hardBlockCrossingSeverity)
+                + (BRANCH_LOCAL_CLOCK_SPAN_WEIGHT * clockRegionComponent)
+                + (BRANCH_LOCAL_ROUTE_EXTENT_WEIGHT * routeExtentComponent)
         );
         return bounded(lowAlternateRouting * riskEvidence);
     }
@@ -345,6 +424,7 @@ public final class GeometryService {
         public final int siteInstCount;
         public final double pathSpreadTilesMean;
         public final double pathSpreadTilesMax;
+        public final double criticalRegionClbSiteHeadroom;
         public final double clockRegionSpanMean;
         public final double hardBlockCrossingScore;
         public final double congestionScore;
@@ -354,6 +434,7 @@ public final class GeometryService {
             int siteInstCount,
             double pathSpreadTilesMean,
             double pathSpreadTilesMax,
+            double criticalRegionClbSiteHeadroom,
             double clockRegionSpanMean,
             double hardBlockCrossingScore,
             double congestionScore,
@@ -362,10 +443,11 @@ public final class GeometryService {
             this.siteInstCount = siteInstCount;
             this.pathSpreadTilesMean = pathSpreadTilesMean;
             this.pathSpreadTilesMax = pathSpreadTilesMax;
+            this.criticalRegionClbSiteHeadroom = bounded(criticalRegionClbSiteHeadroom);
             this.clockRegionSpanMean = clockRegionSpanMean;
-            this.hardBlockCrossingScore = hardBlockCrossingScore;
-            this.congestionScore = congestionScore;
-            this.routeFragilityScore = routeFragilityScore;
+            this.hardBlockCrossingScore = bounded(hardBlockCrossingScore);
+            this.congestionScore = bounded(congestionScore);
+            this.routeFragilityScore = bounded(routeFragilityScore);
         }
     }
 

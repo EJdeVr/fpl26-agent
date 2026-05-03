@@ -18,7 +18,7 @@
 - `docs/codex/interface_inventory.md`
 - `docs/codex/dependency_map.md`
 - `docs/codex/test_inventory.md`
-- `docs/codex/handoffs/P3_fix_fanout_cluster_score_2026-05-02.md`
+- `docs/codex/handoffs/intra_phase/P3_fix_fanout_cluster_score_2026-05-02.md`
 
 ## Tests run
 - `$env:PYTHONPATH='src'; python -m unittest tests.unit.test_worker_feature_source` -> passed, 7 tests.

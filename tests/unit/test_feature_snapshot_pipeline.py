@@ -81,20 +81,29 @@ class FeatureSnapshotPipelineTests(unittest.TestCase):
                 thresholds=thresholds(),
             )
 
-    def test_final_snapshot_rejects_out_of_range_fanout_cluster_score(self) -> None:
-        for value in (-0.1, 1.1):
-            with self.subTest(value=value):
-                worker = worker_feature_fixture(fanout_cluster_score=value)
+    def test_final_snapshot_rejects_out_of_range_bounded_scores(self) -> None:
+        fields = (
+            "fanout_cluster_score",
+            "fanout_cluster_score_max",
+            "congestion_score",
+            "hard_block_crossing_score",
+            "critical_region_clb_site_headroom",
+            "route_fragility_score",
+        )
+        for field in fields:
+            for value in (-0.1, 1.1):
+                with self.subTest(field=field, value=value):
+                    worker = worker_feature_fixture(**{field: value})
 
-                with self.assertRaisesRegex(ValueError, "fanout_cluster_score.*\\[0, 1\\]"):
-                    build_feature_snapshot(
-                        benchmark_id="fixture_a",
-                        contest=contest(),
-                        fast_gate=fast_gate(),
-                        worker_features=worker,
-                        feature_extraction=feature_extraction(),
-                        thresholds=thresholds(),
-                    )
+                    with self.assertRaisesRegex(ValueError, f"{field}.*\\[0, 1\\]"):
+                        build_feature_snapshot(
+                            benchmark_id="fixture_a",
+                            contest=contest(),
+                            fast_gate=fast_gate(),
+                            worker_features=worker,
+                            feature_extraction=feature_extraction(),
+                            thresholds=thresholds(),
+                        )
 
     def test_non_finite_block_endpoint_mix_value_is_rejected(self) -> None:
         worker = worker_feature_fixture(block_endpoint_mix={"clb": float("inf")})
@@ -197,6 +206,7 @@ def feature_extraction() -> FeatureExtractionConfig:
         detour_top_n=10,
         high_fanout_min=100,
         route_fragility_detour_ratio_min=1.0,
+        site_headroom_margin_tiles=10,
         design_scale=DesignScaleThresholds(
             small_lut_ff_max=50_000,
             medium_lut_ff_max=200_000,
@@ -228,12 +238,17 @@ def worker_feature_fixture(**overrides):
         "logic_delay_fraction_top20_mean": 0.4,
         "shared_net_count_top20": 12,
         "shared_cell_count_top20": 1,
+        "max_shared_net_path_count": 6,
+        "max_shared_cell_path_count": 2,
         "max_detour_ratio": 1.5,
         "mean_detour_ratio_top10": 1.2,
         "path_spread_tiles_mean": 10.0,
         "path_spread_tiles_max": 20.0,
+        "critical_region_clb_site_headroom": 0.45,
         "fanout_hot_net_count": 1,
+        "max_hot_net_fanout": 128,
         "fanout_cluster_score": 0.8,
+        "fanout_cluster_score_max": 0.9,
         "congestion_score": 0.2,
         "clock_region_span_mean": 1.0,
         "hard_block_crossing_score": 0.0,

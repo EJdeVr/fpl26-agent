@@ -28,6 +28,7 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(config.feature_extraction.detour_top_n, 10)
         self.assertEqual(config.feature_extraction.high_fanout_min, 100)
         self.assertEqual(config.feature_extraction.route_fragility_detour_ratio_min, 1.0)
+        self.assertEqual(config.feature_extraction.site_headroom_margin_tiles, 10)
         self.assertEqual(config.feature_extraction.design_scale.small_lut_ff_max, 50_000)
         self.assertEqual(config.feature_extraction.design_scale.medium_lut_ff_max, 200_000)
         self.assertEqual(config.feature_extraction.design_scale.large_lut_ff_max, 750_000)
@@ -51,6 +52,7 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(config.rw_worker.request_timeout_sec, 6)
         self.assertEqual(config.feature_extraction.high_fanout_min, 80)
         self.assertEqual(config.feature_extraction.route_fragility_detour_ratio_min, 1.25)
+        self.assertEqual(config.feature_extraction.site_headroom_margin_tiles, 4)
         self.assertEqual(config.feature_extraction.design_scale.small_lut_ff_max, 100)
         self.assertEqual(config.policy.shared_net_count_top20_min, 4)
         self.assertEqual(config.policy.near_zero_wns_abs_ns_max, 0.04)
@@ -64,6 +66,7 @@ class ConfigTests(unittest.TestCase):
         self.assertTrue(config.benchmark_override_applied)
         self.assertEqual(config.feature_extraction.high_fanout_min, 77)
         self.assertEqual(config.feature_extraction.route_fragility_detour_ratio_min, 1.5)
+        self.assertEqual(config.feature_extraction.site_headroom_margin_tiles, 6)
         self.assertEqual(config.feature_extraction.design_scale.small_lut_ff_max, 10)
         self.assertEqual(config.policy.fanout_cluster_score_min, 0.8)
 

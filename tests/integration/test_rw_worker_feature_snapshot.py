@@ -108,11 +108,31 @@ class RwWorkerFeatureSnapshotIntegrationTests(unittest.TestCase):
                         self.assertGreater(first["path_spread_tiles_max"], 0.0)
                         self.assertGreater(first["clock_region_span_mean"], 0.0)
                         self.assertGreater(first["congestion_score"], 0.0)
+                        self.assertLessEqual(first["congestion_score"], 1.0)
                         self.assertGreater(first["route_fragility_score"], 0.0)
+                        self.assertLessEqual(first["route_fragility_score"], 1.0)
+                        self.assertGreaterEqual(first["hard_block_crossing_score"], 0.0)
+                        self.assertLessEqual(first["hard_block_crossing_score"], 1.0)
+                        self.assertGreaterEqual(first["critical_region_clb_site_headroom"], 0.0)
+                        self.assertLessEqual(first["critical_region_clb_site_headroom"], 1.0)
                         self.assertGreaterEqual(first["fanout_cluster_score"], 0.0)
                         self.assertLessEqual(first["fanout_cluster_score"], 1.0)
+                        self.assertGreaterEqual(first["fanout_cluster_score_max"], 0.0)
+                        self.assertLessEqual(first["fanout_cluster_score_max"], 1.0)
+                        self.assertGreaterEqual(
+                            first["fanout_cluster_score_max"],
+                            first["fanout_cluster_score"],
+                        )
                         if first["fanout_hot_net_count"] == 0:
                             self.assertEqual(first["fanout_cluster_score"], 0.0)
+                            self.assertEqual(first["fanout_cluster_score_max"], 0.0)
+                            self.assertEqual(first["max_hot_net_fanout"], 0)
+                        else:
+                            self.assertGreater(first["max_hot_net_fanout"], 0)
+                        if first["shared_net_count_top20"] > 0:
+                            self.assertGreaterEqual(first["max_shared_net_path_count"], 2)
+                        if first["shared_cell_count_top20"] > 0:
+                            self.assertGreaterEqual(first["max_shared_cell_path_count"], 2)
                         self.assertGreaterEqual(first["max_net_fanout"], 0)
                         self.assertNotEqual(
                             first["max_detour_ratio"],

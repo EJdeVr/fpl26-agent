@@ -316,8 +316,81 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("meanBranchLocalPressure", geometry_source)
         self.assertIn("maxBranchLocalPressure", geometry_source)
         self.assertIn("hasInterSiteRouteEvidence(evidence)", geometry_source)
-        self.assertIn("0.05 * occupancyDensity", geometry_source)
+        self.assertIn("CONGESTION_OCCUPANCY_DENSITY_WEIGHT * occupancyDensity", geometry_source)
         self.assertNotIn("double congestion = fabricDensity(design, region);", geometry_source)
+
+    def test_site_headroom_uses_expanded_critical_region_slice_availability(self) -> None:
+        geometry_source = (
+            REPO_ROOT
+            / "java"
+            / "rw_worker"
+            / "src"
+            / "main"
+            / "java"
+            / "com"
+            / "fpl26"
+            / "rw"
+            / "GeometryService.java"
+        ).read_text(encoding="utf-8")
+        timing_source = (
+            REPO_ROOT
+            / "java"
+            / "rw_worker"
+            / "src"
+            / "main"
+            / "java"
+            / "com"
+            / "fpl26"
+            / "rw"
+            / "TimingGraphService.java"
+        ).read_text(encoding="utf-8")
+        feature_source_text = feature_source()
+
+        self.assertIn("site_headroom_margin_tiles", feature_source_text)
+        self.assertIn("siteHeadroomMarginTiles", feature_source_text)
+        self.assertIn("criticalRegionClbSiteHeadroom", geometry_source)
+        self.assertIn("region.expandedBy(siteHeadroomMarginTiles)", geometry_source)
+        self.assertIn("clbSiteHeadroom(design, expandedRegion)", geometry_source)
+        self.assertIn("isClbLikeSite(site)", geometry_source)
+        self.assertIn('type.contains("SLICE")', geometry_source)
+        self.assertIn("design.getSiteInstFromSite(site)", geometry_source)
+        self.assertIn("public BoundingBox expandedBy(int margin)", timing_source)
+
+    def test_shared_dominance_and_hot_net_severity_are_worker_features(self) -> None:
+        timing_source = (
+            REPO_ROOT
+            / "java"
+            / "rw_worker"
+            / "src"
+            / "main"
+            / "java"
+            / "com"
+            / "fpl26"
+            / "rw"
+            / "TimingGraphService.java"
+        ).read_text(encoding="utf-8")
+        dto_source = (
+            REPO_ROOT
+            / "java"
+            / "rw_worker"
+            / "src"
+            / "main"
+            / "java"
+            / "com"
+            / "fpl26"
+            / "rw"
+            / "dto"
+            / "FeatureResponse.java"
+        ).read_text(encoding="utf-8")
+
+        self.assertIn("maxPathCount(netPathIds)", timing_source)
+        self.assertIn("maxPathCount(cellPathIds)", timing_source)
+        self.assertIn("maxHotNetFanout = Math.max(maxHotNetFanout, evidence.fanout)", timing_source)
+        self.assertIn("fanoutClusterScoreMax = Math.max", timing_source)
+        self.assertIn("max_shared_net_path_count", dto_source)
+        self.assertIn("max_shared_cell_path_count", dto_source)
+        self.assertIn("max_hot_net_fanout", dto_source)
+        self.assertIn("fanout_cluster_score_max", dto_source)
 
     def test_route_fragility_cutoff_is_config_backed(self) -> None:
         geometry_source = (
@@ -372,6 +445,13 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("clockRegionComponent", geometry_source)
         self.assertIn("fanoutSharedPressure", geometry_source)
         self.assertIn("evidence.hardBlockCrossingSeverity", geometry_source)
+        self.assertIn("ROUTE_FRAGILITY_DETOUR_WEIGHT", geometry_source)
+        self.assertIn("ROUTE_FRAGILITY_PRESSURE_WEIGHT", geometry_source)
+        self.assertIn("CLOCK_REGION_SPAN_NORMALIZER", geometry_source)
+        self.assertIn("FANOUT_FRAGILITY_NORMALIZER", geometry_source)
+        self.assertIn("CONGESTION_TILE_REUSE_WEIGHT", geometry_source)
+        self.assertIn("ROUTE_LENGTH_NORMALIZER", geometry_source)
+        self.assertIn("ROUTE_TILE_COUNT_NORMALIZER", geometry_source)
         self.assertNotIn("int detoured = 0", geometry_source)
         self.assertNotIn("detoured++", geometry_source)
 

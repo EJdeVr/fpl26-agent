@@ -31,7 +31,7 @@
 - `docs/codex/interface_inventory.md`
 - `docs/codex/dependency_map.md`
 - `docs/codex/test_inventory.md`
-- `docs/codex/handoffs/P3_feature_snapshot_QA_polish_2026-05-02.md`
+- `docs/codex/handoffs/intra_phase/P3_feature_snapshot_QA_polish_2026-05-02.md`
 
 ## Tests run
 - `$env:PYTHONPATH='src'; python -m unittest tests.unit.test_worker_feature_source tests.unit.test_rw_worker_client tests.unit.test_feature_snapshot_pipeline tests.unit.test_config` -> passed, 46 tests.

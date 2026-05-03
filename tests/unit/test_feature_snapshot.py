@@ -27,12 +27,17 @@ class FeatureSnapshotTests(unittest.TestCase):
             logic_delay_fraction_top20_mean=0.3,
             shared_net_count_top20=4,
             shared_cell_count_top20=2,
+            max_shared_net_path_count=3,
+            max_shared_cell_path_count=2,
             max_detour_ratio=2.1,
             mean_detour_ratio_top10=1.4,
             path_spread_tiles_mean=30.0,
             path_spread_tiles_max=70.0,
+            critical_region_clb_site_headroom=0.35,
             fanout_hot_net_count=3,
+            max_hot_net_fanout=180,
             fanout_cluster_score=0.8,
+            fanout_cluster_score_max=0.9,
             congestion_score=0.2,
             clock_region_span_mean=1.5,
             hard_block_crossing_score=0.1,
@@ -49,6 +54,11 @@ class FeatureSnapshotTests(unittest.TestCase):
         self.assertEqual(serialized["design_scale"], "small")
         self.assertEqual(serialized["pathology_guess"], "shared_fanout")
         self.assertEqual(serialized["contest"]["clock_name"], "clk_fpl26contest")
+        self.assertEqual(serialized["critical_region_clb_site_headroom"], 0.35)
+        self.assertEqual(serialized["max_hot_net_fanout"], 180)
+        self.assertEqual(serialized["max_shared_net_path_count"], 3)
+        self.assertEqual(serialized["max_shared_cell_path_count"], 2)
+        self.assertEqual(serialized["fanout_cluster_score_max"], 0.9)
         self.assertEqual(serialized["block_endpoint_mix"], {"dsp": 0.5, "bram": 0.5})
         self.assertIsNone(serialized["hold_margin_min_ns"])
 

@@ -27,6 +27,7 @@ feature_extraction:
   detour_top_n: 6
   high_fanout_min: 80
   route_fragility_detour_ratio_min: .inf
+  site_headroom_margin_tiles: 4
   design_scale:
     small_lut_ff_max: 100
     medium_lut_ff_max: 1000

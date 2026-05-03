@@ -20,7 +20,7 @@
 - `docs/codex/interface_inventory.md`
 - `docs/codex/dependency_map.md`
 - `docs/codex/test_inventory.md`
-- `docs/codex/handoffs/P3_selected_branch_feature_semantics_2026-05-02.md`
+- `docs/codex/handoffs/intra_phase/P3_selected_branch_feature_semantics_2026-05-02.md`
 
 ## Tests run
 - `python -m unittest discover -s tests/unit` -> passed, 99 tests.

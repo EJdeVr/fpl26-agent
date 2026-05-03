@@ -94,6 +94,7 @@ class RwWorkerClientUnitTests(unittest.TestCase):
             detour_top_n=10,
             high_fanout_min=100,
             route_fragility_detour_ratio_min=1.1,
+            site_headroom_margin_tiles=10,
             design_scale=DesignScaleThresholds(50_000, 200_000, 750_000),
         )
         with mock.patch.object(client, "_request") as request:
@@ -104,6 +105,7 @@ class RwWorkerClientUnitTests(unittest.TestCase):
         self.assertEqual(params["feature_extraction"]["high_fanout_min"], 100)
         self.assertEqual(params["feature_extraction"]["critical_path_count"], 20)
         self.assertEqual(params["feature_extraction"]["route_fragility_detour_ratio_min"], 1.1)
+        self.assertEqual(params["feature_extraction"]["site_headroom_margin_tiles"], 10)
         self.assertEqual(
             params["feature_extraction"]["design_scale"]["medium_lut_ff_max"],
             200_000,
@@ -151,15 +153,24 @@ class RwWorkerClientUnitTests(unittest.TestCase):
                 with self.assertRaisesRegex(RwWorkerClientError, f"{field_name!r}.*finite"):
                     validate_feature_response(response, checkpoint)
 
-    def test_fanout_cluster_score_must_be_normalized(self) -> None:
+    def test_bounded_feature_response_scores_must_be_normalized(self) -> None:
         checkpoint = CheckpointIdentity(Path("official_output.dcp"), 12, "a" * 64)
-        for value in (-0.1, 1.1):
-            with self.subTest(value=value):
-                response = complete_feature_response()
-                response["fanout_cluster_score"] = value
+        fields = (
+            "fanout_cluster_score",
+            "fanout_cluster_score_max",
+            "congestion_score",
+            "hard_block_crossing_score",
+            "critical_region_clb_site_headroom",
+            "route_fragility_score",
+        )
+        for field in fields:
+            for value in (-0.1, 1.1):
+                with self.subTest(field=field, value=value):
+                    response = complete_feature_response()
+                    response[field] = value
 
-                with self.assertRaisesRegex(RwWorkerClientError, "fanout_cluster_score.*\\[0, 1\\]"):
-                    validate_feature_response(response, checkpoint)
+                    with self.assertRaisesRegex(RwWorkerClientError, f"{field}.*\\[0, 1\\]"):
+                        validate_feature_response(response, checkpoint)
 
     def test_non_finite_feature_response_block_mix_value_is_rejected(self) -> None:
         checkpoint = CheckpointIdentity(Path("official_output.dcp"), 12, "a" * 64)
@@ -201,12 +212,17 @@ def complete_feature_response():
         "logic_delay_fraction_top20_mean": 0.4,
         "shared_net_count_top20": 3,
         "shared_cell_count_top20": 1,
+        "max_shared_net_path_count": 2,
+        "max_shared_cell_path_count": 1,
         "max_detour_ratio": 1.5,
         "mean_detour_ratio_top10": 1.2,
         "path_spread_tiles_mean": 10.0,
         "path_spread_tiles_max": 20.0,
+        "critical_region_clb_site_headroom": 0.45,
         "fanout_hot_net_count": 1,
+        "max_hot_net_fanout": 128,
         "fanout_cluster_score": 0.7,
+        "fanout_cluster_score_max": 0.9,
         "congestion_score": 0.2,
         "clock_region_span_mean": 1.0,
         "hard_block_crossing_score": 0.0,

@@ -54,7 +54,8 @@ public final class FeatureService {
             geometryService.summarizeGeometry(
                 design,
                 pathSummary,
-                featureConfig.routeFragilityDetourRatioMin
+                featureConfig.routeFragilityDetourRatioMin,
+                featureConfig.siteHeadroomMarginTiles
             );
         EndpointMix endpointMix = endpointMix(pathSummary);
         return new FeatureResponse(
@@ -78,12 +79,17 @@ public final class FeatureService {
             pathSummary.logicDelayFractionTop20Mean,
             pathSummary.sharedNetCountTop20,
             pathSummary.sharedCellCountTop20,
+            pathSummary.maxSharedNetPathCount,
+            pathSummary.maxSharedCellPathCount,
             pathSummary.maxDetourRatio,
             pathSummary.meanDetourRatioTop10,
             geometrySummary.pathSpreadTilesMean,
             geometrySummary.pathSpreadTilesMax,
+            geometrySummary.criticalRegionClbSiteHeadroom,
             pathSummary.fanoutHotNetCount,
+            pathSummary.maxHotNetFanout,
             pathSummary.fanoutClusterScore,
+            pathSummary.fanoutClusterScoreMax,
             geometrySummary.congestionScore,
             geometrySummary.clockRegionSpanMean,
             geometrySummary.hardBlockCrossingScore,
@@ -207,6 +213,10 @@ public final class FeatureService {
             featureJson,
             "route_fragility_detour_ratio_min"
         );
+        int siteHeadroomMarginTiles = JsonSupport.requiredIntField(
+            featureJson,
+            "site_headroom_margin_tiles"
+        );
         if (criticalPathCount <= 0) {
             throw new IllegalArgumentException("feature_extraction.critical_path_count must be positive");
         }
@@ -221,11 +231,17 @@ public final class FeatureService {
                 "feature_extraction.route_fragility_detour_ratio_min must be finite and >= 1.0"
             );
         }
+        if (siteHeadroomMarginTiles < 0) {
+            throw new IllegalArgumentException(
+                "feature_extraction.site_headroom_margin_tiles must be non-negative"
+            );
+        }
         return new FeatureExtractionConfig(
             criticalPathCount,
             detourTopN,
             highFanoutMin,
-            routeFragilityDetourRatioMin
+            routeFragilityDetourRatioMin,
+            siteHeadroomMarginTiles
         );
     }
 
@@ -295,17 +311,20 @@ public final class FeatureService {
         private final int detourTopN;
         private final int highFanoutMin;
         private final double routeFragilityDetourRatioMin;
+        private final int siteHeadroomMarginTiles;
 
         private FeatureExtractionConfig(
             int criticalPathCount,
             int detourTopN,
             int highFanoutMin,
-            double routeFragilityDetourRatioMin
+            double routeFragilityDetourRatioMin,
+            int siteHeadroomMarginTiles
         ) {
             this.criticalPathCount = criticalPathCount;
             this.detourTopN = detourTopN;
             this.highFanoutMin = highFanoutMin;
             this.routeFragilityDetourRatioMin = routeFragilityDetourRatioMin;
+            this.siteHeadroomMarginTiles = siteHeadroomMarginTiles;
         }
     }
 

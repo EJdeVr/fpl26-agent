@@ -52,7 +52,7 @@ This is a pre-implementation ownership map. It defines what each layer is expect
 | `src/fpl26_agent/types.py` | shared enums/dataclasses mirrored by schemas and DTOs | Python↔schema, Python↔Java |
 | `src/fpl26_agent/controller.py` | top-level control loop, sequencing, stop decisions, and orchestration between tools | all major boundaries; highest-risk file |
 | `src/fpl26_agent/sessions/vivado_session.py` | lifecycle of the persistent Vivado process and authoritative Tcl invocation | Python↔Tcl↔Vivado |
-| `src/fpl26_agent/sessions/rw_worker_client.py` | lifecycle and client contract for the Java RapidWright worker; in P2 seam 1 this is startup, health-check, request/response validation, timeout handling, and shutdown only | Python↔Java |
+| `src/fpl26_agent/sessions/rw_worker_client.py` | lifecycle and client contract for the Java RapidWright worker; P3 feature requests require checkpoint identity, feature-extraction config, and Vivado contest critical-path evidence | Python↔Java |
 | `src/fpl26_agent/sessions/llm_client.py` | bounded OpenRouter client and schema-validated request/response handling | Python↔OpenRouter |
 | `src/fpl26_agent/metrics/*` | authoritative timing and legality measurement packaging | Vivado authoritative output only |
 | `src/fpl26_agent/features/*` | deterministic compact state extraction and pathology classification | Python↔Java feature contracts |
@@ -87,17 +87,17 @@ This is a pre-implementation ownership map. It defines what each layer is expect
 |---|---|---|
 | `RwWorkerServer.java` | worker process entry point and exposed local service surface; in P2 seam 1 this is the stdio JSON health/shutdown service only | final legality, policy, DCP ownership, feature extraction, or ECO planning |
 | `DcpStore.java` | current loaded RapidWright `Design` ownership and checkpoint metadata | orchestration, canonical optimizer state |
-| `FeatureService.java` | P3 worker-side feature subset extraction from an explicitly requested checkpoint and config-backed feature-extraction settings | final signoff timing, policy, promotion, recipe planning |
+| `FeatureService.java` | P3 worker-side feature subset extraction from an explicitly requested checkpoint, config-backed feature-extraction settings, and Vivado contest critical paths with aligned explicit per-net branch pins | final signoff timing, policy, promotion, recipe planning |
 | `EditService.java` | P2 shell surface for future bounded ECO services | promotion, legality truth, recipe planning in P2 |
 | `GeometryService.java` | analysis-only critical-path geometry, clock-region, hard-block, fabric-density, congestion, and fragility support features | high-level recipe admission, edit planning, site ranking |
-| `TimingGraphService.java` | approximate RapidWright timing-path, repeated-object, high-fanout, and routed-detour support extraction | signoff, Vivado contest truth |
+| `TimingGraphService.java` | repeated-object, high-fanout, explicit-branch contest-style node-chain detour, endpoint-only mix, and tile support extraction around Vivado contest paths | signoff, Vivado contest truth, global RapidWright max-delay path selection, global-pin-order branch inference, whole-tree or hop-count detour inflation |
 | `CheckpointService.java` | load/write/reload/clone service facade over `DcpStore` | official-output policy |
 | `dto/*` | mirrored transport objects | business logic |
 
 ## Tcl ownership
 | Path | Owns | Does not own |
 |---|---|---|
-| `contest_clock.tcl` | contest-clock-specific metric queries | policy |
+| `contest_clock.tcl` | contest-clock-specific metric queries and bounded top contest-path export with aligned per-net branch source/sink pins | policy, worker detour calculation |
 | `fast_gate.tcl` | quick legality/timing checks | orchestration |
 | `promotion_gate.tcl` | authoritative promotion-side helper calls | candidate ranking |
 | `physopt_presets.tcl` | bounded physopt and later specialist preset wrappers | free-form transform generation |

@@ -20,7 +20,7 @@
 - `docs/codex/interface_inventory.md`
 - `docs/codex/dependency_map.md`
 - `docs/codex/test_inventory.md`
-- `docs/codex/handoffs/P3_review_pressure_corrections_2026-05-02.md`
+- `docs/codex/handoffs/intra_phase/P3_review_pressure_corrections_2026-05-02.md`
 
 ## Tests
 - Source and formula coverage was extended in `tests/unit/test_worker_feature_source.py` for:

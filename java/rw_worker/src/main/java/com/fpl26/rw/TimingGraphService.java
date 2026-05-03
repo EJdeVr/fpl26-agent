@@ -93,6 +93,8 @@ public final class TimingGraphService {
 
         int sharedNetCount = countRepeatedObjects(netPathIds);
         int sharedCellCount = countRepeatedObjects(cellPathIds);
+        int maxSharedNetPathCount = maxPathCount(netPathIds);
+        int maxSharedCellPathCount = maxPathCount(cellPathIds);
         List<NetEvidence> hotNets = new ArrayList<>();
         for (NetEvidence evidence : netEvidence.values()) {
             if (evidence.fanout >= highFanoutMin && !evidence.clockLike) {
@@ -123,13 +125,18 @@ public final class TimingGraphService {
         );
 
         int pathCount = paths.size();
+        int maxHotNetFanout = 0;
         double fanoutClusterScore = 0.0;
+        double fanoutClusterScoreMax = 0.0;
         if (!hotNets.isEmpty()) {
             double sinkSeparabilityTotal = 0.0;
             for (NetEvidence evidence : hotNets) {
+                maxHotNetFanout = Math.max(maxHotNetFanout, evidence.fanout);
                 sinkSeparabilityTotal += evidence.sinkClusterScore;
+                fanoutClusterScoreMax = Math.max(fanoutClusterScoreMax, evidence.sinkClusterScore);
             }
             fanoutClusterScore = bounded(sinkSeparabilityTotal / (double) hotNets.size());
+            fanoutClusterScoreMax = bounded(fanoutClusterScoreMax);
         }
         return new CriticalPathSummary(
             "vivado_contest_paths",
@@ -138,10 +145,14 @@ public final class TimingGraphService {
             pathCount == 0 ? 0.0 : logicFractionTotal / (double) pathCount,
             sharedNetCount,
             sharedCellCount,
+            maxSharedNetPathCount,
+            maxSharedCellPathCount,
             sortedNets.isEmpty() ? 0.0 : sortedNets.get(0).detourRatio,
             detourLimit == 0 ? 0.0 : topDetourTotal / (double) detourLimit,
             hotNets.size(),
+            maxHotNetFanout,
             fanoutClusterScore,
+            fanoutClusterScoreMax,
             pathsWithHardBlockInvolvement,
             sortedNets,
             Collections.unmodifiableList(paths),
@@ -1066,6 +1077,14 @@ public final class TimingGraphService {
         return count;
     }
 
+    private static int maxPathCount(Map<String, Set<Integer>> pathIdsByObject) {
+        int max = 0;
+        for (Set<Integer> pathIds : pathIdsByObject.values()) {
+            max = Math.max(max, pathIds.size());
+        }
+        return max;
+    }
+
     private static String classifyCell(Cell cell) {
         if (cell == null || cell.getType() == null) {
             return "other";
@@ -1254,10 +1273,14 @@ public final class TimingGraphService {
         public final double logicDelayFractionTop20Mean;
         public final int sharedNetCountTop20;
         public final int sharedCellCountTop20;
+        public final int maxSharedNetPathCount;
+        public final int maxSharedCellPathCount;
         public final double maxDetourRatio;
         public final double meanDetourRatioTop10;
         public final int fanoutHotNetCount;
+        public final int maxHotNetFanout;
         public final double fanoutClusterScore;
+        public final double fanoutClusterScoreMax;
         public final int pathsWithHardBlockInvolvement;
         public final List<NetEvidence> netEvidence;
         public final List<CriticalPathEvidence> paths;
@@ -1270,10 +1293,14 @@ public final class TimingGraphService {
             double logicDelayFractionTop20Mean,
             int sharedNetCountTop20,
             int sharedCellCountTop20,
+            int maxSharedNetPathCount,
+            int maxSharedCellPathCount,
             double maxDetourRatio,
             double meanDetourRatioTop10,
             int fanoutHotNetCount,
+            int maxHotNetFanout,
             double fanoutClusterScore,
+            double fanoutClusterScoreMax,
             int pathsWithHardBlockInvolvement,
             List<NetEvidence> netEvidence,
             List<CriticalPathEvidence> paths,
@@ -1285,10 +1312,14 @@ public final class TimingGraphService {
             this.logicDelayFractionTop20Mean = logicDelayFractionTop20Mean;
             this.sharedNetCountTop20 = sharedNetCountTop20;
             this.sharedCellCountTop20 = sharedCellCountTop20;
+            this.maxSharedNetPathCount = maxSharedNetPathCount;
+            this.maxSharedCellPathCount = maxSharedCellPathCount;
             this.maxDetourRatio = maxDetourRatio;
             this.meanDetourRatioTop10 = meanDetourRatioTop10;
             this.fanoutHotNetCount = fanoutHotNetCount;
+            this.maxHotNetFanout = maxHotNetFanout;
             this.fanoutClusterScore = fanoutClusterScore;
+            this.fanoutClusterScoreMax = fanoutClusterScoreMax;
             this.pathsWithHardBlockInvolvement = pathsWithHardBlockInvolvement;
             this.netEvidence = Collections.unmodifiableList(netEvidence);
             this.paths = paths;
@@ -1431,6 +1462,17 @@ public final class TimingGraphService {
             int col = tile.getColumn();
             int row = tile.getRow();
             return minCol <= col && col <= maxCol && minRow <= row && row <= maxRow;
+        }
+
+        public BoundingBox expandedBy(int margin) {
+            BoundingBox expanded = new BoundingBox();
+            if (!hasTiles()) {
+                return expanded;
+            }
+            int safeMargin = Math.max(0, margin);
+            expanded.include(minCol - safeMargin, minRow - safeMargin);
+            expanded.include(maxCol + safeMargin, maxRow + safeMargin);
+            return expanded;
         }
     }
 

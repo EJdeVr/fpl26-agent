@@ -20,7 +20,7 @@
 - `docs/api_refs/vivado/method_cards/pulse_width_and_hold_gate.md`
 - `docs/codex/interface_inventory.md`
 - `docs/codex/test_inventory.md`
-- `docs/codex/handoffs/P1_fast_gate_corrective_fix_2026-05-03.md`
+- `docs/codex/handoffs/intra_phase/P1_fast_gate_corrective_fix_2026-05-03.md`
 
 ## Commands/tests run
 - `$env:PYTHONPATH='src'; python -m unittest tests.unit.test_metrics_parsing tests.integration.test_fast_gate_tcl_contract` -> passed, 10 tests, 5 skipped because `tclsh` is unavailable in this shell.

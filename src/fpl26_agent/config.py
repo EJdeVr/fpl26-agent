@@ -58,6 +58,7 @@ class FeatureExtractionConfig:
     detour_top_n: int
     high_fanout_min: int
     route_fragility_detour_ratio_min: float
+    site_headroom_margin_tiles: int
     design_scale: DesignScaleThresholds
 
     def to_dict(self) -> dict[str, int | float | dict[str, int]]:
@@ -66,6 +67,7 @@ class FeatureExtractionConfig:
             "detour_top_n": self.detour_top_n,
             "high_fanout_min": self.high_fanout_min,
             "route_fragility_detour_ratio_min": self.route_fragility_detour_ratio_min,
+            "site_headroom_margin_tiles": self.site_headroom_margin_tiles,
             "design_scale": self.design_scale.to_dict(),
         }
 
@@ -204,6 +206,9 @@ def load_config(
                 "route_fragility_detour_ratio_min",
                 minimum=1.0,
             ),
+            site_headroom_margin_tiles=_require_nonnegative_int(
+                feature_extraction_raw, "site_headroom_margin_tiles"
+            ),
             design_scale=design_scale,
         ),
         policy=PolicyThresholds(
@@ -322,6 +327,7 @@ _FEATURE_OVERRIDE_KEYS = {
     "detour_top_n",
     "high_fanout_min",
     "route_fragility_detour_ratio_min",
+    "site_headroom_margin_tiles",
     "design_scale",
 }
 

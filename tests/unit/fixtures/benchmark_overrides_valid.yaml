@@ -4,6 +4,7 @@ benchmarks:
     feature_extraction:
       high_fanout_min: 77
       route_fragility_detour_ratio_min: 1.5
+      site_headroom_margin_tiles: 6
       design_scale:
         small_lut_ff_max: 10
         medium_lut_ff_max: 20

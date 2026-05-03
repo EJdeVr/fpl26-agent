@@ -31,7 +31,7 @@
 - `tests/golden/test_feature_snapshot_determinism.py`
 - `docs/codex/interface_inventory.md`
 - `docs/codex/test_inventory.md`
-- `docs/codex/handoffs/P3_pathology_calibration_and_benchmark_filter_2026-05-03.md`
+- `docs/codex/handoffs/intra_phase/P3_pathology_calibration_and_benchmark_filter_2026-05-03.md`
 
 ## Tests
 - Focused tests cover deterministic margin-aware classification, near-tie `mixed`, shared-fanout evidence requirements, endpoint-driven block classification, calibrated default config values, and benchmark Output/Scratch DCP filtering.

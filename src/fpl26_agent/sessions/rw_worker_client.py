@@ -324,7 +324,10 @@ def validate_feature_response(result: Mapping[str, Any], checkpoint: CheckpointI
         "critical_path_count",
         "shared_net_count_top20",
         "shared_cell_count_top20",
+        "max_shared_net_path_count",
+        "max_shared_cell_path_count",
         "fanout_hot_net_count",
+        "max_hot_net_fanout",
     )
     required_numbers = (
         "mean_net_fanout",
@@ -334,12 +337,22 @@ def validate_feature_response(result: Mapping[str, Any], checkpoint: CheckpointI
         "mean_detour_ratio_top10",
         "path_spread_tiles_mean",
         "path_spread_tiles_max",
+        "critical_region_clb_site_headroom",
         "fanout_cluster_score",
+        "fanout_cluster_score_max",
         "congestion_score",
         "clock_region_span_mean",
         "hard_block_crossing_score",
         "route_fragility_score",
     )
+    bounded_numbers = {
+        "fanout_cluster_score",
+        "fanout_cluster_score_max",
+        "congestion_score",
+        "hard_block_crossing_score",
+        "critical_region_clb_site_headroom",
+        "route_fragility_score",
+    }
     required_strings = ("checkpoint_path", "checkpoint_sha256", "critical_path_source")
     for key in required_ints:
         value = result.get(key)
@@ -355,9 +368,9 @@ def validate_feature_response(result: Mapping[str, Any], checkpoint: CheckpointI
             raise RwWorkerClientError(
                 f"Feature response field {key!r} must be a finite number"
             )
-        if key == "fanout_cluster_score" and (value < 0 or value > 1):
+        if key in bounded_numbers and (value < 0 or value > 1):
             raise RwWorkerClientError(
-                "Feature response field 'fanout_cluster_score' must be a finite number in [0, 1]"
+                f"Feature response field {key!r} must be a finite number in [0, 1]"
             )
         if value < 0:
             raise RwWorkerClientError(f"Feature response field {key!r} must be non-negative")
