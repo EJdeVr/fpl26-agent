@@ -132,10 +132,12 @@ A boundary is not “done” when code compiles. It is done when all mirrors agr
 - `rw_worker.main_class`
 - `rw_worker.startup_timeout_sec`
 - `rw_worker.request_timeout_sec`
+- `rw_worker.checkpoint_timeout_sec`
+- `rw_worker.feature_timeout_sec`
 - `logging.level`
 - `logging.json`
 
-Relative paths in `configs/default.yaml` are resolved against the repository root by `src/fpl26_agent/config.py`. `rw_worker.classpath` may be a string or a list of strings. The special `rapidwright` classpath entry resolves to the standalone RapidWright jar installed by the Python `rapidwright` package, or to `FPL26_RAPIDWRIGHT_JAR` when that environment variable is set.
+Relative paths in `configs/default.yaml` are resolved against the repository root by `src/fpl26_agent/config.py`. `rw_worker.classpath` may be a string or a list of strings. The special `rapidwright` classpath entry resolves to the standalone RapidWright jar installed by the Python `rapidwright` package, or to `FPL26_RAPIDWRIGHT_JAR` when that environment variable is set. RapidWright worker timeouts are operation-specific: `request_timeout_sec` stays short for cheap protocol calls, `checkpoint_timeout_sec` covers DCP load/reload/write/clone operations, and `feature_timeout_sec` covers worker-side feature extraction after the checkpoint is loaded.
 
 ### Required threshold keys by no later than P3
 - `policy.shared_net_count_top20_min`
@@ -212,11 +214,12 @@ P3 classifier calibration update:
 - `PolicyDecision`
 - `EquivalenceResult` (introduced concretely in P4)
 
-### P1 seam 4 concrete `CandidateResult`
+### P4 seam 1 concrete `CandidateResult`
 - Owner: `src/fpl26_agent/types.py`
 - Schema mirror: `schemas/candidate_result.schema.json`
 - Schema version: `1`
-- Baseline factory: `CandidateResult.baseline(...)` records candidate ID `baseline`, authoritative checkpoint path, contest-clock metrics, fast-gate result, baseline outcome, and explicit equivalence fields.
+- Baseline factory: `CandidateResult.baseline(...)` remains schema-valid and records candidate ID `baseline`, iteration `0`, action ID `baseline`, no scratch DCP, identical `contest_before`/`contest_after`, zero deltas, baseline outcome, and explicit equivalence fields.
+- Candidate attempts record `iteration`, `action_id`, `action_params`, `checkpoint_path`, `scratch_dcp`, `official_output`, authoritative `contest_before`, authoritative `contest_after`, `delta_fmax_mhz`, `delta_wns_ns`, `fast_gate`, `outcome`, `promoted`, `rejection_reason`, and `rollback_source`.
 - Required equivalence fields in serialized output: `equivalence_required`, `equivalence_mode`, `equivalence_ok`, `equivalence_outcome`, and `equivalence_artifact_path`.
 - Required rollback provenance field in serialized output: `rollback_source`.
 - P1 baseline rows set `equivalence_required=false`, `equivalence_mode=NOT_RUN`, `equivalence_ok=null`, and `equivalence_outcome=NOT_RUN`; later candidates must not omit these fields.
@@ -381,6 +384,10 @@ P2 seam 2 admitted checkpoint methods:
 - `reload_from` with `dcp_path`: replaces the worker mirror from an explicit checkpoint path and returns the same metadata fields.
 - `clone_to_scratch` with `source_dcp` and `scratch_dcp`: copies source to scratch, makes scratch the worker mirror, and returns the same metadata fields.
 
+P3 timeout correction:
+- Python `RWWorkerClient` uses `checkpoint_timeout_sec` for `load_current`, `write_current`, `reload_from`, and `clone_to_scratch` because public large DCP `Design.readCheckpoint(...)` calls can exceed the cheap RPC timeout.
+- Python `RWWorkerClient.get_feature_snapshot(...)` uses `feature_timeout_sec`; cheap methods such as `health` keep using `request_timeout_sec`.
+
 Path normalization rule in P2: Python sends absolute POSIX-style path strings generated with `Path(...).resolve().as_posix()`. Java consumes them with `Path.of(...).toAbsolutePath().normalize()`. The canonical optimizer checkpoint owner remains Python `CheckpointManager`; Java `DcpStore` is only a warm worker-side RapidWright mirror.
 
 P2 seam 2 backend: `DcpStore` keeps a resident `com.xilinx.rapidwright.design.Design` loaded with `Design.readCheckpoint(Path)` and writes through `Design.writeCheckpoint(Path)`. The worker classpath must include both the compiled worker classes and the RapidWright standalone jar. Tests use the jar installed by the Python `rapidwright` package and override `APPDATA` / `LOCALAPPDATA` plus `user.home` to keep RapidWright support-data writes in test scratch.
@@ -461,18 +468,21 @@ P3 QA hardening:
 - `EXACT_LOGICAL_HASH` for physical-only actions
 - `RECIPE_CERTIFICATE` for topology-changing but intent-preserving actions
 
-### Planned CandidateResult equivalence fields
+### Concrete CandidateResult equivalence fields
 - `equivalence_required`
 - `equivalence_mode`
 - `equivalence_ok`
+- `equivalence_outcome`
 - `equivalence_artifact_path`
 - rollback provenance/source field(s)
 
-### Planned EquivalenceResult responsibilities
-- mode
-- verdict
-- artifact path
-- failure reason code
+### P4 seam 1 concrete `EquivalenceResult`
+- Owner: `src/fpl26_agent/types.py`
+- Schema mirror: `schemas/equivalence_result.schema.json`
+- Schema version: `1`
+- Required serialized fields: `candidate_id`, `iteration`, `action_id`, `required`, `mode`, `ok`, `outcome`, `artifact_path`, `failure_reason_code`, `before_logical_fingerprint`, `after_logical_fingerprint`, `certificate_path`, and `certificate_validation_status`.
+- P4 reason-code taxonomy is stable and schema-enforced: `not_required`, `logical_hash_match`, `logical_hash_mismatch`, `logical_fingerprint_failed`, `missing_certificate`, `malformed_certificate`, `unsupported_certificate_mode`, and `unsupported_equivalence_mode`.
+- Exact-hash mode uses the before/after logical fingerprint fields; certificate mode records certificate path and validation status even though full certificate validation remains P6-owned.
 
 ### P1 seam 4 concrete placeholder API
 - `validation/equivalence.py` exposes placeholder result constructors only: `not_run()`, `physical_only_required()`, and `certificate_required()`.
@@ -502,7 +512,9 @@ Every candidate should log enough information to explain:
 Phase 0 reserves these repo-local generated-evidence roots:
 - `artifacts/env/` for environment and setup smoke outputs
 - `artifacts/logs/` for general run logs
+- `artifacts/runs/<benchmark_id>/<run_id>/` for P4 candidate JSON records and compact `regressions.jsonl`
 - `artifacts/equivalence/` for equivalence evidence
+- `artifacts/equivalence/<benchmark_id>/<run_id>/` for P4 equivalence artifacts
 - `artifacts/qualification/` for benchmark qualification outputs
 
 Generated contents under these directories are ignored by git except `.gitkeep` placeholders.

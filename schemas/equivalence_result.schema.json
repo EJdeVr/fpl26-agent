@@ -1,0 +1,60 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://fpl26-agent.local/schemas/equivalence_result.schema.json",
+  "title": "FPL26 EquivalenceResult",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "candidate_id",
+    "iteration",
+    "action_id",
+    "required",
+    "mode",
+    "ok",
+    "outcome",
+    "artifact_path",
+    "failure_reason_code",
+    "before_logical_fingerprint",
+    "after_logical_fingerprint",
+    "certificate_path",
+    "certificate_validation_status"
+  ],
+  "properties": {
+    "schema_version": { "const": 1 },
+    "candidate_id": { "type": "string", "minLength": 1 },
+    "iteration": { "type": "integer", "minimum": 0 },
+    "action_id": { "type": "string", "minLength": 1 },
+    "required": { "type": "boolean" },
+    "mode": {
+      "enum": ["NOT_RUN", "EXACT_LOGICAL_HASH", "RECIPE_CERTIFICATE"]
+    },
+    "ok": { "type": ["boolean", "null"] },
+    "outcome": {
+      "enum": [
+        "NOT_RUN",
+        "PASS",
+        "FAIL",
+        "PHYSICAL_ONLY_REQUIRED",
+        "CERTIFICATE_REQUIRED"
+      ]
+    },
+    "artifact_path": { "type": ["string", "null"] },
+    "failure_reason_code": {
+      "enum": [
+        "not_required",
+        "logical_hash_match",
+        "logical_hash_mismatch",
+        "logical_fingerprint_failed",
+        "missing_certificate",
+        "malformed_certificate",
+        "unsupported_certificate_mode",
+        "unsupported_equivalence_mode"
+      ]
+    },
+    "before_logical_fingerprint": { "type": ["string", "null"] },
+    "after_logical_fingerprint": { "type": ["string", "null"] },
+    "certificate_path": { "type": ["string", "null"] },
+    "certificate_validation_status": { "type": ["string", "null"] }
+  }
+}

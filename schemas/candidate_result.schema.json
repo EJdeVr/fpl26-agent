@@ -7,8 +7,16 @@
   "required": [
     "schema_version",
     "candidate_id",
+    "iteration",
+    "action_id",
+    "action_params",
     "checkpoint_path",
-    "contest_clock",
+    "scratch_dcp",
+    "official_output",
+    "contest_before",
+    "contest_after",
+    "delta_fmax_mhz",
+    "delta_wns_ns",
     "fast_gate",
     "outcome",
     "promoted",
@@ -23,8 +31,41 @@
   "properties": {
     "schema_version": { "const": 1 },
     "candidate_id": { "type": "string", "minLength": 1 },
+    "iteration": { "type": "integer", "minimum": 0 },
+    "action_id": { "type": "string", "minLength": 1 },
+    "action_params": { "type": "object" },
     "checkpoint_path": { "type": "string", "minLength": 1 },
-    "contest_clock": {
+    "scratch_dcp": { "type": ["string", "null"], "minLength": 1 },
+    "official_output": { "type": "string", "minLength": 1 },
+    "contest_before": { "$ref": "#/$defs/contest_clock_metrics" },
+    "contest_after": { "$ref": "#/$defs/contest_clock_metrics" },
+    "delta_fmax_mhz": { "type": "number" },
+    "delta_wns_ns": { "type": "number" },
+    "fast_gate": { "$ref": "#/$defs/fast_gate" },
+    "outcome": {
+      "enum": ["BASELINE", "PROMOTED", "REJECTED", "ROLLED_BACK"]
+    },
+    "promoted": { "type": "boolean" },
+    "rejection_reason": { "type": ["string", "null"] },
+    "rollback_source": { "type": ["string", "null"] },
+    "equivalence_required": { "type": "boolean" },
+    "equivalence_mode": {
+      "enum": ["NOT_RUN", "EXACT_LOGICAL_HASH", "RECIPE_CERTIFICATE"]
+    },
+    "equivalence_ok": { "type": ["boolean", "null"] },
+    "equivalence_outcome": {
+      "enum": [
+        "NOT_RUN",
+        "PASS",
+        "FAIL",
+        "PHYSICAL_ONLY_REQUIRED",
+        "CERTIFICATE_REQUIRED"
+      ]
+    },
+    "equivalence_artifact_path": { "type": ["string", "null"] }
+  },
+  "$defs": {
+    "contest_clock_metrics": {
       "type": "object",
       "additionalProperties": false,
       "required": ["clock_name", "period_ns", "wns_ns", "fmax_mhz", "path_group"],
@@ -55,21 +96,6 @@
         "pulse_width_violations": { "type": ["integer", "null"], "minimum": 0 },
         "ok": { "type": "boolean" }
       }
-    },
-    "outcome": {
-      "enum": ["BASELINE", "PROMOTED", "REJECTED", "ROLLED_BACK"]
-    },
-    "promoted": { "type": "boolean" },
-    "rejection_reason": { "type": ["string", "null"] },
-    "rollback_source": { "type": ["string", "null"] },
-    "equivalence_required": { "type": "boolean" },
-    "equivalence_mode": {
-      "enum": ["NOT_RUN", "EXACT_LOGICAL_HASH", "RECIPE_CERTIFICATE"]
-    },
-    "equivalence_ok": { "type": ["boolean", "null"] },
-    "equivalence_outcome": {
-      "enum": ["NOT_RUN", "PHYSICAL_ONLY_REQUIRED", "CERTIFICATE_REQUIRED"]
-    },
-    "equivalence_artifact_path": { "type": ["string", "null"] }
+    }
   }
 }

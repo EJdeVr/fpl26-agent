@@ -62,8 +62,21 @@ class EquivalenceMode(str, Enum):
 
 class EquivalenceOutcome(str, Enum):
     NOT_RUN = "NOT_RUN"
+    PASS = "PASS"
+    FAIL = "FAIL"
     PHYSICAL_ONLY_REQUIRED = "PHYSICAL_ONLY_REQUIRED"
     CERTIFICATE_REQUIRED = "CERTIFICATE_REQUIRED"
+
+
+class EquivalenceReasonCode(str, Enum):
+    NOT_REQUIRED = "not_required"
+    LOGICAL_HASH_MATCH = "logical_hash_match"
+    LOGICAL_HASH_MISMATCH = "logical_hash_mismatch"
+    LOGICAL_FINGERPRINT_FAILED = "logical_fingerprint_failed"
+    MISSING_CERTIFICATE = "missing_certificate"
+    MALFORMED_CERTIFICATE = "malformed_certificate"
+    UNSUPPORTED_CERTIFICATE_MODE = "unsupported_certificate_mode"
+    UNSUPPORTED_EQUIVALENCE_MODE = "unsupported_equivalence_mode"
 
 
 @dataclass(frozen=True)
@@ -311,10 +324,78 @@ class PlacementCandidate:
 
 
 @dataclass(frozen=True)
+class EquivalenceResult:
+    candidate_id: str
+    iteration: int
+    action_id: str
+    required: bool
+    mode: EquivalenceMode
+    ok: bool | None
+    outcome: EquivalenceOutcome
+    artifact_path: Path | None
+    failure_reason_code: EquivalenceReasonCode
+    before_logical_fingerprint: str | None = None
+    after_logical_fingerprint: str | None = None
+    certificate_path: Path | None = None
+    certificate_validation_status: str | None = None
+    schema_version: int = SCHEMA_VERSION
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "schema_version": self.schema_version,
+            "candidate_id": self.candidate_id,
+            "iteration": self.iteration,
+            "action_id": self.action_id,
+            "required": self.required,
+            "mode": self.mode.value,
+            "ok": self.ok,
+            "outcome": self.outcome.value,
+            "artifact_path": (
+                None if self.artifact_path is None else str(self.artifact_path)
+            ),
+            "failure_reason_code": self.failure_reason_code.value,
+            "before_logical_fingerprint": self.before_logical_fingerprint,
+            "after_logical_fingerprint": self.after_logical_fingerprint,
+            "certificate_path": (
+                None if self.certificate_path is None else str(self.certificate_path)
+            ),
+            "certificate_validation_status": self.certificate_validation_status,
+        }
+
+    @classmethod
+    def not_required(
+        cls,
+        *,
+        candidate_id: str,
+        iteration: int,
+        action_id: str,
+    ) -> EquivalenceResult:
+        return cls(
+            candidate_id=candidate_id,
+            iteration=iteration,
+            action_id=action_id,
+            required=False,
+            mode=EquivalenceMode.NOT_RUN,
+            ok=None,
+            outcome=EquivalenceOutcome.NOT_RUN,
+            artifact_path=None,
+            failure_reason_code=EquivalenceReasonCode.NOT_REQUIRED,
+        )
+
+
+@dataclass(frozen=True)
 class CandidateResult:
     candidate_id: str
+    iteration: int
+    action_id: str
+    action_params: Mapping[str, Any]
     checkpoint_path: Path
-    contest_clock: ContestClockMetrics
+    scratch_dcp: Path | None
+    official_output: Path
+    contest_before: ContestClockMetrics
+    contest_after: ContestClockMetrics
+    delta_fmax_mhz: float
+    delta_wns_ns: float
     fast_gate: FastGateResult
     outcome: CandidateOutcome
     promoted: bool
@@ -333,24 +414,17 @@ class CandidateResult:
         return {
             "schema_version": self.schema_version,
             "candidate_id": self.candidate_id,
+            "iteration": self.iteration,
+            "action_id": self.action_id,
+            "action_params": dict(self.action_params),
             "checkpoint_path": str(self.checkpoint_path),
-            "contest_clock": {
-                "clock_name": self.contest_clock.clock_name,
-                "period_ns": self.contest_clock.period_ns,
-                "wns_ns": self.contest_clock.wns_ns,
-                "fmax_mhz": self.contest_clock.fmax_mhz,
-                "path_group": self.contest_clock.path_group,
-            },
-            "fast_gate": {
-                "route_ok": self.fast_gate.route_ok,
-                "hold_ok": self.fast_gate.hold_ok,
-                "pulse_width_ok": self.fast_gate.pulse_width_ok,
-                "hold_wns_ns": self.fast_gate.hold_pulse.hold_wns_ns,
-                "pulse_width_violations": (
-                    self.fast_gate.hold_pulse.pulse_width_violations
-                ),
-                "ok": self.fast_gate.ok,
-            },
+            "scratch_dcp": None if self.scratch_dcp is None else str(self.scratch_dcp),
+            "official_output": str(self.official_output),
+            "contest_before": _contest_metrics_to_dict(self.contest_before),
+            "contest_after": _contest_metrics_to_dict(self.contest_after),
+            "delta_fmax_mhz": self.delta_fmax_mhz,
+            "delta_wns_ns": self.delta_wns_ns,
+            "fast_gate": _fast_gate_to_dict(self.fast_gate),
             "outcome": self.outcome.value,
             "promoted": self.promoted,
             "rejection_reason": self.rejection_reason,
@@ -378,8 +452,16 @@ class CandidateResult:
         # still present so later promotion paths cannot omit equivalence state.
         return cls(
             candidate_id="baseline",
+            iteration=0,
+            action_id="baseline",
+            action_params={},
             checkpoint_path=Path(checkpoint_path),
-            contest_clock=contest_clock,
+            scratch_dcp=None,
+            official_output=Path(checkpoint_path),
+            contest_before=contest_clock,
+            contest_after=contest_clock,
+            delta_fmax_mhz=0.0,
+            delta_wns_ns=0.0,
             fast_gate=fast_gate,
             outcome=CandidateOutcome.BASELINE,
             promoted=False,
@@ -390,6 +472,27 @@ class CandidateResult:
             equivalence_ok=None,
             equivalence_outcome=EquivalenceOutcome.NOT_RUN,
         )
+
+
+def _contest_metrics_to_dict(metrics: ContestClockMetrics) -> dict[str, Any]:
+    return {
+        "clock_name": metrics.clock_name,
+        "period_ns": metrics.period_ns,
+        "wns_ns": metrics.wns_ns,
+        "fmax_mhz": metrics.fmax_mhz,
+        "path_group": metrics.path_group,
+    }
+
+
+def _fast_gate_to_dict(fast_gate: FastGateResult) -> dict[str, Any]:
+    return {
+        "route_ok": fast_gate.route_ok,
+        "hold_ok": fast_gate.hold_ok,
+        "pulse_width_ok": fast_gate.pulse_width_ok,
+        "hold_wns_ns": fast_gate.hold_pulse.hold_wns_ns,
+        "pulse_width_violations": fast_gate.hold_pulse.pulse_width_violations,
+        "ok": fast_gate.ok,
+    }
 
 
 def _validate_feature_snapshot_finite(value: Any, *, path: tuple[str, ...]) -> None:

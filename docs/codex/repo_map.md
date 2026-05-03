@@ -90,8 +90,8 @@ The table below is the authoritative starting map for planned runtime files. “
 | `schemas/policy_request.schema.json` | LLM request schema | P9 | P9 | high | schema | planned absent |
 | `schemas/policy_response.schema.json` | LLM response schema | P9 | P9 | high | schema | planned absent |
 | `schemas/feature_snapshot.schema.json` | feature snapshot schema | P3 | P3 | high | schema | planned present; P3 seam 1 |
-| `schemas/candidate_result.schema.json` | candidate result schema | P1 | P4 | high | schema | planned present |
-| `schemas/equivalence_result.schema.json` | equivalence result schema | P4 | P4 | high | schema | planned absent |
+| `schemas/candidate_result.schema.json` | candidate result schema | P1 | P4 | high | schema | planned present; P4 seam 1 expanded to before/after candidate attempts |
+| `schemas/equivalence_result.schema.json` | equivalence result schema | P4 | P4 | high | schema | planned present; P4 seam 1 concrete result contract |
 | `src/fpl26_agent/main.py` | CLI entry point | P1 | P1 | medium | no | planned present |
 | `src/fpl26_agent/config.py` | config load/validation helpers, including P3 `FeatureExtractionConfig` | P1 | P2, P3 | medium | config | planned present |
 | `src/fpl26_agent/types.py` | shared dataclasses/enums | P1 | P2, P3, P4 | high | schema/DTO | planned present |
@@ -130,8 +130,8 @@ The table below is the authoritative starting map for planned runtime files. “
 | `src/fpl26_agent/validation/checkpoint_manager.py` | official/scratch ownership | P1 | P2, P4 | high | filesystem/tools | planned present |
 | `src/fpl26_agent/validation/equivalence.py` | equivalence subsystem | P1 | P4, P5, P6, P7 | high | schema/validation | planned present |
 | `src/fpl26_agent/history/action_history.py` | action-memory store | P8 | P8 | medium | no | planned absent |
-| `src/fpl26_agent/history/candidate_store.py` | candidate result store | P4 | P6, P8 | medium | no | planned absent |
-| `src/fpl26_agent/history/regression_log.py` | regression/failure log | P4 | P8 | medium | no | planned absent |
+| `src/fpl26_agent/history/candidate_store.py` | candidate result store | P4 | P6, P8 | medium | no | planned present; P4 seam 1 append-only JSON artifacts |
+| `src/fpl26_agent/history/regression_log.py` | regression/failure log | P4 | P8 | medium | no | planned present; P4 seam 1 compact JSONL records |
 | `src/fpl26_agent/utils/logging.py` | structured logging helpers | P1 | P1 | low | no | planned present |
 | `src/fpl26_agent/utils/timing_math.py` | Fmax/timing math helpers | P1 | P1 | low | no | planned present |
 | `src/fpl26_agent/utils/json_io.py` | JSON schema IO helpers | P1 | P1 | low | schema | planned present |
