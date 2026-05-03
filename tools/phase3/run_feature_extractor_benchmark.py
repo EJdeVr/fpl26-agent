@@ -506,6 +506,7 @@ def fast_gate_to_dict(fast_gate: FastGateResult | None) -> dict[str, Any] | None
         "hold_margin_min_ns": fast_gate.hold_pulse.hold_wns_ns,
         "pulse_width_violations": fast_gate.hold_pulse.pulse_width_violations,
         "ok": fast_gate.ok,
+        "raw_line": fast_gate.raw_line,
     }
 
 

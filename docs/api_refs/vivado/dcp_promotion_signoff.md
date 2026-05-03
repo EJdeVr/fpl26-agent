@@ -14,7 +14,7 @@ Define the Vivado-side promotion gate that decides whether a candidate can repla
 ## Verified command set
 - `report_timing_summary`
 - `report_timing`
-- `report_route_status -boolean_check`
+- `report_route_status -boolean_check <check_name>`
 - `report_drc`
 - `get_drc_violations`
 - `report_pulse_width`

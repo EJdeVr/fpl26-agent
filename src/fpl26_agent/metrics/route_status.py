@@ -7,6 +7,7 @@ from fpl26_agent.metrics.hold_pulse import HoldPulseResult
 
 
 FAST_GATE_PREFIX = "FPL26_FAST_GATE"
+FAST_GATE_ERROR_PREFIX = "FPL26_FAST_GATE_ERROR"
 
 
 @dataclass(frozen=True)
@@ -30,6 +31,14 @@ class FastGateResult:
 
 def parse_fast_gate_output(output: str) -> FastGateResult:
     for line in output.splitlines():
+        if line.startswith(FAST_GATE_ERROR_PREFIX):
+            fields = parse_key_value_line(line, FAST_GATE_ERROR_PREFIX)
+            stage = fields.get("stage", "unknown")
+            message = fields.get("message", "unknown")
+            raise ValueError(
+                "Fast gate infrastructure error: "
+                f"stage={stage} message={message} raw_line={line!r}"
+            )
         if line.startswith(FAST_GATE_PREFIX):
             fields = parse_key_value_line(line, FAST_GATE_PREFIX)
             return FastGateResult(

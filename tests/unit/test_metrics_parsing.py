@@ -55,6 +55,13 @@ class MetricsParsingTests(unittest.TestCase):
                 )
                 self.assertFalse(result.ok)
 
+    def test_parse_fast_gate_raises_on_infrastructure_error_record(self) -> None:
+        with self.assertRaisesRegex(ValueError, "stage=hold"):
+            parse_fast_gate_output(
+                "FPL26_FAST_GATE_ERROR schema_version=1 "
+                "stage=hold message=no_hold_timing_path_found"
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

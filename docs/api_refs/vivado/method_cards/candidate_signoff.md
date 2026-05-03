@@ -7,7 +7,7 @@ Apply the final Vivado promotion gate to a candidate DCP.
 This is the last step before replacing the current best checkpoint.
 
 ## Relevant Vivado Tcl commands / options / properties
-- `report_route_status -boolean_check`
+- `report_route_status -boolean_check <check_name>`
 - `report_drc`
 - `get_drc_violations`
 - `report_timing_summary`
@@ -38,7 +38,7 @@ This is the last step before replacing the current best checkpoint.
 ### Primitive contracts
 | Primitive | Arguments | Returns | Status | Side effects |
 | --- | --- | --- | --- | --- |
-| `report_route_status` | `-boolean_check` | `bool` | verified | `read_only` |
+| `report_route_status` | `-boolean_check <check_name>` | `bool` | verified | `read_only` |
 | `get_drc_violations` | none | DRC violation `object_collection` | verified | `read_only` |
 | `report_timing_summary` | setup/hold report args | `report_text` or `file` | verified | `read_only`/`writes_files` |
 | `report_timing` | scoped timing args | `report_text` or `file` | verified | `read_only`/`writes_files` |
@@ -69,7 +69,11 @@ This is the last step before replacing the current best checkpoint.
 
 ## Example Tcl pattern
 ```tcl
-set route_ok [report_route_status -boolean_check]
+set placed_fully [report_route_status -boolean_check PLACED_FULLY]
+set routed_fully [report_route_status -boolean_check ROUTED_FULLY]
+set partially_routed [report_route_status -boolean_check PARTIALLY_ROUTED]
+set route_errors [report_route_status -boolean_check ERRORS_IN_ROUTES]
+set route_ok [expr {$placed_fully && $routed_fully && !$partially_routed && !$route_errors}]
 set drc_count [llength [get_drc_violations]]
 if {$drc_count == 0} {
     write_checkpoint promoted_best.dcp

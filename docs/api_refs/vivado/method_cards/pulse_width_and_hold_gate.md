@@ -10,7 +10,8 @@ Promotion should stop immediately if a candidate fails hold or pulse width, even
 - `report_timing_summary -hold`
 - `report_timing -delay_type min`
 - `report_pulse_width`
-- `get_property SLACK` on min-delay paths is `partial` in this local reference set
+- `get_timing_paths -hold -max_paths 1 -nworst 1 -sort_by slack`
+- `get_property SLACK` on hold timing-path objects
 
 ## Contract
 ### Inputs
@@ -23,17 +24,18 @@ Promotion should stop immediately if a candidate fails hold or pulse width, even
 | Field | Type | Status | Parse stability | Notes |
 | --- | --- | --- | --- | --- |
 | `hold_summary` | `report_text` or `file` | verified | report | From `report_timing_summary -hold`. |
-| `min_delay_paths` | `report_text` or timing-path objects | partial | report/object | Object path extraction needs installed-version confirmation. |
+| `min_delay_paths` | timing-path objects | partial | object | Use `get_timing_paths -hold -max_paths 1 -nworst 1 -sort_by slack` for the fast gate. |
 | `pulse_width_report` | `report_text` or `file` | verified | report | Candidate must be clean before promotion. |
-| `worst_hold_slack_ns` | `double` | partial | derived/report | Prefer object property when confirmed; otherwise narrow report parse. |
+| `worst_hold_slack_ns` | `double` | partial | object property | From `get_property SLACK` on the worst hold path. |
 
 ### Primitive contracts
 | Primitive | Arguments | Returns | Status | Side effects |
 | --- | --- | --- | --- | --- |
 | `report_timing_summary` | `-hold` | `report_text` or `file` | verified | `read_only`/`writes_files` |
 | `report_timing` | `-delay_type min` | `report_text` or `file` | verified | `read_only`/`writes_files` |
+| `get_timing_paths` | `-hold -max_paths 1 -nworst 1 -sort_by slack` | timing-path `object_collection` | partial | `read_only` |
 | `report_pulse_width` | optional report arguments | `report_text` or `file` | verified | `read_only`/`writes_files` |
-| `get_property SLACK` | min-delay timing-path object | `double` | partial | `read_only` |
+| `get_property SLACK` | hold timing-path object | `double` | partial | `read_only` |
 
 ## Input state
 - Open repaired or optimized DCP
@@ -44,8 +46,9 @@ Promotion should stop immediately if a candidate fails hold or pulse width, even
 - Pulse-width report
 
 ## Machine-readable parsing notes
-- Prefer object-based min-delay queries when the exact installed syntax is confirmed.
-- Until then, parse only narrow summary fields from `report_timing_summary -hold` and `report_pulse_width`.
+- Prefer object-based hold queries for fast-gate slack.
+- Treat missing hold paths, failed slack extraction, and unparseable pulse-width text as infrastructure errors rather than ordinary candidate failures.
+- Keep pulse-width parsing conservative until a more stable object API is verified.
 
 ## Failure modes
 - Setup improvement introduces negative hold slack.
@@ -58,7 +61,8 @@ Promotion should stop immediately if a candidate fails hold or pulse width, even
 
 ## Example Tcl pattern
 ```tcl
-report_timing_summary -hold
+set hold_paths [get_timing_paths -hold -max_paths 1 -nworst 1 -sort_by slack]
+set worst_hold_slack_ns [get_property SLACK [lindex $hold_paths 0]]
 report_pulse_width
 ```
 

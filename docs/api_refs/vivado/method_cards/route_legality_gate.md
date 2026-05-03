@@ -7,7 +7,7 @@ Reject candidates that are not fully routed, have route errors, or trip obvious 
 This is the first fast pass/fail gate after local routing repair or post-route optimization.
 
 ## Relevant Vivado Tcl commands / options / properties
-- `report_route_status -boolean_check`
+- `report_route_status -boolean_check <check_name>`
 - `report_route_status -of_objects [get_nets ...]`
 - `report_drc`
 - `get_drc_violations`
@@ -22,14 +22,14 @@ This is the first fast pass/fail gate after local routing repair or post-route o
 ### Outputs
 | Field | Type | Status | Parse stability | Notes |
 | --- | --- | --- | --- | --- |
-| `route_ok` | `bool` | verified | stable | From `report_route_status -boolean_check`. |
+| `route_ok` | `bool` | verified | stable | Derived from explicit `PLACED_FULLY`, `ROUTED_FULLY`, `PARTIALLY_ROUTED`, and `ERRORS_IN_ROUTES` boolean checks. |
 | `drc_count` | `int` | verified | object count | `llength [get_drc_violations]`. |
 | `drc_violations` | `object_collection` | verified | object | Optional details for rejection logs. |
 
 ### Primitive contracts
 | Primitive | Arguments | Returns | Status | Side effects |
 | --- | --- | --- | --- | --- |
-| `report_route_status` | `-boolean_check` | `bool` | verified | `read_only` |
+| `report_route_status` | `-boolean_check <check_name>` | `bool` | verified | `read_only` |
 | `report_route_status` | `-of_objects <nets>` | `report_text` | verified | `read_only` |
 | `get_drc_violations` | none | DRC violation `object_collection` | verified | `read_only` |
 | `report_drc` | optional report arguments | `report_text` or `file` | verified | `read_only`/`writes_files` |
@@ -42,7 +42,7 @@ This is the first fast pass/fail gate after local routing repair or post-route o
 - DRC violation count or objects
 
 ## Machine-readable parsing notes
-- Prefer `report_route_status -boolean_check` over free-form text.
+- Prefer explicit `report_route_status -boolean_check <check_name>` calls over free-form text.
 - Persist the raw `get_drc_violations` count and optional rule names for rejection logs.
 
 ## Failure modes
@@ -56,7 +56,11 @@ This is the first fast pass/fail gate after local routing repair or post-route o
 
 ## Example Tcl pattern
 ```tcl
-set route_ok [report_route_status -boolean_check]
+set placed_fully [report_route_status -boolean_check PLACED_FULLY]
+set routed_fully [report_route_status -boolean_check ROUTED_FULLY]
+set partially_routed [report_route_status -boolean_check PARTIALLY_ROUTED]
+set route_errors [report_route_status -boolean_check ERRORS_IN_ROUTES]
+set route_ok [expr {$placed_fully && $routed_fully && !$partially_routed && !$route_errors}]
 set drc_count [llength [get_drc_violations]]
 ```
 
