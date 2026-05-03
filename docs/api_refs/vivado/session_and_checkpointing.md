@@ -6,6 +6,7 @@ Keep a persistent Vivado process alive, load routed checkpoints, recover from fa
 ## Verified commands and objects
 - `open_checkpoint <file.dcp>`
 - `write_checkpoint <file.dcp>`
+- `write_edif -force -security_mode all <file.edn>`
 - `close_design`
 - `current_design`
 - `read_xdc`
@@ -31,6 +32,7 @@ Keep a persistent Vivado process alive, load routed checkpoints, recover from fa
 - Scratch intake from RapidWright: `close_design`, `open_checkpoint scratch.dcp`
 - Candidate archival: `write_checkpoint candidate_00017.dcp`
 - Official promotion: `write_checkpoint best_current.dcp`
+- Logical equivalence evidence: close any open design, `open_checkpoint candidate_or_best.dcp`, then `write_edif -force -security_mode all evidence.edn` so the caller can hash logical netlist content rather than checkpoint bytes.
 
 ## Constraints handling
 - DCPs carry the active implementation state, including constraints already applied to the design.
@@ -45,6 +47,7 @@ Keep a persistent Vivado process alive, load routed checkpoints, recover from fa
 ## Search handles
 - `open_checkpoint`
 - `write_checkpoint`
+- `write_edif`
 - `close_design`
 - `catch`
 - `write_xdc`
@@ -54,4 +57,5 @@ Keep a persistent Vivado process alive, load routed checkpoints, recover from fa
 - AMD UG894, Tcl scripting object-lifetime and batch/shell workflow guidance
 - https://docs.amd.com/r/en-US/ug835-vivado-tcl-commands/open_checkpoint
 - https://docs.amd.com/r/en-US/ug835-vivado-tcl-commands/write_checkpoint
+- https://docs.amd.com/r/en-US/ug835-vivado-tcl-commands/write_edif
 - https://docs.amd.com/r/en-US/ug835-vivado-tcl-commands/close_design

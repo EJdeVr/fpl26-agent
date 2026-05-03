@@ -1,9 +1,30 @@
 from __future__ import annotations
 
+import hashlib
+import json
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Protocol
 
-from fpl26_agent.types import EquivalenceMode, EquivalenceOutcome
+from fpl26_agent.types import (
+    EquivalenceMode,
+    EquivalenceOutcome,
+    EquivalenceReasonCode,
+    EquivalenceResult,
+)
+from fpl26_agent.utils.json_io import write_json_atomic
+
+
+LOGICAL_FINGERPRINT_METHOD = "vivado_write_edif_normalized_v1"
+
+
+class LogicalEdifExporter(Protocol):
+    def write_logical_edif(
+        self,
+        checkpoint_path: str | Path,
+        edif_path: str | Path,
+    ) -> object:
+        ...
 
 
 @dataclass(frozen=True)
@@ -14,6 +35,32 @@ class EquivalencePlaceholderResult:
     outcome: EquivalenceOutcome
     artifact_path: Path | None = None
     failure_reason: str | None = None
+
+
+@dataclass(frozen=True)
+class LogicalFingerprint:
+    checkpoint_path: Path
+    fingerprint: str
+    method: str
+    source_edif_path: Path
+    canonical_edif_path: Path
+    canonical_byte_count: int
+    canonical_token_count: int
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "checkpoint_path": str(self.checkpoint_path),
+            "fingerprint": self.fingerprint,
+            "method": self.method,
+            "source_edif_path": str(self.source_edif_path),
+            "canonical_edif_path": str(self.canonical_edif_path),
+            "canonical_byte_count": self.canonical_byte_count,
+            "canonical_token_count": self.canonical_token_count,
+        }
+
+
+class LogicalFingerprintError(RuntimeError):
+    pass
 
 
 def not_run() -> EquivalencePlaceholderResult:
@@ -41,3 +88,459 @@ def certificate_required() -> EquivalencePlaceholderResult:
         ok=None,
         outcome=EquivalenceOutcome.CERTIFICATE_REQUIRED,
     )
+
+
+def evaluate_equivalence(
+    *,
+    mode: EquivalenceMode,
+    candidate_id: str,
+    iteration: int,
+    action_id: str,
+    artifact_dir: str | Path,
+    before_checkpoint: str | Path | None = None,
+    after_checkpoint: str | Path | None = None,
+    vivado_session: LogicalEdifExporter | None = None,
+    certificate_path: str | Path | None = None,
+) -> EquivalenceResult:
+    if mode == EquivalenceMode.NOT_RUN:
+        return EquivalenceResult.not_required(
+            candidate_id=candidate_id,
+            iteration=iteration,
+            action_id=action_id,
+        )
+    if mode == EquivalenceMode.EXACT_LOGICAL_HASH:
+        if (
+            before_checkpoint is None
+            or after_checkpoint is None
+            or vivado_session is None
+        ):
+            return _fingerprint_failed_result(
+                candidate_id=candidate_id,
+                iteration=iteration,
+                action_id=action_id,
+                artifact_path=_write_failure_artifact(
+                    artifact_dir,
+                    candidate_id=candidate_id,
+                    iteration=iteration,
+                    action_id=action_id,
+                    mode=mode,
+                    reason=EquivalenceReasonCode.LOGICAL_FINGERPRINT_FAILED,
+                    detail="before_checkpoint, after_checkpoint, and vivado_session are required",
+                ),
+            )
+        return compare_exact_logical_hash(
+            vivado_session=vivado_session,
+            before_checkpoint=before_checkpoint,
+            after_checkpoint=after_checkpoint,
+            artifact_dir=artifact_dir,
+            candidate_id=candidate_id,
+            iteration=iteration,
+            action_id=action_id,
+        )
+    if mode == EquivalenceMode.RECIPE_CERTIFICATE:
+        return validate_recipe_certificate_fail_closed(
+            candidate_id=candidate_id,
+            iteration=iteration,
+            action_id=action_id,
+            artifact_dir=artifact_dir,
+            certificate_path=certificate_path,
+        )
+    return _unsupported_mode_result(
+        candidate_id=candidate_id,
+        iteration=iteration,
+        action_id=action_id,
+        artifact_path=_write_failure_artifact(
+            artifact_dir,
+            candidate_id=candidate_id,
+            iteration=iteration,
+            action_id=action_id,
+            mode=mode,
+            reason=EquivalenceReasonCode.UNSUPPORTED_EQUIVALENCE_MODE,
+            detail=f"Unsupported equivalence mode: {mode}",
+        ),
+    )
+
+
+def compare_exact_logical_hash(
+    *,
+    vivado_session: LogicalEdifExporter,
+    before_checkpoint: str | Path,
+    after_checkpoint: str | Path,
+    artifact_dir: str | Path,
+    candidate_id: str,
+    iteration: int,
+    action_id: str,
+) -> EquivalenceResult:
+    evidence_dir = Path(artifact_dir)
+    evidence_dir.mkdir(parents=True, exist_ok=True)
+    artifact_path = _comparison_artifact_path(
+        evidence_dir,
+        candidate_id=candidate_id,
+        iteration=iteration,
+    )
+    try:
+        before = build_logical_fingerprint(
+            vivado_session=vivado_session,
+            checkpoint_path=before_checkpoint,
+            artifact_dir=evidence_dir,
+            label=f"{iteration:04d}_{_safe_label(candidate_id)}_before",
+        )
+        after = build_logical_fingerprint(
+            vivado_session=vivado_session,
+            checkpoint_path=after_checkpoint,
+            artifact_dir=evidence_dir,
+            label=f"{iteration:04d}_{_safe_label(candidate_id)}_after",
+        )
+    except Exception as exc:
+        write_json_atomic(
+            artifact_path,
+            _artifact_payload(
+                candidate_id=candidate_id,
+                iteration=iteration,
+                action_id=action_id,
+                mode=EquivalenceMode.EXACT_LOGICAL_HASH,
+                ok=False,
+                outcome=EquivalenceOutcome.FAIL,
+                reason=EquivalenceReasonCode.LOGICAL_FINGERPRINT_FAILED,
+                before=None,
+                after=None,
+                error=str(exc),
+            ),
+        )
+        return _fingerprint_failed_result(
+            candidate_id=candidate_id,
+            iteration=iteration,
+            action_id=action_id,
+            artifact_path=artifact_path,
+        )
+
+    ok = before.fingerprint == after.fingerprint
+    reason = (
+        EquivalenceReasonCode.LOGICAL_HASH_MATCH
+        if ok
+        else EquivalenceReasonCode.LOGICAL_HASH_MISMATCH
+    )
+    write_json_atomic(
+        artifact_path,
+        _artifact_payload(
+            candidate_id=candidate_id,
+            iteration=iteration,
+            action_id=action_id,
+            mode=EquivalenceMode.EXACT_LOGICAL_HASH,
+            ok=ok,
+            outcome=EquivalenceOutcome.PASS if ok else EquivalenceOutcome.FAIL,
+            reason=reason,
+            before=before,
+            after=after,
+            error=None,
+        ),
+    )
+    return EquivalenceResult(
+        candidate_id=candidate_id,
+        iteration=iteration,
+        action_id=action_id,
+        required=True,
+        mode=EquivalenceMode.EXACT_LOGICAL_HASH,
+        ok=ok,
+        outcome=EquivalenceOutcome.PASS if ok else EquivalenceOutcome.FAIL,
+        artifact_path=artifact_path,
+        failure_reason_code=reason,
+        before_logical_fingerprint=before.fingerprint,
+        after_logical_fingerprint=after.fingerprint,
+    )
+
+
+def build_logical_fingerprint(
+    *,
+    vivado_session: LogicalEdifExporter,
+    checkpoint_path: str | Path,
+    artifact_dir: str | Path,
+    label: str,
+) -> LogicalFingerprint:
+    evidence_dir = Path(artifact_dir)
+    evidence_dir.mkdir(parents=True, exist_ok=True)
+    safe_label = _safe_label(label)
+    source_edif_path = evidence_dir / f"{safe_label}.logical.edn"
+    canonical_edif_path = evidence_dir / f"{safe_label}.logical.canonical.edn"
+    vivado_session.write_logical_edif(checkpoint_path, source_edif_path)
+    if not source_edif_path.exists():
+        raise LogicalFingerprintError(
+            f"Vivado did not create logical EDIF artifact {source_edif_path}"
+        )
+    canonical = canonicalize_edif_text(source_edif_path.read_text(encoding="utf-8"))
+    if not canonical:
+        raise LogicalFingerprintError(f"Logical EDIF artifact {source_edif_path} is empty")
+    canonical_edif_path.write_text(canonical, encoding="utf-8", newline="\n")
+    digest = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+    return LogicalFingerprint(
+        checkpoint_path=Path(checkpoint_path),
+        fingerprint=f"logical-edif-sha256:{digest}",
+        method=LOGICAL_FINGERPRINT_METHOD,
+        source_edif_path=source_edif_path,
+        canonical_edif_path=canonical_edif_path,
+        canonical_byte_count=len(canonical.encode("utf-8")),
+        canonical_token_count=len(canonical.splitlines()),
+    )
+
+
+def canonicalize_edif_text(text: str) -> str:
+    tokens = _strip_edif_metadata_forms(_edif_tokens(text))
+    return "\n".join(tokens) + "\n" if tokens else ""
+
+
+def validate_recipe_certificate_fail_closed(
+    *,
+    candidate_id: str,
+    iteration: int,
+    action_id: str,
+    artifact_dir: str | Path,
+    certificate_path: str | Path | None,
+) -> EquivalenceResult:
+    path = None if certificate_path is None else Path(certificate_path)
+    if path is None or not path.exists():
+        reason = EquivalenceReasonCode.MISSING_CERTIFICATE
+        status = "missing"
+        detail = "Recipe-certificate mode is not implemented in P4 and no certificate exists"
+    else:
+        try:
+            with path.open("r", encoding="utf-8") as handle:
+                json.load(handle)
+        except json.JSONDecodeError:
+            reason = EquivalenceReasonCode.MALFORMED_CERTIFICATE
+            status = "malformed"
+            detail = "Recipe-certificate JSON could not be parsed"
+        else:
+            reason = EquivalenceReasonCode.UNSUPPORTED_CERTIFICATE_MODE
+            status = "unsupported_in_p4"
+            detail = "Recipe-certificate validation is deferred until P6"
+
+    artifact_path = _write_failure_artifact(
+        artifact_dir,
+        candidate_id=candidate_id,
+        iteration=iteration,
+        action_id=action_id,
+        mode=EquivalenceMode.RECIPE_CERTIFICATE,
+        reason=reason,
+        detail=detail,
+        certificate_path=path,
+        certificate_validation_status=status,
+    )
+    return EquivalenceResult(
+        candidate_id=candidate_id,
+        iteration=iteration,
+        action_id=action_id,
+        required=True,
+        mode=EquivalenceMode.RECIPE_CERTIFICATE,
+        ok=False,
+        outcome=EquivalenceOutcome.FAIL,
+        artifact_path=artifact_path,
+        failure_reason_code=reason,
+        certificate_path=path,
+        certificate_validation_status=status,
+    )
+
+
+def _edif_tokens(text: str) -> list[str]:
+    tokens: list[str] = []
+    index = 0
+    length = len(text)
+    while index < length:
+        char = text[index]
+        if char.isspace():
+            index += 1
+            continue
+        if char in "()":
+            tokens.append(char)
+            index += 1
+            continue
+        if char == '"':
+            token, index = _read_quoted_token(text, index)
+            tokens.append(token)
+            continue
+        start = index
+        while index < length and (not text[index].isspace()) and text[index] not in "()":
+            index += 1
+        tokens.append(text[start:index])
+    return tokens
+
+
+def _strip_edif_metadata_forms(tokens: list[str]) -> list[str]:
+    stripped: list[str] = []
+    index = 0
+    while index < len(tokens):
+        item, index = _strip_edif_metadata_form(tokens, index)
+        stripped.extend(item)
+    return stripped
+
+
+def _strip_edif_metadata_form(
+    tokens: list[str],
+    index: int,
+) -> tuple[list[str], int]:
+    token = tokens[index]
+    if token != "(":
+        return [token], index + 1
+    if index + 1 < len(tokens) and tokens[index + 1].lower() == "status":
+        return [], _skip_balanced_edif_form(tokens, index)
+
+    output = ["("]
+    index += 1
+    while index < len(tokens) and tokens[index] != ")":
+        item, index = _strip_edif_metadata_form(tokens, index)
+        output.extend(item)
+    if index >= len(tokens):
+        raise LogicalFingerprintError("Unbalanced EDIF form in artifact")
+    output.append(")")
+    return output, index + 1
+
+
+def _skip_balanced_edif_form(tokens: list[str], index: int) -> int:
+    depth = 0
+    while index < len(tokens):
+        if tokens[index] == "(":
+            depth += 1
+        elif tokens[index] == ")":
+            depth -= 1
+            if depth == 0:
+                return index + 1
+        index += 1
+    raise LogicalFingerprintError("Unbalanced EDIF metadata form in artifact")
+
+
+def _read_quoted_token(text: str, index: int) -> tuple[str, int]:
+    token = ['"']
+    index += 1
+    escaped = False
+    while index < len(text):
+        char = text[index]
+        token.append(char)
+        index += 1
+        if escaped:
+            escaped = False
+        elif char == "\\":
+            escaped = True
+        elif char == '"':
+            return "".join(token), index
+    raise LogicalFingerprintError("Unterminated quoted string in EDIF artifact")
+
+
+def _comparison_artifact_path(
+    artifact_dir: Path,
+    *,
+    candidate_id: str,
+    iteration: int,
+) -> Path:
+    return artifact_dir / f"{iteration:04d}_{_safe_label(candidate_id)}.equivalence.json"
+
+
+def _artifact_payload(
+    *,
+    candidate_id: str,
+    iteration: int,
+    action_id: str,
+    mode: EquivalenceMode,
+    ok: bool,
+    outcome: EquivalenceOutcome,
+    reason: EquivalenceReasonCode,
+    before: LogicalFingerprint | None,
+    after: LogicalFingerprint | None,
+    error: str | None,
+) -> dict[str, object]:
+    return {
+        "schema_version": 1,
+        "candidate_id": candidate_id,
+        "iteration": iteration,
+        "action_id": action_id,
+        "mode": mode.value,
+        "ok": ok,
+        "outcome": outcome.value,
+        "failure_reason_code": reason.value,
+        "method": LOGICAL_FINGERPRINT_METHOD,
+        "before": None if before is None else before.to_dict(),
+        "after": None if after is None else after.to_dict(),
+        "error": error,
+    }
+
+
+def _write_failure_artifact(
+    artifact_dir: str | Path,
+    *,
+    candidate_id: str,
+    iteration: int,
+    action_id: str,
+    mode: EquivalenceMode,
+    reason: EquivalenceReasonCode,
+    detail: str,
+    certificate_path: Path | None = None,
+    certificate_validation_status: str | None = None,
+) -> Path:
+    path = _comparison_artifact_path(
+        Path(artifact_dir),
+        candidate_id=candidate_id,
+        iteration=iteration,
+    )
+    write_json_atomic(
+        path,
+        {
+            "schema_version": 1,
+            "candidate_id": candidate_id,
+            "iteration": iteration,
+            "action_id": action_id,
+            "mode": mode.value,
+            "ok": False,
+            "outcome": EquivalenceOutcome.FAIL.value,
+            "failure_reason_code": reason.value,
+            "detail": detail,
+            "method": LOGICAL_FINGERPRINT_METHOD,
+            "certificate_path": None if certificate_path is None else str(certificate_path),
+            "certificate_validation_status": certificate_validation_status,
+        },
+    )
+    return path
+
+
+def _fingerprint_failed_result(
+    *,
+    candidate_id: str,
+    iteration: int,
+    action_id: str,
+    artifact_path: Path,
+) -> EquivalenceResult:
+    return EquivalenceResult(
+        candidate_id=candidate_id,
+        iteration=iteration,
+        action_id=action_id,
+        required=True,
+        mode=EquivalenceMode.EXACT_LOGICAL_HASH,
+        ok=False,
+        outcome=EquivalenceOutcome.FAIL,
+        artifact_path=artifact_path,
+        failure_reason_code=EquivalenceReasonCode.LOGICAL_FINGERPRINT_FAILED,
+    )
+
+
+def _unsupported_mode_result(
+    *,
+    candidate_id: str,
+    iteration: int,
+    action_id: str,
+    artifact_path: Path,
+) -> EquivalenceResult:
+    return EquivalenceResult(
+        candidate_id=candidate_id,
+        iteration=iteration,
+        action_id=action_id,
+        required=True,
+        mode=EquivalenceMode.NOT_RUN,
+        ok=False,
+        outcome=EquivalenceOutcome.FAIL,
+        artifact_path=artifact_path,
+        failure_reason_code=EquivalenceReasonCode.UNSUPPORTED_EQUIVALENCE_MODE,
+    )
+
+
+def _safe_label(value: str) -> str:
+    safe = "".join(char if char.isalnum() or char in "._-" else "_" for char in value)
+    if not safe:
+        raise ValueError("Logical fingerprint artifact label must not be empty")
+    return safe

@@ -4,7 +4,7 @@ Capability-driven map for the future post-route optimizer.
 
 | Capability area | Primary commands / reports | Main page | Notes |
 | --- | --- | --- | --- |
-| Session loop and rollback | `open_checkpoint`, `write_checkpoint`, `close_design`, `current_design` | [`session_and_checkpointing.md`](./session_and_checkpointing.md) | Keep one resident Vivado session and reopen clean checkpoints after rejected candidates. |
+| Session loop and rollback | `open_checkpoint`, `write_checkpoint`, `write_edif`, `close_design`, `current_design` | [`session_and_checkpointing.md`](./session_and_checkpointing.md) | Keep one resident Vivado session and reopen clean checkpoints after rejected candidates; export logical EDIF evidence from explicit DCPs for P4 equivalence. |
 | Contest-clock scoring | `get_clocks`, `get_property PERIOD`, `get_timing_paths`, `report_timing_summary` | [`contest_clock_timing.md`](./contest_clock_timing.md) | Optimize for the configured contest clock only. |
 | Timing-path export | `get_timing_paths`, `get_property`, `report_timing -path_type full_clock_expanded` | [`timing_reports.md`](./timing_reports.md) | Prefer objects over parsing text; text is fallback for per-segment net/logic split. |
 | Fast legality gate | `report_route_status`, `report_drc`, `get_drc_violations` | [`route_status_and_legality.md`](./route_status_and_legality.md) | Good pre-promotion gate after each repaired candidate. |

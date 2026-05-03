@@ -484,12 +484,23 @@ P3 QA hardening:
 - P4 reason-code taxonomy is stable and schema-enforced: `not_required`, `logical_hash_match`, `logical_hash_mismatch`, `logical_fingerprint_failed`, `missing_certificate`, `malformed_certificate`, `unsupported_certificate_mode`, and `unsupported_equivalence_mode`.
 - Exact-hash mode uses the before/after logical fingerprint fields; certificate mode records certificate path and validation status even though full certificate validation remains P6-owned.
 
+### P4 seam 2 logical fingerprint method
+- Owner: `src/fpl26_agent/validation/equivalence.py`
+- Vivado wrapper: `VivadoSession.write_logical_edif(checkpoint_path, edif_path)`
+- Method ID: `vivado_write_edif_normalized_v1`
+- Exact-hash equivalence operates on explicit before/after DCP paths. Vivado closes any currently open design, opens the requested checkpoint, and exports the full logical netlist with `write_edif -force -security_mode all`.
+- The Python equivalence engine hashes a canonical token stream derived from the exported EDIF text, not the checkpoint file bytes. Canonicalization strips EDIF writer `status` metadata plus line-ending and whitespace differences outside quoted strings while preserving quoted logical values such as LUT/RAM INIT strings.
+- Evidence written under the configured equivalence artifact directory includes raw `.logical.edn` exports, `.logical.canonical.edn` normalized token streams, before/after logical fingerprint IDs, method ID, verdict, and stable reason code.
+- The hash identifier format is `logical-edif-sha256:<sha256>`.
+- This method intentionally ignores placement, routing, PIPs, sites, timing reports, and checkpoint file identity because those are not present in the logical EDIF export. It includes the logical EDIF netlist content exported by Vivado, including logical cells/modules, ports, connectivity, and logical properties represented in EDIF.
+- `RECIPE_CERTIFICATE` remains fail-closed in P4: missing certificates return `missing_certificate`, invalid JSON returns `malformed_certificate`, and parseable certificates return `unsupported_certificate_mode` until the P6 certificate validator exists.
+
 ### P1 seam 4 concrete placeholder API
-- `validation/equivalence.py` exposes placeholder result constructors only: `not_run()`, `physical_only_required()`, and `certificate_required()`.
+- `validation/equivalence.py` preserves placeholder result constructors `not_run()`, `physical_only_required()`, and `certificate_required()` for action declaration plumbing.
 - `NOT_RUN` is valid only when no equivalence check is required, such as the baseline candidate.
 - `PHYSICAL_ONLY_REQUIRED` marks future physical-only actions that must use `EXACT_LOGICAL_HASH` before promotion.
 - `CERTIFICATE_REQUIRED` marks future topology-changing actions that must provide a recipe certificate before promotion.
-- P1 does not implement logical fingerprinting or certificate validation; those remain Phase 4+ responsibilities.
+- P4 seam 2 implements `EXACT_LOGICAL_HASH`; recipe-certificate validation remains P6-owned and fail-closed before then.
 
 ### Stable promotion rule
 Legality, hold, pulse width, contest-clock gain, and equivalence are all mandatory. Improvement without equivalence is still failure.

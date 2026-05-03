@@ -4,6 +4,7 @@
   "contract_conventions_path": "docs/api_refs/CONTRACTS.md",
   "method_card_map": {
     "vivado_session_checkpoint_loop": ["docs/api_refs/vivado/method_cards/checkpoint_loop.md"],
+    "vivado_logical_edif_export": ["docs/api_refs/vivado/method_cards/checkpoint_loop.md"],
     "vivado_contest_clock_metrics": ["docs/api_refs/vivado/method_cards/contest_clock_fmax.md"],
     "vivado_timing_path_queries": ["docs/api_refs/vivado/method_cards/timing_path_export.md"],
     "vivado_route_legality_gate": ["docs/api_refs/vivado/method_cards/route_legality_gate.md"],
@@ -57,7 +58,16 @@
       "doc_path": "docs/api_refs/vivado/session_and_checkpointing.md",
       "status": "verified",
       "tags": ["vivado", "dcp", "session", "rollback"],
-      "commands": ["open_checkpoint", "write_checkpoint", "read_xdc", "write_xdc", "close_design", "current_design"],
+      "commands": ["open_checkpoint", "write_checkpoint", "write_edif", "read_xdc", "write_xdc", "close_design", "current_design"],
+      "properties": []
+    },
+    {
+      "id": "vivado_logical_edif_export",
+      "title": "Vivado logical EDIF export",
+      "doc_path": "docs/api_refs/vivado/session_and_checkpointing.md",
+      "status": "verified",
+      "tags": ["vivado", "edif", "logical-netlist", "equivalence"],
+      "commands": ["open_checkpoint", "write_edif -force -security_mode all", "close_design"],
       "properties": []
     },
     {

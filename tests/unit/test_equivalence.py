@@ -1,6 +1,10 @@
 from __future__ import annotations
 
+import shutil
 import unittest
+import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 from fpl26_agent.types import (
@@ -10,10 +14,43 @@ from fpl26_agent.types import (
     EquivalenceResult,
 )
 from fpl26_agent.validation.equivalence import (
+    canonicalize_edif_text,
     certificate_required,
+    compare_exact_logical_hash,
+    evaluate_equivalence,
     not_run,
     physical_only_required,
 )
+
+
+class FakeVivadoEdifSession:
+    def __init__(self, edif_by_checkpoint: dict[str, str]) -> None:
+        self.edif_by_checkpoint = edif_by_checkpoint
+        self.calls: list[tuple[Path, Path]] = []
+
+    def write_logical_edif(
+        self,
+        checkpoint_path: str | Path,
+        edif_path: str | Path,
+    ) -> None:
+        checkpoint = Path(checkpoint_path)
+        destination = Path(edif_path)
+        self.calls.append((checkpoint, destination))
+        destination.write_text(
+            self.edif_by_checkpoint[str(checkpoint)],
+            encoding="utf-8",
+            newline="\n",
+        )
+
+
+@contextmanager
+def repo_temp_dir() -> Iterator[str]:
+    root = Path.cwd() / "tests" / "unit" / "work" / f"equivalence_{uuid.uuid4().hex}"
+    root.mkdir(parents=True, exist_ok=False)
+    try:
+        yield str(root)
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
 
 
 class EquivalencePlaceholderTests(unittest.TestCase):
@@ -75,6 +112,176 @@ class EquivalencePlaceholderTests(unittest.TestCase):
         self.assertFalse(serialized["required"])
         self.assertEqual(serialized["mode"], "NOT_RUN")
         self.assertEqual(serialized["failure_reason_code"], "not_required")
+
+
+class LogicalFingerprintTests(unittest.TestCase):
+    def test_canonicalize_edif_ignores_whitespace_outside_strings(self) -> None:
+        left = '(edif top (cell LUT6 (property INIT (string "64\'hA A"))))'
+        right = " ( edif   top\n(cell LUT6\t(property INIT (string \"64'hA A\")))) "
+
+        self.assertEqual(canonicalize_edif_text(left), canonicalize_edif_text(right))
+
+    def test_canonicalize_edif_removes_writer_status_metadata(self) -> None:
+        left = (
+            "(edif top "
+            "(status (written (timeStamp 2026 5 3 20 0 0))) "
+            "(cell U0))"
+        )
+        right = (
+            "(edif top "
+            "(status (written (timeStamp 2026 5 3 20 1 0))) "
+            "(cell U0))"
+        )
+
+        self.assertEqual(canonicalize_edif_text(left), canonicalize_edif_text(right))
+
+    def test_exact_logical_hash_passes_for_same_logical_edif(self) -> None:
+        with repo_temp_dir() as tmp:
+            root = Path(tmp)
+            before = root / "official_output.dcp"
+            after = root / "scratch_1.dcp"
+            session = FakeVivadoEdifSession(
+                {
+                    str(before): "(edif top (cell U0 (property INIT (string \"1\"))))",
+                    str(after): " ( edif top\n(cell U0 (property INIT (string \"1\")))) ",
+                }
+            )
+
+            result = compare_exact_logical_hash(
+                vivado_session=session,
+                before_checkpoint=before,
+                after_checkpoint=after,
+                artifact_dir=root / "equivalence",
+                candidate_id="candidate-0001",
+                iteration=1,
+                action_id="p4.validation_noop",
+            )
+
+            self.assertTrue(result.ok)
+            self.assertEqual(result.outcome, EquivalenceOutcome.PASS)
+            self.assertEqual(
+                result.failure_reason_code,
+                EquivalenceReasonCode.LOGICAL_HASH_MATCH,
+            )
+            self.assertEqual(
+                result.before_logical_fingerprint,
+                result.after_logical_fingerprint,
+            )
+            self.assertTrue(Path(result.artifact_path or "").exists())
+            self.assertEqual([call[0] for call in session.calls], [before, after])
+
+    def test_exact_logical_hash_fails_for_different_logical_edif(self) -> None:
+        with repo_temp_dir() as tmp:
+            root = Path(tmp)
+            before = root / "official_output.dcp"
+            after = root / "scratch_1.dcp"
+            session = FakeVivadoEdifSession(
+                {
+                    str(before): "(edif top (cell U0 (property INIT (string \"1\"))))",
+                    str(after): "(edif top (cell U0 (property INIT (string \"0\"))))",
+                }
+            )
+
+            result = evaluate_equivalence(
+                mode=EquivalenceMode.EXACT_LOGICAL_HASH,
+                vivado_session=session,
+                before_checkpoint=before,
+                after_checkpoint=after,
+                artifact_dir=root / "equivalence",
+                candidate_id="candidate-0002",
+                iteration=2,
+                action_id="p4.validation_noop",
+            )
+
+            self.assertFalse(result.ok)
+            self.assertEqual(result.outcome, EquivalenceOutcome.FAIL)
+            self.assertEqual(
+                result.failure_reason_code,
+                EquivalenceReasonCode.LOGICAL_HASH_MISMATCH,
+            )
+            self.assertNotEqual(
+                result.before_logical_fingerprint,
+                result.after_logical_fingerprint,
+            )
+
+    def test_exact_logical_hash_fails_closed_without_required_inputs(self) -> None:
+        with repo_temp_dir() as tmp:
+            result = evaluate_equivalence(
+                mode=EquivalenceMode.EXACT_LOGICAL_HASH,
+                artifact_dir=Path(tmp),
+                candidate_id="candidate-0003",
+                iteration=3,
+                action_id="p4.validation_noop",
+            )
+
+            self.assertFalse(result.ok)
+            self.assertEqual(
+                result.failure_reason_code,
+                EquivalenceReasonCode.LOGICAL_FINGERPRINT_FAILED,
+            )
+            self.assertTrue(Path(result.artifact_path or "").exists())
+
+    def test_recipe_certificate_mode_fails_closed_when_missing(self) -> None:
+        with repo_temp_dir() as tmp:
+            result = evaluate_equivalence(
+                mode=EquivalenceMode.RECIPE_CERTIFICATE,
+                artifact_dir=Path(tmp),
+                candidate_id="candidate-0004",
+                iteration=4,
+                action_id="replicate.clustered.small",
+            )
+
+            self.assertFalse(result.ok)
+            self.assertEqual(result.outcome, EquivalenceOutcome.FAIL)
+            self.assertEqual(
+                result.failure_reason_code,
+                EquivalenceReasonCode.MISSING_CERTIFICATE,
+            )
+            self.assertEqual(result.certificate_validation_status, "missing")
+
+    def test_recipe_certificate_mode_fails_closed_when_malformed(self) -> None:
+        with repo_temp_dir() as tmp:
+            root = Path(tmp)
+            certificate = root / "bad_certificate.json"
+            certificate.write_text("{not json", encoding="utf-8")
+
+            result = evaluate_equivalence(
+                mode=EquivalenceMode.RECIPE_CERTIFICATE,
+                artifact_dir=root,
+                certificate_path=certificate,
+                candidate_id="candidate-0005",
+                iteration=5,
+                action_id="replicate.clustered.small",
+            )
+
+            self.assertFalse(result.ok)
+            self.assertEqual(
+                result.failure_reason_code,
+                EquivalenceReasonCode.MALFORMED_CERTIFICATE,
+            )
+            self.assertEqual(result.certificate_validation_status, "malformed")
+
+    def test_recipe_certificate_mode_fails_closed_when_valid_but_unimplemented(self) -> None:
+        with repo_temp_dir() as tmp:
+            root = Path(tmp)
+            certificate = root / "certificate.json"
+            certificate.write_text("{}", encoding="utf-8")
+
+            result = evaluate_equivalence(
+                mode=EquivalenceMode.RECIPE_CERTIFICATE,
+                artifact_dir=root,
+                certificate_path=certificate,
+                candidate_id="candidate-0006",
+                iteration=6,
+                action_id="replicate.clustered.small",
+            )
+
+            self.assertFalse(result.ok)
+            self.assertEqual(
+                result.failure_reason_code,
+                EquivalenceReasonCode.UNSUPPORTED_CERTIFICATE_MODE,
+            )
+            self.assertEqual(result.certificate_validation_status, "unsupported_in_p4")
 
 
 if __name__ == "__main__":

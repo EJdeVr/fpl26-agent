@@ -18,7 +18,7 @@ Documented contest facts and approved architectural rules belong in `invariants_
 | A02 | working | The optimizer entry point will receive enough information to determine input/output DCP paths and a benchmark ID or equivalent run identifier. | The architecture requires these concepts, but the exact CLI surface is not fixed yet. | Resolve in P1 CLI contract and README. |
 | A03 | resolved elsewhere | The exact local transport used between Python and the Java RapidWright worker can be chosen later as long as it is persistent, local, and testable. | P2 seam 1 chose line-delimited JSON over stdin/stdout of a persistent local Java subprocess. | `interface_inventory.md`, `RWWorkerClient`, `RwWorkerServer.java`, `tests/integration/test_rw_worker_lifecycle.py` |
 | A04 | resolved elsewhere | A stable checkpoint fingerprint method can be defined that is sufficient to prove both engines reloaded the same checkpoint after rollback/promotion. | P2 seam 3 uses `{path, byte_count, sha256}` over the checkpoint file and verifies RW reload responses against disk identity. | `interface_inventory.md`, `CheckpointManager.reload_engines`, checkpoint-manager tests |
-| A05 | confirm early | Exact logical-netlist fingerprinting is feasible for physical-only equivalence checks without introducing unacceptable runtime overhead. | The revised plan requires this mode, but the exact implementation strategy is still open. | Resolve in P4 when the concrete equivalence subsystem is implemented. |
+| A05 | resolved elsewhere | Exact logical-netlist fingerprinting is feasible for physical-only equivalence checks without introducing unacceptable runtime overhead. | P4 seam 2 fixed the method as Vivado `write_edif -force -security_mode all` from explicit DCP paths plus Python EDIF-token canonicalization and `logical-edif-sha256:<sha256>` comparison, with raw/canonical EDIF evidence artifacts. | `validation/equivalence.py`, `VivadoSession.write_logical_edif`, `interface_inventory.md`, `tests/unit/test_equivalence.py` |
 | A06 | defer | The structured certificate format for topology-changing equivalence can remain unspecified until clustered replication work starts. | No topology-changing runtime recipe appears before P6. | Resolve in P6 before replication is admitted. |
 | A07 | working | The current repo-memory pack is the normal Codex context after Phase 0, and the PDFs should not be reloaded into ordinary implementation prompts except to resolve genuine ambiguity. | This is central to token discipline and is explicitly supported by the Codex realization manual. | Reconfirm once phase briefs and handoff flow exist. |
 | A08 | working | Native Windows is the primary implementation surface, but runtime code must remain portable to the contest runtime environment. | This matches the realization manual and avoids mixing setup choices into runtime contracts. | Verify through Phase 0/1 setup documentation and portability checks. |
@@ -37,7 +37,6 @@ Documented contest facts and approved architectural rules belong in `invariants_
 ## Assumptions that should become invariants once confirmed
 These items should move out of this ledger once implemented and tested:
 - checkpoint fingerprint/reload proof method
-- exact logical fingerprint method for physical-only equivalence
 - chosen Python↔Java transport
 
 ## Update rules

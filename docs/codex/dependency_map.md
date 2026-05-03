@@ -85,8 +85,17 @@ Python controller
 - **Current surface:** `CandidateResult` in `types.py` mirrors `schemas/candidate_result.schema.json`; `EquivalenceResult` in `types.py` mirrors `schemas/equivalence_result.schema.json`.
 - **Current fields:** candidate attempts carry action identity, params, scratch/official paths, before/after contest metrics, deltas, fast-gate evidence, promotion/rejection provenance, and equivalence summary fields. Equivalence results carry mode, verdict, artifact path, stable reason code, exact-hash fingerprint IDs, and certificate status placeholders.
 - **Artifact convention:** candidate records and `regressions.jsonl` live under `artifacts/runs/<benchmark_id>/<run_id>/`; equivalence evidence lives under `artifacts/equivalence/<benchmark_id>/<run_id>/`.
-- **Explicitly absent:** logical fingerprint extraction, equivalence validation, fast gate, promotion gate, controller loop execution, and P8 history stop rules.
+- **Explicitly absent:** fast gate, promotion gate, controller loop execution, and P8 history stop rules.
 - **Common failure modes:** schema/dataclass drift, treating missing equivalence as pass, overwriting earlier candidate evidence, or letting regression history make admission decisions before P8.
+
+### P4 seam 2 logical fingerprint/equivalence boundary
+- **Risk:** Critical
+- **Current surface:** `validation/equivalence.py` compares `EXACT_LOGICAL_HASH` by asking Vivado to export logical EDIF from explicit before/after checkpoint paths, canonicalizing the EDIF token stream, and comparing `logical-edif-sha256:<sha256>` identifiers.
+- **Vivado coupling:** `VivadoSession.write_logical_edif(...)` opens the requested checkpoint and calls `write_edif -force -security_mode all` into the equivalence artifact directory. This is a read/export path for equivalence evidence, not a promotion or recipe path.
+- **Artifacts:** each comparison records raw EDIF, canonical EDIF, method ID `vivado_write_edif_normalized_v1`, before/after fingerprints, verdict, and stable reason code under the configured equivalence evidence root.
+- **Certificate mode:** `RECIPE_CERTIFICATE` remains fail-closed in P4. Missing, malformed, and otherwise parseable certificates all reject with stable reason codes until P6 defines certificate validation.
+- **Explicitly absent:** formal topology-changing certificate semantics, promotion decisions, rollback, recipe execution, and any use of checkpoint byte SHA-256 as an equivalence proof.
+- **Common failure modes:** hashing checkpoint bytes instead of logical EDIF, stripping LUT/RAM INIT values, letting missing Vivado/fingerprint evidence pass, leaving certificate mode accidentally successful, or relying on physical placement/routing state for a logical equivalence verdict.
 
 ### P3 seam 2 worker feature boundary
 - **Risk:** Critical

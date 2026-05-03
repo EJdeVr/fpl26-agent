@@ -110,6 +110,26 @@ class VivadoSession:
         path = Path(dcp_path)
         return self.run_tcl(f"save_checkpoint -force {tcl_word(path)}")
 
+    def write_logical_edif(
+        self,
+        checkpoint_path: str | Path,
+        edif_path: str | Path,
+    ) -> TclRunResult:
+        """Export the logical EDIF netlist from an explicit checkpoint path."""
+
+        checkpoint = Path(checkpoint_path)
+        edif = Path(edif_path)
+        edif.parent.mkdir(parents=True, exist_ok=True)
+        script = "\n".join(
+            [
+                "if {![catch {current_design} fpl26_current_design] "
+                '&& [string length $fpl26_current_design] > 0} { close_design }',
+                f"open_checkpoint {tcl_word(checkpoint)}",
+                f"write_edif -force -security_mode all {tcl_word(edif)}",
+            ]
+        )
+        return self.run_tcl(script)
+
     def query_contest_clock(self, clock_name: str) -> ContestClockMetrics:
         script = "\n".join(
             [
