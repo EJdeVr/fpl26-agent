@@ -260,6 +260,41 @@ class LogicalFingerprintTests(unittest.TestCase):
             self.assertFalse(raw.exists())
             self.assertFalse(canonical.exists())
 
+    def test_before_export_failure_also_removes_stale_after_artifacts(self) -> None:
+        with repo_temp_dir() as tmp:
+            root = Path(tmp)
+            evidence = root / "equivalence"
+            evidence.mkdir()
+            candidate_id = "candidate-0007"
+            before_raw = evidence / "0007_candidate-0007_before.logical.edn"
+            before_canonical = (
+                evidence / "0007_candidate-0007_before.logical.canonical.edn"
+            )
+            after_raw = evidence / "0007_candidate-0007_after.logical.edn"
+            after_canonical = (
+                evidence / "0007_candidate-0007_after.logical.canonical.edn"
+            )
+            for path in (before_raw, before_canonical, after_raw, after_canonical):
+                path.write_text("(edif stale)", encoding="utf-8")
+
+            result = compare_exact_logical_hash(
+                vivado_session=FailingVivadoEdifSession(),
+                before_checkpoint=root / "official_output.dcp",
+                after_checkpoint=root / "scratch_7.dcp",
+                artifact_dir=evidence,
+                candidate_id=candidate_id,
+                iteration=7,
+                action_id="p4.validation_noop",
+            )
+
+            self.assertFalse(result.ok)
+            self.assertEqual(
+                result.failure_reason_code,
+                EquivalenceReasonCode.LOGICAL_FINGERPRINT_FAILED,
+            )
+            for path in (before_raw, before_canonical, after_raw, after_canonical):
+                self.assertFalse(path.exists(), str(path))
+
     def test_stale_edif_artifacts_are_not_reused_when_exporter_writes_nothing(self) -> None:
         with repo_temp_dir() as tmp:
             root = Path(tmp)

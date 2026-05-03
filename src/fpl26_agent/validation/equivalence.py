@@ -59,6 +59,12 @@ class LogicalFingerprint:
         }
 
 
+@dataclass(frozen=True)
+class LogicalFingerprintArtifactPaths:
+    source_edif_path: Path
+    canonical_edif_path: Path
+
+
 class LogicalFingerprintError(RuntimeError):
     pass
 
@@ -173,23 +179,29 @@ def compare_exact_logical_hash(
 ) -> EquivalenceResult:
     evidence_dir = Path(artifact_dir)
     evidence_dir.mkdir(parents=True, exist_ok=True)
+    before_label = f"{iteration:04d}_{_safe_label(candidate_id)}_before"
+    after_label = f"{iteration:04d}_{_safe_label(candidate_id)}_after"
     artifact_path = _comparison_artifact_path(
         evidence_dir,
         candidate_id=candidate_id,
         iteration=iteration,
     )
     try:
+        _remove_existing_fingerprint_artifact_sets(
+            _fingerprint_artifact_paths(evidence_dir, before_label),
+            _fingerprint_artifact_paths(evidence_dir, after_label),
+        )
         before = build_logical_fingerprint(
             vivado_session=vivado_session,
             checkpoint_path=before_checkpoint,
             artifact_dir=evidence_dir,
-            label=f"{iteration:04d}_{_safe_label(candidate_id)}_before",
+            label=before_label,
         )
         after = build_logical_fingerprint(
             vivado_session=vivado_session,
             checkpoint_path=after_checkpoint,
             artifact_dir=evidence_dir,
-            label=f"{iteration:04d}_{_safe_label(candidate_id)}_after",
+            label=after_label,
         )
     except Exception as exc:
         write_json_atomic(
@@ -259,44 +271,70 @@ def build_logical_fingerprint(
 ) -> LogicalFingerprint:
     evidence_dir = Path(artifact_dir)
     evidence_dir.mkdir(parents=True, exist_ok=True)
-    safe_label = _safe_label(label)
-    source_edif_path = evidence_dir / f"{safe_label}.logical.edn"
-    canonical_edif_path = evidence_dir / f"{safe_label}.logical.canonical.edn"
-    _remove_existing_fingerprint_artifact(source_edif_path)
-    _remove_existing_fingerprint_artifact(canonical_edif_path)
+    paths = _fingerprint_artifact_paths(evidence_dir, label)
+    _remove_existing_fingerprint_artifacts(paths)
     try:
-        vivado_session.write_logical_edif(checkpoint_path, source_edif_path)
+        vivado_session.write_logical_edif(checkpoint_path, paths.source_edif_path)
     except Exception as exc:
         raise LogicalFingerprintError(
             f"Vivado logical EDIF export failed for {checkpoint_path}"
         ) from exc
-    if not source_edif_path.is_file():
+    if not paths.source_edif_path.is_file():
         raise LogicalFingerprintError(
-            f"Vivado did not create logical EDIF artifact {source_edif_path}"
+            f"Vivado did not create logical EDIF artifact {paths.source_edif_path}"
         )
-    canonical = canonicalize_edif_text(source_edif_path.read_text(encoding="utf-8"))
+    canonical = canonicalize_edif_text(
+        paths.source_edif_path.read_text(encoding="utf-8")
+    )
     if not canonical:
-        raise LogicalFingerprintError(f"Logical EDIF artifact {source_edif_path} is empty")
-    canonical_edif_path.write_text(canonical, encoding="utf-8", newline="\n")
+        raise LogicalFingerprintError(
+            f"Logical EDIF artifact {paths.source_edif_path} is empty"
+        )
+    paths.canonical_edif_path.write_text(canonical, encoding="utf-8", newline="\n")
     digest = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
     return LogicalFingerprint(
         checkpoint_path=Path(checkpoint_path),
         fingerprint=f"logical-edif-sha256:{digest}",
         method=LOGICAL_FINGERPRINT_METHOD,
-        source_edif_path=source_edif_path,
-        canonical_edif_path=canonical_edif_path,
+        source_edif_path=paths.source_edif_path,
+        canonical_edif_path=paths.canonical_edif_path,
         canonical_byte_count=len(canonical.encode("utf-8")),
         canonical_token_count=len(canonical.splitlines()),
     )
 
 
-def _remove_existing_fingerprint_artifact(path: Path) -> None:
-    try:
-        path.unlink(missing_ok=True)
-    except OSError as exc:
+def _fingerprint_artifact_paths(
+    artifact_dir: Path,
+    label: str,
+) -> LogicalFingerprintArtifactPaths:
+    safe_label = _safe_label(label)
+    return LogicalFingerprintArtifactPaths(
+        source_edif_path=artifact_dir / f"{safe_label}.logical.edn",
+        canonical_edif_path=artifact_dir / f"{safe_label}.logical.canonical.edn",
+    )
+
+
+def _remove_existing_fingerprint_artifacts(
+    paths: LogicalFingerprintArtifactPaths,
+) -> None:
+    _remove_existing_fingerprint_artifact_sets(paths)
+
+
+def _remove_existing_fingerprint_artifact_sets(
+    *path_sets: LogicalFingerprintArtifactPaths,
+) -> None:
+    errors: list[tuple[Path, OSError]] = []
+    for paths in path_sets:
+        for path in (paths.source_edif_path, paths.canonical_edif_path):
+            try:
+                path.unlink(missing_ok=True)
+            except OSError as exc:
+                errors.append((path, exc))
+    if errors:
+        failed_paths = ", ".join(str(path) for path, _exc in errors)
         raise LogicalFingerprintError(
-            f"Could not remove stale logical fingerprint artifact {path}"
-        ) from exc
+            f"Could not remove stale logical fingerprint artifact(s): {failed_paths}"
+        ) from errors[0][1]
 
 
 def canonicalize_edif_text(text: str) -> str:
