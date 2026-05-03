@@ -358,6 +358,12 @@ def run_one_dcp(
     try:
         failure_stage = "fingerprint_checkpoint"
         checkpoint = timed_stage(stage_timings, failure_stage, lambda: fingerprint_checkpoint(dcp_path))
+        failure_stage = "vivado_close_previous_design"
+        timed_stage(
+            stage_timings,
+            failure_stage,
+            lambda: vivado.run_tcl("catch {close_design -quiet}"),
+        )
         failure_stage = "vivado_open_checkpoint"
         timed_stage(stage_timings, failure_stage, lambda: vivado.open_checkpoint(dcp_path))
         failure_stage = "rw_load_checkpoint"

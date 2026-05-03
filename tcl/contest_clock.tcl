@@ -72,7 +72,17 @@ proc fpl26_append_unique {values value} {
     return $values
 }
 
+proc fpl26_reset_net_name_cache {} {
+    catch {array unset ::fpl26_net_name_cache}
+    array set ::fpl26_net_name_cache {}
+}
+
 proc fpl26_net_name_candidates_for_pin {pin use_segments} {
+    set pin_name [get_property NAME $pin]
+    set cache_key [format "%d|%s" $use_segments $pin_name]
+    if {[info exists ::fpl26_net_name_cache($cache_key)]} {
+        return $::fpl26_net_name_cache($cache_key)
+    }
     set names {}
     if {$use_segments} {
         set nets [get_nets -segments -quiet -of_objects $pin]
@@ -83,6 +93,7 @@ proc fpl26_net_name_candidates_for_pin {pin use_segments} {
         set name [get_property NAME $net]
         set names [fpl26_append_unique $names $name]
     }
+    set ::fpl26_net_name_cache($cache_key) $names
     return $names
 }
 
@@ -102,6 +113,21 @@ proc fpl26_common_net_names {source_names sink_names} {
 proc fpl26_branch_net_for_pair {source_pin sink_pin} {
     set source_names [fpl26_net_name_candidates_for_pin $source_pin 0]
     set sink_names [fpl26_net_name_candidates_for_pin $sink_pin 0]
+    set common_immediate_names [fpl26_common_net_names $source_names $sink_names]
+    if {[llength $common_immediate_names] == 1} {
+        return [lindex $common_immediate_names 0]
+    }
+    if {[llength $common_immediate_names] > 1} {
+        error [format "selected branch pins resolve to multiple common immediate nets: source_pin=%s sink_pin=%s common_nets=%s" \
+            [get_property NAME $source_pin] [get_property NAME $sink_pin] [join $common_immediate_names ","]]
+    }
+    if {[llength $source_names] == 1 && [llength $sink_names] == 0} {
+        return [lindex $source_names 0]
+    }
+    if {[llength $sink_names] == 1 && [llength $source_names] == 0} {
+        return [lindex $sink_names 0]
+    }
+
     set source_segments [fpl26_net_name_candidates_for_pin $source_pin 1]
     set sink_segments [fpl26_net_name_candidates_for_pin $sink_pin 1]
     set common_names [fpl26_common_net_names $source_segments $sink_segments]
@@ -121,12 +147,6 @@ proc fpl26_branch_net_for_pair {source_pin sink_pin} {
     if {[llength $common_names] > 1} {
         error [format "selected branch pins resolve to multiple common net segments without an immediate endpoint match: source_pin=%s sink_pin=%s common_nets=%s" \
             [get_property NAME $source_pin] [get_property NAME $sink_pin] [join $common_names ","]]
-    }
-    if {[llength $source_names] == 1 && [llength $sink_names] == 0} {
-        return [lindex $source_names 0]
-    }
-    if {[llength $sink_names] == 1 && [llength $source_names] == 0} {
-        return [lindex $sink_names 0]
     }
     error [format "selected branch pins do not resolve to one aligned net segment: source_pin=%s sink_pin=%s source_nets=%s sink_nets=%s source_segments=%s sink_segments=%s" \
         [get_property NAME $source_pin] [get_property NAME $sink_pin] [join $source_names ","] [join $sink_names ","] [join $source_segments ","] [join $sink_segments ","]]
@@ -212,6 +232,7 @@ proc fpl26_emit_contest_path {index path} {
 }
 
 proc fpl26_query_contest_critical_paths {clock_name max_paths} {
+    fpl26_reset_net_name_cache
     set clocks [get_clocks -quiet $clock_name]
     set clock_count [llength $clocks]
     if {$clock_count < 1} {
@@ -236,6 +257,7 @@ proc fpl26_query_contest_critical_paths {clock_name max_paths} {
 }
 
 proc fpl26_query_contest_clock_and_critical_paths {clock_name max_paths} {
+    fpl26_reset_net_name_cache
     set clocks [get_clocks -quiet $clock_name]
     set clock_count [llength $clocks]
     if {$clock_count < 1} {

@@ -26,6 +26,9 @@ class TclContractTests(unittest.TestCase):
         self.assertIn("proc fpl26_branch_records_for_path {pins}", helper)
         self.assertIn("proc fpl26_branch_net_for_pair {source_pin sink_pin}", helper)
         self.assertIn("get_nets -segments -quiet -of_objects $pin", helper)
+        self.assertIn("proc fpl26_reset_net_name_cache {}", helper)
+        self.assertIn("set ::fpl26_net_name_cache($cache_key) $names", helper)
+        self.assertIn("set common_immediate_names [fpl26_common_net_names $source_names $sink_names]", helper)
         self.assertIn("set net_name [fpl26_branch_net_for_pair $source_pin $sink_pin]", helper)
         self.assertIn("set nets [fpl26_join_branch_record_net_names $branch_records]", helper)
         self.assertIn("if {[lsearch -exact $common_names $source_name] >= 0}", helper)
@@ -35,10 +38,15 @@ class TclContractTests(unittest.TestCase):
         )
         self.assertNotIn("set nets [get_nets -quiet -of_objects $path]", helper)
         self.assertNotIn("fpl26_branch_pin_pairs_for_path", helper)
+        self.assertLess(
+            helper.index("set common_immediate_names [fpl26_common_net_names $source_names $sink_names]"),
+            helper.index("set source_segments [fpl26_net_name_candidates_for_pin $source_pin 1]"),
+        )
 
     def test_contest_path_branch_net_resolution_fails_on_ambiguous_nets(self) -> None:
         helper = self._contest_helper()
 
+        self.assertIn("selected branch pins resolve to multiple common immediate nets", helper)
         self.assertIn(
             "selected branch pins resolve to multiple common net segments without an immediate endpoint match",
             helper,
