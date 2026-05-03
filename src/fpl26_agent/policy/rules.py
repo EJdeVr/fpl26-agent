@@ -1,0 +1,187 @@
+from __future__ import annotations
+
+from collections.abc import Collection, Iterable
+from dataclasses import dataclass
+
+from fpl26_agent.config import PolicyThresholds
+from fpl26_agent.policy.action_catalog import (
+    P4_VALIDATION_NOOP,
+    ActionCatalogEntry,
+    ImplementationStatus,
+    build_action_catalog,
+)
+from fpl26_agent.types import ActionId, EquivalenceMode, FeatureSnapshot, Pathology
+
+
+ADMITTED = "admitted"
+BLOCKED = "blocked"
+CLOCKOPT_BLOCKED_UNTIL_P10 = "clockopt_blocked_until_p10"
+MISSING_EQUIVALENCE_DECLARATION = "missing_equivalence_declaration"
+PHASE_NOT_AVAILABLE = "phase_not_available"
+IMPLEMENTATION_NOT_AVAILABLE = "implementation_not_available"
+PLACEHOLDER_ALREADY_FAILED = "placeholder_already_failed"
+
+
+@dataclass(frozen=True)
+class ActionAdmission:
+    entry: ActionCatalogEntry
+    status: str
+    executable: bool
+    block_reason: str | None
+    feature_reason: str
+
+    @property
+    def action_id(self) -> str:
+        return self.entry.action_id
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "action_id": self.entry.action_id,
+            "action_params": dict(self.entry.params),
+            "estimated_runtime_sec": self.entry.estimated_runtime_sec,
+            "estimated_risk": self.entry.estimated_risk,
+            "equivalence_mode": self.entry.required_equivalence_mode.value,
+            "implementation_phase": self.entry.implementation_phase,
+            "implementation_status": self.entry.implementation_status.value,
+            "admission_status": self.status,
+            "executable": self.executable,
+            "block_reason": self.block_reason,
+            "feature_reason": self.feature_reason,
+            "scaffold_only": self.entry.scaffold_only,
+        }
+
+
+def admit_actions(
+    *,
+    snapshot: FeatureSnapshot,
+    thresholds: PolicyThresholds,
+    catalog: Iterable[ActionCatalogEntry] | None = None,
+    current_phase: int = 4,
+    failed_action_ids: Collection[str] = (),
+) -> tuple[ActionAdmission, ...]:
+    entries = tuple(catalog) if catalog is not None else build_action_catalog()
+    return tuple(
+        admit_action(
+            entry=entry,
+            snapshot=snapshot,
+            thresholds=thresholds,
+            current_phase=current_phase,
+            failed_action_ids=failed_action_ids,
+        )
+        for entry in entries
+    )
+
+
+def admit_action(
+    *,
+    entry: ActionCatalogEntry,
+    snapshot: FeatureSnapshot,
+    thresholds: PolicyThresholds,
+    current_phase: int = 4,
+    failed_action_ids: Collection[str] = (),
+) -> ActionAdmission:
+    feature_reason = feature_reason_for_action(entry.action_id, snapshot, thresholds)
+    block_reason = _block_reason(
+        entry=entry,
+        current_phase=current_phase,
+        failed_action_ids=failed_action_ids,
+    )
+    return ActionAdmission(
+        entry=entry,
+        status=ADMITTED if block_reason is None else BLOCKED,
+        executable=block_reason is None,
+        block_reason=block_reason,
+        feature_reason=feature_reason,
+    )
+
+
+def feature_reason_for_action(
+    action_id: str,
+    snapshot: FeatureSnapshot,
+    thresholds: PolicyThresholds,
+) -> str:
+    if action_id == P4_VALIDATION_NOOP:
+        return "p4_validation_scaffold"
+    if action_id in {ActionId.PHYSOPT_RUNTIME.value, ActionId.PHYSOPT_EXPLORE.value}:
+        return (
+            "routing_dominated"
+            if snapshot.net_delay_fraction_top20_mean
+            >= thresholds.routing_dominated_net_delay_fraction_min
+            else "routing_below_threshold"
+        )
+    if action_id == ActionId.REROUTE_HOT_BRANCH.value:
+        return (
+            "detour_dominated"
+            if snapshot.max_detour_ratio >= thresholds.detour_ratio_min
+            else "detour_below_threshold"
+        )
+    if action_id == ActionId.REROUTE_SHARED_SUBPATH.value:
+        return (
+            "shared_subpath"
+            if snapshot.shared_net_count_top20 >= thresholds.shared_net_count_top20_min
+            else "shared_subpath_below_threshold"
+        )
+    if action_id in {
+        ActionId.REPLICATE_CLUSTERED_SMALL.value,
+        ActionId.REPLICATE_CLUSTERED_MEDIUM.value,
+    }:
+        return (
+            "fanout_cluster"
+            if snapshot.fanout_cluster_score_max >= thresholds.fanout_cluster_score_min
+            else "fanout_cluster_below_threshold"
+        )
+    if action_id in {
+        ActionId.MOVE_DETOUR_GUIDED.value,
+        ActionId.MOVE_DETOUR_GUIDED_FENCE_AWARE.value,
+    }:
+        return (
+            "detour_move"
+            if snapshot.max_detour_ratio >= thresholds.detour_ratio_min
+            else "detour_move_below_threshold"
+        )
+    if action_id in {
+        ActionId.BLOCKREG_DSP.value,
+        ActionId.BLOCKREG_BRAM.value,
+        ActionId.BLOCKREG_URAM.value,
+    }:
+        return (
+            "block_endpoint"
+            if snapshot.pathology_guess == Pathology.BLOCK_ENDPOINT
+            else "block_endpoint_not_dominant"
+        )
+    if action_id == ActionId.PBLOCK_LOCAL_REPACK.value:
+        return (
+            "spread_dominated"
+            if snapshot.path_spread_tiles_mean
+            >= thresholds.moderate_spread_tiles_mean_max
+            else "spread_below_threshold"
+        )
+    if action_id in {
+        ActionId.CLOCKOPT_ONCE.value,
+        ActionId.TIGHTEN_CLOCK_BOOTSTRAP.value,
+    }:
+        return (
+            "clock_sensitive"
+            if abs(snapshot.contest.wns_ns) <= thresholds.near_zero_wns_abs_ns_max
+            else "clock_not_near_zero"
+        )
+    return "unknown_action"
+
+
+def _block_reason(
+    *,
+    entry: ActionCatalogEntry,
+    current_phase: int,
+    failed_action_ids: Collection[str],
+) -> str | None:
+    if entry.required_equivalence_mode == EquivalenceMode.NOT_RUN:
+        return MISSING_EQUIVALENCE_DECLARATION
+    if entry.action_id == ActionId.CLOCKOPT_ONCE.value and current_phase < 10:
+        return CLOCKOPT_BLOCKED_UNTIL_P10
+    if entry.implementation_phase > current_phase:
+        return f"{PHASE_NOT_AVAILABLE}:P{entry.implementation_phase}"
+    if entry.implementation_status != ImplementationStatus.P4_SCAFFOLD:
+        return IMPLEMENTATION_NOT_AVAILABLE
+    if entry.action_id == P4_VALIDATION_NOOP and entry.action_id in failed_action_ids:
+        return PLACEHOLDER_ALREADY_FAILED
+    return None

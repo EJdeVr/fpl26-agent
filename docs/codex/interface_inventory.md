@@ -204,6 +204,16 @@ P3 classifier calibration update:
 ### Important admission rule
 `clockopt.once` may exist in enums/schemas before it is policy-admitted, but it must not become an available action before Phase 10.
 
+### P4 seam 4 action catalog and ranking contract
+- `policy/action_catalog.py` introduces the scaffold-only action ID `p4.validation_noop`. It is not part of `ActionId`, not present in `configs/action_presets.yaml`, and not a public recipe family. It exists only to drive P4 validation-loop plumbing.
+- Catalog entries carry `action_id`, `params`, `estimated_runtime_sec`, `estimated_risk`, `required_equivalence_mode`, `implementation_phase`, `implementation_status`, `preset_ref`, and `scaffold_only`.
+- In P4, `p4.validation_noop` is the only executable catalog entry. It declares `EXACT_LOGICAL_HASH` equivalence and `implementation_status=P4_SCAFFOLD`.
+- Real recipe action IDs are visible from the enum/presets but have `implementation_status=NOT_IMPLEMENTED` until their owning phase implements them. Visibility for reasoning does not imply execution.
+- `clockopt.once` is explicitly blocked before P10 with reason `clockopt_blocked_until_p10`.
+- `policy/rules.py` consumes only `FeatureSnapshot`, `PolicyThresholds`, catalog metadata, current phase, and optional compact failed action IDs. The optional failed-action input can suppress a repeated exact placeholder attempt but does not implement P8 stop rules.
+- `policy/action_ranker.py` is deterministic and side-effect free. It does not parse tool reports, execute actions, read raw RapidWright/Vivado internals, call an LLM, or mutate checkpoint state.
+- Seam 4 adds no new config thresholds; all feature predicates and scores use the existing typed `PolicyThresholds` fields.
+
 ### Planned core dataclasses
 - `ContestClockMetrics`
 - `FeatureSnapshot`

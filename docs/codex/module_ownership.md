@@ -56,10 +56,10 @@ This is a pre-implementation ownership map. It defines what each layer is expect
 | `src/fpl26_agent/sessions/llm_client.py` | bounded OpenRouter client and schema-validated request/response handling | Python↔OpenRouter |
 | `src/fpl26_agent/metrics/*` | authoritative timing and legality measurement packaging | Vivado authoritative output only |
 | `src/fpl26_agent/features/*` | deterministic compact state extraction and pathology classification | Python↔Java feature contracts |
-| `src/fpl26_agent/policy/rules.py` | deterministic first-pass action admission and rule-based ranking | config→policy |
+| `src/fpl26_agent/policy/rules.py` | deterministic first-pass action admission and phase/feature gates | config→policy |
 | `src/fpl26_agent/policy/bandit.py` | learned-lite ranking after enough history exists | history→policy |
 | `src/fpl26_agent/policy/llm_policy.py` | bounded LLM arbitration logic and gating | policy↔schema↔LLM |
-| `src/fpl26_agent/policy/action_catalog.py` | allowed action set and admission predicates | policy↔recipes↔config |
+| `src/fpl26_agent/policy/action_catalog.py` | known action metadata, equivalence declarations, and phase implementation status | policy↔recipes↔config |
 | `src/fpl26_agent/policy/action_ranker.py` | numerical ranking and tie-breaking | features/history→policy |
 | `src/fpl26_agent/recipes/base.py` | common recipe interface | recipe contracts only |
 | `src/fpl26_agent/recipes/*` | bounded transforms and recipe-local helper logic | Python↔Java, Python↔Tcl, validation/equivalence |

@@ -1,0 +1,213 @@
+from __future__ import annotations
+
+import unittest
+
+from fpl26_agent.config import load_config
+from fpl26_agent.metrics.contest_clock import ContestClockMetrics
+from fpl26_agent.policy.action_catalog import (
+    P4_VALIDATION_NOOP,
+    ImplementationStatus,
+    build_action_catalog,
+    entry_by_id,
+)
+from fpl26_agent.policy.action_ranker import rank_actions, select_best_action
+from fpl26_agent.policy.rules import (
+    CLOCKOPT_BLOCKED_UNTIL_P10,
+    IMPLEMENTATION_NOT_AVAILABLE,
+    PLACEHOLDER_ALREADY_FAILED,
+    admit_actions,
+)
+from fpl26_agent.types import ActionId, DesignScale, EquivalenceMode, FeatureSnapshot, Pathology
+
+
+class PolicyActionTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.config = load_config()
+
+    def test_catalog_contains_p4_scaffold_noop_with_equivalence_declaration(self) -> None:
+        catalog = build_action_catalog()
+        entry = entry_by_id(catalog, P4_VALIDATION_NOOP)
+
+        self.assertTrue(entry.scaffold_only)
+        self.assertEqual(entry.implementation_status, ImplementationStatus.P4_SCAFFOLD)
+        self.assertEqual(entry.required_equivalence_mode, EquivalenceMode.EXACT_LOGICAL_HASH)
+        self.assertEqual(entry.implementation_phase, 4)
+
+    def test_catalog_keeps_p5_plus_actions_non_executable_in_p4(self) -> None:
+        admissions = admit_actions(
+            snapshot=_snapshot(pathology_guess=Pathology.ROUTING_DOMINATED),
+            thresholds=self.config.policy,
+            catalog=build_action_catalog(),
+            current_phase=4,
+        )
+        by_id = {admission.action_id: admission for admission in admissions}
+
+        self.assertTrue(by_id[P4_VALIDATION_NOOP].executable)
+        for action in ActionId:
+            with self.subTest(action=action.value):
+                self.assertFalse(by_id[action.value].executable)
+                self.assertIsNotNone(by_id[action.value].block_reason)
+
+    def test_clockopt_once_is_blocked_before_p10_even_if_enum_exists(self) -> None:
+        admissions = admit_actions(
+            snapshot=_snapshot(pathology_guess=Pathology.CLOCK_SENSITIVE, wns=-0.01),
+            thresholds=self.config.policy,
+            catalog=build_action_catalog(),
+            current_phase=4,
+        )
+        clockopt = {admission.action_id: admission for admission in admissions}[
+            ActionId.CLOCKOPT_ONCE.value
+        ]
+
+        self.assertFalse(clockopt.executable)
+        self.assertEqual(clockopt.block_reason, CLOCKOPT_BLOCKED_UNTIL_P10)
+        self.assertEqual(clockopt.feature_reason, "clock_sensitive")
+
+    def test_future_actions_remain_unimplemented_even_when_feature_relevant(self) -> None:
+        admissions = admit_actions(
+            snapshot=_snapshot(
+                pathology_guess=Pathology.SHARED_FANOUT,
+                shared_net_count_top20=24,
+                fanout_cluster_score_max=0.90,
+                fanout_cluster_score=0.80,
+                fanout_hot_net_count=4,
+            ),
+            thresholds=self.config.policy,
+            catalog=build_action_catalog(),
+            current_phase=10,
+        )
+        replicate = {admission.action_id: admission for admission in admissions}[
+            ActionId.REPLICATE_CLUSTERED_SMALL.value
+        ]
+
+        self.assertFalse(replicate.executable)
+        self.assertEqual(replicate.block_reason, IMPLEMENTATION_NOT_AVAILABLE)
+        self.assertEqual(replicate.feature_reason, "fanout_cluster")
+
+    def test_ranker_returns_only_p4_scaffold_as_executable_choice(self) -> None:
+        snapshot = _snapshot(pathology_guess=Pathology.DETOUR_DOMINATED, max_detour_ratio=4.0)
+        admissions = admit_actions(
+            snapshot=snapshot,
+            thresholds=self.config.policy,
+            catalog=build_action_catalog(),
+            current_phase=4,
+        )
+
+        ranked = rank_actions(
+            admissions=admissions,
+            snapshot=snapshot,
+            thresholds=self.config.policy,
+        )
+        best = select_best_action(ranked)
+
+        self.assertEqual([action.action_id for action in ranked], [P4_VALIDATION_NOOP])
+        self.assertIsNotNone(best)
+        self.assertEqual(best.action_id, P4_VALIDATION_NOOP)
+
+    def test_ranker_is_stable_for_blocked_reasoning_catalog(self) -> None:
+        snapshot = _snapshot(
+            pathology_guess=Pathology.SHARED_FANOUT,
+            shared_net_count_top20=24,
+            max_shared_net_path_count=12,
+            fanout_cluster_score_max=0.90,
+            fanout_cluster_score=0.80,
+            fanout_hot_net_count=4,
+        )
+        admissions = admit_actions(
+            snapshot=snapshot,
+            thresholds=self.config.policy,
+            catalog=build_action_catalog(),
+            current_phase=4,
+        )
+
+        first = rank_actions(
+            admissions=admissions,
+            snapshot=snapshot,
+            thresholds=self.config.policy,
+            include_blocked=True,
+        )
+        second = rank_actions(
+            admissions=admissions,
+            snapshot=snapshot,
+            thresholds=self.config.policy,
+            include_blocked=True,
+        )
+
+        self.assertEqual([item.to_dict() for item in first], [item.to_dict() for item in second])
+        self.assertIn(
+            first[0].action_id,
+            {
+                ActionId.REROUTE_SHARED_SUBPATH.value,
+                ActionId.REPLICATE_CLUSTERED_SMALL.value,
+                ActionId.REPLICATE_CLUSTERED_MEDIUM.value,
+            },
+        )
+        self.assertFalse(first[0].admission.executable)
+
+    def test_placeholder_history_can_return_no_executable_action_without_p8_stop_rules(self) -> None:
+        snapshot = _snapshot()
+        admissions = admit_actions(
+            snapshot=snapshot,
+            thresholds=self.config.policy,
+            catalog=build_action_catalog(),
+            current_phase=4,
+            failed_action_ids={P4_VALIDATION_NOOP},
+        )
+        ranked = rank_actions(
+            admissions=admissions,
+            snapshot=snapshot,
+            thresholds=self.config.policy,
+        )
+
+        noop = {admission.action_id: admission for admission in admissions}[P4_VALIDATION_NOOP]
+        self.assertEqual(noop.block_reason, PLACEHOLDER_ALREADY_FAILED)
+        self.assertEqual(ranked, ())
+        self.assertIsNone(select_best_action(ranked))
+
+
+def _snapshot(**overrides) -> FeatureSnapshot:
+    values = {
+        "benchmark_id": "fixture",
+        "design_scale": DesignScale.SMALL,
+        "lut_count": 100,
+        "ff_count": 200,
+        "dsp_count": 1,
+        "bram_count": 2,
+        "uram_count": 0,
+        "contest": ContestClockMetrics(
+            clock_name="clk_fpl26contest",
+            period_ns=4.0,
+            wns_ns=overrides.pop("wns", -0.25),
+            fmax_mhz=235.294118,
+            path_group="clk_fpl26contest",
+        ),
+        "net_delay_fraction_top20_mean": 0.7,
+        "logic_delay_fraction_top20_mean": 0.3,
+        "shared_net_count_top20": 4,
+        "shared_cell_count_top20": 2,
+        "max_shared_net_path_count": 3,
+        "max_shared_cell_path_count": 2,
+        "max_detour_ratio": 2.1,
+        "mean_detour_ratio_top10": 1.4,
+        "path_spread_tiles_mean": 30.0,
+        "path_spread_tiles_max": 70.0,
+        "critical_region_clb_site_headroom": 0.35,
+        "fanout_hot_net_count": 3,
+        "max_hot_net_fanout": 180,
+        "fanout_cluster_score": 0.8,
+        "fanout_cluster_score_max": 0.9,
+        "congestion_score": 0.2,
+        "clock_region_span_mean": 1.5,
+        "hard_block_crossing_score": 0.1,
+        "block_endpoint_mix": {"dsp": 0.0, "bram": 0.0, "uram": 0.0},
+        "hold_margin_min_ns": None,
+        "route_fragility_score": 0.25,
+        "pathology_guess": Pathology.MIXED,
+        "pathology_confidence": 0.9,
+    }
+    values.update(overrides)
+    return FeatureSnapshot(**values)
+
+
+if __name__ == "__main__":
+    unittest.main()

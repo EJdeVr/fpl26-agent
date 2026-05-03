@@ -144,6 +144,15 @@ Python controller
   - benchmark-specific override silently changes general behavior
 - **Review trigger:** review recommended when changing action IDs, threshold keys, or override semantics
 
+### P4 seam 4 deterministic action selection boundary
+- **Risk:** High
+- **Current surface:** `policy/action_catalog.py` builds a deterministic catalog from the scaffold-only P4 validation no-op plus `configs/action_presets.yaml` and known `ActionId` metadata. `policy/rules.py` maps `FeatureSnapshot` plus `PolicyThresholds` to admission decisions. `policy/action_ranker.py` ranks admissions deterministically without side effects.
+- **P4 executable scope:** only `p4.validation_noop` can be executable, and it is marked `scaffold_only=true` with `required_equivalence_mode=EXACT_LOGICAL_HASH`. It is not added to `ActionId` or `configs/action_presets.yaml`.
+- **Future actions:** all real recipe action IDs remain visible but `implementation_status=NOT_IMPLEMENTED`; they are non-executable even when their feature predicates match. `clockopt.once` has a distinct `clockopt_blocked_until_p10` reason before P10.
+- **Config contract:** seam 4 adds no new thresholds. Rules and ranker consume the existing typed `PolicyThresholds`; action presets remain declarative metadata only.
+- **Explicitly absent:** recipe execution, controller loop integration, policy request/response schemas, LLM calls, bandit/history learning, and benchmark-specific policy branches.
+- **Common failure modes:** treating blocked future actions as executable, admitting `clockopt.once` before P10, adding hidden thresholds to ranker code, or letting compact history become P8 stop-rule behavior.
+
 ### 7. Runtime LLM policy ↔ OpenRouter ↔ policy schemas
 - **Risk:** Critical
 - **Why risky:** must remain bounded, schema-validated, and contest-compliant
