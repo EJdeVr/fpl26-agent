@@ -9,6 +9,7 @@ Updated: 2026-05-03
 - Branch-level evidence now uses aligned Vivado `nets`, `net_source_pins`, and `net_sink_pins`; detour is selected-branch node-chain length, not whole-net PIP count or arbitrary sink evidence.
 - Endpoint resource mix is endpoint-only via `block_endpoint_mix`; hard-block route crossing is separately represented by `hard_block_crossing_score`.
 - Feature extraction thresholds are config-governed, typed, and benchmark-overridable where appropriate.
+- RapidWright worker timeouts are operation-specific: checkpoint load/write/reload/clone uses a long checkpoint timeout, feature extraction uses a medium feature timeout, and cheap protocol requests keep the short request timeout.
 - The Phase 3 benchmark tool filters generated Output/Scratch DCPs by default, supports opt-in inclusion, closes the prior design between unrelated DCPs, and serializes snapshots generically.
 
 ## Feature Vector Additions
@@ -37,6 +38,7 @@ Bounded proxy contracts are enforced for the relevant `[0, 1]` fields, including
 - Unit, golden, and integration suites have passed after the current feature-vector and classifier changes.
 - Real-worker extraction has been covered on public DCPs through integration tests and focused benchmark runs.
 - A full Phase 3 benchmark sweep succeeded after the benchmark-only Vivado reset and lazy segment-resolution fixes.
+- The real baseline entry path now passes on large public `boom_soc_2025.1.dcp` with default RW timeout config after the operation-specific timeout correction.
 
 ## Boundaries Held
 - No policy admission/ranking loop was added.

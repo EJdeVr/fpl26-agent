@@ -36,6 +36,8 @@ class RwWorkerConfig:
     main_class: str
     startup_timeout_sec: int
     request_timeout_sec: int
+    checkpoint_timeout_sec: int
+    feature_timeout_sec: int
 
 
 @dataclass(frozen=True)
@@ -192,6 +194,12 @@ def load_config(
             main_class=_require_nonempty_str(rw_worker_raw, "main_class"),
             startup_timeout_sec=_require_positive_int(rw_worker_raw, "startup_timeout_sec"),
             request_timeout_sec=_require_positive_int(rw_worker_raw, "request_timeout_sec"),
+            checkpoint_timeout_sec=_require_positive_int(
+                rw_worker_raw, "checkpoint_timeout_sec"
+            ),
+            feature_timeout_sec=_require_positive_int(
+                rw_worker_raw, "feature_timeout_sec"
+            ),
         ),
         feature_extraction=FeatureExtractionConfig(
             critical_path_count=_require_positive_int(

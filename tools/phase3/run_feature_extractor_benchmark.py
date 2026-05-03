@@ -213,7 +213,10 @@ def parse_args() -> argparse.Namespace:
         "--rw-request-timeout-sec",
         type=int,
         default=600,
-        help="Timeout for each RapidWright worker request after startup. Default is benchmark-oriented.",
+        help=(
+            "Timeout for cheap RapidWright worker RPCs after startup. "
+            "Checkpoint and feature extraction timeouts come from config."
+        ),
     )
     parser.add_argument(
         "--vivado-command-timeout-sec",
@@ -353,6 +356,8 @@ def start_rw_worker(
         main_class=config.rw_worker.main_class or RW_MAIN_CLASS,
         startup_timeout_sec=config.rw_worker.startup_timeout_sec,
         request_timeout_sec=request_timeout_sec or config.rw_worker.request_timeout_sec,
+        checkpoint_timeout_sec=config.rw_worker.checkpoint_timeout_sec,
+        feature_timeout_sec=config.rw_worker.feature_timeout_sec,
         project_root=config.repo_root,
     )
     started = time.perf_counter()

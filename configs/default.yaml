@@ -22,6 +22,8 @@ rw_worker:
   main_class: com.fpl26.rw.RwWorkerServer
   startup_timeout_sec: 30
   request_timeout_sec: 10
+  checkpoint_timeout_sec: 600
+  feature_timeout_sec: 60
 
 feature_extraction:
   critical_path_count: 20

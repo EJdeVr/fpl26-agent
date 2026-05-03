@@ -52,6 +52,8 @@ def build_rw_worker_client(config: AgentConfig) -> RwWorkerClient:
         main_class=config.rw_worker.main_class,
         startup_timeout_sec=config.rw_worker.startup_timeout_sec,
         request_timeout_sec=config.rw_worker.request_timeout_sec,
+        checkpoint_timeout_sec=config.rw_worker.checkpoint_timeout_sec,
+        feature_timeout_sec=config.rw_worker.feature_timeout_sec,
         project_root=config.repo_root,
     )
 

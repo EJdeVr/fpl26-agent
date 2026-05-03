@@ -45,6 +45,8 @@ class RwWorkerClient:
         main_class: str = "com.fpl26.rw.RwWorkerServer",
         startup_timeout_sec: int = 30,
         request_timeout_sec: int = 10,
+        checkpoint_timeout_sec: int = 600,
+        feature_timeout_sec: int = 60,
         project_root: Path | None = None,
     ) -> None:
         self.java_executable = java_executable
@@ -54,6 +56,8 @@ class RwWorkerClient:
         self.main_class = main_class
         self.startup_timeout_sec = startup_timeout_sec
         self.request_timeout_sec = request_timeout_sec
+        self.checkpoint_timeout_sec = checkpoint_timeout_sec
+        self.feature_timeout_sec = feature_timeout_sec
         self.project_root = project_root or repo_root()
         self._process: subprocess.Popen[str] | None = None
         self._stdout_queue: queue.Queue[str] = queue.Queue()
@@ -142,18 +146,21 @@ class RwWorkerClient:
         return self._request(
             "load_current",
             params={"dcp_path": normalize_worker_path(dcp_path)},
+            timeout_sec=self.checkpoint_timeout_sec,
         )
 
     def write_checkpoint(self, dcp_path: str | Path) -> RwWorkerResponse:
         return self._request(
             "write_current",
             params={"dcp_path": normalize_worker_path(dcp_path)},
+            timeout_sec=self.checkpoint_timeout_sec,
         )
 
     def reload_from(self, dcp_path: str | Path) -> RwWorkerResponse:
         return self._request(
             "reload_from",
             params={"dcp_path": normalize_worker_path(dcp_path)},
+            timeout_sec=self.checkpoint_timeout_sec,
         )
 
     def clone_to_scratch(self, source_dcp: str | Path, scratch_dcp: str | Path) -> RwWorkerResponse:
@@ -163,6 +170,7 @@ class RwWorkerClient:
                 "source_dcp": normalize_worker_path(source_dcp),
                 "scratch_dcp": normalize_worker_path(scratch_dcp),
             },
+            timeout_sec=self.checkpoint_timeout_sec,
         )
 
     def get_feature_snapshot(
@@ -180,6 +188,7 @@ class RwWorkerClient:
                     path.to_dict() for path in contest_critical_paths
                 ],
             },
+            timeout_sec=self.feature_timeout_sec,
         )
         validate_feature_response(response.result, checkpoint)
         return response

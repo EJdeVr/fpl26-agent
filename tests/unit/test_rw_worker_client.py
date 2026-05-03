@@ -74,7 +74,7 @@ class RwWorkerClientUnitTests(unittest.TestCase):
             parse_worker_response(json.dumps({"schema_version": 99, "id": "abc", "ok": True}))
 
     def test_checkpoint_methods_send_normalized_paths(self) -> None:
-        client = RwWorkerClient()
+        client = RwWorkerClient(checkpoint_timeout_sec=77)
         with mock.patch.object(client, "_request") as request:
             client.read_checkpoint("input.dcp")
             client.write_checkpoint("out.dcp")
@@ -83,11 +83,15 @@ class RwWorkerClientUnitTests(unittest.TestCase):
 
         methods = [call.args[0] for call in request.call_args_list]
         self.assertEqual(methods, ["load_current", "write_current", "reload_from", "clone_to_scratch"])
+        self.assertEqual(
+            [call.kwargs["timeout_sec"] for call in request.call_args_list],
+            [77, 77, 77, 77],
+        )
         first_params = request.call_args_list[0].kwargs["params"]
         self.assertTrue(first_params["dcp_path"].endswith("input.dcp"))
 
     def test_feature_snapshot_request_sends_config_backed_extractor_thresholds(self) -> None:
-        client = RwWorkerClient()
+        client = RwWorkerClient(feature_timeout_sec=33)
         checkpoint = CheckpointIdentity(Path("official_output.dcp"), 12, "a" * 64)
         feature_extraction = FeatureExtractionConfig(
             critical_path_count=20,
@@ -111,6 +115,7 @@ class RwWorkerClientUnitTests(unittest.TestCase):
             200_000,
         )
         self.assertEqual(params["contest_critical_paths"][0]["path_index"], 1)
+        self.assertEqual(request.call_args.kwargs["timeout_sec"], 33)
 
     def test_normalize_worker_path_returns_absolute_posix_string(self) -> None:
         normalized = normalize_worker_path("input.dcp")
