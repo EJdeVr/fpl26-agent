@@ -98,6 +98,15 @@ Python controller
 - **Explicitly absent:** formal topology-changing certificate semantics, promotion decisions, rollback, recipe execution, and any use of checkpoint byte SHA-256 as an equivalence proof.
 - **Common failure modes:** hashing checkpoint bytes instead of logical EDIF, stripping LUT/RAM INIT values, letting missing or stale Vivado/fingerprint evidence pass, leaving certificate mode accidentally successful, or relying on physical placement/routing state for a logical equivalence verdict.
 
+### P4 seam 3 fast/promotion gate boundary
+- **Risk:** Critical
+- **Current surface:** `validation/fast_gate.py` maps `VivadoSession.run_fast_gate()` evidence into stable P4 reason codes, `metrics/promotion_metrics.py` compares authoritative contest-clock `ContestClockMetrics`, and `validation/promotion_gate.py` is the sole P4 accept/reject point for scratch candidates.
+- **Promotion sequence:** open the scratch checkpoint in Vivado, run the fast gate, query candidate contest-clock metrics, reject no-gain candidates before equivalence, run the declared equivalence mode, require equivalence evidence artifacts when equivalence is required, and promote only through `CheckpointManager.promote(...)`.
+- **Rollback coupling:** every rejection after scratch validation begins calls `CheckpointManager.rollback(...)`, reloading Vivado and the RW worker from `official_output.dcp`. Promotion calls `CheckpointManager.promote(...)`, which overwrites `official_output.dcp` and reloads both engines.
+- **Artifacts:** candidate records and compact regression records can be persisted through the P4 seam 1 `CandidateStore` and `RegressionLog`; equivalence evidence remains under the configured equivalence artifact directory.
+- **Explicitly absent:** controller loop integration, recipe execution, policy/ranking, new Tcl promotion helper, DRC expansion beyond the existing fast-gate route/hold/pulse contract, and P8 history decisions.
+- **Common failure modes:** promoting no-gain candidates due to sign mistakes, treating fast-gate failure as promotable, accepting a missing equivalence artifact, directly copying to `official_output.dcp`, or reloading only one engine after rejection/promotion.
+
 ### P3 seam 2 worker feature boundary
 - **Risk:** Critical
 - **Current surface:** `RWWorkerClient.get_feature_snapshot(...)` calls the persistent Java worker method `get_feature_snapshot` through the existing line-delimited JSON transport and sends config-backed `feature_extraction` settings, including route-fragility cutoff, site-headroom margin, and design-scale thresholds, plus Vivado-exported contest critical paths.

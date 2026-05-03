@@ -102,7 +102,7 @@ The table below is the authoritative starting map for planned runtime files. “
 | `src/fpl26_agent/metrics/contest_clock.py` | contest timing and contest critical-path parsers | P1 | P1, P3 | medium | Tcl/Vivado | planned present; P3 exports top contest paths with aligned per-net branch pins for feature extraction |
 | `src/fpl26_agent/metrics/route_status.py` | route completeness helpers | P1 | P1 | medium | Tcl/Vivado | planned present |
 | `src/fpl26_agent/metrics/hold_pulse.py` | hold/pulse helpers | P1 | P1 | medium | Tcl/Vivado | planned present |
-| `src/fpl26_agent/metrics/promotion_metrics.py` | promotion metric packaging | P4 | P4 | medium | no | planned absent |
+| `src/fpl26_agent/metrics/promotion_metrics.py` | promotion metric packaging | P4 | P4 | medium | no | planned present; P4 seam 3 contest-clock Fmax delta helper |
 | `src/fpl26_agent/features/baseline.py` | baseline feature extraction | P3 | P3 | medium | Python↔Java | planned present; P3 seam 3 |
 | `src/fpl26_agent/features/path_signature.py` | critical-path signature extraction | P3 | P3 | medium | Python↔Java | planned present; P3 seam 3 |
 | `src/fpl26_agent/features/fanout.py` | fanout clustering features | P3 | P3 | medium | Python↔Java | planned present; P3 seam 3 |
@@ -125,8 +125,8 @@ The table below is the authoritative starting map for planned runtime files. “
 | `src/fpl26_agent/recipes/localized_pblock_repack.py` | specialist local repack flow | P10 | P10 | high | Tcl/Vivado | planned absent |
 | `src/fpl26_agent/recipes/tightened_clock_bootstrap.py` | tightened-clock bootstrap | P10 | P10 | high | Tcl/Vivado/constraints | planned absent |
 | `src/fpl26_agent/recipes/clock_opt.py` | specialist clock optimization wrapper | P10 | P10 | high | Tcl/Vivado | planned absent |
-| `src/fpl26_agent/validation/fast_gate.py` | quick reject gate | P4 | P4 | high | checkpoint/equiv | planned absent |
-| `src/fpl26_agent/validation/promotion_gate.py` | final promotion gate | P4 | P5, P6 | high | checkpoint/equiv | planned absent |
+| `src/fpl26_agent/validation/fast_gate.py` | quick reject gate | P4 | P4 | high | checkpoint/equiv | planned present; P4 seam 3 wraps Vivado fast-gate evidence into stable rejection reasons |
+| `src/fpl26_agent/validation/promotion_gate.py` | final promotion gate | P4 | P5, P6 | high | checkpoint/equiv | planned present; P4 seam 3 centralizes promote/reject/rollback decisions |
 | `src/fpl26_agent/validation/checkpoint_manager.py` | official/scratch ownership | P1 | P2, P4 | high | filesystem/tools | planned present |
 | `src/fpl26_agent/validation/equivalence.py` | equivalence subsystem | P1 | P4, P5, P6, P7 | high | schema/validation | planned present; P4 seam 2 exact logical-hash engine |
 | `src/fpl26_agent/history/action_history.py` | action-memory store | P8 | P8 | medium | no | planned absent |

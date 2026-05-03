@@ -507,6 +507,20 @@ P3 QA hardening:
 ### Stable promotion rule
 Legality, hold, pulse width, contest-clock gain, and equivalence are all mandatory. Improvement without equivalence is still failure.
 
+### P4 seam 3 fast gate and promotion metrics
+- `validation/fast_gate.py` calls the existing Vivado fast-gate surface and assigns stable P4 rejection reasons: `route_not_clean`, `hold_failed`, `pulse_width_failed`, and `fast_gate_tool_error`.
+- Tool/infrastructure errors fail closed by producing non-passing fast-gate evidence with reason `fast_gate_tool_error`; fast gate never promotes.
+- `metrics/promotion_metrics.py` compares only authoritative `ContestClockMetrics` for the same contest clock. It records `delta_fmax_mhz = after.fmax_mhz - before.fmax_mhz` and `delta_wns_ns = after.wns_ns - before.wns_ns`.
+- Contest-clock Fmax gain is the promotion metric. No gain uses stable reason `no_contest_fmax_gain`.
+
+### P4 seam 3 promotion gate
+- `validation/promotion_gate.py` accepts an explicit `PromotionGateRequest` with candidate identity, action identity/params, equivalence mode, contest clock, current best checkpoint/metrics, scratch checkpoint, and equivalence artifact directory.
+- The gate first opens the scratch checkpoint in Vivado, runs the fast gate, queries candidate contest-clock metrics, rejects no-gain candidates before equivalence, evaluates the declared equivalence mode, and requires a present equivalence artifact when equivalence is required.
+- Every rejection after scratch validation starts calls `CheckpointManager.rollback(...)` and records `rollback_source` as the official output path in the returned `CandidateResult`.
+- The only success path calls `CheckpointManager.promote(...)`; the promotion gate never copies directly to `official_output.dcp`.
+- Optional `CandidateStore` and `RegressionLog` handles persist candidate, equivalence, and rejection evidence but do not decide outcomes.
+- No `tcl/promotion_gate.tcl` was needed in seam 3; Python composes the existing bounded Vivado session methods.
+
 ---
 
 ## 9. Logging and artifact contract
