@@ -1,0 +1,152 @@
+from __future__ import annotations
+
+import unittest
+from pathlib import Path
+
+from fpl26_agent.policy.action_catalog import build_action_catalog, entry_by_id
+from fpl26_agent.recipes.base import RecipeExecutionRequest, RecipeMutationStatus
+from fpl26_agent.recipes.physopt_portfolio import (
+    INVALID_PHYSOPT_DIRECTIVE,
+    PHYSOPT_TOOL_FAILED,
+    PhysoptPortfolioRecipe,
+    normalize_physopt_params,
+    physopt_attempt_action_params,
+    physopt_attempt_scope_digest,
+    physopt_scope_digest,
+)
+from fpl26_agent.types import ActionId
+
+
+class PhysoptPortfolioTests(unittest.TestCase):
+    def test_normalizes_runtime_and_explore_timeouts_from_action_presets(self) -> None:
+        runtime = entry_by_id(build_action_catalog(), ActionId.PHYSOPT_RUNTIME.value)
+        explore = entry_by_id(build_action_catalog(), ActionId.PHYSOPT_EXPLORE.value)
+
+        runtime_params = normalize_physopt_params(
+            action_id=runtime.action_id,
+            params=runtime.params,
+            estimated_runtime_sec=runtime.estimated_runtime_sec,
+        )
+        explore_params = normalize_physopt_params(
+            action_id=explore.action_id,
+            params=explore.params,
+            estimated_runtime_sec=explore.estimated_runtime_sec,
+        )
+
+        self.assertEqual(runtime_params.to_action_params(), {
+            "directive": "RuntimeOptimized",
+            "timeout_sec": 180,
+        })
+        self.assertEqual(explore_params.to_action_params(), {
+            "directive": "Explore",
+            "timeout_sec": 420,
+        })
+
+    def test_invalid_directive_fails_before_vivado_mutation(self) -> None:
+        with self.assertRaisesRegex(ValueError, INVALID_PHYSOPT_DIRECTIVE):
+            normalize_physopt_params(
+                action_id=ActionId.PHYSOPT_RUNTIME.value,
+                params={"directive": "Explore"},
+                estimated_runtime_sec=180,
+            )
+
+    def test_scope_digest_is_stable_for_same_normalized_params(self) -> None:
+        first = physopt_scope_digest(
+            action_id=ActionId.PHYSOPT_RUNTIME.value,
+            params={"directive": "RuntimeOptimized"},
+            estimated_runtime_sec=180,
+            preset_ref=ActionId.PHYSOPT_RUNTIME.value,
+        )
+        second = physopt_scope_digest(
+            action_id=ActionId.PHYSOPT_RUNTIME.value,
+            params={"directive": "RuntimeOptimized"},
+            estimated_runtime_sec=180,
+            preset_ref=ActionId.PHYSOPT_RUNTIME.value,
+        )
+
+        self.assertEqual(first, second)
+
+    def test_attempt_helpers_fall_back_for_invalid_presets(self) -> None:
+        digest = physopt_attempt_scope_digest(
+            action_id=ActionId.PHYSOPT_RUNTIME.value,
+            params={"directive": "Explore"},
+            estimated_runtime_sec=180,
+            preset_ref=ActionId.PHYSOPT_RUNTIME.value,
+        )
+        params = physopt_attempt_action_params(
+            action_id=ActionId.PHYSOPT_RUNTIME.value,
+            params={"directive": "Explore"},
+            estimated_runtime_sec=180,
+        )
+
+        self.assertTrue(digest.startswith("recipe-scope-sha256:"))
+        self.assertEqual(params, {"directive": "Explore"})
+
+    def test_recipe_executes_open_physopt_save_with_explicit_timeout(self) -> None:
+        entry = entry_by_id(build_action_catalog(), ActionId.PHYSOPT_EXPLORE.value)
+        session = _FakePhysoptSession()
+
+        result = PhysoptPortfolioRecipe().execute(
+            RecipeExecutionRequest(
+                candidate_id="0001_physopt-explore",
+                iteration=1,
+                catalog_entry=entry,
+                snapshot=object(),
+                scratch_checkpoint_path=Path("scratch_1.dcp"),
+                contest_clock="clk_fpl26contest",
+                vivado_session=session,
+            )
+        )
+
+        self.assertTrue(result.mutated)
+        self.assertEqual(result.action_params["timeout_sec"], 420)
+        self.assertEqual(session.calls, [
+            ("open", Path("scratch_1.dcp")),
+            ("physopt", "physopt.explore", "Explore", 420),
+            ("save", Path("scratch_1.dcp")),
+        ])
+        self.assertEqual(
+            result.provenance.mutation_status,
+            RecipeMutationStatus.MUTATED_SCRATCH,
+        )
+
+    def test_recipe_returns_failed_result_on_tool_error(self) -> None:
+        entry = entry_by_id(build_action_catalog(), ActionId.PHYSOPT_RUNTIME.value)
+        session = _FakePhysoptSession(fail=True)
+
+        result = PhysoptPortfolioRecipe().execute(
+            RecipeExecutionRequest(
+                candidate_id="0001_physopt-runtime",
+                iteration=1,
+                catalog_entry=entry,
+                snapshot=object(),
+                scratch_checkpoint_path=Path("scratch_1.dcp"),
+                contest_clock="clk_fpl26contest",
+                vivado_session=session,
+            )
+        )
+
+        self.assertFalse(result.mutated)
+        self.assertEqual(result.failure_reason_code, PHYSOPT_TOOL_FAILED)
+        self.assertEqual(result.provenance.failure_reason_code, PHYSOPT_TOOL_FAILED)
+
+
+class _FakePhysoptSession:
+    def __init__(self, *, fail: bool = False) -> None:
+        self.fail = fail
+        self.calls = []
+
+    def open_checkpoint(self, path):
+        self.calls.append(("open", Path(path)))
+
+    def run_physopt_preset(self, *, preset_name, directive, timeout_sec):
+        self.calls.append(("physopt", preset_name, directive, timeout_sec))
+        if self.fail:
+            raise RuntimeError("physopt failed")
+
+    def save_checkpoint(self, path):
+        self.calls.append(("save", Path(path)))
+
+
+if __name__ == "__main__":
+    unittest.main()

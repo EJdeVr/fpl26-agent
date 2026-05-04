@@ -14,6 +14,11 @@ from fpl26_agent.history.regression_log import RegressionLog
 from fpl26_agent.metrics.contest_clock import ContestClockMetrics
 from fpl26_agent.metrics.hold_pulse import HoldPulseResult
 from fpl26_agent.metrics.route_status import FastGateResult
+from fpl26_agent.recipes.base import (
+    RecipeMutationStatus,
+    RecipeProvenance,
+    RecipeScopeKind,
+)
 from fpl26_agent.types import (
     CandidateOutcome,
     CandidateResult,
@@ -78,6 +83,16 @@ class HistoryArtifactTests(unittest.TestCase):
             self.root / "equivalence" / "bench" / "run-001",
         )
 
+    def test_candidate_store_writes_recipe_provenance_under_run_root(self) -> None:
+        store = CandidateStore(self.root, benchmark_id="bench", run_id="run-001")
+
+        path = store.write_recipe_provenance(_recipe_provenance())
+
+        data = json.loads(path.read_text(encoding="utf-8"))
+        self.assertEqual(path.parent, self.root / "runs" / "bench" / "run-001")
+        self.assertEqual(data["candidate_id"], "candidate-0001")
+        self.assertEqual(data["scope_kind"], "physopt_design")
+
     def test_regression_log_appends_compact_jsonl_records(self) -> None:
         log = RegressionLog(self.root, benchmark_id="bench", run_id="run-001")
 
@@ -133,6 +148,27 @@ def _candidate_result() -> CandidateResult:
         equivalence_ok=True,
         equivalence_outcome=EquivalenceOutcome.PASS,
         equivalence_artifact_path=Path("artifacts/equivalence/bench/run-001/candidate-0001.json"),
+    )
+
+
+def _recipe_provenance() -> RecipeProvenance:
+    return RecipeProvenance(
+        candidate_id="candidate-0001",
+        iteration=1,
+        action_id="physopt.runtime",
+        preset_ref="physopt.runtime",
+        action_params={"directive": "RuntimeOptimized", "timeout_sec": 180},
+        scratch_checkpoint_path=Path("scratch_1.dcp"),
+        mutation_status=RecipeMutationStatus.MUTATED_SCRATCH,
+        recipe_name="physopt_portfolio",
+        recipe_version="p5-seam2",
+        scope_kind=RecipeScopeKind.PHYSOPT_DESIGN,
+        scope_data={
+            "preset_ref": "physopt.runtime",
+            "directive": "RuntimeOptimized",
+            "options": ["-directive", "RuntimeOptimized"],
+            "timeout_sec": 180,
+        },
     )
 
 

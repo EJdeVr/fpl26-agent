@@ -70,7 +70,7 @@ def build_action_catalog(
                 ),
                 required_equivalence_mode=metadata["required_equivalence_mode"],
                 implementation_phase=metadata["implementation_phase"],
-                implementation_status=ImplementationStatus.NOT_IMPLEMENTED,
+                implementation_status=metadata["implementation_status"],
                 preset_ref=None if preset is None else action.value,
                 scaffold_only=False,
             )
@@ -152,7 +152,11 @@ def _load_action_presets(
 
 def _metadata_for(action: ActionId) -> dict[str, Any]:
     if action in {ActionId.PHYSOPT_RUNTIME, ActionId.PHYSOPT_EXPLORE}:
-        return _metadata(phase=5, mode=EquivalenceMode.EXACT_LOGICAL_HASH)
+        return _metadata(
+            phase=5,
+            mode=EquivalenceMode.EXACT_LOGICAL_HASH,
+            status=ImplementationStatus.IMPLEMENTED,
+        )
     if action in {ActionId.REROUTE_HOT_BRANCH, ActionId.REROUTE_SHARED_SUBPATH}:
         return _metadata(phase=5, mode=EquivalenceMode.EXACT_LOGICAL_HASH)
     if action in {
@@ -177,10 +181,16 @@ def _metadata_for(action: ActionId) -> dict[str, Any]:
     raise ValueError(f"Unhandled ActionId metadata: {action}")
 
 
-def _metadata(*, phase: int, mode: EquivalenceMode) -> dict[str, Any]:
+def _metadata(
+    *,
+    phase: int,
+    mode: EquivalenceMode,
+    status: ImplementationStatus = ImplementationStatus.NOT_IMPLEMENTED,
+) -> dict[str, Any]:
     return {
         "implementation_phase": phase,
         "required_equivalence_mode": mode,
+        "implementation_status": status,
         "estimated_runtime_sec": 600,
         "estimated_risk": "high",
     }

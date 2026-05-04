@@ -10,9 +10,11 @@ from fpl26_agent.recipes.base import (
     RecipeScopeKind,
     stable_scope_digest,
 )
+from fpl26_agent.recipes.physopt_portfolio import PhysoptPortfolioRecipe
 
 __all__ = [
     "P5_RECIPE_SCHEMA_VERSION",
+    "PhysoptPortfolioRecipe",
     "Recipe",
     "RecipeExecutionRequest",
     "RecipeExecutionResult",

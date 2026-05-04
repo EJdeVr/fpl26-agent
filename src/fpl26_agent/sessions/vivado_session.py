@@ -228,6 +228,35 @@ class VivadoSession:
         )
         return parse_fast_gate_output(self.run_tcl(script).stdout)
 
+    def run_physopt_preset(
+        self,
+        *,
+        preset_name: str,
+        directive: str,
+        timeout_sec: int | float,
+    ) -> TclRunResult:
+        script = "\n".join(
+            [
+                f"source {tcl_word(self.project_root / 'tcl' / 'physopt_presets.tcl')}",
+                f"fpl26_physopt_preset {tcl_word(preset_name)} {tcl_word(directive)}",
+            ]
+        )
+        result = self.run_tcl(script, timeout_sec=timeout_sec)
+        output_lines = result.stdout.splitlines()
+        error_line = next(
+            (line for line in output_lines if line.startswith("FPL26_PHYSOPT_PRESET_ERROR")),
+            None,
+        )
+        if error_line is not None:
+            raise VivadoSessionError(f"Vivado physopt preset failed: {error_line}")
+        success = any(
+            line.startswith("FPL26_PHYSOPT_PRESET schema_version=1 status=ok ")
+            for line in output_lines
+        )
+        if not success:
+            raise VivadoSessionError("Vivado physopt preset did not emit a success record")
+        return result
+
     def run_tcl(
         self,
         script: str,

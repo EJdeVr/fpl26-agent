@@ -9,6 +9,9 @@ class TclContractTests(unittest.TestCase):
     def _contest_helper(self) -> str:
         return (repo_root() / "tcl" / "contest_clock.tcl").read_text(encoding="utf-8")
 
+    def _physopt_helper(self) -> str:
+        return (repo_root() / "tcl" / "physopt_presets.tcl").read_text(encoding="utf-8")
+
     def test_contest_clock_helper_allows_multiple_matching_contest_clocks(self) -> None:
         helper = self._contest_helper()
 
@@ -53,6 +56,20 @@ class TclContractTests(unittest.TestCase):
         )
         self.assertIn("selected branch pins do not resolve to one aligned net segment", helper)
         self.assertIn("source_segments=%s sink_segments=%s", helper)
+
+    def test_physopt_helper_exposes_only_named_bounded_presets(self) -> None:
+        helper = self._physopt_helper()
+
+        self.assertIn("proc fpl26_physopt_preset {preset_name directive}", helper)
+        self.assertIn("physopt.runtime RuntimeOptimized", helper)
+        self.assertIn("physopt.explore Explore", helper)
+        self.assertIn("FPL26_PHYSOPT_PRESET schema_version=1 status=ok", helper)
+        self.assertIn("FPL26_PHYSOPT_PRESET_ERROR schema_version=1 status=error", helper)
+        self.assertIn("invalid_preset", helper)
+        self.assertIn("invalid_directive", helper)
+        self.assertIn("phys_opt_design {*}$options", helper)
+        self.assertNotIn("-retime", helper)
+        self.assertNotIn("-force_replication_on_nets", helper)
 
 
 if __name__ == "__main__":

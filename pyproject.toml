@@ -20,3 +20,10 @@ fpl26-agent = "fpl26_agent.main:main"
 where = ["src"]
 include = ["fpl26_agent*"]
 namespaces = true
+
+[tool.pytest.ini_options]
+norecursedirs = [
+  "tests/integration/work",
+  "tests/unit/work",
+  "tests/unit/_tmp_*",
+]

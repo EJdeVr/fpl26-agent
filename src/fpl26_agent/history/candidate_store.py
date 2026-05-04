@@ -3,6 +3,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+from fpl26_agent.recipes.base import RecipeProvenance, validate_recipe_provenance
 from fpl26_agent.types import CandidateResult, EquivalenceResult
 from fpl26_agent.utils.json_io import write_json_atomic
 
@@ -69,6 +70,15 @@ class CandidateStore:
         )
         path = _append_only_path(self.equivalence_dir / filename)
         return write_json_atomic(path, result.to_dict())
+
+    def write_recipe_provenance(self, provenance: RecipeProvenance) -> Path:
+        validate_recipe_provenance(provenance)
+        filename = (
+            f"{provenance.iteration:04d}_"
+            f"{_safe_artifact_id(provenance.candidate_id)}.recipe_provenance.json"
+        )
+        path = _append_only_path(self.run_dir / filename)
+        return write_json_atomic(path, provenance.to_dict())
 
 
 def _append_only_path(path: Path) -> Path:

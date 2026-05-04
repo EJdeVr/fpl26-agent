@@ -7,8 +7,12 @@ from enum import Enum
 from pathlib import Path
 from typing import Any, Mapping, Protocol
 
+from jsonschema import Draft202012Validator
+
+from fpl26_agent.config import repo_root
 from fpl26_agent.policy.action_catalog import ActionCatalogEntry
 from fpl26_agent.types import EquivalenceMode, FeatureSnapshot
+from fpl26_agent.utils.json_io import read_json
 
 
 P5_RECIPE_SCHEMA_VERSION = 1
@@ -109,6 +113,7 @@ class RecipeExecutionResult:
     failure_reason_code: str | None = None
     equivalence_mode: EquivalenceMode = P5_PHYSICAL_ONLY_EQUIVALENCE
     fast_gate_evidence: object | None = None
+    provenance_artifact_path: Path | None = None
 
     def __post_init__(self) -> None:
         if self.equivalence_mode != P5_PHYSICAL_ONLY_EQUIVALENCE:
@@ -182,6 +187,11 @@ def stable_scope_digest(
     }
     encoded = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
     return "recipe-scope-sha256:" + hashlib.sha256(encoded).hexdigest()
+
+
+def validate_recipe_provenance(provenance: RecipeProvenance) -> None:
+    schema = read_json(repo_root() / "schemas" / "recipe_provenance.schema.json")
+    Draft202012Validator(schema).validate(provenance.to_dict())
 
 
 def _json_ready(value: Any) -> Any:

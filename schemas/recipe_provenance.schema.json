@@ -1,0 +1,108 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://fpl26-agent.local/schemas/recipe_provenance.schema.json",
+  "title": "FPL26 RecipeProvenance",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "candidate_id",
+    "iteration",
+    "action_id",
+    "preset_ref",
+    "equivalence_mode",
+    "action_params",
+    "scratch_checkpoint_path",
+    "mutation_status",
+    "recipe_name",
+    "recipe_version",
+    "scope_kind",
+    "scope_data",
+    "scope_digest",
+    "failure_reason_code"
+  ],
+  "properties": {
+    "schema_version": { "const": 1 },
+    "candidate_id": { "type": "string", "minLength": 1 },
+    "iteration": { "type": "integer", "minimum": 1 },
+    "action_id": {
+      "enum": [
+        "physopt.runtime",
+        "physopt.explore",
+        "reroute.hot_branch",
+        "reroute.shared_subpath"
+      ]
+    },
+    "preset_ref": { "type": ["string", "null"], "minLength": 1 },
+    "equivalence_mode": { "const": "EXACT_LOGICAL_HASH" },
+    "action_params": { "type": "object" },
+    "scratch_checkpoint_path": { "type": "string", "minLength": 1 },
+    "mutation_status": {
+      "enum": ["NOT_ATTEMPTED", "MUTATED_SCRATCH", "FAILED"]
+    },
+    "recipe_name": { "type": "string", "minLength": 1 },
+    "recipe_version": { "type": ["string", "null"], "minLength": 1 },
+    "scope_kind": {
+      "enum": ["none", "physopt_design", "selective_reroute"]
+    },
+    "scope_data": { "type": "object" },
+    "scope_digest": {
+      "type": "string",
+      "pattern": "^recipe-scope-sha256:[0-9a-f]{64}$"
+    },
+    "failure_reason_code": { "type": ["string", "null"], "minLength": 1 }
+  },
+  "allOf": [
+    {
+      "if": {
+        "required": ["mutation_status"],
+        "properties": { "mutation_status": { "const": "FAILED" } }
+      },
+      "then": {
+        "properties": {
+          "failure_reason_code": { "type": "string", "minLength": 1 }
+        }
+      }
+    },
+    {
+      "if": {
+        "required": ["mutation_status"],
+        "properties": {
+          "mutation_status": {
+            "enum": ["NOT_ATTEMPTED", "MUTATED_SCRATCH"]
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "failure_reason_code": { "type": "null" }
+        }
+      }
+    },
+    {
+      "if": {
+        "required": ["action_id"],
+        "properties": { "action_id": { "enum": ["physopt.runtime", "physopt.explore"] } }
+      },
+      "then": {
+        "properties": {
+          "scope_kind": { "const": "physopt_design" },
+          "scope_data": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["preset_ref", "directive", "options", "timeout_sec"],
+            "properties": {
+              "preset_ref": { "type": ["string", "null"], "minLength": 1 },
+              "directive": { "type": ["string", "null"], "minLength": 1 },
+              "options": {
+                "type": "array",
+                "items": { "type": "string" }
+              },
+              "timeout_sec": { "type": "integer", "minimum": 1 }
+            }
+          }
+        }
+      }
+    }
+  ]
+}

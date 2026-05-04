@@ -1,0 +1,307 @@
+from __future__ import annotations
+
+import json
+import shutil
+import unittest
+from dataclasses import replace
+from pathlib import Path
+
+from fpl26_agent.config import PathConfig, load_config, repo_root
+from fpl26_agent.controller import ITERATION_BOUND, run_phase5_control_loop
+from fpl26_agent.metrics.contest_clock import ContestClockMetrics, ContestCriticalPath
+from fpl26_agent.metrics.hold_pulse import HoldPulseResult
+from fpl26_agent.metrics.route_status import FastGateResult
+from fpl26_agent.types import CandidateOutcome
+from fpl26_agent.validation.checkpoint_manager import fingerprint_checkpoint
+
+
+WORK = repo_root() / "tests" / "integration" / "work" / "controller_phase5_physopt"
+
+
+class Phase5PhysoptControllerTests(unittest.TestCase):
+    def setUp(self) -> None:
+        shutil.rmtree(WORK, ignore_errors=True)
+        WORK.mkdir(parents=True, exist_ok=True)
+        self.input_dcp = WORK / "phase5_input.dcp"
+        self.output_dcp = WORK / "official_output.dcp"
+        self.input_dcp.write_text("input", encoding="utf-8")
+        self.config = _loop_config()
+
+    def tearDown(self) -> None:
+        shutil.rmtree(WORK, ignore_errors=True)
+
+    def test_physopt_runtime_rejects_no_gain_and_writes_provenance(self) -> None:
+        session = Phase5FakeSession(
+            contest_metrics=[
+                _metrics(wns=-0.25, fmax=235.294118),
+                _metrics(wns=-0.25, fmax=235.294118),
+            ],
+        )
+        rw_worker = Phase5FakeRwWorker()
+
+        result = run_phase5_control_loop(
+            input_dcp=self.input_dcp,
+            output_dcp=self.output_dcp,
+            contest_clock="clk_fpl26contest",
+            config=self.config,
+            run_id="run-001",
+            max_iterations=1,
+            vivado_session_factory=lambda: session,
+            rw_worker_factory=lambda: rw_worker,
+        )
+
+        self.assertEqual(result.stop_reason, ITERATION_BOUND)
+        self.assertEqual(len(result.candidate_results), 1)
+        candidate = result.candidate_results[0]
+        self.assertEqual(candidate.action_id, "physopt.runtime")
+        self.assertEqual(candidate.outcome, CandidateOutcome.REJECTED)
+        self.assertEqual(candidate.rejection_reason, "no_contest_fmax_gain")
+        self.assertEqual(candidate.action_params, {
+            "directive": "RuntimeOptimized",
+            "timeout_sec": 180,
+        })
+        self.assertEqual(session.physopt_runs, [("physopt.runtime", "RuntimeOptimized", 180)])
+        self.assertEqual(self.output_dcp.read_text(encoding="utf-8"), "input")
+        self.assertFalse((WORK / "scratch" / "scratch_1.dcp").exists())
+
+        provenance_files = list(result.run_artifact_dir.glob("*.recipe_provenance.json"))
+        self.assertEqual(len(provenance_files), 1)
+        provenance = json.loads(provenance_files[0].read_text(encoding="utf-8"))
+        self.assertEqual(provenance["action_id"], "physopt.runtime")
+        self.assertEqual(provenance["mutation_status"], "MUTATED_SCRATCH")
+        self.assertEqual(provenance["scope_data"]["timeout_sec"], 180)
+        self.assertTrue(list(result.run_artifact_dir.glob("*.candidate.json")))
+
+    def test_physopt_runtime_can_promote_through_existing_promotion_gate(self) -> None:
+        session = Phase5FakeSession(
+            contest_metrics=[
+                _metrics(wns=-0.25, fmax=235.294118),
+                _metrics(wns=-0.10, fmax=243.902439),
+                _metrics(wns=-0.10, fmax=243.902439),
+            ],
+        )
+        rw_worker = Phase5FakeRwWorker()
+
+        result = run_phase5_control_loop(
+            input_dcp=self.input_dcp,
+            output_dcp=self.output_dcp,
+            contest_clock="clk_fpl26contest",
+            config=self.config,
+            run_id="run-001",
+            max_iterations=1,
+            vivado_session_factory=lambda: session,
+            rw_worker_factory=lambda: rw_worker,
+        )
+
+        candidate = result.candidate_results[0]
+        self.assertEqual(candidate.outcome, CandidateOutcome.PROMOTED)
+        self.assertTrue(candidate.promoted)
+        self.assertEqual(result.current_best_metrics.fmax_mhz, 243.902439)
+        self.assertEqual(self.output_dcp.read_text(encoding="utf-8"), "optimized:physopt.runtime")
+        self.assertEqual(rw_worker.reloaded[-1], self.output_dcp.resolve())
+        self.assertTrue(list(result.equivalence_artifact_dir.glob("*.equivalence.json")))
+
+    def test_failed_physopt_scope_does_not_block_different_physopt_preset(self) -> None:
+        session = Phase5FakeSession(
+            contest_metrics=[
+                _metrics(wns=-0.25, fmax=235.294118),
+                _metrics(wns=-0.25, fmax=235.294118),
+                _metrics(wns=-0.25, fmax=235.294118),
+            ],
+        )
+
+        result = run_phase5_control_loop(
+            input_dcp=self.input_dcp,
+            output_dcp=self.output_dcp,
+            contest_clock="clk_fpl26contest",
+            config=self.config,
+            run_id="run-001",
+            max_iterations=2,
+            vivado_session_factory=lambda: session,
+            rw_worker_factory=Phase5FakeRwWorker,
+        )
+
+        self.assertEqual(
+            session.physopt_runs,
+            [
+                ("physopt.runtime", "RuntimeOptimized", 180),
+                ("physopt.explore", "Explore", 420),
+            ],
+        )
+        self.assertEqual(len(result.candidate_results), 2)
+        self.assertEqual(len(list(result.run_artifact_dir.glob("*.recipe_provenance.json"))), 2)
+
+
+class Phase5FakeSession:
+    def __init__(self, *, contest_metrics: list[ContestClockMetrics]) -> None:
+        self.contest_metrics = list(contest_metrics)
+        self.opened: list[Path] = []
+        self.physopt_runs: list[tuple[str, str, int]] = []
+        self.logical_edif_exports: list[tuple[Path, Path]] = []
+
+    def __enter__(self) -> Phase5FakeSession:
+        return self
+
+    def __exit__(self, exc_type, exc, tb) -> None:
+        return None
+
+    def open_checkpoint(self, dcp_path: str | Path) -> None:
+        self.opened.append(Path(dcp_path).resolve())
+
+    def query_contest_clock(self, clock_name: str) -> ContestClockMetrics:
+        return self.contest_metrics.pop(0)
+
+    def query_contest_critical_paths(self, clock_name: str, max_paths: int):
+        return contest_paths(clock_name)
+
+    def run_fast_gate(self) -> FastGateResult:
+        return FastGateResult(
+            route_ok=True,
+            hold_pulse=HoldPulseResult(
+                hold_ok=True,
+                pulse_width_ok=True,
+                hold_wns_ns=0.01,
+                pulse_width_violations=0,
+            ),
+            raw_line="fixture",
+        )
+
+    def run_physopt_preset(self, *, preset_name: str, directive: str, timeout_sec: int) -> object:
+        self.physopt_runs.append((preset_name, directive, timeout_sec))
+        self.current_preset = preset_name
+        return object()
+
+    def save_checkpoint(self, dcp_path: str | Path) -> object:
+        Path(dcp_path).write_text(f"optimized:{self.current_preset}", encoding="utf-8")
+        return object()
+
+    def write_logical_edif(self, checkpoint_path: str | Path, edif_path: str | Path) -> object:
+        checkpoint = Path(checkpoint_path).resolve()
+        edif = Path(edif_path)
+        self.logical_edif_exports.append((checkpoint, edif))
+        edif.parent.mkdir(parents=True, exist_ok=True)
+        edif.write_text("(edif same_logical_netlist)\n", encoding="utf-8")
+        return object()
+
+
+class Phase5FakeRwWorker:
+    def __init__(self) -> None:
+        self.reloaded: list[Path] = []
+
+    def __enter__(self) -> Phase5FakeRwWorker:
+        return self
+
+    def __exit__(self, exc_type, exc, tb) -> None:
+        return None
+
+    def reload_from(self, dcp_path: str | Path):
+        path = Path(dcp_path).resolve()
+        self.reloaded.append(path)
+        identity = fingerprint_checkpoint(path)
+        return type(
+            "Response",
+            (),
+            {
+                "result": {
+                    "current_path": str(identity.path),
+                    "byte_count": identity.byte_count,
+                    "sha256": identity.sha256,
+                }
+            },
+        )()
+
+    def get_feature_snapshot(self, checkpoint, feature_extraction, contest_critical_paths):
+        return type("Response", (), {"result": worker_feature_fixture()})()
+
+
+def worker_feature_fixture():
+    return {
+        "schema_version": 1,
+        "checkpoint_path": "fixture.dcp",
+        "checkpoint_byte_count": 1,
+        "checkpoint_sha256": "a" * 64,
+        "lut_count": 10,
+        "ff_count": 20,
+        "dsp_count": 1,
+        "bram_count": 2,
+        "uram_count": 0,
+        "cell_count": 33,
+        "net_count": 44,
+        "site_inst_count": 5,
+        "clock_net_count": 1,
+        "max_net_fanout": 7,
+        "mean_net_fanout": 1.25,
+        "critical_path_count": 1,
+        "critical_path_source": "vivado_contest_paths",
+        "net_delay_fraction_top20_mean": 0.95,
+        "logic_delay_fraction_top20_mean": 0.05,
+        "shared_net_count_top20": 3,
+        "shared_cell_count_top20": 1,
+        "max_shared_net_path_count": 2,
+        "max_shared_cell_path_count": 1,
+        "max_detour_ratio": 1.5,
+        "mean_detour_ratio_top10": 1.2,
+        "path_spread_tiles_mean": 10.0,
+        "path_spread_tiles_max": 20.0,
+        "critical_region_clb_site_headroom": 0.45,
+        "fanout_hot_net_count": 1,
+        "max_hot_net_fanout": 128,
+        "fanout_cluster_score": 0.7,
+        "fanout_cluster_score_max": 0.9,
+        "congestion_score": 0.2,
+        "clock_region_span_mean": 1.0,
+        "hard_block_crossing_score": 0.0,
+        "block_endpoint_mix": {"clb": 1.0},
+        "route_fragility_score": 0.3,
+    }
+
+
+def contest_paths(clock_name: str):
+    return (
+        ContestCriticalPath(
+            path_index=1,
+            slack_ns=-0.1,
+            requirement_ns=4.0,
+            datapath_delay_ns=4.1,
+            net_delay_ns=2.6,
+            logic_delay_ns=1.5,
+            logic_levels=3,
+            group=clock_name,
+            startpoint_pin="a/C",
+            endpoint_pin="b/D",
+            pins=("a/Q", "b/D"),
+            cells=("a", "b"),
+            nets=("a_to_b",),
+            net_source_pins=("a/Q",),
+            net_sink_pins=("b/D",),
+        ),
+    )
+
+
+def _loop_config():
+    config = load_config()
+    return replace(
+        config,
+        paths=PathConfig(
+            output_root=WORK,
+            scratch_root=WORK / "scratch",
+            artifact_root=WORK / "artifacts",
+            log_root=WORK / "logs",
+            official_output_name="official_output.dcp",
+            scratch_prefix="scratch_",
+        ),
+    )
+
+
+def _metrics(*, wns: float, fmax: float) -> ContestClockMetrics:
+    return ContestClockMetrics(
+        clock_name="clk_fpl26contest",
+        period_ns=4.0,
+        wns_ns=wns,
+        fmax_mhz=fmax,
+        path_group="clk_fpl26contest",
+    )
+
+
+if __name__ == "__main__":
+    unittest.main()

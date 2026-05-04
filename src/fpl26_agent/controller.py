@@ -18,6 +18,13 @@ from fpl26_agent.policy.action_catalog import (
 )
 from fpl26_agent.policy.action_ranker import RankedAction, rank_actions, select_best_action
 from fpl26_agent.policy.rules import ActionAdmission, admit_actions
+from fpl26_agent.recipes.base import RecipeExecutionRequest
+from fpl26_agent.recipes.physopt_portfolio import (
+    PhysoptPortfolioRecipe,
+    is_physopt_action,
+    physopt_attempt_action_params,
+    physopt_attempt_scope_digest,
+)
 from fpl26_agent.sessions.rw_worker_client import RwWorkerClient
 from fpl26_agent.sessions.vivado_session import VivadoSession
 from fpl26_agent.types import CandidateResult, FeatureSnapshot
@@ -270,6 +277,169 @@ def run_phase4_control_loop(
     )
 
 
+def run_phase5_control_loop(
+    *,
+    input_dcp: str | Path,
+    output_dcp: str | Path,
+    contest_clock: str,
+    config: AgentConfig,
+    run_id: str = "run-001",
+    max_iterations: int = 1,
+    vivado_session_factory: SessionFactory | None = None,
+    rw_worker_factory: SessionFactory | None = None,
+    action_catalog: Iterable[ActionCatalogEntry] | None = None,
+) -> Phase4LoopResult:
+    """Run the P5 physopt recipe loop through the P4 promotion stack."""
+
+    if max_iterations < 0:
+        raise ValueError("max_iterations must be non-negative")
+
+    manager = CheckpointManager(
+        input_dcp=input_dcp,
+        official_output=output_dcp,
+        scratch_root=config.paths.scratch_root,
+        scratch_prefix=config.paths.scratch_prefix,
+    )
+    initialization = manager.initialize_official()
+    factory = vivado_session_factory or (lambda: build_vivado_session(config))
+    rw_factory = rw_worker_factory or (lambda: build_rw_worker_client(config))
+    catalog = tuple(action_catalog) if action_catalog is not None else build_action_catalog()
+
+    candidate_results: list[CandidateResult] = []
+    failed_attempt_keys: set[str] = set()
+    last_admissions: tuple[ActionAdmission, ...] = ()
+    last_ranked: tuple[RankedAction, ...] = ()
+    stop_reason = ITERATION_BOUND
+
+    session = factory()
+    with session:
+        rw_worker = rw_factory()
+        with rw_worker:
+            baseline = _measure_baseline(
+                manager=manager,
+                initialization=initialization,
+                input_dcp=input_dcp,
+                contest_clock=contest_clock,
+                config=config,
+                session=session,
+                rw_worker=rw_worker,
+            )
+            store = CandidateStore(
+                config.paths.artifact_root,
+                benchmark_id=baseline.feature_snapshot.benchmark_id,
+                run_id=run_id,
+            )
+            regression_log = RegressionLog(
+                config.paths.artifact_root,
+                benchmark_id=baseline.feature_snapshot.benchmark_id,
+                run_id=run_id,
+            )
+            current_snapshot = baseline.feature_snapshot
+            current_best_metrics = baseline.contest_metrics
+            official_fingerprint_cache = OfficialLogicalFingerprintCache()
+            physopt_recipe = PhysoptPortfolioRecipe()
+
+            for iteration in range(1, max_iterations + 1):
+                last_admissions = admit_actions(
+                    snapshot=current_snapshot,
+                    thresholds=config.policy,
+                    catalog=catalog,
+                    current_phase=5,
+                )
+                last_ranked = rank_actions(
+                    admissions=last_admissions,
+                    snapshot=current_snapshot,
+                    thresholds=config.policy,
+                )
+                selected = _select_next_untried_p5_action(
+                    last_ranked,
+                    failed_attempt_keys,
+                )
+                if selected is None:
+                    stop_reason = NO_EXECUTABLE_ACTION
+                    break
+                if not is_physopt_action(selected.action_id):
+                    raise RuntimeError(
+                        f"{UNSUPPORTED_EXECUTABLE_ACTION}: {selected.action_id}"
+                    )
+
+                scratch = manager.create_scratch(iteration)
+                recipe_result = physopt_recipe.execute(
+                    RecipeExecutionRequest(
+                        candidate_id=_candidate_id(iteration, selected.action_id),
+                        iteration=iteration,
+                        catalog_entry=selected.admission.entry,
+                        snapshot=current_snapshot,
+                        scratch_checkpoint_path=scratch.path,
+                        contest_clock=contest_clock,
+                        vivado_session=session,
+                    )
+                )
+                store.write_recipe_provenance(recipe_result.provenance)
+                attempt_key = _recipe_attempt_key(
+                    action_id=recipe_result.provenance.action_id,
+                    action_params=recipe_result.action_params,
+                    scope_digest=recipe_result.provenance.to_dict()["scope_digest"],
+                )
+                if not recipe_result.mutated:
+                    _cleanup_failed_recipe_attempt(
+                        checkpoint_manager=manager,
+                        vivado_session=session,
+                        rw_worker=rw_worker,
+                        scratch=scratch.path,
+                    )
+                    failed_attempt_keys.add(attempt_key)
+                    continue
+
+                gate_result = run_promotion_gate(
+                    request=PromotionGateRequest(
+                        candidate_id=recipe_result.provenance.candidate_id,
+                        iteration=iteration,
+                        action_id=selected.action_id,
+                        action_params=recipe_result.action_params,
+                        equivalence_mode=selected.admission.entry.required_equivalence_mode,
+                        contest_clock=contest_clock,
+                        current_best_checkpoint=manager.official_output,
+                        current_best_metrics=current_best_metrics,
+                        scratch_checkpoint=recipe_result.scratch_checkpoint_path,
+                        equivalence_artifact_dir=store.equivalence_dir,
+                        fast_gate_evidence=recipe_result.fast_gate_evidence,
+                    ),
+                    vivado_session=session,
+                    checkpoint_manager=manager,
+                    rw_worker=rw_worker,
+                    candidate_store=store,
+                    regression_log=regression_log,
+                    official_fingerprint_cache=official_fingerprint_cache,
+                )
+                result = gate_result.candidate_result
+                candidate_results.append(result)
+                if result.promoted:
+                    current_best_metrics = result.contest_after
+                    current_snapshot = _measure_current_snapshot(
+                        manager=manager,
+                        initialization=initialization,
+                        input_dcp=input_dcp,
+                        contest_clock=contest_clock,
+                        config=config,
+                        session=session,
+                        rw_worker=rw_worker,
+                    )
+                else:
+                    failed_attempt_keys.add(attempt_key)
+
+    return Phase4LoopResult(
+        baseline=baseline,
+        run_id=run_id,
+        run_artifact_dir=store.run_dir,
+        equivalence_artifact_dir=store.equivalence_dir,
+        admissions=last_admissions,
+        ranked_actions=last_ranked,
+        candidate_results=tuple(candidate_results),
+        stop_reason=stop_reason,
+    )
+
+
 def _measure_baseline(
     *,
     manager: CheckpointManager,
@@ -313,6 +483,79 @@ def _measure_baseline(
         fast_gate=fast_gate,
         feature_snapshot=feature_snapshot,
     )
+
+
+def _measure_current_snapshot(
+    *,
+    manager: CheckpointManager,
+    initialization: CheckpointProvenance,
+    input_dcp: str | Path,
+    contest_clock: str,
+    config: AgentConfig,
+    session,
+    rw_worker,
+) -> FeatureSnapshot:
+    return _measure_baseline(
+        manager=manager,
+        initialization=initialization,
+        input_dcp=input_dcp,
+        contest_clock=contest_clock,
+        config=config,
+        session=session,
+        rw_worker=rw_worker,
+    ).feature_snapshot
+
+
+def _select_next_untried_p5_action(
+    ranked: Iterable[RankedAction],
+    failed_attempt_keys: set[str],
+) -> RankedAction | None:
+    for action in ranked:
+        if not action.admission.executable:
+            continue
+        if not is_physopt_action(action.action_id):
+            return action
+        scope_digest = physopt_attempt_scope_digest(
+            action_id=action.action_id,
+            params=action.admission.entry.params,
+            estimated_runtime_sec=action.admission.entry.estimated_runtime_sec,
+            preset_ref=action.admission.entry.preset_ref,
+        )
+        action_params = physopt_attempt_action_params(
+            action_id=action.action_id,
+            params=action.admission.entry.params,
+            estimated_runtime_sec=action.admission.entry.estimated_runtime_sec,
+        )
+        if _recipe_attempt_key(
+            action_id=action.action_id,
+            action_params=action_params,
+            scope_digest=scope_digest,
+        ) not in failed_attempt_keys:
+            return action
+    return None
+
+
+def _recipe_attempt_key(
+    *,
+    action_id: str,
+    action_params,
+    scope_digest: str,
+) -> str:
+    params_items = tuple(
+        sorted((str(key), repr(value)) for key, value in dict(action_params).items())
+    )
+    return repr((action_id, params_items, scope_digest))
+
+
+def _cleanup_failed_recipe_attempt(
+    *,
+    checkpoint_manager: CheckpointManager,
+    vivado_session,
+    rw_worker,
+    scratch: Path,
+) -> None:
+    checkpoint_manager.rollback(vivado_session, rw_worker)
+    checkpoint_manager.discard_scratch(scratch)
 
 
 def _candidate_id(iteration: int, action_id: str) -> str:

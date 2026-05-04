@@ -74,6 +74,49 @@ class VivadoSessionTests(unittest.TestCase):
         self.assertIn("fast_gate.tcl", run.call_args.args[0])
         self.assertTrue(result.ok)
 
+    def test_physopt_preset_sources_helper_and_uses_explicit_timeout(self) -> None:
+        session = VivadoSession()
+        sample = (
+            "FPL26_PHYSOPT_PRESET schema_version=1 status=ok "
+            "preset=physopt.explore directive=Explore options=-directive|Explore"
+        )
+        with mock.patch.object(session, "run_tcl", return_value=TclRunResult(sample)) as run:
+            result = session.run_physopt_preset(
+                preset_name="physopt.explore",
+                directive="Explore",
+                timeout_sec=420,
+            )
+
+        script = run.call_args.args[0]
+        self.assertIn("physopt_presets.tcl", script)
+        self.assertIn("fpl26_physopt_preset {physopt.explore} {Explore}", script)
+        self.assertEqual(run.call_args.kwargs["timeout_sec"], 420)
+        self.assertEqual(result.stdout, sample)
+
+    def test_physopt_preset_raises_on_error_record(self) -> None:
+        session = VivadoSession()
+        sample = (
+            "FPL26_PHYSOPT_PRESET_ERROR schema_version=1 status=error "
+            "preset=physopt.runtime directive=Explore reason=invalid_directive message={bad}"
+        )
+        with mock.patch.object(session, "run_tcl", return_value=TclRunResult(sample)):
+            with self.assertRaisesRegex(VivadoSessionError, "invalid_directive"):
+                session.run_physopt_preset(
+                    preset_name="physopt.runtime",
+                    directive="Explore",
+                    timeout_sec=180,
+                )
+
+    def test_physopt_preset_raises_without_success_record(self) -> None:
+        session = VivadoSession()
+        with mock.patch.object(session, "run_tcl", return_value=TclRunResult("INFO only")):
+            with self.assertRaisesRegex(VivadoSessionError, "success record"):
+                session.run_physopt_preset(
+                    preset_name="physopt.runtime",
+                    directive="RuntimeOptimized",
+                    timeout_sec=180,
+                )
+
     def test_write_logical_edif_uses_bounded_checked_export_script(self) -> None:
         session = VivadoSession()
         sample = (

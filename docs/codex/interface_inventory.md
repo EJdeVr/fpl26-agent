@@ -222,6 +222,14 @@ P3 classifier calibration update:
 - The default catalog still marks `physopt.runtime`, `physopt.explore`, `reroute.hot_branch`, and `reroute.shared_subpath` as `NOT_IMPLEMENTED`, so they remain non-executable at `current_phase=5` until the owning execution seam updates the matching catalog entries and tests.
 - `clockopt.once` remains blocked before P10 regardless of feature relevance or implementation metadata.
 
+### P5 seam 2 physopt execution and provenance contract
+- `physopt.runtime` and `physopt.explore` are now `ImplementationStatus.IMPLEMENTED` catalog entries at phase 5. `reroute.hot_branch` and `reroute.shared_subpath` remain `NOT_IMPLEMENTED` until their later seams.
+- `src/fpl26_agent/recipes/physopt_portfolio.py` normalizes action params to `{"directive": <directive>, "timeout_sec": <estimated_runtime_sec>}`. Current directive mapping is `physopt.runtime -> RuntimeOptimized` and `physopt.explore -> Explore`; any mismatch fails before mutation.
+- `schemas/recipe_provenance.schema.json` version 1 backs P5 recipe provenance artifacts. `CandidateStore.write_recipe_provenance(...)` validates and writes append-only `*.recipe_provenance.json` files under `artifacts/runs/<benchmark_id>/<run_id>/`.
+- `RecipeProvenance.scope_kind=physopt_design` records `preset_ref`, `directive`, exact `options`, `timeout_sec`, and a stable `recipe-scope-sha256:<sha256>` digest. The digest is a no-repeat key component and not an equivalence proof.
+- `controller.run_phase5_control_loop(...)` executes only implemented physopt actions in seam 2, creates scratch through `CheckpointManager`, runs the recipe, writes recipe provenance before promotion, and delegates accept/reject to `run_promotion_gate(...)`. Rejected candidates roll back through the existing gate; recipe failures before promotion explicitly reload official output and discard scratch.
+- Failed physopt attempts are suppressed by `(action_id, normalized_params, scope_digest)` in the same run so a failed `physopt.runtime` does not block a different `physopt.explore` preset.
+
 ### Planned core dataclasses
 - `ContestClockMetrics`
 - `FeatureSnapshot`
@@ -332,6 +340,13 @@ These shells are for checkpoint persistence and service stability only. They do 
 - `tcl/fast_gate.tcl` computes `route_ok` from explicit `report_route_status -boolean_check PLACED_FULLY`, `ROUTED_FULLY`, `PARTIALLY_ROUTED`, and `ERRORS_IN_ROUTES` checks. It computes hold margin from `get_timing_paths -hold -max_paths 1 -nworst 1 -sort_by slack` plus timing-path `SLACK`, not from `report_timing_summary` text.
 - Fast-gate infrastructure failures emit `FPL26_FAST_GATE_ERROR schema_version=1 stage=<route|hold|pulse_width> message=<token>` and do not emit a normal `FPL26_FAST_GATE` candidate result. Python parsing raises on this error record.
 - `ContestClockMetrics.fmax_mhz` is validated in Python as `1000.0 / (period_ns - wns_ns)`.
+
+### P5 seam 2 physopt Tcl/Vivado contract
+- `tcl/physopt_presets.tcl` exposes `fpl26_physopt_preset preset_name directive`.
+- The only accepted seam 2 presets are `physopt.runtime RuntimeOptimized` and `physopt.explore Explore`.
+- The helper runs `phys_opt_design -directive <directive>` and emits `FPL26_PHYSOPT_PRESET schema_version=1 status=ok ...` on success, or `FPL26_PHYSOPT_PRESET_ERROR schema_version=1 status=error ...` on invalid preset, invalid directive, or command failure.
+- The helper does not expose arbitrary options and does not use `-retime`, `-force_replication_on_nets`, clock optimization, tightened-clock flows, or specialist physopt wrappers.
+- `VivadoSession.run_physopt_preset(preset_name, directive, timeout_sec)` sources the helper, requires a success record, raises on error or missing success, and always passes an explicit timeout from the normalized action params.
 
 ### Known contract risks
 - multi-clock ambiguity if generic timing-summary logic is used
@@ -557,6 +572,11 @@ Legality, hold, pulse width, contest-clock gain, and equivalence are all mandato
 - `controller.run_baseline_harness(...)` remains available and returns the same baseline result shape; it now shares the baseline measurement helper used by the P4 loop.
 - `Phase4LoopResult` reports the baseline, last admissions/ranked actions, candidate results, run/equivalence artifact directories, stop reason, current best metrics, and promoted count.
 
+### P5 seam 2 controller physopt loop
+- `controller.run_phase5_control_loop(...)` reuses the P4 baseline measurement, artifact roots, official logical fingerprint cache, and promotion gate. It updates current best metrics only from promoted `CandidateResult` objects.
+- After a promotion, the P5 loop rebuilds the current `FeatureSnapshot` from the promoted official checkpoint before selecting another action.
+- P4 placeholder behavior remains isolated in `run_phase4_control_loop(...)`; that function still refuses non-noop executable actions.
+
 ---
 
 ## 9. Logging and artifact contract
@@ -576,6 +596,7 @@ Phase 0 reserves these repo-local generated-evidence roots:
 - `artifacts/env/` for environment and setup smoke outputs
 - `artifacts/logs/` for general run logs
 - `artifacts/runs/<benchmark_id>/<run_id>/` for P4 candidate JSON records and compact `regressions.jsonl`
+- `artifacts/runs/<benchmark_id>/<run_id>/` for P5 `*.recipe_provenance.json` records joined by `candidate_id`
 - `artifacts/equivalence/` for equivalence evidence
 - `artifacts/equivalence/<benchmark_id>/<run_id>/` for P4 equivalence artifacts
 - `artifacts/qualification/` for benchmark qualification outputs

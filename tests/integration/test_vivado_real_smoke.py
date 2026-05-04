@@ -86,6 +86,41 @@ class RealVivadoSmokeTests(unittest.TestCase):
         self.assertEqual(first.fingerprint, second.fingerprint)
         self.assertGreater(first.canonical_token_count, 0)
 
+    @unittest.skipUnless(
+        os.environ.get("FPL26_REAL_DCP") and os.environ.get("FPL26_REAL_P5_PHYSOPT_SMOKE"),
+        "Set FPL26_REAL_DCP and FPL26_REAL_P5_PHYSOPT_SMOKE=1 to run the mutating P5 physopt smoke.",
+    )
+    def test_p5_physopt_runtime_smoke_on_scratch_copy(self) -> None:
+        source_dcp = Path(os.environ["FPL26_REAL_DCP"])
+        vivado_executable = os.environ.get("FPL26_VIVADO_EXECUTABLE", "vivado")
+        artifact_dir = repo_root() / "tests" / "integration" / "work" / "vivado_real_p5_physopt"
+        shutil.rmtree(artifact_dir, ignore_errors=True)
+        artifact_dir.mkdir(parents=True)
+        scratch_dcp = artifact_dir / "scratch_physopt_runtime.dcp"
+        shutil.copyfile(source_dcp, scratch_dcp)
+        self.assertTrue(scratch_dcp.is_file(), scratch_dcp)
+
+        session = VivadoSession(
+            executable=vivado_executable,
+            command_timeout_sec=900,
+            startup_timeout_sec=300,
+        )
+        with session:
+            session.open_checkpoint(scratch_dcp)
+            session.run_physopt_preset(
+                preset_name="physopt.runtime",
+                directive="RuntimeOptimized",
+                timeout_sec=900,
+            )
+            session.save_checkpoint(scratch_dcp)
+            session.open_checkpoint(scratch_dcp)
+            gate = session.run_fast_gate()
+
+        self.assertTrue(scratch_dcp.is_file(), scratch_dcp)
+        self.assertIsInstance(gate.route_ok, bool)
+        self.assertIsInstance(gate.hold_ok, bool)
+        self.assertIsInstance(gate.pulse_width_ok, bool)
+
 
 if __name__ == "__main__":
     unittest.main()

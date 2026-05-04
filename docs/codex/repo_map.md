@@ -92,6 +92,7 @@ The table below is the authoritative starting map for planned runtime files. “
 | `schemas/feature_snapshot.schema.json` | feature snapshot schema | P3 | P3 | high | schema | planned present; P3 seam 1 |
 | `schemas/candidate_result.schema.json` | candidate result schema | P1 | P4 | high | schema | planned present; P4 seam 1 expanded to before/after candidate attempts |
 | `schemas/equivalence_result.schema.json` | equivalence result schema | P4 | P4 | high | schema | planned present; P4 seam 1 concrete result contract |
+| `schemas/recipe_provenance.schema.json` | recipe provenance schema | P5 | P5 | high | schema | planned present; P5 seam 2 physical-only recipe provenance artifacts |
 | `src/fpl26_agent/main.py` | CLI entry point | P1 | P1 | medium | no | planned present |
 | `src/fpl26_agent/config.py` | config load/validation helpers, including P3 `FeatureExtractionConfig` | P1 | P2, P3 | medium | config | planned present |
 | `src/fpl26_agent/types.py` | shared dataclasses/enums | P1 | P2, P3, P4 | high | schema/DTO | planned present |
@@ -117,7 +118,7 @@ The table below is the authoritative starting map for planned runtime files. “
 | `src/fpl26_agent/policy/action_catalog.py` | action catalog and gating | P4 | P5, P6, P7, P9, P10 | high | config/recipes | planned present; P4 seam 4 scaffold placeholder plus non-executable future entries |
 | `src/fpl26_agent/policy/action_ranker.py` | deterministic/ranker scoring | P4 | P5, P8, P9 | medium | no | planned present; P4 seam 4 side-effect-free ranker |
 | `src/fpl26_agent/recipes/base.py` | recipe interface | P5 | P5 | medium | no | planned present; P5 seam 1 internal recipe request/result/provenance interface |
-| `src/fpl26_agent/recipes/physopt_portfolio.py` | physopt wrappers | P5 | P5 | medium | Tcl/Vivado | planned absent |
+| `src/fpl26_agent/recipes/physopt_portfolio.py` | physopt wrappers | P5 | P5 | medium | Tcl/Vivado | planned present; P5 seam 2 bounded physopt runtime/explore wrapper |
 | `src/fpl26_agent/recipes/selective_reroute.py` | selective reroute recipe | P5 | P5 | high | Tcl/Vivado | planned absent |
 | `src/fpl26_agent/recipes/clustered_replication.py` | topology-changing replication | P6 | P6 | high | Python↔Java/equiv | planned absent |
 | `src/fpl26_agent/recipes/detour_local_move.py` | local movement recipe | P7 | P7 | high | Python↔Java/equiv | planned absent |
@@ -151,7 +152,7 @@ The table below is the authoritative starting map for planned runtime files. “
 | `tcl/contest_clock.tcl` | contest-clock metric and critical-path query helper | P1 | P1, P3 | high | Python↔Tcl | planned present; P3 adds bounded top contest-path export and hard-fails if branch pins cannot be aligned one-to-one with nets |
 | `tcl/fast_gate.tcl` | quick legality/timing helper | P1 | P1 | high | Python↔Tcl | planned present |
 | `tcl/promotion_gate.tcl` | final promotion helper | P4 | P4 | high | Python↔Tcl | planned absent |
-| `tcl/physopt_presets.tcl` | physopt/clock preset wrapper | P5 | P10 | high | Python↔Tcl | planned absent |
+| `tcl/physopt_presets.tcl` | physopt/clock preset wrapper | P5 | P10 | high | Python↔Tcl | planned present; P5 seam 2 exposes runtime/explore post-route physopt presets only |
 | `tcl/route_presets.tcl` | route directive wrapper | P5 | P5 | high | Python↔Tcl | planned absent |
 | `tests/unit/` | unit tests | P1 | P1–P10 | medium | no | planned present |
 | `tests/integration/` | integration tests | P1 | P1–P10 | medium | multi-boundary | planned present |
