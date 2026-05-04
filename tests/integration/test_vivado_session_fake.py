@@ -18,8 +18,10 @@ class FakeVivadoSessionIntegrationTests(unittest.TestCase):
             startup_timeout_sec=5,
         )
         with session:
+            session.open_checkpoint("fixture.dcp")
             metrics = session.query_contest_clock("clk_fpl26contest")
             gate = session.run_fast_gate()
+            session.save_checkpoint("fixture.dcp")
 
         self.assertEqual(metrics.clock_name, "clk_fpl26contest")
         self.assertAlmostEqual(metrics.fmax_mhz, 235.294118, places=6)

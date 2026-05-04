@@ -87,7 +87,7 @@ A boundary is not “done” when code compiles. It is done when all mirrors agr
 - `CheckpointManager.create_scratch(iteration)` clones the current official output into that scratch path.
 - `CheckpointManager.promote(candidate_dcp, vivado_session)` backs up the previous official output, copies the candidate to the official path, reloads engines, and restores the previous official checkpoint if promotion reload fails.
 - `CheckpointManager.rollback(vivado_session)` leaves the official output untouched and immediately reloads it in Vivado.
-- `CheckpointManager.discard_scratch(scratch_dcp)` deletes rejected scratch checkpoints after rollback/reload cleanup.
+- `CheckpointManager.discard_scratch(scratch_dcp)` deletes rejected scratch checkpoints after rollback/reload cleanup. P5 pre-gate recipe cleanup attempts this discard even when rollback/reload raises, while preserving the rollback failure.
 - Checkpoint copies intentionally produce writable outputs and can overwrite an existing read-only `official_output.dcp`; the original input benchmark remains untouched.
 - P2 seam 3 synchronized reload adds `CheckpointManager.reload_engines(...)`, which computes a disk `CheckpointIdentity` for `official_output.dcp`, forces Vivado to `open_checkpoint` that exact path, forces the RW worker to `reload_from` that exact path, and rejects any RW path, byte-count, or SHA-256 mismatch.
 - P2 checkpoint identity is `{path, byte_count, sha256}`. The SHA-256 is a file identity proof for disk and worker reload agreement, not a logical-equivalence proof and not a Vivado signoff substitute.
@@ -329,8 +329,8 @@ These shells are for checkpoint persistence and service stability only. They do 
 - `VivadoSession.start()` launches a persistent `vivado -mode tcl -nojournal -nolog` process and verifies command responsiveness with a marker.
 - On Windows, the configured executable name is resolved through Python path lookup before launch so `vivado` can resolve to the installed `vivado.bat`.
 - `VivadoSession.run_tcl(script, timeout_sec=None)` is a bounded internal primitive that appends a unique marker and captures stdout until that marker. Runtime policy must not synthesize arbitrary scripts for this method.
-- `VivadoSession.open_checkpoint(dcp_path)` emits `open_checkpoint <path>`.
-- `VivadoSession.save_checkpoint(dcp_path)` emits the verified Vivado persistence command `write_checkpoint -force <path>`.
+- `VivadoSession.open_checkpoint(dcp_path)` emits a bounded Tcl wrapper around `open_checkpoint <path>`, requires a `FPL26_CHECKPOINT ... status=ok operation=open_checkpoint` record, and raises on `FPL26_CHECKPOINT_ERROR` or a missing success record.
+- `VivadoSession.save_checkpoint(dcp_path)` emits a bounded Tcl wrapper around the verified Vivado persistence command `write_checkpoint -force <path>`, requires a `FPL26_CHECKPOINT ... status=ok operation=write_checkpoint` record, and raises on `FPL26_CHECKPOINT_ERROR` or a missing success record.
 - `VivadoSession.query_contest_clock(clock_name)` sources `tcl/contest_clock.tcl` and parses exactly one `FPL26_CONTEST_CLOCK ...` line.
 - `VivadoSession.query_contest_critical_paths(clock_name, max_paths)` sources `tcl/contest_clock.tcl`, scopes setup paths to `-from/-to` the resolved contest clock, and parses one `FPL26_CONTEST_PATH ...` line per path with Vivado `DATAPATH_NET_DELAY`, `DATAPATH_LOGIC_DELAY`, escaped startpoint/endpoint pins, pins, cells, nets, and positional per-net `net_source_pins` / `net_sink_pins`.
 - `VivadoSession.run_fast_gate()` sources `tcl/fast_gate.tcl` and parses exactly one `FPL26_FAST_GATE ...` line on success.

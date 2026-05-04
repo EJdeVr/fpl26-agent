@@ -7,10 +7,18 @@ for raw_line in sys.stdin:
     line = raw_line.strip()
     if line == "exit":
         break
-    if line.startswith("open_checkpoint "):
-        pass
-    elif line.startswith("write_checkpoint "):
-        pass
+    if line.startswith("open_checkpoint ") or "catch {open_checkpoint " in line:
+        print(
+            "FPL26_CHECKPOINT schema_version=1 status=ok "
+            "operation=open_checkpoint path={fixture.dcp}",
+            flush=True,
+        )
+    elif line.startswith("write_checkpoint ") or "catch {write_checkpoint -force " in line:
+        print(
+            "FPL26_CHECKPOINT schema_version=1 status=ok "
+            "operation=write_checkpoint path={fixture.dcp}",
+            flush=True,
+        )
     elif "fpl26_query_contest_clock_and_critical_paths" in line:
         print(
             "FPL26_CONTEST_CLOCK schema_version=1 clock_name=clk_fpl26contest "
@@ -41,4 +49,7 @@ for raw_line in sys.stdin:
             flush=True,
         )
     elif line.startswith("puts "):
-        print(line.removeprefix("puts ").strip("{}\""), flush=True)
+        text = line.removeprefix("puts ").strip("{}\"")
+        if text.startswith("FPL26_CHECKPOINT"):
+            continue
+        print(text, flush=True)

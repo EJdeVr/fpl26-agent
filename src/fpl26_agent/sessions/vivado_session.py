@@ -104,11 +104,60 @@ class VivadoSession:
         self.close()
 
     def open_checkpoint(self, dcp_path: str | Path) -> TclRunResult:
-        return self.run_tcl(f"open_checkpoint {tcl_word(dcp_path)}")
+        path = Path(dcp_path)
+        path_word = tcl_word(path)
+        script = "\n".join(
+            [
+                "set fpl26_checkpoint_message {}",
+                f"if {{[catch {{open_checkpoint {path_word}}} "
+                "fpl26_checkpoint_message]} {",
+                (
+                    "  puts \"FPL26_CHECKPOINT_ERROR schema_version=1 "
+                    "status=error operation=open_checkpoint "
+                    f"path={path_word} "
+                    "message=[string map {\\n { } \\r { }} $fpl26_checkpoint_message]\""
+                ),
+                "} else {",
+                (
+                    "  puts \"FPL26_CHECKPOINT schema_version=1 "
+                    "status=ok operation=open_checkpoint "
+                    f"path={path_word}\""
+                ),
+                "}",
+            ]
+        )
+        return self._run_checked_checkpoint_script(
+            script,
+            operation="open_checkpoint",
+        )
 
     def save_checkpoint(self, dcp_path: str | Path) -> TclRunResult:
         path = Path(dcp_path)
-        return self.run_tcl(f"write_checkpoint -force {tcl_word(path)}")
+        path_word = tcl_word(path)
+        script = "\n".join(
+            [
+                "set fpl26_checkpoint_message {}",
+                f"if {{[catch {{write_checkpoint -force {path_word}}} "
+                "fpl26_checkpoint_message]} {",
+                (
+                    "  puts \"FPL26_CHECKPOINT_ERROR schema_version=1 "
+                    "status=error operation=write_checkpoint "
+                    f"path={path_word} "
+                    "message=[string map {\\n { } \\r { }} $fpl26_checkpoint_message]\""
+                ),
+                "} else {",
+                (
+                    "  puts \"FPL26_CHECKPOINT schema_version=1 "
+                    "status=ok operation=write_checkpoint "
+                    f"path={path_word}\""
+                ),
+                "}",
+            ]
+        )
+        return self._run_checked_checkpoint_script(
+            script,
+            operation="write_checkpoint",
+        )
 
     def write_logical_edif(
         self,
@@ -255,6 +304,36 @@ class VivadoSession:
         )
         if not success:
             raise VivadoSessionError("Vivado physopt preset did not emit a success record")
+        return result
+
+    def _run_checked_checkpoint_script(
+        self,
+        script: str,
+        *,
+        operation: str,
+    ) -> TclRunResult:
+        result = self.run_tcl(script)
+        output_lines = result.stdout.splitlines()
+        error_line = next(
+            (
+                line
+                for line in output_lines
+                if line.startswith("FPL26_CHECKPOINT_ERROR")
+                and f"operation={operation}" in line
+            ),
+            None,
+        )
+        if error_line is not None:
+            raise VivadoSessionError(f"Vivado checkpoint command failed: {error_line}")
+        success = any(
+            line.startswith("FPL26_CHECKPOINT schema_version=1 status=ok ")
+            and f"operation={operation}" in line
+            for line in output_lines
+        )
+        if not success:
+            raise VivadoSessionError(
+                f"Vivado checkpoint command {operation} did not emit a success record"
+            )
         return result
 
     def run_tcl(

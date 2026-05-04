@@ -580,8 +580,22 @@ def _cleanup_failed_recipe_attempt(
     rw_worker,
     scratch: Path,
 ) -> None:
-    checkpoint_manager.rollback(vivado_session, rw_worker)
-    checkpoint_manager.discard_scratch(scratch)
+    rollback_error: Exception | None = None
+    try:
+        checkpoint_manager.rollback(vivado_session, rw_worker)
+    except Exception as exc:
+        rollback_error = exc
+    try:
+        checkpoint_manager.discard_scratch(scratch)
+    except Exception as discard_error:
+        if rollback_error is not None:
+            rollback_error.add_note(
+                f"Scratch discard also failed during P5 pre-gate cleanup: {discard_error}"
+            )
+            raise rollback_error
+        raise
+    if rollback_error is not None:
+        raise rollback_error
 
 
 def _candidate_id(iteration: int, action_id: str) -> str:

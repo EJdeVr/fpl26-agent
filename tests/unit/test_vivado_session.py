@@ -76,12 +76,43 @@ class VivadoSessionTests(unittest.TestCase):
 
     def test_save_checkpoint_uses_verified_write_checkpoint_command(self) -> None:
         session = VivadoSession()
-        with mock.patch.object(session, "run_tcl", return_value=TclRunResult("")) as run:
+        sample = (
+            "FPL26_CHECKPOINT schema_version=1 status=ok "
+            "operation=write_checkpoint path={scratch_1.dcp}"
+        )
+        with mock.patch.object(session, "run_tcl", return_value=TclRunResult(sample)) as run:
             session.save_checkpoint("scratch_1.dcp")
 
         script = run.call_args.args[0]
+        self.assertIn("FPL26_CHECKPOINT_ERROR", script)
         self.assertIn("write_checkpoint -force", script)
         self.assertNotIn("save_checkpoint", script)
+
+    def test_open_checkpoint_raises_on_error_record(self) -> None:
+        session = VivadoSession()
+        sample = (
+            "FPL26_CHECKPOINT_ERROR schema_version=1 status=error "
+            "operation=open_checkpoint path={missing.dcp} message={bad path}"
+        )
+        with mock.patch.object(session, "run_tcl", return_value=TclRunResult(sample)):
+            with self.assertRaisesRegex(VivadoSessionError, "open_checkpoint"):
+                session.open_checkpoint("missing.dcp")
+
+    def test_save_checkpoint_raises_on_error_record(self) -> None:
+        session = VivadoSession()
+        sample = (
+            "FPL26_CHECKPOINT_ERROR schema_version=1 status=error "
+            "operation=write_checkpoint path={scratch.dcp} message={cannot write}"
+        )
+        with mock.patch.object(session, "run_tcl", return_value=TclRunResult(sample)):
+            with self.assertRaisesRegex(VivadoSessionError, "write_checkpoint"):
+                session.save_checkpoint("scratch.dcp")
+
+    def test_checkpoint_wrapper_raises_without_success_record(self) -> None:
+        session = VivadoSession()
+        with mock.patch.object(session, "run_tcl", return_value=TclRunResult("INFO only")):
+            with self.assertRaisesRegex(VivadoSessionError, "success record"):
+                session.open_checkpoint("design.dcp")
 
     def test_physopt_preset_sources_helper_and_uses_explicit_timeout(self) -> None:
         session = VivadoSession()

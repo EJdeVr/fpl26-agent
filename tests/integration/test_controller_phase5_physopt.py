@@ -199,6 +199,31 @@ class Phase5PhysoptControllerTests(unittest.TestCase):
         self.assertEqual(session.opened[-1], self.output_dcp.resolve())
         self.assertEqual(rw_worker.reloaded[-1], self.output_dcp.resolve())
 
+    def test_pre_gate_cleanup_discards_scratch_when_rollback_fails(self) -> None:
+        session = Phase5FakeSession(
+            contest_metrics=[
+                _metrics(wns=-0.25, fmax=235.294118),
+            ],
+        )
+        rw_worker = Phase5FakeRwWorker(fail_reload_after=1)
+
+        with self.assertRaisesRegex(RuntimeError, "rw rollback reload failed"):
+            run_phase5_control_loop(
+                input_dcp=self.input_dcp,
+                output_dcp=self.output_dcp,
+                contest_clock="clk_fpl26contest",
+                config=self.config,
+                run_id="run-001",
+                max_iterations=1,
+                vivado_session_factory=lambda: session,
+                rw_worker_factory=lambda: rw_worker,
+                candidate_store_factory=FailingRecipeStore,
+            )
+
+        self.assertEqual(self.output_dcp.read_text(encoding="utf-8"), "input")
+        self.assertFalse((WORK / "scratch" / "scratch_1.dcp").exists())
+        self.assertEqual(rw_worker.reload_attempts, 2)
+
 
 class Phase5FakeSession:
     def __init__(self, *, contest_metrics: list[ContestClockMetrics]) -> None:
@@ -253,8 +278,10 @@ class Phase5FakeSession:
 
 
 class Phase5FakeRwWorker:
-    def __init__(self) -> None:
+    def __init__(self, *, fail_reload_after: int | None = None) -> None:
         self.reloaded: list[Path] = []
+        self.reload_attempts = 0
+        self.fail_reload_after = fail_reload_after
 
     def __enter__(self) -> Phase5FakeRwWorker:
         return self
@@ -264,6 +291,12 @@ class Phase5FakeRwWorker:
 
     def reload_from(self, dcp_path: str | Path):
         path = Path(dcp_path).resolve()
+        self.reload_attempts += 1
+        if (
+            self.fail_reload_after is not None
+            and self.reload_attempts > self.fail_reload_after
+        ):
+            raise RuntimeError("rw rollback reload failed")
         self.reloaded.append(path)
         identity = fingerprint_checkpoint(path)
         return type(
