@@ -191,6 +191,7 @@ class Phase4ControllerLoopTests(unittest.TestCase):
         self.assertEqual(self.output_dcp.read_text(encoding="utf-8"), "input")
         self.assertEqual(session.opened[-1], self.output_dcp.resolve())
         self.assertEqual(rw_worker.reloaded[-1], self.output_dcp.resolve())
+        self.assertFalse((WORK / "scratch" / "scratch_1.dcp").exists())
         self.assertTrue(list(result.run_artifact_dir.glob("*.candidate.json")))
         self.assertTrue((result.run_artifact_dir / "regressions.jsonl").exists())
 
@@ -244,6 +245,30 @@ class Phase4ControllerLoopTests(unittest.TestCase):
 
         self.assertEqual(len(result.candidate_results), 1)
         self.assertEqual(result.stop_reason, NO_EXECUTABLE_ACTION)
+
+    def test_placeholder_noop_rollback_failure_aborts_loop(self) -> None:
+        session = Phase4FakeSession(
+            contest_metrics=[
+                _metrics(wns=-0.25, fmax=235.294118),
+                _metrics(wns=-0.25, fmax=235.294118),
+            ],
+        )
+        rw_worker = Phase4RollbackFailingRwWorker(fail_after_reload_count=1)
+
+        with self.assertRaisesRegex(RuntimeError, "cleanup failed"):
+            run_phase4_control_loop(
+                input_dcp=self.input_dcp,
+                output_dcp=self.output_dcp,
+                contest_clock="clk_fpl26contest",
+                config=self.config,
+                run_id="run-001",
+                max_iterations=2,
+                vivado_session_factory=lambda: session,
+                rw_worker_factory=lambda: rw_worker,
+            )
+
+        self.assertEqual(self.output_dcp.read_text(encoding="utf-8"), "input")
+        self.assertFalse((WORK / "artifacts" / "runs").exists())
 
     def test_controller_refuses_non_noop_executable_catalog_entry(self) -> None:
         session = Phase4FakeSession(
@@ -383,6 +408,19 @@ class Phase4FakeSession:
 
 class Phase4FakeRwWorker(ControllerFakeRwWorker):
     reloaded: list[Path] = []
+
+
+class Phase4RollbackFailingRwWorker(Phase4FakeRwWorker):
+    def __init__(self, *, fail_after_reload_count: int) -> None:
+        self.fail_after_reload_count = fail_after_reload_count
+        self.reloaded: list[Path] = []
+
+    def reload_from(self, dcp_path: str | Path):
+        if len(self.reloaded) >= self.fail_after_reload_count:
+            path = Path(dcp_path).resolve()
+            self.reloaded.append(path)
+            raise RuntimeError("rw rollback reload failed")
+        return super().reload_from(dcp_path)
 
 
 def _loop_config():

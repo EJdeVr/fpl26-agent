@@ -1,10 +1,13 @@
 from __future__ import annotations
 
 import os
+import shutil
 import unittest
 from pathlib import Path
 
+from fpl26_agent.config import repo_root
 from fpl26_agent.sessions.vivado_session import VivadoSession
+from fpl26_agent.validation.equivalence import build_logical_fingerprint
 
 
 class RealVivadoSmokeTests(unittest.TestCase):
@@ -48,6 +51,40 @@ class RealVivadoSmokeTests(unittest.TestCase):
         self.assertIsInstance(gate.route_ok, bool)
         self.assertIsInstance(gate.hold_ok, bool)
         self.assertIsInstance(gate.pulse_width_ok, bool)
+
+    @unittest.skipUnless(
+        os.environ.get("FPL26_REAL_DCP"),
+        "Set FPL26_REAL_DCP to run the opt-in Vivado logical EDIF stability smoke.",
+    )
+    def test_logical_edif_fingerprint_stable_across_repeated_exports(self) -> None:
+        dcp_path = Path(os.environ["FPL26_REAL_DCP"])
+        vivado_executable = os.environ.get("FPL26_VIVADO_EXECUTABLE", "vivado")
+        artifact_dir = repo_root() / "tests" / "integration" / "work" / "vivado_real_equivalence"
+        shutil.rmtree(artifact_dir, ignore_errors=True)
+        artifact_dir.mkdir(parents=True)
+        self.assertTrue(dcp_path.is_file(), dcp_path)
+
+        session = VivadoSession(
+            executable=vivado_executable,
+            command_timeout_sec=900,
+            startup_timeout_sec=300,
+        )
+        with session:
+            first = build_logical_fingerprint(
+                vivado_session=session,
+                checkpoint_path=dcp_path,
+                artifact_dir=artifact_dir,
+                label="first_export",
+            )
+            second = build_logical_fingerprint(
+                vivado_session=session,
+                checkpoint_path=dcp_path,
+                artifact_dir=artifact_dir,
+                label="second_export",
+            )
+
+        self.assertEqual(first.fingerprint, second.fingerprint)
+        self.assertGreater(first.canonical_token_count, 0)
 
 
 if __name__ == "__main__":

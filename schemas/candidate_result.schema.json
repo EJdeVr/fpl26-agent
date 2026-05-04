@@ -64,6 +64,97 @@
     },
     "equivalence_artifact_path": { "type": ["string", "null"] }
   },
+  "allOf": [
+    {
+      "if": {
+        "required": ["promoted"],
+        "properties": { "promoted": { "const": true } }
+      },
+      "then": {
+        "properties": {
+          "outcome": { "const": "PROMOTED" },
+          "rejection_reason": { "type": "null" },
+          "rollback_source": { "type": "null" }
+        }
+      }
+    },
+    {
+      "if": {
+        "required": ["outcome"],
+        "properties": { "outcome": { "const": "PROMOTED" } }
+      },
+      "then": {
+        "properties": { "promoted": { "const": true } }
+      }
+    },
+    {
+      "if": {
+        "required": ["outcome"],
+        "properties": { "outcome": { "const": "REJECTED" } }
+      },
+      "then": {
+        "properties": {
+          "promoted": { "const": false },
+          "rejection_reason": { "type": "string", "minLength": 1 }
+        }
+      }
+    },
+    {
+      "if": {
+        "required": ["outcome"],
+        "properties": { "outcome": { "const": "BASELINE" } }
+      },
+      "then": {
+        "properties": {
+          "promoted": { "const": false },
+          "scratch_dcp": { "type": "null" },
+          "equivalence_required": { "const": false },
+          "equivalence_mode": { "const": "NOT_RUN" },
+          "equivalence_ok": { "type": "null" },
+          "equivalence_outcome": { "const": "NOT_RUN" }
+        }
+      }
+    },
+    {
+      "if": {
+        "required": ["equivalence_ok"],
+        "properties": { "equivalence_ok": { "const": true } }
+      },
+      "then": {
+        "properties": { "equivalence_outcome": { "const": "PASS" } }
+      }
+    },
+    {
+      "if": {
+        "required": ["equivalence_ok"],
+        "properties": { "equivalence_ok": { "const": false } }
+      },
+      "then": {
+        "properties": { "equivalence_outcome": { "const": "FAIL" } }
+      }
+    },
+    {
+      "if": {
+        "required": ["promoted", "equivalence_required"],
+        "properties": {
+          "promoted": { "const": true },
+          "equivalence_required": { "const": true }
+        }
+      },
+      "then": {
+        "required": [
+          "equivalence_ok",
+          "equivalence_outcome",
+          "equivalence_artifact_path"
+        ],
+        "properties": {
+          "equivalence_ok": { "const": true },
+          "equivalence_outcome": { "const": "PASS" },
+          "equivalence_artifact_path": { "type": "string", "minLength": 1 }
+        }
+      }
+    }
+  ],
   "$defs": {
     "contest_clock_metrics": {
       "type": "object",

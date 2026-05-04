@@ -32,6 +32,19 @@ class ScratchCheckpoint:
     source: Path
 
 
+class PromotionReloadError(RuntimeError):
+    def __init__(
+        self,
+        message: str,
+        *,
+        promotion_error: Exception,
+        restore_error: Exception | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.promotion_error = promotion_error
+        self.restore_error = restore_error
+
+
 class CheckpointManager:
     def __init__(
         self,
@@ -77,10 +90,35 @@ class CheckpointManager:
         candidate = Path(candidate_dcp).resolve()
         if not candidate.is_file():
             raise FileNotFoundError(f"Candidate DCP not found: {candidate}")
-        copy_checkpoint(candidate, self.official_output)
+        if not self.official_output.is_file():
+            raise FileNotFoundError(f"Official output not found: {self.official_output}")
+        backup = self.official_output.with_name(f".{self.official_output.name}.pre_promote")
+        copy_checkpoint(self.official_output, backup)
         # Promotion is not complete until Vivado's in-memory design matches the
         # newly authoritative checkpoint on disk.
-        reload_provenance = self.reload_engines(vivado_session, rw_worker, action="promote")
+        try:
+            copy_checkpoint(candidate, self.official_output)
+            reload_provenance = self.reload_engines(vivado_session, rw_worker, action="promote")
+        except Exception as exc:
+            copy_checkpoint(backup, self.official_output)
+            restore_error = None
+            try:
+                self.reload_engines(vivado_session, rw_worker, action="promote_restore")
+            except Exception as restore_exc:
+                restore_error = restore_exc
+            message = (
+                "Promotion reload failed; official_output.dcp was restored "
+                "to the previous checkpoint"
+            )
+            if restore_error is not None:
+                message += ", but restore reload also failed"
+            raise PromotionReloadError(
+                message,
+                promotion_error=exc,
+                restore_error=restore_error,
+            ) from (restore_error or exc)
+        finally:
+            backup.unlink(missing_ok=True)
         return CheckpointProvenance(
             official_output=self.official_output,
             source=candidate,
@@ -98,6 +136,11 @@ class CheckpointManager:
             action="rollback",
             identity=reload_provenance.checkpoint,
         )
+
+    def discard_scratch(self, scratch_dcp: str | Path) -> Path:
+        scratch = Path(scratch_dcp).resolve()
+        scratch.unlink(missing_ok=True)
+        return scratch
 
     def reload_engines(self, vivado_session, rw_worker=None, *, action: str) -> EngineReloadProvenance:
         identity = fingerprint_checkpoint(self.official_output)

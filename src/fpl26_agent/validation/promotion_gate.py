@@ -7,6 +7,7 @@ from typing import Any, Mapping, Protocol
 from fpl26_agent.history.candidate_store import CandidateStore
 from fpl26_agent.history.regression_log import RegressionLog
 from fpl26_agent.metrics.contest_clock import ContestClockMetrics
+from fpl26_agent.metrics.hold_pulse import HoldPulseResult
 from fpl26_agent.metrics.promotion_metrics import compare_promotion_metrics
 from fpl26_agent.metrics.route_status import FastGateResult
 from fpl26_agent.types import (
@@ -24,6 +25,11 @@ from fpl26_agent.validation.fast_gate import evaluate_fast_gate
 EQUIVALENCE_FAILED = "equivalence_failed"
 EQUIVALENCE_ARTIFACT_MISSING = "equivalence_artifact_missing"
 PROMOTION_FAILED = "promotion_failed"
+SCRATCH_OPEN_FAILED = "scratch_open_failed"
+
+
+class RejectionCleanupError(RuntimeError):
+    pass
 
 
 class PromotionVivadoSession(Protocol):
@@ -79,27 +85,54 @@ def run_promotion_gate(
     best = Path(request.current_best_checkpoint).resolve()
     official = checkpoint_manager.official_output
 
-    vivado_session.open_checkpoint(scratch)
+    try:
+        vivado_session.open_checkpoint(scratch)
+    except Exception as exc:
+        result = _reject_after_scratch(
+            request=request,
+            checkpoint_manager=checkpoint_manager,
+            vivado_session=vivado_session,
+            rw_worker=rw_worker,
+            scratch=scratch,
+            official=official,
+            contest_after=request.current_best_metrics,
+            delta_fmax_mhz=0.0,
+            delta_wns_ns=0.0,
+            fast_gate=_failed_fast_gate(SCRATCH_OPEN_FAILED, exc),
+            rejection_reason=SCRATCH_OPEN_FAILED,
+            equivalence_result=None,
+        )
+        _persist(
+            result.candidate_result,
+            result.equivalence_result,
+            candidate_store,
+            regression_log,
+        )
+        return result
 
     fast_decision = evaluate_fast_gate(vivado_session)
     if not fast_decision.ok:
-        rollback_source = _rollback(checkpoint_manager, vivado_session, rw_worker)
-        result = _candidate_result(
+        result = _reject_after_scratch(
             request=request,
-            checkpoint_path=scratch,
-            official_output=official,
+            checkpoint_manager=checkpoint_manager,
+            vivado_session=vivado_session,
+            rw_worker=rw_worker,
+            scratch=scratch,
+            official=official,
             contest_after=request.current_best_metrics,
             delta_fmax_mhz=0.0,
             delta_wns_ns=0.0,
             fast_gate=fast_decision.fast_gate,
-            outcome=CandidateOutcome.REJECTED,
-            promoted=False,
             rejection_reason=fast_decision.rejection_reason,
-            rollback_source=rollback_source,
             equivalence_result=None,
         )
-        _persist(result, candidate_store, regression_log)
-        return PromotionGateResult(candidate_result=result)
+        _persist(
+            result.candidate_result,
+            result.equivalence_result,
+            candidate_store,
+            regression_log,
+        )
+        return result
 
     try:
         contest_after = vivado_session.query_contest_clock(request.contest_clock)
@@ -108,102 +141,119 @@ def run_promotion_gate(
             contest_after=contest_after,
         )
     except Exception:
-        rollback_source = _rollback(checkpoint_manager, vivado_session, rw_worker)
-        result = _candidate_result(
+        result = _reject_after_scratch(
             request=request,
-            checkpoint_path=scratch,
-            official_output=official,
+            checkpoint_manager=checkpoint_manager,
+            vivado_session=vivado_session,
+            rw_worker=rw_worker,
+            scratch=scratch,
+            official=official,
             contest_after=request.current_best_metrics,
             delta_fmax_mhz=0.0,
             delta_wns_ns=0.0,
             fast_gate=fast_decision.fast_gate,
-            outcome=CandidateOutcome.REJECTED,
-            promoted=False,
             rejection_reason=fast_decision.rejection_reason or "contest_clock_query_failed",
-            rollback_source=rollback_source,
             equivalence_result=None,
         )
-        _persist(result, candidate_store, regression_log)
-        return PromotionGateResult(candidate_result=result)
+        _persist(
+            result.candidate_result,
+            result.equivalence_result,
+            candidate_store,
+            regression_log,
+        )
+        return result
 
     if not metric_delta.improved:
-        rollback_source = _rollback(checkpoint_manager, vivado_session, rw_worker)
-        result = _candidate_result(
+        result = _reject_after_scratch(
             request=request,
-            checkpoint_path=scratch,
-            official_output=official,
+            checkpoint_manager=checkpoint_manager,
+            vivado_session=vivado_session,
+            rw_worker=rw_worker,
+            scratch=scratch,
+            official=official,
             contest_after=contest_after,
             delta_fmax_mhz=metric_delta.delta_fmax_mhz,
             delta_wns_ns=metric_delta.delta_wns_ns,
             fast_gate=fast_decision.fast_gate,
-            outcome=CandidateOutcome.REJECTED,
-            promoted=False,
             rejection_reason=metric_delta.rejection_reason,
-            rollback_source=rollback_source,
             equivalence_result=None,
         )
-        _persist(result, candidate_store, regression_log)
-        return PromotionGateResult(candidate_result=result)
+        _persist(
+            result.candidate_result,
+            result.equivalence_result,
+            candidate_store,
+            regression_log,
+        )
+        return result
 
-    equivalence_result = evaluate_equivalence(
-        mode=request.equivalence_mode,
-        candidate_id=request.candidate_id,
-        iteration=request.iteration,
-        action_id=request.action_id,
-        artifact_dir=request.equivalence_artifact_dir,
-        before_checkpoint=best,
-        after_checkpoint=scratch,
-        vivado_session=vivado_session,
-    )
-    if candidate_store is not None:
-        candidate_store.write_equivalence_result(equivalence_result)
+    try:
+        equivalence_result = evaluate_equivalence(
+            mode=request.equivalence_mode,
+            candidate_id=request.candidate_id,
+            iteration=request.iteration,
+            action_id=request.action_id,
+            artifact_dir=request.equivalence_artifact_dir,
+            before_checkpoint=best,
+            after_checkpoint=scratch,
+            vivado_session=vivado_session,
+        )
+    except Exception:
+        _cleanup_rejected_scratch(
+            checkpoint_manager=checkpoint_manager,
+            vivado_session=vivado_session,
+            rw_worker=rw_worker,
+            scratch=scratch,
+        )
+        raise
 
     equivalence_rejection = _equivalence_rejection_reason(equivalence_result)
     if equivalence_rejection is not None:
-        rollback_source = _rollback(checkpoint_manager, vivado_session, rw_worker)
-        result = _candidate_result(
+        result = _reject_after_scratch(
             request=request,
-            checkpoint_path=scratch,
-            official_output=official,
+            checkpoint_manager=checkpoint_manager,
+            vivado_session=vivado_session,
+            rw_worker=rw_worker,
+            scratch=scratch,
+            official=official,
             contest_after=contest_after,
             delta_fmax_mhz=metric_delta.delta_fmax_mhz,
             delta_wns_ns=metric_delta.delta_wns_ns,
             fast_gate=fast_decision.fast_gate,
-            outcome=CandidateOutcome.REJECTED,
-            promoted=False,
             rejection_reason=equivalence_rejection,
-            rollback_source=rollback_source,
             equivalence_result=equivalence_result,
         )
-        _persist(result, candidate_store, regression_log)
-        return PromotionGateResult(
-            candidate_result=result,
-            equivalence_result=equivalence_result,
+        _persist(
+            result.candidate_result,
+            result.equivalence_result,
+            candidate_store,
+            regression_log,
         )
+        return result
 
     try:
         checkpoint_manager.promote(scratch, vivado_session, rw_worker)
     except Exception:
-        rollback_source = _rollback(checkpoint_manager, vivado_session, rw_worker)
-        result = _candidate_result(
+        result = _reject_after_scratch(
             request=request,
-            checkpoint_path=scratch,
-            official_output=official,
+            checkpoint_manager=checkpoint_manager,
+            vivado_session=vivado_session,
+            rw_worker=rw_worker,
+            scratch=scratch,
+            official=official,
             contest_after=contest_after,
             delta_fmax_mhz=metric_delta.delta_fmax_mhz,
             delta_wns_ns=metric_delta.delta_wns_ns,
             fast_gate=fast_decision.fast_gate,
-            outcome=CandidateOutcome.REJECTED,
-            promoted=False,
             rejection_reason=PROMOTION_FAILED,
-            rollback_source=rollback_source,
             equivalence_result=equivalence_result,
         )
-        _persist(result, candidate_store, regression_log)
-        return PromotionGateResult(
-            candidate_result=result,
-            equivalence_result=equivalence_result,
+        _persist(
+            result.candidate_result,
+            result.equivalence_result,
+            candidate_store,
+            regression_log,
         )
+        return result
 
     result = _candidate_result(
         request=request,
@@ -219,8 +269,49 @@ def run_promotion_gate(
         rollback_source=None,
         equivalence_result=equivalence_result,
     )
-    _persist(result, candidate_store, regression_log)
+    _persist(result, equivalence_result, candidate_store, regression_log)
     return PromotionGateResult(candidate_result=result, equivalence_result=equivalence_result)
+
+
+def _reject_after_scratch(
+    *,
+    request: PromotionGateRequest,
+    checkpoint_manager: CheckpointManager,
+    vivado_session: PromotionVivadoSession,
+    rw_worker,
+    scratch: Path,
+    official: Path,
+    contest_after: ContestClockMetrics,
+    delta_fmax_mhz: float,
+    delta_wns_ns: float,
+    fast_gate: FastGateResult,
+    rejection_reason: str | None,
+    equivalence_result: EquivalenceResult | None,
+) -> PromotionGateResult:
+    rollback_source = _cleanup_rejected_scratch(
+        checkpoint_manager=checkpoint_manager,
+        vivado_session=vivado_session,
+        rw_worker=rw_worker,
+        scratch=scratch,
+    )
+    result = _candidate_result(
+        request=request,
+        checkpoint_path=scratch,
+        official_output=official,
+        contest_after=contest_after,
+        delta_fmax_mhz=delta_fmax_mhz,
+        delta_wns_ns=delta_wns_ns,
+        fast_gate=fast_gate,
+        outcome=CandidateOutcome.REJECTED,
+        promoted=False,
+        rejection_reason=rejection_reason,
+        rollback_source=rollback_source,
+        equivalence_result=equivalence_result,
+    )
+    return PromotionGateResult(
+        candidate_result=result,
+        equivalence_result=equivalence_result,
+    )
 
 
 def _candidate_result(
@@ -279,21 +370,47 @@ def _equivalence_rejection_reason(result: EquivalenceResult) -> str | None:
     return None
 
 
-def _rollback(
+def _cleanup_rejected_scratch(
     checkpoint_manager: CheckpointManager,
     vivado_session: PromotionVivadoSession,
     rw_worker,
+    scratch: Path,
 ) -> str:
-    provenance = checkpoint_manager.rollback(vivado_session, rw_worker)
+    try:
+        provenance = checkpoint_manager.rollback(vivado_session, rw_worker)
+    except Exception as exc:
+        try:
+            checkpoint_manager.discard_scratch(scratch)
+        finally:
+            raise RejectionCleanupError(
+                "Rejected scratch cleanup failed while reloading official_output.dcp"
+            ) from exc
+    checkpoint_manager.discard_scratch(scratch)
     return str(provenance.official_output)
+
+
+def _failed_fast_gate(reason: str, exc: Exception) -> FastGateResult:
+    return FastGateResult(
+        route_ok=False,
+        hold_pulse=HoldPulseResult(
+            hold_ok=False,
+            pulse_width_ok=False,
+            hold_wns_ns=None,
+            pulse_width_violations=None,
+        ),
+        raw_line=f"{reason}: {exc}",
+    )
 
 
 def _persist(
     result: CandidateResult,
+    equivalence_result: EquivalenceResult | None,
     candidate_store: CandidateStore | None,
     regression_log: RegressionLog | None,
 ) -> None:
     if candidate_store is not None:
+        if equivalence_result is not None:
+            candidate_store.write_equivalence_result(equivalence_result)
         candidate_store.write_candidate(result)
     if regression_log is not None and result.outcome != CandidateOutcome.PROMOTED:
         regression_log.append_candidate(result)

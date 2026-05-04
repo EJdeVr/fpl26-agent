@@ -5,7 +5,11 @@ import unittest
 from pathlib import Path
 
 from fpl26_agent.config import repo_root
-from fpl26_agent.validation.checkpoint_manager import CheckpointManager, fingerprint_checkpoint
+from fpl26_agent.validation.checkpoint_manager import (
+    CheckpointManager,
+    PromotionReloadError,
+    fingerprint_checkpoint,
+)
 
 
 WORK = repo_root() / "tests" / "unit" / "_tmp_checkpoint_manager"
@@ -24,6 +28,35 @@ class RecordingRwWorker:
         self.reloaded: list[Path] = []
 
     def reload_from(self, dcp_path: str | Path):
+        path = Path(dcp_path).resolve()
+        self.reloaded.append(path)
+        identity = fingerprint_checkpoint(path)
+        return type(
+            "Response",
+            (),
+            {
+                "result": {
+                    "current_path": str(identity.path),
+                    "byte_count": identity.byte_count,
+                    "sha256": identity.sha256,
+                }
+            },
+        )()
+
+
+class FailingRwWorker:
+    def __init__(self) -> None:
+        self.reloaded: list[Path] = []
+
+    def reload_from(self, dcp_path: str | Path):
+        self.reloaded.append(Path(dcp_path).resolve())
+        raise RuntimeError("reload failed")
+
+
+class FailThenRecoverRwWorker(FailingRwWorker):
+    def reload_from(self, dcp_path: str | Path):
+        if not self.reloaded:
+            return super().reload_from(dcp_path)
         path = Path(dcp_path).resolve()
         self.reloaded.append(path)
         identity = fingerprint_checkpoint(path)
@@ -132,6 +165,45 @@ class CheckpointManagerTests(unittest.TestCase):
         self.assertEqual(session.opened, [self.official.resolve()])
         self.assertEqual(rw_worker.reloaded, [self.official.resolve()])
 
+    def test_promote_restores_previous_official_when_reload_fails(self) -> None:
+        manager = CheckpointManager(
+            input_dcp=self.input_dcp,
+            official_output=self.official,
+            scratch_root=self.scratch_root,
+        )
+        manager.initialize_official()
+        scratch = manager.create_scratch(0)
+        scratch.path.write_text("candidate", encoding="utf-8")
+        session = RecordingSession()
+        rw_worker = FailingRwWorker()
+
+        with self.assertRaisesRegex(PromotionReloadError, "restore reload also failed") as cm:
+            manager.promote(scratch.path, session, rw_worker)
+
+        self.assertEqual(self.official.read_text(encoding="utf-8"), "input")
+        self.assertEqual(session.opened[-1], self.official.resolve())
+        self.assertEqual(rw_worker.reloaded, [self.official.resolve(), self.official.resolve()])
+        self.assertIsNotNone(cm.exception.restore_error)
+
+    def test_promote_restores_disk_and_reports_initial_reload_failure(self) -> None:
+        manager = CheckpointManager(
+            input_dcp=self.input_dcp,
+            official_output=self.official,
+            scratch_root=self.scratch_root,
+        )
+        manager.initialize_official()
+        scratch = manager.create_scratch(0)
+        scratch.path.write_text("candidate", encoding="utf-8")
+        session = RecordingSession()
+        rw_worker = FailThenRecoverRwWorker()
+
+        with self.assertRaisesRegex(PromotionReloadError, "restored") as cm:
+            manager.promote(scratch.path, session, rw_worker)
+
+        self.assertEqual(self.official.read_text(encoding="utf-8"), "input")
+        self.assertEqual(session.opened[-1], self.official.resolve())
+        self.assertIsNone(cm.exception.restore_error)
+
     def test_rollback_reloads_official_without_copying_scratch(self) -> None:
         manager = CheckpointManager(
             input_dcp=self.input_dcp,
@@ -148,6 +220,20 @@ class CheckpointManagerTests(unittest.TestCase):
         self.assertEqual(provenance.action, "rollback")
         self.assertEqual(self.official.read_text(encoding="utf-8"), "input")
         self.assertEqual(session.opened, [self.official.resolve()])
+
+    def test_discard_scratch_deletes_rejected_checkpoint(self) -> None:
+        manager = CheckpointManager(
+            input_dcp=self.input_dcp,
+            official_output=self.official,
+            scratch_root=self.scratch_root,
+        )
+        manager.initialize_official()
+        scratch = manager.create_scratch(0)
+
+        removed = manager.discard_scratch(scratch.path)
+
+        self.assertEqual(removed, scratch.path)
+        self.assertFalse(scratch.path.exists())
 
     def test_rollback_reloads_vivado_and_rw_worker_from_official(self) -> None:
         manager = CheckpointManager(

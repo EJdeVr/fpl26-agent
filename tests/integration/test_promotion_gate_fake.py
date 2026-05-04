@@ -78,6 +78,7 @@ class PromotionGateFakeIntegrationTests(unittest.TestCase):
         self.assertEqual(self.official.read_text(encoding="utf-8"), "input")
         self.assertEqual(session.opened[-1], self.official.resolve())
         self.assertEqual(rw_worker.reloaded[-1], self.official.resolve())
+        self.assertFalse(scratch.path.exists())
         self.assertTrue((self.artifacts / "runs" / "bench" / "run-001").exists())
         self.assertTrue((self.artifacts / "equivalence" / "bench" / "run-001").exists())
 

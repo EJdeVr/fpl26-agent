@@ -67,13 +67,19 @@ class CandidateResultSchemaTests(unittest.TestCase):
         schema = read_json(repo_root() / "schemas" / "candidate_result.schema.json")
         validator = Draft202012Validator(schema)
 
-        validator.validate(_candidate_fixture(CandidateOutcome.REJECTED).to_dict())
+        validator.validate(_no_gain_rejected_candidate_fixture().to_dict())
+
+    def test_equivalence_failed_candidate_result_validates_against_schema(self) -> None:
+        schema = read_json(repo_root() / "schemas" / "candidate_result.schema.json")
+        validator = Draft202012Validator(schema)
+
+        validator.validate(_equivalence_failed_candidate_fixture().to_dict())
 
     def test_promoted_candidate_result_validates_against_schema(self) -> None:
         schema = read_json(repo_root() / "schemas" / "candidate_result.schema.json")
         validator = Draft202012Validator(schema)
 
-        validator.validate(_candidate_fixture(CandidateOutcome.PROMOTED).to_dict())
+        validator.validate(_promoted_candidate_fixture().to_dict())
 
     def test_equivalence_result_schema_validates_exact_hash_pass_and_fail(self) -> None:
         schema = read_json(repo_root() / "schemas" / "equivalence_result.schema.json")
@@ -110,12 +116,198 @@ class CandidateResultSchemaTests(unittest.TestCase):
             ).to_dict()
         )
 
+    def test_exact_hash_pass_requires_artifact_path(self) -> None:
+        schema = read_json(repo_root() / "schemas" / "equivalence_result.schema.json")
+        validator = Draft202012Validator(schema)
+        invalid = EquivalenceResult(
+            candidate_id="candidate-0003",
+            iteration=3,
+            action_id="p4.validation_noop",
+            required=True,
+            mode=EquivalenceMode.EXACT_LOGICAL_HASH,
+            ok=True,
+            outcome=EquivalenceOutcome.PASS,
+            artifact_path=None,
+            failure_reason_code=EquivalenceReasonCode.LOGICAL_HASH_MATCH,
+            before_logical_fingerprint="logical:aaa",
+            after_logical_fingerprint="logical:aaa",
+        ).to_dict()
 
-def _candidate_fixture(outcome: CandidateOutcome) -> CandidateResult:
-    promoted = outcome == CandidateOutcome.PROMOTED
+        self.assertTrue(list(validator.iter_errors(invalid)))
+
+    def test_exact_hash_pass_requires_before_and_after_fingerprints(self) -> None:
+        schema = read_json(repo_root() / "schemas" / "equivalence_result.schema.json")
+        validator = Draft202012Validator(schema)
+        invalid = EquivalenceResult(
+            candidate_id="candidate-0004",
+            iteration=4,
+            action_id="p4.validation_noop",
+            required=True,
+            mode=EquivalenceMode.EXACT_LOGICAL_HASH,
+            ok=True,
+            outcome=EquivalenceOutcome.PASS,
+            artifact_path=Path("artifacts/equivalence/bench/run/candidate-0004.json"),
+            failure_reason_code=EquivalenceReasonCode.LOGICAL_HASH_MATCH,
+            before_logical_fingerprint=None,
+            after_logical_fingerprint=None,
+        ).to_dict()
+
+        errors = list(validator.iter_errors(invalid))
+
+        self.assertGreaterEqual(len(errors), 2)
+
+    def test_promoted_candidate_requires_equivalence_artifact_path(self) -> None:
+        schema = read_json(repo_root() / "schemas" / "candidate_result.schema.json")
+        validator = Draft202012Validator(schema)
+        invalid = _promoted_candidate_fixture().to_dict()
+        invalid["equivalence_artifact_path"] = None
+
+        self.assertTrue(list(validator.iter_errors(invalid)))
+
+    def test_promoted_true_rejects_rejected_outcome(self) -> None:
+        validator = _candidate_validator()
+        invalid = _promoted_candidate_fixture().to_dict()
+        invalid["outcome"] = "REJECTED"
+        invalid["rejection_reason"] = "no_contest_fmax_gain"
+
+        self.assertTrue(list(validator.iter_errors(invalid)))
+
+    def test_promoted_outcome_rejects_promoted_false(self) -> None:
+        validator = _candidate_validator()
+        invalid = _promoted_candidate_fixture().to_dict()
+        invalid["promoted"] = False
+
+        self.assertTrue(list(validator.iter_errors(invalid)))
+
+    def test_rejected_outcome_requires_rejection_reason(self) -> None:
+        validator = _candidate_validator()
+        invalid = _no_gain_rejected_candidate_fixture().to_dict()
+        invalid["rejection_reason"] = None
+
+        self.assertTrue(list(validator.iter_errors(invalid)))
+
+    def test_candidate_equivalence_ok_true_requires_pass(self) -> None:
+        validator = _candidate_validator()
+        invalid = _promoted_candidate_fixture().to_dict()
+        invalid["equivalence_outcome"] = "FAIL"
+
+        self.assertTrue(list(validator.iter_errors(invalid)))
+
+    def test_candidate_equivalence_ok_false_requires_fail(self) -> None:
+        validator = _candidate_validator()
+        invalid = _equivalence_failed_candidate_fixture().to_dict()
+        invalid["equivalence_outcome"] = "PASS"
+
+        self.assertTrue(list(validator.iter_errors(invalid)))
+
+    def test_equivalence_ok_true_rejects_fail_outcome(self) -> None:
+        validator = _equivalence_validator()
+        invalid = _exact_hash_pass_result().to_dict()
+        invalid["outcome"] = "FAIL"
+
+        self.assertTrue(list(validator.iter_errors(invalid)))
+
+    def test_equivalence_ok_false_rejects_pass_outcome(self) -> None:
+        validator = _equivalence_validator()
+        invalid = _exact_hash_fail_result().to_dict()
+        invalid["outcome"] = "PASS"
+
+        self.assertTrue(list(validator.iter_errors(invalid)))
+
+    def test_recipe_certificate_mode_rejects_ok_true_in_p4(self) -> None:
+        validator = _equivalence_validator()
+        invalid = EquivalenceResult(
+            candidate_id="candidate-0005",
+            iteration=5,
+            action_id="replicate.clustered.small",
+            required=True,
+            mode=EquivalenceMode.RECIPE_CERTIFICATE,
+            ok=True,
+            outcome=EquivalenceOutcome.PASS,
+            artifact_path=Path("artifacts/equivalence/bench/run/candidate-0005.json"),
+            failure_reason_code=EquivalenceReasonCode.UNSUPPORTED_CERTIFICATE_MODE,
+            certificate_path=Path("certificate.json"),
+            certificate_validation_status="unsupported_in_p4",
+        ).to_dict()
+
+        self.assertTrue(list(validator.iter_errors(invalid)))
+
+    def test_baseline_rejects_non_not_run_equivalence_fields(self) -> None:
+        validator = _candidate_validator()
+        invalid = CandidateResult.baseline(
+            checkpoint_path=Path("official_output.dcp"),
+            contest_clock=ContestClockMetrics(
+                clock_name="clk_fpl26contest",
+                period_ns=4.0,
+                wns_ns=-0.25,
+                fmax_mhz=235.294118,
+                path_group="clk_fpl26contest",
+            ),
+            fast_gate=FastGateResult(
+                route_ok=True,
+                hold_pulse=HoldPulseResult(
+                    hold_ok=True,
+                    pulse_width_ok=True,
+                    hold_wns_ns=0.01,
+                    pulse_width_violations=0,
+                ),
+                raw_line="fixture",
+            ),
+        ).to_dict()
+        invalid["equivalence_mode"] = "EXACT_LOGICAL_HASH"
+        invalid["equivalence_outcome"] = "PASS"
+
+        self.assertTrue(list(validator.iter_errors(invalid)))
+
+
+def _candidate_validator() -> Draft202012Validator:
+    return Draft202012Validator(
+        read_json(repo_root() / "schemas" / "candidate_result.schema.json")
+    )
+
+
+def _equivalence_validator() -> Draft202012Validator:
+    return Draft202012Validator(
+        read_json(repo_root() / "schemas" / "equivalence_result.schema.json")
+    )
+
+
+def _exact_hash_pass_result() -> EquivalenceResult:
+    return EquivalenceResult(
+        candidate_id="candidate-0001",
+        iteration=1,
+        action_id="p4.validation_noop",
+        required=True,
+        mode=EquivalenceMode.EXACT_LOGICAL_HASH,
+        ok=True,
+        outcome=EquivalenceOutcome.PASS,
+        artifact_path=Path("artifacts/equivalence/bench/run/candidate-0001.json"),
+        failure_reason_code=EquivalenceReasonCode.LOGICAL_HASH_MATCH,
+        before_logical_fingerprint="logical:aaa",
+        after_logical_fingerprint="logical:aaa",
+    )
+
+
+def _exact_hash_fail_result() -> EquivalenceResult:
+    return EquivalenceResult(
+        candidate_id="candidate-0002",
+        iteration=2,
+        action_id="p4.validation_noop",
+        required=True,
+        mode=EquivalenceMode.EXACT_LOGICAL_HASH,
+        ok=False,
+        outcome=EquivalenceOutcome.FAIL,
+        artifact_path=Path("artifacts/equivalence/bench/run/candidate-0002.json"),
+        failure_reason_code=EquivalenceReasonCode.LOGICAL_HASH_MISMATCH,
+        before_logical_fingerprint="logical:aaa",
+        after_logical_fingerprint="logical:bbb",
+    )
+
+
+def _no_gain_rejected_candidate_fixture() -> CandidateResult:
     return CandidateResult(
-        candidate_id="candidate-0001" if promoted else "candidate-0002",
-        iteration=1 if promoted else 2,
+        candidate_id="candidate-0002",
+        iteration=2,
         action_id="p4.validation_noop",
         action_params={"mode": "noop"},
         checkpoint_path=Path("scratch_1.dcp"),
@@ -131,12 +323,12 @@ def _candidate_fixture(outcome: CandidateOutcome) -> CandidateResult:
         contest_after=ContestClockMetrics(
             clock_name="clk_fpl26contest",
             period_ns=4.0,
-            wns_ns=-0.10 if promoted else -0.30,
-            fmax_mhz=243.902439 if promoted else 232.558140,
+            wns_ns=-0.30,
+            fmax_mhz=232.558140,
             path_group="clk_fpl26contest",
         ),
-        delta_fmax_mhz=8.608321 if promoted else -2.735978,
-        delta_wns_ns=0.15 if promoted else -0.05,
+        delta_fmax_mhz=-2.735978,
+        delta_wns_ns=-0.05,
         fast_gate=FastGateResult(
             route_ok=True,
             hold_pulse=HoldPulseResult(
@@ -147,17 +339,70 @@ def _candidate_fixture(outcome: CandidateOutcome) -> CandidateResult:
             ),
             raw_line="fixture",
         ),
-        outcome=outcome,
-        promoted=promoted,
-        rejection_reason=None if promoted else "no_contest_fmax_gain",
-        rollback_source=None if promoted else "official_output.dcp",
+        outcome=CandidateOutcome.REJECTED,
+        promoted=False,
+        rejection_reason="no_contest_fmax_gain",
+        rollback_source="official_output.dcp",
         equivalence_required=True,
         equivalence_mode=EquivalenceMode.EXACT_LOGICAL_HASH,
-        equivalence_ok=True,
-        equivalence_outcome=EquivalenceOutcome.PASS,
-        equivalence_artifact_path=Path(
-            "artifacts/equivalence/bench/run/candidate-0001.json"
-        ),
+        equivalence_ok=None,
+        equivalence_outcome=EquivalenceOutcome.NOT_RUN,
+        equivalence_artifact_path=None,
+    )
+
+
+def _equivalence_failed_candidate_fixture() -> CandidateResult:
+    result = _no_gain_rejected_candidate_fixture()
+    return CandidateResult(
+        **{
+            **result.__dict__,
+            "candidate_id": "candidate-0003",
+            "iteration": 3,
+            "contest_after": ContestClockMetrics(
+                clock_name="clk_fpl26contest",
+                period_ns=4.0,
+                wns_ns=-0.10,
+                fmax_mhz=243.902439,
+                path_group="clk_fpl26contest",
+            ),
+            "delta_fmax_mhz": 8.608321,
+            "delta_wns_ns": 0.15,
+            "rejection_reason": "equivalence_failed",
+            "equivalence_ok": False,
+            "equivalence_outcome": EquivalenceOutcome.FAIL,
+            "equivalence_artifact_path": Path(
+                "artifacts/equivalence/bench/run/candidate-0003.json"
+            ),
+        }
+    )
+
+
+def _promoted_candidate_fixture() -> CandidateResult:
+    result = _no_gain_rejected_candidate_fixture()
+    return CandidateResult(
+        **{
+            **result.__dict__,
+            "candidate_id": "candidate-0001",
+            "iteration": 1,
+            "contest_after": ContestClockMetrics(
+                clock_name="clk_fpl26contest",
+                period_ns=4.0,
+                wns_ns=-0.10,
+                fmax_mhz=243.902439,
+                path_group="clk_fpl26contest",
+            ),
+            "delta_fmax_mhz": 8.608321,
+            "delta_wns_ns": 0.15,
+            "outcome": CandidateOutcome.PROMOTED,
+            "promoted": True,
+            "rejection_reason": None,
+            "rollback_source": None,
+            "equivalence_ok": True,
+            "equivalence_outcome": EquivalenceOutcome.PASS,
+            "equivalence_artifact_path": Path(
+                "artifacts/equivalence/bench/run/candidate-0001.json"
+            ),
+        }
     )
 
 

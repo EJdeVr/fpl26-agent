@@ -70,23 +70,24 @@ A boundary is not “done” when code compiles. It is done when all mirrors agr
 ### Canonical checkpoint files
 - `official_output.dcp` — authoritative best legal checkpoint on disk
 - `scratch_<iteration>.dcp` — iteration-local scratch clone
-- optional quarantine path for rejected scratch outputs
+- rejected `scratch_<iteration>.dcp` files are deleted after rollback in P4
 
 ### Stable rules
 - startup loads `official_output.dcp` into both Vivado and RapidWright
 - each iteration clones from `official_output.dcp`
 - RapidWright edits only scratch
 - Vivado repairs and validates only scratch
-- rejection reloads both engines from `official_output.dcp`
-- promotion overwrites `official_output.dcp` and reloads both engines from the promoted checkpoint
+- rejection reloads both engines from `official_output.dcp` and then discards scratch
+- promotion is transactional: a candidate becomes official only if the official copy and both engine reloads complete; reload failure restores the previous official checkpoint and triggers rejection
 
 ### P1 seam 3 concrete filesystem/checkpoint contract
 - The CLI `--output-dcp` path is the authoritative official output path for the current run.
 - Startup initialization copies `--input-dcp` to `--output-dcp`; the original input path and official output path must be different.
 - `CheckpointManager.scratch_path(iteration)` produces `<scratch_root>/<scratch_prefix><iteration>.dcp`.
 - `CheckpointManager.create_scratch(iteration)` clones the current official output into that scratch path.
-- `CheckpointManager.promote(candidate_dcp, vivado_session)` overwrites the official output from the candidate and immediately reloads the official output in Vivado.
+- `CheckpointManager.promote(candidate_dcp, vivado_session)` backs up the previous official output, copies the candidate to the official path, reloads engines, and restores the previous official checkpoint if promotion reload fails.
 - `CheckpointManager.rollback(vivado_session)` leaves the official output untouched and immediately reloads it in Vivado.
+- `CheckpointManager.discard_scratch(scratch_dcp)` deletes rejected scratch checkpoints after rollback/reload cleanup.
 - Checkpoint copies intentionally produce writable outputs and can overwrite an existing read-only `official_output.dcp`; the original input benchmark remains untouched.
 - P2 seam 3 synchronized reload adds `CheckpointManager.reload_engines(...)`, which computes a disk `CheckpointIdentity` for `official_output.dcp`, forces Vivado to `open_checkpoint` that exact path, forces the RW worker to `reload_from` that exact path, and rejects any RW path, byte-count, or SHA-256 mismatch.
 - P2 checkpoint identity is `{path, byte_count, sha256}`. The SHA-256 is a file identity proof for disk and worker reload agreement, not a logical-equivalence proof and not a Vivado signoff substitute.
@@ -233,6 +234,8 @@ P3 classifier calibration update:
 - Required equivalence fields in serialized output: `equivalence_required`, `equivalence_mode`, `equivalence_ok`, `equivalence_outcome`, and `equivalence_artifact_path`.
 - Required rollback provenance field in serialized output: `rollback_source`.
 - P1 baseline rows set `equivalence_required=false`, `equivalence_mode=NOT_RUN`, `equivalence_ok=null`, and `equivalence_outcome=NOT_RUN`; later candidates must not omit these fields.
+- Schema hardening: when `promoted=true` and `equivalence_required=true`, the schema requires `equivalence_ok=true`, `equivalence_outcome=PASS`, and a non-null `equivalence_artifact_path`.
+- Schema consistency hardening: promoted candidates must have `outcome=PROMOTED`, `rejection_reason=null`, and `rollback_source=null`; `outcome=PROMOTED` requires `promoted=true`; `outcome=REJECTED` requires `promoted=false` and a non-null rejection reason; baseline rows require no scratch and `NOT_RUN` equivalence fields; `equivalence_ok=true/false` requires `PASS/FAIL` respectively.
 
 ### P3 seam 1 concrete `FeatureSnapshot`
 - Owner: `src/fpl26_agent/types.py`
@@ -493,6 +496,8 @@ P3 QA hardening:
 - Required serialized fields: `candidate_id`, `iteration`, `action_id`, `required`, `mode`, `ok`, `outcome`, `artifact_path`, `failure_reason_code`, `before_logical_fingerprint`, `after_logical_fingerprint`, `certificate_path`, and `certificate_validation_status`.
 - P4 reason-code taxonomy is stable and schema-enforced: `not_required`, `logical_hash_match`, `logical_hash_mismatch`, `logical_fingerprint_failed`, `missing_certificate`, `malformed_certificate`, `unsupported_certificate_mode`, and `unsupported_equivalence_mode`.
 - Exact-hash mode uses the before/after logical fingerprint fields; certificate mode records certificate path and validation status even though full certificate validation remains P6-owned.
+- Schema hardening: `mode=EXACT_LOGICAL_HASH` with `ok=true` requires non-null `artifact_path`, `before_logical_fingerprint`, and `after_logical_fingerprint`.
+- Schema consistency hardening: `ok=true/false` requires `outcome=PASS/FAIL` respectively; `required=false` requires `mode=NOT_RUN`, `ok=null`, `outcome=NOT_RUN`, and `failure_reason_code=not_required`; `mode=RECIPE_CERTIFICATE` cannot have `ok=true` in P4.
 
 ### P4 seam 2 logical fingerprint method
 - Owner: `src/fpl26_agent/validation/equivalence.py`
@@ -505,6 +510,7 @@ P3 QA hardening:
 - Evidence written under the configured equivalence artifact directory includes raw `.logical.edn` exports, `.logical.canonical.edn` normalized token streams, before/after logical fingerprint IDs, method ID, verdict, and stable reason code.
 - The hash identifier format is `logical-edif-sha256:<sha256>`.
 - This method intentionally ignores placement, routing, PIPs, sites, timing reports, and checkpoint file identity because those are not present in the logical EDIF export. It includes the logical EDIF netlist content exported by Vivado, including logical cells/modules, ports, connectivity, and logical properties represented in EDIF.
+- `tests.integration.test_vivado_real_smoke` includes an opt-in repeated-export stability smoke for this method. Set `FPL26_REAL_DCP` and optionally `FPL26_VIVADO_EXECUTABLE` to run it; CI without Vivado skips it cleanly.
 - `RECIPE_CERTIFICATE` remains fail-closed in P4: missing certificates return `missing_certificate`, invalid JSON returns `malformed_certificate`, and parseable certificates return `unsupported_certificate_mode` until the P6 certificate validator exists.
 
 ### P1 seam 4 concrete placeholder API
@@ -525,8 +531,8 @@ Legality, hold, pulse width, contest-clock gain, and equivalence are all mandato
 
 ### P4 seam 3 promotion gate
 - `validation/promotion_gate.py` accepts an explicit `PromotionGateRequest` with candidate identity, action identity/params, equivalence mode, contest clock, current best checkpoint/metrics, scratch checkpoint, and equivalence artifact directory.
-- The gate first opens the scratch checkpoint in Vivado, runs the fast gate, queries candidate contest-clock metrics, rejects no-gain candidates before equivalence, evaluates the declared equivalence mode, and requires a present equivalence artifact when equivalence is required.
-- Every rejection after scratch validation starts calls `CheckpointManager.rollback(...)` and records `rollback_source` as the official output path in the returned `CandidateResult`.
+- The gate first opens the scratch checkpoint in Vivado, runs the fast gate, queries candidate contest-clock metrics, rejects no-gain candidates before equivalence, evaluates the declared equivalence mode, and requires a present equivalence artifact when equivalence is required. `scratch_open_failed` is a stable fail-closed rejection reason for scratch-open failures.
+- Every rejection after scratch may have been opened or touched calls rollback/reload cleanup, records `rollback_source` as the official output path in the returned `CandidateResult`, and deletes the rejected scratch only when rollback reload succeeds. If rollback/reload fails, `run_promotion_gate(...)` raises `RejectionCleanupError` after best-effort scratch deletion and does not return or persist a normal rejected candidate that claims rollback success. Persistence errors are deferred until after cleanup on rejected candidates.
 - The only success path calls `CheckpointManager.promote(...)`; the promotion gate never copies directly to `official_output.dcp`.
 - Optional `CandidateStore` and `RegressionLog` handles persist candidate, equivalence, and rejection evidence but do not decide outcomes.
 - No `tcl/promotion_gate.tcl` was needed in seam 3; Python composes the existing bounded Vivado session methods.

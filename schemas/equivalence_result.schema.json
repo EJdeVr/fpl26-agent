@@ -56,5 +56,66 @@
     "after_logical_fingerprint": { "type": ["string", "null"] },
     "certificate_path": { "type": ["string", "null"] },
     "certificate_validation_status": { "type": ["string", "null"] }
-  }
+  },
+  "allOf": [
+    {
+      "if": {
+        "required": ["ok"],
+        "properties": { "ok": { "const": true } }
+      },
+      "then": {
+        "properties": { "outcome": { "const": "PASS" } }
+      }
+    },
+    {
+      "if": {
+        "required": ["ok"],
+        "properties": { "ok": { "const": false } }
+      },
+      "then": {
+        "properties": { "outcome": { "const": "FAIL" } }
+      }
+    },
+    {
+      "if": {
+        "required": ["required"],
+        "properties": { "required": { "const": false } }
+      },
+      "then": {
+        "properties": {
+          "mode": { "const": "NOT_RUN" },
+          "ok": { "type": "null" },
+          "outcome": { "const": "NOT_RUN" },
+          "failure_reason_code": { "const": "not_required" }
+        }
+      }
+    },
+    {
+      "if": {
+        "required": ["mode", "ok"],
+        "properties": {
+          "mode": { "const": "EXACT_LOGICAL_HASH" },
+          "ok": { "const": true }
+        }
+      },
+      "then": {
+        "properties": {
+          "artifact_path": { "type": "string", "minLength": 1 },
+          "before_logical_fingerprint": { "type": "string", "minLength": 1 },
+          "after_logical_fingerprint": { "type": "string", "minLength": 1 }
+        }
+      }
+    },
+    {
+      "if": {
+        "required": ["mode"],
+        "properties": { "mode": { "const": "RECIPE_CERTIFICATE" } }
+      },
+      "then": {
+        "properties": {
+          "ok": { "not": { "const": true } }
+        }
+      }
+    }
+  ]
 }
