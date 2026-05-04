@@ -1,0 +1,30 @@
+{
+  "action_id": "equivalence_smoke",
+  "after": {
+    "canonical_byte_count": 6709091,
+    "canonical_edif_path": "C:\\fpl26\\THESIS\\fpl26-agent\\tools\\phase4\\outputs\\20260504T103927Z\\amd_mini-isp_2025.1\\artifacts\\equivalence_smoke\\artifacts\\0000_equivalence_smoke_after.logical.canonical.edn",
+    "canonical_token_count": 1020124,
+    "checkpoint_path": "C:\\fpl26\\THESIS\\fpl26-agent\\tools\\phase4\\outputs\\20260504T103927Z\\amd_mini-isp_2025.1\\artifacts\\equivalence_smoke\\official_output.clone.dcp",
+    "fingerprint": "logical-edif-sha256:99eb0d866dd7b88fed7325e7199755f9577f2a4593185e0df2a7b637a9022fae",
+    "method": "vivado_write_edif_normalized_v1",
+    "source_edif_path": "C:\\fpl26\\THESIS\\fpl26-agent\\tools\\phase4\\outputs\\20260504T103927Z\\amd_mini-isp_2025.1\\artifacts\\equivalence_smoke\\artifacts\\0000_equivalence_smoke_after.logical.edn"
+  },
+  "before": {
+    "canonical_byte_count": 6709091,
+    "canonical_edif_path": "C:\\fpl26\\THESIS\\fpl26-agent\\tools\\phase4\\outputs\\20260504T103927Z\\amd_mini-isp_2025.1\\artifacts\\equivalence_smoke\\artifacts\\0000_equivalence_smoke_before.logical.canonical.edn",
+    "canonical_token_count": 1020124,
+    "checkpoint_path": "C:\\fpl26\\THESIS\\fpl26-agent\\tools\\phase4\\outputs\\20260504T103927Z\\amd_mini-isp_2025.1\\official_output.dcp",
+    "fingerprint": "logical-edif-sha256:99eb0d866dd7b88fed7325e7199755f9577f2a4593185e0df2a7b637a9022fae",
+    "method": "vivado_write_edif_normalized_v1",
+    "source_edif_path": "C:\\fpl26\\THESIS\\fpl26-agent\\tools\\phase4\\outputs\\20260504T103927Z\\amd_mini-isp_2025.1\\artifacts\\equivalence_smoke\\artifacts\\0000_equivalence_smoke_before.logical.edn"
+  },
+  "candidate_id": "equivalence_smoke",
+  "error": null,
+  "failure_reason_code": "logical_hash_match",
+  "iteration": 0,
+  "method": "vivado_write_edif_normalized_v1",
+  "mode": "EXACT_LOGICAL_HASH",
+  "ok": true,
+  "outcome": "PASS",
+  "schema_version": 1
+}

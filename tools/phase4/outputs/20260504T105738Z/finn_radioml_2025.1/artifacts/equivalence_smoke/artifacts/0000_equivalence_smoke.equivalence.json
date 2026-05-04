@@ -1,0 +1,30 @@
+{
+  "action_id": "equivalence_smoke",
+  "after": {
+    "canonical_byte_count": 129477878,
+    "canonical_edif_path": "C:\\fpl26\\THESIS\\fpl26-agent\\tools\\phase4\\outputs\\20260504T105738Z\\finn_radioml_2025.1\\artifacts\\equivalence_smoke\\artifacts\\0000_equivalence_smoke_after.logical.canonical.edn",
+    "canonical_token_count": 18016576,
+    "checkpoint_path": "C:\\fpl26\\THESIS\\fpl26-agent\\tools\\phase4\\outputs\\20260504T105738Z\\finn_radioml_2025.1\\artifacts\\equivalence_smoke\\official_output.clone.dcp",
+    "fingerprint": "logical-edif-sha256:57537285617b2222c7533ffd6880c3519bff8751154ccfc3fc0abe706707ab87",
+    "method": "vivado_write_edif_normalized_v1",
+    "source_edif_path": "C:\\fpl26\\THESIS\\fpl26-agent\\tools\\phase4\\outputs\\20260504T105738Z\\finn_radioml_2025.1\\artifacts\\equivalence_smoke\\artifacts\\0000_equivalence_smoke_after.logical.edn"
+  },
+  "before": {
+    "canonical_byte_count": 129477878,
+    "canonical_edif_path": "C:\\fpl26\\THESIS\\fpl26-agent\\tools\\phase4\\outputs\\20260504T105738Z\\finn_radioml_2025.1\\artifacts\\equivalence_smoke\\artifacts\\0000_equivalence_smoke_before.logical.canonical.edn",
+    "canonical_token_count": 18016576,
+    "checkpoint_path": "C:\\fpl26\\THESIS\\fpl26-agent\\tools\\phase4\\outputs\\20260504T105738Z\\finn_radioml_2025.1\\official_output.dcp",
+    "fingerprint": "logical-edif-sha256:57537285617b2222c7533ffd6880c3519bff8751154ccfc3fc0abe706707ab87",
+    "method": "vivado_write_edif_normalized_v1",
+    "source_edif_path": "C:\\fpl26\\THESIS\\fpl26-agent\\tools\\phase4\\outputs\\20260504T105738Z\\finn_radioml_2025.1\\artifacts\\equivalence_smoke\\artifacts\\0000_equivalence_smoke_before.logical.edn"
+  },
+  "candidate_id": "equivalence_smoke",
+  "error": null,
+  "failure_reason_code": "logical_hash_match",
+  "iteration": 0,
+  "method": "vivado_write_edif_normalized_v1",
+  "mode": "EXACT_LOGICAL_HASH",
+  "ok": true,
+  "outcome": "PASS",
+  "schema_version": 1
+}

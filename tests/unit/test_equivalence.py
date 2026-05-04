@@ -15,6 +15,7 @@ from fpl26_agent.types import (
 )
 from fpl26_agent.validation.equivalence import (
     LogicalFingerprintError,
+    OfficialLogicalFingerprintCache,
     build_logical_fingerprint,
     canonicalize_edif_text,
     certificate_required,
@@ -223,6 +224,144 @@ class LogicalFingerprintTests(unittest.TestCase):
                 result.before_logical_fingerprint,
                 result.after_logical_fingerprint,
             )
+
+    def test_official_logical_fingerprint_cache_reuses_unchanged_official(self) -> None:
+        with repo_temp_dir() as tmp:
+            root = Path(tmp)
+            before = root / "official_output.dcp"
+            after_one = root / "scratch_1.dcp"
+            after_two = root / "scratch_2.dcp"
+            before.write_text("official-bytes", encoding="utf-8")
+            after_one.write_text("scratch-one", encoding="utf-8")
+            after_two.write_text("scratch-two", encoding="utf-8")
+            session = FakeVivadoEdifSession(
+                {
+                    str(before): "(edif top (cell U0))",
+                    str(after_one): "(edif top (cell U0))",
+                    str(after_two): "(edif top (cell U0))",
+                }
+            )
+            cache = OfficialLogicalFingerprintCache()
+
+            first = compare_exact_logical_hash(
+                vivado_session=session,
+                before_checkpoint=before,
+                after_checkpoint=after_one,
+                artifact_dir=root / "equivalence",
+                candidate_id="candidate-0001",
+                iteration=1,
+                action_id="p4.validation_noop",
+                official_fingerprint_cache=cache,
+            )
+            second = compare_exact_logical_hash(
+                vivado_session=session,
+                before_checkpoint=before,
+                after_checkpoint=after_two,
+                artifact_dir=root / "equivalence",
+                candidate_id="candidate-0002",
+                iteration=2,
+                action_id="p4.validation_noop",
+                official_fingerprint_cache=cache,
+            )
+
+            self.assertTrue(first.ok)
+            self.assertTrue(second.ok)
+            exported = [call[0] for call in session.calls]
+            self.assertEqual(exported.count(before), 1)
+            self.assertEqual(exported.count(after_one), 1)
+            self.assertEqual(exported.count(after_two), 1)
+
+    def test_official_cache_stale_identity_forces_new_export(self) -> None:
+        with repo_temp_dir() as tmp:
+            root = Path(tmp)
+            before = root / "official_output.dcp"
+            after_one = root / "scratch_1.dcp"
+            after_two = root / "scratch_2.dcp"
+            before.write_text("official-v1", encoding="utf-8")
+            after_one.write_text("scratch-one", encoding="utf-8")
+            after_two.write_text("scratch-two", encoding="utf-8")
+            session = FakeVivadoEdifSession(
+                {
+                    str(before): "(edif top (cell U0))",
+                    str(after_one): "(edif top (cell U0))",
+                    str(after_two): "(edif top (cell U0))",
+                }
+            )
+            cache = OfficialLogicalFingerprintCache()
+
+            compare_exact_logical_hash(
+                vivado_session=session,
+                before_checkpoint=before,
+                after_checkpoint=after_one,
+                artifact_dir=root / "equivalence",
+                candidate_id="candidate-0001",
+                iteration=1,
+                action_id="p4.validation_noop",
+                official_fingerprint_cache=cache,
+            )
+            before.write_text("official-v2-changed", encoding="utf-8")
+            compare_exact_logical_hash(
+                vivado_session=session,
+                before_checkpoint=before,
+                after_checkpoint=after_two,
+                artifact_dir=root / "equivalence",
+                candidate_id="candidate-0002",
+                iteration=2,
+                action_id="p4.validation_noop",
+                official_fingerprint_cache=cache,
+            )
+
+            exported = [call[0] for call in session.calls]
+            self.assertEqual(exported.count(before), 2)
+            self.assertEqual(exported.count(after_one), 1)
+            self.assertEqual(exported.count(after_two), 1)
+
+    def test_missing_cached_official_evidence_rebuilds_instead_of_silently_passing(self) -> None:
+        with repo_temp_dir() as tmp:
+            root = Path(tmp)
+            before = root / "official_output.dcp"
+            after_one = root / "scratch_1.dcp"
+            after_two = root / "scratch_2.dcp"
+            before.write_text("official-bytes", encoding="utf-8")
+            after_one.write_text("scratch-one", encoding="utf-8")
+            after_two.write_text("scratch-two", encoding="utf-8")
+            session = FakeVivadoEdifSession(
+                {
+                    str(before): "(edif top (cell U0))",
+                    str(after_one): "(edif top (cell U0))",
+                    str(after_two): "(edif top (cell U0))",
+                }
+            )
+            cache = OfficialLogicalFingerprintCache()
+
+            compare_exact_logical_hash(
+                vivado_session=session,
+                before_checkpoint=before,
+                after_checkpoint=after_one,
+                artifact_dir=root / "equivalence",
+                candidate_id="candidate-0001",
+                iteration=1,
+                action_id="p4.validation_noop",
+                official_fingerprint_cache=cache,
+            )
+            self.assertIsNotNone(cache.fingerprint)
+            Path(cache.fingerprint.canonical_edif_path).unlink()
+
+            result = compare_exact_logical_hash(
+                vivado_session=session,
+                before_checkpoint=before,
+                after_checkpoint=after_two,
+                artifact_dir=root / "equivalence",
+                candidate_id="candidate-0002",
+                iteration=2,
+                action_id="p4.validation_noop",
+                official_fingerprint_cache=cache,
+            )
+
+            self.assertTrue(result.ok)
+            exported = [call[0] for call in session.calls]
+            self.assertEqual(exported.count(before), 2)
+            self.assertTrue(Path(cache.fingerprint.canonical_edif_path).exists())
 
     def test_exact_logical_hash_fails_closed_without_required_inputs(self) -> None:
         with repo_temp_dir() as tmp:

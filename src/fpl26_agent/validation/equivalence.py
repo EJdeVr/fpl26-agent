@@ -4,15 +4,17 @@ import hashlib
 import json
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Protocol
+from typing import Mapping, Protocol
 
 from fpl26_agent.types import (
+    CheckpointIdentity,
     EquivalenceMode,
     EquivalenceOutcome,
     EquivalenceReasonCode,
     EquivalenceResult,
 )
 from fpl26_agent.utils.json_io import write_json_atomic
+from fpl26_agent.validation.checkpoint_manager import fingerprint_checkpoint
 
 
 LOGICAL_FINGERPRINT_METHOD = "vivado_write_edif_normalized_v1"
@@ -69,6 +71,114 @@ class LogicalFingerprintError(RuntimeError):
     pass
 
 
+@dataclass(frozen=True)
+class OfficialLogicalFingerprintCacheLookup:
+    identity: CheckpointIdentity
+    fingerprint: LogicalFingerprint | None
+    reused: bool
+    reason: str
+
+
+class OfficialLogicalFingerprintCache:
+    """Caches the current official checkpoint's logical EDIF fingerprint.
+
+    The checkpoint identity is only a stale-cache guard. Logical equivalence
+    remains the EDIF-derived fingerprint comparison.
+    """
+
+    def __init__(self) -> None:
+        self._identity: CheckpointIdentity | None = None
+        self._fingerprint: LogicalFingerprint | None = None
+
+    @property
+    def identity(self) -> CheckpointIdentity | None:
+        return self._identity
+
+    @property
+    def fingerprint(self) -> LogicalFingerprint | None:
+        return self._fingerprint
+
+    def lookup(
+        self,
+        checkpoint_path: str | Path,
+    ) -> OfficialLogicalFingerprintCacheLookup:
+        identity = fingerprint_checkpoint(checkpoint_path)
+        if self._identity is None or self._fingerprint is None:
+            return OfficialLogicalFingerprintCacheLookup(
+                identity=identity,
+                fingerprint=None,
+                reused=False,
+                reason="cache_missing",
+            )
+        if self._identity != identity:
+            self.invalidate()
+            return OfficialLogicalFingerprintCacheLookup(
+                identity=identity,
+                fingerprint=None,
+                reused=False,
+                reason="cache_stale_identity",
+            )
+        if not logical_fingerprint_evidence_exists(self._fingerprint):
+            self.invalidate()
+            return OfficialLogicalFingerprintCacheLookup(
+                identity=identity,
+                fingerprint=None,
+                reused=False,
+                reason="cache_evidence_missing",
+            )
+        return OfficialLogicalFingerprintCacheLookup(
+            identity=identity,
+            fingerprint=self._fingerprint,
+            reused=True,
+            reason="cache_hit",
+        )
+
+    def store(
+        self,
+        *,
+        identity: CheckpointIdentity,
+        fingerprint: LogicalFingerprint,
+    ) -> None:
+        if not logical_fingerprint_evidence_exists(fingerprint):
+            raise LogicalFingerprintError(
+                "Cannot cache official logical fingerprint without raw and canonical evidence"
+            )
+        self._identity = identity
+        self._fingerprint = _fingerprint_for_checkpoint(fingerprint, identity.path)
+
+    def update_from_promoted_equivalence(
+        self,
+        *,
+        result: EquivalenceResult,
+        official_checkpoint: str | Path,
+    ) -> bool:
+        if (
+            result.mode != EquivalenceMode.EXACT_LOGICAL_HASH
+            or result.ok is not True
+            or result.artifact_path is None
+            or result.after_logical_fingerprint is None
+        ):
+            self.invalidate()
+            return False
+        try:
+            payload = json.loads(Path(result.artifact_path).read_text(encoding="utf-8"))
+            after = _logical_fingerprint_from_mapping(payload.get("after"))
+            if after.fingerprint != result.after_logical_fingerprint:
+                raise LogicalFingerprintError(
+                    "Promoted equivalence artifact after-fingerprint mismatch"
+                )
+            identity = fingerprint_checkpoint(official_checkpoint)
+            self.store(identity=identity, fingerprint=after)
+        except Exception:
+            self.invalidate()
+            return False
+        return True
+
+    def invalidate(self) -> None:
+        self._identity = None
+        self._fingerprint = None
+
+
 def not_run() -> EquivalencePlaceholderResult:
     return EquivalencePlaceholderResult(
         required=False,
@@ -107,6 +217,7 @@ def evaluate_equivalence(
     after_checkpoint: str | Path | None = None,
     vivado_session: LogicalEdifExporter | None = None,
     certificate_path: str | Path | None = None,
+    official_fingerprint_cache: OfficialLogicalFingerprintCache | None = None,
 ) -> EquivalenceResult:
     if mode == EquivalenceMode.NOT_RUN:
         return EquivalenceResult.not_required(
@@ -142,6 +253,7 @@ def evaluate_equivalence(
             candidate_id=candidate_id,
             iteration=iteration,
             action_id=action_id,
+            official_fingerprint_cache=official_fingerprint_cache,
         )
     if mode == EquivalenceMode.RECIPE_CERTIFICATE:
         return validate_recipe_certificate_fail_closed(
@@ -176,6 +288,7 @@ def compare_exact_logical_hash(
     candidate_id: str,
     iteration: int,
     action_id: str,
+    official_fingerprint_cache: OfficialLogicalFingerprintCache | None = None,
 ) -> EquivalenceResult:
     evidence_dir = Path(artifact_dir)
     evidence_dir.mkdir(parents=True, exist_ok=True)
@@ -186,17 +299,55 @@ def compare_exact_logical_hash(
         candidate_id=candidate_id,
         iteration=iteration,
     )
+    cache_metadata: dict[str, object] | None = None
     try:
-        _remove_existing_fingerprint_artifact_sets(
-            _fingerprint_artifact_paths(evidence_dir, before_label),
-            _fingerprint_artifact_paths(evidence_dir, after_label),
-        )
-        before = build_logical_fingerprint(
-            vivado_session=vivado_session,
-            checkpoint_path=before_checkpoint,
-            artifact_dir=evidence_dir,
-            label=before_label,
-        )
+        after_paths = _fingerprint_artifact_paths(evidence_dir, after_label)
+        if official_fingerprint_cache is None:
+            _remove_existing_fingerprint_artifact_sets(
+                _fingerprint_artifact_paths(evidence_dir, before_label),
+                after_paths,
+            )
+            before = build_logical_fingerprint(
+                vivado_session=vivado_session,
+                checkpoint_path=before_checkpoint,
+                artifact_dir=evidence_dir,
+                label=before_label,
+            )
+            cache_metadata = {
+                "official_fingerprint_cache": {
+                    "enabled": False,
+                    "reused": False,
+                    "reason": "cache_not_configured",
+                }
+            }
+        else:
+            lookup = official_fingerprint_cache.lookup(before_checkpoint)
+            cache_metadata = {
+                "official_fingerprint_cache": {
+                    "enabled": True,
+                    "reused": lookup.reused,
+                    "reason": lookup.reason,
+                    "identity": lookup.identity.to_dict(),
+                }
+            }
+            if lookup.fingerprint is not None:
+                _remove_existing_fingerprint_artifact_sets(after_paths)
+                before = lookup.fingerprint
+            else:
+                _remove_existing_fingerprint_artifact_sets(
+                    _fingerprint_artifact_paths(evidence_dir, before_label),
+                    after_paths,
+                )
+                before = build_logical_fingerprint(
+                    vivado_session=vivado_session,
+                    checkpoint_path=before_checkpoint,
+                    artifact_dir=evidence_dir,
+                    label=before_label,
+                )
+                official_fingerprint_cache.store(
+                    identity=lookup.identity,
+                    fingerprint=before,
+                )
         after = build_logical_fingerprint(
             vivado_session=vivado_session,
             checkpoint_path=after_checkpoint,
@@ -217,6 +368,7 @@ def compare_exact_logical_hash(
                 before=None,
                 after=None,
                 error=str(exc),
+                cache_metadata=cache_metadata,
             ),
         )
         return _fingerprint_failed_result(
@@ -245,6 +397,7 @@ def compare_exact_logical_hash(
             before=before,
             after=after,
             error=None,
+            cache_metadata=cache_metadata,
         ),
     )
     return EquivalenceResult(
@@ -300,6 +453,15 @@ def build_logical_fingerprint(
         canonical_edif_path=paths.canonical_edif_path,
         canonical_byte_count=len(canonical.encode("utf-8")),
         canonical_token_count=len(canonical.splitlines()),
+    )
+
+
+def logical_fingerprint_evidence_exists(fingerprint: LogicalFingerprint) -> bool:
+    return (
+        fingerprint.source_edif_path.is_file()
+        and fingerprint.canonical_edif_path.is_file()
+        and fingerprint.source_edif_path.stat().st_size > 0
+        and fingerprint.canonical_edif_path.stat().st_size > 0
     )
 
 
@@ -499,8 +661,9 @@ def _artifact_payload(
     before: LogicalFingerprint | None,
     after: LogicalFingerprint | None,
     error: str | None,
+    cache_metadata: Mapping[str, object] | None = None,
 ) -> dict[str, object]:
-    return {
+    payload: dict[str, object] = {
         "schema_version": 1,
         "candidate_id": candidate_id,
         "iteration": iteration,
@@ -514,6 +677,63 @@ def _artifact_payload(
         "after": None if after is None else after.to_dict(),
         "error": error,
     }
+    if cache_metadata is not None:
+        payload["cache"] = dict(cache_metadata)
+    return payload
+
+
+def _fingerprint_for_checkpoint(
+    fingerprint: LogicalFingerprint,
+    checkpoint_path: str | Path,
+) -> LogicalFingerprint:
+    return LogicalFingerprint(
+        checkpoint_path=Path(checkpoint_path).resolve(),
+        fingerprint=fingerprint.fingerprint,
+        method=fingerprint.method,
+        source_edif_path=fingerprint.source_edif_path,
+        canonical_edif_path=fingerprint.canonical_edif_path,
+        canonical_byte_count=fingerprint.canonical_byte_count,
+        canonical_token_count=fingerprint.canonical_token_count,
+    )
+
+
+def _logical_fingerprint_from_mapping(value: object) -> LogicalFingerprint:
+    if not isinstance(value, Mapping):
+        raise LogicalFingerprintError("Logical fingerprint artifact entry is missing")
+    required_strings = (
+        "checkpoint_path",
+        "fingerprint",
+        "method",
+        "source_edif_path",
+        "canonical_edif_path",
+    )
+    for key in required_strings:
+        if not isinstance(value.get(key), str) or not value.get(key):
+            raise LogicalFingerprintError(f"Logical fingerprint artifact missing {key}")
+    canonical_byte_count = value.get("canonical_byte_count")
+    canonical_token_count = value.get("canonical_token_count")
+    if not isinstance(canonical_byte_count, int):
+        raise LogicalFingerprintError(
+            "Logical fingerprint artifact missing canonical_byte_count"
+        )
+    if not isinstance(canonical_token_count, int):
+        raise LogicalFingerprintError(
+            "Logical fingerprint artifact missing canonical_token_count"
+        )
+    fingerprint = LogicalFingerprint(
+        checkpoint_path=Path(value["checkpoint_path"]),
+        fingerprint=value["fingerprint"],
+        method=value["method"],
+        source_edif_path=Path(value["source_edif_path"]),
+        canonical_edif_path=Path(value["canonical_edif_path"]),
+        canonical_byte_count=canonical_byte_count,
+        canonical_token_count=canonical_token_count,
+    )
+    if not logical_fingerprint_evidence_exists(fingerprint):
+        raise LogicalFingerprintError(
+            "Logical fingerprint artifact evidence paths are missing"
+        )
+    return fingerprint
 
 
 def _write_failure_artifact(

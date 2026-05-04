@@ -24,6 +24,7 @@ from fpl26_agent.validation.checkpoint_manager import (
     fingerprint_checkpoint,
 )
 from fpl26_agent.validation.fast_gate import ROUTE_NOT_CLEAN
+from fpl26_agent.validation.equivalence import OfficialLogicalFingerprintCache
 from fpl26_agent.validation.promotion_gate import (
     EQUIVALENCE_ARTIFACT_MISSING,
     EQUIVALENCE_FAILED,
@@ -162,6 +163,87 @@ class PromotionGateTests(unittest.TestCase):
         self.assertEqual(self.official.read_text(encoding="utf-8"), "candidate")
         self.assertEqual(session.opened[-1], self.official.resolve())
         self.assertEqual(rw_worker.reloaded[-1], self.official.resolve())
+
+    def test_official_cache_survives_equivalence_rejection_after_rollback(self) -> None:
+        scratch_one = self.manager.create_scratch(15)
+        scratch_one.path.write_text("candidate-one", encoding="utf-8")
+        scratch_two = self.manager.create_scratch(16)
+        scratch_two.path.write_text("candidate-two", encoding="utf-8")
+        session = FakePromotionSession(
+            fast_gate=_fast_gate(),
+            contest_after=_metrics(wns=-0.10, fmax=243.902439),
+            logical_content={
+                self.official.resolve(): "same_logical_netlist",
+                scratch_one.path.resolve(): "different_logical_netlist",
+                scratch_two.path.resolve(): "same_logical_netlist",
+            },
+        )
+        cache = OfficialLogicalFingerprintCache()
+
+        first = run_promotion_gate(
+            request=self._request(scratch_one.path),
+            vivado_session=session,
+            checkpoint_manager=self.manager,
+            rw_worker=FakeRwWorker(),
+            official_fingerprint_cache=cache,
+        )
+        second = run_promotion_gate(
+            request=self._request(scratch_two.path),
+            vivado_session=session,
+            checkpoint_manager=self.manager,
+            rw_worker=FakeRwWorker(),
+            official_fingerprint_cache=cache,
+        )
+
+        self.assertEqual(first.candidate_result.rejection_reason, EQUIVALENCE_FAILED)
+        self.assertEqual(second.candidate_result.outcome, CandidateOutcome.PROMOTED)
+        exported = [call[0] for call in session.logical_edif_exports]
+        self.assertEqual(exported.count(self.official.resolve()), 1)
+        self.assertEqual(exported.count(scratch_one.path.resolve()), 1)
+        self.assertEqual(exported.count(scratch_two.path.resolve()), 1)
+
+    def test_official_cache_updates_from_promoted_candidate(self) -> None:
+        scratch_one = self.manager.create_scratch(17)
+        scratch_one.path.write_text("candidate-one", encoding="utf-8")
+        session = FakePromotionSession(
+            fast_gate=_fast_gate(),
+            contest_after=_metrics(wns=-0.10, fmax=243.902439),
+            logical_content={
+                self.official.resolve(): "same_logical_netlist",
+                scratch_one.path.resolve(): "same_logical_netlist",
+            },
+        )
+        cache = OfficialLogicalFingerprintCache()
+
+        first = run_promotion_gate(
+            request=self._request(scratch_one.path),
+            vivado_session=session,
+            checkpoint_manager=self.manager,
+            rw_worker=FakeRwWorker(),
+            official_fingerprint_cache=cache,
+        )
+        scratch_two = self.manager.create_scratch(18)
+        scratch_two.path.write_text("candidate-two", encoding="utf-8")
+        session.contest_after = _metrics(wns=0.00, fmax=250.0)
+        session.logical_content[scratch_two.path.resolve()] = "same_logical_netlist"
+
+        second = run_promotion_gate(
+            request=self._request(
+                scratch_two.path,
+                current_best_metrics=first.candidate_result.contest_after,
+            ),
+            vivado_session=session,
+            checkpoint_manager=self.manager,
+            rw_worker=FakeRwWorker(),
+            official_fingerprint_cache=cache,
+        )
+
+        self.assertEqual(first.candidate_result.outcome, CandidateOutcome.PROMOTED)
+        self.assertEqual(second.candidate_result.outcome, CandidateOutcome.PROMOTED)
+        exported = [call[0] for call in session.logical_edif_exports]
+        self.assertEqual(exported.count(self.official.resolve()), 1)
+        self.assertEqual(exported.count(scratch_one.path.resolve()), 1)
+        self.assertEqual(exported.count(scratch_two.path.resolve()), 1)
 
     def test_missing_equivalence_artifact_blocks_promotion(self) -> None:
         scratch = self.manager.create_scratch(5)
@@ -366,6 +448,93 @@ class PromotionGateTests(unittest.TestCase):
         self.assertEqual(rw_worker.reloaded[-1], self.official.resolve())
         self.assertFalse(scratch.path.exists())
 
+    def test_provided_clean_fast_gate_evidence_still_runs_current_scratch_fast_gate(self) -> None:
+        scratch = self.manager.create_scratch(19)
+        scratch.path.write_text("candidate", encoding="utf-8")
+        session = FakePromotionSession(
+            fast_gate=_fast_gate(route_ok=False),
+            contest_after=_metrics(wns=-0.10, fmax=243.902439),
+            logical_content={
+                self.official.resolve(): "same_logical_netlist",
+                scratch.path.resolve(): "same_logical_netlist",
+            },
+        )
+        rw_worker = FakeRwWorker()
+
+        result = run_promotion_gate(
+            request=self._request(
+                scratch.path,
+                fast_gate_evidence=_fast_gate(),
+            ),
+            vivado_session=session,
+            checkpoint_manager=self.manager,
+            rw_worker=rw_worker,
+        ).candidate_result
+
+        self.assertEqual(result.outcome, CandidateOutcome.REJECTED)
+        self.assertEqual(result.rejection_reason, "route_not_clean")
+        self.assertEqual(session.fast_gate_runs, 1)
+        self.assertEqual(session.contest_queries, 0)
+        self.assertEqual(session.logical_edif_exports, [])
+        self.assertEqual(session.opened[-1], self.official.resolve())
+        self.assertEqual(rw_worker.reloaded[-1], self.official.resolve())
+        self.assertFalse(scratch.path.exists())
+
+    def test_provided_failing_fast_gate_evidence_rejects_before_timing_or_equivalence(self) -> None:
+        cases = (
+            (_fast_gate(route_ok=False), "route_not_clean"),
+            (_fast_gate(hold_ok=False), "hold_failed"),
+            (_fast_gate(pulse_width_ok=False), "pulse_width_failed"),
+        )
+        for index, (evidence, reason) in enumerate(cases, start=20):
+            with self.subTest(reason=reason):
+                scratch = self.manager.create_scratch(index)
+                scratch.path.write_text(f"candidate-{index}", encoding="utf-8")
+                session = FakePromotionSession(
+                    fast_gate=_fast_gate(),
+                    contest_after=_metrics(wns=-0.10, fmax=243.902439),
+                )
+
+                result = run_promotion_gate(
+                    request=self._request(
+                        scratch.path,
+                        fast_gate_evidence=evidence,
+                    ),
+                    vivado_session=session,
+                    checkpoint_manager=self.manager,
+                    rw_worker=FakeRwWorker(),
+                ).candidate_result
+
+                self.assertEqual(result.outcome, CandidateOutcome.REJECTED)
+                self.assertEqual(result.rejection_reason, reason)
+                self.assertEqual(session.fast_gate_runs, 0)
+                self.assertEqual(session.contest_queries, 0)
+                self.assertEqual(session.logical_edif_exports, [])
+                self.assertFalse(scratch.path.exists())
+
+    def test_scratch_open_failure_ignores_provided_fast_gate_evidence(self) -> None:
+        scratch = self.manager.create_scratch(23)
+        session = FakePromotionSession(
+            fast_gate=_fast_gate(),
+            contest_after=_metrics(wns=-0.10, fmax=243.902439),
+            fail_open_for={scratch.path.resolve()},
+        )
+
+        result = run_promotion_gate(
+            request=self._request(
+                scratch.path,
+                fast_gate_evidence=_fast_gate(route_ok=False),
+            ),
+            vivado_session=session,
+            checkpoint_manager=self.manager,
+            rw_worker=FakeRwWorker(),
+        ).candidate_result
+
+        self.assertEqual(result.rejection_reason, SCRATCH_OPEN_FAILED)
+        self.assertEqual(session.fast_gate_runs, 0)
+        self.assertEqual(session.contest_queries, 0)
+        self.assertEqual(session.logical_edif_exports, [])
+
     def test_equivalence_artifact_exception_rolls_back_before_raising(self) -> None:
         scratch = self.manager.create_scratch(8)
         scratch.path.write_text("candidate", encoding="utf-8")
@@ -414,7 +583,13 @@ class PromotionGateTests(unittest.TestCase):
         self.assertEqual(session.opened[-1], self.official.resolve())
         self.assertFalse(scratch.path.exists())
 
-    def _request(self, scratch: Path) -> PromotionGateRequest:
+    def _request(
+        self,
+        scratch: Path,
+        *,
+        current_best_metrics: ContestClockMetrics | None = None,
+        fast_gate_evidence: FastGateResult | None = None,
+    ) -> PromotionGateRequest:
         return PromotionGateRequest(
             candidate_id=f"candidate-{scratch.stem}",
             iteration=1,
@@ -423,9 +598,11 @@ class PromotionGateTests(unittest.TestCase):
             equivalence_mode=EquivalenceMode.EXACT_LOGICAL_HASH,
             contest_clock="clk_fpl26contest",
             current_best_checkpoint=self.official,
-            current_best_metrics=_metrics(wns=-0.25, fmax=235.294118),
+            current_best_metrics=current_best_metrics
+            or _metrics(wns=-0.25, fmax=235.294118),
             scratch_checkpoint=scratch,
             equivalence_artifact_dir=self.artifact_root / "equivalence" / "bench" / "run-001",
+            fast_gate_evidence=fast_gate_evidence,
         )
 
 
@@ -444,6 +621,8 @@ class FakePromotionSession:
         self.fail_open_for = fail_open_for or set()
         self.opened: list[Path] = []
         self.logical_edif_exports: list[tuple[Path, Path]] = []
+        self.fast_gate_runs = 0
+        self.contest_queries = 0
 
     def open_checkpoint(self, dcp_path: str | Path) -> None:
         path = Path(dcp_path).resolve()
@@ -452,9 +631,11 @@ class FakePromotionSession:
             raise RuntimeError("open failed")
 
     def run_fast_gate(self) -> FastGateResult:
+        self.fast_gate_runs += 1
         return self.fast_gate
 
     def query_contest_clock(self, clock_name: str) -> ContestClockMetrics:
+        self.contest_queries += 1
         return self.contest_after
 
     def write_logical_edif(self, checkpoint_path: str | Path, edif_path: str | Path) -> object:

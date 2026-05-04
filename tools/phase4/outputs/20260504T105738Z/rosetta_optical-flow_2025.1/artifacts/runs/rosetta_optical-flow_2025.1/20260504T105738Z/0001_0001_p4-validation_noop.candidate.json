@@ -1,0 +1,45 @@
+{
+  "action_id": "p4.validation_noop",
+  "action_params": {
+    "kind": "validation_only_noop"
+  },
+  "candidate_id": "0001_p4-validation_noop",
+  "checkpoint_path": "C:\\fpl26\\THESIS\\fpl26-agent\\tools\\phase4\\_work\\20260504T105738Z\\rosetta_optical-flow_2025.1\\scratch\\scratch_1.dcp",
+  "contest_after": {
+    "clock_name": "clk_fpl26contest",
+    "fmax_mhz": 324.88629,
+    "path_group": "clk_fpl26contest",
+    "period_ns": 2.0,
+    "wns_ns": -1.078
+  },
+  "contest_before": {
+    "clock_name": "clk_fpl26contest",
+    "fmax_mhz": 324.88629,
+    "path_group": "clk_fpl26contest",
+    "period_ns": 2.0,
+    "wns_ns": -1.078
+  },
+  "delta_fmax_mhz": 0.0,
+  "delta_wns_ns": 0.0,
+  "equivalence_artifact_path": null,
+  "equivalence_mode": "EXACT_LOGICAL_HASH",
+  "equivalence_ok": null,
+  "equivalence_outcome": "NOT_RUN",
+  "equivalence_required": true,
+  "fast_gate": {
+    "hold_ok": true,
+    "hold_wns_ns": 0.023,
+    "ok": true,
+    "pulse_width_ok": true,
+    "pulse_width_violations": 0,
+    "route_ok": true
+  },
+  "iteration": 1,
+  "official_output": "C:\\fpl26\\THESIS\\fpl26-agent\\tools\\phase4\\outputs\\20260504T105738Z\\rosetta_optical-flow_2025.1\\official_output.dcp",
+  "outcome": "REJECTED",
+  "promoted": false,
+  "rejection_reason": "no_contest_fmax_gain",
+  "rollback_source": "C:\\fpl26\\THESIS\\fpl26-agent\\tools\\phase4\\outputs\\20260504T105738Z\\rosetta_optical-flow_2025.1\\official_output.dcp",
+  "schema_version": 1,
+  "scratch_dcp": "C:\\fpl26\\THESIS\\fpl26-agent\\tools\\phase4\\_work\\20260504T105738Z\\rosetta_optical-flow_2025.1\\scratch\\scratch_1.dcp"
+}

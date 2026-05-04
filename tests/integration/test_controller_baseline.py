@@ -224,6 +224,34 @@ class Phase4ControllerLoopTests(unittest.TestCase):
         self.assertEqual(rw_worker.reloaded[-1], self.output_dcp.resolve())
         self.assertTrue(list(result.equivalence_artifact_dir.glob("*.equivalence.json")))
 
+    def test_placeholder_loop_reuses_official_logical_cache_after_promotion(self) -> None:
+        session = Phase4FakeSession(
+            contest_metrics=[
+                _metrics(wns=-0.25, fmax=235.294118),
+                _metrics(wns=-0.10, fmax=243.902439),
+                _metrics(wns=0.00, fmax=250.0),
+            ],
+        )
+        rw_worker = Phase4FakeRwWorker()
+
+        result = run_phase4_control_loop(
+            input_dcp=self.input_dcp,
+            output_dcp=self.output_dcp,
+            contest_clock="clk_fpl26contest",
+            config=self.config,
+            run_id="run-001",
+            max_iterations=2,
+            vivado_session_factory=lambda: session,
+            rw_worker_factory=lambda: rw_worker,
+        )
+
+        self.assertEqual(len(result.candidate_results), 2)
+        self.assertEqual(result.promoted_count, 2)
+        exported = [call[0] for call in session.logical_edif_exports]
+        self.assertEqual(exported.count(self.output_dcp.resolve()), 1)
+        self.assertEqual(exported.count((WORK / "scratch" / "scratch_1.dcp").resolve()), 1)
+        self.assertEqual(exported.count((WORK / "scratch" / "scratch_2.dcp").resolve()), 1)
+
     def test_failed_placeholder_history_stops_second_iteration_cleanly(self) -> None:
         session = Phase4FakeSession(
             contest_metrics=[

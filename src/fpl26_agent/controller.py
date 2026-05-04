@@ -25,6 +25,7 @@ from fpl26_agent.validation.checkpoint_manager import (
     CheckpointManager,
     CheckpointProvenance,
 )
+from fpl26_agent.validation.equivalence import OfficialLogicalFingerprintCache
 from fpl26_agent.validation.promotion_gate import (
     PromotionGateRequest,
     run_promotion_gate,
@@ -203,6 +204,7 @@ def run_phase4_control_loop(
                 run_id=run_id,
             )
             current_best_metrics = baseline.contest_metrics
+            official_fingerprint_cache = OfficialLogicalFingerprintCache()
 
             for iteration in range(1, max_iterations + 1):
                 last_admissions = admit_actions(
@@ -247,6 +249,7 @@ def run_phase4_control_loop(
                     rw_worker=rw_worker,
                     candidate_store=store,
                     regression_log=regression_log,
+                    official_fingerprint_cache=official_fingerprint_cache,
                 )
                 result = gate_result.candidate_result
                 candidate_results.append(result)

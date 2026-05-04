@@ -18,8 +18,15 @@ from fpl26_agent.types import (
     EquivalenceResult,
 )
 from fpl26_agent.validation.checkpoint_manager import CheckpointManager
-from fpl26_agent.validation.equivalence import evaluate_equivalence
-from fpl26_agent.validation.fast_gate import evaluate_fast_gate
+from fpl26_agent.validation.equivalence import (
+    OfficialLogicalFingerprintCache,
+    evaluate_equivalence,
+)
+from fpl26_agent.validation.fast_gate import (
+    FastGateDecision,
+    evaluate_fast_gate,
+    fast_gate_rejection_reason,
+)
 
 
 EQUIVALENCE_FAILED = "equivalence_failed"
@@ -62,6 +69,7 @@ class PromotionGateRequest:
     current_best_metrics: ContestClockMetrics
     scratch_checkpoint: Path
     equivalence_artifact_dir: Path
+    fast_gate_evidence: FastGateResult | None = None
 
 
 @dataclass(frozen=True)
@@ -78,6 +86,7 @@ def run_promotion_gate(
     rw_worker=None,
     candidate_store: CandidateStore | None = None,
     regression_log: RegressionLog | None = None,
+    official_fingerprint_cache: OfficialLogicalFingerprintCache | None = None,
 ) -> PromotionGateResult:
     """Validate and either promote or roll back a scratch candidate."""
 
@@ -110,7 +119,7 @@ def run_promotion_gate(
         )
         return result
 
-    fast_decision = evaluate_fast_gate(vivado_session)
+    fast_decision = _fast_gate_decision(request, vivado_session)
     if not fast_decision.ok:
         result = _reject_after_scratch(
             request=request,
@@ -196,6 +205,7 @@ def run_promotion_gate(
             before_checkpoint=best,
             after_checkpoint=scratch,
             vivado_session=vivado_session,
+            official_fingerprint_cache=official_fingerprint_cache,
         )
     except Exception:
         _cleanup_rejected_scratch(
@@ -255,6 +265,12 @@ def run_promotion_gate(
         )
         return result
 
+    if official_fingerprint_cache is not None:
+        official_fingerprint_cache.update_from_promoted_equivalence(
+            result=equivalence_result,
+            official_checkpoint=official,
+        )
+
     result = _candidate_result(
         request=request,
         checkpoint_path=scratch,
@@ -271,6 +287,22 @@ def run_promotion_gate(
     )
     _persist(result, equivalence_result, candidate_store, regression_log)
     return PromotionGateResult(candidate_result=result, equivalence_result=equivalence_result)
+
+
+def _fast_gate_decision(
+    request: PromotionGateRequest,
+    vivado_session: PromotionVivadoSession,
+) -> FastGateDecision:
+    if request.fast_gate_evidence is None:
+        return evaluate_fast_gate(vivado_session)
+    reason = fast_gate_rejection_reason(request.fast_gate_evidence)
+    if reason is None:
+        return evaluate_fast_gate(vivado_session)
+    return FastGateDecision(
+        fast_gate=request.fast_gate_evidence,
+        ok=False,
+        rejection_reason=reason,
+    )
 
 
 def _reject_after_scratch(
