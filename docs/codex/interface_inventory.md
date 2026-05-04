@@ -531,6 +531,15 @@ Legality, hold, pulse width, contest-clock gain, and equivalence are all mandato
 - Optional `CandidateStore` and `RegressionLog` handles persist candidate, equivalence, and rejection evidence but do not decide outcomes.
 - No `tcl/promotion_gate.tcl` was needed in seam 3; Python composes the existing bounded Vivado session methods.
 
+### P4 seam 5 controller placeholder loop
+- `controller.run_phase4_control_loop(...)` initializes `official_output.dcp`, loads both warm engines through `CheckpointManager.reload_engines(...)`, builds the P3 `FeatureSnapshot`, admits/ranks deterministic actions, and executes only `p4.validation_noop`.
+- The P4 loop creates each scratch checkpoint through `CheckpointManager.create_scratch(...)` before calling `run_promotion_gate(...)`. It does not mutate scratch directly because the placeholder action is validation-only.
+- Non-noop executable selections are fail-closed with `unsupported_executable_action` before scratch creation. This guards against accidental execution of P5+ recipes in P4 even if a catalog entry is misconfigured.
+- Candidate records and regression records are persisted through `CandidateStore` and `RegressionLog` under `artifacts/runs/<benchmark_id>/<run_id>/`; equivalence evidence is written under `artifacts/equivalence/<benchmark_id>/<run_id>/` when promotion-gate equivalence runs.
+- Rejected placeholder actions are added to the compact failed-action input for the next admission pass, allowing a second P4 iteration to stop with `no_executable_action` without introducing P8 stop-rule behavior.
+- `controller.run_baseline_harness(...)` remains available and returns the same baseline result shape; it now shares the baseline measurement helper used by the P4 loop.
+- `Phase4LoopResult` reports the baseline, last admissions/ranked actions, candidate results, run/equivalence artifact directories, stop reason, current best metrics, and promoted count.
+
 ---
 
 ## 9. Logging and artifact contract

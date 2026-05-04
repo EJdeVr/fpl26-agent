@@ -95,7 +95,7 @@ The table below is the authoritative starting map for planned runtime files. “
 | `src/fpl26_agent/main.py` | CLI entry point | P1 | P1 | medium | no | planned present |
 | `src/fpl26_agent/config.py` | config load/validation helpers, including P3 `FeatureExtractionConfig` | P1 | P2, P3 | medium | config | planned present |
 | `src/fpl26_agent/types.py` | shared dataclasses/enums | P1 | P2, P3, P4 | high | schema/DTO | planned present |
-| `src/fpl26_agent/controller.py` | orchestration loop | P1 | P2, P4, P5, P6, P8, P9, P10 | high | multi-boundary | planned present |
+| `src/fpl26_agent/controller.py` | orchestration loop | P1 | P2, P4, P5, P6, P8, P9, P10 | high | multi-boundary | planned present; P4 seam 5 adds deterministic placeholder loop integration through ranking, scratch creation, promotion gate, and durable records |
 | `src/fpl26_agent/sessions/vivado_session.py` | persistent Vivado wrapper | P1 | P4, P5 | high | external-tool | planned present; P4 seam 2 adds bounded logical EDIF export |
 | `src/fpl26_agent/sessions/rw_worker_client.py` | Python client for RW worker | P2 | P3 | high | Python↔Java | planned present; P3 feature calls require Vivado contest critical-path evidence |
 | `src/fpl26_agent/sessions/llm_client.py` | OpenRouter client wrapper | P9 | P9 | high | external service/schema | planned absent |

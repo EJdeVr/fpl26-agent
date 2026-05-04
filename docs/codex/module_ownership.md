@@ -50,7 +50,7 @@ This is a pre-implementation ownership map. It defines what each layer is expect
 | `src/fpl26_agent/main.py` | CLI entry point and process start/exit contract | human/API-facing entry |
 | `src/fpl26_agent/config.py` | loading and exposing config values, including P3 feature-extraction bounds/thresholds | YAML→Python contract |
 | `src/fpl26_agent/types.py` | shared enums/dataclasses mirrored by schemas and DTOs | Python↔schema, Python↔Java |
-| `src/fpl26_agent/controller.py` | top-level control loop, sequencing, stop decisions, and orchestration between tools | all major boundaries; highest-risk file |
+| `src/fpl26_agent/controller.py` | top-level control loop, sequencing, stop decisions, and orchestration between tools; in P4 this includes only the deterministic validation-noop loop over policy ranking, scratch creation, promotion gate, and durable records | all major boundaries; highest-risk file |
 | `src/fpl26_agent/sessions/vivado_session.py` | lifecycle of the persistent Vivado process and authoritative Tcl invocation | Python↔Tcl↔Vivado |
 | `src/fpl26_agent/sessions/rw_worker_client.py` | lifecycle and client contract for the Java RapidWright worker; P3 feature requests require checkpoint identity, feature-extraction config, and Vivado contest critical-path evidence | Python↔Java |
 | `src/fpl26_agent/sessions/llm_client.py` | bounded OpenRouter client and schema-validated request/response handling | Python↔OpenRouter |

@@ -163,6 +163,16 @@ Python controller
   - model asked to generate unrestricted transforms or Tcl
 - **Review trigger:** separate review required
 
+### P4 seam 5 controller placeholder loop boundary
+- **Risk:** Critical
+- **Current surface:** `controller.run_phase4_control_loop(...)` wires baseline feature extraction, deterministic P4 admission/ranking, scratch creation, promotion-gate validation, promotion/rollback reloads, and durable candidate/regression records.
+- **Executable scope:** the controller executes only `p4.validation_noop`. A non-noop executable selection raises `unsupported_executable_action` before scratch creation, so misconfigured P5+ catalog entries cannot reach recipe or gate execution in P4.
+- **Checkpoint coupling:** scratch checkpoints are created only via `CheckpointManager.create_scratch(...)`; all accept/reject decisions are delegated to `run_promotion_gate(...)`, which owns rollback and promotion reload semantics.
+- **History coupling:** failed placeholder attempts are passed back to seam 4 admission only as compact failed action IDs, allowing clean `no_executable_action` termination without introducing P8 stop rules.
+- **Artifacts:** controller-created `CandidateStore` and `RegressionLog` handles write under the P4 artifact convention; equivalence evidence is written only when the promotion gate reaches the equivalence step.
+- **Explicitly absent:** real recipe execution, Java edit expansion, new Tcl promotion helper, policy schemas, LLM calls, bandit behavior, benchmark qualification, and CLI contract changes.
+- **Common failure modes:** controller executing future recipe IDs, creating scratch from stale official output, bypassing promotion gate, leaving engines on rejected scratch, or letting history become a stop-rule system.
+
 ## Important secondary seams
 ### Features → deterministic policy
 - **Risk:** High
