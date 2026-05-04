@@ -19,6 +19,7 @@ CLOCKOPT_BLOCKED_UNTIL_P10 = "clockopt_blocked_until_p10"
 MISSING_EQUIVALENCE_DECLARATION = "missing_equivalence_declaration"
 PHASE_NOT_AVAILABLE = "phase_not_available"
 IMPLEMENTATION_NOT_AVAILABLE = "implementation_not_available"
+P4_SCAFFOLD_RESERVED = "p4_scaffold_status_reserved"
 PLACEHOLDER_ALREADY_FAILED = "placeholder_already_failed"
 
 
@@ -180,7 +181,11 @@ def _block_reason(
         return CLOCKOPT_BLOCKED_UNTIL_P10
     if entry.implementation_phase > current_phase:
         return f"{PHASE_NOT_AVAILABLE}:P{entry.implementation_phase}"
-    if entry.implementation_status != ImplementationStatus.P4_SCAFFOLD:
+    if entry.implementation_status == ImplementationStatus.NOT_IMPLEMENTED:
+        return IMPLEMENTATION_NOT_AVAILABLE
+    if entry.implementation_status == ImplementationStatus.P4_SCAFFOLD and not entry.scaffold_only:
+        return P4_SCAFFOLD_RESERVED
+    if entry.implementation_status == ImplementationStatus.IMPLEMENTED and entry.scaffold_only:
         return IMPLEMENTATION_NOT_AVAILABLE
     if entry.action_id == P4_VALIDATION_NOOP and entry.action_id in failed_action_ids:
         return PLACEHOLDER_ALREADY_FAILED

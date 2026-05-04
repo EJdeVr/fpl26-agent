@@ -215,6 +215,13 @@ P3 classifier calibration update:
 - `policy/action_ranker.py` is deterministic and side-effect free. It does not parse tool reports, execute actions, read raw RapidWright/Vivado internals, call an LLM, or mutate checkpoint state.
 - Seam 4 adds no new config thresholds; all feature predicates and scores use the existing typed `PolicyThresholds` fields.
 
+### P5 seam 1 recipe interface and executable-status contract
+- `src/fpl26_agent/recipes/base.py` introduces an internal, schema-versioned recipe interface: `RecipeExecutionRequest`, `RecipeExecutionResult`, `RecipeProvenance`, `RecipeMutationStatus`, `RecipeScopeKind`, and `stable_scope_digest(...)`.
+- P5 recipe base objects are physical-only by default and reject any equivalence mode other than `EXACT_LOGICAL_HASH`. This is provenance/result shape only; no artifact schema, Tcl wrapper, controller dispatch, or recipe execution path is introduced in seam 1.
+- `ImplementationStatus` now has an explicit `IMPLEMENTED` value for real recipe seams. `P4_SCAFFOLD` remains reserved for `scaffold_only=true` entries such as `p4.validation_noop`; a real action marked `P4_SCAFFOLD` is blocked with `p4_scaffold_status_reserved`.
+- The default catalog still marks `physopt.runtime`, `physopt.explore`, `reroute.hot_branch`, and `reroute.shared_subpath` as `NOT_IMPLEMENTED`, so they remain non-executable at `current_phase=5` until the owning execution seam updates the matching catalog entries and tests.
+- `clockopt.once` remains blocked before P10 regardless of feature relevance or implementation metadata.
+
 ### Planned core dataclasses
 - `ContestClockMetrics`
 - `FeatureSnapshot`

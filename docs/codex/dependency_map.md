@@ -148,12 +148,19 @@ Python controller
 
 ### P4 seam 4 deterministic action selection boundary
 - **Risk:** High
-- **Current surface:** `policy/action_catalog.py` builds a deterministic catalog from the scaffold-only P4 validation no-op plus `configs/action_presets.yaml` and known `ActionId` metadata. `policy/rules.py` maps `FeatureSnapshot` plus `PolicyThresholds` to admission decisions. `policy/action_ranker.py` ranks admissions deterministically without side effects.
+- **Current surface:** `policy/action_catalog.py` builds a deterministic catalog from the scaffold-only P4 validation no-op plus `configs/action_presets.yaml` and known `ActionId` metadata. `policy/rules.py` maps `FeatureSnapshot` plus `PolicyThresholds` to admission decisions. `policy/action_ranker.py` ranks admissions deterministically without side effects. P5 seam 1 adds `ImplementationStatus.IMPLEMENTED` for future real recipe seams while reserving `P4_SCAFFOLD` for scaffold-only entries.
 - **P4 executable scope:** only `p4.validation_noop` can be executable, and it is marked `scaffold_only=true` with `required_equivalence_mode=EXACT_LOGICAL_HASH`. It is not added to `ActionId` or `configs/action_presets.yaml`.
-- **Future actions:** all real recipe action IDs remain visible but `implementation_status=NOT_IMPLEMENTED`; they are non-executable even when their feature predicates match. `clockopt.once` has a distinct `clockopt_blocked_until_p10` reason before P10.
+- **Future actions:** all real recipe action IDs remain visible but `implementation_status=NOT_IMPLEMENTED` by default; they are non-executable even when their feature predicates match. A real action using `P4_SCAFFOLD` instead of `IMPLEMENTED` is blocked with `p4_scaffold_status_reserved`. `clockopt.once` has a distinct `clockopt_blocked_until_p10` reason before P10.
 - **Config contract:** seam 4 adds no new thresholds. Rules and ranker consume the existing typed `PolicyThresholds`; action presets remain declarative metadata only.
 - **Explicitly absent:** recipe execution, controller loop integration, policy request/response schemas, LLM calls, bandit/history learning, and benchmark-specific policy branches.
-- **Common failure modes:** treating blocked future actions as executable, admitting `clockopt.once` before P10, adding hidden thresholds to ranker code, or letting compact history become P8 stop-rule behavior.
+- **Common failure modes:** treating blocked future actions as executable, admitting `clockopt.once` before P10, marking real recipes as `P4_SCAFFOLD`, adding hidden thresholds to ranker code, or letting compact history become P8 stop-rule behavior.
+
+### P5 seam 1 recipe base boundary
+- **Risk:** Medium
+- **Current surface:** `recipes/base.py` defines internal request/result/provenance dataclasses and stable scope digests for P5 physical-only recipe attempts.
+- **Equivalence scope:** P5 base objects require `EXACT_LOGICAL_HASH`; topology-changing certificate shape remains P6-owned.
+- **Explicitly absent:** recipe provenance JSON schema, artifact writer integration, Tcl presets, Vivado wrappers, controller dispatch, and Java edit behavior.
+- **Common failure modes:** hiding large scope evidence in candidate params, accepting non-physical equivalence in P5 recipe results, or treating scope digest as proof of equivalence.
 
 ### 7. Runtime LLM policy ↔ OpenRouter ↔ policy schemas
 - **Risk:** Critical

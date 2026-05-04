@@ -310,7 +310,7 @@ class Phase4ControllerLoopTests(unittest.TestCase):
                 estimated_risk="low",
                 required_equivalence_mode=EquivalenceMode.EXACT_LOGICAL_HASH,
                 implementation_phase=4,
-                implementation_status=ImplementationStatus.P4_SCAFFOLD,
+                implementation_status=ImplementationStatus.IMPLEMENTED,
             ),
         )
 

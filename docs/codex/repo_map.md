@@ -116,7 +116,7 @@ The table below is the authoritative starting map for planned runtime files. “
 | `src/fpl26_agent/policy/llm_policy.py` | bounded LLM arbitration | P9 | P10 | high | schema/runtime LLM | planned absent |
 | `src/fpl26_agent/policy/action_catalog.py` | action catalog and gating | P4 | P5, P6, P7, P9, P10 | high | config/recipes | planned present; P4 seam 4 scaffold placeholder plus non-executable future entries |
 | `src/fpl26_agent/policy/action_ranker.py` | deterministic/ranker scoring | P4 | P5, P8, P9 | medium | no | planned present; P4 seam 4 side-effect-free ranker |
-| `src/fpl26_agent/recipes/base.py` | recipe interface | P5 | P5 | medium | no | planned absent |
+| `src/fpl26_agent/recipes/base.py` | recipe interface | P5 | P5 | medium | no | planned present; P5 seam 1 internal recipe request/result/provenance interface |
 | `src/fpl26_agent/recipes/physopt_portfolio.py` | physopt wrappers | P5 | P5 | medium | Tcl/Vivado | planned absent |
 | `src/fpl26_agent/recipes/selective_reroute.py` | selective reroute recipe | P5 | P5 | high | Tcl/Vivado | planned absent |
 | `src/fpl26_agent/recipes/clustered_replication.py` | topology-changing replication | P6 | P6 | high | Python↔Java/equiv | planned absent |

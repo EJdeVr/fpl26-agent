@@ -6,6 +6,7 @@ from fpl26_agent.config import load_config
 from fpl26_agent.metrics.contest_clock import ContestClockMetrics
 from fpl26_agent.policy.action_catalog import (
     P4_VALIDATION_NOOP,
+    ActionCatalogEntry,
     ImplementationStatus,
     build_action_catalog,
     entry_by_id,
@@ -14,6 +15,7 @@ from fpl26_agent.policy.action_ranker import rank_actions, select_best_action
 from fpl26_agent.policy.rules import (
     CLOCKOPT_BLOCKED_UNTIL_P10,
     IMPLEMENTATION_NOT_AVAILABLE,
+    P4_SCAFFOLD_RESERVED,
     PLACEHOLDER_ALREADY_FAILED,
     admit_actions,
 )
@@ -47,6 +49,87 @@ class PolicyActionTests(unittest.TestCase):
             with self.subTest(action=action.value):
                 self.assertFalse(by_id[action.value].executable)
                 self.assertIsNotNone(by_id[action.value].block_reason)
+
+    def test_catalog_keeps_p5_actions_non_executable_until_recipe_seams_implement_them(self) -> None:
+        admissions = admit_actions(
+            snapshot=_snapshot(
+                pathology_guess=Pathology.ROUTING_DOMINATED,
+                net_delay_fraction_top20_mean=0.95,
+                max_detour_ratio=4.0,
+                shared_net_count_top20=20,
+                max_shared_net_path_count=12,
+            ),
+            thresholds=self.config.policy,
+            catalog=build_action_catalog(),
+            current_phase=5,
+        )
+        by_id = {admission.action_id: admission for admission in admissions}
+
+        for action in {
+            ActionId.PHYSOPT_RUNTIME,
+            ActionId.PHYSOPT_EXPLORE,
+            ActionId.REROUTE_HOT_BRANCH,
+            ActionId.REROUTE_SHARED_SUBPATH,
+        }:
+            with self.subTest(action=action.value):
+                self.assertFalse(by_id[action.value].executable)
+                self.assertEqual(by_id[action.value].block_reason, IMPLEMENTATION_NOT_AVAILABLE)
+                self.assertEqual(
+                    by_id[action.value].entry.implementation_status,
+                    ImplementationStatus.NOT_IMPLEMENTED,
+                )
+
+    def test_real_recipe_status_is_distinct_from_p4_scaffold(self) -> None:
+        entry = ActionCatalogEntry(
+            action_id=ActionId.PHYSOPT_RUNTIME.value,
+            params={"directive": "RuntimeOptimized"},
+            estimated_runtime_sec=180,
+            estimated_risk="low",
+            required_equivalence_mode=EquivalenceMode.EXACT_LOGICAL_HASH,
+            implementation_phase=5,
+            implementation_status=ImplementationStatus.IMPLEMENTED,
+            preset_ref=ActionId.PHYSOPT_RUNTIME.value,
+            scaffold_only=False,
+        )
+
+        admission = admit_actions(
+            snapshot=_snapshot(
+                pathology_guess=Pathology.ROUTING_DOMINATED,
+                net_delay_fraction_top20_mean=0.95,
+            ),
+            thresholds=self.config.policy,
+            catalog=(entry,),
+            current_phase=5,
+        )[0]
+
+        self.assertTrue(admission.executable)
+        self.assertEqual(admission.status, "admitted")
+
+    def test_real_actions_cannot_be_made_executable_with_p4_scaffold_status(self) -> None:
+        entry = ActionCatalogEntry(
+            action_id=ActionId.PHYSOPT_RUNTIME.value,
+            params={"directive": "RuntimeOptimized"},
+            estimated_runtime_sec=180,
+            estimated_risk="low",
+            required_equivalence_mode=EquivalenceMode.EXACT_LOGICAL_HASH,
+            implementation_phase=5,
+            implementation_status=ImplementationStatus.P4_SCAFFOLD,
+            preset_ref=ActionId.PHYSOPT_RUNTIME.value,
+            scaffold_only=False,
+        )
+
+        admission = admit_actions(
+            snapshot=_snapshot(
+                pathology_guess=Pathology.ROUTING_DOMINATED,
+                net_delay_fraction_top20_mean=0.95,
+            ),
+            thresholds=self.config.policy,
+            catalog=(entry,),
+            current_phase=5,
+        )[0]
+
+        self.assertFalse(admission.executable)
+        self.assertEqual(admission.block_reason, P4_SCAFFOLD_RESERVED)
 
     def test_clockopt_once_is_blocked_before_p10_even_if_enum_exists(self) -> None:
         admissions = admit_actions(

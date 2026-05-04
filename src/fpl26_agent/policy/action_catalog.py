@@ -16,6 +16,7 @@ P4_VALIDATION_NOOP = "p4.validation_noop"
 
 class ImplementationStatus(str, Enum):
     P4_SCAFFOLD = "P4_SCAFFOLD"
+    IMPLEMENTED = "IMPLEMENTED"
     NOT_IMPLEMENTED = "NOT_IMPLEMENTED"
 
 
