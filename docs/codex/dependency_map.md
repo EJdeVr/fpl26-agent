@@ -159,7 +159,7 @@ Python controller
 - **Risk:** Medium
 - **Current surface:** `recipes/base.py` defines internal request/result/provenance dataclasses and stable scope digests for P5 physical-only recipe attempts.
 - **Equivalence scope:** P5 base objects require `EXACT_LOGICAL_HASH`; topology-changing certificate shape remains P6-owned.
-- **P5 seam 2 extension:** `schemas/recipe_provenance.schema.json` and `CandidateStore.write_recipe_provenance(...)` now validate/write physical-only recipe provenance artifacts before promotion-gate evaluation.
+- **P5 seam 2 extension:** `schemas/recipe_provenance.schema.json` and `CandidateStore.write_recipe_provenance(...)` now validate/write physical-only recipe provenance artifacts before promotion-gate evaluation and return the exact append-only artifact path retained by the controller.
 - **Explicitly absent:** selective reroute provenance, route Tcl presets, Java edit behavior, topology-changing certificates, and P8 history/bandit behavior.
 - **Common failure modes:** hiding large scope evidence in candidate params, accepting non-physical equivalence in P5 recipe results, or treating scope digest as proof of equivalence.
 
@@ -167,7 +167,9 @@ Python controller
 - **Risk:** High
 - **Current surface:** `recipes/physopt_portfolio.py`, `VivadoSession.run_physopt_preset(...)`, and `tcl/physopt_presets.tcl` execute only `physopt.runtime` and `physopt.explore` through `phys_opt_design -directive`.
 - **Catalog scope:** only the two physopt entries are `IMPLEMENTED` in the default catalog. Reroute and future actions remain non-executable.
-- **Checkpoint coupling:** the P5 controller creates scratch through `CheckpointManager`, recipe code opens and saves only that scratch, and `run_promotion_gate(...)` remains the only promotion/rejection decision point.
+- **Checkpoint coupling:** the P5 controller creates scratch through `CheckpointManager`, recipe code opens and saves only that scratch with Vivado `write_checkpoint -force`, and `run_promotion_gate(...)` remains the only promotion/rejection decision point.
+- **Pre-gate cleanup:** if recipe provenance writing or request setup fails after scratch mutation, the controller rolls back/reloads Vivado and RW from `official_output.dcp` and discards scratch before re-raising. Once `run_promotion_gate(...)` is called, the gate owns cleanup.
+- **Selector scope:** normal P5 selection skips executable non-physopt entries such as `p4.validation_noop`; after both physopt presets are attempted or suppressed, the loop stops with `no_executable_action`.
 - **Timeout coupling:** normalized physopt params include explicit `timeout_sec` from `configs/action_presets.yaml` estimated runtimes, including `physopt.explore=420`, so the wrapper does not silently inherit the 300-second session default.
 - **Common failure modes:** adding arbitrary Tcl options, admitting specialist clock/retime/replication behavior, writing official output outside `CheckpointManager`, skipping exact logical hash, or retrying the same failed action/scope key.
 

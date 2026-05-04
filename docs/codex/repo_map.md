@@ -20,7 +20,7 @@ Known/expected baseline state:
 - `AGENTS.md` and the `docs/codex/` memory pack exist.
 - Git has been initialized at the repo root.
 - `docs/codex/phase_briefs/` exists. `P1_baseline_harness.md` is detailed; `P0_windows_setup.md` and most later phase briefs are intentionally skeletal placeholders unless a human approves filling them in.
-- `docs/codex/handoffs/` exists and is currently empty.
+- `docs/codex/handoffs/` exists; the pre-runtime baseline was empty, and current intra-phase handoffs now record P1-P5 seam work and review fixes.
 - Phase 0 support files exist under `tools/phase0/`, `docs/setup/`, and `benchmarks/public/`.
 - Public benchmark DCPs from the official contest archive are present outside the repo under `C:\THESIS\fpl26-benchmarks\Input\fpl26_contest_benchmarks\`.
 - Optimizer runtime files under `src/`, `java/`, `tcl/`, `schemas/`, `configs/`, and `tests/` are planned but absent until their create phases.
@@ -44,7 +44,7 @@ Known/expected baseline state:
 | `docs/codex/assumptions_ledger.md` | repo memory | P0 | planned present | medium | tracked uncertainty |
 | `docs/codex/open_issues_ledger.md` | repo memory | P0 | planned present | medium | unresolved decisions |
 | `docs/codex/phase_briefs/` | phase scope docs | P0 | planned present | high | P1 detailed; P0/P2-P10 mostly placeholders |
-| `docs/codex/handoffs/` | handoff memos | P0 | directory placeholder | medium | empty until bounded seams/reviews produce handoffs |
+| `docs/codex/handoffs/` | handoff memos | P0 | directory placeholder | medium | current intra-phase notes live under `docs/codex/handoffs/intra_phase/` |
 | `tools/phase0/` | setup checks | P0 | planned present | low | checks versions, paths, layout, and write permissions |
 | `artifacts/` | generated evidence and run output root | P0 | directory placeholder | medium | tracked via `.gitkeep`; generated contents ignored |
 | `benchmarks/public/` | public benchmark metadata | P0 | planned present | medium | manifest only; DCPs live outside the repo |
@@ -131,7 +131,7 @@ The table below is the authoritative starting map for planned runtime files. “
 | `src/fpl26_agent/validation/checkpoint_manager.py` | official/scratch ownership | P1 | P2, P4 | high | filesystem/tools | planned present |
 | `src/fpl26_agent/validation/equivalence.py` | equivalence subsystem | P1 | P4, P5, P6, P7 | high | schema/validation | planned present; P4 seam 2 exact logical-hash engine |
 | `src/fpl26_agent/history/action_history.py` | action-memory store | P8 | P8 | medium | no | planned absent |
-| `src/fpl26_agent/history/candidate_store.py` | candidate result store | P4 | P6, P8 | medium | no | planned present; P4 seam 1 append-only JSON artifacts |
+| `src/fpl26_agent/history/candidate_store.py` | candidate/result artifact store | P4 | P5, P6, P8 | medium | no | planned present; P4 candidate/equivalence JSON plus P5 append-only recipe provenance artifacts |
 | `src/fpl26_agent/history/regression_log.py` | regression/failure log | P4 | P8 | medium | no | planned present; P4 seam 1 compact JSONL records |
 | `src/fpl26_agent/utils/logging.py` | structured logging helpers | P1 | P1 | low | no | planned present |
 | `src/fpl26_agent/utils/timing_math.py` | Fmax/timing math helpers | P1 | P1 | low | no | planned present |

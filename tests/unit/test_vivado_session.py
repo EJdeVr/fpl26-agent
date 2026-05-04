@@ -74,6 +74,15 @@ class VivadoSessionTests(unittest.TestCase):
         self.assertIn("fast_gate.tcl", run.call_args.args[0])
         self.assertTrue(result.ok)
 
+    def test_save_checkpoint_uses_verified_write_checkpoint_command(self) -> None:
+        session = VivadoSession()
+        with mock.patch.object(session, "run_tcl", return_value=TclRunResult("")) as run:
+            session.save_checkpoint("scratch_1.dcp")
+
+        script = run.call_args.args[0]
+        self.assertIn("write_checkpoint -force", script)
+        self.assertNotIn("save_checkpoint", script)
+
     def test_physopt_preset_sources_helper_and_uses_explicit_timeout(self) -> None:
         session = VivadoSession()
         sample = (

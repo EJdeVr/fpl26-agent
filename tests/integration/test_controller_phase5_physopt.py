@@ -7,7 +7,12 @@ from dataclasses import replace
 from pathlib import Path
 
 from fpl26_agent.config import PathConfig, load_config, repo_root
-from fpl26_agent.controller import ITERATION_BOUND, run_phase5_control_loop
+from fpl26_agent.controller import (
+    ITERATION_BOUND,
+    NO_EXECUTABLE_ACTION,
+    run_phase5_control_loop,
+)
+from fpl26_agent.history.candidate_store import CandidateStore
 from fpl26_agent.metrics.contest_clock import ContestClockMetrics, ContestCriticalPath
 from fpl26_agent.metrics.hold_pulse import HoldPulseResult
 from fpl26_agent.metrics.route_status import FastGateResult
@@ -66,6 +71,7 @@ class Phase5PhysoptControllerTests(unittest.TestCase):
 
         provenance_files = list(result.run_artifact_dir.glob("*.recipe_provenance.json"))
         self.assertEqual(len(provenance_files), 1)
+        self.assertEqual(result.recipe_provenance_artifact_paths, tuple(provenance_files))
         provenance = json.loads(provenance_files[0].read_text(encoding="utf-8"))
         self.assertEqual(provenance["action_id"], "physopt.runtime")
         self.assertEqual(provenance["mutation_status"], "MUTATED_SCRATCH")
@@ -116,11 +122,12 @@ class Phase5PhysoptControllerTests(unittest.TestCase):
             contest_clock="clk_fpl26contest",
             config=self.config,
             run_id="run-001",
-            max_iterations=2,
+            max_iterations=3,
             vivado_session_factory=lambda: session,
             rw_worker_factory=Phase5FakeRwWorker,
         )
 
+        self.assertEqual(result.stop_reason, NO_EXECUTABLE_ACTION)
         self.assertEqual(
             session.physopt_runs,
             [
@@ -130,6 +137,67 @@ class Phase5PhysoptControllerTests(unittest.TestCase):
         )
         self.assertEqual(len(result.candidate_results), 2)
         self.assertEqual(len(list(result.run_artifact_dir.glob("*.recipe_provenance.json"))), 2)
+
+    def test_provenance_artifact_path_uses_append_only_suffix(self) -> None:
+        session = Phase5FakeSession(
+            contest_metrics=[
+                _metrics(wns=-0.25, fmax=235.294118),
+                _metrics(wns=-0.25, fmax=235.294118),
+            ],
+        )
+        first_path = (
+            WORK
+            / "artifacts"
+            / "runs"
+            / "phase5_input"
+            / "run-append"
+            / "0001_0001_physopt-runtime.recipe_provenance.json"
+        )
+        first_path.parent.mkdir(parents=True, exist_ok=True)
+        first_path.write_text("{}", encoding="utf-8")
+
+        result = run_phase5_control_loop(
+            input_dcp=self.input_dcp,
+            output_dcp=self.output_dcp,
+            contest_clock="clk_fpl26contest",
+            config=self.config,
+            run_id="run-append",
+            max_iterations=1,
+            vivado_session_factory=lambda: session,
+            rw_worker_factory=Phase5FakeRwWorker,
+        )
+
+        expected = first_path.with_name(
+            "0001_0001_physopt-runtime.recipe_provenance_0001.json"
+        )
+        self.assertEqual(result.recipe_provenance_artifact_paths, (expected,))
+        self.assertTrue(expected.exists())
+
+    def test_provenance_write_failure_reloads_official_and_discards_scratch(self) -> None:
+        session = Phase5FakeSession(
+            contest_metrics=[
+                _metrics(wns=-0.25, fmax=235.294118),
+            ],
+        )
+        rw_worker = Phase5FakeRwWorker()
+
+        with self.assertRaisesRegex(RuntimeError, "recipe provenance write failed"):
+            run_phase5_control_loop(
+                input_dcp=self.input_dcp,
+                output_dcp=self.output_dcp,
+                contest_clock="clk_fpl26contest",
+                config=self.config,
+                run_id="run-001",
+                max_iterations=1,
+                vivado_session_factory=lambda: session,
+                rw_worker_factory=lambda: rw_worker,
+                candidate_store_factory=FailingRecipeStore,
+            )
+
+        self.assertEqual(self.output_dcp.read_text(encoding="utf-8"), "input")
+        self.assertFalse((WORK / "scratch" / "scratch_1.dcp").exists())
+        self.assertEqual(session.opened[-1], self.output_dcp.resolve())
+        self.assertEqual(rw_worker.reloaded[-1], self.output_dcp.resolve())
 
 
 class Phase5FakeSession:
@@ -212,6 +280,11 @@ class Phase5FakeRwWorker:
 
     def get_feature_snapshot(self, checkpoint, feature_extraction, contest_critical_paths):
         return type("Response", (), {"result": worker_feature_fixture()})()
+
+
+class FailingRecipeStore(CandidateStore):
+    def write_recipe_provenance(self, provenance):
+        raise RuntimeError("recipe provenance write failed")
 
 
 def worker_feature_fixture():

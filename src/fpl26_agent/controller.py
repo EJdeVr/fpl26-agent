@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Iterable
 
@@ -70,6 +70,7 @@ class Phase4LoopResult:
     ranked_actions: tuple[RankedAction, ...]
     candidate_results: tuple[CandidateResult, ...]
     stop_reason: str
+    recipe_provenance_artifact_paths: tuple[Path, ...] = ()
 
     @property
     def official_output(self) -> Path:
@@ -287,6 +288,7 @@ def run_phase5_control_loop(
     max_iterations: int = 1,
     vivado_session_factory: SessionFactory | None = None,
     rw_worker_factory: SessionFactory | None = None,
+    candidate_store_factory: Callable[..., CandidateStore] | None = None,
     action_catalog: Iterable[ActionCatalogEntry] | None = None,
 ) -> Phase4LoopResult:
     """Run the P5 physopt recipe loop through the P4 promotion stack."""
@@ -306,6 +308,7 @@ def run_phase5_control_loop(
     catalog = tuple(action_catalog) if action_catalog is not None else build_action_catalog()
 
     candidate_results: list[CandidateResult] = []
+    recipe_provenance_paths: list[Path] = []
     failed_attempt_keys: set[str] = set()
     last_admissions: tuple[ActionAdmission, ...] = ()
     last_ranked: tuple[RankedAction, ...] = ()
@@ -324,7 +327,8 @@ def run_phase5_control_loop(
                 session=session,
                 rw_worker=rw_worker,
             )
-            store = CandidateStore(
+            store_factory = candidate_store_factory or CandidateStore
+            store = store_factory(
                 config.paths.artifact_root,
                 benchmark_id=baseline.feature_snapshot.benchmark_id,
                 run_id=run_id,
@@ -375,12 +379,45 @@ def run_phase5_control_loop(
                         vivado_session=session,
                     )
                 )
-                store.write_recipe_provenance(recipe_result.provenance)
-                attempt_key = _recipe_attempt_key(
-                    action_id=recipe_result.provenance.action_id,
-                    action_params=recipe_result.action_params,
-                    scope_digest=recipe_result.provenance.to_dict()["scope_digest"],
-                )
+                try:
+                    provenance_path = store.write_recipe_provenance(
+                        recipe_result.provenance
+                    )
+                    recipe_result = replace(
+                        recipe_result,
+                        provenance_artifact_path=provenance_path,
+                    )
+                    recipe_provenance_paths.append(provenance_path)
+                    attempt_key = _recipe_attempt_key(
+                        action_id=recipe_result.provenance.action_id,
+                        action_params=recipe_result.action_params,
+                        scope_digest=recipe_result.provenance.to_dict()["scope_digest"],
+                    )
+                    promotion_request = None
+                    if recipe_result.mutated:
+                        promotion_request = PromotionGateRequest(
+                            candidate_id=recipe_result.provenance.candidate_id,
+                            iteration=iteration,
+                            action_id=selected.action_id,
+                            action_params=recipe_result.action_params,
+                            equivalence_mode=(
+                                selected.admission.entry.required_equivalence_mode
+                            ),
+                            contest_clock=contest_clock,
+                            current_best_checkpoint=manager.official_output,
+                            current_best_metrics=current_best_metrics,
+                            scratch_checkpoint=recipe_result.scratch_checkpoint_path,
+                            equivalence_artifact_dir=store.equivalence_dir,
+                            fast_gate_evidence=recipe_result.fast_gate_evidence,
+                        )
+                except Exception:
+                    _cleanup_failed_recipe_attempt(
+                        checkpoint_manager=manager,
+                        vivado_session=session,
+                        rw_worker=rw_worker,
+                        scratch=scratch.path,
+                    )
+                    raise
                 if not recipe_result.mutated:
                     _cleanup_failed_recipe_attempt(
                         checkpoint_manager=manager,
@@ -392,19 +429,7 @@ def run_phase5_control_loop(
                     continue
 
                 gate_result = run_promotion_gate(
-                    request=PromotionGateRequest(
-                        candidate_id=recipe_result.provenance.candidate_id,
-                        iteration=iteration,
-                        action_id=selected.action_id,
-                        action_params=recipe_result.action_params,
-                        equivalence_mode=selected.admission.entry.required_equivalence_mode,
-                        contest_clock=contest_clock,
-                        current_best_checkpoint=manager.official_output,
-                        current_best_metrics=current_best_metrics,
-                        scratch_checkpoint=recipe_result.scratch_checkpoint_path,
-                        equivalence_artifact_dir=store.equivalence_dir,
-                        fast_gate_evidence=recipe_result.fast_gate_evidence,
-                    ),
+                    request=promotion_request,
                     vivado_session=session,
                     checkpoint_manager=manager,
                     rw_worker=rw_worker,
@@ -437,6 +462,7 @@ def run_phase5_control_loop(
         ranked_actions=last_ranked,
         candidate_results=tuple(candidate_results),
         stop_reason=stop_reason,
+        recipe_provenance_artifact_paths=tuple(recipe_provenance_paths),
     )
 
 
@@ -514,7 +540,7 @@ def _select_next_untried_p5_action(
         if not action.admission.executable:
             continue
         if not is_physopt_action(action.action_id):
-            return action
+            continue
         scope_digest = physopt_attempt_scope_digest(
             action_id=action.action_id,
             params=action.admission.entry.params,

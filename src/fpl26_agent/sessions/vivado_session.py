@@ -108,7 +108,7 @@ class VivadoSession:
 
     def save_checkpoint(self, dcp_path: str | Path) -> TclRunResult:
         path = Path(dcp_path)
-        return self.run_tcl(f"save_checkpoint -force {tcl_word(path)}")
+        return self.run_tcl(f"write_checkpoint -force {tcl_word(path)}")
 
     def write_logical_edif(
         self,

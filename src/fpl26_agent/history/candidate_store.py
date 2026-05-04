@@ -35,7 +35,7 @@ def equivalence_artifact_dir(
 
 
 class CandidateStore:
-    """Append-only JSON record writer for P4 candidate attempts."""
+    """Append-only JSON writer for candidate, equivalence, and recipe artifacts."""
 
     def __init__(
         self,

@@ -9,7 +9,7 @@ for raw_line in sys.stdin:
         break
     if line.startswith("open_checkpoint "):
         pass
-    elif line.startswith("save_checkpoint "):
+    elif line.startswith("write_checkpoint "):
         pass
     elif "fpl26_query_contest_clock_and_critical_paths" in line:
         print(
