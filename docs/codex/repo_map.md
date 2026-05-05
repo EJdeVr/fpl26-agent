@@ -20,7 +20,7 @@ Known/expected baseline state:
 - `AGENTS.md` and the `docs/codex/` memory pack exist.
 - Git has been initialized at the repo root.
 - `docs/codex/phase_briefs/` exists. `P1_baseline_harness.md` is detailed; detailed human-authored briefs now cover P1-P5.5 while later phases may still be placeholders until approved.
-- `docs/codex/handoffs/` exists; the pre-runtime baseline was empty, and current intra-phase handoffs now record P1-P5 seam work and review fixes.
+- `docs/codex/handoffs/` exists; the pre-runtime baseline was empty, and current intra-phase handoffs plus phase-exit signoffs now record P1-P5 seam work, review fixes, and verification outcomes.
 - Phase 0 support files exist under `tools/phase0/`, `docs/setup/`, and `benchmarks/public/`.
 - Public benchmark DCPs from the official contest archive are present outside the repo under `C:\THESIS\fpl26-benchmarks\Input\fpl26_contest_benchmarks\`.
 - Optimizer runtime files under `src/`, `java/`, `tcl/`, `schemas/`, `configs/`, and `tests/` are planned but absent until their create phases.

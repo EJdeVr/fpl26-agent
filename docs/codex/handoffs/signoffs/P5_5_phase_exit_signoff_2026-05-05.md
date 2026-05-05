@@ -42,8 +42,8 @@ Updated: 2026-05-05
 
 ## Remaining Risks And Handoff Notes
 - Live Vivado/RapidWright lifecycle proof remains opt-in evidence. The current signoff rests on unit and fake integration coverage unless a real-tool smoke environment is configured.
-- P5 selective reroute should resume at seam 3 using `P5.5_dcp_load_optimization.md` and the updated P5 resume note as the checkpoint/load baseline.
+- Historical note: at P5.5 exit, P5 selective reroute was expected to resume at seam 3 using `P5.5_dcp_load_optimization.md` and the updated P5 resume note as the checkpoint/load baseline. P5 seams 3-5 were later completed; see `P5_phase_exit_signoff_2026-05-05.md` for current Phase 5 status.
 - Future RW/hybrid recipes must implement their own lifecycle transitions before relying on reserved RW-current or clean-reload contract fields.
 
 ## Remaining Checkpoint
-- Phase 5.5 is safe to treat as signed off for returning to original Phase 5 seam 3, subject to normal human review of this signoff and the skipped real-tool smoke limitation above.
+- Phase 5.5 is safe to treat as signed off as the lifecycle baseline for completed Phase 5 and later Vivado-current physical recipes, subject to normal human review of this signoff and the skipped real-tool smoke limitation above.
