@@ -157,13 +157,13 @@ These are architectural rules, not style preferences.
 
 4. **Canonical checkpoint ownership and rollback**
    - At startup, canonicalize the accepted input checkpoint to `official_output.dcp`.
-   - Load that exact `official_output.dcp` into both Vivado and RapidWright as the starting best state.
-   - `official_output.dcp` is the authoritative best legal checkpoint on disk.
-   - Each iteration starts from `scratch_<iteration>.dcp` cloned from `official_output.dcp`.
-   - RapidWright edits only the scratch clone.
-   - Vivado repairs and validates only the scratch clone.
-   - On rejection, discard or quarantine scratch and reload `official_output.dcp` in both engines.
-   - On promotion, overwrite `official_output.dcp` with the promoted scratch, record the promoted metrics, and reload that checkpoint in both engines.
+   - `official_output.dcp` remains the durable, contest-facing authoritative best legal checkpoint on disk.
+   - Tool sessions may be loaded on a byte-proven working-best copy or saved candidate for the current generation when a higher-level lifecycle coordinator can prove the state.
+   - Low-level Vivado and RapidWright load methods remain literal: explicit `open_checkpoint(...)` / `reload_from(...)` calls must not silently skip because two files have the same bytes.
+   - Candidates are saved to explicit `scratch_<iteration>.dcp` or candidate DCP paths before promotion or evidence persistence.
+   - Recipe engine contracts decide which engines read clean best state and which engines become dirty or stale after mutation.
+   - On rejection, discard or quarantine scratch only after restoring every dirty or stale required engine; do not reload engines that lifecycle proof shows remained clean best.
+   - On promotion, overwrite `official_output.dcp` immediately, verify the promoted file identity, record the promoted metrics, mark already-current engines clean for the new generation, and reload only engines that missed the promoted mutation or are stale.
 
 5. **Immediate promotion semantics**
    - The contest validates the last written output file at timeout.

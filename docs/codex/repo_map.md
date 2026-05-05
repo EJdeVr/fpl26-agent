@@ -31,7 +31,7 @@ Known/expected baseline state:
 |---|---|---:|---|---|---|
 | `.gitignore` | git hygiene | P0 | planned present | medium | excludes DCPs, archives, generated tool outputs, and run artifacts |
 | `.gitattributes` | git file classification | P0 | planned present | low | marks DCP/archive/PDF binaries and text line endings |
-| `AGENTS.md` | durable repo guidance | P0 | planned present | high | root auto-loaded guidance |
+| `AGENTS.md` | durable repo guidance | P0 | planned present | high | root auto-loaded guidance; P5.5 seam 3 aligns canonical checkpoint ownership with lifecycle working-best/candidate generations |
 | `docs/setup/phase0_windows.md` | setup guide | P0 | planned present | low | human-facing Phase 0 checks and benchmark convention |
 | `docs/sources/README.md` | source-caveat guide | P0 | planned present | medium | explains sources are context, not ground truth |
 | `docs/codex/README.md` | repo memory routing map | P0 | planned present | low | minimum context guide for agents |
