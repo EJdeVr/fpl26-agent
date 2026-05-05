@@ -183,8 +183,8 @@ Relative paths in `configs/default.yaml` are resolved against the repository roo
 `configs/action_presets.yaml` is a declarative data artifact with `schema_version: 1` and a `presets` list. Each preset contains only `action_id`, `params`, `estimated_runtime_sec`, and `estimated_risk`. P3 does not interpret this file for action admission, ordering, or ranking.
 
 P5 seam 3 selective reroute preset update:
-- `reroute.hot_branch` uses `max_nets` and `route_mode: targeted`.
-- `reroute.shared_subpath` uses `max_nets`, `max_subpaths`, and `route_mode: targeted`.
+- `reroute.hot_branch` uses `max_nets`, optional `max_pins` defaulting to `max_nets`, and `route_mode: targeted`.
+- `reroute.shared_subpath` uses `max_nets`, optional `max_pins` defaulting to `max_nets`, `max_subpaths`, and `route_mode: targeted`.
 - `route_directive` is normalized internally to `Default` unless a later reviewed seam adds explicit directive support; non-default directives fail closed in seam 3.
 - These params bound planning only until seam 4 marks reroute actions executable.
 
@@ -252,8 +252,10 @@ P3 classifier calibration update:
 - Planning input is fresh structured `ContestCriticalPath` evidence from Vivado, not raw timing-report text or RapidWright timing.
 - `reroute.hot_branch` selects unique branch nets from the worst contest path order up to configured `max_nets`.
 - `reroute.shared_subpath` selects nets repeated across the top configured `max_subpaths`, bounded by configured `max_nets`.
-- Empty, duplicate, unresolved, invalid-mode, invalid-directive, and over-limit scopes fail before mutation.
-- `SelectiveReroutePlan.scope_data()` records route mode, route directive, timeout, net/pin names, source contest-path indexes, branch indexes, reason tags, and route steps. `scope_digest()` uses the existing `recipe-scope-sha256:<sha256>` format and is suitable for seam 4 same-run no-repeat guards, but it is not proof of legality or equivalence.
+- Pin-scoped plans are bounded by `max_pins`, which defaults to `max_nets` when omitted for existing configs.
+- Empty, duplicate, unresolved, invalid-mode, invalid-directive, and over-limit net or pin scopes fail before mutation.
+- `SelectiveReroutePlan.scope_data()` records route mode, route directive, timeout, net/pin limits, net/pin names, source contest-path indexes, `branch_indexes`, reason tags, and route steps. `scope_digest()` uses the existing `recipe-scope-sha256:<sha256>` format and is suitable for seam 4 same-run no-repeat guards, but it is not proof of legality or equivalence.
+- `schemas/recipe_provenance.schema.json` now conditionally requires `scope_kind=selective_reroute` and the reroute scope evidence fields for `reroute.hot_branch` and `reroute.shared_subpath`; at least one of `net_names` or `pin_names` must be non-empty.
 - `controller.run_phase5_control_loop(...)` executes only implemented physopt actions, loads a run-local `working_best_0.dcp` once through `CheckpointLifecycle`, runs physopt on the current loaded Vivado best without opening scratch first, saves the current design to `scratch_<iteration>.dcp`, records the saved Vivado candidate, writes recipe provenance before promotion, retains the returned provenance artifact path on the loop result, and delegates accept/reject to `run_promotion_gate(...)` with lifecycle proof. Non-physopt executable entries are skipped by normal P5 selection, with a fail-closed unsupported-action guard kept as defense.
 - P5.5 physopt rejection/provenance/pre-gate cleanup restores only dirty/stale lifecycle engines and discards the saved candidate. For Vivado-only physopt, RW remains loaded on clean best after rejection. Path-based rollback/reload remains the promotion-gate fallback when lifecycle proof is absent.
 - Failed physopt attempts are suppressed by `(action_id, normalized_params, scope_digest)` in the same run so a failed `physopt.runtime` does not block a different `physopt.explore` preset.

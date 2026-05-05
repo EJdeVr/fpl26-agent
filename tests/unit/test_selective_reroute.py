@@ -71,7 +71,9 @@ class SelectiveReroutePlanningTests(unittest.TestCase):
         scope_data = plan.scope_data()
         self.assertEqual(scope_data["route_mode"], "targeted")
         self.assertEqual(scope_data["route_directive"], DEFAULT_ROUTE_DIRECTIVE)
+        self.assertEqual(scope_data["max_pins"], 4)
         self.assertEqual(scope_data["net_names"], ["n2", "n1"])
+        self.assertEqual(scope_data["branch_indexes"], {"1": [0, 1]})
         self.assertEqual(scope_data["route_steps"], ["unroute_selected_scope", "route_selected_scope"])
         self.assertEqual(
             plan.scope_digest(),
@@ -80,6 +82,36 @@ class SelectiveReroutePlanningTests(unittest.TestCase):
                 scope_data=scope_data,
             ),
         )
+
+    def test_max_pins_defaults_to_max_nets_when_omitted(self) -> None:
+        normalized = normalize_selective_reroute_params(
+            action_id=ActionId.REROUTE_HOT_BRANCH.value,
+            params={"max_nets": 3, "route_mode": "targeted"},
+            estimated_runtime_sec=240,
+        )
+
+        self.assertEqual(normalized.max_pins, 3)
+        self.assertEqual(normalized.to_action_params()["max_pins"], 3)
+
+    def test_explicit_max_pins_is_accepted_and_enforced(self) -> None:
+        normalized = normalize_selective_reroute_params(
+            action_id=ActionId.REROUTE_HOT_BRANCH.value,
+            params={"max_nets": 4, "max_pins": 1, "route_mode": "targeted"},
+            estimated_runtime_sec=240,
+        )
+
+        self.assertEqual(normalized.max_pins, 1)
+        with self.assertRaisesRegex(ValueError, REROUTE_SCOPE_OVER_LIMIT):
+            SelectiveReroutePlan(
+                action_id=ActionId.REROUTE_HOT_BRANCH.value,
+                preset_ref=None,
+                normalized_params=normalized,
+                net_names=(),
+                pin_names=("u_a/O", "u_b/I"),
+                source_path_indexes=(1,),
+                reason_tags=("test",),
+                source_path_branch_indexes={1: (0,)},
+            )
 
     def test_normalization_rejects_unsupported_route_mode(self) -> None:
         with self.assertRaisesRegex(ValueError, INVALID_ROUTE_MODE):
@@ -125,6 +157,7 @@ class SelectiveReroutePlanningTests(unittest.TestCase):
     def test_duplicate_and_over_limit_scopes_fail_before_mutation(self) -> None:
         normalized = SelectiveRerouteNormalizedParams(
             max_nets=1,
+            max_pins=1,
             route_mode="targeted",
             timeout_sec=100,
         )

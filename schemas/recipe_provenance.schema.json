@@ -103,6 +103,89 @@
           }
         }
       }
+    },
+    {
+      "if": {
+        "required": ["action_id"],
+        "properties": {
+          "action_id": {
+            "enum": ["reroute.hot_branch", "reroute.shared_subpath"]
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "scope_kind": { "const": "selective_reroute" },
+          "scope_data": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "preset_ref",
+              "route_mode",
+              "route_directive",
+              "timeout_sec",
+              "net_names",
+              "pin_names",
+              "source_path_indexes",
+              "branch_indexes",
+              "reason_tags"
+            ],
+            "properties": {
+              "recipe": { "type": "string", "minLength": 1 },
+              "recipe_version": { "type": ["string", "null"], "minLength": 1 },
+              "preset_ref": { "type": ["string", "null"], "minLength": 1 },
+              "route_mode": { "const": "targeted" },
+              "route_directive": { "const": "Default" },
+              "timeout_sec": { "type": "integer", "minimum": 1 },
+              "max_nets": { "type": "integer", "minimum": 1 },
+              "max_pins": { "type": "integer", "minimum": 1 },
+              "max_subpaths": { "type": ["integer", "null"], "minimum": 1 },
+              "net_names": {
+                "type": "array",
+                "items": { "type": "string", "minLength": 1 }
+              },
+              "pin_names": {
+                "type": "array",
+                "items": { "type": "string", "minLength": 1 }
+              },
+              "source_path_indexes": {
+                "type": "array",
+                "minItems": 1,
+                "items": { "type": "integer", "minimum": 0 }
+              },
+              "branch_indexes": {
+                "type": "object",
+                "minProperties": 1,
+                "additionalProperties": {
+                  "type": "array",
+                  "items": { "type": "integer", "minimum": 0 }
+                }
+              },
+              "reason_tags": {
+                "type": "array",
+                "minItems": 1,
+                "items": { "type": "string", "minLength": 1 }
+              },
+              "route_steps": {
+                "type": "array",
+                "items": { "type": "string", "minLength": 1 }
+              }
+            },
+            "anyOf": [
+              {
+                "properties": {
+                  "net_names": { "minItems": 1 }
+                }
+              },
+              {
+                "properties": {
+                  "pin_names": { "minItems": 1 }
+                }
+              }
+            ]
+          }
+        }
+      }
     }
   ]
 }

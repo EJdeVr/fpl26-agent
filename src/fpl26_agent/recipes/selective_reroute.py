@@ -34,6 +34,7 @@ NO_SHARED_REROUTE_SCOPE = "no_shared_reroute_scope"
 @dataclass(frozen=True)
 class SelectiveRerouteNormalizedParams:
     max_nets: int
+    max_pins: int
     route_mode: str
     timeout_sec: int
     max_subpaths: int | None = None
@@ -42,6 +43,7 @@ class SelectiveRerouteNormalizedParams:
     def to_action_params(self) -> dict[str, Any]:
         params: dict[str, Any] = {
             "max_nets": self.max_nets,
+            "max_pins": self.max_pins,
             "route_mode": self.route_mode,
             "route_directive": self.route_directive,
             "timeout_sec": self.timeout_sec,
@@ -67,6 +69,7 @@ class SelectiveReroutePlan:
             net_names=self.net_names,
             pin_names=self.pin_names,
             max_nets=self.normalized_params.max_nets,
+            max_pins=self.normalized_params.max_pins,
         )
         if not self.reason_tags:
             raise ValueError(EMPTY_REROUTE_SCOPE)
@@ -82,11 +85,12 @@ class SelectiveReroutePlan:
             "route_directive": self.normalized_params.route_directive,
             "timeout_sec": self.normalized_params.timeout_sec,
             "max_nets": self.normalized_params.max_nets,
+            "max_pins": self.normalized_params.max_pins,
             "max_subpaths": self.normalized_params.max_subpaths,
             "net_names": list(self.net_names),
             "pin_names": list(self.pin_names),
             "source_path_indexes": list(self.source_path_indexes),
-            "source_path_branch_indexes": {
+            "branch_indexes": {
                 str(path_index): list(branch_indexes)
                 for path_index, branch_indexes in sorted(
                     self.source_path_branch_indexes.items()
@@ -142,13 +146,14 @@ def normalize_selective_reroute_params(
 ) -> SelectiveRerouteNormalizedParams:
     if action_id not in SELECTIVE_REROUTE_ACTION_IDS:
         raise ValueError(UNSUPPORTED_REROUTE_ACTION)
-    allowed = {"max_nets", "route_mode", "route_directive"}
+    allowed = {"max_nets", "max_pins", "route_mode", "route_directive"}
     if action_id == REROUTE_SHARED_SUBPATH:
         allowed.add("max_subpaths")
     unexpected = set(params) - allowed
     if unexpected:
         raise ValueError(UNSUPPORTED_REROUTE_PARAM)
     max_nets = _positive_int(params.get("max_nets"), INVALID_REROUTE_LIMIT)
+    max_pins = _positive_int(params.get("max_pins", max_nets), INVALID_REROUTE_LIMIT)
     route_mode = params.get("route_mode")
     if route_mode not in SUPPORTED_ROUTE_MODES:
         raise ValueError(INVALID_ROUTE_MODE)
@@ -161,6 +166,7 @@ def normalize_selective_reroute_params(
         max_subpaths = _positive_int(params.get("max_subpaths"), INVALID_REROUTE_LIMIT)
     return SelectiveRerouteNormalizedParams(
         max_nets=max_nets,
+        max_pins=max_pins,
         max_subpaths=max_subpaths,
         route_mode=str(route_mode),
         route_directive=str(route_directive),
@@ -280,6 +286,7 @@ def _validate_scope_names(
     net_names: tuple[str, ...],
     pin_names: tuple[str, ...],
     max_nets: int,
+    max_pins: int,
 ) -> None:
     if not net_names and not pin_names:
         raise ValueError(EMPTY_REROUTE_SCOPE)
@@ -289,6 +296,8 @@ def _validate_scope_names(
         if any(not _is_resolved_name(name) for name in names):
             raise ValueError(UNRESOLVED_REROUTE_SCOPE)
     if len(net_names) > max_nets:
+        raise ValueError(REROUTE_SCOPE_OVER_LIMIT)
+    if len(pin_names) > max_pins:
         raise ValueError(REROUTE_SCOPE_OVER_LIMIT)
 
 

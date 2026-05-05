@@ -20,6 +20,16 @@ class RecipeProvenanceSchemaTests(unittest.TestCase):
 
         validator.validate(_physopt_provenance().to_dict())
 
+    def test_reroute_hot_branch_provenance_validates_against_schema(self) -> None:
+        validator = _validator()
+
+        validator.validate(_reroute_provenance("reroute.hot_branch").to_dict())
+
+    def test_reroute_shared_subpath_provenance_validates_against_schema(self) -> None:
+        validator = _validator()
+
+        validator.validate(_reroute_provenance("reroute.shared_subpath").to_dict())
+
     def test_failed_provenance_requires_failure_reason(self) -> None:
         validator = _validator()
         invalid = _physopt_provenance().to_dict()
@@ -32,6 +42,35 @@ class RecipeProvenanceSchemaTests(unittest.TestCase):
         validator = _validator()
         invalid = _physopt_provenance().to_dict()
         invalid["equivalence_mode"] = "RECIPE_CERTIFICATE"
+
+        self.assertTrue(list(validator.iter_errors(invalid)))
+
+    def test_reroute_provenance_rejects_empty_scope_data(self) -> None:
+        validator = _validator()
+        invalid = _reroute_provenance("reroute.hot_branch").to_dict()
+        invalid["scope_data"] = {}
+
+        self.assertTrue(list(validator.iter_errors(invalid)))
+
+    def test_reroute_provenance_rejects_empty_net_and_pin_scope(self) -> None:
+        validator = _validator()
+        invalid = _reroute_provenance("reroute.hot_branch").to_dict()
+        invalid["scope_data"]["net_names"] = []
+        invalid["scope_data"]["pin_names"] = []
+
+        self.assertTrue(list(validator.iter_errors(invalid)))
+
+    def test_reroute_provenance_requires_source_path_indexes(self) -> None:
+        validator = _validator()
+        invalid = _reroute_provenance("reroute.hot_branch").to_dict()
+        del invalid["scope_data"]["source_path_indexes"]
+
+        self.assertTrue(list(validator.iter_errors(invalid)))
+
+    def test_reroute_provenance_requires_reason_tags(self) -> None:
+        validator = _validator()
+        invalid = _reroute_provenance("reroute.hot_branch").to_dict()
+        del invalid["scope_data"]["reason_tags"]
 
         self.assertTrue(list(validator.iter_errors(invalid)))
 
@@ -59,6 +98,44 @@ def _physopt_provenance() -> RecipeProvenance:
             "directive": "RuntimeOptimized",
             "options": ["-directive", "RuntimeOptimized"],
             "timeout_sec": 180,
+        },
+    )
+
+
+def _reroute_provenance(action_id: str) -> RecipeProvenance:
+    return RecipeProvenance(
+        candidate_id=f"0002_{action_id.replace('.', '-')}",
+        iteration=2,
+        action_id=action_id,
+        preset_ref=action_id,
+        action_params={
+            "max_nets": 8,
+            "max_pins": 8,
+            "route_mode": "targeted",
+            "route_directive": "Default",
+            "timeout_sec": 240,
+        },
+        scratch_checkpoint_path=Path("scratch_2.dcp"),
+        mutation_status=RecipeMutationStatus.MUTATED_SCRATCH,
+        recipe_name="selective_reroute",
+        recipe_version="p5-seam3",
+        scope_kind=RecipeScopeKind.SELECTIVE_REROUTE,
+        scope_data={
+            "recipe": "selective_reroute",
+            "recipe_version": "p5-seam3",
+            "preset_ref": action_id,
+            "route_mode": "targeted",
+            "route_directive": "Default",
+            "timeout_sec": 240,
+            "max_nets": 8,
+            "max_pins": 8,
+            "max_subpaths": 4 if action_id == "reroute.shared_subpath" else None,
+            "net_names": ["top/net_a", "top/net_b"],
+            "pin_names": [],
+            "source_path_indexes": [1, 2],
+            "branch_indexes": {"1": [0], "2": [1]},
+            "reason_tags": ["targeted_net_scope"],
+            "route_steps": ["unroute_selected_scope", "route_selected_scope"],
         },
     )
 
