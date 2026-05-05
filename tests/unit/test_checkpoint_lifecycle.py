@@ -451,6 +451,30 @@ class CheckpointLifecycleTests(unittest.TestCase):
         self.assertEqual(lifecycle.rapidwright.role, EngineRole.CLEAN_BEST)
         self.assertIsNone(lifecycle.current_candidate)
 
+    def test_external_saved_candidate_from_vivado_is_unsupported(self) -> None:
+        lifecycle = CheckpointLifecycle(checkpoint_manager=self.manager)
+        session = RecordingSession()
+        rw_worker = RecordingRwWorker()
+        lifecycle.load_initial_working_best(vivado_session=session, rw_worker=rw_worker)
+        lifecycle.mark_vivado_dirty(candidate_id="candidate-external", reason="future")
+        candidate = self.manager.scratch_path(31)
+        candidate.parent.mkdir(parents=True, exist_ok=True)
+        candidate.write_text("candidate", encoding="utf-8")
+
+        with self.assertRaisesRegex(CheckpointLifecycleError, "current Vivado design"):
+            lifecycle.record_saved_candidate(
+                candidate_id="candidate-external",
+                candidate_path=candidate,
+                source_engine=EngineName.VIVADO,
+                output_source=CandidateOutputSource.EXTERNAL_DCP,
+            )
+
+        self.assertIsNone(lifecycle.current_candidate)
+        self.assertFalse(
+            lifecycle.current_vivado_candidate_valid(candidate_id="candidate-external")
+        )
+        self.assertEqual(lifecycle.vivado.role, EngineRole.DIRTY_CANDIDATE)
+
 
 if __name__ == "__main__":
     unittest.main()

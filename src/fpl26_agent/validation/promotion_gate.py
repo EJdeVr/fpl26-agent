@@ -40,6 +40,10 @@ class RejectionCleanupError(RuntimeError):
     pass
 
 
+class PromotionPersistenceError(RuntimeError):
+    pass
+
+
 class PromotionVivadoSession(Protocol):
     def open_checkpoint(self, dcp_path: str | Path) -> object:
         ...
@@ -338,7 +342,13 @@ def run_promotion_gate(
         rollback_source=None,
         equivalence_result=equivalence_result,
     )
-    _persist(result, equivalence_result, candidate_store, regression_log)
+    try:
+        _persist(result, equivalence_result, candidate_store, regression_log)
+    except Exception as exc:
+        raise PromotionPersistenceError(
+            "Candidate was promoted but artifact persistence failed; "
+            "official_output.dcp and tool lifecycle state remain on the promoted design"
+        ) from exc
     return PromotionGateResult(candidate_result=result, equivalence_result=equivalence_result)
 
 

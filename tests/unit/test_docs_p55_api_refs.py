@@ -33,6 +33,18 @@ class P55ApiRefDocsTests(unittest.TestCase):
         self.assertIn("P5.5+ lifecycle-proven flow", text)
         self.assertIn("must fall back to path-based reopen", text)
 
+    def test_interface_inventory_does_not_claim_physopt_always_reopens_candidate(self) -> None:
+        text = (
+            repo_root()
+            / "docs"
+            / "codex"
+            / "interface_inventory.md"
+        ).read_text(encoding="utf-8")
+
+        self.assertNotIn("before the promotion gate opens the candidate", text)
+        self.assertIn("In path-based fallback, the promotion gate opens", text)
+        self.assertIn("P5.5 lifecycle-proven path", text)
+
 
 if __name__ == "__main__":
     unittest.main()

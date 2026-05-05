@@ -411,6 +411,10 @@ class CheckpointLifecycle:
                 "RapidWright-current saved candidates are reserved for later "
                 "phases and unsupported in P5.5"
             )
+        if source_engine != EngineName.VIVADO or output_source != CandidateOutputSource.VIVADO_CURRENT:
+            raise CheckpointLifecycleError(
+                "P5.5 saved candidates must be sourced from the current Vivado design"
+            )
         generation_id = self._require_generation()
         state = self._state_for(source_engine)
         state.require_candidate(engine=source_engine, candidate_id=candidate_id)
@@ -752,6 +756,8 @@ class CheckpointLifecycle:
             return False
         return (
             self._current_candidate.source_engine == EngineName.VIVADO
+            and self._current_candidate.output_source
+            == CandidateOutputSource.VIVADO_CURRENT
             and self._vivado.role == EngineRole.SAVED_CANDIDATE
             and self._vivado.candidate_id == candidate_id
             and self._vivado.checkpoint == self._current_candidate.identity

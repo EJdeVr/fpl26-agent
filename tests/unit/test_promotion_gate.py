@@ -26,6 +26,7 @@ from fpl26_agent.validation.checkpoint_manager import (
 from fpl26_agent.validation.checkpoint_lifecycle import (
     CandidateOutputSource,
     CheckpointLifecycle,
+    CheckpointLifecycleError,
     EngineName,
     EngineRole,
     RecipeEngineContract,
@@ -39,6 +40,7 @@ from fpl26_agent.validation.promotion_gate import (
     EQUIVALENCE_ARTIFACT_MISSING,
     EQUIVALENCE_FAILED,
     PROMOTION_FAILED,
+    PromotionPersistenceError,
     RejectionCleanupError,
     SCRATCH_OPEN_FAILED,
     PromotionGateRequest,
@@ -174,6 +176,33 @@ class PromotionGateTests(unittest.TestCase):
         self.assertEqual(session.opened[-1], self.official.resolve())
         self.assertEqual(rw_worker.reloaded[-1], self.official.resolve())
 
+    def test_promoted_path_candidate_persistence_failure_raises_after_promotion(self) -> None:
+        scratch = self.manager.create_scratch(31)
+        scratch.path.write_text("candidate", encoding="utf-8")
+        session = FakePromotionSession(
+            fast_gate=_fast_gate(),
+            contest_after=_metrics(wns=-0.10, fmax=243.902439),
+            logical_content={
+                self.official.resolve(): "same_logical_netlist",
+                scratch.path.resolve(): "same_logical_netlist",
+            },
+        )
+
+        with self.assertRaisesRegex(
+            PromotionPersistenceError,
+            "promoted but artifact persistence failed",
+        ):
+            run_promotion_gate(
+                request=self._request(scratch.path),
+                vivado_session=session,
+                checkpoint_manager=self.manager,
+                rw_worker=FakeRwWorker(),
+                candidate_store=FailingCandidateStore(),
+            )
+
+        self.assertEqual(self.official.read_text(encoding="utf-8"), "candidate")
+        self.assertEqual(_candidate_records(self.artifact_root), [])
+
     def test_loaded_vivado_candidate_skips_scratch_open_and_promotes_without_vivado_reload(self) -> None:
         lifecycle = CheckpointLifecycle(checkpoint_manager=self.manager)
         session = FakePromotionSession(
@@ -230,6 +259,63 @@ class PromotionGateTests(unittest.TestCase):
         )
         self.assertEqual([call[0] for call in session.logical_edif_exports], [self.official.resolve()])
         self.assertEqual(len(session.current_logical_edif_exports), 1)
+
+    def test_loaded_candidate_persistence_failure_preserves_promoted_lifecycle_state(self) -> None:
+        lifecycle = CheckpointLifecycle(checkpoint_manager=self.manager)
+        session = FakePromotionSession(
+            fast_gate=_fast_gate(),
+            contest_after=_metrics(wns=-0.10, fmax=243.902439),
+            logical_content={
+                self.official.resolve(): "same_logical_netlist",
+            },
+            current_logical_content="same_logical_netlist",
+        )
+        rw_worker = FakeRwWorker()
+        lifecycle.load_initial_working_best(
+            vivado_session=session,
+            rw_worker=rw_worker,
+        )
+        cache = OfficialLogicalFingerprintCache()
+        cache.store(
+            identity=fingerprint_checkpoint(self.official),
+            fingerprint=build_logical_fingerprint(
+                vivado_session=session,
+                checkpoint_path=self.official,
+                artifact_dir=self.artifact_root / "equivalence" / "bench" / "run-001",
+                label="generation_0000_current_best_before",
+            ),
+        )
+        candidate_id = "candidate-loaded-persist-fails"
+        lifecycle.mark_vivado_dirty(candidate_id=candidate_id, reason="physopt")
+        scratch = self.manager.scratch_path(32).resolve()
+        scratch.parent.mkdir(parents=True, exist_ok=True)
+        scratch.write_text("candidate", encoding="utf-8")
+        lifecycle.record_saved_candidate(
+            candidate_id=candidate_id,
+            candidate_path=scratch,
+            source_engine=EngineName.VIVADO,
+            output_source=CandidateOutputSource.VIVADO_CURRENT,
+        )
+
+        with self.assertRaisesRegex(
+            PromotionPersistenceError,
+            "promoted but artifact persistence failed",
+        ):
+            run_promotion_gate(
+                request=self._request(scratch, candidate_id=candidate_id),
+                vivado_session=session,
+                checkpoint_manager=self.manager,
+                rw_worker=rw_worker,
+                official_fingerprint_cache=cache,
+                checkpoint_lifecycle=lifecycle,
+                candidate_store=FailingCandidateStore(),
+            )
+
+        self.assertEqual(self.official.read_text(encoding="utf-8"), "candidate")
+        self.assertEqual(lifecycle.generation_id, 1)
+        self.assertTrue(lifecycle.current_vivado_clean_best_valid())
+        self.assertEqual(lifecycle.feature_checkpoint_identity().path, self.official.resolve())
+        self.assertEqual(_candidate_records(self.artifact_root), [])
 
     def test_loaded_vivado_candidate_without_before_cache_rejects_fail_closed(self) -> None:
         lifecycle = CheckpointLifecycle(checkpoint_manager=self.manager)
@@ -450,6 +536,51 @@ class PromotionGateTests(unittest.TestCase):
                 RecipeEngineContract(reads_vivado_best=True, reads_rapidwright_best=True)
             )
         )
+        self.assertFalse(scratch.path.exists())
+
+    def test_lifecycle_without_valid_candidate_proof_falls_back_to_path_open(self) -> None:
+        lifecycle = CheckpointLifecycle(checkpoint_manager=self.manager)
+        session = FakePromotionSession(
+            fast_gate=_fast_gate(),
+            contest_after=_metrics(wns=-0.25, fmax=235.294118),
+        )
+        lifecycle.load_initial_working_best(
+            vivado_session=session,
+            rw_worker=FakeRwWorker(),
+        )
+        candidate_id = "candidate-invalid-proof"
+        lifecycle.mark_vivado_dirty(candidate_id=candidate_id, reason="external")
+        scratch = self.manager.create_scratch(30)
+        scratch.path.write_text("candidate", encoding="utf-8")
+        with self.assertRaisesRegex(CheckpointLifecycleError, "current Vivado design"):
+            lifecycle.record_saved_candidate(
+                candidate_id=candidate_id,
+                candidate_path=scratch.path,
+                source_engine=EngineName.VIVADO,
+                output_source=CandidateOutputSource.EXTERNAL_DCP,
+            )
+
+        gate_result = run_promotion_gate(
+            request=self._request(scratch.path, candidate_id=candidate_id),
+            vivado_session=session,
+            checkpoint_manager=self.manager,
+            rw_worker=FakeRwWorker(),
+            checkpoint_lifecycle=lifecycle,
+        )
+
+        self.assertEqual(
+            gate_result.candidate_result.rejection_reason,
+            "no_contest_fmax_gain",
+        )
+        self.assertEqual(
+            session.opened,
+            [
+                lifecycle.working_best_path(0),
+                scratch.path.resolve(),
+                self.official.resolve(),
+            ],
+        )
+        self.assertFalse(lifecycle.current_vivado_candidate_valid(candidate_id=candidate_id))
         self.assertFalse(scratch.path.exists())
 
     def test_official_cache_survives_equivalence_rejection_after_rollback(self) -> None:

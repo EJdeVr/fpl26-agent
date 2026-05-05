@@ -18,6 +18,7 @@ from fpl26_agent.metrics.hold_pulse import HoldPulseResult
 from fpl26_agent.metrics.route_status import FastGateResult
 from fpl26_agent.types import CandidateOutcome
 from fpl26_agent.validation.checkpoint_manager import fingerprint_checkpoint
+from fpl26_agent.validation.promotion_gate import PromotionPersistenceError
 
 
 WORK = repo_root() / "tests" / "integration" / "work" / "controller_phase5_physopt"
@@ -128,6 +129,38 @@ class Phase5PhysoptControllerTests(unittest.TestCase):
             session.events.index("physopt:physopt.runtime"),
         )
         self.assertTrue(list(result.equivalence_artifact_dir.glob("*.equivalence.json")))
+
+    def test_promoted_candidate_persistence_failure_stops_after_promotion(self) -> None:
+        session = Phase5FakeSession(
+            contest_metrics=[
+                _metrics(wns=-0.25, fmax=235.294118),
+                _metrics(wns=-0.10, fmax=243.902439),
+            ],
+        )
+        rw_worker = Phase5FakeRwWorker()
+
+        with self.assertRaisesRegex(
+            PromotionPersistenceError,
+            "promoted but artifact persistence failed",
+        ):
+            run_phase5_control_loop(
+                input_dcp=self.input_dcp,
+                output_dcp=self.output_dcp,
+                contest_clock="clk_fpl26contest",
+                config=self.config,
+                run_id="run-001",
+                max_iterations=1,
+                vivado_session_factory=lambda: session,
+                rw_worker_factory=lambda: rw_worker,
+                candidate_store_factory=FailingCandidateRecordStore,
+            )
+
+        self.assertEqual(self.output_dcp.read_text(encoding="utf-8"), "optimized:physopt.runtime")
+        self.assertEqual(
+            rw_worker.reloaded,
+            [(WORK / "scratch" / "working_best_0.dcp").resolve(), self.output_dcp.resolve()],
+        )
+        self.assertFalse(list((WORK / "artifacts" / "runs").glob("**/*.candidate.json")))
 
     def test_failed_physopt_scope_does_not_block_different_physopt_preset(self) -> None:
         session = Phase5FakeSession(
@@ -366,6 +399,11 @@ class Phase5FakeRwWorker:
 class FailingRecipeStore(CandidateStore):
     def write_recipe_provenance(self, provenance):
         raise RuntimeError("recipe provenance write failed")
+
+
+class FailingCandidateRecordStore(CandidateStore):
+    def write_candidate(self, result):
+        raise RuntimeError("candidate persistence failed")
 
 
 def worker_feature_fixture():
