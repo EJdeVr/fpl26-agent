@@ -18,7 +18,7 @@ Define the Vivado-side promotion gate that decides whether a candidate can repla
 - `report_drc`
 - `get_drc_violations`
 - `report_pulse_width`
-- `write_checkpoint`
+- `write_checkpoint` for candidate archival/save operations
 
 ## Recommended promotion sequence
 1. Establish the candidate design in Vivado:
@@ -28,7 +28,9 @@ Define the Vivado-side promotion gate that decides whether a candidate can repla
 3. Run route-status and DRC gate.
 4. Run hold and pulse-width gate.
 5. Run contest-clock setup timing extraction.
-6. If all gates pass and contest-clock score improves, `write_checkpoint` the promoted DCP.
+6. If all gates pass and contest-clock score improves, promote through the project checkpoint owner:
+   - Lifecycle-proven flow: `CheckpointLifecycle.promote_saved_candidate(...)` copies the already-saved candidate to `official_output.dcp`, verifies file identity, keeps Vivado resident on the promoted design, and reloads RapidWright if it missed the Vivado-side mutation.
+   - Path-based fallback: `CheckpointManager.promote(...)` owns the official overwrite and required engine reload/reconciliation.
 7. Log the acceptance reason or rejection reason.
 
 ## Minimum logged fields
@@ -58,6 +60,7 @@ Define the Vivado-side promotion gate that decides whether a candidate can repla
 - A candidate that improves generic WNS but hurts the contest clock should be rejected.
 - Promotion should be based on a freshly reopened candidate if there is any doubt about current in-memory state contamination.
 - Loaded-current signoff is allowed only with P5.5+ lifecycle proof that the current Vivado design is the saved candidate. Missing, stale, or incomplete proof must fall back to path-based reopen.
+- Vivado `write_checkpoint` may save a candidate DCP, but P5.5 official-output promotion is a checkpoint lifecycle/manager operation, not a direct Vivado-session write to the durable best path.
 
 ## Sources
 - AMD UG835, `report_timing_summary`, `report_route_status`, `report_drc`, `report_pulse_width`, `write_checkpoint`

@@ -7,6 +7,17 @@ Phase 5 activates only the cheap physical recipe family planned for this point i
 
 Use `AGENTS.md` and `docs/codex/invariants_checklist.md` for the durable rules. This brief adds only the Phase 5 scope, seams, interfaces, and stop conditions.
 
+## Resume Note After P5.5
+P5 seam 1 and seam 2 were implemented before the intermediary P5.5 checkpoint-lifecycle phase. If continuing P5 from seam 3, treat the older scratch/reload wording in this brief as superseded where it conflicts with `P5.5_dcp_load_optimization.md`:
+
+- The "Current-State Assumptions" and completed seam descriptions below are historical where they describe the repo before P5 seam 1, P5 seam 2, or P5.5; use current code and the latest handoffs for implemented physopt/lifecycle files.
+- The remaining original P5 implementation work starts at seam 3 selective reroute scope planning, followed by seam 4 selective reroute execution and seam 5 verification.
+- `official_output.dcp` remains the durable contest best, but tools may be on a lifecycle-proven working-best or saved candidate generation.
+- Low-level Vivado/RapidWright open/reload APIs remain literal; lifecycle/controller code decides when a call can be avoided.
+- Recipe execution should save an explicit candidate DCP for evidence/promotion, but should not assume every recipe starts by reopening a scratch copied from official.
+- Promotion must go through `CheckpointLifecycle.promote_saved_candidate(...)` or `CheckpointManager.promote(...)`, never direct recipe/session mutation of `official_output.dcp`.
+- Rejection cleanup reloads dirty/stale required engines according to lifecycle proof; it does not unconditionally reload both engines from official unless using the path-based fallback.
+
 ---
 
 ## Phase Objective
@@ -17,7 +28,7 @@ The end state should be:
 - `physopt.runtime` and `physopt.explore` executable through bounded Tcl/Python wrappers.
 - `reroute.hot_branch` and `reroute.shared_subpath` executable through bounded scope planning and Vivado route repair.
 - Every Phase 5 recipe declares `EXACT_LOGICAL_HASH` and is rejected if the logical EDIF hash changes.
-- Candidate execution still starts from `scratch_<iteration>.dcp`, validates through Vivado, and promotes only through `CheckpointManager` plus `run_promotion_gate(...)`.
+- Candidate execution uses the P5.5 lifecycle working-best/candidate flow when lifecycle proof is available, validates through Vivado, and promotes only through the promotion gate plus checkpoint lifecycle/manager primitives.
 - Recipe parameters and thresholds live in `configs/action_presets.yaml` or typed config, not hidden code.
 
 Timing gain is desired, but Phase 5 is not complete merely because a command ran. It is complete when cheap recipes can produce candidates that either promote or roll back with complete evidence.
@@ -138,7 +149,7 @@ Each recipe takes explicit inputs:
 
 - selected catalog entry or action ID plus params,
 - current `FeatureSnapshot`,
-- scratch checkpoint path already cloned from `official_output.dcp`,
+- explicit candidate checkpoint path managed by the controller/lifecycle path, with path-based fallback allowed to clone from `official_output.dcp`,
 - contest clock name,
 - config thresholds/presets,
 - the bounded Vivado session interface,
@@ -217,14 +228,14 @@ The controller should orchestrate recipes; it should not contain recipe logic.
 
 Required behavior:
 
-- initialize and reload official checkpoint as P4 does,
+- initialize the P5.5 working-best lifecycle state before P5 recipe selection,
 - select only executable Phase 5 actions,
-- create scratch before a recipe mutates state,
-- run the selected recipe on scratch,
-- save the mutated scratch before promotion gate,
+- create or reserve the explicit candidate path before a recipe mutates state,
+- run the selected recipe on the lifecycle-proven current design when available, or on an explicitly opened scratch in path-based fallback,
+- save the mutated candidate before promotion gate,
 - call `run_promotion_gate(...)`,
 - update current best only from a promoted `CandidateResult`,
-- reload/rebuild feature state after promotion before making another recipe decision,
+- rebuild feature state from lifecycle-proven clean best after promotion before making another recipe decision,
 - avoid retrying the exact same failed action preset/scope in the same run,
 - preserve `run_phase4_control_loop(...)` behavior or provide compatibility for existing P4 tests/tools.
 
@@ -237,8 +248,8 @@ P5 must reuse Phase 4 gate semantics:
 
 - Vivado fast gate and promotion gate remain authoritative.
 - No recipe bypasses hold, pulse-width, route-status, contest-clock gain, or equivalence checks.
-- Rejected candidates roll back through `CheckpointManager.rollback(...)` and delete scratch only after cleanup succeeds.
-- Promotion occurs only through `CheckpointManager.promote(...)`.
+- Rejected candidates restore through lifecycle dirty/stale cleanup or path-based `CheckpointManager.rollback(...)`, and delete scratch/candidate files only after cleanup succeeds.
+- Promotion occurs only through `CheckpointLifecycle.promote_saved_candidate(...)` or path-based `CheckpointManager.promote(...)`.
 - Physical-only equivalence uses the existing exact logical EDIF hash method.
 
 ---
@@ -252,9 +263,9 @@ Initial presets:
 
 Rules:
 
-- Run only on the scratch checkpoint opened in Vivado.
+- In the P5.5 optimized path, run on the lifecycle-proven current Vivado best and save the current design to the candidate path. Path-based fallback may still open an explicit scratch.
 - Use post-route `phys_opt_design` through `tcl/physopt_presets.tcl`.
-- Save the optimized design back to the same scratch DCP before promotion gate.
+- Save the optimized design to the explicit candidate DCP before promotion gate.
 - Use an explicit timeout from action params or typed config. `physopt.explore` must not inherit the current 300-second default Vivado command timeout while its configured estimated runtime is longer.
 - Do not use `-retime`, `-force_replication_on_nets`, clock optimization, or clock/tightened-clock flows in P5.
 - Any additional physopt option must be named in config/action presets and justified as physical-only before admission.
@@ -333,7 +344,7 @@ Inputs:
 
 - recipe base from Seam 1
 - `physopt.runtime` / `physopt.explore` action presets
-- scratch DCP created from official output
+- P5.5 lifecycle working-best/candidate state, with path-based scratch fallback when lifecycle proof is unavailable
 
 Outputs:
 
@@ -368,10 +379,10 @@ Acceptance checks:
 - `physopt.runtime` can execute end-to-end through fake integration and at least one bounded real-tool smoke when available
 - `physopt.explore` is callable deterministically or remains explicitly blocked with a reason
 - recipe output records exact directive/options used
-- recipe provenance artifact is written and schema-valid for every mutated scratch
+- recipe provenance artifact is written and schema-valid for every mutated candidate
 - recipe wrapper uses an explicit timeout that can cover the configured action runtime
 - logical hash equivalence is required before promotion
-- rejection reloads both engines from official output
+- rejection restores dirty/stale required engines and keeps path-based official reload fallback available
 
 Tests:
 
@@ -443,7 +454,7 @@ Stop conditions:
 Inputs:
 
 - reroute plan from Seam 3
-- scratch DCP created from official output
+- P5.5 lifecycle working-best/candidate state, with path-based scratch fallback when lifecycle proof is unavailable
 - bounded route Tcl wrapper
 
 Outputs:
@@ -560,8 +571,8 @@ Stop conditions:
 ### Integration
 - fake-session physopt candidate promote/reject paths
 - fake-session selective reroute candidate promote/reject paths
-- controller creates scratch before mutation and calls promotion gate after save
-- rejected candidates reload both engines from official output
+- controller creates or reserves the candidate path before mutation and calls promotion gate after save
+- rejected candidates restore only dirty/stale required engines, with path-based fallback still reloading official output
 - candidate/regression/equivalence artifacts are joined with a schema-valid recipe provenance artifact
 
 ### Golden And Negative
@@ -586,8 +597,8 @@ Phase 5 is complete when:
 - `tcl/physopt_presets.tcl` and `tcl/route_presets.tcl` expose bounded, parseable procedures.
 - Exactly the four P5 action IDs can be executable; future actions remain blocked.
 - Recipe parameters and route/physopt directives are config or action-preset driven.
-- At least one physopt recipe and one selective reroute recipe can run through scratch mutation, save, fast gate, promotion gate, exact-hash equivalence, and promote/rollback.
-- Rejections leave both engines on `official_output.dcp` and clean rejected scratch when rollback succeeds.
+- At least one physopt recipe and one selective reroute recipe can run through candidate mutation, save, fast gate, promotion gate, exact-hash equivalence, and promote/rollback.
+- Rejections leave required engines clean on the current best generation and clean rejected scratch/candidate files when rollback succeeds.
 - Candidate/regression/equivalence artifacts are joinable with recipe provenance artifacts that explain action params, recipe scope, gate verdicts, and equivalence evidence.
 - No online LLM, bandit/history policy, topology-changing recipe, detour movement, specialist wrapper, pblock, tightened-clock, or clock optimization behavior is introduced.
 
@@ -598,7 +609,7 @@ Review P5 diffs for:
 
 - P5 actions admitted before their recipe seam proves execution and tests
 - real recipes marked as `P4_SCAFFOLD` instead of a P5 executable recipe status
-- `official_output.dcp` copied outside `CheckpointManager`
+- `official_output.dcp` copied outside `CheckpointLifecycle` or `CheckpointManager`
 - recipe code running promotion/equivalence directly
 - Tcl wrappers accepting arbitrary command strings
 - physopt presets that can change logical topology

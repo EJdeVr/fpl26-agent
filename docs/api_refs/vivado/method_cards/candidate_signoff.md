@@ -22,7 +22,7 @@ This is the last step before replacing the current best checkpoint.
 | `candidate_dcp` | `path` | yes | verified | Default path-based signoff reopens this DCP in a clean Vivado state. P5.5+ may skip the reopen only when lifecycle state proves the current Vivado design is the saved candidate for this path. |
 | `lifecycle_current_candidate_proof` | `state evidence` | no | project-derived | Required for loaded-current signoff. If proof is missing, stale, or incomplete, fall back to reopening `candidate_dcp`. |
 | `contest_clock_name` | `string` | yes | verified | Original scoring clock/period must be restored. |
-| `promoted_dcp_path` | `path` | yes | verified | Written only when all gates pass. |
+| `promoted_dcp_path` | `path` | yes | verified | Durable best path written only by the project checkpoint owner after all gates pass. |
 
 ### Outputs
 | Field | Type | Status | Parse stability | Notes |
@@ -34,7 +34,7 @@ This is the last step before replacing the current best checkpoint.
 | `pulse_width_ok` | `bool` | verified | report-derived | Report parsing should remain narrow. |
 | `contest_slack_ns` | `double` | verified | property | From contest-clock timing path. |
 | `contest_fmax_mhz` | `double` | project-derived | derived | Use contest metric formula. |
-| `promoted_checkpoint` | `file` | verified | file | From `write_checkpoint`. |
+| `promoted_checkpoint` | `file` | verified | file | From `CheckpointLifecycle.promote_saved_candidate(...)` or `CheckpointManager.promote(...)`; candidate archival may have used `write_checkpoint` earlier. |
 
 ### Primitive contracts
 | Primitive | Arguments | Returns | Status | Side effects |
@@ -44,7 +44,7 @@ This is the last step before replacing the current best checkpoint.
 | `report_timing_summary` | setup/hold report args | `report_text` or `file` | verified | `read_only`/`writes_files` |
 | `report_timing` | scoped timing args | `report_text` or `file` | verified | `read_only`/`writes_files` |
 | `report_pulse_width` | optional report args | `report_text` or `file` | verified | `read_only`/`writes_files` |
-| `write_checkpoint` | `<path>` | `file` | verified | `writes_files` |
+| `write_checkpoint` | `<path>` | `file` | verified | `writes_files`; use for candidate archival/save operations, not direct official-output promotion in P5.5 |
 
 ## Input state
 - Path-based default: candidate DCP reopened in a clean Vivado session state.
@@ -53,7 +53,7 @@ This is the last step before replacing the current best checkpoint.
 
 ## Output
 - Pass/fail decision
-- Optional promoted DCP
+- Optional promoted DCP written by the checkpoint lifecycle/manager promotion primitive
 - Rejection log
 
 ## Machine-readable parsing notes
@@ -64,7 +64,7 @@ This is the last step before replacing the current best checkpoint.
 - Loaded-current signoff was attempted without lifecycle proof that the current design is the saved candidate.
 - Temporary constraints or clock tightening remain active.
 - Report parse fails or returns inconclusive hold/pulse-width status.
-- Checkpoint write fails after a passing decision.
+- Checkpoint promotion/copy/reload fails after a passing decision.
 
 ## Caveats
 - Reopening the candidate before signoff is the safe default.
@@ -80,7 +80,9 @@ set route_errors [report_route_status -boolean_check ERRORS_IN_ROUTES]
 set route_ok [expr {$placed_fully && $routed_fully && !$partially_routed && !$route_errors}]
 set drc_count [llength [get_drc_violations]]
 if {$drc_count == 0} {
-    write_checkpoint promoted_best.dcp
+    # Return a passing decision to the Python gate. The project checkpoint
+    # lifecycle/manager owns durable-best promotion after all gates pass.
+    set decision promote
 }
 ```
 

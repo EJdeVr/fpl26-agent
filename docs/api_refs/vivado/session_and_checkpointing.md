@@ -1,7 +1,7 @@
 # Session and Checkpointing
 
 ## Purpose
-Keep a persistent Vivado process alive, load routed checkpoints, recover from failed edits, and write candidate or promoted DCPs without losing the implementation context.
+Keep a persistent Vivado process alive, load routed checkpoints, recover from failed edits, write candidate DCPs, and coordinate promoted bests without losing the implementation context.
 
 ## Verified commands and objects
 - `open_checkpoint <file.dcp>`
@@ -34,7 +34,7 @@ Keep a persistent Vivado process alive, load routed checkpoints, recover from fa
 - Baseline load: `open_checkpoint`
 - Scratch intake from RapidWright: `close_design`, `open_checkpoint scratch.dcp`
 - Candidate archival: `write_checkpoint candidate_00017.dcp`
-- Official promotion: `write_checkpoint best_current.dcp`
+- Official promotion: `CheckpointLifecycle.promote_saved_candidate(...)` for lifecycle-proven candidates, or `CheckpointManager.promote(...)` for path-based fallback. These project primitives own `official_output.dcp` mutation, identity verification, and engine reload/reconciliation.
 - Logical equivalence evidence: close any open design, `open_checkpoint candidate_or_best.dcp`, then `write_edif -force -security_mode all evidence.edn` so the caller can hash logical netlist content rather than checkpoint bytes.
 - Lifecycle-proven current-design logical evidence: confirm `current_design` is non-empty, then `write_edif -force -security_mode all evidence.edn`; do not use this pattern without higher-level state proof.
 
