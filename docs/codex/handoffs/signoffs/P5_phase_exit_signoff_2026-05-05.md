@@ -8,12 +8,13 @@ Updated: 2026-05-05
 - Every P5 recipe declares `EXACT_LOGICAL_HASH` and must pass Vivado fast gate, contest-clock gain, exact logical-hash equivalence, and promotion gate checks before promotion.
 - Candidate execution uses the P5.5 lifecycle working-best/candidate path when proof is valid, with path-based fallback still available in the promotion gate.
 - `official_output.dcp` remains the durable contest-facing best and is updated only through lifecycle or checkpoint-manager promotion primitives.
+- Post-exit QA fix `cf1830a` is included in this signoff state: selective-reroute Tcl exact-filters candidate lookups by `get_property NAME`, and failed planning provenance no longer fabricates source path evidence.
 
 ## Implemented Recipe Families
 - `physopt.runtime` runs bounded post-route `phys_opt_design -directive RuntimeOptimized`.
 - `physopt.explore` runs bounded post-route `phys_opt_design -directive Explore`.
-- `reroute.hot_branch` plans a bounded net scope from fresh structured contest critical-path evidence and runs targeted selected-scope unroute/reroute.
-- `reroute.shared_subpath` plans bounded repeated-net scope from top contest paths and runs the same targeted selected-scope route helper.
+- `reroute.hot_branch` plans a bounded net scope from fresh structured contest critical-path evidence and runs targeted selected-scope unroute/reroute after exact-name object filtering.
+- `reroute.shared_subpath` plans bounded repeated-net scope from top contest paths and runs the same targeted selected-scope route helper after exact-name object filtering.
 
 ## Boundaries Held
 - No online LLM, OpenRouter client, policy schema, bandit/history policy, benchmark-specific policy branch, topology-changing certificate, Java edit-service expansion, clustered replication, detour movement, pblock, tightened-clock, specialist clock optimization, or `clockopt.once` admission was introduced.
@@ -25,12 +26,17 @@ Updated: 2026-05-05
 - P5 recipe provenance is schema-backed by `schemas/recipe_provenance.schema.json` and written append-only through `CandidateStore`.
 - Candidate, equivalence, regression, and recipe provenance artifacts are joinable by `candidate_id`.
 - Reroute provenance records route mode, directive, timeout, net/pin names, source path indexes, branch indexes, reason tags, and stable scope digest.
+- Mutated reroute provenance remains strict about concrete scope and source evidence; failed planning provenance may truthfully record empty net/pin/source evidence with a stable failure reason.
 - Same-run failed-attempt suppression uses `(action_id, normalized_params, scope_digest)`, not action ID alone.
 
 ## Verification Evidence
-- Unit discovery passed: 276 passed.
-- Golden discovery passed: 36 passed.
-- Integration discovery passed: 32 passed, 9 skipped.
+- Seam 5 full discovery at `5ea408e` passed: unit discovery `276 passed`, golden discovery `36 passed`, and integration discovery `32 passed, 9 skipped`.
+- Post-exit QA fix `cf1830a` changed route Tcl, selective-reroute provenance code/schema, tests, Vivado API refs, and repo-memory docs.
+- Focused current-HEAD regression after `cf1830a` passed:
+  - `python -m pytest -p no:cacheprovider tests/unit/test_tcl_contracts.py tests/unit/test_vivado_session.py` -> `38 passed`
+  - `python -m pytest -p no:cacheprovider tests/unit/test_selective_reroute.py tests/golden/test_recipe_provenance_schema.py` -> `24 passed`
+  - `python -m pytest -p no:cacheprovider tests/unit/test_tcl_contracts.py tests/unit/test_vivado_session.py tests/unit/test_selective_reroute.py tests/golden/test_recipe_provenance_schema.py tests/integration/test_controller_phase5_physopt.py` -> `74 passed`
+- Full unit/golden/integration discovery was not rerun after `cf1830a`; the current deterministic evidence is seam5 full discovery plus the focused current-HEAD QA regression above.
 - Opt-in real Vivado tests skipped cleanly because the required real-tool environment variables were not set.
 
 ## Real-Tool Status
@@ -43,8 +49,9 @@ Updated: 2026-05-05
 ## Remaining Risks
 - Live Vivado behavior for selected-scope reroute and physopt mutation remains environment-dependent evidence, not proven by the skipped smokes.
 - Pin-scoped reroute is supported by the Tcl/session contract, but current planning emits net scopes from contest paths.
+- Full unit/golden/integration discovery has not been rerun after the post-exit QA fix; focused regression covered the changed Tcl/schema/reroute/controller-facing boundaries.
 - Future non-default route directives and specialist wrappers remain phase-owned and must not be enabled without a later reviewed phase.
 
 ## Exit Decision
-- Phase 5 implementation and deterministic verification are complete.
-- Phase 5 is ready for human phase-exit review, with the skipped real-tool smoke limitation called out explicitly.
+- Phase 5 implementation and focused deterministic verification are current through `cf1830a`.
+- Phase 5 is ready for human phase-exit review, with the skipped real-tool smoke limitation and post-QA focused-regression limitation called out explicitly.
