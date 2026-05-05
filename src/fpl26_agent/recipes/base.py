@@ -41,6 +41,7 @@ class RecipeExecutionRequest:
     contest_clock: str
     vivado_session: object
     critical_paths: tuple[object, ...] = ()
+    open_checkpoint_before_execution: bool = True
 
     @property
     def action_id(self) -> str:

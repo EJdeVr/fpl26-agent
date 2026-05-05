@@ -18,6 +18,7 @@ from fpl26_agent.types import (
     EquivalenceResult,
 )
 from fpl26_agent.validation.checkpoint_manager import CheckpointManager
+from fpl26_agent.validation.checkpoint_lifecycle import CheckpointLifecycle
 from fpl26_agent.validation.equivalence import (
     OfficialLogicalFingerprintCache,
     evaluate_equivalence,
@@ -56,6 +57,12 @@ class PromotionVivadoSession(Protocol):
     ) -> object:
         ...
 
+    def write_logical_edif_current(
+        self,
+        edif_path: str | Path,
+    ) -> object:
+        ...
+
 
 @dataclass(frozen=True)
 class PromotionGateRequest:
@@ -87,37 +94,46 @@ def run_promotion_gate(
     candidate_store: CandidateStore | None = None,
     regression_log: RegressionLog | None = None,
     official_fingerprint_cache: OfficialLogicalFingerprintCache | None = None,
+    checkpoint_lifecycle: CheckpointLifecycle | None = None,
 ) -> PromotionGateResult:
     """Validate and either promote or roll back a scratch candidate."""
 
     scratch = Path(request.scratch_checkpoint).resolve()
     best = Path(request.current_best_checkpoint).resolve()
     official = checkpoint_manager.official_output
+    lifecycle_candidate_loaded = _lifecycle_proves_loaded_candidate(
+        checkpoint_lifecycle=checkpoint_lifecycle,
+        candidate_id=request.candidate_id,
+        scratch=scratch,
+    )
 
-    try:
-        vivado_session.open_checkpoint(scratch)
-    except Exception as exc:
-        result = _reject_after_scratch(
-            request=request,
-            checkpoint_manager=checkpoint_manager,
-            vivado_session=vivado_session,
-            rw_worker=rw_worker,
-            scratch=scratch,
-            official=official,
-            contest_after=request.current_best_metrics,
-            delta_fmax_mhz=0.0,
-            delta_wns_ns=0.0,
-            fast_gate=_failed_fast_gate(SCRATCH_OPEN_FAILED, exc),
-            rejection_reason=SCRATCH_OPEN_FAILED,
-            equivalence_result=None,
-        )
-        _persist(
-            result.candidate_result,
-            result.equivalence_result,
-            candidate_store,
-            regression_log,
-        )
-        return result
+    if not lifecycle_candidate_loaded:
+        try:
+            vivado_session.open_checkpoint(scratch)
+        except Exception as exc:
+            result = _reject_after_scratch(
+                request=request,
+                checkpoint_manager=checkpoint_manager,
+                vivado_session=vivado_session,
+                rw_worker=rw_worker,
+                scratch=scratch,
+                official=official,
+                contest_after=request.current_best_metrics,
+                delta_fmax_mhz=0.0,
+                delta_wns_ns=0.0,
+                fast_gate=_failed_fast_gate(SCRATCH_OPEN_FAILED, exc),
+                rejection_reason=SCRATCH_OPEN_FAILED,
+                equivalence_result=None,
+                checkpoint_lifecycle=None,
+                use_lifecycle_cleanup=False,
+            )
+            _persist(
+                result.candidate_result,
+                result.equivalence_result,
+                candidate_store,
+                regression_log,
+            )
+            return result
 
     fast_decision = _fast_gate_decision(request, vivado_session)
     if not fast_decision.ok:
@@ -134,6 +150,8 @@ def run_promotion_gate(
             fast_gate=fast_decision.fast_gate,
             rejection_reason=fast_decision.rejection_reason,
             equivalence_result=None,
+            checkpoint_lifecycle=checkpoint_lifecycle,
+            use_lifecycle_cleanup=lifecycle_candidate_loaded,
         )
         _persist(
             result.candidate_result,
@@ -163,6 +181,8 @@ def run_promotion_gate(
             fast_gate=fast_decision.fast_gate,
             rejection_reason=fast_decision.rejection_reason or "contest_clock_query_failed",
             equivalence_result=None,
+            checkpoint_lifecycle=checkpoint_lifecycle,
+            use_lifecycle_cleanup=lifecycle_candidate_loaded,
         )
         _persist(
             result.candidate_result,
@@ -186,6 +206,8 @@ def run_promotion_gate(
             fast_gate=fast_decision.fast_gate,
             rejection_reason=metric_delta.rejection_reason,
             equivalence_result=None,
+            checkpoint_lifecycle=checkpoint_lifecycle,
+            use_lifecycle_cleanup=lifecycle_candidate_loaded,
         )
         _persist(
             result.candidate_result,
@@ -206,6 +228,7 @@ def run_promotion_gate(
             after_checkpoint=scratch,
             vivado_session=vivado_session,
             official_fingerprint_cache=official_fingerprint_cache,
+            after_checkpoint_is_current_design=lifecycle_candidate_loaded,
         )
     except Exception:
         _cleanup_rejected_scratch(
@@ -213,6 +236,9 @@ def run_promotion_gate(
             vivado_session=vivado_session,
             rw_worker=rw_worker,
             scratch=scratch,
+            candidate_id=request.candidate_id,
+            checkpoint_lifecycle=checkpoint_lifecycle,
+            use_lifecycle_cleanup=lifecycle_candidate_loaded,
         )
         raise
 
@@ -231,6 +257,8 @@ def run_promotion_gate(
             fast_gate=fast_decision.fast_gate,
             rejection_reason=equivalence_rejection,
             equivalence_result=equivalence_result,
+            checkpoint_lifecycle=checkpoint_lifecycle,
+            use_lifecycle_cleanup=lifecycle_candidate_loaded,
         )
         _persist(
             result.candidate_result,
@@ -241,7 +269,13 @@ def run_promotion_gate(
         return result
 
     try:
-        checkpoint_manager.promote(scratch, vivado_session, rw_worker)
+        if lifecycle_candidate_loaded and checkpoint_lifecycle is not None:
+            checkpoint_lifecycle.promote_saved_candidate(
+                candidate_id=request.candidate_id,
+                rw_worker=rw_worker,
+            )
+        else:
+            checkpoint_manager.promote(scratch, vivado_session, rw_worker)
     except Exception:
         result = _reject_after_scratch(
             request=request,
@@ -256,6 +290,8 @@ def run_promotion_gate(
             fast_gate=fast_decision.fast_gate,
             rejection_reason=PROMOTION_FAILED,
             equivalence_result=equivalence_result,
+            checkpoint_lifecycle=checkpoint_lifecycle,
+            use_lifecycle_cleanup=lifecycle_candidate_loaded,
         )
         _persist(
             result.candidate_result,
@@ -305,6 +341,24 @@ def _fast_gate_decision(
     )
 
 
+def _lifecycle_proves_loaded_candidate(
+    *,
+    checkpoint_lifecycle: CheckpointLifecycle | None,
+    candidate_id: str,
+    scratch: Path,
+) -> bool:
+    if checkpoint_lifecycle is None:
+        return False
+    candidate = checkpoint_lifecycle.current_candidate
+    return (
+        candidate is not None
+        and candidate.path == scratch
+        and checkpoint_lifecycle.current_vivado_candidate_valid(
+            candidate_id=candidate_id
+        )
+    )
+
+
 def _reject_after_scratch(
     *,
     request: PromotionGateRequest,
@@ -319,12 +373,17 @@ def _reject_after_scratch(
     fast_gate: FastGateResult,
     rejection_reason: str | None,
     equivalence_result: EquivalenceResult | None,
+    checkpoint_lifecycle: CheckpointLifecycle | None,
+    use_lifecycle_cleanup: bool,
 ) -> PromotionGateResult:
     rollback_source = _cleanup_rejected_scratch(
         checkpoint_manager=checkpoint_manager,
         vivado_session=vivado_session,
         rw_worker=rw_worker,
         scratch=scratch,
+        candidate_id=request.candidate_id,
+        checkpoint_lifecycle=checkpoint_lifecycle,
+        use_lifecycle_cleanup=use_lifecycle_cleanup,
     )
     result = _candidate_result(
         request=request,
@@ -407,7 +466,29 @@ def _cleanup_rejected_scratch(
     vivado_session: PromotionVivadoSession,
     rw_worker,
     scratch: Path,
+    candidate_id: str | None = None,
+    checkpoint_lifecycle: CheckpointLifecycle | None = None,
+    use_lifecycle_cleanup: bool = False,
 ) -> str:
+    if use_lifecycle_cleanup and checkpoint_lifecycle is not None:
+        try:
+            if candidate_id is None:
+                raise RejectionCleanupError("Lifecycle cleanup requires a candidate id")
+            checkpoint_lifecycle.mark_candidate_rejected(candidate_id=candidate_id)
+            checkpoint_lifecycle.restore_after_rejection(
+                vivado_session=vivado_session,
+                rw_worker=rw_worker,
+            )
+        except Exception as exc:
+            try:
+                checkpoint_manager.discard_scratch(scratch)
+            finally:
+                raise RejectionCleanupError(
+                    "Rejected candidate cleanup failed while restoring lifecycle state"
+                ) from exc
+        checkpoint_manager.discard_scratch(scratch)
+        return str(checkpoint_manager.official_output)
+
     try:
         provenance = checkpoint_manager.rollback(vivado_session, rw_worker)
     except Exception as exc:

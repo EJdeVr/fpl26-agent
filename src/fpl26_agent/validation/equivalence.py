@@ -29,6 +29,14 @@ class LogicalEdifExporter(Protocol):
         ...
 
 
+class CurrentLogicalEdifExporter(LogicalEdifExporter, Protocol):
+    def write_logical_edif_current(
+        self,
+        edif_path: str | Path,
+    ) -> object:
+        ...
+
+
 @dataclass(frozen=True)
 class EquivalencePlaceholderResult:
     required: bool
@@ -218,6 +226,7 @@ def evaluate_equivalence(
     vivado_session: LogicalEdifExporter | None = None,
     certificate_path: str | Path | None = None,
     official_fingerprint_cache: OfficialLogicalFingerprintCache | None = None,
+    after_checkpoint_is_current_design: bool = False,
 ) -> EquivalenceResult:
     if mode == EquivalenceMode.NOT_RUN:
         return EquivalenceResult.not_required(
@@ -254,6 +263,7 @@ def evaluate_equivalence(
             iteration=iteration,
             action_id=action_id,
             official_fingerprint_cache=official_fingerprint_cache,
+            after_checkpoint_is_current_design=after_checkpoint_is_current_design,
         )
     if mode == EquivalenceMode.RECIPE_CERTIFICATE:
         return validate_recipe_certificate_fail_closed(
@@ -289,6 +299,7 @@ def compare_exact_logical_hash(
     iteration: int,
     action_id: str,
     official_fingerprint_cache: OfficialLogicalFingerprintCache | None = None,
+    after_checkpoint_is_current_design: bool = False,
 ) -> EquivalenceResult:
     evidence_dir = Path(artifact_dir)
     evidence_dir.mkdir(parents=True, exist_ok=True)
@@ -348,12 +359,20 @@ def compare_exact_logical_hash(
                     identity=lookup.identity,
                     fingerprint=before,
                 )
-        after = build_logical_fingerprint(
-            vivado_session=vivado_session,
-            checkpoint_path=after_checkpoint,
-            artifact_dir=evidence_dir,
-            label=after_label,
-        )
+        if after_checkpoint_is_current_design:
+            after = build_current_design_logical_fingerprint(
+                vivado_session=vivado_session,
+                checkpoint_path=after_checkpoint,
+                artifact_dir=evidence_dir,
+                label=after_label,
+            )
+        else:
+            after = build_logical_fingerprint(
+                vivado_session=vivado_session,
+                checkpoint_path=after_checkpoint,
+                artifact_dir=evidence_dir,
+                label=after_label,
+            )
     except Exception as exc:
         write_json_atomic(
             artifact_path,
@@ -431,6 +450,47 @@ def build_logical_fingerprint(
     except Exception as exc:
         raise LogicalFingerprintError(
             f"Vivado logical EDIF export failed for {checkpoint_path}"
+        ) from exc
+    if not paths.source_edif_path.is_file():
+        raise LogicalFingerprintError(
+            f"Vivado did not create logical EDIF artifact {paths.source_edif_path}"
+        )
+    canonical = canonicalize_edif_text(
+        paths.source_edif_path.read_text(encoding="utf-8")
+    )
+    if not canonical:
+        raise LogicalFingerprintError(
+            f"Logical EDIF artifact {paths.source_edif_path} is empty"
+        )
+    paths.canonical_edif_path.write_text(canonical, encoding="utf-8", newline="\n")
+    digest = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+    return LogicalFingerprint(
+        checkpoint_path=Path(checkpoint_path),
+        fingerprint=f"logical-edif-sha256:{digest}",
+        method=LOGICAL_FINGERPRINT_METHOD,
+        source_edif_path=paths.source_edif_path,
+        canonical_edif_path=paths.canonical_edif_path,
+        canonical_byte_count=len(canonical.encode("utf-8")),
+        canonical_token_count=len(canonical.splitlines()),
+    )
+
+
+def build_current_design_logical_fingerprint(
+    *,
+    vivado_session: CurrentLogicalEdifExporter,
+    checkpoint_path: str | Path,
+    artifact_dir: str | Path,
+    label: str,
+) -> LogicalFingerprint:
+    evidence_dir = Path(artifact_dir)
+    evidence_dir.mkdir(parents=True, exist_ok=True)
+    paths = _fingerprint_artifact_paths(evidence_dir, label)
+    _remove_existing_fingerprint_artifacts(paths)
+    try:
+        vivado_session.write_logical_edif_current(paths.source_edif_path)
+    except Exception as exc:
+        raise LogicalFingerprintError(
+            "Vivado current-design logical EDIF export failed"
         ) from exc
     if not paths.source_edif_path.is_file():
         raise LogicalFingerprintError(

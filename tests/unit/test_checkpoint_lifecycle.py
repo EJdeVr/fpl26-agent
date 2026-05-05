@@ -52,6 +52,13 @@ class RecordingRwWorker:
         )()
 
 
+class FailingReloadRwWorker(RecordingRwWorker):
+    def reload_from(self, dcp_path: str | Path):
+        path = Path(dcp_path).resolve()
+        self.reloaded.append(path)
+        raise RuntimeError("rw reload failed")
+
+
 class CheckpointLifecycleTests(unittest.TestCase):
     def setUp(self) -> None:
         shutil.rmtree(WORK, ignore_errors=True)
@@ -215,6 +222,36 @@ class CheckpointLifecycleTests(unittest.TestCase):
         )
         with self.assertRaises(CheckpointLifecycleError):
             lifecycle.feature_checkpoint_identity()
+
+    def test_failed_promotion_reload_restores_official_and_lifecycle_candidate(self) -> None:
+        lifecycle = CheckpointLifecycle(checkpoint_manager=self.manager)
+        session = RecordingSession()
+        rw_worker = RecordingRwWorker()
+        lifecycle.load_initial_working_best(vivado_session=session, rw_worker=rw_worker)
+        lifecycle.mark_vivado_dirty(candidate_id="candidate-4", reason="physopt")
+        candidate = self.manager.scratch_path(4)
+        candidate.parent.mkdir(parents=True, exist_ok=True)
+        candidate.write_text("candidate", encoding="utf-8")
+        lifecycle.record_saved_candidate(
+            candidate_id="candidate-4",
+            candidate_path=candidate,
+            source_engine=EngineName.VIVADO,
+            output_source=CandidateOutputSource.VIVADO_CURRENT,
+        )
+
+        with self.assertRaisesRegex(CheckpointLifecycleError, "promotion failed"):
+            lifecycle.promote_saved_candidate(
+                candidate_id="candidate-4",
+                rw_worker=FailingReloadRwWorker(),
+            )
+
+        self.assertEqual(self.official.read_text(encoding="utf-8"), "input")
+        self.assertEqual(lifecycle.generation_id, 0)
+        self.assertTrue(lifecycle.current_vivado_candidate_valid(candidate_id="candidate-4"))
+        lifecycle.mark_candidate_rejected(candidate_id="candidate-4")
+        lifecycle.restore_after_rejection(vivado_session=session, rw_worker=rw_worker)
+        self.assertEqual(session.opened, [lifecycle.working_best_path(0), lifecycle.working_best_path(0)])
+        self.assertEqual(rw_worker.reloaded, [lifecycle.working_best_path(0)])
 
     def test_unknown_engine_state_blocks_action_selection(self) -> None:
         lifecycle = CheckpointLifecycle(checkpoint_manager=self.manager)

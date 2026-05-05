@@ -391,7 +391,14 @@ class CheckpointLifecycle:
         return candidate
 
     def mark_candidate_rejected(self, *, candidate_id: str) -> tuple[EngineName, ...]:
-        self._require_candidate(candidate_id)
+        if self._current_candidate is not None:
+            self._require_candidate(candidate_id)
+        elif not any(
+            state.role in {EngineRole.DIRTY_CANDIDATE, EngineRole.SAVED_CANDIDATE}
+            and state.candidate_id == candidate_id
+            for state in (self._vivado, self._rapidwright)
+        ):
+            raise CheckpointLifecycleError("No current candidate is recorded")
         stale_engines: list[EngineName] = []
         for engine, state in (
             (EngineName.VIVADO, self._vivado),
@@ -493,65 +500,104 @@ class CheckpointLifecycle:
             raise CheckpointLifecycleError(
                 f"{candidate.source_engine.value} is not on a saved candidate"
             )
-        copy_checkpoint(candidate.path, self.checkpoint_manager.official_output)
-        durable_identity = fingerprint_checkpoint(self.checkpoint_manager.official_output)
-        _require_same_checkpoint_bytes(
-            candidate.identity,
-            durable_identity,
-            context="candidate promotion copy",
-        )
+        official = self.checkpoint_manager.official_output
+        if not official.is_file():
+            raise FileNotFoundError(f"Official output not found: {official}")
+        backup = official.with_name(f".{official.name}.pre_promote_lifecycle")
+        previous_durable = self._durable_best
+        previous_vivado = self._vivado
+        previous_rapidwright = self._rapidwright
+        previous_candidate = self._current_candidate
+        copy_checkpoint(official, backup)
+        try:
+            copy_checkpoint(candidate.path, official)
+            durable_identity = fingerprint_checkpoint(official)
+            _require_same_checkpoint_bytes(
+                candidate.identity,
+                durable_identity,
+                context="candidate promotion copy",
+            )
 
-        new_generation = previous_generation + 1
-        self._generation_id = new_generation
-        self._durable_best = durable_identity
-        self._current_candidate = None
-        reloaded: list[EngineName] = []
+            new_generation = previous_generation + 1
+            self._generation_id = new_generation
+            self._durable_best = durable_identity
+            self._current_candidate = None
+            reloaded: list[EngineName] = []
 
-        self._set_state_for(
-            candidate.source_engine,
-            EngineState.clean_best(
-                generation_id=new_generation,
-                checkpoint=candidate.identity,
-            ),
-        )
-        other_engine = (
-            EngineName.RAPIDWRIGHT
-            if candidate.source_engine == EngineName.VIVADO
-            else EngineName.VIVADO
-        )
-        other_state = self._state_for(other_engine)
-        if other_state.role == EngineRole.CLEAN_BEST:
             self._set_state_for(
-                other_engine,
-                EngineState(
-                    role=EngineRole.STALE,
-                    generation_id=previous_generation,
-                    checkpoint=other_state.checkpoint,
-                    reason="missed_promoted_candidate",
+                candidate.source_engine,
+                EngineState.clean_best(
+                    generation_id=new_generation,
+                    checkpoint=candidate.identity,
                 ),
             )
-
-        if candidate.source_engine == EngineName.VIVADO and rw_worker is not None:
-            response = rw_worker.reload_from(self.checkpoint_manager.official_output)
-            rw_identity = identity_from_rw_response(response.result)
-            if rw_identity != durable_identity:
-                raise CheckpointLifecycleError(
-                    "RapidWright post-promotion identity mismatch: "
-                    f"expected {durable_identity.to_dict()}, got {rw_identity.to_dict()}"
-                )
-            self._rapidwright = EngineState.clean_best(
-                generation_id=new_generation,
-                checkpoint=rw_identity,
+            other_engine = (
+                EngineName.RAPIDWRIGHT
+                if candidate.source_engine == EngineName.VIVADO
+                else EngineName.VIVADO
             )
-            reloaded.append(EngineName.RAPIDWRIGHT)
+            other_state = self._state_for(other_engine)
+            if other_state.role == EngineRole.CLEAN_BEST:
+                self._set_state_for(
+                    other_engine,
+                    EngineState(
+                        role=EngineRole.STALE,
+                        generation_id=previous_generation,
+                        checkpoint=other_state.checkpoint,
+                        reason="missed_promoted_candidate",
+                    ),
+                )
 
-        return PromotionRecord(
-            previous_generation_id=previous_generation,
-            generation_id=new_generation,
-            candidate=candidate,
-            durable_best=durable_identity,
-            reloaded_engines=tuple(reloaded),
-        )
+            if candidate.source_engine == EngineName.VIVADO and rw_worker is not None:
+                response = rw_worker.reload_from(official)
+                rw_identity = identity_from_rw_response(response.result)
+                if rw_identity != durable_identity:
+                    raise CheckpointLifecycleError(
+                        "RapidWright post-promotion identity mismatch: "
+                        f"expected {durable_identity.to_dict()}, got {rw_identity.to_dict()}"
+                    )
+                self._rapidwright = EngineState.clean_best(
+                    generation_id=new_generation,
+                    checkpoint=rw_identity,
+                )
+                reloaded.append(EngineName.RAPIDWRIGHT)
+
+            return PromotionRecord(
+                previous_generation_id=previous_generation,
+                generation_id=new_generation,
+                candidate=candidate,
+                durable_best=durable_identity,
+                reloaded_engines=tuple(reloaded),
+            )
+        except Exception as exc:
+            restore_error: Exception | None = None
+            try:
+                copy_checkpoint(backup, official)
+            except Exception as restore_exc:
+                restore_error = restore_exc
+            if restore_error is None:
+                self._generation_id = previous_generation
+                self._durable_best = previous_durable
+                self._vivado = previous_vivado
+                self._rapidwright = previous_rapidwright
+                self._current_candidate = previous_candidate
+            else:
+                self._generation_id = previous_generation
+                self._durable_best = None
+                self._vivado = EngineState.unknown(reason="promotion_restore_failed")
+                self._rapidwright = EngineState.unknown(reason="promotion_restore_failed")
+                self._current_candidate = None
+                exc.add_note(
+                    f"Official output restore failed after lifecycle promotion error: {restore_error}"
+                )
+            raise CheckpointLifecycleError(
+                "Lifecycle promotion failed; official_output.dcp was restored "
+                "to the previous checkpoint"
+                if restore_error is None
+                else "Lifecycle promotion failed and official_output.dcp restore failed"
+            ) from exc
+        finally:
+            backup.unlink(missing_ok=True)
 
     def mark_engine_unknown(self, engine: EngineName, *, reason: str) -> None:
         self._set_state_for(engine, EngineState.unknown(reason=reason))

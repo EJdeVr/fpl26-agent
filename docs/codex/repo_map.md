@@ -96,7 +96,7 @@ The table below is the authoritative starting map for planned runtime files. “
 | `src/fpl26_agent/main.py` | CLI entry point | P1 | P1 | medium | no | planned present |
 | `src/fpl26_agent/config.py` | config load/validation helpers, including P3 `FeatureExtractionConfig` | P1 | P2, P3 | medium | config | planned present |
 | `src/fpl26_agent/types.py` | shared dataclasses/enums | P1 | P2, P3, P4 | high | schema/DTO | planned present |
-| `src/fpl26_agent/controller.py` | orchestration loop | P1 | P2, P4, P5, P6, P8, P9, P10 | high | multi-boundary | planned present; P4 seam 5 adds deterministic placeholder loop integration through ranking, scratch creation, promotion gate, and durable records |
+| `src/fpl26_agent/controller.py` | orchestration loop | P1 | P2, P4, P5, P5.5, P6, P8, P9, P10 | high | multi-boundary | planned present; P5.5 seam 2 optimizes the P5 physopt loop through lifecycle working-best load, current-design mutation, minimal reload cleanup, and loaded-best feature measurement while preserving P4 path-based behavior |
 | `src/fpl26_agent/sessions/vivado_session.py` | persistent Vivado wrapper | P1 | P4, P5, P5.5 | high | external-tool | planned present; P5.5 seam 1 adds bounded current-design logical EDIF export while keeping explicit checkpoint open/save literal |
 | `src/fpl26_agent/sessions/rw_worker_client.py` | Python client for RW worker | P2 | P3 | high | Python↔Java | planned present; P3 feature calls require Vivado contest critical-path evidence |
 | `src/fpl26_agent/sessions/llm_client.py` | OpenRouter client wrapper | P9 | P9 | high | external service/schema | planned absent |
@@ -117,8 +117,8 @@ The table below is the authoritative starting map for planned runtime files. “
 | `src/fpl26_agent/policy/llm_policy.py` | bounded LLM arbitration | P9 | P10 | high | schema/runtime LLM | planned absent |
 | `src/fpl26_agent/policy/action_catalog.py` | action catalog and gating | P4 | P5, P6, P7, P9, P10 | high | config/recipes | planned present; P4 seam 4 scaffold placeholder plus non-executable future entries |
 | `src/fpl26_agent/policy/action_ranker.py` | deterministic/ranker scoring | P4 | P5, P8, P9 | medium | no | planned present; P4 seam 4 side-effect-free ranker |
-| `src/fpl26_agent/recipes/base.py` | recipe interface | P5 | P5 | medium | no | planned present; P5 seam 1 internal recipe request/result/provenance interface |
-| `src/fpl26_agent/recipes/physopt_portfolio.py` | physopt wrappers | P5 | P5 | medium | Tcl/Vivado | planned present; P5 seam 2 bounded physopt runtime/explore wrapper |
+| `src/fpl26_agent/recipes/base.py` | recipe interface | P5 | P5, P5.5 | medium | no | planned present; P5.5 seam 2 adds an opt-in request flag for running recipes on an already-loaded design |
+| `src/fpl26_agent/recipes/physopt_portfolio.py` | physopt wrappers | P5 | P5, P5.5 | medium | Tcl/Vivado | planned present; P5.5 seam 2 can skip the scratch open and save the current Vivado design as candidate output |
 | `src/fpl26_agent/recipes/selective_reroute.py` | selective reroute recipe | P5 | P5 | high | Tcl/Vivado | planned absent |
 | `src/fpl26_agent/recipes/clustered_replication.py` | topology-changing replication | P6 | P6 | high | Python↔Java/equiv | planned absent |
 | `src/fpl26_agent/recipes/detour_local_move.py` | local movement recipe | P7 | P7 | high | Python↔Java/equiv | planned absent |
@@ -127,10 +127,10 @@ The table below is the authoritative starting map for planned runtime files. “
 | `src/fpl26_agent/recipes/tightened_clock_bootstrap.py` | tightened-clock bootstrap | P10 | P10 | high | Tcl/Vivado/constraints | planned absent |
 | `src/fpl26_agent/recipes/clock_opt.py` | specialist clock optimization wrapper | P10 | P10 | high | Tcl/Vivado | planned absent |
 | `src/fpl26_agent/validation/fast_gate.py` | quick reject gate | P4 | P4 | high | checkpoint/equiv | planned present; P4 seam 3 wraps Vivado fast-gate evidence into stable rejection reasons |
-| `src/fpl26_agent/validation/promotion_gate.py` | final promotion gate | P4 | P5, P6 | high | checkpoint/equiv | planned present; P4 seam 3 centralizes promote/reject/rollback decisions |
+| `src/fpl26_agent/validation/promotion_gate.py` | final promotion gate | P4 | P5, P5.5, P6 | high | checkpoint/equiv | planned present; P5.5 seam 2 accepts lifecycle proof to skip candidate reopen and reload only dirty/stale engines |
 | `src/fpl26_agent/validation/checkpoint_manager.py` | official/scratch ownership | P1 | P2, P4 | high | filesystem/tools | planned present |
-| `src/fpl26_agent/validation/checkpoint_lifecycle.py` | P5.5 generation and engine-state coordinator above checkpoint manager and tool sessions | P5.5 | P5.5, P6, P7 | high | checkpoint/tools | planned present; P5.5 seam 1 primitive only, controller integration deferred to seam 2 |
-| `src/fpl26_agent/validation/equivalence.py` | equivalence subsystem | P1 | P4, P5, P6, P7 | high | schema/validation | planned present; P4 seam 2 exact logical-hash engine |
+| `src/fpl26_agent/validation/checkpoint_lifecycle.py` | P5.5 generation and engine-state coordinator above checkpoint manager and tool sessions | P5.5 | P5.5, P6, P7 | high | checkpoint/tools | planned present; P5.5 seam 2 integrates P5 physopt and hardens loaded-candidate promotion restore |
+| `src/fpl26_agent/validation/equivalence.py` | equivalence subsystem | P1 | P4, P5, P5.5, P6, P7 | high | schema/validation | planned present; P5.5 seam 2 supports current-design after EDIF export for lifecycle-proven candidates with path fallback |
 | `src/fpl26_agent/history/action_history.py` | action-memory store | P8 | P8 | medium | no | planned absent |
 | `src/fpl26_agent/history/candidate_store.py` | candidate/result artifact store | P4 | P5, P6, P8 | medium | no | planned present; P4 candidate/equivalence JSON plus P5 append-only recipe provenance artifacts |
 | `src/fpl26_agent/history/regression_log.py` | regression/failure log | P4 | P8 | medium | no | planned present; P4 seam 1 compact JSONL records |

@@ -74,7 +74,8 @@ class PhysoptPortfolioRecipe:
 
         action_params = normalized.to_action_params()
         try:
-            request.vivado_session.open_checkpoint(request.scratch_checkpoint_path)
+            if request.open_checkpoint_before_execution:
+                request.vivado_session.open_checkpoint(request.scratch_checkpoint_path)
             request.vivado_session.run_physopt_preset(
                 preset_name=request.action_id,
                 directive=normalized.directive,

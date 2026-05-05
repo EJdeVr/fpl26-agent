@@ -68,6 +68,11 @@ class Phase5PhysoptControllerTests(unittest.TestCase):
         self.assertEqual(session.physopt_runs, [("physopt.runtime", "RuntimeOptimized", 180)])
         self.assertEqual(self.output_dcp.read_text(encoding="utf-8"), "input")
         self.assertFalse((WORK / "scratch" / "scratch_1.dcp").exists())
+        working = (WORK / "scratch" / "working_best_0.dcp").resolve()
+        self.assertEqual(session.opened, [working, working])
+        self.assertEqual(rw_worker.reloaded, [working])
+        self.assertEqual(session.logical_edif_exports, [])
+        self.assertEqual(len(session.current_logical_edif_exports), 1)
 
         provenance_files = list(result.run_artifact_dir.glob("*.recipe_provenance.json"))
         self.assertEqual(len(provenance_files), 1)
@@ -104,7 +109,14 @@ class Phase5PhysoptControllerTests(unittest.TestCase):
         self.assertTrue(candidate.promoted)
         self.assertEqual(result.current_best_metrics.fmax_mhz, 243.902439)
         self.assertEqual(self.output_dcp.read_text(encoding="utf-8"), "optimized:physopt.runtime")
-        self.assertEqual(rw_worker.reloaded[-1], self.output_dcp.resolve())
+        working = (WORK / "scratch" / "working_best_0.dcp").resolve()
+        self.assertEqual(session.opened, [working])
+        self.assertEqual(
+            rw_worker.reloaded,
+            [working, self.output_dcp.resolve()],
+        )
+        self.assertEqual(session.logical_edif_exports, [])
+        self.assertEqual(len(session.current_logical_edif_exports), 2)
         self.assertTrue(list(result.equivalence_artifact_dir.glob("*.equivalence.json")))
 
     def test_failed_physopt_scope_does_not_block_different_physopt_preset(self) -> None:
@@ -173,7 +185,7 @@ class Phase5PhysoptControllerTests(unittest.TestCase):
         self.assertEqual(result.recipe_provenance_artifact_paths, (expected,))
         self.assertTrue(expected.exists())
 
-    def test_provenance_write_failure_reloads_official_and_discards_scratch(self) -> None:
+    def test_provenance_write_failure_restores_vivado_working_best_and_discards_scratch(self) -> None:
         session = Phase5FakeSession(
             contest_metrics=[
                 _metrics(wns=-0.25, fmax=235.294118),
@@ -196,10 +208,11 @@ class Phase5PhysoptControllerTests(unittest.TestCase):
 
         self.assertEqual(self.output_dcp.read_text(encoding="utf-8"), "input")
         self.assertFalse((WORK / "scratch" / "scratch_1.dcp").exists())
-        self.assertEqual(session.opened[-1], self.output_dcp.resolve())
-        self.assertEqual(rw_worker.reloaded[-1], self.output_dcp.resolve())
+        working = (WORK / "scratch" / "working_best_0.dcp").resolve()
+        self.assertEqual(session.opened, [working, working])
+        self.assertEqual(rw_worker.reloaded, [working])
 
-    def test_pre_gate_cleanup_discards_scratch_when_rollback_fails(self) -> None:
+    def test_pre_gate_cleanup_does_not_reload_clean_rw_when_vivado_restore_succeeds(self) -> None:
         session = Phase5FakeSession(
             contest_metrics=[
                 _metrics(wns=-0.25, fmax=235.294118),
@@ -207,7 +220,7 @@ class Phase5PhysoptControllerTests(unittest.TestCase):
         )
         rw_worker = Phase5FakeRwWorker(fail_reload_after=1)
 
-        with self.assertRaisesRegex(RuntimeError, "rw rollback reload failed"):
+        with self.assertRaisesRegex(RuntimeError, "recipe provenance write failed"):
             run_phase5_control_loop(
                 input_dcp=self.input_dcp,
                 output_dcp=self.output_dcp,
@@ -222,7 +235,9 @@ class Phase5PhysoptControllerTests(unittest.TestCase):
 
         self.assertEqual(self.output_dcp.read_text(encoding="utf-8"), "input")
         self.assertFalse((WORK / "scratch" / "scratch_1.dcp").exists())
-        self.assertEqual(rw_worker.reload_attempts, 2)
+        working = (WORK / "scratch" / "working_best_0.dcp").resolve()
+        self.assertEqual(session.opened, [working, working])
+        self.assertEqual(rw_worker.reload_attempts, 1)
 
 
 class Phase5FakeSession:
@@ -231,6 +246,9 @@ class Phase5FakeSession:
         self.opened: list[Path] = []
         self.physopt_runs: list[tuple[str, str, int]] = []
         self.logical_edif_exports: list[tuple[Path, Path]] = []
+        self.current_logical_edif_exports: list[Path] = []
+        self.current_checkpoint: Path | None = None
+        self.current_content = ""
 
     def __enter__(self) -> Phase5FakeSession:
         return self
@@ -239,7 +257,10 @@ class Phase5FakeSession:
         return None
 
     def open_checkpoint(self, dcp_path: str | Path) -> None:
-        self.opened.append(Path(dcp_path).resolve())
+        path = Path(dcp_path).resolve()
+        self.opened.append(path)
+        self.current_checkpoint = path
+        self.current_content = path.read_text(encoding="utf-8")
 
     def query_contest_clock(self, clock_name: str) -> ContestClockMetrics:
         return self.contest_metrics.pop(0)
@@ -262,16 +283,26 @@ class Phase5FakeSession:
     def run_physopt_preset(self, *, preset_name: str, directive: str, timeout_sec: int) -> object:
         self.physopt_runs.append((preset_name, directive, timeout_sec))
         self.current_preset = preset_name
+        self.current_content = f"optimized:{preset_name}"
         return object()
 
     def save_checkpoint(self, dcp_path: str | Path) -> object:
-        Path(dcp_path).write_text(f"optimized:{self.current_preset}", encoding="utf-8")
+        path = Path(dcp_path).resolve()
+        path.write_text(self.current_content, encoding="utf-8")
+        self.current_checkpoint = path
         return object()
 
     def write_logical_edif(self, checkpoint_path: str | Path, edif_path: str | Path) -> object:
         checkpoint = Path(checkpoint_path).resolve()
         edif = Path(edif_path)
         self.logical_edif_exports.append((checkpoint, edif))
+        edif.parent.mkdir(parents=True, exist_ok=True)
+        edif.write_text("(edif same_logical_netlist)\n", encoding="utf-8")
+        return object()
+
+    def write_logical_edif_current(self, edif_path: str | Path) -> object:
+        edif = Path(edif_path)
+        self.current_logical_edif_exports.append(edif)
         edif.parent.mkdir(parents=True, exist_ok=True)
         edif.write_text("(edif same_logical_netlist)\n", encoding="utf-8")
         return object()

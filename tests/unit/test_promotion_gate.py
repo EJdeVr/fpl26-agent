@@ -23,6 +23,11 @@ from fpl26_agent.validation.checkpoint_manager import (
     CheckpointManager,
     fingerprint_checkpoint,
 )
+from fpl26_agent.validation.checkpoint_lifecycle import (
+    CandidateOutputSource,
+    CheckpointLifecycle,
+    EngineName,
+)
 from fpl26_agent.validation.fast_gate import ROUTE_NOT_CLEAN
 from fpl26_agent.validation.equivalence import OfficialLogicalFingerprintCache
 from fpl26_agent.validation.promotion_gate import (
@@ -163,6 +168,52 @@ class PromotionGateTests(unittest.TestCase):
         self.assertEqual(self.official.read_text(encoding="utf-8"), "candidate")
         self.assertEqual(session.opened[-1], self.official.resolve())
         self.assertEqual(rw_worker.reloaded[-1], self.official.resolve())
+
+    def test_loaded_vivado_candidate_skips_scratch_open_and_promotes_without_vivado_reload(self) -> None:
+        lifecycle = CheckpointLifecycle(checkpoint_manager=self.manager)
+        session = FakePromotionSession(
+            fast_gate=_fast_gate(),
+            contest_after=_metrics(wns=-0.10, fmax=243.902439),
+            logical_content={
+                self.official.resolve(): "same_logical_netlist",
+            },
+            current_logical_content="same_logical_netlist",
+        )
+        rw_worker = FakeRwWorker()
+        lifecycle.load_initial_working_best(
+            vivado_session=session,
+            rw_worker=rw_worker,
+        )
+        candidate_id = "candidate-loaded-physopt"
+        lifecycle.mark_vivado_dirty(candidate_id=candidate_id, reason="physopt")
+        scratch = self.manager.scratch_path(24).resolve()
+        scratch.parent.mkdir(parents=True, exist_ok=True)
+        scratch.write_text("candidate", encoding="utf-8")
+        lifecycle.record_saved_candidate(
+            candidate_id=candidate_id,
+            candidate_path=scratch,
+            source_engine=EngineName.VIVADO,
+            output_source=CandidateOutputSource.VIVADO_CURRENT,
+        )
+
+        gate_result = run_promotion_gate(
+            request=self._request(scratch, candidate_id=candidate_id),
+            vivado_session=session,
+            checkpoint_manager=self.manager,
+            rw_worker=rw_worker,
+            checkpoint_lifecycle=lifecycle,
+        )
+        result = gate_result.candidate_result
+
+        self.assertEqual(result.outcome, CandidateOutcome.PROMOTED)
+        self.assertEqual(self.official.read_text(encoding="utf-8"), "candidate")
+        self.assertEqual(session.opened, [lifecycle.working_best_path(0)])
+        self.assertEqual(
+            rw_worker.reloaded,
+            [lifecycle.working_best_path(0), self.official.resolve()],
+        )
+        self.assertEqual([call[0] for call in session.logical_edif_exports], [self.official.resolve()])
+        self.assertEqual(len(session.current_logical_edif_exports), 1)
 
     def test_official_cache_survives_equivalence_rejection_after_rollback(self) -> None:
         scratch_one = self.manager.create_scratch(15)
@@ -587,11 +638,12 @@ class PromotionGateTests(unittest.TestCase):
         self,
         scratch: Path,
         *,
+        candidate_id: str | None = None,
         current_best_metrics: ContestClockMetrics | None = None,
         fast_gate_evidence: FastGateResult | None = None,
     ) -> PromotionGateRequest:
         return PromotionGateRequest(
-            candidate_id=f"candidate-{scratch.stem}",
+            candidate_id=candidate_id or f"candidate-{scratch.stem}",
             iteration=1,
             action_id="p4.validation_noop",
             action_params={"mode": "noop"},
@@ -613,14 +665,17 @@ class FakePromotionSession:
         fast_gate: FastGateResult,
         contest_after: ContestClockMetrics,
         logical_content: dict[Path, str] | None = None,
+        current_logical_content: str = "same_logical_netlist",
         fail_open_for: set[Path] | None = None,
     ) -> None:
         self.fast_gate = fast_gate
         self.contest_after = contest_after
         self.logical_content = logical_content or {}
+        self.current_logical_content = current_logical_content
         self.fail_open_for = fail_open_for or set()
         self.opened: list[Path] = []
         self.logical_edif_exports: list[tuple[Path, Path]] = []
+        self.current_logical_edif_exports: list[Path] = []
         self.fast_gate_runs = 0
         self.contest_queries = 0
 
@@ -645,6 +700,13 @@ class FakePromotionSession:
         edif.parent.mkdir(parents=True, exist_ok=True)
         logical = self.logical_content.get(checkpoint, "same_logical_netlist")
         edif.write_text(f"(edif {logical})\n", encoding="utf-8")
+        return object()
+
+    def write_logical_edif_current(self, edif_path: str | Path) -> object:
+        edif = Path(edif_path)
+        self.current_logical_edif_exports.append(edif)
+        edif.parent.mkdir(parents=True, exist_ok=True)
+        edif.write_text(f"(edif {self.current_logical_content})\n", encoding="utf-8")
         return object()
 
 

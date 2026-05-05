@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import shutil
 import unittest
 import uuid
@@ -27,9 +28,16 @@ from fpl26_agent.validation.equivalence import (
 
 
 class FakeVivadoEdifSession:
-    def __init__(self, edif_by_checkpoint: dict[str, str]) -> None:
+    def __init__(
+        self,
+        edif_by_checkpoint: dict[str, str],
+        *,
+        current_edif: str | None = None,
+    ) -> None:
         self.edif_by_checkpoint = edif_by_checkpoint
+        self.current_edif = current_edif
         self.calls: list[tuple[Path, Path]] = []
+        self.current_calls: list[Path] = []
 
     def write_logical_edif(
         self,
@@ -44,6 +52,13 @@ class FakeVivadoEdifSession:
             encoding="utf-8",
             newline="\n",
         )
+
+    def write_logical_edif_current(self, edif_path: str | Path) -> None:
+        if self.current_edif is None:
+            raise RuntimeError("current EDIF unavailable")
+        destination = Path(edif_path)
+        self.current_calls.append(destination)
+        destination.write_text(self.current_edif, encoding="utf-8", newline="\n")
 
 
 class FailingVivadoEdifSession:
@@ -224,6 +239,36 @@ class LogicalFingerprintTests(unittest.TestCase):
                 result.before_logical_fingerprint,
                 result.after_logical_fingerprint,
             )
+
+    def test_exact_logical_hash_can_export_after_from_current_design(self) -> None:
+        with repo_temp_dir() as tmp:
+            root = Path(tmp)
+            before = root / "official_output.dcp"
+            after = root / "scratch_1.dcp"
+            session = FakeVivadoEdifSession(
+                {
+                    str(before): "(edif top (cell U0))",
+                    str(after): "(edif top (cell SHOULD_NOT_EXPORT_BY_PATH))",
+                },
+                current_edif=" ( edif top\n(cell U0)) ",
+            )
+
+            result = compare_exact_logical_hash(
+                vivado_session=session,
+                before_checkpoint=before,
+                after_checkpoint=after,
+                artifact_dir=root / "equivalence",
+                candidate_id="candidate-0009",
+                iteration=9,
+                action_id="physopt.runtime",
+                after_checkpoint_is_current_design=True,
+            )
+
+            self.assertTrue(result.ok)
+            self.assertEqual([call[0] for call in session.calls], [before])
+            self.assertEqual(len(session.current_calls), 1)
+            payload = json.loads(Path(result.artifact_path or "").read_text(encoding="utf-8"))
+            self.assertEqual(Path(payload["after"]["checkpoint_path"]), after)
 
     def test_official_logical_fingerprint_cache_reuses_unchanged_official(self) -> None:
         with repo_temp_dir() as tmp:

@@ -110,6 +110,29 @@ class PhysoptPortfolioTests(unittest.TestCase):
             RecipeMutationStatus.MUTATED_SCRATCH,
         )
 
+    def test_recipe_can_run_on_current_loaded_design_without_opening_scratch(self) -> None:
+        entry = entry_by_id(build_action_catalog(), ActionId.PHYSOPT_RUNTIME.value)
+        session = _FakePhysoptSession()
+
+        result = PhysoptPortfolioRecipe().execute(
+            RecipeExecutionRequest(
+                candidate_id="0001_physopt-runtime",
+                iteration=1,
+                catalog_entry=entry,
+                snapshot=object(),
+                scratch_checkpoint_path=Path("scratch_1.dcp"),
+                contest_clock="clk_fpl26contest",
+                vivado_session=session,
+                open_checkpoint_before_execution=False,
+            )
+        )
+
+        self.assertTrue(result.mutated)
+        self.assertEqual(session.calls, [
+            ("physopt", "physopt.runtime", "RuntimeOptimized", 180),
+            ("save", Path("scratch_1.dcp")),
+        ])
+
     def test_recipe_returns_failed_result_on_tool_error(self) -> None:
         entry = entry_by_id(build_action_catalog(), ActionId.PHYSOPT_RUNTIME.value)
         session = _FakePhysoptSession(fail=True)

@@ -28,11 +28,20 @@ from fpl26_agent.recipes.physopt_portfolio import (
 from fpl26_agent.sessions.rw_worker_client import RwWorkerClient
 from fpl26_agent.sessions.vivado_session import VivadoSession
 from fpl26_agent.types import CandidateResult, FeatureSnapshot
+from fpl26_agent.validation.checkpoint_lifecycle import (
+    CandidateOutputSource,
+    CheckpointLifecycle,
+    EngineName,
+    RecipeEngineContract,
+)
 from fpl26_agent.validation.checkpoint_manager import (
     CheckpointManager,
     CheckpointProvenance,
 )
-from fpl26_agent.validation.equivalence import OfficialLogicalFingerprintCache
+from fpl26_agent.validation.equivalence import (
+    OfficialLogicalFingerprintCache,
+    build_current_design_logical_fingerprint,
+)
 from fpl26_agent.validation.promotion_gate import (
     PromotionGateRequest,
     run_promotion_gate,
@@ -318,7 +327,12 @@ def run_phase5_control_loop(
     with session:
         rw_worker = rw_factory()
         with rw_worker:
-            baseline = _measure_baseline(
+            lifecycle = CheckpointLifecycle(checkpoint_manager=manager)
+            initial_load = lifecycle.load_initial_working_best(
+                vivado_session=session,
+                rw_worker=rw_worker,
+            )
+            baseline = _measure_loaded_best(
                 manager=manager,
                 initialization=initialization,
                 input_dcp=input_dcp,
@@ -326,6 +340,8 @@ def run_phase5_control_loop(
                 config=config,
                 session=session,
                 rw_worker=rw_worker,
+                checkpoint_identity=initial_load.rapidwright_checkpoint
+                or lifecycle.feature_checkpoint_identity(),
             )
             store_factory = candidate_store_factory or CandidateStore
             store = store_factory(
@@ -344,6 +360,12 @@ def run_phase5_control_loop(
             physopt_recipe = PhysoptPortfolioRecipe()
 
             for iteration in range(1, max_iterations + 1):
+                lifecycle.assert_ready_for_action(
+                    RecipeEngineContract(
+                        reads_vivado_best=True,
+                        reads_rapidwright_best=True,
+                    )
+                )
                 last_admissions = admit_actions(
                     snapshot=current_snapshot,
                     thresholds=config.policy,
@@ -367,19 +389,41 @@ def run_phase5_control_loop(
                         f"{UNSUPPORTED_EXECUTABLE_ACTION}: {selected.action_id}"
                     )
 
-                scratch = manager.create_scratch(iteration)
+                _ensure_current_best_logical_fingerprint_cache(
+                    official_fingerprint_cache=official_fingerprint_cache,
+                    lifecycle=lifecycle,
+                    manager=manager,
+                    session=session,
+                    artifact_dir=store.equivalence_dir,
+                )
+                candidate_id = _candidate_id(iteration, selected.action_id)
+                scratch_path = manager.scratch_path(iteration).resolve()
+                scratch_path.parent.mkdir(parents=True, exist_ok=True)
+                lifecycle.mark_recipe_started(
+                    candidate_id=candidate_id,
+                    contract=RecipeEngineContract.vivado_current_candidate(),
+                    reason=selected.action_id,
+                )
                 recipe_result = physopt_recipe.execute(
                     RecipeExecutionRequest(
-                        candidate_id=_candidate_id(iteration, selected.action_id),
+                        candidate_id=candidate_id,
                         iteration=iteration,
                         catalog_entry=selected.admission.entry,
                         snapshot=current_snapshot,
-                        scratch_checkpoint_path=scratch.path,
+                        scratch_checkpoint_path=scratch_path,
                         contest_clock=contest_clock,
                         vivado_session=session,
+                        open_checkpoint_before_execution=False,
                     )
                 )
                 try:
+                    if recipe_result.mutated:
+                        lifecycle.record_saved_candidate(
+                            candidate_id=candidate_id,
+                            candidate_path=recipe_result.scratch_checkpoint_path,
+                            source_engine=EngineName.VIVADO,
+                            output_source=CandidateOutputSource.VIVADO_CURRENT,
+                        )
                     provenance_path = store.write_recipe_provenance(
                         recipe_result.provenance
                     )
@@ -415,7 +459,9 @@ def run_phase5_control_loop(
                         checkpoint_manager=manager,
                         vivado_session=session,
                         rw_worker=rw_worker,
-                        scratch=scratch.path,
+                        scratch=recipe_result.scratch_checkpoint_path,
+                        checkpoint_lifecycle=lifecycle,
+                        candidate_id=candidate_id,
                     )
                     raise
                 if not recipe_result.mutated:
@@ -423,7 +469,9 @@ def run_phase5_control_loop(
                         checkpoint_manager=manager,
                         vivado_session=session,
                         rw_worker=rw_worker,
-                        scratch=scratch.path,
+                        scratch=recipe_result.scratch_checkpoint_path,
+                        checkpoint_lifecycle=lifecycle,
+                        candidate_id=candidate_id,
                     )
                     failed_attempt_keys.add(attempt_key)
                     continue
@@ -436,12 +484,13 @@ def run_phase5_control_loop(
                     candidate_store=store,
                     regression_log=regression_log,
                     official_fingerprint_cache=official_fingerprint_cache,
+                    checkpoint_lifecycle=lifecycle,
                 )
                 result = gate_result.candidate_result
                 candidate_results.append(result)
                 if result.promoted:
                     current_best_metrics = result.contest_after
-                    current_snapshot = _measure_current_snapshot(
+                    current_snapshot = _measure_loaded_best(
                         manager=manager,
                         initialization=initialization,
                         input_dcp=input_dcp,
@@ -449,7 +498,8 @@ def run_phase5_control_loop(
                         config=config,
                         session=session,
                         rw_worker=rw_worker,
-                    )
+                        checkpoint_identity=lifecycle.feature_checkpoint_identity(),
+                    ).feature_snapshot
                 else:
                     failed_attempt_keys.add(attempt_key)
 
@@ -477,6 +527,29 @@ def _measure_baseline(
     rw_worker,
 ) -> BaselineRunResult:
     reload_provenance = manager.reload_engines(session, rw_worker, action="initialize")
+    return _measure_loaded_best(
+        manager=manager,
+        initialization=initialization,
+        input_dcp=input_dcp,
+        contest_clock=contest_clock,
+        config=config,
+        session=session,
+        rw_worker=rw_worker,
+        checkpoint_identity=reload_provenance.checkpoint,
+    )
+
+
+def _measure_loaded_best(
+    *,
+    manager: CheckpointManager,
+    initialization: CheckpointProvenance,
+    input_dcp: str | Path,
+    contest_clock: str,
+    config: AgentConfig,
+    session,
+    rw_worker,
+    checkpoint_identity,
+) -> BaselineRunResult:
     if hasattr(session, "query_contest_clock_and_critical_paths"):
         contest_metrics, contest_paths = session.query_contest_clock_and_critical_paths(
             contest_clock,
@@ -490,7 +563,7 @@ def _measure_baseline(
         )
     fast_gate = session.run_fast_gate()
     worker_features = rw_worker.get_feature_snapshot(
-        reload_provenance.checkpoint,
+        checkpoint_identity,
         config.feature_extraction,
         contest_paths,
     ).result
@@ -530,6 +603,31 @@ def _measure_current_snapshot(
         session=session,
         rw_worker=rw_worker,
     ).feature_snapshot
+
+
+def _ensure_current_best_logical_fingerprint_cache(
+    *,
+    official_fingerprint_cache: OfficialLogicalFingerprintCache,
+    lifecycle: CheckpointLifecycle,
+    manager: CheckpointManager,
+    session,
+    artifact_dir: Path,
+) -> None:
+    if not lifecycle.current_vivado_clean_best_valid():
+        raise RuntimeError("Vivado must be a proven clean best before fingerprint cache")
+    lookup = official_fingerprint_cache.lookup(manager.official_output)
+    if lookup.fingerprint is not None:
+        return
+    generation_id = lifecycle.generation_id
+    if generation_id is None:
+        raise RuntimeError("No lifecycle generation is loaded")
+    fingerprint = build_current_design_logical_fingerprint(
+        vivado_session=session,
+        checkpoint_path=manager.official_output,
+        artifact_dir=artifact_dir,
+        label=f"generation_{generation_id:04d}_current_best_before",
+    )
+    official_fingerprint_cache.store(identity=lookup.identity, fingerprint=fingerprint)
 
 
 def _select_next_untried_p5_action(
@@ -579,7 +677,32 @@ def _cleanup_failed_recipe_attempt(
     vivado_session,
     rw_worker,
     scratch: Path,
+    checkpoint_lifecycle: CheckpointLifecycle | None = None,
+    candidate_id: str | None = None,
 ) -> None:
+    if checkpoint_lifecycle is not None and candidate_id is not None:
+        restore_error: Exception | None = None
+        try:
+            checkpoint_lifecycle.mark_candidate_rejected(candidate_id=candidate_id)
+            checkpoint_lifecycle.restore_after_rejection(
+                vivado_session=vivado_session,
+                rw_worker=rw_worker,
+            )
+        except Exception as exc:
+            restore_error = exc
+        try:
+            checkpoint_manager.discard_scratch(scratch)
+        except Exception as discard_error:
+            if restore_error is not None:
+                restore_error.add_note(
+                    f"Scratch discard also failed during P5 lifecycle cleanup: {discard_error}"
+                )
+                raise restore_error
+            raise
+        if restore_error is not None:
+            raise restore_error
+        return
+
     rollback_error: Exception | None = None
     try:
         checkpoint_manager.rollback(vivado_session, rw_worker)
