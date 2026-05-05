@@ -92,7 +92,7 @@ class PolicyActionTests(unittest.TestCase):
     def test_real_recipe_status_is_distinct_from_p4_scaffold(self) -> None:
         entry = ActionCatalogEntry(
             action_id=ActionId.PHYSOPT_RUNTIME.value,
-            params={"directive": "RuntimeOptimized"},
+            params={"physopt_mode": "scoped_routing_opt"},
             estimated_runtime_sec=180,
             estimated_risk="low",
             required_equivalence_mode=EquivalenceMode.EXACT_LOGICAL_HASH,
@@ -165,7 +165,7 @@ class PolicyActionTests(unittest.TestCase):
     def test_real_actions_cannot_be_made_executable_with_p4_scaffold_status(self) -> None:
         entry = ActionCatalogEntry(
             action_id=ActionId.PHYSOPT_RUNTIME.value,
-            params={"directive": "RuntimeOptimized"},
+            params={"physopt_mode": "scoped_routing_opt"},
             estimated_runtime_sec=180,
             estimated_risk="low",
             required_equivalence_mode=EquivalenceMode.EXACT_LOGICAL_HASH,

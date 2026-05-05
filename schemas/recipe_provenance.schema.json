@@ -93,7 +93,6 @@
             "required": [
               "preset_ref",
               "physopt_mode",
-              "directive",
               "path_group",
               "options",
               "timeout_sec"
@@ -105,11 +104,9 @@
                 "enum": [
                   "scoped_routing_opt",
                   "scoped_placement_routing_opt",
-                  "legacy_directive",
                   null
                 ]
               },
-              "directive": { "type": ["string", "null"], "minLength": 1 },
               "path_group": { "type": ["string", "null"], "minLength": 1 },
               "options": {
                 "type": "array",
@@ -166,7 +163,6 @@
                 "enum": [
                   "pin_auto_delay",
                   "net_delay_individual",
-                  "preserve_runtime_repair",
                   null
                 ]
               },
@@ -273,8 +269,7 @@
               "route_mode": {
                 "enum": [
                   "pin_auto_delay",
-                  "net_delay_individual",
-                  "preserve_runtime_repair"
+                  "net_delay_individual"
                 ]
               },
               "route_directive": { "const": "Default" },

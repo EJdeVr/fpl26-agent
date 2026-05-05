@@ -21,13 +21,20 @@ class RecipeBaseTests(unittest.TestCase):
             iteration=1,
             action_id="physopt.runtime",
             preset_ref="physopt.runtime",
-            action_params={"directive": "RuntimeOptimized"},
+            action_params={
+                "physopt_mode": "scoped_routing_opt",
+                "path_group": "clk_fpl26contest",
+            },
             scratch_checkpoint_path=Path("scratch_1.dcp"),
             mutation_status=RecipeMutationStatus.MUTATED_SCRATCH,
             recipe_name="physopt_portfolio",
             recipe_version="p5-seam1",
             scope_kind=RecipeScopeKind.PHYSOPT_DESIGN,
-            scope_data={"directive": "RuntimeOptimized", "options": ()},
+            scope_data={
+                "physopt_mode": "scoped_routing_opt",
+                "path_group": "clk_fpl26contest",
+                "options": ("-routing_opt", "-path_groups", "clk_fpl26contest"),
+            },
         )
 
         data = provenance.to_dict()
@@ -36,7 +43,10 @@ class RecipeBaseTests(unittest.TestCase):
         self.assertEqual(data["equivalence_mode"], EquivalenceMode.EXACT_LOGICAL_HASH.value)
         self.assertEqual(data["mutation_status"], RecipeMutationStatus.MUTATED_SCRATCH.value)
         self.assertEqual(data["scope_kind"], RecipeScopeKind.PHYSOPT_DESIGN.value)
-        self.assertEqual(data["scope_data"]["options"], [])
+        self.assertEqual(
+            data["scope_data"]["options"],
+            ["-routing_opt", "-path_groups", "clk_fpl26contest"],
+        )
         self.assertTrue(str(data["scope_digest"]).startswith("recipe-scope-sha256:"))
 
     def test_scope_digest_is_stable_for_reordered_mapping_keys(self) -> None:

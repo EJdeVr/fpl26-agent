@@ -70,7 +70,7 @@ class Phase5PhysoptControllerTests(unittest.TestCase):
         })
         self.assertEqual(
             session.physopt_runs,
-            [("physopt.runtime", "scoped_routing_opt", None, "clk_fpl26contest", 180)],
+            [("physopt.runtime", "scoped_routing_opt", "clk_fpl26contest", 180)],
         )
         self.assertEqual(self.output_dcp.read_text(encoding="utf-8"), "input")
         self.assertFalse((WORK / "scratch" / "scratch_1.dcp").exists())
@@ -188,13 +188,13 @@ class Phase5PhysoptControllerTests(unittest.TestCase):
             action_catalog=(
                 _physopt_entry(
                     action_id=ActionId.PHYSOPT_RUNTIME.value,
-                    directive="RuntimeOptimized",
+                    physopt_mode="scoped_routing_opt",
                     timeout_sec=180,
                     risk="low",
                 ),
                 _physopt_entry(
                     action_id=ActionId.PHYSOPT_EXPLORE.value,
-                    directive="Explore",
+                    physopt_mode="scoped_placement_routing_opt",
                     timeout_sec=420,
                     risk="medium",
                 ),
@@ -205,8 +205,8 @@ class Phase5PhysoptControllerTests(unittest.TestCase):
         self.assertEqual(
             session.physopt_runs,
             [
-                ("physopt.runtime", "legacy_directive", "RuntimeOptimized", None, 180),
-                ("physopt.explore", "legacy_directive", "Explore", None, 420),
+                ("physopt.runtime", "scoped_routing_opt", "clk_fpl26contest", 180),
+                ("physopt.explore", "scoped_placement_routing_opt", "clk_fpl26contest", 420),
             ],
         )
         self.assertEqual(len(result.candidate_results), 2)
@@ -468,7 +468,7 @@ class Phase5FakeSession:
         self.fast_gates = list(fast_gates or [])
         self.logical_changes_after_route = logical_changes_after_route
         self.opened: list[Path] = []
-        self.physopt_runs: list[tuple[str, str | None, str | None, str | None, int]] = []
+        self.physopt_runs: list[tuple[str, str | None, str | None, int]] = []
         self.route_runs: list[tuple[str, str, tuple[str, ...], tuple[str, ...], str, int]] = []
         self.logical_edif_exports: list[tuple[Path, Path]] = []
         self.current_logical_edif_exports: list[Path] = []
@@ -506,11 +506,10 @@ class Phase5FakeSession:
         *,
         preset_name: str,
         physopt_mode: str | None = None,
-        directive: str | None = None,
         path_group: str | None = None,
         timeout_sec: int,
     ) -> object:
-        self.physopt_runs.append((preset_name, physopt_mode, directive, path_group, timeout_sec))
+        self.physopt_runs.append((preset_name, physopt_mode, path_group, timeout_sec))
         self.events.append(f"physopt:{preset_name}")
         self.current_preset = preset_name
         self.current_content = f"optimized:{preset_name}"
@@ -692,13 +691,13 @@ def _reroute_entry(max_nets: int) -> ActionCatalogEntry:
 def _physopt_entry(
     *,
     action_id: str,
-    directive: str,
+    physopt_mode: str,
     timeout_sec: int,
     risk: str,
 ) -> ActionCatalogEntry:
     return ActionCatalogEntry(
         action_id=action_id,
-        params={"directive": directive},
+        params={"physopt_mode": physopt_mode},
         estimated_runtime_sec=timeout_sec,
         estimated_risk=risk,
         required_equivalence_mode=EquivalenceMode.EXACT_LOGICAL_HASH,

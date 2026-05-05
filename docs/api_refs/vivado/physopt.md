@@ -45,7 +45,7 @@ Use Vivado's built-in optimization passes as a cheap post-route improvement or r
 - Post-route setup wins can cost hold margin.
 - Replication and retiming-like transforms can contaminate more of the design than desired for a local optimizer.
 - `-retime`, `-force_replication_on_nets`, and aggressive clock-related optimization should be opt-in and signoff-gated.
-- `RuntimeOptimized` and `Explore` remain legacy/fallback directive presets; UG835 describes them as broader than the scoped P5 defaults and notes fanout replication behavior for these directive families, so P5 should prefer the explicit scoped options and rely on exact logical-hash rejection for any legacy smoke.
+- `RuntimeOptimized` and `Explore` are documented Vivado directive presets, but they are not exposed by the active P5 optimizer because the scoped path-group options are faster to evaluate and easier to keep physical-only.
 - The P5 scoped presets remain physical-only candidates and still require exact logical EDIF hash equivalence before promotion.
 
 ## Sources

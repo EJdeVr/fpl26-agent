@@ -118,7 +118,7 @@ The table below is the authoritative starting map for planned runtime files. “
 | `src/fpl26_agent/policy/action_catalog.py` | action catalog and gating | P4 | P5, P6, P7, P9, P10 | high | config/recipes | planned present; P5 seam 4 marks `reroute.hot_branch` and `reroute.shared_subpath` implemented alongside the physopt entries |
 | `src/fpl26_agent/policy/action_ranker.py` | deterministic/ranker scoring | P4 | P5, P8, P9 | medium | no | planned present; P4 seam 4 side-effect-free ranker |
 | `src/fpl26_agent/recipes/base.py` | recipe interface | P5 | P5, P5.5 | medium | no | planned present; P5.5 seam 2 adds an opt-in request flag for running recipes on an already-loaded design |
-| `src/fpl26_agent/recipes/physopt_portfolio.py` | physopt wrappers | P5 | P5, P5.5 | medium | Tcl/Vivado | planned present; P5 hardening prefers scoped `-routing_opt` / `-placement_opt -routing_opt` with contest `-path_groups`, with legacy directives retained as bounded fallback |
+| `src/fpl26_agent/recipes/physopt_portfolio.py` | physopt wrappers | P5 | P5, P5.5 | medium | Tcl/Vivado | planned present; P5 hardening exposes scoped `-routing_opt` / `-placement_opt -routing_opt` with contest `-path_groups` only |
 | `src/fpl26_agent/recipes/selective_reroute.py` | selective reroute recipe | P5 | P5 | high | Tcl/Vivado | planned present; P5 hardening makes planning branch/pin-first, rejects unsafe scopes before mutation, treats shared-subpath as repeated physical evidence, records route signatures/checkpoint identity, and preserves stable scoped attempt keys |
 | `src/fpl26_agent/recipes/clustered_replication.py` | topology-changing replication | P6 | P6 | high | Python↔Java/equiv | planned absent |
 | `src/fpl26_agent/recipes/detour_local_move.py` | local movement recipe | P7 | P7 | high | Python↔Java/equiv | planned absent |
@@ -153,8 +153,8 @@ The table below is the authoritative starting map for planned runtime files. “
 | `tcl/contest_clock.tcl` | contest-clock metric and critical-path query helper | P1 | P1, P3 | high | Python↔Tcl | planned present; P3 adds bounded top contest-path export and hard-fails if branch pins cannot be aligned one-to-one with nets |
 | `tcl/fast_gate.tcl` | quick legality/timing helper | P1 | P1 | high | Python↔Tcl | planned present |
 | `tcl/promotion_gate.tcl` | final promotion helper | P4 | P4 | high | Python↔Tcl | planned absent |
-| `tcl/physopt_presets.tcl` | physopt/clock preset wrapper | P5 | P10 | high | Python↔Tcl | planned present; P5 hardening exposes named scoped physopt modes plus bounded legacy directives, exact path-group resolution, and no retime/force-replication/clock options |
-| `tcl/route_presets.tcl` | route directive wrapper | P5 | P5 | high | Python↔Tcl | planned present; P5 hardening exposes `pin_auto_delay`, `net_delay_individual`, and explicit partial-route `preserve_runtime_repair` with exact object filtering and protected-scope rejection |
+| `tcl/physopt_presets.tcl` | physopt/clock preset wrapper | P5 | P10 | high | Python↔Tcl | planned present; P5 hardening exposes named scoped physopt modes only, exact path-group resolution, and no retime/force-replication/clock options |
+| `tcl/route_presets.tcl` | route directive wrapper | P5 | P5 | high | Python↔Tcl | planned present; P5 hardening exposes `pin_auto_delay` and `net_delay_individual` with exact object filtering and protected-scope rejection |
 | `tests/unit/` | unit tests | P1 | P1–P10 | medium | no | planned present |
 | `tests/integration/` | integration tests | P1 | P1–P10 | medium | multi-boundary | planned present |
 | `tests/golden/` | golden/schema/fingerprint tests | P1 | P4–P10 | medium | schema/validation | planned present for P1 candidate schema coverage |

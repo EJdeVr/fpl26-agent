@@ -30,14 +30,6 @@ proc fpl26_route_error {preset_name route_mode reason message net_names pin_name
         reason $reason message $message nets [join $net_names {|}] pins [join $pin_names {|}]]
 }
 
-proc fpl26_route_bool {value} {
-    set normalized [string tolower [string trim [format "%s" $value]]]
-    if {$normalized in {"1" "true" "yes"}} {
-        return 1
-    }
-    return 0
-}
-
 proc fpl26_route_glob_escape {value} {
     return [string map {\\ \\\\ * \\* ? \\? [ \\[ ] \\]} [format "%s" $value]]
 }
@@ -198,28 +190,12 @@ proc fpl26_route_check_nets_single_sink {nets reason_var message_var} {
     return 1
 }
 
-proc fpl26_route_require_partial_routing {reason_var message_var} {
-    upvar 1 $reason_var error_reason
-    upvar 1 $message_var error_message
-    if {[catch {report_route_status -boolean_check PARTIALLY_ROUTED} partially_routed]} {
-        set error_reason route_status_failed
-        set error_message [format "partial-route status query failed: %s" $partially_routed]
-        return 0
-    }
-    if {![fpl26_route_bool $partially_routed]} {
-        set error_reason preserve_repair_requires_partial_routing
-        set error_message "preserve runtime repair is allowed only after PARTIALLY_ROUTED is true"
-        return 0
-    }
-    return 1
-}
-
 proc fpl26_route_preset {preset_name route_mode net_names pin_names route_directive} {
     if {$preset_name ni {reroute.hot_branch reroute.shared_subpath}} {
         fpl26_route_error $preset_name $route_mode invalid_preset "unsupported route preset" $net_names $pin_names
         return
     }
-    if {$route_mode ni {pin_auto_delay net_delay_individual preserve_runtime_repair}} {
+    if {$route_mode ni {pin_auto_delay net_delay_individual}} {
         fpl26_route_error $preset_name $route_mode invalid_route_mode "unsupported route mode" $net_names $pin_names
         return
     }
@@ -298,16 +274,6 @@ proc fpl26_route_preset {preset_name route_mode net_names pin_names route_direct
             }
         }
         set steps unroute_each_net|route_each_net_delay
-    } elseif {$route_mode eq "preserve_runtime_repair"} {
-        if {![fpl26_route_require_partial_routing reason message]} {
-            fpl26_route_error $preset_name $route_mode $reason $message $net_names $pin_names
-            return
-        }
-        if {[catch {route_design -preserve -directive RuntimeOptimized} message]} {
-            fpl26_route_error $preset_name $route_mode preserve_runtime_repair_failed $message $net_names $pin_names
-            return
-        }
-        set steps check_partial_route_status|preserve_runtime_repair
     }
 
     fpl26_route_put_record FPL26_ROUTE_PRESET [list \

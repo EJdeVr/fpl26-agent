@@ -13,7 +13,7 @@ Updated: 2026-05-05
 ## Implemented Recipe Families
 - `physopt.runtime` defaults to bounded post-route `phys_opt_design -routing_opt -path_groups <contest_group>`.
 - `physopt.explore` defaults to bounded post-route `phys_opt_design -placement_opt -routing_opt -path_groups <contest_group>`.
-- `RuntimeOptimized` and `Explore` remain bounded `legacy_directive` fallback shapes for compatibility and smoke comparison, but they are not the default P5 presets.
+- Legacy broad `RuntimeOptimized` and `Explore` directive modes are no longer part of the active P5 optimizer surface.
 - `reroute.hot_branch` plans bounded branch/pin-first scope from fresh structured contest critical-path evidence and defaults to selected sink-pin `route_design -unroute -pins` plus `route_design -pins -auto_delay`.
 - `reroute.shared_subpath` requires repeated physical branch evidence, such as repeated selected sink pins, rather than repeated net name alone.
 
@@ -26,7 +26,7 @@ Updated: 2026-05-05
 ## Artifact And Evidence State
 - P5 recipe provenance is schema-backed by `schemas/recipe_provenance.schema.json` and written append-only through `CandidateStore`.
 - Candidate, equivalence, regression, and recipe provenance artifacts are joinable by `candidate_id`.
-- Reroute provenance records route mode, directive, timeout, net/pin names, source path indexes, branch indexes, reason tags, and stable scope digest.
+- Reroute provenance records route mode, route directive, timeout, net/pin names, source path indexes, branch indexes, branch evidence, route signatures, reason tags, and stable scope digest.
 - Mutated reroute provenance remains strict about concrete scope and source evidence; failed planning provenance may truthfully record empty net/pin/source evidence with a stable failure reason.
 - Same-run failed-attempt suppression uses `(action_id, normalized_params, scope_digest)`, not action ID alone.
 
@@ -50,7 +50,7 @@ Updated: 2026-05-05
 
 ## Remaining Risks
 - Live Vivado behavior for selected-scope reroute and physopt mutation remains environment-dependent evidence, not proven by the skipped smokes.
-- Live Vivado behavior for legacy physopt directives should be treated as fallback evidence only because broad directives can include fanout-style behavior; exact logical hash remains the final gate.
+- Live Vivado behavior for scoped physopt and selected-scope reroute remains the key skipped-smoke risk; broad legacy physopt directives are not exposed by P5.
 - Future non-default route directives and specialist wrappers remain phase-owned and must not be enabled without a later reviewed phase.
 
 ## Exit Decision

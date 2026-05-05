@@ -40,7 +40,6 @@ This is the main Vivado-side recovery step after RapidWright creates a scratch D
 | `route_design` | `-unroute -pins <object_collection>` | mutated route state | partial | `mutates_routing` |
 | `route_design` | `-pins <object_collection> -auto_delay` | mutated route state | partial | `mutates_routing` |
 | `route_design` | `-nets <single-net object_collection> -delay` | mutated route state | partial | `mutates_routing` |
-| `route_design` | `-preserve -directive RuntimeOptimized` | mutated route state | partial | `mutates_routing` |
 | `read_checkpoint` | `-incremental <path>` | incremental reference state | verified | `invalidates_handles`/stateful |
 | `report_incremental_reuse` | none/options | `report_text` or `file` | verified | `read_only`/`writes_files` |
 
@@ -68,7 +67,7 @@ This is the main Vivado-side recovery step after RapidWright creates a scratch D
 - Route repair succeeds but creates hold, pulse-width, or DRC failures.
 
 ## Caveats
-- The exact behavior of `-preserve` and other route directives should be rechecked against the installed UG835/UG904 before full automation.
+- `route_design -preserve` and route directives are not part of the active P5 wrapper; add them only with a controller-owned partial-route recovery path and fresh real-tool verification.
 - Large damaged regions may be cheaper to discard and reload from a cleaner checkpoint.
 
 ## Example Tcl pattern

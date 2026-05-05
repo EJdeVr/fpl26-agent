@@ -25,7 +25,6 @@ from fpl26_agent.recipes.selective_reroute import (
     REROUTE_SCOPE_OVER_LIMIT,
     ROUTE_MODE_NET_DELAY_INDIVIDUAL,
     ROUTE_MODE_PIN_AUTO_DELAY,
-    ROUTE_MODE_PRESERVE_RUNTIME_REPAIR,
     SITE_LOCAL_REROUTE_SCOPE,
     UNRESOLVED_REROUTE_SCOPE,
     RerouteBranchEvidence,
@@ -215,15 +214,6 @@ class SelectiveReroutePlanningTests(unittest.TestCase):
                 params={"max_nets": 2, "route_mode": "targeted"},
                 estimated_runtime_sec=240,
             )
-
-    def test_preserve_runtime_repair_mode_is_normalized_for_bounded_repair(self) -> None:
-        normalized = normalize_selective_reroute_params(
-            action_id=ActionId.REROUTE_HOT_BRANCH.value,
-            params={"max_nets": 2, "route_mode": ROUTE_MODE_PRESERVE_RUNTIME_REPAIR},
-            estimated_runtime_sec=240,
-        )
-
-        self.assertEqual(normalized.route_mode, ROUTE_MODE_PRESERVE_RUNTIME_REPAIR)
 
     def test_empty_critical_paths_fail_before_mutation(self) -> None:
         with self.assertRaisesRegex(ValueError, EMPTY_REROUTE_SCOPE):

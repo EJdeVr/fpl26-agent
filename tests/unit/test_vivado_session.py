@@ -225,7 +225,7 @@ class VivadoSessionTests(unittest.TestCase):
         sample = (
             "FPL26_PHYSOPT_PRESET schema_version=1 status=ok "
             "preset=physopt.explore physopt_mode=scoped_placement_routing_opt "
-            "directive=Default path_group=clk options=-placement_opt|-routing_opt|-path_groups|clk"
+            "path_group=clk options=-placement_opt|-routing_opt|-path_groups|clk"
         )
         with mock.patch.object(session, "run_tcl", return_value=TclRunResult(sample)) as run:
             result = session.run_physopt_preset(
@@ -238,7 +238,7 @@ class VivadoSessionTests(unittest.TestCase):
         script = run.call_args.args[0]
         self.assertIn("physopt_presets.tcl", script)
         self.assertIn(
-            "fpl26_physopt_preset {physopt.explore} {scoped_placement_routing_opt} {Default} {clk}",
+            "fpl26_physopt_preset {physopt.explore} {scoped_placement_routing_opt} {clk}",
             script,
         )
         self.assertEqual(run.call_args.kwargs["timeout_sec"], 420)
@@ -248,13 +248,15 @@ class VivadoSessionTests(unittest.TestCase):
         session = VivadoSession()
         sample = (
             "FPL26_PHYSOPT_PRESET_ERROR schema_version=1 status=error "
-            "preset=physopt.runtime directive=Explore reason=invalid_directive message={bad}"
+            "preset=physopt.runtime physopt_mode=scoped_placement_routing_opt "
+            "path_group=clk reason=invalid_physopt_mode message={bad}"
         )
         with mock.patch.object(session, "run_tcl", return_value=TclRunResult(sample)):
-            with self.assertRaisesRegex(VivadoSessionError, "invalid_directive"):
+            with self.assertRaisesRegex(VivadoSessionError, "invalid_physopt_mode"):
                 session.run_physopt_preset(
                     preset_name="physopt.runtime",
-                    directive="Explore",
+                    physopt_mode="scoped_placement_routing_opt",
+                    path_group="clk",
                     timeout_sec=180,
                 )
 

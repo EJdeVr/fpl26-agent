@@ -7,13 +7,12 @@ Date: 2026-05-05
 - Added explicit route modes:
   - `pin_auto_delay`: `route_design -unroute -pins <sink_pin>` then `route_design -pins <sink_pin> -auto_delay`.
   - `net_delay_individual`: `route_design -unroute -nets <one_net>` then `route_design -nets <one_net> -delay`, one net at a time.
-  - `preserve_runtime_repair`: `route_design -preserve -directive RuntimeOptimized` only after `PARTIALLY_ROUTED` is proven.
 - Hardened `reroute.shared_subpath` so a repeated net name alone is no longer enough. It now requires repeated physical branch evidence, currently repeated selected sink pins. Distinct-sink high-fanout evidence is recorded as a later P6 replication candidate and skipped in P5.
 - Added pre-mutation rejection for unresolved/ambiguous names, clock/static/fixed-route Tcl scopes, site-local-only planning scopes, and weak hold margin. Tcl lookups now escape glob metacharacters before exact `NAME` filtering so bus and special-character names remain exact scopes. Whole-net `-delay` reroute also rechecks actual Vivado sink-pin count and rejects multi-sink nets before mutation.
 - Moved default physopt presets to scoped physical-only options:
   - `physopt.runtime`: `phys_opt_design -routing_opt -path_groups <contest_group>`.
   - `physopt.explore`: `phys_opt_design -placement_opt -routing_opt -path_groups <contest_group>`.
-- Kept `RuntimeOptimized` and `Explore` as bounded legacy fallback modes, including explicit `legacy_directive` normalization, but the default presets now avoid those broader directives. No retime, forced replication option, clock optimization, or specialist topology-changing physopt option was added.
+- The active physopt wrapper exposes only scoped P5 modes. Legacy `RuntimeOptimized`/`Explore` directive fallback support was removed in the follow-up cleanup because it was not selected by the optimizer and was broader than the P5 physical-only intent. No retime, forced replication option, clock optimization, or specialist topology-changing physopt option was added.
 - Tightened policy admission so implemented P5 actions still need relevant feature triggers, and reroute additionally requires strong hold margin.
 
 ## Why The Old Logic Was Unsafe
@@ -58,5 +57,5 @@ Date: 2026-05-05
 - Live Vivado property names for clock/static/fixed-route detection should be smoke-tested on representative DCPs because unit tests verify the bounded contract, not device-specific property coverage.
 - Site-local-only rejection is conservative from branch pin names; richer RapidWright route-resource signatures could improve this without changing Vivado signoff authority.
 - `shared_subpath` now uses repeated sink pins as the available physical bottleneck proof. Later phases can add read-only corridor/trunk/hard-block crossing signatures for better selection.
-- AMD UG835 notes legacy physopt directives can run broader optimization, including high-fanout replication behavior. They are retained only as legacy fallback surfaces; keep the scoped P5 defaults unless a real-tool smoke proves a legacy fallback stays exact-hash clean and worth the runtime risk.
+- AMD UG835 notes broad physopt directives can run wider optimization, including high-fanout replication behavior. They are intentionally outside the active P5 optimizer surface after cleanup.
 - Run the opt-in real physopt and reroute smokes before treating this as real-tool signed off.

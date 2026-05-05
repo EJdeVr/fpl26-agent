@@ -27,11 +27,9 @@ SELECTIVE_REROUTE_ACTION_IDS = {REROUTE_HOT_BRANCH, REROUTE_SHARED_SUBPATH}
 
 ROUTE_MODE_PIN_AUTO_DELAY = "pin_auto_delay"
 ROUTE_MODE_NET_DELAY_INDIVIDUAL = "net_delay_individual"
-ROUTE_MODE_PRESERVE_RUNTIME_REPAIR = "preserve_runtime_repair"
 SUPPORTED_ROUTE_MODES = {
     ROUTE_MODE_PIN_AUTO_DELAY,
     ROUTE_MODE_NET_DELAY_INDIVIDUAL,
-    ROUTE_MODE_PRESERVE_RUNTIME_REPAIR,
 }
 DEFAULT_ROUTE_DIRECTIVE = "Default"
 
@@ -894,8 +892,6 @@ def _route_options_for_mode(route_mode: object) -> list[str]:
         return ["-pins", "-auto_delay"]
     if route_mode == ROUTE_MODE_NET_DELAY_INDIVIDUAL:
         return ["-nets", "-delay", "individual"]
-    if route_mode == ROUTE_MODE_PRESERVE_RUNTIME_REPAIR:
-        return ["-preserve", "-directive", "RuntimeOptimized"]
     return []
 
 
@@ -904,8 +900,6 @@ def _route_steps_for_mode(route_mode: str) -> list[str]:
         return ["unroute_selected_pins", "route_selected_pins_auto_delay"]
     if route_mode == ROUTE_MODE_NET_DELAY_INDIVIDUAL:
         return ["unroute_each_net", "route_each_net_delay"]
-    if route_mode == ROUTE_MODE_PRESERVE_RUNTIME_REPAIR:
-        return ["check_partial_route_status", "preserve_runtime_repair"]
     return []
 
 

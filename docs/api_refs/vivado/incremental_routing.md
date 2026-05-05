@@ -30,8 +30,7 @@ Repair local routing damage after ECO edits while preserving as much of the orig
   3. run `route_design -unroute -nets <exactly resolved nets>` or `route_design -unroute -pins <exactly resolved pins>` only for the selected scope
   4. for multi-sink branch repair, run `route_design -pins <same exact sink pin> -auto_delay` for each selected sink pin
   5. for whole-net repair, first prove the exact net has one Vivado input sink pin, then run `route_design -nets <one exact net> -delay` one net at a time; do not batch timing-driven `-delay` nets
-  6. if and only if `report_route_status -boolean_check PARTIALLY_ROUTED` proves partial routing remains, an explicit bounded repair mode may run `route_design -preserve -directive RuntimeOptimized`
-  7. follow with legality and timing gates
+  6. follow with legality and timing gates
 - Incremental reuse flow:
   1. load design
   2. `read_checkpoint -incremental <reference.dcp>`
@@ -40,7 +39,7 @@ Repair local routing damage after ECO edits while preserving as much of the orig
 
 ## Caveats
 - Exact effectiveness depends on how much routing was damaged by the ECO.
-- `route_design -preserve` is useful conceptually for protecting existing routing, but verify the exact option behavior against your installed UG835/UG904 before depending on it in automation.
+- `route_design -preserve` is useful conceptually for protecting existing routing, but it is not exposed by the active P5 optimizer because there is no controller-level partial-route recovery path.
 - UG835 describes `-delay` as timing-driven routing for nets, and recommends routing one net at a time to avoid competition for the same routing resources.
 - UG835 describes `-auto_delay` as a constraint-driven route mode for selected nets or pins; P5 uses it for pin-scoped branch repair rather than whole-net fanout perturbation.
 - `route_design -unroute` should be paired with an explicitly resolved selected net or pin collection. Do not use it as a broad route reset in the optimizer control path.

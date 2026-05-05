@@ -65,7 +65,7 @@ Useful after local reroute or as a low-effort candidate improver before final si
 
 ## Caveats
 - `-retime`, replication, and clock-sensitive options can increase change scope and risk.
-- `RuntimeOptimized`/`Explore` directive fallbacks are broader than the explicit P5 scoped option sets; UG835 documents fanout replication behavior in these directive families, so they should remain legacy/fallback only and must still pass exact logical-hash equivalence.
+- `RuntimeOptimized`/`Explore` directives are broader than the explicit P5 scoped option sets and are not exposed by the active P5 optimizer.
 - Post-route setup wins must never bypass hold and pulse-width revalidation.
 
 ## Example Tcl pattern
