@@ -28,6 +28,7 @@ from fpl26_agent.recipes.physopt_portfolio import (
 from fpl26_agent.recipes.selective_reroute import (
     SelectiveRerouteRecipe,
     is_selective_reroute_action,
+    plan_selective_reroute_scope,
     selective_reroute_attempt_action_params,
     selective_reroute_attempt_scope_digest,
 )
@@ -417,6 +418,51 @@ def run_phase5_control_loop(
                         f"{UNSUPPORTED_EXECUTABLE_ACTION}: {selected.action_id}"
                     )
 
+                candidate_id = _candidate_id(iteration, selected.action_id)
+                scratch_path = manager.scratch_path(iteration).resolve()
+                scratch_path.parent.mkdir(parents=True, exist_ok=True)
+                recipe = (
+                    physopt_recipe
+                    if is_physopt_action(selected.action_id)
+                    else selective_reroute_recipe
+                )
+                source_checkpoint_identity = lifecycle.feature_checkpoint_identity()
+                if is_selective_reroute_action(selected.action_id):
+                    try:
+                        plan_selective_reroute_scope(
+                            action_id=selected.action_id,
+                            params=ranked_action.admission.entry.params,
+                            estimated_runtime_sec=ranked_action.admission.entry.estimated_runtime_sec,
+                            preset_ref=ranked_action.admission.entry.preset_ref,
+                            critical_paths=selected.critical_paths,
+                            snapshot=current_snapshot,
+                            policy_thresholds=config.policy,
+                            source_checkpoint_identity=source_checkpoint_identity,
+                        )
+                    except ValueError:
+                        recipe_result = recipe.execute(
+                            RecipeExecutionRequest(
+                                candidate_id=candidate_id,
+                                iteration=iteration,
+                                catalog_entry=ranked_action.admission.entry,
+                                snapshot=current_snapshot,
+                                scratch_checkpoint_path=scratch_path,
+                                contest_clock=contest_clock,
+                                vivado_session=session,
+                                rw_worker=rw_worker,
+                                critical_paths=selected.critical_paths,
+                                open_checkpoint_before_execution=False,
+                                policy_thresholds=config.policy,
+                                source_checkpoint_identity=source_checkpoint_identity,
+                            )
+                        )
+                        provenance_path = store.write_recipe_provenance(
+                            recipe_result.provenance
+                        )
+                        recipe_provenance_paths.append(provenance_path)
+                        failed_attempt_keys.add(selected.attempt_key)
+                        continue
+
                 _ensure_current_best_logical_fingerprint_cache(
                     official_fingerprint_cache=official_fingerprint_cache,
                     lifecycle=lifecycle,
@@ -424,18 +470,15 @@ def run_phase5_control_loop(
                     session=session,
                     artifact_dir=store.equivalence_dir,
                 )
-                candidate_id = _candidate_id(iteration, selected.action_id)
-                scratch_path = manager.scratch_path(iteration).resolve()
-                scratch_path.parent.mkdir(parents=True, exist_ok=True)
+                contract = (
+                    RecipeEngineContract.vivado_current_candidate()
+                    if is_physopt_action(selected.action_id)
+                    else RecipeEngineContract.rapidwright_damage_vivado_repair_candidate()
+                )
                 lifecycle.mark_recipe_started(
                     candidate_id=candidate_id,
-                    contract=RecipeEngineContract.vivado_current_candidate(),
+                    contract=contract,
                     reason=selected.action_id,
-                )
-                recipe = (
-                    physopt_recipe
-                    if is_physopt_action(selected.action_id)
-                    else selective_reroute_recipe
                 )
                 recipe_result = recipe.execute(
                     RecipeExecutionRequest(
@@ -446,10 +489,11 @@ def run_phase5_control_loop(
                         scratch_checkpoint_path=scratch_path,
                         contest_clock=contest_clock,
                         vivado_session=session,
+                        rw_worker=rw_worker,
                         critical_paths=selected.critical_paths,
                         open_checkpoint_before_execution=False,
                         policy_thresholds=config.policy,
-                        source_checkpoint_identity=lifecycle.feature_checkpoint_identity(),
+                        source_checkpoint_identity=source_checkpoint_identity,
                     )
                 )
                 try:

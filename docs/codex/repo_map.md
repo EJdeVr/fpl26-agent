@@ -86,7 +86,7 @@ The table below is the authoritative starting map for planned runtime files. “
 | `README.md` | repo usage and qualification overview | P1 | P2, P9, P10 | medium | no | planned present |
 | `configs/default.yaml` | default thresholds, feature-extraction settings, and run config | P1 | P3, P4, P5, P8, P9 | high | config | planned present |
 | `configs/public_benchmarks.yaml` | benchmark-specific overrides | P8 | P3 exception | high | config | prompt-approved P3 exception; minimal schema-versioned policy/feature threshold overrides |
-| `configs/action_presets.yaml` | action preset catalog | P3 | P5, P6, P7, P8, P9, P10 | high | config | planned present; P5 hardening defaults physopt to scoped contest path-group modes and reroute to branch/pin-first `pin_auto_delay` presets while keeping presets declarative |
+| `configs/action_presets.yaml` | action preset catalog | P3 | P5, P6, P7, P8, P9, P10 | high | config | planned present; P5 hardening defaults physopt to scoped contest path-group modes and reroute to RW-localized `branch_subtree` damage plus bounded Vivado repair while keeping presets declarative |
 | `schemas/policy_request.schema.json` | LLM request schema | P9 | P9 | high | schema | planned absent |
 | `schemas/policy_response.schema.json` | LLM response schema | P9 | P9 | high | schema | planned absent |
 | `schemas/feature_snapshot.schema.json` | feature snapshot schema | P3 | P3 | high | schema | planned present; P3 seam 1 |
@@ -96,9 +96,9 @@ The table below is the authoritative starting map for planned runtime files. “
 | `src/fpl26_agent/main.py` | CLI entry point | P1 | P1 | medium | no | planned present |
 | `src/fpl26_agent/config.py` | config load/validation helpers, including P3 `FeatureExtractionConfig` | P1 | P2, P3 | medium | config | planned present |
 | `src/fpl26_agent/types.py` | shared dataclasses/enums | P1 | P2, P3, P4 | high | schema/DTO | planned present |
-| `src/fpl26_agent/controller.py` | orchestration loop | P1 | P2, P4, P5, P5.5, P6, P8, P9, P10 | high | multi-boundary | planned present; P5 seam 4 dispatches physopt and selective-reroute Vivado-only recipes through the P5.5 lifecycle path, including scoped no-repeat keys, provenance writing, promotion-gate validation, and dirty/stale cleanup |
-| `src/fpl26_agent/sessions/vivado_session.py` | persistent Vivado wrapper | P1 | P4, P5, P5.5 | high | external-tool | planned present; P5 seam 3 adds bounded `run_route_preset(...)` parsing for named selective reroute helpers; P5.5 seam 1 adds bounded current-design logical EDIF export, checked close-before-open checkpoint loading, Tcl status record escaping, and conservative Tcl word brace rejection while keeping explicit checkpoint open/save literal |
-| `src/fpl26_agent/sessions/rw_worker_client.py` | Python client for RW worker | P2 | P3 | high | Python↔Java | planned present; P3 feature calls require Vivado contest critical-path evidence |
+| `src/fpl26_agent/controller.py` | orchestration loop | P1 | P2, P4, P5, P5.5, P6, P8, P9, P10 | high | multi-boundary | planned present; P5 dispatches physopt and hybrid selective reroute through the P5.5 lifecycle path, including scoped no-repeat keys, provenance writing, promotion-gate validation, and dirty/stale cleanup |
+| `src/fpl26_agent/sessions/vivado_session.py` | persistent Vivado wrapper | P1 | P4, P5, P5.5 | high | external-tool | planned present; P5 hybrid reroute uses bounded `run_route_repair(...)` parsing for named repair helpers; P5.5 seam 1 adds bounded current-design logical EDIF export, checked close-before-open checkpoint loading, Tcl status record escaping, and conservative Tcl word brace rejection while keeping explicit checkpoint open/save literal |
+| `src/fpl26_agent/sessions/rw_worker_client.py` | Python client for RW worker | P2 | P3, P5 | high | Python↔Java | planned present; P3 feature calls require Vivado contest critical-path evidence, and P5 selective reroute uses a structured localize/unroute/write-candidate worker method |
 | `src/fpl26_agent/sessions/llm_client.py` | OpenRouter client wrapper | P9 | P9 | high | external service/schema | planned absent |
 | `src/fpl26_agent/metrics/contest_clock.py` | contest timing and contest critical-path parsers | P1 | P1, P3 | medium | Tcl/Vivado | planned present; P3 exports top contest paths with aligned per-net branch pins for feature extraction |
 | `src/fpl26_agent/metrics/route_status.py` | route completeness helpers | P1 | P1 | medium | Tcl/Vivado | planned present |
@@ -119,7 +119,7 @@ The table below is the authoritative starting map for planned runtime files. “
 | `src/fpl26_agent/policy/action_ranker.py` | deterministic/ranker scoring | P4 | P5, P8, P9 | medium | no | planned present; P4 seam 4 side-effect-free ranker |
 | `src/fpl26_agent/recipes/base.py` | recipe interface | P5 | P5, P5.5 | medium | no | planned present; P5.5 seam 2 adds an opt-in request flag for running recipes on an already-loaded design |
 | `src/fpl26_agent/recipes/physopt_portfolio.py` | physopt wrappers | P5 | P5, P5.5 | medium | Tcl/Vivado | planned present; P5 hardening exposes scoped `-routing_opt` / `-placement_opt -routing_opt` with contest `-path_groups` only |
-| `src/fpl26_agent/recipes/selective_reroute.py` | selective reroute recipe | P5 | P5 | high | Tcl/Vivado | planned present; P5 hardening makes planning branch/pin-first, rejects unsafe scopes before mutation, treats shared-subpath as repeated physical evidence, records route signatures/checkpoint identity, and preserves stable scoped attempt keys |
+| `src/fpl26_agent/recipes/selective_reroute.py` | selective reroute recipe | P5 | P5 | high | Python↔Java/Tcl/Vivado | planned present; P5 hybrid reroute plans timing evidence only, lets RapidWright localize and damage exact route branches, reloads/repairs the candidate in Vivado, records RW route damage and repair scope, and preserves stable scoped attempt keys |
 | `src/fpl26_agent/recipes/clustered_replication.py` | topology-changing replication | P6 | P6 | high | Python↔Java/equiv | planned absent |
 | `src/fpl26_agent/recipes/detour_local_move.py` | local movement recipe | P7 | P7 | high | Python↔Java/equiv | planned absent |
 | `src/fpl26_agent/recipes/block_register_opt.py` | specialist block-register wrapper | P10 | P10 | medium | Tcl/Vivado | planned absent |
@@ -141,7 +141,7 @@ The table below is the authoritative starting map for planned runtime files. “
 | `java/rw_worker/src/main/java/com/fpl26/rw/RwWorkerServer.java` | persistent worker entry point | P2 | P2 | high | Python↔Java | planned present; P2 seam 1 health/shutdown only |
 | `java/rw_worker/src/main/java/com/fpl26/rw/DcpStore.java` | loaded-design ownership | P2 | P2 | high | checkpoint | planned present; P2 seam 2 resident RapidWright `Design` |
 | `java/rw_worker/src/main/java/com/fpl26/rw/FeatureService.java` | feature extraction service | P2 | P3 | high | Python↔Java | planned present; P3 worker subset now backed by Vivado contest-path identity plus RapidWright tile/route extraction |
-| `java/rw_worker/src/main/java/com/fpl26/rw/EditService.java` | bounded ECO application | P2 | P6, P7 | high | Python↔Java/equiv | planned present; P2 seam 4 shell only |
+| `java/rw_worker/src/main/java/com/fpl26/rw/EditService.java` | bounded ECO application | P2 | P5, P6, P7 | high | Python↔Java/equiv | planned present; P5 adds selective-reroute route-tree localization, safe local unroute, candidate DCP write, and structured no-scope reasons |
 | `java/rw_worker/src/main/java/com/fpl26/rw/GeometryService.java` | site search/region scoring | P2 | P3, P7 | high | Python↔Java | planned present; P3 analysis-only support data from critical-path geometry and fabric/site resources |
 | `java/rw_worker/src/main/java/com/fpl26/rw/TimingGraphService.java` | contest-path physical support extraction | P3 | P3 | medium | Python↔Java | planned present; P3 repeated-object, high-fanout, explicit-branch routed-detour, and tile support around Vivado contest paths |
 | `java/rw_worker/src/main/java/com/fpl26/rw/CheckpointService.java` | scratch writes and reloads | P2 | P2 | high | checkpoint | planned present; P2 seam 2 load/write/reload/clone facade |
@@ -154,7 +154,7 @@ The table below is the authoritative starting map for planned runtime files. “
 | `tcl/fast_gate.tcl` | quick legality/timing helper | P1 | P1 | high | Python↔Tcl | planned present |
 | `tcl/promotion_gate.tcl` | final promotion helper | P4 | P4 | high | Python↔Tcl | planned absent |
 | `tcl/physopt_presets.tcl` | physopt/clock preset wrapper | P5 | P10 | high | Python↔Tcl | planned present; P5 hardening exposes named scoped physopt modes only, exact path-group resolution, and no retime/force-replication/clock options |
-| `tcl/route_presets.tcl` | route directive wrapper | P5 | P5 | high | Python↔Tcl | planned present; P5 hardening exposes `pin_auto_delay` and `net_delay_individual` with exact object filtering and protected-scope rejection |
+| `tcl/route_repair.tcl` | route repair wrapper | P5 | P5 | high | Python↔Tcl | planned present; P5 hybrid reroute exposes bounded `targeted_pins_auto_delay` and `targeted_nets_delay` repair only, with exact object filtering and no unroute/global fallback |
 | `tests/unit/` | unit tests | P1 | P1–P10 | medium | no | planned present |
 | `tests/integration/` | integration tests | P1 | P1–P10 | medium | multi-boundary | planned present |
 | `tests/golden/` | golden/schema/fingerprint tests | P1 | P4–P10 | medium | schema/validation | planned present for P1 candidate schema coverage |

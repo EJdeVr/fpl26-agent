@@ -9,255 +9,127 @@ from fpl26_agent.recipes.base import (
     RecipeExecutionRequest,
     RecipeMutationStatus,
     RecipeScopeKind,
-    stable_scope_digest,
     validate_recipe_provenance,
 )
 from fpl26_agent.recipes.selective_reroute import (
-    DEFAULT_ROUTE_DIRECTIVE,
-    DUPLICATE_REROUTE_SCOPE,
+    AMBIGUOUS_REROUTE_SCOPE,
+    CLOCK_OR_STATIC_REROUTE_SCOPE,
+    DAMAGE_MODE_BRANCH_SUBTREE,
     EMPTY_REROUTE_SCOPE,
+    FIXED_ROUTE_REROUTE_SCOPE,
     HOLD_RISK_REROUTE_SCOPE,
-    INVALID_ROUTE_MODE,
-    MULTISINK_NET_REQUIRES_PIN_SCOPE,
-    NO_SHARED_PHYSICAL_REROUTE_SCOPE,
-    NO_SHARED_REROUTE_SCOPE,
-    P6_REPLICATION_CANDIDATE,
-    REROUTE_SCOPE_OVER_LIMIT,
-    ROUTE_MODE_NET_DELAY_INDIVIDUAL,
-    ROUTE_MODE_PIN_AUTO_DELAY,
+    REPAIR_MODE_AUTO,
+    REPAIR_MODE_TARGETED_NETS,
+    RW_ROUTE_LOCALIZATION_FAILED,
     SITE_LOCAL_REROUTE_SCOPE,
     UNRESOLVED_REROUTE_SCOPE,
-    RerouteBranchEvidence,
-    SelectiveRerouteNormalizedParams,
-    SelectiveReroutePlan,
+    VIVADO_REPAIR_FAILED,
     SelectiveRerouteRecipe,
     normalize_selective_reroute_params,
     plan_selective_reroute_scope,
 )
-from fpl26_agent.types import ActionId, CheckpointIdentity, EquivalenceMode
+from fpl26_agent.types import ActionId, EquivalenceMode
 
 
 class SelectiveReroutePlanningTests(unittest.TestCase):
-    def test_hot_branch_scope_is_branch_pin_first(self) -> None:
-        plan = plan_selective_reroute_scope(
-            action_id=ActionId.REROUTE_HOT_BRANCH.value,
-            params={"max_nets": 2, "max_pins": 2, "route_mode": ROUTE_MODE_PIN_AUTO_DELAY},
-            estimated_runtime_sec=240,
-            preset_ref=ActionId.REROUTE_HOT_BRANCH.value,
-            critical_paths=(
-                _path(index=2, slack=-0.2, nets=("later_a", "later_b")),
-                _path(index=1, slack=-0.4, nets=("worst_a", "worst_b", "worst_c")),
-            ),
-        )
-
-        self.assertEqual(plan.net_names, ())
-        self.assertEqual(plan.pin_names, ("dst_worst_a/I", "dst_worst_b/I"))
-        self.assertEqual(plan.source_path_indexes, (1,))
-        self.assertEqual(plan.source_path_branch_indexes, {1: (0, 1)})
-        self.assertEqual(plan.normalized_params.timeout_sec, 240)
-        self.assertIn("branch_pin_scope", plan.reason_tags)
-        self.assertEqual(plan.branch_evidence[0].net_name, "worst_a")
-        self.assertEqual(plan.branch_evidence[0].source_pin, "src_worst_a/O")
-        self.assertEqual(plan.branch_evidence[0].sink_pin, "dst_worst_a/I")
-        self.assertEqual(plan.branch_evidence[0].path_slack_ns, -0.4)
-
-    def test_single_sink_net_delay_individual_scope_uses_whole_net(self) -> None:
+    def test_hot_branch_plan_is_timing_evidence_not_vivado_scope(self) -> None:
         plan = plan_selective_reroute_scope(
             action_id=ActionId.REROUTE_HOT_BRANCH.value,
             params={
-                "max_nets": 2,
-                "max_pins": 2,
-                "route_mode": ROUTE_MODE_NET_DELAY_INDIVIDUAL,
+                "max_branches": 2,
+                "damage_mode": DAMAGE_MODE_BRANCH_SUBTREE,
+                "repair_mode": REPAIR_MODE_AUTO,
             },
             estimated_runtime_sec=240,
             preset_ref=ActionId.REROUTE_HOT_BRANCH.value,
-            critical_paths=(_path(index=1, slack=-0.4, nets=("single_a", "single_b")),),
+            critical_paths=(
+                _path(index=2, slack=-0.2, nets=("later",)),
+                _path(index=1, slack=-0.4, nets=("worst_a", "worst_b")),
+            ),
         )
 
-        self.assertEqual(plan.net_names, ("single_a", "single_b"))
-        self.assertEqual(plan.pin_names, ())
-        self.assertIn("net_delay_individual", plan.reason_tags)
-        self.assertEqual(plan.scope_data()["route_steps"], ["unroute_each_net", "route_each_net_delay"])
+        scope = plan.scope_data()
+        self.assertEqual(plan.source_path_indexes, (1,))
+        self.assertEqual(scope["timing_evidence_net_names"], ["worst_a", "worst_b"])
+        self.assertEqual(scope["timing_evidence_sink_pins"], ["dst_worst_a/I", "dst_worst_b/I"])
+        self.assertNotIn("net_names", scope)
+        self.assertNotIn("pin_names", scope)
+        self.assertEqual(scope["rw_localization"], None)
 
-    def test_net_delay_rejects_multisink_evidence_before_mutation(self) -> None:
-        with self.assertRaisesRegex(ValueError, MULTISINK_NET_REQUIRES_PIN_SCOPE):
-            plan_selective_reroute_scope(
-                action_id=ActionId.REROUTE_HOT_BRANCH.value,
-                params={
-                    "max_nets": 2,
-                    "max_pins": 2,
-                    "route_mode": ROUTE_MODE_NET_DELAY_INDIVIDUAL,
-                },
-                estimated_runtime_sec=240,
-                preset_ref=ActionId.REROUTE_HOT_BRANCH.value,
-                critical_paths=(
-                    _path(index=1, slack=-0.4, nets=("fanout",), sink_suffix="_a"),
-                    _path(index=2, slack=-0.3, nets=("fanout",), sink_suffix="_b"),
-                ),
-            )
-
-    def test_shared_subpath_scope_uses_repeated_selected_sink_pins(self) -> None:
+    def test_shared_subpath_plan_uses_repeated_physical_branch_evidence(self) -> None:
         plan = plan_selective_reroute_scope(
             action_id=ActionId.REROUTE_SHARED_SUBPATH.value,
-            params={"max_nets": 2, "max_pins": 2, "max_subpaths": 3, "route_mode": ROUTE_MODE_PIN_AUTO_DELAY},
+            params={
+                "max_branches": 4,
+                "max_subpaths": 3,
+                "damage_mode": DAMAGE_MODE_BRANCH_SUBTREE,
+                "repair_mode": REPAIR_MODE_AUTO,
+            },
             estimated_runtime_sec=300,
             preset_ref=ActionId.REROUTE_SHARED_SUBPATH.value,
             critical_paths=(
-                _path(index=1, slack=-0.4, nets=("shared", "unique_1", "also_shared")),
+                _path(index=1, slack=-0.4, nets=("shared", "unique_1")),
                 _path(index=2, slack=-0.3, nets=("shared", "unique_2")),
-                _path(index=3, slack=-0.2, nets=("also_shared", "unique_3")),
-                _path(index=4, slack=-0.1, nets=("ignored_by_subpath_limit",)),
+                _path(index=3, slack=-0.2, nets=("also_shared",)),
             ),
         )
 
-        self.assertEqual(plan.net_names, ())
-        self.assertEqual(plan.pin_names, ("dst_shared/I", "dst_also_shared/I"))
-        self.assertEqual(plan.source_path_indexes, (1, 2, 3))
-        self.assertEqual(plan.source_path_branch_indexes[1], (0, 2))
+        self.assertEqual(plan.source_path_indexes, (1, 2))
+        self.assertEqual([e.net_name for e in plan.branch_evidence], ["shared", "shared"])
         self.assertIn("shared_physical_branch", plan.reason_tags)
-        self.assertGreaterEqual(len(plan.branch_evidence), 4)
 
-    def test_shared_net_name_only_is_not_a_physical_shared_subpath(self) -> None:
-        with self.assertRaisesRegex(ValueError, NO_SHARED_PHYSICAL_REROUTE_SCOPE):
-            plan_selective_reroute_scope(
-                action_id=ActionId.REROUTE_SHARED_SUBPATH.value,
-                params={"max_nets": 2, "max_pins": 2, "max_subpaths": 3, "route_mode": ROUTE_MODE_PIN_AUTO_DELAY},
-                estimated_runtime_sec=300,
-                preset_ref=ActionId.REROUTE_SHARED_SUBPATH.value,
-                critical_paths=(
-                    _path(index=1, slack=-0.4, nets=("shared",), sink_suffix="_a"),
-                    _path(index=2, slack=-0.3, nets=("shared",), sink_suffix="_b"),
-                ),
-            )
-
-    def test_high_fanout_distinct_sink_cluster_records_p6_candidate(self) -> None:
-        with self.assertRaisesRegex(ValueError, P6_REPLICATION_CANDIDATE):
-            plan_selective_reroute_scope(
-                action_id=ActionId.REROUTE_SHARED_SUBPATH.value,
-                params={"max_nets": 2, "max_pins": 2, "max_subpaths": 3, "route_mode": ROUTE_MODE_PIN_AUTO_DELAY},
-                estimated_runtime_sec=300,
-                preset_ref=ActionId.REROUTE_SHARED_SUBPATH.value,
-                critical_paths=(
-                    _path(index=1, slack=-0.4, nets=("shared",), sink_suffix="_a"),
-                    _path(index=2, slack=-0.3, nets=("shared",), sink_suffix="_b"),
-                ),
-                snapshot=type("Snapshot", (), {"fanout_cluster_score_max": 0.9})(),
-                policy_thresholds=type("Thresholds", (), {"fanout_cluster_score_min": 0.4})(),
-            )
-
-    def test_plan_scope_data_is_provenance_ready_and_digest_is_stable(self) -> None:
-        identity = CheckpointIdentity(Path("best.dcp"), 10, "a" * 64)
-        plan = plan_selective_reroute_scope(
+    def test_stable_scope_digest_for_same_evidence(self) -> None:
+        kwargs = dict(
             action_id=ActionId.REROUTE_HOT_BRANCH.value,
-            params={"max_nets": 4, "route_mode": ROUTE_MODE_PIN_AUTO_DELAY},
+            params={"max_branches": 1, "damage_mode": DAMAGE_MODE_BRANCH_SUBTREE},
             estimated_runtime_sec=240,
             preset_ref=ActionId.REROUTE_HOT_BRANCH.value,
-            critical_paths=(_path(index=1, slack=-0.5, nets=("n2", "n1")),),
-            source_checkpoint_identity=identity,
+            critical_paths=(_path(index=1, slack=-0.5, nets=("n1",)),),
         )
 
-        scope_data = plan.scope_data()
-        self.assertEqual(scope_data["action_id"], ActionId.REROUTE_HOT_BRANCH.value)
-        self.assertEqual(scope_data["route_mode"], ROUTE_MODE_PIN_AUTO_DELAY)
-        self.assertEqual(scope_data["route_directive"], DEFAULT_ROUTE_DIRECTIVE)
-        self.assertEqual(scope_data["route_options"], ["-pins", "-auto_delay"])
-        self.assertEqual(scope_data["max_pins"], 4)
-        self.assertEqual(scope_data["net_names"], [])
-        self.assertEqual(scope_data["pin_names"], ["dst_n2/I", "dst_n1/I"])
-        self.assertEqual(scope_data["branch_indexes"], {"1": [0, 1]})
-        self.assertEqual(scope_data["source_checkpoint_identity"]["sha256"], "a" * 64)
-        self.assertEqual(scope_data["route_steps"], ["unroute_selected_pins", "route_selected_pins_auto_delay"])
-        self.assertEqual(scope_data["branch_evidence"][0]["route_signature"], "n2|src_n2/O|dst_n2/I")
         self.assertEqual(
-            plan.scope_digest(),
-            stable_scope_digest(
-                scope_kind=RecipeScopeKind.SELECTIVE_REROUTE,
-                scope_data=scope_data,
-            ),
+            plan_selective_reroute_scope(**kwargs).scope_digest(),
+            plan_selective_reroute_scope(**kwargs).scope_digest(),
         )
 
-    def test_max_pins_defaults_to_max_nets_when_omitted(self) -> None:
-        normalized = normalize_selective_reroute_params(
-            action_id=ActionId.REROUTE_HOT_BRANCH.value,
-            params={"max_nets": 3, "route_mode": ROUTE_MODE_PIN_AUTO_DELAY},
-            estimated_runtime_sec=240,
-        )
-
-        self.assertEqual(normalized.max_pins, 3)
-        self.assertEqual(normalized.to_action_params()["max_pins"], 3)
-
-    def test_explicit_max_pins_is_accepted_and_enforced(self) -> None:
-        normalized = normalize_selective_reroute_params(
-            action_id=ActionId.REROUTE_HOT_BRANCH.value,
-            params={"max_nets": 4, "max_pins": 1, "route_mode": ROUTE_MODE_PIN_AUTO_DELAY},
-            estimated_runtime_sec=240,
-        )
-
-        self.assertEqual(normalized.max_pins, 1)
-        with self.assertRaisesRegex(ValueError, REROUTE_SCOPE_OVER_LIMIT):
-            SelectiveReroutePlan(
-                action_id=ActionId.REROUTE_HOT_BRANCH.value,
-                preset_ref=None,
-                normalized_params=normalized,
-                net_names=(),
-                pin_names=("u_a/O", "u_b/I"),
-                source_path_indexes=(1,),
-                reason_tags=("test",),
-                source_path_branch_indexes={1: (0,)},
-                branch_evidence=(_evidence(),),
-            )
-
-    def test_normalization_rejects_unsupported_route_mode(self) -> None:
-        with self.assertRaisesRegex(ValueError, INVALID_ROUTE_MODE):
-            normalize_selective_reroute_params(
-                action_id=ActionId.REROUTE_HOT_BRANCH.value,
-                params={"max_nets": 2, "route_mode": "targeted"},
-                estimated_runtime_sec=240,
-            )
-
-    def test_empty_critical_paths_fail_before_mutation(self) -> None:
+    def test_planning_rejects_empty_unresolved_static_and_site_local(self) -> None:
+        base = {
+            "action_id": ActionId.REROUTE_HOT_BRANCH.value,
+            "params": {"max_branches": 1, "damage_mode": DAMAGE_MODE_BRANCH_SUBTREE},
+            "estimated_runtime_sec": 240,
+            "preset_ref": None,
+        }
         with self.assertRaisesRegex(ValueError, EMPTY_REROUTE_SCOPE):
-            plan_selective_reroute_scope(
-                action_id=ActionId.REROUTE_HOT_BRANCH.value,
-                params={"max_nets": 2, "route_mode": ROUTE_MODE_PIN_AUTO_DELAY},
-                estimated_runtime_sec=240,
-                preset_ref=None,
-                critical_paths=(),
-            )
-
-    def test_unresolved_scope_fails_before_mutation(self) -> None:
+            plan_selective_reroute_scope(**base, critical_paths=())
         with self.assertRaisesRegex(ValueError, UNRESOLVED_REROUTE_SCOPE):
             plan_selective_reroute_scope(
-                action_id=ActionId.REROUTE_HOT_BRANCH.value,
-                params={"max_nets": 2, "route_mode": ROUTE_MODE_PIN_AUTO_DELAY},
-                estimated_runtime_sec=240,
-                preset_ref=None,
-                critical_paths=(_path(index=1, slack=-0.5, nets=("-",)),),
+                **base,
+                critical_paths=(_path(index=1, slack=-0.1, nets=("-",)),),
             )
-
-    def test_site_local_branch_fails_before_mutation(self) -> None:
+        with self.assertRaisesRegex(ValueError, CLOCK_OR_STATIC_REROUTE_SCOPE):
+            plan_selective_reroute_scope(
+                **base,
+                critical_paths=(_path(index=1, slack=-0.1, nets=("gnd",)),),
+            )
         with self.assertRaisesRegex(ValueError, SITE_LOCAL_REROUTE_SCOPE):
             plan_selective_reroute_scope(
-                action_id=ActionId.REROUTE_HOT_BRANCH.value,
-                params={"max_nets": 2, "route_mode": ROUTE_MODE_PIN_AUTO_DELAY},
-                estimated_runtime_sec=240,
-                preset_ref=None,
+                **base,
                 critical_paths=(
                     _custom_path(
                         index=1,
-                        slack=-0.5,
-                        nets=("site_only",),
-                        source_pins=("same_cell/O",),
-                        sink_pins=("same_cell/I",),
+                        slack=-0.1,
+                        nets=("n1",),
+                        source_pins=("u/O",),
+                        sink_pins=("u/I",),
                     ),
                 ),
             )
 
-    def test_hold_risk_fails_before_mutation_when_hold_margin_is_not_strong(self) -> None:
+    def test_hold_risk_fails_before_rw_request(self) -> None:
         with self.assertRaisesRegex(ValueError, HOLD_RISK_REROUTE_SCOPE):
             plan_selective_reroute_scope(
                 action_id=ActionId.REROUTE_HOT_BRANCH.value,
-                params={"max_nets": 2, "route_mode": ROUTE_MODE_PIN_AUTO_DELAY},
+                params={"max_branches": 1, "damage_mode": DAMAGE_MODE_BRANCH_SUBTREE},
                 estimated_runtime_sec=240,
                 preset_ref=None,
                 critical_paths=(_path(index=1, slack=-0.5, nets=("n1",)),),
@@ -265,53 +137,20 @@ class SelectiveReroutePlanningTests(unittest.TestCase):
                 policy_thresholds=type("Thresholds", (), {"strong_hold_margin_ns_min": 0.15})(),
             )
 
-    def test_shared_subpath_requires_repeated_physical_scope(self) -> None:
-        with self.assertRaisesRegex(ValueError, NO_SHARED_REROUTE_SCOPE):
-            plan_selective_reroute_scope(
-                action_id=ActionId.REROUTE_SHARED_SUBPATH.value,
-                params={"max_nets": 2, "max_subpaths": 3, "route_mode": ROUTE_MODE_PIN_AUTO_DELAY},
-                estimated_runtime_sec=300,
-                preset_ref=None,
-                critical_paths=(
-                    _path(index=1, slack=-0.5, nets=("n1",)),
-                    _path(index=2, slack=-0.4, nets=("n2",)),
-                ),
-            )
+    def test_normalized_action_params_are_clean_hybrid_terms(self) -> None:
+        params = normalize_selective_reroute_params(
+            action_id=ActionId.REROUTE_HOT_BRANCH.value,
+            params={"max_branches": 2, "damage_mode": DAMAGE_MODE_BRANCH_SUBTREE},
+            estimated_runtime_sec=240,
+        ).to_action_params()
 
-    def test_duplicate_and_over_limit_scopes_fail_before_mutation(self) -> None:
-        normalized = SelectiveRerouteNormalizedParams(
-            max_nets=1,
-            max_pins=1,
-            route_mode=ROUTE_MODE_PIN_AUTO_DELAY,
-            timeout_sec=100,
-        )
-        with self.assertRaisesRegex(ValueError, DUPLICATE_REROUTE_SCOPE):
-            SelectiveReroutePlan(
-                action_id=ActionId.REROUTE_HOT_BRANCH.value,
-                preset_ref=None,
-                normalized_params=normalized,
-                net_names=("n1", "n1"),
-                pin_names=(),
-                source_path_indexes=(1,),
-                reason_tags=("test",),
-                source_path_branch_indexes={1: (0, 1)},
-                branch_evidence=(_evidence(),),
-            )
-        with self.assertRaisesRegex(ValueError, REROUTE_SCOPE_OVER_LIMIT):
-            SelectiveReroutePlan(
-                action_id=ActionId.REROUTE_HOT_BRANCH.value,
-                preset_ref=None,
-                normalized_params=normalized,
-                net_names=("n1", "n2"),
-                pin_names=(),
-                source_path_indexes=(1,),
-                reason_tags=("test",),
-                source_path_branch_indexes={1: (0, 1)},
-                branch_evidence=(_evidence(),),
-            )
+        self.assertEqual(params["max_branches"], 2)
+        self.assertEqual(params["repair_mode"], REPAIR_MODE_AUTO)
+        self.assertNotIn("route_mode", params)
 
-    def test_recipe_executes_pin_route_and_saves_candidate_with_scope_provenance(self) -> None:
-        session = _RecipeFakeSession()
+    def test_recipe_executes_rw_damage_then_vivado_candidate_repair(self) -> None:
+        vivado = _RecipeFakeVivado()
+        rw = _RecipeFakeRw()
         recipe = SelectiveRerouteRecipe()
 
         result = recipe.execute(
@@ -320,140 +159,88 @@ class SelectiveReroutePlanningTests(unittest.TestCase):
                 iteration=1,
                 catalog_entry=_entry(
                     ActionId.REROUTE_HOT_BRANCH.value,
-                    {"max_nets": 2, "route_mode": ROUTE_MODE_PIN_AUTO_DELAY},
+                    {"max_branches": 1, "damage_mode": DAMAGE_MODE_BRANCH_SUBTREE},
                     240,
                 ),
                 snapshot=object(),
                 scratch_checkpoint_path=Path("scratch_1.dcp"),
                 contest_clock="clk",
-                vivado_session=session,
-                critical_paths=(_path(index=1, slack=-0.5, nets=("n1", "n2")),),
+                vivado_session=vivado,
+                rw_worker=rw,
+                critical_paths=(_path(index=1, slack=-0.5, nets=("n1",)),),
                 open_checkpoint_before_execution=False,
             )
         )
 
         self.assertTrue(result.mutated)
+        self.assertEqual(rw.requests[0]["branch_evidence"][0]["net_name"], "n1")
         self.assertEqual(
-            session.calls,
+            vivado.calls,
             [
-                (
-                    "route",
-                    "reroute.hot_branch",
-                    ROUTE_MODE_PIN_AUTO_DELAY,
-                    (),
-                    ("dst_n1/I", "dst_n2/I"),
-                    "Default",
-                    240,
-                ),
+                ("open", Path("scratch_1.dcp")),
+                ("repair", REPAIR_MODE_TARGETED_NETS, ("n1",), (), 240),
                 ("save", Path("scratch_1.dcp")),
             ],
         )
-        self.assertEqual(result.action_params["timeout_sec"], 240)
-        self.assertEqual(result.provenance.mutation_status, RecipeMutationStatus.MUTATED_SCRATCH)
-        self.assertEqual(result.provenance.scope_kind, RecipeScopeKind.SELECTIVE_REROUTE)
-        self.assertEqual(result.provenance.scope_data["pin_names"], ["dst_n1/I", "dst_n2/I"])
-        self.assertEqual(result.provenance.scope_data["branch_evidence"][0]["net_name"], "n1")
-        self.assertNotIn("certificate", str(result.provenance.scope_data).lower())
+        scope = result.provenance.scope_data
+        self.assertEqual(scope["rw_localization"]["disturbed_route"]["pip_count"], 3)
+        self.assertEqual(scope["rw_localization"]["repair_scope"]["net_names"], ["n1"])
         validate_recipe_provenance(result.provenance)
 
-    def test_recipe_executes_individual_net_delay_route(self) -> None:
-        session = _RecipeFakeSession()
+    def test_rw_no_scope_reason_is_not_tool_failure(self) -> None:
         recipe = SelectiveRerouteRecipe()
-
-        result = recipe.execute(
-            RecipeExecutionRequest(
-                candidate_id="0001_reroute-hot-branch",
-                iteration=1,
-                catalog_entry=_entry(
-                    ActionId.REROUTE_HOT_BRANCH.value,
-                    {"max_nets": 1, "route_mode": ROUTE_MODE_NET_DELAY_INDIVIDUAL},
-                    240,
-                ),
-                snapshot=object(),
-                scratch_checkpoint_path=Path("scratch_1.dcp"),
-                contest_clock="clk",
-                vivado_session=session,
-                critical_paths=(_path(index=1, slack=-0.5, nets=("n1", "n2")),),
-                open_checkpoint_before_execution=False,
-            )
-        )
-
-        self.assertTrue(result.mutated)
-        self.assertEqual(
-            session.calls[0],
-            (
-                "route",
-                "reroute.hot_branch",
-                ROUTE_MODE_NET_DELAY_INDIVIDUAL,
-                ("n1",),
-                (),
-                "Default",
-                240,
-            ),
-        )
-
-    def test_recipe_failed_planning_writes_schema_valid_failed_provenance(self) -> None:
-        recipe = SelectiveRerouteRecipe()
-
         result = recipe.execute(
             RecipeExecutionRequest(
                 candidate_id="0002_reroute-hot-branch",
                 iteration=2,
                 catalog_entry=_entry(
                     ActionId.REROUTE_HOT_BRANCH.value,
-                    {"max_nets": 2, "route_mode": ROUTE_MODE_PIN_AUTO_DELAY},
+                    {"max_branches": 1, "damage_mode": DAMAGE_MODE_BRANCH_SUBTREE},
                     240,
                 ),
                 snapshot=object(),
                 scratch_checkpoint_path=Path("scratch_2.dcp"),
                 contest_clock="clk",
-                vivado_session=_RecipeFakeSession(),
-                critical_paths=(),
-                open_checkpoint_before_execution=False,
-            )
-        )
-
-        self.assertFalse(result.mutated)
-        self.assertEqual(result.failure_reason_code, EMPTY_REROUTE_SCOPE)
-        self.assertEqual(result.provenance.mutation_status, RecipeMutationStatus.FAILED)
-        self.assertEqual(result.provenance.scope_data["net_names"], [])
-        self.assertEqual(result.provenance.scope_data["pin_names"], [])
-        self.assertEqual(result.provenance.scope_data["source_path_indexes"], [])
-        self.assertEqual(result.provenance.scope_data["branch_indexes"], {})
-        self.assertEqual(result.provenance.scope_data["branch_evidence"], [])
-        self.assertEqual(result.provenance.scope_data["reason_tags"], [EMPTY_REROUTE_SCOPE])
-        self.assertEqual(result.provenance.failure_reason_code, EMPTY_REROUTE_SCOPE)
-        validate_recipe_provenance(result.provenance)
-
-    def test_recipe_route_timeout_fails_closed_after_planning(self) -> None:
-        session = _RecipeFakeSession(fail_route=TimeoutError("timed out"))
-        recipe = SelectiveRerouteRecipe()
-
-        result = recipe.execute(
-            RecipeExecutionRequest(
-                candidate_id="0003_reroute-hot-branch",
-                iteration=3,
-                catalog_entry=_entry(
-                    ActionId.REROUTE_HOT_BRANCH.value,
-                    {"max_nets": 1, "route_mode": ROUTE_MODE_PIN_AUTO_DELAY},
-                    240,
-                ),
-                snapshot=object(),
-                scratch_checkpoint_path=Path("scratch_3.dcp"),
-                contest_clock="clk",
-                vivado_session=session,
+                vivado_session=_RecipeFakeVivado(),
+                rw_worker=_RecipeFakeRw(error_reason=AMBIGUOUS_REROUTE_SCOPE),
                 critical_paths=(_path(index=1, slack=-0.5, nets=("n1",)),),
                 open_checkpoint_before_execution=False,
             )
         )
 
         self.assertFalse(result.mutated)
-        self.assertEqual(result.failure_reason_code, "reroute_tool_failed")
-        self.assertEqual(session.calls[0][0], "route")
-        self.assertEqual(result.provenance.scope_data["pin_names"], ["dst_n1/I"])
-        self.assertEqual(result.provenance.scope_data["source_path_indexes"], [1])
-        self.assertEqual(result.provenance.scope_data["branch_indexes"], {"1": [0]})
+        self.assertEqual(result.failure_reason_code, AMBIGUOUS_REROUTE_SCOPE)
+        self.assertNotEqual(result.failure_reason_code, "reroute_tool_failed")
         validate_recipe_provenance(result.provenance)
+
+    def test_rw_exception_and_vivado_repair_failure_have_stable_reasons(self) -> None:
+        for rw_worker, vivado, reason in (
+            (_ExplodingRw(), _RecipeFakeVivado(), "rw_unroute_failed"),
+            (_RecipeFakeRw(), _RecipeFakeVivado(fail_repair=True), VIVADO_REPAIR_FAILED),
+            (_RecipeFakeRw(error_reason=RW_ROUTE_LOCALIZATION_FAILED), _RecipeFakeVivado(), RW_ROUTE_LOCALIZATION_FAILED),
+            (_RecipeFakeRw(error_reason=FIXED_ROUTE_REROUTE_SCOPE), _RecipeFakeVivado(), FIXED_ROUTE_REROUTE_SCOPE),
+        ):
+            with self.subTest(reason=reason):
+                result = SelectiveRerouteRecipe().execute(
+                    RecipeExecutionRequest(
+                        candidate_id="0003_reroute-hot-branch",
+                        iteration=3,
+                        catalog_entry=_entry(
+                            ActionId.REROUTE_HOT_BRANCH.value,
+                            {"max_branches": 1, "damage_mode": DAMAGE_MODE_BRANCH_SUBTREE},
+                            240,
+                        ),
+                        snapshot=object(),
+                        scratch_checkpoint_path=Path("scratch_3.dcp"),
+                        contest_clock="clk",
+                        vivado_session=vivado,
+                        rw_worker=rw_worker,
+                        critical_paths=(_path(index=1, slack=-0.5, nets=("n1",)),),
+                        open_checkpoint_before_execution=False,
+                    )
+                )
+                self.assertFalse(result.mutated)
+                self.assertEqual(result.failure_reason_code, reason)
 
 
 def _path(
@@ -501,21 +288,6 @@ def _custom_path(
     )
 
 
-def _evidence() -> RerouteBranchEvidence:
-    return RerouteBranchEvidence(
-        path_index=1,
-        branch_index=0,
-        net_name="n1",
-        source_pin="src_n1/O",
-        sink_pin="dst_n1/I",
-        path_slack_ns=-0.1,
-        path_datapath_delay_ns=4.1,
-        path_net_delay_ns=2.5,
-        path_logic_delay_ns=1.6,
-        path_group="clk",
-    )
-
-
 def _entry(action_id: str, params: dict, estimated_runtime_sec: int) -> ActionCatalogEntry:
     return ActionCatalogEntry(
         action_id=action_id,
@@ -529,42 +301,61 @@ def _entry(action_id: str, params: dict, estimated_runtime_sec: int) -> ActionCa
     )
 
 
-class _RecipeFakeSession:
-    def __init__(self, *, fail_route: Exception | bool = False) -> None:
-        self.fail_route = fail_route
+class _RecipeFakeVivado:
+    def __init__(self, *, fail_repair: bool = False) -> None:
+        self.fail_repair = fail_repair
         self.calls = []
 
     def open_checkpoint(self, dcp_path):
         self.calls.append(("open", Path(dcp_path)))
 
-    def run_route_preset(
-        self,
-        *,
-        preset_name,
-        route_mode,
-        net_names,
-        pin_names=(),
-        route_directive="Default",
-        timeout_sec,
-    ):
-        self.calls.append(
-            (
-                "route",
-                preset_name,
-                route_mode,
-                tuple(net_names),
-                tuple(pin_names),
-                route_directive,
-                timeout_sec,
-            )
-        )
-        if isinstance(self.fail_route, Exception):
-            raise self.fail_route
-        if self.fail_route:
-            raise RuntimeError("route failed")
+    def run_route_repair(self, *, repair_mode, net_names=(), pin_names=(), timeout_sec):
+        self.calls.append(("repair", repair_mode, tuple(net_names), tuple(pin_names), timeout_sec))
+        if self.fail_repair:
+            raise RuntimeError("repair failed")
 
     def save_checkpoint(self, dcp_path):
         self.calls.append(("save", Path(dcp_path)))
+
+
+class _RecipeFakeRw:
+    def __init__(self, *, error_reason: str | None = None) -> None:
+        self.error_reason = error_reason
+        self.requests = []
+
+    def localize_and_unroute_selective_reroute(self, **kwargs):
+        self.requests.append(kwargs)
+        if self.error_reason:
+            return type("Response", (), {"result": {"status": "error", "rejection_reason": self.error_reason}})()
+        return type(
+            "Response",
+            (),
+            {
+                "result": {
+                    "status": "ok",
+                    "candidate_dcp_path": str(kwargs["candidate_dcp_path"]),
+                    "resolved_scope": {"net_names": ["n1"], "branch_count": 1},
+                    "disturbed_route": {"pip_count": 3},
+                    "repair_scope": {
+                        "mode": REPAIR_MODE_TARGETED_NETS,
+                        "net_names": ["n1"],
+                        "pin_names": [],
+                    },
+                    "selected_branch_evidence": kwargs["branch_evidence"],
+                    "source_checkpoint_identity": {},
+                    "candidate_checkpoint_identity": {
+                        "path": str(kwargs["candidate_dcp_path"]),
+                        "byte_count": 10,
+                        "sha256": "a" * 64,
+                    },
+                }
+            },
+        )()
+
+
+class _ExplodingRw:
+    def localize_and_unroute_selective_reroute(self, **kwargs):
+        raise RuntimeError("worker died")
 
 
 if __name__ == "__main__":

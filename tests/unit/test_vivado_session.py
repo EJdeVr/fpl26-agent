@@ -271,54 +271,49 @@ class VivadoSessionTests(unittest.TestCase):
                     timeout_sec=180,
                 )
 
-    def test_route_preset_sources_helper_and_uses_explicit_timeout(self) -> None:
+    def test_route_repair_sources_helper_and_uses_explicit_timeout(self) -> None:
         session = VivadoSession()
         sample = (
-            "FPL26_ROUTE_PRESET schema_version=1 status=ok "
-            "preset=reroute.hot_branch route_mode=pin_auto_delay route_directive=Default "
-            "net_count=0 pin_count=2 nets= pins=u1/I|u2/I "
-            "steps=unroute_selected_pins|route_selected_pins_auto_delay"
+            "FPL26_ROUTE_REPAIR schema_version=1 status=ok "
+            "repair_mode=targeted_nets_delay net_count=1 pin_count=0 nets=n1 pins= "
+            "command=route_design%20-nets%20%3Cone_net%3E%20-delay"
         )
         with mock.patch.object(session, "run_tcl", return_value=TclRunResult(sample)) as run:
-            result = session.run_route_preset(
-                preset_name="reroute.hot_branch",
-                route_mode="pin_auto_delay",
-                pin_names=("u1/I", "u2/I"),
-                route_directive="Default",
+            result = session.run_route_repair(
+                repair_mode="targeted_nets_delay",
+                net_names=("n1",),
                 timeout_sec=240,
             )
 
         script = run.call_args.args[0]
-        self.assertIn("route_presets.tcl", script)
+        self.assertIn("route_repair.tcl", script)
         self.assertIn(
-            "fpl26_route_preset {reroute.hot_branch} {pin_auto_delay} [list ] [list {u1/I} {u2/I}] {Default}",
+            "fpl26_route_repair {targeted_nets_delay} [list {n1}] [list ]",
             script,
         )
         self.assertEqual(run.call_args.kwargs["timeout_sec"], 240)
         self.assertEqual(result.stdout, sample)
 
-    def test_route_preset_raises_on_error_record(self) -> None:
+    def test_route_repair_raises_on_error_record(self) -> None:
         session = VivadoSession()
         sample = (
-            "FPL26_ROUTE_PRESET_ERROR schema_version=1 status=error "
-            "preset=reroute.hot_branch route_mode=targeted reason=unresolved_net message=bad"
+            "FPL26_ROUTE_REPAIR_ERROR schema_version=1 status=error "
+            "repair_mode=targeted_nets_delay reason=unresolved_net_exact message=bad"
         )
         with mock.patch.object(session, "run_tcl", return_value=TclRunResult(sample)):
-            with self.assertRaisesRegex(VivadoSessionError, "unresolved_net"):
-                session.run_route_preset(
-                    preset_name="reroute.hot_branch",
-                    route_mode="pin_auto_delay",
+            with self.assertRaisesRegex(VivadoSessionError, "unresolved_net_exact"):
+                session.run_route_repair(
+                    repair_mode="targeted_nets_delay",
                     net_names=("missing",),
                     timeout_sec=240,
                 )
 
-    def test_route_preset_raises_without_success_record(self) -> None:
+    def test_route_repair_raises_without_success_record(self) -> None:
         session = VivadoSession()
         with mock.patch.object(session, "run_tcl", return_value=TclRunResult("INFO only")):
             with self.assertRaisesRegex(VivadoSessionError, "success record"):
-                session.run_route_preset(
-                    preset_name="reroute.hot_branch",
-                    route_mode="pin_auto_delay",
+                session.run_route_repair(
+                    repair_mode="targeted_pins_auto_delay",
                     pin_names=("u1/I",),
                     timeout_sec=240,
                 )

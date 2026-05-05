@@ -392,43 +392,39 @@ class VivadoSession:
             raise VivadoSessionError("Vivado physopt preset did not emit a success record")
         return result
 
-    def run_route_preset(
+    def run_route_repair(
         self,
         *,
-        preset_name: str,
-        route_mode: str,
+        repair_mode: str,
         net_names: Sequence[str] = (),
         pin_names: Sequence[str] = (),
-        route_directive: str = "Default",
         timeout_sec: int | float,
     ) -> TclRunResult:
         script = "\n".join(
             [
-                f"source {tcl_word(self.project_root / 'tcl' / 'route_presets.tcl')}",
+                f"source {tcl_word(self.project_root / 'tcl' / 'route_repair.tcl')}",
                 (
-                    "fpl26_route_preset "
-                    f"{tcl_word(preset_name)} "
-                    f"{tcl_word(route_mode)} "
+                    "fpl26_route_repair "
+                    f"{tcl_word(repair_mode)} "
                     f"{tcl_list_word(net_names)} "
-                    f"{tcl_list_word(pin_names)} "
-                    f"{tcl_word(route_directive)}"
+                    f"{tcl_list_word(pin_names)}"
                 ),
             ]
         )
         result = self.run_tcl(script, timeout_sec=timeout_sec)
         output_lines = result.stdout.splitlines()
         error_line = next(
-            (line for line in output_lines if line.startswith("FPL26_ROUTE_PRESET_ERROR")),
+            (line for line in output_lines if line.startswith("FPL26_ROUTE_REPAIR_ERROR")),
             None,
         )
         if error_line is not None:
-            raise VivadoSessionError(f"Vivado route preset failed: {error_line}")
+            raise VivadoSessionError(f"Vivado route repair failed: {error_line}")
         success = any(
-            line.startswith("FPL26_ROUTE_PRESET schema_version=1 status=ok ")
+            line.startswith("FPL26_ROUTE_REPAIR schema_version=1 status=ok ")
             for line in output_lines
         )
         if not success:
-            raise VivadoSessionError("Vivado route preset did not emit a success record")
+            raise VivadoSessionError("Vivado route repair did not emit a success record")
         return result
 
     def _run_checked_checkpoint_script(

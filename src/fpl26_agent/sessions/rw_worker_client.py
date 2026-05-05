@@ -193,6 +193,31 @@ class RwWorkerClient:
         validate_feature_response(response.result, checkpoint)
         return response
 
+    def localize_and_unroute_selective_reroute(
+        self,
+        *,
+        candidate_dcp_path: str | Path,
+        action_id: str,
+        damage_mode: str,
+        repair_mode: str,
+        branch_evidence: Sequence[Mapping[str, Any]],
+        source_checkpoint_identity: Mapping[str, Any] | None = None,
+    ) -> RwWorkerResponse:
+        response = self._request(
+            "selective_reroute_localize_unroute",
+            params={
+                "candidate_dcp_path": normalize_worker_path(candidate_dcp_path),
+                "action_id": action_id,
+                "damage_mode": damage_mode,
+                "repair_mode": repair_mode,
+                "branch_evidence": [dict(item) for item in branch_evidence],
+                "source_checkpoint_identity": dict(source_checkpoint_identity or {}),
+            },
+            timeout_sec=self.checkpoint_timeout_sec,
+        )
+        validate_selective_reroute_response(response.result)
+        return response
+
     def _request(
         self,
         method: str,
@@ -424,6 +449,40 @@ def validate_feature_response(result: Mapping[str, Any], checkpoint: CheckpointI
             raise RwWorkerClientError(
                 f"Feature response field 'block_endpoint_mix.{key}' must be a finite number in [0, 1]"
             )
+
+
+def validate_selective_reroute_response(result: Mapping[str, Any]) -> None:
+    status = result.get("status")
+    if status not in {"ok", "error"}:
+        raise RwWorkerClientError("Selective reroute response status must be ok or error")
+    if status == "error":
+        reason = result.get("rejection_reason")
+        if not isinstance(reason, str) or not reason:
+            raise RwWorkerClientError(
+                "Selective reroute error response requires rejection_reason"
+            )
+        return
+    value = result.get("candidate_dcp_path")
+    if not isinstance(value, str) or not value:
+        raise RwWorkerClientError(
+            "Selective reroute response field 'candidate_dcp_path' must be a non-empty string"
+        )
+    for key in (
+        "resolved_scope",
+        "disturbed_route",
+        "repair_scope",
+        "source_checkpoint_identity",
+        "candidate_checkpoint_identity",
+    ):
+        if not isinstance(result.get(key), Mapping):
+            raise RwWorkerClientError(
+                f"Selective reroute response field {key!r} must be a mapping"
+            )
+    evidence = result.get("selected_branch_evidence")
+    if not isinstance(evidence, list) or not evidence:
+        raise RwWorkerClientError(
+            "Selective reroute response selected_branch_evidence must be a non-empty list"
+        )
 
 
 def _is_finite_number(value: Any) -> bool:

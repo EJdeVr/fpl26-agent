@@ -56,6 +56,17 @@ class RecipeEngineContract:
         )
 
     @classmethod
+    def rapidwright_damage_vivado_repair_candidate(cls) -> RecipeEngineContract:
+        return cls(
+            reads_vivado_best=True,
+            reads_rapidwright_best=True,
+            mutates_vivado=True,
+            mutates_rapidwright=True,
+            output_source=CandidateOutputSource.VIVADO_CURRENT,
+            requires_vivado_signoff_on_current_candidate=True,
+        )
+
+    @classmethod
     def rapidwright_current_candidate(cls) -> RecipeEngineContract:
         raise CheckpointLifecycleError(
             "RapidWright-current candidates are reserved for later phases and "
@@ -73,12 +84,9 @@ class RecipeEngineContract:
                 "contracts that skip Vivado current-candidate signoff are "
                 "unsupported in P5.5"
             )
-        if (
-            self.output_source == CandidateOutputSource.RAPIDWRIGHT_CURRENT
-            or self.mutates_rapidwright
-        ):
+        if self.output_source == CandidateOutputSource.RAPIDWRIGHT_CURRENT:
             return (
-                "RapidWright-current or RW-mutating lifecycle recipes are "
+                "RapidWright-current lifecycle recipes are "
                 "reserved for later phases and unsupported in P5.5"
             )
         return None

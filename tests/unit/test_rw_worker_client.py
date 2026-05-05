@@ -16,6 +16,7 @@ from fpl26_agent.sessions.rw_worker_client import (
     normalize_worker_path,
     parse_worker_response,
     validate_feature_response,
+    validate_selective_reroute_response,
 )
 from fpl26_agent.types import CheckpointIdentity
 
@@ -89,6 +90,42 @@ class RwWorkerClientUnitTests(unittest.TestCase):
         )
         first_params = request.call_args_list[0].kwargs["params"]
         self.assertTrue(first_params["dcp_path"].endswith("input.dcp"))
+
+    def test_selective_reroute_request_uses_structured_rw_boundary(self) -> None:
+        client = RwWorkerClient(checkpoint_timeout_sec=88)
+        with mock.patch.object(client, "_request") as request:
+            request.return_value = type(
+                "Response",
+                (),
+                {"result": complete_selective_reroute_response("scratch.dcp")},
+            )()
+            response = client.localize_and_unroute_selective_reroute(
+                candidate_dcp_path="scratch.dcp",
+                action_id="reroute.hot_branch",
+                damage_mode="branch_subtree",
+                repair_mode="auto",
+                branch_evidence=[
+                    {
+                        "path_index": 1,
+                        "branch_index": 0,
+                        "net_name": "n1",
+                        "source_pin": "a/Q",
+                        "sink_pin": "b/D",
+                    }
+                ],
+                source_checkpoint_identity={"path": "best.dcp"},
+            )
+
+        self.assertEqual(response.result["status"], "ok")
+        self.assertEqual(request.call_args.args[0], "selective_reroute_localize_unroute")
+        self.assertEqual(request.call_args.kwargs["timeout_sec"], 88)
+        params = request.call_args.kwargs["params"]
+        self.assertEqual(params["action_id"], "reroute.hot_branch")
+        self.assertEqual(params["damage_mode"], "branch_subtree")
+        self.assertEqual(params["repair_mode"], "auto")
+        self.assertEqual(params["branch_evidence"][0]["sink_pin"], "b/D")
+        self.assertNotIn("net_names", params)
+        self.assertNotIn("pin_names", params)
 
     def test_feature_snapshot_request_sends_config_backed_extractor_thresholds(self) -> None:
         client = RwWorkerClient(feature_timeout_sec=33)
@@ -193,6 +230,21 @@ class RwWorkerClientUnitTests(unittest.TestCase):
         with self.assertRaisesRegex(RwWorkerClientError, "critical_path_source"):
             validate_feature_response(response, checkpoint)
 
+    def test_selective_reroute_response_validator_accepts_no_scope_errors(self) -> None:
+        validate_selective_reroute_response(
+            {"status": "error", "rejection_reason": "unresolved_reroute_scope"}
+        )
+
+        with self.assertRaisesRegex(RwWorkerClientError, "rejection_reason"):
+            validate_selective_reroute_response({"status": "error"})
+
+    def test_selective_reroute_response_validator_requires_candidate_identity(self) -> None:
+        response = complete_selective_reroute_response("scratch.dcp")
+        response.pop("candidate_checkpoint_identity")
+
+        with self.assertRaisesRegex(RwWorkerClientError, "candidate_checkpoint_identity"):
+            validate_selective_reroute_response(response)
+
 
 def complete_feature_response():
     return {
@@ -233,6 +285,39 @@ def complete_feature_response():
         "hard_block_crossing_score": 0.0,
         "block_endpoint_mix": {"clb": 1.0},
         "route_fragility_score": 0.3,
+    }
+
+
+def complete_selective_reroute_response(candidate_path: str):
+    return {
+        "status": "ok",
+        "candidate_dcp_path": candidate_path,
+        "resolved_scope": {
+            "net_names": ["n1"],
+            "sink_pins": ["b/D"],
+            "branch_count": 1,
+        },
+        "disturbed_route": {"pip_count": 3, "branch_count": 1},
+        "repair_scope": {
+            "mode": "targeted_pins_auto_delay",
+            "net_names": [],
+            "pin_names": ["b/D"],
+        },
+        "selected_branch_evidence": [
+            {
+                "path_index": 1,
+                "branch_index": 0,
+                "net_name": "n1",
+                "source_pin": "a/Q",
+                "sink_pin": "b/D",
+            }
+        ],
+        "source_checkpoint_identity": {"path": "best.dcp"},
+        "candidate_checkpoint_identity": {
+            "path": candidate_path,
+            "byte_count": 10,
+            "sha256": "a" * 64,
+        },
     }
 
 

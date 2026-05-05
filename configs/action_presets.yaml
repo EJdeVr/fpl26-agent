@@ -15,18 +15,18 @@ presets:
 
   - action_id: reroute.hot_branch
     params:
-      max_nets: 1
-      max_pins: 8
-      route_mode: pin_auto_delay
+      max_branches: 2
+      damage_mode: branch_subtree
+      repair_mode: auto
     estimated_runtime_sec: 240
     estimated_risk: low
 
   - action_id: reroute.shared_subpath
     params:
-      max_nets: 1
-      max_pins: 8
+      max_branches: 2
       max_subpaths: 4
-      route_mode: pin_auto_delay
+      damage_mode: branch_subtree
+      repair_mode: auto
     estimated_runtime_sec: 300
     estimated_risk: low
 

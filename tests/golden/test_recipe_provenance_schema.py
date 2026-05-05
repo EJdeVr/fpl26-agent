@@ -60,8 +60,7 @@ class RecipeProvenanceSchemaTests(unittest.TestCase):
     def test_reroute_provenance_rejects_empty_net_and_pin_scope(self) -> None:
         validator = _validator()
         invalid = _reroute_provenance("reroute.hot_branch").to_dict()
-        invalid["scope_data"]["net_names"] = []
-        invalid["scope_data"]["pin_names"] = []
+        invalid["scope_data"]["rw_localization"] = None
 
         self.assertTrue(list(validator.iter_errors(invalid)))
 
@@ -126,10 +125,9 @@ def _reroute_provenance(action_id: str) -> RecipeProvenance:
         action_id=action_id,
         preset_ref=action_id,
         action_params={
-            "max_nets": 8,
-            "max_pins": 8,
-            "route_mode": "pin_auto_delay",
-            "route_directive": "Default",
+            "max_branches": 2,
+            "damage_mode": "branch_subtree",
+            "repair_mode": "auto",
             "timeout_sec": 240,
         },
         scratch_checkpoint_path=Path("scratch_2.dcp"),
@@ -142,18 +140,14 @@ def _reroute_provenance(action_id: str) -> RecipeProvenance:
             "recipe_version": "p5-seam3",
             "action_id": action_id,
             "preset_ref": action_id,
-            "route_mode": "pin_auto_delay",
-            "route_directive": "Default",
-            "route_options": ["-pins", "-auto_delay"],
+            "damage_mode": "branch_subtree",
+            "repair_mode": "auto",
             "timeout_sec": 240,
-            "max_nets": 8,
-            "max_pins": 8,
+            "max_branches": 2,
             "max_subpaths": 4 if action_id == "reroute.shared_subpath" else None,
-            "net_names": [],
-            "pin_names": ["top/sink_a/D", "top/sink_b/D"],
             "source_path_indexes": [1, 2],
             "branch_indexes": {"1": [0], "2": [1]},
-            "branch_evidence": [
+            "selected_branch_evidence": [
                 {
                     "path_index": 1,
                     "branch_index": 0,
@@ -185,13 +179,28 @@ def _reroute_provenance(action_id: str) -> RecipeProvenance:
                 "top/net_a|top/src_a/Q|top/sink_a/D",
                 "top/net_b|top/src_b/Q|top/sink_b/D",
             ],
+            "timing_evidence_net_names": ["top/net_a", "top/net_b"],
+            "timing_evidence_sink_pins": ["top/sink_a/D", "top/sink_b/D"],
             "source_checkpoint_identity": {
                 "path": "best.dcp",
                 "byte_count": 10,
                 "sha256": "a" * 64,
             },
             "reason_tags": ["branch_pin_scope"],
-            "route_steps": ["unroute_selected_pins", "route_selected_pins_auto_delay"],
+            "rw_localization": {
+                "status": "ok",
+                "candidate_dcp_path": "scratch_2.dcp",
+                "resolved_scope": {"net_names": ["top/net_a", "top/net_b"]},
+                "disturbed_route": {"pip_count": 5},
+                "repair_scope": {
+                    "mode": "targeted_nets_delay",
+                    "net_names": ["top/net_a", "top/net_b"],
+                    "pin_names": [],
+                },
+                "selected_branch_evidence": [],
+                "source_checkpoint_identity": {},
+                "candidate_checkpoint_identity": {},
+            },
         },
     )
 
@@ -204,10 +213,9 @@ def _failed_reroute_provenance() -> RecipeProvenance:
         action_id=action_id,
         preset_ref=action_id,
         action_params={
-            "max_nets": 8,
-            "max_pins": 8,
-            "route_mode": "pin_auto_delay",
-            "route_directive": "Default",
+            "max_branches": 2,
+            "damage_mode": "branch_subtree",
+            "repair_mode": "auto",
             "timeout_sec": 240,
         },
         scratch_checkpoint_path=Path("scratch_3.dcp"),
@@ -220,22 +228,20 @@ def _failed_reroute_provenance() -> RecipeProvenance:
             "recipe_version": "p5-seam4",
             "action_id": action_id,
             "preset_ref": action_id,
-            "route_mode": "pin_auto_delay",
-            "route_directive": "Default",
-            "route_options": ["-pins", "-auto_delay"],
+            "damage_mode": "branch_subtree",
+            "repair_mode": "auto",
             "timeout_sec": 240,
-            "max_nets": 8,
-            "max_pins": 8,
+            "max_branches": 2,
             "max_subpaths": None,
-            "net_names": [],
-            "pin_names": [],
             "source_path_indexes": [],
             "branch_indexes": {},
-            "branch_evidence": [],
+            "selected_branch_evidence": [],
             "route_signatures": [],
+            "timing_evidence_net_names": [],
+            "timing_evidence_sink_pins": [],
             "source_checkpoint_identity": None,
             "reason_tags": ["empty_reroute_scope"],
-            "route_steps": [],
+            "rw_localization": None,
             "later_phase_candidate": None,
         },
         failure_reason_code="empty_reroute_scope",

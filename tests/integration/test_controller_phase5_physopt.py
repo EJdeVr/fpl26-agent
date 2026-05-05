@@ -318,7 +318,7 @@ class Phase5PhysoptControllerTests(unittest.TestCase):
             max_iterations=1,
             vivado_session_factory=lambda: session,
             rw_worker_factory=Phase5FakeRwWorker,
-            action_catalog=(_reroute_entry(max_nets=1),),
+            action_catalog=(_reroute_entry(max_branches=1),),
         )
 
         candidate = result.candidate_results[0]
@@ -327,14 +327,20 @@ class Phase5PhysoptControllerTests(unittest.TestCase):
         self.assertEqual(candidate.rejection_reason, "no_contest_fmax_gain")
         self.assertEqual(
             session.route_runs,
-            [("reroute.hot_branch", "pin_auto_delay", (), ("b/D",), "Default", 240)],
+            [("targeted_pins_auto_delay", (), ("b/D",), 240)],
         )
+        self.assertEqual(len(result.candidate_results), 1)
         provenance = json.loads(result.recipe_provenance_artifact_paths[0].read_text(encoding="utf-8"))
         self.assertEqual(provenance["scope_kind"], "selective_reroute")
-        self.assertEqual(provenance["scope_data"]["net_names"], [])
-        self.assertEqual(provenance["scope_data"]["pin_names"], ["b/D"])
+        self.assertEqual(provenance["scope_data"]["timing_evidence_net_names"], ["a_to_b"])
+        self.assertEqual(provenance["scope_data"]["timing_evidence_sink_pins"], ["b/D"])
+        self.assertEqual(
+            provenance["scope_data"]["rw_localization"]["repair_scope"]["pin_names"],
+            ["b/D"],
+        )
         self.assertEqual(provenance["scope_data"]["source_path_indexes"], [1])
         self.assertEqual(self.output_dcp.read_text(encoding="utf-8"), "input")
+        self.assertFalse((WORK / "scratch" / "scratch_1.dcp").exists())
 
     def test_reroute_hot_branch_can_promote_through_loaded_candidate_gate(self) -> None:
         session = Phase5FakeSession(
@@ -355,14 +361,18 @@ class Phase5PhysoptControllerTests(unittest.TestCase):
             max_iterations=1,
             vivado_session_factory=lambda: session,
             rw_worker_factory=lambda: rw_worker,
-            action_catalog=(_reroute_entry(max_nets=1),),
+            action_catalog=(_reroute_entry(max_branches=1),),
         )
 
         candidate = result.candidate_results[0]
         self.assertEqual(candidate.outcome, CandidateOutcome.PROMOTED)
-        self.assertEqual(self.output_dcp.read_text(encoding="utf-8"), "rerouted:reroute.hot_branch:b/D")
+        self.assertEqual(
+            self.output_dcp.read_text(encoding="utf-8"),
+            "rerouted:targeted_pins_auto_delay:b/D",
+        )
         working = (WORK / "scratch" / "working_best_0.dcp").resolve()
-        self.assertEqual(session.opened, [working])
+        scratch = (WORK / "scratch" / "scratch_1.dcp").resolve()
+        self.assertEqual(session.opened, [working, scratch])
         self.assertEqual(rw_worker.reloaded, [working, self.output_dcp.resolve()])
 
     def test_reroute_fast_gate_failure_rejects_and_restores(self) -> None:
@@ -385,14 +395,15 @@ class Phase5PhysoptControllerTests(unittest.TestCase):
             max_iterations=1,
             vivado_session_factory=lambda: session,
             rw_worker_factory=Phase5FakeRwWorker,
-            action_catalog=(_reroute_entry(max_nets=1),),
+            action_catalog=(_reroute_entry(max_branches=1),),
         )
 
         candidate = result.candidate_results[0]
         self.assertEqual(candidate.outcome, CandidateOutcome.REJECTED)
         self.assertEqual(candidate.rejection_reason, "route_not_clean")
         working = (WORK / "scratch" / "working_best_0.dcp").resolve()
-        self.assertEqual(session.opened, [working, working])
+        scratch = (WORK / "scratch" / "scratch_1.dcp").resolve()
+        self.assertEqual(session.opened, [working, scratch, working])
         self.assertEqual(self.output_dcp.read_text(encoding="utf-8"), "input")
 
     def test_reroute_equivalence_failure_rejects_and_restores(self) -> None:
@@ -413,7 +424,7 @@ class Phase5PhysoptControllerTests(unittest.TestCase):
             max_iterations=1,
             vivado_session_factory=lambda: session,
             rw_worker_factory=Phase5FakeRwWorker,
-            action_catalog=(_reroute_entry(max_nets=1),),
+            action_catalog=(_reroute_entry(max_branches=1),),
         )
 
         candidate = result.candidate_results[0]
@@ -440,8 +451,8 @@ class Phase5PhysoptControllerTests(unittest.TestCase):
             vivado_session_factory=lambda: session,
             rw_worker_factory=Phase5FakeRwWorker,
             action_catalog=(
-                _reroute_entry(max_nets=1),
-                _reroute_entry(max_nets=2),
+                _reroute_entry(max_branches=1),
+                _reroute_entry(max_branches=2),
             ),
         )
 
@@ -449,8 +460,8 @@ class Phase5PhysoptControllerTests(unittest.TestCase):
         self.assertEqual(
             session.route_runs,
             [
-                ("reroute.hot_branch", "pin_auto_delay", (), ("b/D",), "Default", 240),
-                ("reroute.hot_branch", "pin_auto_delay", (), ("b/D", "c/D"), "Default", 240),
+                ("targeted_pins_auto_delay", (), ("b/D",), 240),
+                ("targeted_pins_auto_delay", (), ("b/D", "c/D"), 240),
             ],
         )
         self.assertEqual(len(result.candidate_results), 2)
@@ -469,7 +480,7 @@ class Phase5FakeSession:
         self.logical_changes_after_route = logical_changes_after_route
         self.opened: list[Path] = []
         self.physopt_runs: list[tuple[str, str | None, str | None, int]] = []
-        self.route_runs: list[tuple[str, str, tuple[str, ...], tuple[str, ...], str, int]] = []
+        self.route_runs: list[tuple[str, tuple[str, ...], tuple[str, ...], int]] = []
         self.logical_edif_exports: list[tuple[Path, Path]] = []
         self.current_logical_edif_exports: list[Path] = []
         self.current_logical_edif_contents: list[str] = []
@@ -515,22 +526,20 @@ class Phase5FakeSession:
         self.current_content = f"optimized:{preset_name}"
         return object()
 
-    def run_route_preset(
+    def run_route_repair(
         self,
         *,
-        preset_name: str,
-        route_mode: str,
         net_names,
         pin_names=(),
-        route_directive: str = "Default",
+        repair_mode: str,
         timeout_sec: int,
     ) -> object:
         nets = tuple(net_names)
         pins = tuple(pin_names)
-        self.route_runs.append((preset_name, route_mode, nets, pins, route_directive, timeout_sec))
-        self.events.append(f"route:{preset_name}")
+        self.route_runs.append((repair_mode, nets, pins, timeout_sec))
+        self.events.append(f"route_repair:{repair_mode}")
         selected = ",".join(nets or pins)
-        self.current_content = f"rerouted:{preset_name}:{selected}"
+        self.current_content = f"rerouted:{repair_mode}:{selected}"
         return object()
 
     def save_checkpoint(self, dcp_path: str | Path) -> object:
@@ -568,6 +577,7 @@ class Phase5FakeRwWorker:
         self.reloaded: list[Path] = []
         self.reload_attempts = 0
         self.fail_reload_after = fail_reload_after
+        self.reroute_requests: list[dict] = []
 
     def __enter__(self) -> Phase5FakeRwWorker:
         return self
@@ -599,6 +609,43 @@ class Phase5FakeRwWorker:
 
     def get_feature_snapshot(self, checkpoint, feature_extraction, contest_critical_paths):
         return type("Response", (), {"result": worker_feature_fixture()})()
+
+    def localize_and_unroute_selective_reroute(self, **kwargs):
+        self.reroute_requests.append(kwargs)
+        candidate = Path(kwargs["candidate_dcp_path"]).resolve()
+        candidate.parent.mkdir(parents=True, exist_ok=True)
+        candidate.write_text("rw_damaged_candidate", encoding="utf-8")
+        evidence = list(kwargs["branch_evidence"])
+        pin_names = [item["sink_pin"] for item in evidence]
+        net_names = [item["net_name"] for item in evidence]
+        identity = fingerprint_checkpoint(candidate)
+        return type(
+            "Response",
+            (),
+            {
+                "result": {
+                    "status": "ok",
+                    "candidate_dcp_path": str(candidate),
+                    "resolved_scope": {
+                        "net_names": net_names,
+                        "sink_pins": pin_names,
+                        "branch_count": len(evidence),
+                    },
+                    "disturbed_route": {
+                        "pip_count": len(evidence) * 3,
+                        "branch_count": len(evidence),
+                    },
+                    "repair_scope": {
+                        "mode": "targeted_pins_auto_delay",
+                        "net_names": [],
+                        "pin_names": pin_names,
+                    },
+                    "selected_branch_evidence": evidence,
+                    "source_checkpoint_identity": kwargs.get("source_checkpoint_identity") or {},
+                    "candidate_checkpoint_identity": identity.to_dict(),
+                }
+            },
+        )()
 
 
 class FailingRecipeStore(CandidateStore):
@@ -675,10 +722,14 @@ def contest_paths(clock_name: str):
     )
 
 
-def _reroute_entry(max_nets: int) -> ActionCatalogEntry:
+def _reroute_entry(max_branches: int) -> ActionCatalogEntry:
     return ActionCatalogEntry(
         action_id=ActionId.REROUTE_HOT_BRANCH.value,
-        params={"max_nets": max_nets, "max_pins": max_nets, "route_mode": "pin_auto_delay"},
+        params={
+            "max_branches": max_branches,
+            "damage_mode": "branch_subtree",
+            "repair_mode": "auto",
+        },
         estimated_runtime_sec=240,
         estimated_risk="medium",
         required_equivalence_mode=EquivalenceMode.EXACT_LOGICAL_HASH,

@@ -30,13 +30,14 @@ public final class RwWorkerServer {
             new TimingGraphService(),
             new GeometryService()
         );
+        EditService editService = new EditService(dcpStore);
 
         String line;
         while ((line = reader.readLine()) != null) {
             boolean shouldExit = false;
             try {
                 WorkerRequest request = parseRequest(line);
-                shouldExit = handleRequest(request, checkpointService, featureService, writer);
+                shouldExit = handleRequest(request, checkpointService, featureService, editService, writer);
             } catch (RuntimeException exc) {
                 writeError(writer, JsonSupport.optionalStringField(line, "id"), exc.getMessage());
             }
@@ -51,6 +52,7 @@ public final class RwWorkerServer {
         WorkerRequest request,
         CheckpointService checkpointService,
         FeatureService featureService,
+        EditService editService,
         BufferedWriter writer
     ) throws IOException {
         if (request.id.isEmpty()) {
@@ -89,6 +91,13 @@ public final class RwWorkerServer {
                     return false;
                 case "get_feature_snapshot":
                     writeOk(writer, request.id, featureService.getFeatureSnapshot(request.paramsJson));
+                    return false;
+                case "selective_reroute_localize_unroute":
+                    writeOk(
+                        writer,
+                        request.id,
+                        editService.selectiveRerouteLocalizeUnroute(request.paramsJson)
+                    );
                     return false;
                 case "shutdown":
                     writeOk(writer, request.id, "\"status\":\"shutting_down\"");

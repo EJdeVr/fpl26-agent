@@ -21,6 +21,8 @@ build/
 target/
 
 # Vivado/RapidWright generated state
+.Xil/
+dfx_runtime.txt
 *.dcp
 !tests/unit/fixtures/*.dcp
 *.jou

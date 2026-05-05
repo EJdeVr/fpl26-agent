@@ -19,54 +19,56 @@ from fpl26_agent.types import ActionId, EquivalenceMode
 
 
 SELECTIVE_REROUTE_RECIPE_NAME = "selective_reroute"
-SELECTIVE_REROUTE_RECIPE_VERSION = "p5-hardening"
+SELECTIVE_REROUTE_RECIPE_VERSION = "p5-hybrid-rw-localized"
 
 REROUTE_HOT_BRANCH = ActionId.REROUTE_HOT_BRANCH.value
 REROUTE_SHARED_SUBPATH = ActionId.REROUTE_SHARED_SUBPATH.value
 SELECTIVE_REROUTE_ACTION_IDS = {REROUTE_HOT_BRANCH, REROUTE_SHARED_SUBPATH}
 
-ROUTE_MODE_PIN_AUTO_DELAY = "pin_auto_delay"
-ROUTE_MODE_NET_DELAY_INDIVIDUAL = "net_delay_individual"
-SUPPORTED_ROUTE_MODES = {
-    ROUTE_MODE_PIN_AUTO_DELAY,
-    ROUTE_MODE_NET_DELAY_INDIVIDUAL,
+DAMAGE_MODE_BRANCH_SUBTREE = "branch_subtree"
+REPAIR_MODE_AUTO = "auto"
+REPAIR_MODE_TARGETED_PINS = "targeted_pins_auto_delay"
+REPAIR_MODE_TARGETED_NETS = "targeted_nets_delay"
+SUPPORTED_DAMAGE_MODES = {DAMAGE_MODE_BRANCH_SUBTREE}
+SUPPORTED_REPAIR_MODES = {
+    REPAIR_MODE_AUTO,
+    REPAIR_MODE_TARGETED_PINS,
+    REPAIR_MODE_TARGETED_NETS,
 }
-DEFAULT_ROUTE_DIRECTIVE = "Default"
 
 UNSUPPORTED_REROUTE_ACTION = "unsupported_reroute_action"
 UNSUPPORTED_REROUTE_PARAM = "unsupported_reroute_param"
-INVALID_ROUTE_MODE = "invalid_route_mode"
-INVALID_ROUTE_DIRECTIVE = "invalid_route_directive"
+INVALID_DAMAGE_MODE = "invalid_damage_mode"
+INVALID_REPAIR_MODE = "invalid_repair_mode"
 INVALID_REROUTE_LIMIT = "invalid_reroute_limit"
 EMPTY_REROUTE_SCOPE = "empty_reroute_scope"
-DUPLICATE_REROUTE_SCOPE = "duplicate_reroute_scope"
 UNRESOLVED_REROUTE_SCOPE = "unresolved_reroute_scope"
-REROUTE_SCOPE_OVER_LIMIT = "reroute_scope_over_limit"
+AMBIGUOUS_REROUTE_SCOPE = "ambiguous_reroute_scope"
+CLOCK_OR_STATIC_REROUTE_SCOPE = "clock_or_static_reroute_scope"
+FIXED_ROUTE_REROUTE_SCOPE = "fixed_route_reroute_scope"
+SITE_LOCAL_REROUTE_SCOPE = "site_local_reroute_scope"
+HOLD_RISK_REROUTE_SCOPE = "hold_risk_reroute_scope"
 NO_SHARED_REROUTE_SCOPE = "no_shared_reroute_scope"
 NO_SHARED_PHYSICAL_REROUTE_SCOPE = "no_shared_physical_reroute_scope"
-MULTISINK_NET_REQUIRES_PIN_SCOPE = "multisink_net_requires_pin_scope"
 P6_REPLICATION_CANDIDATE = "p6_replication_candidate"
-SITE_LOCAL_REROUTE_SCOPE = "site_local_reroute_scope"
-CLOCK_OR_STATIC_REROUTE_SCOPE = "clock_or_static_reroute_scope"
-HOLD_RISK_REROUTE_SCOPE = "hold_risk_reroute_scope"
-REROUTE_TOOL_FAILED = "reroute_tool_failed"
+RW_ROUTE_LOCALIZATION_FAILED = "rw_route_localization_failed"
+RW_UNROUTE_FAILED = "rw_unroute_failed"
+VIVADO_REPAIR_FAILED = "vivado_repair_failed"
 
 
 @dataclass(frozen=True)
 class SelectiveRerouteNormalizedParams:
-    max_nets: int
-    max_pins: int
-    route_mode: str
+    max_branches: int
     timeout_sec: int
+    damage_mode: str = DAMAGE_MODE_BRANCH_SUBTREE
+    repair_mode: str = REPAIR_MODE_AUTO
     max_subpaths: int | None = None
-    route_directive: str = DEFAULT_ROUTE_DIRECTIVE
 
     def to_action_params(self) -> dict[str, Any]:
         params: dict[str, Any] = {
-            "max_nets": self.max_nets,
-            "max_pins": self.max_pins,
-            "route_mode": self.route_mode,
-            "route_directive": self.route_directive,
+            "max_branches": self.max_branches,
+            "damage_mode": self.damage_mode,
+            "repair_mode": self.repair_mode,
             "timeout_sec": self.timeout_sec,
         }
         if self.max_subpaths is not None:
@@ -91,7 +93,7 @@ class RerouteBranchEvidence:
     def route_signature(self) -> str:
         return "|".join((self.net_name, self.source_pin, self.sink_pin))
 
-    def to_scope_data(self) -> dict[str, Any]:
+    def to_dict(self) -> dict[str, Any]:
         return {
             "path_index": self.path_index,
             "branch_index": self.branch_index,
@@ -112,43 +114,34 @@ class SelectiveReroutePlan:
     action_id: str
     preset_ref: str | None
     normalized_params: SelectiveRerouteNormalizedParams
-    net_names: tuple[str, ...]
-    pin_names: tuple[str, ...]
+    branch_evidence: tuple[RerouteBranchEvidence, ...]
     source_path_indexes: tuple[int, ...]
-    reason_tags: tuple[str, ...]
     source_path_branch_indexes: Mapping[int, tuple[int, ...]]
-    branch_evidence: tuple[RerouteBranchEvidence, ...] = ()
+    reason_tags: tuple[str, ...]
     source_checkpoint_identity: Mapping[str, Any] | None = None
 
     def __post_init__(self) -> None:
-        _validate_scope_names(
-            net_names=self.net_names,
-            pin_names=self.pin_names,
-            max_nets=self.normalized_params.max_nets,
-            max_pins=self.normalized_params.max_pins,
-        )
+        if self.action_id not in SELECTIVE_REROUTE_ACTION_IDS:
+            raise ValueError(UNSUPPORTED_REROUTE_ACTION)
+        if not self.branch_evidence or not self.source_path_indexes:
+            raise ValueError(EMPTY_REROUTE_SCOPE)
+        if len(self.branch_evidence) > self.normalized_params.max_branches:
+            raise ValueError(INVALID_REROUTE_LIMIT)
         if not self.reason_tags:
             raise ValueError(EMPTY_REROUTE_SCOPE)
-        if not self.source_path_indexes:
-            raise ValueError(EMPTY_REROUTE_SCOPE)
-        if not self.branch_evidence:
-            raise ValueError(EMPTY_REROUTE_SCOPE)
 
-    def scope_data(self) -> dict[str, Any]:
+    def scope_data(self, *, rw_result: Mapping[str, Any] | None = None) -> dict[str, Any]:
+        branch_evidence = [evidence.to_dict() for evidence in self.branch_evidence]
         return {
             "recipe": SELECTIVE_REROUTE_RECIPE_NAME,
             "recipe_version": SELECTIVE_REROUTE_RECIPE_VERSION,
             "action_id": self.action_id,
             "preset_ref": self.preset_ref,
-            "route_mode": self.normalized_params.route_mode,
-            "route_directive": self.normalized_params.route_directive,
-            "route_options": _route_options_for_mode(self.normalized_params.route_mode),
+            "damage_mode": self.normalized_params.damage_mode,
+            "repair_mode": self.normalized_params.repair_mode,
             "timeout_sec": self.normalized_params.timeout_sec,
-            "max_nets": self.normalized_params.max_nets,
-            "max_pins": self.normalized_params.max_pins,
+            "max_branches": self.normalized_params.max_branches,
             "max_subpaths": self.normalized_params.max_subpaths,
-            "net_names": list(self.net_names),
-            "pin_names": list(self.pin_names),
             "source_path_indexes": list(self.source_path_indexes),
             "branch_indexes": {
                 str(path_index): list(branch_indexes)
@@ -156,15 +149,19 @@ class SelectiveReroutePlan:
                     self.source_path_branch_indexes.items()
                 )
             },
-            "branch_evidence": [
-                evidence.to_scope_data() for evidence in self.branch_evidence
-            ],
+            "selected_branch_evidence": branch_evidence,
             "route_signatures": [
                 evidence.route_signature for evidence in self.branch_evidence
             ],
+            "timing_evidence_net_names": [
+                evidence.net_name for evidence in self.branch_evidence
+            ],
+            "timing_evidence_sink_pins": [
+                evidence.sink_pin for evidence in self.branch_evidence
+            ],
             "source_checkpoint_identity": self.source_checkpoint_identity,
             "reason_tags": list(self.reason_tags),
-            "route_steps": _route_steps_for_mode(self.normalized_params.route_mode),
+            "rw_localization": _json_mapping_or_none(rw_result),
         }
 
     def scope_digest(self) -> str:
@@ -209,24 +206,73 @@ class SelectiveRerouteRecipe:
             )
 
         action_params = plan.normalized_params.to_action_params()
-        try:
-            if request.open_checkpoint_before_execution:
-                request.vivado_session.open_checkpoint(request.scratch_checkpoint_path)
-            request.vivado_session.run_route_preset(
-                preset_name=request.action_id,
-                route_mode=plan.normalized_params.route_mode,
-                net_names=plan.net_names,
-                pin_names=plan.pin_names,
-                route_directive=plan.normalized_params.route_directive,
-                timeout_sec=plan.normalized_params.timeout_sec,
+        if request.rw_worker is None:
+            return _failed_result(
+                request=request,
+                action_params=action_params,
+                failure_reason_code=RW_ROUTE_LOCALIZATION_FAILED,
+                plan=plan,
             )
-            request.vivado_session.save_checkpoint(request.scratch_checkpoint_path)
+
+        try:
+            rw_response = request.rw_worker.localize_and_unroute_selective_reroute(
+                candidate_dcp_path=request.scratch_checkpoint_path,
+                action_id=request.action_id,
+                damage_mode=plan.normalized_params.damage_mode,
+                repair_mode=plan.normalized_params.repair_mode,
+                branch_evidence=[evidence.to_dict() for evidence in plan.branch_evidence],
+                source_checkpoint_identity=plan.source_checkpoint_identity,
+            )
         except Exception:
             return _failed_result(
                 request=request,
                 action_params=action_params,
-                failure_reason_code=REROUTE_TOOL_FAILED,
+                failure_reason_code=RW_UNROUTE_FAILED,
                 plan=plan,
+            )
+
+        rw_result = _worker_result(rw_response)
+        if rw_result.get("status") != "ok":
+            return _failed_result(
+                request=request,
+                action_params=action_params,
+                failure_reason_code=_rw_rejection_reason(rw_result),
+                plan=plan,
+                rw_result=rw_result,
+            )
+
+        candidate_path = Path(
+            str(rw_result.get("candidate_dcp_path") or request.scratch_checkpoint_path)
+        )
+        repair_scope = rw_result.get("repair_scope")
+        if not isinstance(repair_scope, Mapping):
+            return _failed_result(
+                request=request,
+                action_params=action_params,
+                failure_reason_code=VIVADO_REPAIR_FAILED,
+                plan=plan,
+                rw_result=rw_result,
+            )
+        repair_mode = str(repair_scope.get("mode") or REPAIR_MODE_TARGETED_NETS)
+        repair_nets = tuple(str(value) for value in repair_scope.get("net_names", ()))
+        repair_pins = tuple(str(value) for value in repair_scope.get("pin_names", ()))
+
+        try:
+            request.vivado_session.open_checkpoint(candidate_path)
+            request.vivado_session.run_route_repair(
+                repair_mode=repair_mode,
+                net_names=repair_nets,
+                pin_names=repair_pins,
+                timeout_sec=plan.normalized_params.timeout_sec,
+            )
+            request.vivado_session.save_checkpoint(candidate_path)
+        except Exception:
+            return _failed_result(
+                request=request,
+                action_params=action_params,
+                failure_reason_code=VIVADO_REPAIR_FAILED,
+                plan=plan,
+                rw_result=rw_result,
             )
 
         provenance = _provenance(
@@ -234,9 +280,10 @@ class SelectiveRerouteRecipe:
             action_params=action_params,
             mutation_status=RecipeMutationStatus.MUTATED_SCRATCH,
             plan=plan,
+            rw_result=rw_result,
         )
         return RecipeExecutionResult.mutated_scratch(
-            scratch_checkpoint_path=request.scratch_checkpoint_path,
+            scratch_checkpoint_path=candidate_path,
             action_params=action_params,
             provenance=provenance,
         )
@@ -258,29 +305,42 @@ def plan_selective_reroute_scope(
         params=params,
         estimated_runtime_sec=estimated_runtime_sec,
     )
-    _reject_hold_risk_if_needed(
-        snapshot=snapshot,
-        policy_thresholds=policy_thresholds,
-    )
+    _reject_hold_risk_if_needed(snapshot=snapshot, policy_thresholds=policy_thresholds)
     paths = tuple(_sort_paths(critical_paths))
     if not paths:
         raise ValueError(EMPTY_REROUTE_SCOPE)
     checkpoint_identity = _checkpoint_identity_to_dict(source_checkpoint_identity)
     if action_id == REROUTE_HOT_BRANCH:
-        return _plan_hot_branch(
-            normalized=normalized,
+        selected = _select_hot_branches(paths, normalized.max_branches)
+        return _make_plan(
+            action_id=action_id,
             preset_ref=preset_ref,
-            paths=paths,
+            normalized=normalized,
+            selected=selected,
             source_checkpoint_identity=checkpoint_identity,
+            reason_tags=("worst_contest_path_branch", "rw_branch_subtree_request"),
         )
     if action_id == REROUTE_SHARED_SUBPATH:
-        return _plan_shared_subpath(
-            normalized=normalized,
+        if normalized.max_subpaths is None:
+            raise ValueError(INVALID_REROUTE_LIMIT)
+        candidates = _safe_branch_candidates(paths[: normalized.max_subpaths])
+        selected = _repeated_physical_branches(candidates)
+        if not selected:
+            if _has_repeated_net_with_distinct_sinks(candidates):
+                if _looks_like_p6_replication_candidate(
+                    snapshot=snapshot,
+                    policy_thresholds=policy_thresholds,
+                ):
+                    raise ValueError(P6_REPLICATION_CANDIDATE)
+                raise ValueError(NO_SHARED_PHYSICAL_REROUTE_SCOPE)
+            raise ValueError(NO_SHARED_REROUTE_SCOPE)
+        return _make_plan(
+            action_id=action_id,
             preset_ref=preset_ref,
-            paths=paths,
-            snapshot=snapshot,
-            policy_thresholds=policy_thresholds,
+            normalized=normalized,
+            selected=selected[: normalized.max_branches],
             source_checkpoint_identity=checkpoint_identity,
+            reason_tags=("shared_physical_branch", "rw_branch_subtree_request"),
         )
     raise ValueError(UNSUPPORTED_REROUTE_ACTION)
 
@@ -293,31 +353,27 @@ def normalize_selective_reroute_params(
 ) -> SelectiveRerouteNormalizedParams:
     if action_id not in SELECTIVE_REROUTE_ACTION_IDS:
         raise ValueError(UNSUPPORTED_REROUTE_ACTION)
-    allowed = {"max_nets", "max_pins", "route_mode", "route_directive"}
+    allowed = {"max_branches", "damage_mode", "repair_mode"}
     if action_id == REROUTE_SHARED_SUBPATH:
         allowed.add("max_subpaths")
-    unexpected = set(params) - allowed
-    if unexpected:
+    if set(params) - allowed:
         raise ValueError(UNSUPPORTED_REROUTE_PARAM)
-    max_nets = _positive_int(params.get("max_nets"), INVALID_REROUTE_LIMIT)
-    max_pins = _positive_int(params.get("max_pins", max_nets), INVALID_REROUTE_LIMIT)
-    route_mode = params.get("route_mode")
-    if route_mode not in SUPPORTED_ROUTE_MODES:
-        raise ValueError(INVALID_ROUTE_MODE)
-    route_directive = params.get("route_directive", DEFAULT_ROUTE_DIRECTIVE)
-    if route_directive != DEFAULT_ROUTE_DIRECTIVE:
-        raise ValueError(INVALID_ROUTE_DIRECTIVE)
-    timeout_sec = _positive_int(estimated_runtime_sec, INVALID_REROUTE_LIMIT)
-    max_subpaths: int | None = None
+    max_branches = _positive_int(params.get("max_branches"), INVALID_REROUTE_LIMIT)
+    damage_mode = str(params.get("damage_mode", DAMAGE_MODE_BRANCH_SUBTREE))
+    if damage_mode not in SUPPORTED_DAMAGE_MODES:
+        raise ValueError(INVALID_DAMAGE_MODE)
+    repair_mode = str(params.get("repair_mode", REPAIR_MODE_AUTO))
+    if repair_mode not in SUPPORTED_REPAIR_MODES:
+        raise ValueError(INVALID_REPAIR_MODE)
+    max_subpaths = None
     if action_id == REROUTE_SHARED_SUBPATH:
         max_subpaths = _positive_int(params.get("max_subpaths"), INVALID_REROUTE_LIMIT)
     return SelectiveRerouteNormalizedParams(
-        max_nets=max_nets,
-        max_pins=max_pins,
+        max_branches=max_branches,
         max_subpaths=max_subpaths,
-        route_mode=str(route_mode),
-        route_directive=str(route_directive),
-        timeout_sec=timeout_sec,
+        damage_mode=damage_mode,
+        repair_mode=repair_mode,
+        timeout_sec=_positive_int(estimated_runtime_sec, INVALID_REROUTE_LIMIT),
     )
 
 
@@ -389,6 +445,7 @@ def _failed_result(
     action_params: Mapping[str, Any],
     failure_reason_code: str,
     plan: SelectiveReroutePlan | None,
+    rw_result: Mapping[str, Any] | None = None,
 ) -> RecipeExecutionResult:
     provenance = _provenance(
         request=request,
@@ -396,6 +453,7 @@ def _failed_result(
         mutation_status=RecipeMutationStatus.FAILED,
         failure_reason_code=failure_reason_code,
         plan=plan,
+        rw_result=rw_result,
     )
     return RecipeExecutionResult.failed(
         scratch_checkpoint_path=request.scratch_checkpoint_path,
@@ -412,6 +470,7 @@ def _provenance(
     mutation_status: RecipeMutationStatus,
     plan: SelectiveReroutePlan | None,
     failure_reason_code: str | None = None,
+    rw_result: Mapping[str, Any] | None = None,
 ) -> RecipeProvenance:
     if plan is None:
         scope_data = _failed_scope_data(
@@ -424,13 +483,8 @@ def _provenance(
                 request.source_checkpoint_identity
             ),
         )
-        scope_digest = stable_scope_digest(
-            scope_kind=RecipeScopeKind.SELECTIVE_REROUTE,
-            scope_data=scope_data,
-        )
     else:
-        scope_data = plan.scope_data()
-        scope_digest = plan.scope_digest()
+        scope_data = plan.scope_data(rw_result=rw_result)
     return RecipeProvenance(
         candidate_id=request.candidate_id,
         iteration=request.iteration,
@@ -443,7 +497,10 @@ def _provenance(
         recipe_version=SELECTIVE_REROUTE_RECIPE_VERSION,
         scope_kind=RecipeScopeKind.SELECTIVE_REROUTE,
         scope_data=scope_data,
-        scope_digest=scope_digest,
+        scope_digest=stable_scope_digest(
+            scope_kind=RecipeScopeKind.SELECTIVE_REROUTE,
+            scope_data=scope_data,
+        ),
         failure_reason_code=failure_reason_code,
         equivalence_mode=EquivalenceMode.EXACT_LOGICAL_HASH,
     )
@@ -463,30 +520,25 @@ def _failed_scope_data(
         params=params,
         estimated_runtime_sec=estimated_runtime_sec,
     )
-    route_mode = action_params.get("route_mode")
     return {
         "recipe": SELECTIVE_REROUTE_RECIPE_NAME,
         "recipe_version": SELECTIVE_REROUTE_RECIPE_VERSION,
         "action_id": action_id,
         "preset_ref": preset_ref,
-        "route_mode": route_mode,
-        "route_directive": action_params.get("route_directive", DEFAULT_ROUTE_DIRECTIVE),
-        "route_options": (
-            _route_options_for_mode(route_mode) if route_mode in SUPPORTED_ROUTE_MODES else []
-        ),
+        "damage_mode": action_params.get("damage_mode"),
+        "repair_mode": action_params.get("repair_mode"),
         "timeout_sec": action_params.get("timeout_sec", estimated_runtime_sec),
-        "max_nets": action_params.get("max_nets"),
-        "max_pins": action_params.get("max_pins"),
+        "max_branches": action_params.get("max_branches"),
         "max_subpaths": action_params.get("max_subpaths"),
-        "net_names": [],
-        "pin_names": [],
         "source_path_indexes": [],
         "branch_indexes": {},
-        "branch_evidence": [],
+        "selected_branch_evidence": [],
         "route_signatures": [],
+        "timing_evidence_net_names": [],
+        "timing_evidence_sink_pins": [],
         "source_checkpoint_identity": source_checkpoint_identity,
         "reason_tags": [failure_reason_code or "reroute_planning_failed"],
-        "route_steps": [],
+        "rw_localization": None,
         "later_phase_candidate": (
             "p6_clustered_replication"
             if failure_reason_code == P6_REPLICATION_CANDIDATE
@@ -495,131 +547,38 @@ def _failed_scope_data(
     }
 
 
-def _plan_hot_branch(
-    *,
-    normalized: SelectiveRerouteNormalizedParams,
-    preset_ref: str | None,
-    paths: tuple[ContestCriticalPath, ...],
-    source_checkpoint_identity: Mapping[str, Any] | None,
-) -> SelectiveReroutePlan:
-    candidates = _safe_branch_candidates(paths)
-    if not candidates:
-        raise ValueError(EMPTY_REROUTE_SCOPE)
-    if normalized.route_mode == ROUTE_MODE_NET_DELAY_INDIVIDUAL:
-        selected = _select_low_fanout_net_branches(
-            candidates,
-            max_nets=normalized.max_nets,
-        )
-        if not selected:
-            raise ValueError(MULTISINK_NET_REQUIRES_PIN_SCOPE)
-        return _make_plan(
-            action_id=REROUTE_HOT_BRANCH,
-            preset_ref=preset_ref,
-            normalized=normalized,
-            selected=selected,
-            net_names=tuple(_unique_in_order(evidence.net_name for evidence in selected)),
-            pin_names=(),
-            source_checkpoint_identity=source_checkpoint_identity,
-            reason_tags=("worst_contest_path_branch", "net_delay_individual"),
-        )
-    selected = _select_pin_branches(candidates, max_pins=normalized.max_pins)
-    if not selected:
-        raise ValueError(EMPTY_REROUTE_SCOPE)
-    return _make_plan(
-        action_id=REROUTE_HOT_BRANCH,
-        preset_ref=preset_ref,
-        normalized=normalized,
-        selected=selected,
-        net_names=(),
-        pin_names=tuple(_unique_in_order(evidence.sink_pin for evidence in selected)),
-        source_checkpoint_identity=source_checkpoint_identity,
-        reason_tags=("worst_contest_path_branch", "branch_pin_scope"),
-    )
-
-
-def _plan_shared_subpath(
-    *,
-    normalized: SelectiveRerouteNormalizedParams,
-    preset_ref: str | None,
-    paths: tuple[ContestCriticalPath, ...],
-    snapshot: object | None,
-    policy_thresholds: object | None,
-    source_checkpoint_identity: Mapping[str, Any] | None,
-) -> SelectiveReroutePlan:
-    if normalized.max_subpaths is None:
-        raise ValueError(INVALID_REROUTE_LIMIT)
-    selected_paths = paths[: normalized.max_subpaths]
-    candidates = _safe_branch_candidates(selected_paths)
-    repeated_sink_branches = _repeated_sink_pin_branches(candidates)
-    if not repeated_sink_branches:
-        if _has_repeated_net_with_distinct_sinks(candidates):
-            if _looks_like_p6_replication_candidate(
-                snapshot=snapshot,
-                policy_thresholds=policy_thresholds,
-            ):
-                raise ValueError(P6_REPLICATION_CANDIDATE)
-            raise ValueError(NO_SHARED_PHYSICAL_REROUTE_SCOPE)
-        raise ValueError(NO_SHARED_REROUTE_SCOPE)
-    if normalized.route_mode == ROUTE_MODE_NET_DELAY_INDIVIDUAL:
-        selected = _select_repeated_low_fanout_net_groups(
-            repeated_sink_branches,
-            max_nets=normalized.max_nets,
-        )
-        if not selected:
-            raise ValueError(MULTISINK_NET_REQUIRES_PIN_SCOPE)
-        return _make_plan(
-            action_id=REROUTE_SHARED_SUBPATH,
-            preset_ref=preset_ref,
-            normalized=normalized,
-            selected=selected,
-            net_names=tuple(_unique_in_order(evidence.net_name for evidence in selected)),
-            pin_names=(),
-            source_checkpoint_identity=source_checkpoint_identity,
-            reason_tags=("shared_physical_branch", "net_delay_individual"),
-        )
-    selected = _select_repeated_pin_groups(
-        repeated_sink_branches,
-        max_pins=normalized.max_pins,
-    )
-    return _make_plan(
-        action_id=REROUTE_SHARED_SUBPATH,
-        preset_ref=preset_ref,
-        normalized=normalized,
-        selected=selected,
-        net_names=(),
-        pin_names=tuple(_unique_in_order(evidence.sink_pin for evidence in selected)),
-        source_checkpoint_identity=source_checkpoint_identity,
-        reason_tags=("shared_physical_branch", "branch_pin_scope"),
-    )
-
-
 def _make_plan(
     *,
     action_id: str,
     preset_ref: str | None,
     normalized: SelectiveRerouteNormalizedParams,
     selected: tuple[RerouteBranchEvidence, ...],
-    net_names: tuple[str, ...],
-    pin_names: tuple[str, ...],
     source_checkpoint_identity: Mapping[str, Any] | None,
     reason_tags: tuple[str, ...],
 ) -> SelectiveReroutePlan:
+    if not selected:
+        raise ValueError(EMPTY_REROUTE_SCOPE)
     branch_indexes: dict[int, list[int]] = defaultdict(list)
     for evidence in selected:
         branch_indexes[evidence.path_index].append(evidence.branch_index)
-    source_path_indexes = tuple(_unique_in_order(e.path_index for e in selected))
     return SelectiveReroutePlan(
         action_id=action_id,
         preset_ref=preset_ref,
         normalized_params=normalized,
-        net_names=net_names,
-        pin_names=pin_names,
-        source_path_indexes=source_path_indexes,
-        source_path_branch_indexes=_freeze_branch_indexes(branch_indexes),
         branch_evidence=selected,
-        source_checkpoint_identity=source_checkpoint_identity,
+        source_path_indexes=_unique_in_order(e.path_index for e in selected),
+        source_path_branch_indexes=_freeze_branch_indexes(branch_indexes),
         reason_tags=reason_tags,
+        source_checkpoint_identity=source_checkpoint_identity,
     )
+
+
+def _select_hot_branches(
+    paths: tuple[ContestCriticalPath, ...],
+    max_branches: int,
+) -> tuple[RerouteBranchEvidence, ...]:
+    candidates = _safe_branch_candidates(paths)
+    return candidates[:max_branches]
 
 
 def _safe_branch_candidates(
@@ -670,97 +629,16 @@ def _safe_branch_candidates(
     return tuple(candidates)
 
 
-def _select_pin_branches(
-    candidates: Iterable[RerouteBranchEvidence],
-    *,
-    max_pins: int,
-) -> tuple[RerouteBranchEvidence, ...]:
-    selected: list[RerouteBranchEvidence] = []
-    seen_pins: set[str] = set()
-    for evidence in candidates:
-        if evidence.sink_pin in seen_pins:
-            continue
-        selected.append(evidence)
-        seen_pins.add(evidence.sink_pin)
-        if len(selected) >= max_pins:
-            break
-    return tuple(selected)
-
-
-def _select_low_fanout_net_branches(
-    candidates: Iterable[RerouteBranchEvidence],
-    *,
-    max_nets: int,
-) -> tuple[RerouteBranchEvidence, ...]:
-    candidate_tuple = tuple(candidates)
-    sink_pins_by_net: dict[str, set[str]] = defaultdict(set)
-    for evidence in candidate_tuple:
-        sink_pins_by_net[evidence.net_name].add(evidence.sink_pin)
-    selected: list[RerouteBranchEvidence] = []
-    seen_nets: set[str] = set()
-    for evidence in candidate_tuple:
-        if evidence.net_name in seen_nets:
-            continue
-        if len(sink_pins_by_net[evidence.net_name]) > 1:
-            continue
-        selected.append(evidence)
-        seen_nets.add(evidence.net_name)
-        if len(selected) >= max_nets:
-            break
-    return tuple(selected)
-
-
-def _select_repeated_pin_groups(
-    candidates: Iterable[RerouteBranchEvidence],
-    *,
-    max_pins: int,
-) -> tuple[RerouteBranchEvidence, ...]:
-    selected_pins: set[str] = set()
-    selected: list[RerouteBranchEvidence] = []
-    for evidence in candidates:
-        if evidence.sink_pin not in selected_pins:
-            if len(selected_pins) >= max_pins:
-                continue
-            selected_pins.add(evidence.sink_pin)
-        if evidence.sink_pin in selected_pins:
-            selected.append(evidence)
-    return tuple(selected)
-
-
-def _select_repeated_low_fanout_net_groups(
-    candidates: Iterable[RerouteBranchEvidence],
-    *,
-    max_nets: int,
-) -> tuple[RerouteBranchEvidence, ...]:
-    candidate_tuple = tuple(candidates)
-    sink_pins_by_net: dict[str, set[str]] = defaultdict(set)
-    for evidence in candidate_tuple:
-        sink_pins_by_net[evidence.net_name].add(evidence.sink_pin)
-    selected_nets: set[str] = set()
-    selected: list[RerouteBranchEvidence] = []
-    for evidence in candidate_tuple:
-        if len(sink_pins_by_net[evidence.net_name]) > 1:
-            continue
-        if evidence.net_name not in selected_nets:
-            if len(selected_nets) >= max_nets:
-                continue
-            selected_nets.add(evidence.net_name)
-        if evidence.net_name in selected_nets:
-            selected.append(evidence)
-    return tuple(selected)
-
-
-def _repeated_sink_pin_branches(
+def _repeated_physical_branches(
     candidates: Iterable[RerouteBranchEvidence],
 ) -> tuple[RerouteBranchEvidence, ...]:
     by_signature: dict[tuple[str, str], list[RerouteBranchEvidence]] = defaultdict(list)
     for evidence in candidates:
         by_signature[(evidence.net_name, evidence.sink_pin)].append(evidence)
     selected: list[RerouteBranchEvidence] = []
-    for branch_group in by_signature.values():
-        path_indexes = {evidence.path_index for evidence in branch_group}
-        if len(path_indexes) >= 2:
-            selected.extend(branch_group)
+    for group in by_signature.values():
+        if len({evidence.path_index for evidence in group}) >= 2:
+            selected.extend(group)
     return tuple(
         sorted(selected, key=lambda item: (item.path_slack_ns, item.path_index, item.branch_index))
     )
@@ -789,9 +667,7 @@ def _looks_like_p6_replication_candidate(
         return False
     fanout_cluster_score = getattr(snapshot, "fanout_cluster_score_max", 0.0)
     fanout_threshold = getattr(policy_thresholds, "fanout_cluster_score_min", None)
-    if fanout_threshold is None:
-        return False
-    return fanout_cluster_score >= fanout_threshold
+    return fanout_threshold is not None and fanout_cluster_score >= fanout_threshold
 
 
 def _reject_hold_risk_if_needed(
@@ -802,31 +678,11 @@ def _reject_hold_risk_if_needed(
     if snapshot is None or policy_thresholds is None:
         return
     strong_hold_margin = getattr(policy_thresholds, "strong_hold_margin_ns_min", None)
-    if strong_hold_margin is None:
-        return
     hold_margin = getattr(snapshot, "hold_margin_min_ns", None)
-    if hold_margin is None or hold_margin < strong_hold_margin:
+    if strong_hold_margin is not None and (
+        hold_margin is None or hold_margin < strong_hold_margin
+    ):
         raise ValueError(HOLD_RISK_REROUTE_SCOPE)
-
-
-def _validate_scope_names(
-    *,
-    net_names: tuple[str, ...],
-    pin_names: tuple[str, ...],
-    max_nets: int,
-    max_pins: int,
-) -> None:
-    if not net_names and not pin_names:
-        raise ValueError(EMPTY_REROUTE_SCOPE)
-    for names in (net_names, pin_names):
-        if len(set(names)) != len(names):
-            raise ValueError(DUPLICATE_REROUTE_SCOPE)
-        if any(not _is_resolved_name(name) for name in names):
-            raise ValueError(UNRESOLVED_REROUTE_SCOPE)
-    if len(net_names) > max_nets:
-        raise ValueError(REROUTE_SCOPE_OVER_LIMIT)
-    if len(pin_names) > max_pins:
-        raise ValueError(REROUTE_SCOPE_OVER_LIMIT)
 
 
 def _sort_paths(paths: Iterable[ContestCriticalPath]) -> tuple[ContestCriticalPath, ...]:
@@ -844,8 +700,7 @@ def _is_resolved_name(name: str) -> bool:
 
 
 def _is_static_like_net_name(net_name: str) -> bool:
-    normalized = net_name.strip().lower()
-    return normalized in {
+    return net_name.strip().lower() in {
         "<const0>",
         "<const1>",
         "const0",
@@ -862,18 +717,16 @@ def _is_site_local_branch(source_pin: str, sink_pin: str) -> bool:
 
 
 def _leaf_cell_name(pin_name: str) -> str:
-    if "/" not in pin_name:
-        return pin_name
-    return pin_name.rsplit("/", 1)[0]
+    return pin_name.rsplit("/", 1)[0] if "/" in pin_name else pin_name
 
 
 def _freeze_branch_indexes(
     branch_indexes: Mapping[int, Iterable[int]],
 ) -> dict[int, tuple[int, ...]]:
-    frozen: dict[int, tuple[int, ...]] = {}
-    for path_index, indexes in branch_indexes.items():
-        frozen[path_index] = tuple(sorted(set(indexes)))
-    return frozen
+    return {
+        path_index: tuple(sorted(set(indexes)))
+        for path_index, indexes in branch_indexes.items()
+    }
 
 
 def _unique_in_order(values: Iterable[Any]) -> tuple[Any, ...]:
@@ -887,22 +740,6 @@ def _unique_in_order(values: Iterable[Any]) -> tuple[Any, ...]:
     return tuple(unique)
 
 
-def _route_options_for_mode(route_mode: object) -> list[str]:
-    if route_mode == ROUTE_MODE_PIN_AUTO_DELAY:
-        return ["-pins", "-auto_delay"]
-    if route_mode == ROUTE_MODE_NET_DELAY_INDIVIDUAL:
-        return ["-nets", "-delay", "individual"]
-    return []
-
-
-def _route_steps_for_mode(route_mode: str) -> list[str]:
-    if route_mode == ROUTE_MODE_PIN_AUTO_DELAY:
-        return ["unroute_selected_pins", "route_selected_pins_auto_delay"]
-    if route_mode == ROUTE_MODE_NET_DELAY_INDIVIDUAL:
-        return ["unroute_each_net", "route_each_net_delay"]
-    return []
-
-
 def _checkpoint_identity_to_dict(identity: object | None) -> Mapping[str, Any] | None:
     if identity is None:
         return None
@@ -913,3 +750,32 @@ def _checkpoint_identity_to_dict(identity: object | None) -> Mapping[str, Any] |
     else:
         return {"repr": repr(identity)}
     return {str(key): value for key, value in dict(data).items()}
+
+
+def _worker_result(response: object) -> Mapping[str, Any]:
+    if isinstance(response, Mapping):
+        return response
+    result = getattr(response, "result", None)
+    return result if isinstance(result, Mapping) else {}
+
+
+def _rw_rejection_reason(result: Mapping[str, Any]) -> str:
+    reason = result.get("rejection_reason") or result.get("failure_reason_code")
+    if reason in {
+        EMPTY_REROUTE_SCOPE,
+        UNRESOLVED_REROUTE_SCOPE,
+        AMBIGUOUS_REROUTE_SCOPE,
+        CLOCK_OR_STATIC_REROUTE_SCOPE,
+        FIXED_ROUTE_REROUTE_SCOPE,
+        SITE_LOCAL_REROUTE_SCOPE,
+        RW_ROUTE_LOCALIZATION_FAILED,
+        RW_UNROUTE_FAILED,
+    }:
+        return str(reason)
+    return RW_ROUTE_LOCALIZATION_FAILED
+
+
+def _json_mapping_or_none(value: Mapping[str, Any] | None) -> Mapping[str, Any] | None:
+    if value is None:
+        return None
+    return {str(key): item for key, item in dict(value).items()}

@@ -13,7 +13,7 @@ class TclContractTests(unittest.TestCase):
         return (repo_root() / "tcl" / "physopt_presets.tcl").read_text(encoding="utf-8")
 
     def _route_helper(self) -> str:
-        return (repo_root() / "tcl" / "route_presets.tcl").read_text(encoding="utf-8")
+        return (repo_root() / "tcl" / "route_repair.tcl").read_text(encoding="utf-8")
 
     def test_contest_clock_helper_allows_multiple_matching_contest_clocks(self) -> None:
         helper = self._contest_helper()
@@ -83,34 +83,24 @@ class TclContractTests(unittest.TestCase):
         self.assertNotIn("-retime", helper)
         self.assertNotIn("-force_replication_on_nets", helper)
 
-    def test_route_helper_exposes_only_named_bounded_presets(self) -> None:
+    def test_route_helper_exposes_only_named_bounded_repair(self) -> None:
         helper = self._route_helper()
 
         self.assertIn(
-            "proc fpl26_route_preset {preset_name route_mode net_names pin_names route_directive}",
+            "proc fpl26_route_repair {repair_mode net_names pin_names}",
             helper,
         )
-        self.assertIn("reroute.hot_branch reroute.shared_subpath", helper)
-        self.assertIn("fpl26_route_put_record FPL26_ROUTE_PRESET", helper)
-        self.assertIn("FPL26_ROUTE_PRESET_ERROR", helper)
-        self.assertIn("invalid_preset", helper)
-        self.assertIn("pin_auto_delay net_delay_individual", helper)
+        self.assertIn("fpl26_route_repair_put_record FPL26_ROUTE_REPAIR", helper)
+        self.assertIn("FPL26_ROUTE_REPAIR_ERROR", helper)
+        self.assertIn("targeted_pins_auto_delay targeted_nets_delay", helper)
         self.assertNotIn("preserve_runtime_repair", helper)
-        self.assertIn("invalid_route_mode", helper)
-        self.assertIn("empty_scope", helper)
+        self.assertIn("invalid_repair_mode", helper)
         self.assertIn("duplicate_scope", helper)
         self.assertIn("unresolved_net_exact", helper)
         self.assertIn("ambiguous_net_exact", helper)
-        self.assertIn("static_net", helper)
-        self.assertIn("clock_net", helper)
-        self.assertIn("fixed_route_net", helper)
-        self.assertIn("proc fpl26_route_check_nets_single_sink", helper)
-        self.assertIn("get_pins -quiet -of_objects $net -filter {DIRECTION == IN}", helper)
-        self.assertIn("multisink_net_requires_pin_scope", helper)
-        self.assertIn("route_design -unroute -nets $one_net", helper)
         self.assertIn("route_design -nets $one_net -delay", helper)
-        self.assertIn("route_design -unroute -pins $one_pin", helper)
         self.assertIn("route_design -pins $one_pin -auto_delay", helper)
+        self.assertNotIn("route_design -unroute", helper)
         self.assertNotIn("route_design -directive", helper)
         self.assertNotIn("route_design\n", helper)
 
@@ -119,10 +109,6 @@ class TclContractTests(unittest.TestCase):
 
         self.assertIn("foreach net $resolved_nets", helper)
         self.assertIn("set one_net [list $net]", helper)
-        self.assertLess(
-            helper.index("fpl26_route_check_nets_single_sink $resolved_nets"),
-            helper.index("route_design -unroute -nets $one_net"),
-        )
         self.assertIn("route_design -nets $one_net -delay", helper)
         self.assertNotIn("route_design -nets $resolved_nets -delay", helper)
 
@@ -137,16 +123,19 @@ class TclContractTests(unittest.TestCase):
     def test_route_helper_filters_vivado_pattern_lookup_to_exact_object_names(self) -> None:
         helper = self._route_helper()
 
-        self.assertIn("proc fpl26_route_glob_escape", helper)
-        self.assertIn("proc fpl26_route_filter_exact_names", helper)
-        self.assertIn("set lookup_name [fpl26_route_glob_escape $net_name]", helper)
-        self.assertIn("set lookup_name [fpl26_route_glob_escape $pin_name]", helper)
+        self.assertIn("proc fpl26_route_repair_glob_escape", helper)
+        self.assertIn("proc fpl26_route_repair_filter_exact_names", helper)
+        self.assertIn("set lookup_name [fpl26_route_repair_glob_escape $net_name]", helper)
+        self.assertIn("set lookup_name [fpl26_route_repair_glob_escape $pin_name]", helper)
         self.assertIn("get_nets -quiet $lookup_name", helper)
         self.assertIn("get_pins -quiet $lookup_name", helper)
+        self.assertIn("proc fpl26_route_repair_exact_name_filter", helper)
+        self.assertIn("get_nets -quiet -hierarchical -filter $exact_filter", helper)
+        self.assertIn("get_pins -quiet -hierarchical -filter $exact_filter", helper)
         self.assertIn("set object_name [get_property NAME $object]", helper)
         self.assertIn("if {$object_name eq $requested_name}", helper)
-        self.assertIn("fpl26_route_filter_exact_names $objects $net_name exact_objects", helper)
-        self.assertIn("fpl26_route_filter_exact_names $objects $pin_name exact_objects", helper)
+        self.assertIn("fpl26_route_repair_filter_exact_names $objects $net_name exact_objects", helper)
+        self.assertIn("fpl26_route_repair_filter_exact_names $objects $pin_name exact_objects", helper)
         self.assertIn("unresolved_net_exact", helper)
         self.assertIn("ambiguous_net_exact", helper)
         self.assertIn("unresolved_pin_exact", helper)

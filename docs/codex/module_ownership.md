@@ -50,7 +50,7 @@ This is a pre-implementation ownership map. It defines what each layer is expect
 | `src/fpl26_agent/main.py` | CLI entry point and process start/exit contract | human/API-facing entry |
 | `src/fpl26_agent/config.py` | loading and exposing config values, including P3 feature-extraction bounds/thresholds | YAML→Python contract |
 | `src/fpl26_agent/types.py` | shared enums/dataclasses mirrored by schemas and DTOs | Python↔schema, Python↔Java |
-| `src/fpl26_agent/controller.py` | top-level control loop, sequencing, stop decisions, and orchestration between tools; P4 owns the validation-noop path, while P5 dispatches implemented Vivado-only recipes through lifecycle, provenance, promotion gate, and cleanup | all major boundaries; highest-risk file |
+| `src/fpl26_agent/controller.py` | top-level control loop, sequencing, stop decisions, and orchestration between tools; P4 owns the validation-noop path, while P5 dispatches implemented physopt and hybrid selective-reroute recipes through lifecycle, provenance, promotion gate, and cleanup | all major boundaries; highest-risk file |
 | `src/fpl26_agent/sessions/vivado_session.py` | lifecycle of the persistent Vivado process and authoritative Tcl invocation | Python↔Tcl↔Vivado |
 | `src/fpl26_agent/sessions/rw_worker_client.py` | lifecycle and client contract for the Java RapidWright worker; P3 feature requests require checkpoint identity, feature-extraction config, and Vivado contest critical-path evidence | Python↔Java |
 | `src/fpl26_agent/sessions/llm_client.py` | bounded OpenRouter client and schema-validated request/response handling | Python↔OpenRouter |
@@ -103,7 +103,7 @@ This is a pre-implementation ownership map. It defines what each layer is expect
 | `fast_gate.tcl` | quick legality/timing checks | orchestration |
 | `promotion_gate.tcl` | authoritative promotion-side helper calls | candidate ranking |
 | `physopt_presets.tcl` | bounded physopt and later specialist preset wrappers | free-form transform generation |
-| `route_presets.tcl` | bounded route directive wrappers | routing policy logic |
+| `route_repair.tcl` | bounded repair-route wrappers after RW route damage | routing policy logic |
 
 ## Config ownership
 | File | Owns |

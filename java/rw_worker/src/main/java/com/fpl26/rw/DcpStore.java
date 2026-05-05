@@ -32,8 +32,9 @@ public final class DcpStore {
             Files.createDirectories(parent);
         }
         currentDesign.writeCheckpoint(normalized);
+        currentPath = normalized;
         lastAction = "write_current";
-        return stateForPath(normalized);
+        return state();
     }
 
     public synchronized CheckpointState reloadFrom(Path dcpPath) throws IOException {
@@ -83,6 +84,11 @@ public final class DcpStore {
         if (!actualSha256.equals(expectedSha256)) {
             throw new IllegalArgumentException("Feature checkpoint sha256 mismatch");
         }
+        return currentDesign;
+    }
+
+    public synchronized Design requireCurrentDesign() {
+        ensureLoaded();
         return currentDesign;
     }
 

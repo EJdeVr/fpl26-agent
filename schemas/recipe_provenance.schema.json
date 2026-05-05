@@ -135,18 +135,18 @@
             "additionalProperties": false,
             "required": [
               "preset_ref",
-              "route_mode",
-              "route_directive",
-              "route_options",
+              "damage_mode",
+              "repair_mode",
               "timeout_sec",
-              "net_names",
-              "pin_names",
               "source_path_indexes",
               "branch_indexes",
-              "branch_evidence",
+              "selected_branch_evidence",
               "route_signatures",
+              "timing_evidence_net_names",
+              "timing_evidence_sink_pins",
               "source_checkpoint_identity",
-              "reason_tags"
+              "reason_tags",
+              "rw_localization"
             ],
             "properties": {
               "recipe": { "type": "string", "minLength": 1 },
@@ -158,31 +158,25 @@
                 ]
               },
               "preset_ref": { "type": ["string", "null"], "minLength": 1 },
-              "route_mode": {
+              "damage_mode": {
                 "type": ["string", "null"],
                 "enum": [
-                  "pin_auto_delay",
-                  "net_delay_individual",
+                  "branch_subtree",
                   null
                 ]
               },
-              "route_directive": { "type": ["string", "null"] },
-              "route_options": {
-                "type": "array",
-                "items": { "type": "string", "minLength": 1 }
+              "repair_mode": {
+                "type": ["string", "null"],
+                "enum": [
+                  "auto",
+                  "targeted_pins_auto_delay",
+                  "targeted_nets_delay",
+                  null
+                ]
               },
               "timeout_sec": { "type": ["integer", "null"], "minimum": 1 },
-              "max_nets": { "type": ["integer", "null"], "minimum": 1 },
-              "max_pins": { "type": ["integer", "null"], "minimum": 1 },
+              "max_branches": { "type": ["integer", "null"], "minimum": 1 },
               "max_subpaths": { "type": ["integer", "null"], "minimum": 1 },
-              "net_names": {
-                "type": "array",
-                "items": { "type": "string", "minLength": 1 }
-              },
-              "pin_names": {
-                "type": "array",
-                "items": { "type": "string", "minLength": 1 }
-              },
               "source_path_indexes": {
                 "type": "array",
                 "items": { "type": "integer", "minimum": 0 }
@@ -194,7 +188,7 @@
                   "items": { "type": "integer", "minimum": 0 }
                 }
               },
-              "branch_evidence": {
+              "selected_branch_evidence": {
                 "type": "array",
                 "items": {
                   "type": "object",
@@ -231,6 +225,14 @@
                 "type": "array",
                 "items": { "type": "string", "minLength": 1 }
               },
+              "timing_evidence_net_names": {
+                "type": "array",
+                "items": { "type": "string", "minLength": 1 }
+              },
+              "timing_evidence_sink_pins": {
+                "type": "array",
+                "items": { "type": "string", "minLength": 1 }
+              },
               "source_checkpoint_identity": {
                 "type": ["object", "null"]
               },
@@ -239,10 +241,7 @@
                 "minItems": 1,
                 "items": { "type": "string", "minLength": 1 }
               },
-              "route_steps": {
-                "type": "array",
-                "items": { "type": "string", "minLength": 1 }
-              },
+              "rw_localization": { "type": ["object", "null"] },
               "later_phase_candidate": { "type": ["string", "null"] }
             }
           }
@@ -266,35 +265,30 @@
           "scope_data": {
             "type": "object",
             "properties": {
-              "route_mode": {
+              "damage_mode": { "const": "branch_subtree" },
+              "repair_mode": {
                 "enum": [
-                  "pin_auto_delay",
-                  "net_delay_individual"
+                  "auto",
+                  "targeted_pins_auto_delay",
+                  "targeted_nets_delay"
                 ]
               },
-              "route_directive": { "const": "Default" },
               "timeout_sec": { "type": "integer", "minimum": 1 },
-              "max_nets": { "type": "integer", "minimum": 1 },
-              "max_pins": { "type": "integer", "minimum": 1 },
+              "max_branches": { "type": "integer", "minimum": 1 },
               "max_subpaths": { "type": ["integer", "null"], "minimum": 1 },
               "source_path_indexes": { "minItems": 1 },
               "branch_indexes": { "minProperties": 1 },
-              "branch_evidence": { "minItems": 1 },
+              "selected_branch_evidence": { "minItems": 1 },
               "route_signatures": { "minItems": 1 },
-              "reason_tags": { "minItems": 1 }
-            },
-            "anyOf": [
-              {
-                "properties": {
-                  "net_names": { "minItems": 1 }
-                }
-              },
-              {
-                "properties": {
-                  "pin_names": { "minItems": 1 }
-                }
+              "timing_evidence_net_names": { "minItems": 1 },
+              "timing_evidence_sink_pins": { "minItems": 1 },
+              "reason_tags": { "minItems": 1 },
+              "rw_localization": {
+                "type": "object",
+                "required": ["status", "candidate_dcp_path", "repair_scope", "disturbed_route"]
               }
-            ]
+            },
+            "required": ["rw_localization"]
           }
         }
       }

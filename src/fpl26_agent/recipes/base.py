@@ -40,6 +40,7 @@ class RecipeExecutionRequest:
     scratch_checkpoint_path: Path
     contest_clock: str
     vivado_session: object
+    rw_worker: object | None = None
     critical_paths: tuple[object, ...] = ()
     open_checkpoint_before_execution: bool = True
     policy_thresholds: object | None = None
