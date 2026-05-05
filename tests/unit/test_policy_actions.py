@@ -50,7 +50,7 @@ class PolicyActionTests(unittest.TestCase):
                 self.assertFalse(by_id[action.value].executable)
                 self.assertIsNotNone(by_id[action.value].block_reason)
 
-    def test_catalog_admits_only_implemented_physopt_actions_in_p5(self) -> None:
+    def test_catalog_admits_all_p5_recipe_actions_in_p5(self) -> None:
         admissions = admit_actions(
             snapshot=_snapshot(
                 pathology_guess=Pathology.ROUTING_DOMINATED,
@@ -65,7 +65,12 @@ class PolicyActionTests(unittest.TestCase):
         )
         by_id = {admission.action_id: admission for admission in admissions}
 
-        for action in {ActionId.PHYSOPT_RUNTIME, ActionId.PHYSOPT_EXPLORE}:
+        for action in {
+            ActionId.PHYSOPT_RUNTIME,
+            ActionId.PHYSOPT_EXPLORE,
+            ActionId.REROUTE_HOT_BRANCH,
+            ActionId.REROUTE_SHARED_SUBPATH,
+        }:
             with self.subTest(action=action.value):
                 self.assertTrue(by_id[action.value].executable)
                 self.assertIsNone(by_id[action.value].block_reason)
@@ -74,14 +79,13 @@ class PolicyActionTests(unittest.TestCase):
                     ImplementationStatus.IMPLEMENTED,
                 )
 
-        for action in {ActionId.REROUTE_HOT_BRANCH, ActionId.REROUTE_SHARED_SUBPATH}:
+        for action in {
+            ActionId.REPLICATE_CLUSTERED_SMALL,
+            ActionId.MOVE_DETOUR_GUIDED,
+            ActionId.CLOCKOPT_ONCE,
+        }:
             with self.subTest(action=action.value):
                 self.assertFalse(by_id[action.value].executable)
-                self.assertEqual(by_id[action.value].block_reason, IMPLEMENTATION_NOT_AVAILABLE)
-                self.assertEqual(
-                    by_id[action.value].entry.implementation_status,
-                    ImplementationStatus.NOT_IMPLEMENTED,
-                )
 
     def test_real_recipe_status_is_distinct_from_p4_scaffold(self) -> None:
         entry = ActionCatalogEntry(

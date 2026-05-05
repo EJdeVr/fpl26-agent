@@ -1,9 +1,17 @@
 from __future__ import annotations
 
 import unittest
+from pathlib import Path
 
 from fpl26_agent.metrics.contest_clock import ContestCriticalPath
-from fpl26_agent.recipes.base import RecipeScopeKind, stable_scope_digest
+from fpl26_agent.policy.action_catalog import ActionCatalogEntry, ImplementationStatus
+from fpl26_agent.recipes.base import (
+    RecipeExecutionRequest,
+    RecipeMutationStatus,
+    RecipeScopeKind,
+    stable_scope_digest,
+    validate_recipe_provenance,
+)
 from fpl26_agent.recipes.selective_reroute import (
     DEFAULT_ROUTE_DIRECTIVE,
     DUPLICATE_REROUTE_SCOPE,
@@ -14,10 +22,11 @@ from fpl26_agent.recipes.selective_reroute import (
     UNRESOLVED_REROUTE_SCOPE,
     SelectiveRerouteNormalizedParams,
     SelectiveReroutePlan,
+    SelectiveRerouteRecipe,
     normalize_selective_reroute_params,
     plan_selective_reroute_scope,
 )
-from fpl26_agent.types import ActionId
+from fpl26_agent.types import ActionId, EquivalenceMode
 
 
 class SelectiveReroutePlanningTests(unittest.TestCase):
@@ -184,6 +193,96 @@ class SelectiveReroutePlanningTests(unittest.TestCase):
                 source_path_branch_indexes={1: (0, 1)},
             )
 
+    def test_recipe_executes_route_and_saves_candidate_with_scope_provenance(self) -> None:
+        session = _RecipeFakeSession()
+        recipe = SelectiveRerouteRecipe()
+
+        result = recipe.execute(
+            RecipeExecutionRequest(
+                candidate_id="0001_reroute-hot-branch",
+                iteration=1,
+                catalog_entry=_entry(
+                    ActionId.REROUTE_HOT_BRANCH.value,
+                    {"max_nets": 2, "route_mode": "targeted"},
+                    240,
+                ),
+                snapshot=object(),
+                scratch_checkpoint_path=Path("scratch_1.dcp"),
+                contest_clock="clk",
+                vivado_session=session,
+                critical_paths=(_path(index=1, slack=-0.5, nets=("n1", "n2")),),
+                open_checkpoint_before_execution=False,
+            )
+        )
+
+        self.assertTrue(result.mutated)
+        self.assertEqual(
+            session.calls,
+            [
+                ("route", "reroute.hot_branch", "targeted", ("n1", "n2"), (), "Default", 240),
+                ("save", Path("scratch_1.dcp")),
+            ],
+        )
+        self.assertEqual(result.action_params["timeout_sec"], 240)
+        self.assertEqual(result.provenance.mutation_status, RecipeMutationStatus.MUTATED_SCRATCH)
+        self.assertEqual(result.provenance.scope_kind, RecipeScopeKind.SELECTIVE_REROUTE)
+        self.assertEqual(result.provenance.scope_data["net_names"], ["n1", "n2"])
+        validate_recipe_provenance(result.provenance)
+
+    def test_recipe_failed_planning_writes_schema_valid_failed_provenance(self) -> None:
+        recipe = SelectiveRerouteRecipe()
+
+        result = recipe.execute(
+            RecipeExecutionRequest(
+                candidate_id="0002_reroute-hot-branch",
+                iteration=2,
+                catalog_entry=_entry(
+                    ActionId.REROUTE_HOT_BRANCH.value,
+                    {"max_nets": 2, "route_mode": "targeted"},
+                    240,
+                ),
+                snapshot=object(),
+                scratch_checkpoint_path=Path("scratch_2.dcp"),
+                contest_clock="clk",
+                vivado_session=_RecipeFakeSession(),
+                critical_paths=(),
+                open_checkpoint_before_execution=False,
+            )
+        )
+
+        self.assertFalse(result.mutated)
+        self.assertEqual(result.failure_reason_code, EMPTY_REROUTE_SCOPE)
+        self.assertEqual(result.provenance.mutation_status, RecipeMutationStatus.FAILED)
+        self.assertEqual(result.provenance.scope_data["net_names"], [])
+        validate_recipe_provenance(result.provenance)
+
+    def test_recipe_route_tool_failure_fails_closed_after_planning(self) -> None:
+        session = _RecipeFakeSession(fail_route=True)
+        recipe = SelectiveRerouteRecipe()
+
+        result = recipe.execute(
+            RecipeExecutionRequest(
+                candidate_id="0003_reroute-hot-branch",
+                iteration=3,
+                catalog_entry=_entry(
+                    ActionId.REROUTE_HOT_BRANCH.value,
+                    {"max_nets": 1, "route_mode": "targeted"},
+                    240,
+                ),
+                snapshot=object(),
+                scratch_checkpoint_path=Path("scratch_3.dcp"),
+                contest_clock="clk",
+                vivado_session=session,
+                critical_paths=(_path(index=1, slack=-0.5, nets=("n1",)),),
+                open_checkpoint_before_execution=False,
+            )
+        )
+
+        self.assertFalse(result.mutated)
+        self.assertEqual(result.failure_reason_code, "reroute_tool_failed")
+        self.assertEqual(session.calls[0][0], "route")
+        validate_recipe_provenance(result.provenance)
+
 
 def _path(*, index: int, slack: float, nets: tuple[str, ...]) -> ContestCriticalPath:
     source_pins = tuple(f"{net}/SRC" for net in nets)
@@ -205,6 +304,55 @@ def _path(*, index: int, slack: float, nets: tuple[str, ...]) -> ContestCritical
         net_source_pins=source_pins,
         net_sink_pins=sink_pins,
     )
+
+
+def _entry(action_id: str, params: dict, estimated_runtime_sec: int) -> ActionCatalogEntry:
+    return ActionCatalogEntry(
+        action_id=action_id,
+        params=params,
+        estimated_runtime_sec=estimated_runtime_sec,
+        estimated_risk="medium",
+        required_equivalence_mode=EquivalenceMode.EXACT_LOGICAL_HASH,
+        implementation_phase=5,
+        implementation_status=ImplementationStatus.IMPLEMENTED,
+        preset_ref=action_id,
+    )
+
+
+class _RecipeFakeSession:
+    def __init__(self, *, fail_route: bool = False) -> None:
+        self.fail_route = fail_route
+        self.calls = []
+
+    def open_checkpoint(self, dcp_path):
+        self.calls.append(("open", Path(dcp_path)))
+
+    def run_route_preset(
+        self,
+        *,
+        preset_name,
+        route_mode,
+        net_names,
+        pin_names=(),
+        route_directive="Default",
+        timeout_sec,
+    ):
+        self.calls.append(
+            (
+                "route",
+                preset_name,
+                route_mode,
+                tuple(net_names),
+                tuple(pin_names),
+                route_directive,
+                timeout_sec,
+            )
+        )
+        if self.fail_route:
+            raise RuntimeError("route failed")
+
+    def save_checkpoint(self, dcp_path):
+        self.calls.append(("save", Path(dcp_path)))
 
 
 if __name__ == "__main__":

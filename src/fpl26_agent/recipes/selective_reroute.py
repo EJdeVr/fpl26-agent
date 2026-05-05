@@ -1,16 +1,25 @@
 from __future__ import annotations
 
-from collections import Counter, defaultdict
+from collections import defaultdict
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Iterable, Mapping
 
 from fpl26_agent.metrics.contest_clock import ContestCriticalPath
-from fpl26_agent.recipes.base import RecipeScopeKind, stable_scope_digest
-from fpl26_agent.types import ActionId
+from fpl26_agent.recipes.base import (
+    P5_PHYSICAL_ONLY_EQUIVALENCE,
+    RecipeExecutionRequest,
+    RecipeExecutionResult,
+    RecipeMutationStatus,
+    RecipeProvenance,
+    RecipeScopeKind,
+    stable_scope_digest,
+)
+from fpl26_agent.types import ActionId, EquivalenceMode
 
 
 SELECTIVE_REROUTE_RECIPE_NAME = "selective_reroute"
-SELECTIVE_REROUTE_RECIPE_VERSION = "p5-seam3"
+SELECTIVE_REROUTE_RECIPE_VERSION = "p5-seam4"
 
 REROUTE_HOT_BRANCH = ActionId.REROUTE_HOT_BRANCH.value
 REROUTE_SHARED_SUBPATH = ActionId.REROUTE_SHARED_SUBPATH.value
@@ -29,6 +38,7 @@ DUPLICATE_REROUTE_SCOPE = "duplicate_reroute_scope"
 UNRESOLVED_REROUTE_SCOPE = "unresolved_reroute_scope"
 REROUTE_SCOPE_OVER_LIMIT = "reroute_scope_over_limit"
 NO_SHARED_REROUTE_SCOPE = "no_shared_reroute_scope"
+REROUTE_TOOL_FAILED = "reroute_tool_failed"
 
 
 @dataclass(frozen=True)
@@ -107,6 +117,71 @@ class SelectiveReroutePlan:
         )
 
 
+class SelectiveRerouteRecipe:
+    name = SELECTIVE_REROUTE_RECIPE_NAME
+    version = SELECTIVE_REROUTE_RECIPE_VERSION
+    equivalence_mode = P5_PHYSICAL_ONLY_EQUIVALENCE
+
+    def execute(self, request: RecipeExecutionRequest) -> RecipeExecutionResult:
+        try:
+            plan = plan_selective_reroute_scope(
+                action_id=request.action_id,
+                params=request.action_params,
+                estimated_runtime_sec=request.catalog_entry.estimated_runtime_sec,
+                preset_ref=request.catalog_entry.preset_ref,
+                critical_paths=tuple(
+                    path
+                    for path in request.critical_paths
+                    if isinstance(path, ContestCriticalPath)
+                ),
+            )
+        except ValueError as exc:
+            action_params = selective_reroute_attempt_action_params(
+                action_id=request.action_id,
+                params=request.action_params,
+                estimated_runtime_sec=request.catalog_entry.estimated_runtime_sec,
+            )
+            return _failed_result(
+                request=request,
+                action_params=action_params,
+                failure_reason_code=str(exc),
+                plan=None,
+            )
+
+        action_params = plan.normalized_params.to_action_params()
+        try:
+            if request.open_checkpoint_before_execution:
+                request.vivado_session.open_checkpoint(request.scratch_checkpoint_path)
+            request.vivado_session.run_route_preset(
+                preset_name=request.action_id,
+                route_mode=plan.normalized_params.route_mode,
+                net_names=plan.net_names,
+                pin_names=plan.pin_names,
+                route_directive=plan.normalized_params.route_directive,
+                timeout_sec=plan.normalized_params.timeout_sec,
+            )
+            request.vivado_session.save_checkpoint(request.scratch_checkpoint_path)
+        except Exception:
+            return _failed_result(
+                request=request,
+                action_params=action_params,
+                failure_reason_code=REROUTE_TOOL_FAILED,
+                plan=plan,
+            )
+
+        provenance = _provenance(
+            request=request,
+            action_params=action_params,
+            mutation_status=RecipeMutationStatus.MUTATED_SCRATCH,
+            plan=plan,
+        )
+        return RecipeExecutionResult.mutated_scratch(
+            scratch_checkpoint_path=request.scratch_checkpoint_path,
+            action_params=action_params,
+            provenance=provenance,
+        )
+
+
 def plan_selective_reroute_scope(
     *,
     action_id: str,
@@ -178,8 +253,148 @@ def selective_reroute_scope_digest(plan: SelectiveReroutePlan) -> str:
     return plan.scope_digest()
 
 
+def selective_reroute_attempt_scope_digest(
+    *,
+    action_id: str,
+    params: Mapping[str, Any],
+    estimated_runtime_sec: int,
+    preset_ref: str | None,
+    critical_paths: Iterable[ContestCriticalPath],
+) -> str:
+    try:
+        return plan_selective_reroute_scope(
+            action_id=action_id,
+            params=params,
+            estimated_runtime_sec=estimated_runtime_sec,
+            preset_ref=preset_ref,
+            critical_paths=critical_paths,
+        ).scope_digest()
+    except ValueError as exc:
+        return stable_scope_digest(
+            scope_kind=RecipeScopeKind.SELECTIVE_REROUTE,
+            scope_data=_failed_scope_data(
+                action_id=action_id,
+                params=params,
+                estimated_runtime_sec=estimated_runtime_sec,
+                preset_ref=preset_ref,
+                failure_reason_code=str(exc),
+            ),
+        )
+
+
+def selective_reroute_attempt_action_params(
+    *,
+    action_id: str,
+    params: Mapping[str, Any],
+    estimated_runtime_sec: int,
+) -> dict[str, Any]:
+    try:
+        return normalize_selective_reroute_params(
+            action_id=action_id,
+            params=params,
+            estimated_runtime_sec=estimated_runtime_sec,
+        ).to_action_params()
+    except ValueError:
+        return dict(params)
+
+
 def is_selective_reroute_action(action_id: str) -> bool:
     return action_id in SELECTIVE_REROUTE_ACTION_IDS
+
+
+def _failed_result(
+    *,
+    request: RecipeExecutionRequest,
+    action_params: Mapping[str, Any],
+    failure_reason_code: str,
+    plan: SelectiveReroutePlan | None,
+) -> RecipeExecutionResult:
+    provenance = _provenance(
+        request=request,
+        action_params=action_params,
+        mutation_status=RecipeMutationStatus.FAILED,
+        failure_reason_code=failure_reason_code,
+        plan=plan,
+    )
+    return RecipeExecutionResult.failed(
+        scratch_checkpoint_path=request.scratch_checkpoint_path,
+        action_params=action_params,
+        provenance=provenance,
+        failure_reason_code=failure_reason_code,
+    )
+
+
+def _provenance(
+    *,
+    request: RecipeExecutionRequest,
+    action_params: Mapping[str, Any],
+    mutation_status: RecipeMutationStatus,
+    plan: SelectiveReroutePlan | None,
+    failure_reason_code: str | None = None,
+) -> RecipeProvenance:
+    if plan is None:
+        scope_data = _failed_scope_data(
+            action_id=request.action_id,
+            params=request.action_params,
+            estimated_runtime_sec=request.catalog_entry.estimated_runtime_sec,
+            preset_ref=request.catalog_entry.preset_ref,
+            failure_reason_code=failure_reason_code,
+        )
+        scope_digest = stable_scope_digest(
+            scope_kind=RecipeScopeKind.SELECTIVE_REROUTE,
+            scope_data=scope_data,
+        )
+    else:
+        scope_data = plan.scope_data()
+        scope_digest = plan.scope_digest()
+    return RecipeProvenance(
+        candidate_id=request.candidate_id,
+        iteration=request.iteration,
+        action_id=request.action_id,
+        preset_ref=request.catalog_entry.preset_ref,
+        action_params=dict(action_params),
+        scratch_checkpoint_path=Path(request.scratch_checkpoint_path),
+        mutation_status=mutation_status,
+        recipe_name=SELECTIVE_REROUTE_RECIPE_NAME,
+        recipe_version=SELECTIVE_REROUTE_RECIPE_VERSION,
+        scope_kind=RecipeScopeKind.SELECTIVE_REROUTE,
+        scope_data=scope_data,
+        scope_digest=scope_digest,
+        failure_reason_code=failure_reason_code,
+        equivalence_mode=EquivalenceMode.EXACT_LOGICAL_HASH,
+    )
+
+
+def _failed_scope_data(
+    *,
+    action_id: str,
+    params: Mapping[str, Any],
+    estimated_runtime_sec: int,
+    preset_ref: str | None,
+    failure_reason_code: str | None,
+) -> dict[str, Any]:
+    action_params = selective_reroute_attempt_action_params(
+        action_id=action_id,
+        params=params,
+        estimated_runtime_sec=estimated_runtime_sec,
+    )
+    return {
+        "recipe": SELECTIVE_REROUTE_RECIPE_NAME,
+        "recipe_version": SELECTIVE_REROUTE_RECIPE_VERSION,
+        "preset_ref": preset_ref,
+        "route_mode": action_params.get("route_mode"),
+        "route_directive": action_params.get("route_directive", DEFAULT_ROUTE_DIRECTIVE),
+        "timeout_sec": action_params.get("timeout_sec", estimated_runtime_sec),
+        "max_nets": action_params.get("max_nets"),
+        "max_pins": action_params.get("max_pins"),
+        "max_subpaths": action_params.get("max_subpaths"),
+        "net_names": [],
+        "pin_names": [],
+        "source_path_indexes": [0],
+        "branch_indexes": {"0": []},
+        "reason_tags": [failure_reason_code or "reroute_planning_failed"],
+        "route_steps": [],
+    }
 
 
 def _plan_hot_branch(

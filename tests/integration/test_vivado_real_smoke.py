@@ -6,7 +6,9 @@ import unittest
 from pathlib import Path
 
 from fpl26_agent.config import repo_root
+from fpl26_agent.recipes.selective_reroute import plan_selective_reroute_scope
 from fpl26_agent.sessions.vivado_session import VivadoSession
+from fpl26_agent.types import ActionId
 from fpl26_agent.validation.equivalence import build_logical_fingerprint
 
 
@@ -117,6 +119,56 @@ class RealVivadoSmokeTests(unittest.TestCase):
             gate = session.run_fast_gate()
 
         self.assertTrue(scratch_dcp.is_file(), scratch_dcp)
+        self.assertIsInstance(gate.route_ok, bool)
+        self.assertIsInstance(gate.hold_ok, bool)
+        self.assertIsInstance(gate.pulse_width_ok, bool)
+
+    @unittest.skipUnless(
+        os.environ.get("FPL26_REAL_DCP") and os.environ.get("FPL26_REAL_P5_REROUTE_SMOKE"),
+        "Set FPL26_REAL_DCP and FPL26_REAL_P5_REROUTE_SMOKE=1 to run the mutating P5 reroute smoke.",
+    )
+    def test_p5_reroute_hot_branch_smoke_on_scratch_copy(self) -> None:
+        source_dcp = Path(os.environ["FPL26_REAL_DCP"])
+        clock_name = os.environ.get("FPL26_CONTEST_CLOCK", "clk_fpl26contest")
+        vivado_executable = os.environ.get("FPL26_VIVADO_EXECUTABLE", "vivado")
+        artifact_dir = repo_root() / "tests" / "integration" / "work" / "vivado_real_p5_reroute"
+        shutil.rmtree(artifact_dir, ignore_errors=True)
+        artifact_dir.mkdir(parents=True)
+        scratch_dcp = artifact_dir / "scratch_reroute_hot_branch.dcp"
+        shutil.copyfile(source_dcp, scratch_dcp)
+        self.assertTrue(scratch_dcp.is_file(), scratch_dcp)
+
+        session = VivadoSession(
+            executable=vivado_executable,
+            command_timeout_sec=900,
+            startup_timeout_sec=300,
+        )
+        with session:
+            session.open_checkpoint(scratch_dcp)
+            paths = session.query_contest_critical_paths(clock_name, 5)
+            try:
+                plan = plan_selective_reroute_scope(
+                    action_id=ActionId.REROUTE_HOT_BRANCH.value,
+                    params={"max_nets": 4, "route_mode": "targeted"},
+                    estimated_runtime_sec=900,
+                    preset_ref=ActionId.REROUTE_HOT_BRANCH.value,
+                    critical_paths=paths,
+                )
+            except ValueError as exc:
+                self.skipTest(f"No bounded reroute scope available: {exc}")
+            session.run_route_preset(
+                preset_name=ActionId.REROUTE_HOT_BRANCH.value,
+                route_mode=plan.normalized_params.route_mode,
+                net_names=plan.net_names,
+                pin_names=plan.pin_names,
+                route_directive=plan.normalized_params.route_directive,
+                timeout_sec=900,
+            )
+            session.save_checkpoint(scratch_dcp)
+            gate = session.run_fast_gate()
+
+        self.assertTrue(scratch_dcp.is_file(), scratch_dcp)
+        self.assertGreater(len(plan.net_names) + len(plan.pin_names), 0)
         self.assertIsInstance(gate.route_ok, bool)
         self.assertIsInstance(gate.hold_ok, bool)
         self.assertIsInstance(gate.pulse_width_ok, bool)

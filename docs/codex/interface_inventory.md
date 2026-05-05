@@ -238,27 +238,34 @@ P3 classifier calibration update:
 - `src/fpl26_agent/recipes/base.py` introduces an internal, schema-versioned recipe interface: `RecipeExecutionRequest`, `RecipeExecutionResult`, `RecipeProvenance`, `RecipeMutationStatus`, `RecipeScopeKind`, and `stable_scope_digest(...)`.
 - P5 recipe base objects are physical-only by default and reject any equivalence mode other than `EXACT_LOGICAL_HASH`. This is provenance/result shape only; no artifact schema, Tcl wrapper, controller dispatch, or recipe execution path is introduced in seam 1.
 - `ImplementationStatus` now has an explicit `IMPLEMENTED` value for real recipe seams. `P4_SCAFFOLD` remains reserved for `scaffold_only=true` entries such as `p4.validation_noop`; a real action marked `P4_SCAFFOLD` is blocked with `p4_scaffold_status_reserved`.
-- The default catalog marks `physopt.runtime` and `physopt.explore` as implemented at `current_phase=5`. `reroute.hot_branch` and `reroute.shared_subpath` remain `NOT_IMPLEMENTED` until their later seams.
+- The default catalog marks `physopt.runtime`, `physopt.explore`, `reroute.hot_branch`, and `reroute.shared_subpath` as implemented at `current_phase=5`. Future action families remain non-executable until their owning phases.
 - `clockopt.once` remains blocked before P10 regardless of feature relevance or implementation metadata.
 
 ### P5 seam 2 physopt execution and provenance contract
-- `physopt.runtime` and `physopt.explore` are now `ImplementationStatus.IMPLEMENTED` catalog entries at phase 5. `reroute.hot_branch` and `reroute.shared_subpath` remain `NOT_IMPLEMENTED` until their later seams.
+- `physopt.runtime` and `physopt.explore` are `ImplementationStatus.IMPLEMENTED` catalog entries at phase 5.
 - `src/fpl26_agent/recipes/physopt_portfolio.py` normalizes action params to `{"directive": <directive>, "timeout_sec": <estimated_runtime_sec>}`. Current directive mapping is `physopt.runtime -> RuntimeOptimized` and `physopt.explore -> Explore`; any mismatch fails before mutation.
 - `schemas/recipe_provenance.schema.json` version 1 backs P5 recipe provenance artifacts. `CandidateStore.write_recipe_provenance(...)` validates and writes append-only `*.recipe_provenance.json` files under `artifacts/runs/<benchmark_id>/<run_id>/`, returning the exact allocated artifact path for the controller to retain.
 - `RecipeProvenance.scope_kind=physopt_design` records `preset_ref`, `directive`, exact `options`, `timeout_sec`, and a stable `recipe-scope-sha256:<sha256>` digest. The digest is a no-repeat key component and not an equivalence proof.
 
 ### P5 seam 3 selective reroute planning contract
-- `src/fpl26_agent/recipes/selective_reroute.py` plans but does not execute `reroute.hot_branch` or `reroute.shared_subpath`; both actions remain `NOT_IMPLEMENTED` in the catalog until seam 4.
+- `src/fpl26_agent/recipes/selective_reroute.py` plans `reroute.hot_branch` and `reroute.shared_subpath` from bounded structured contest-path evidence; seam 4 adds execution through the same module.
 - Planning input is fresh structured `ContestCriticalPath` evidence from Vivado, not raw timing-report text or RapidWright timing.
 - `reroute.hot_branch` selects unique branch nets from the worst contest path order up to configured `max_nets`.
 - `reroute.shared_subpath` selects nets repeated across the top configured `max_subpaths`, bounded by configured `max_nets`.
 - Pin-scoped plans are bounded by `max_pins`, which defaults to `max_nets` when omitted for existing configs.
 - Empty, duplicate, unresolved, invalid-mode, invalid-directive, and over-limit net or pin scopes fail before mutation.
 - `SelectiveReroutePlan.scope_data()` records route mode, route directive, timeout, net/pin limits, net/pin names, source contest-path indexes, `branch_indexes`, reason tags, and route steps. `scope_digest()` uses the existing `recipe-scope-sha256:<sha256>` format and is suitable for seam 4 same-run no-repeat guards, but it is not proof of legality or equivalence.
-- `schemas/recipe_provenance.schema.json` now conditionally requires `scope_kind=selective_reroute` and the reroute scope evidence fields for `reroute.hot_branch` and `reroute.shared_subpath`; at least one of `net_names` or `pin_names` must be non-empty.
-- `controller.run_phase5_control_loop(...)` executes only implemented physopt actions, loads a run-local `working_best_0.dcp` once through `CheckpointLifecycle`, runs physopt on the current loaded Vivado best without opening scratch first, saves the current design to `scratch_<iteration>.dcp`, records the saved Vivado candidate, writes recipe provenance before promotion, retains the returned provenance artifact path on the loop result, and delegates accept/reject to `run_promotion_gate(...)` with lifecycle proof. Non-physopt executable entries are skipped by normal P5 selection, with a fail-closed unsupported-action guard kept as defense.
+- `schemas/recipe_provenance.schema.json` conditionally requires `scope_kind=selective_reroute` and reroute scope evidence fields for `reroute.hot_branch` and `reroute.shared_subpath`. Mutated reroute provenance must include at least one concrete net or pin name; failed planning/tool provenance may carry empty scope arrays with a stable failure reason.
+- `controller.run_phase5_control_loop(...)` executes implemented P5 Vivado-only recipes, loads a run-local `working_best_0.dcp` once through `CheckpointLifecycle`, runs the selected recipe on the current loaded Vivado best without opening scratch first, saves the current design to `scratch_<iteration>.dcp`, records the saved Vivado candidate, writes recipe provenance before promotion, retains the returned provenance artifact path on the loop result, and delegates accept/reject to `run_promotion_gate(...)` with lifecycle proof. Unsupported executable entries still fail closed as a defensive guard.
 - P5.5 physopt rejection/provenance/pre-gate cleanup restores only dirty/stale lifecycle engines and discards the saved candidate. For Vivado-only physopt, RW remains loaded on clean best after rejection. Path-based rollback/reload remains the promotion-gate fallback when lifecycle proof is absent.
 - Failed physopt attempts are suppressed by `(action_id, normalized_params, scope_digest)` in the same run so a failed `physopt.runtime` does not block a different `physopt.explore` preset.
+
+### P5 seam 4 selective reroute execution contract
+- `reroute.hot_branch` and `reroute.shared_subpath` are `ImplementationStatus.IMPLEMENTED` catalog entries at phase 5 and still require `EXACT_LOGICAL_HASH`.
+- `SelectiveRerouteRecipe.execute(...)` plans from fresh `ContestCriticalPath` evidence, calls `VivadoSession.run_route_preset(...)` with exact net/pin scope and explicit timeout, saves the current Vivado design to the controller-reserved candidate path, and returns schema-backed `RecipeProvenance`.
+- `controller.run_phase5_control_loop(...)` can dispatch either physopt or selective-reroute recipes through the P5.5 lifecycle path. Reroute is treated as Vivado-only physical mutation: Vivado is marked dirty/saved candidate, RW remains clean best until promotion, rejection reloads only dirty/stale engines, and promotion goes through `run_promotion_gate(...)` plus lifecycle promotion.
+- Same-run failed-attempt suppression is keyed by `(action_id, normalized_params, scope_digest)`. For reroute, `scope_digest` includes the planned route scope, so a failed `reroute.hot_branch` on one bounded scope does not block a later distinct scope or parameterization for the same action ID.
+- Planning failure, route helper failure, fast-gate failure, no-gain rejection, and equivalence failure all fail closed before selection continues; successful promotion immediately mirrors the saved candidate to `official_output.dcp` through lifecycle/manager primitives.
 
 ### Planned core dataclasses
 - `ContestClockMetrics`
@@ -621,9 +628,9 @@ Legality, hold, pulse width, contest-clock gain, and equivalence are all mandato
 - `controller.run_baseline_harness(...)` remains available and returns the same baseline result shape; it now shares the baseline measurement helper used by the P4 loop.
 - `Phase4LoopResult` reports the baseline, last admissions/ranked actions, candidate results, run/equivalence artifact directories, stop reason, current best metrics, promoted count, and any P5 recipe-provenance artifact paths retained by the loop.
 
-### P5.5 seam 2 controller physopt loop
+### P5.5 seam 2 controller physical-recipe loop
 - `controller.run_phase5_control_loop(...)` now uses `CheckpointLifecycle.load_initial_working_best(...)` instead of the P4 baseline reload path. It loads Vivado and RW once from `working_best_0.dcp`, measures the already-loaded best, and keeps `official_output.dcp` as the durable disk best.
-- Before a physical-only mutation, the P5.5 path builds or reuses the official logical fingerprint from the current loaded best through `write_logical_edif_current(...)` before `CheckpointLifecycle.mark_recipe_started(...)` and physopt mutation, then runs `PhysoptPortfolioRecipe` with `open_checkpoint_before_execution=False`.
+- Before a physical-only mutation, the P5.5 path builds or reuses the official logical fingerprint from the current loaded best through `write_logical_edif_current(...)` before `CheckpointLifecycle.mark_recipe_started(...)` and recipe mutation, then runs the selected Vivado-only recipe with `open_checkpoint_before_execution=False`.
 - After a Vivado-only rejection, the loop/gate reloads Vivado from the working best and does not reload RW when RW remained clean best for the same generation. After a Vivado-only promotion, the lifecycle copies the candidate to `official_output.dcp`, verifies identity, does not reload Vivado, reloads RW once from official, and rebuilds the next `FeatureSnapshot` from the already-current Vivado state plus the freshly reloaded RW state.
 - P4 placeholder behavior remains isolated in `run_phase4_control_loop(...)`; that function still refuses non-noop executable actions.
 

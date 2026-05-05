@@ -15,8 +15,9 @@ from fpl26_agent.controller import (
 from fpl26_agent.history.candidate_store import CandidateStore
 from fpl26_agent.metrics.contest_clock import ContestClockMetrics, ContestCriticalPath
 from fpl26_agent.metrics.hold_pulse import HoldPulseResult
+from fpl26_agent.policy.action_catalog import ActionCatalogEntry, ImplementationStatus
 from fpl26_agent.metrics.route_status import FastGateResult
-from fpl26_agent.types import CandidateOutcome
+from fpl26_agent.types import ActionId, CandidateOutcome, EquivalenceMode
 from fpl26_agent.validation.checkpoint_manager import fingerprint_checkpoint
 from fpl26_agent.validation.promotion_gate import PromotionPersistenceError
 
@@ -180,6 +181,20 @@ class Phase5PhysoptControllerTests(unittest.TestCase):
             max_iterations=3,
             vivado_session_factory=lambda: session,
             rw_worker_factory=Phase5FakeRwWorker,
+            action_catalog=(
+                _physopt_entry(
+                    action_id=ActionId.PHYSOPT_RUNTIME.value,
+                    directive="RuntimeOptimized",
+                    timeout_sec=180,
+                    risk="low",
+                ),
+                _physopt_entry(
+                    action_id=ActionId.PHYSOPT_EXPLORE.value,
+                    directive="Explore",
+                    timeout_sec=420,
+                    risk="medium",
+                ),
+            ),
         )
 
         self.assertEqual(result.stop_reason, NO_EXECUTABLE_ACTION)
@@ -282,12 +297,171 @@ class Phase5PhysoptControllerTests(unittest.TestCase):
         self.assertEqual(session.opened, [working, working])
         self.assertEqual(rw_worker.reload_attempts, 1)
 
+    def test_reroute_hot_branch_rejects_no_gain_with_scope_provenance(self) -> None:
+        session = Phase5FakeSession(
+            contest_metrics=[
+                _metrics(wns=-0.25, fmax=235.294118),
+                _metrics(wns=-0.25, fmax=235.294118),
+            ],
+        )
+
+        result = run_phase5_control_loop(
+            input_dcp=self.input_dcp,
+            output_dcp=self.output_dcp,
+            contest_clock="clk_fpl26contest",
+            config=self.config,
+            run_id="run-reroute",
+            max_iterations=1,
+            vivado_session_factory=lambda: session,
+            rw_worker_factory=Phase5FakeRwWorker,
+            action_catalog=(_reroute_entry(max_nets=1),),
+        )
+
+        candidate = result.candidate_results[0]
+        self.assertEqual(candidate.action_id, "reroute.hot_branch")
+        self.assertEqual(candidate.outcome, CandidateOutcome.REJECTED)
+        self.assertEqual(candidate.rejection_reason, "no_contest_fmax_gain")
+        self.assertEqual(session.route_runs, [("reroute.hot_branch", "targeted", ("a_to_b",), (), "Default", 240)])
+        provenance = json.loads(result.recipe_provenance_artifact_paths[0].read_text(encoding="utf-8"))
+        self.assertEqual(provenance["scope_kind"], "selective_reroute")
+        self.assertEqual(provenance["scope_data"]["net_names"], ["a_to_b"])
+        self.assertEqual(provenance["scope_data"]["source_path_indexes"], [1])
+        self.assertEqual(self.output_dcp.read_text(encoding="utf-8"), "input")
+
+    def test_reroute_hot_branch_can_promote_through_loaded_candidate_gate(self) -> None:
+        session = Phase5FakeSession(
+            contest_metrics=[
+                _metrics(wns=-0.25, fmax=235.294118),
+                _metrics(wns=-0.10, fmax=243.902439),
+                _metrics(wns=-0.10, fmax=243.902439),
+            ],
+        )
+        rw_worker = Phase5FakeRwWorker()
+
+        result = run_phase5_control_loop(
+            input_dcp=self.input_dcp,
+            output_dcp=self.output_dcp,
+            contest_clock="clk_fpl26contest",
+            config=self.config,
+            run_id="run-reroute-promote",
+            max_iterations=1,
+            vivado_session_factory=lambda: session,
+            rw_worker_factory=lambda: rw_worker,
+            action_catalog=(_reroute_entry(max_nets=1),),
+        )
+
+        candidate = result.candidate_results[0]
+        self.assertEqual(candidate.outcome, CandidateOutcome.PROMOTED)
+        self.assertEqual(self.output_dcp.read_text(encoding="utf-8"), "rerouted:reroute.hot_branch:a_to_b")
+        working = (WORK / "scratch" / "working_best_0.dcp").resolve()
+        self.assertEqual(session.opened, [working])
+        self.assertEqual(rw_worker.reloaded, [working, self.output_dcp.resolve()])
+
+    def test_reroute_fast_gate_failure_rejects_and_restores(self) -> None:
+        session = Phase5FakeSession(
+            contest_metrics=[
+                _metrics(wns=-0.25, fmax=235.294118),
+            ],
+            fast_gates=[
+                _fast_gate(),
+                _fast_gate(route_ok=False),
+            ],
+        )
+
+        result = run_phase5_control_loop(
+            input_dcp=self.input_dcp,
+            output_dcp=self.output_dcp,
+            contest_clock="clk_fpl26contest",
+            config=self.config,
+            run_id="run-reroute-fast-fail",
+            max_iterations=1,
+            vivado_session_factory=lambda: session,
+            rw_worker_factory=Phase5FakeRwWorker,
+            action_catalog=(_reroute_entry(max_nets=1),),
+        )
+
+        candidate = result.candidate_results[0]
+        self.assertEqual(candidate.outcome, CandidateOutcome.REJECTED)
+        self.assertEqual(candidate.rejection_reason, "route_not_clean")
+        working = (WORK / "scratch" / "working_best_0.dcp").resolve()
+        self.assertEqual(session.opened, [working, working])
+        self.assertEqual(self.output_dcp.read_text(encoding="utf-8"), "input")
+
+    def test_reroute_equivalence_failure_rejects_and_restores(self) -> None:
+        session = Phase5FakeSession(
+            contest_metrics=[
+                _metrics(wns=-0.25, fmax=235.294118),
+                _metrics(wns=-0.10, fmax=243.902439),
+            ],
+            logical_changes_after_route=True,
+        )
+
+        result = run_phase5_control_loop(
+            input_dcp=self.input_dcp,
+            output_dcp=self.output_dcp,
+            contest_clock="clk_fpl26contest",
+            config=self.config,
+            run_id="run-reroute-equiv-fail",
+            max_iterations=1,
+            vivado_session_factory=lambda: session,
+            rw_worker_factory=Phase5FakeRwWorker,
+            action_catalog=(_reroute_entry(max_nets=1),),
+        )
+
+        candidate = result.candidate_results[0]
+        self.assertEqual(candidate.outcome, CandidateOutcome.REJECTED)
+        self.assertEqual(candidate.rejection_reason, "equivalence_failed")
+        self.assertEqual(self.output_dcp.read_text(encoding="utf-8"), "input")
+
+    def test_failed_reroute_scope_does_not_block_different_scope_same_action_id(self) -> None:
+        session = Phase5FakeSession(
+            contest_metrics=[
+                _metrics(wns=-0.25, fmax=235.294118),
+                _metrics(wns=-0.25, fmax=235.294118),
+                _metrics(wns=-0.25, fmax=235.294118),
+            ],
+        )
+
+        result = run_phase5_control_loop(
+            input_dcp=self.input_dcp,
+            output_dcp=self.output_dcp,
+            contest_clock="clk_fpl26contest",
+            config=self.config,
+            run_id="run-reroute-scope-key",
+            max_iterations=3,
+            vivado_session_factory=lambda: session,
+            rw_worker_factory=Phase5FakeRwWorker,
+            action_catalog=(
+                _reroute_entry(max_nets=1),
+                _reroute_entry(max_nets=2),
+            ),
+        )
+
+        self.assertEqual(result.stop_reason, NO_EXECUTABLE_ACTION)
+        self.assertEqual(
+            session.route_runs,
+            [
+                ("reroute.hot_branch", "targeted", ("a_to_b",), (), "Default", 240),
+                ("reroute.hot_branch", "targeted", ("a_to_b", "b_to_c"), (), "Default", 240),
+            ],
+        )
+        self.assertEqual(len(result.candidate_results), 2)
+
 
 class Phase5FakeSession:
-    def __init__(self, *, contest_metrics: list[ContestClockMetrics]) -> None:
+    def __init__(
+        self,
+        *,
+        contest_metrics: list[ContestClockMetrics],
+        fast_gates: list[FastGateResult] | None = None,
+        logical_changes_after_route: bool = False,
+    ) -> None:
         self.contest_metrics = list(contest_metrics)
+        self.fast_gates = list(fast_gates or [])
+        self.logical_changes_after_route = logical_changes_after_route
         self.opened: list[Path] = []
         self.physopt_runs: list[tuple[str, str, int]] = []
+        self.route_runs: list[tuple[str, str, tuple[str, ...], tuple[str, ...], str, int]] = []
         self.logical_edif_exports: list[tuple[Path, Path]] = []
         self.current_logical_edif_exports: list[Path] = []
         self.current_logical_edif_contents: list[str] = []
@@ -315,22 +489,33 @@ class Phase5FakeSession:
         return contest_paths(clock_name)
 
     def run_fast_gate(self) -> FastGateResult:
-        return FastGateResult(
-            route_ok=True,
-            hold_pulse=HoldPulseResult(
-                hold_ok=True,
-                pulse_width_ok=True,
-                hold_wns_ns=0.01,
-                pulse_width_violations=0,
-            ),
-            raw_line="fixture",
-        )
+        if self.fast_gates:
+            return self.fast_gates.pop(0)
+        return _fast_gate()
 
     def run_physopt_preset(self, *, preset_name: str, directive: str, timeout_sec: int) -> object:
         self.physopt_runs.append((preset_name, directive, timeout_sec))
         self.events.append(f"physopt:{preset_name}")
         self.current_preset = preset_name
         self.current_content = f"optimized:{preset_name}"
+        return object()
+
+    def run_route_preset(
+        self,
+        *,
+        preset_name: str,
+        route_mode: str,
+        net_names,
+        pin_names=(),
+        route_directive: str = "Default",
+        timeout_sec: int,
+    ) -> object:
+        nets = tuple(net_names)
+        pins = tuple(pin_names)
+        self.route_runs.append((preset_name, route_mode, nets, pins, route_directive, timeout_sec))
+        self.events.append(f"route:{preset_name}")
+        selected = ",".join(nets or pins)
+        self.current_content = f"rerouted:{preset_name}:{selected}"
         return object()
 
     def save_checkpoint(self, dcp_path: str | Path) -> object:
@@ -354,7 +539,12 @@ class Phase5FakeSession:
         self.current_logical_edif_contents.append(self.current_content)
         self.events.append(f"write_logical_edif_current:{self.current_content}")
         edif.parent.mkdir(parents=True, exist_ok=True)
-        edif.write_text("(edif same_logical_netlist)\n", encoding="utf-8")
+        logical = (
+            "changed_logical_netlist"
+            if self.logical_changes_after_route and self.current_content.startswith("rerouted:")
+            else "same_logical_netlist"
+        )
+        edif.write_text(f"(edif {logical})\n", encoding="utf-8")
         return object()
 
 
@@ -460,13 +650,45 @@ def contest_paths(clock_name: str):
             logic_levels=3,
             group=clock_name,
             startpoint_pin="a/C",
-            endpoint_pin="b/D",
-            pins=("a/Q", "b/D"),
-            cells=("a", "b"),
-            nets=("a_to_b",),
-            net_source_pins=("a/Q",),
-            net_sink_pins=("b/D",),
+            endpoint_pin="c/D",
+            pins=("a/Q", "b/D", "b/Q", "c/D"),
+            cells=("a", "b", "c"),
+            nets=("a_to_b", "b_to_c"),
+            net_source_pins=("a/Q", "b/Q"),
+            net_sink_pins=("b/D", "c/D"),
         ),
+    )
+
+
+def _reroute_entry(max_nets: int) -> ActionCatalogEntry:
+    return ActionCatalogEntry(
+        action_id=ActionId.REROUTE_HOT_BRANCH.value,
+        params={"max_nets": max_nets, "route_mode": "targeted"},
+        estimated_runtime_sec=240,
+        estimated_risk="medium",
+        required_equivalence_mode=EquivalenceMode.EXACT_LOGICAL_HASH,
+        implementation_phase=5,
+        implementation_status=ImplementationStatus.IMPLEMENTED,
+        preset_ref=ActionId.REROUTE_HOT_BRANCH.value,
+    )
+
+
+def _physopt_entry(
+    *,
+    action_id: str,
+    directive: str,
+    timeout_sec: int,
+    risk: str,
+) -> ActionCatalogEntry:
+    return ActionCatalogEntry(
+        action_id=action_id,
+        params={"directive": directive},
+        estimated_runtime_sec=timeout_sec,
+        estimated_risk=risk,
+        required_equivalence_mode=EquivalenceMode.EXACT_LOGICAL_HASH,
+        implementation_phase=5,
+        implementation_status=ImplementationStatus.IMPLEMENTED,
+        preset_ref=action_id,
     )
 
 
@@ -492,6 +714,24 @@ def _metrics(*, wns: float, fmax: float) -> ContestClockMetrics:
         wns_ns=wns,
         fmax_mhz=fmax,
         path_group="clk_fpl26contest",
+    )
+
+
+def _fast_gate(
+    *,
+    route_ok: bool = True,
+    hold_ok: bool = True,
+    pulse_width_ok: bool = True,
+) -> FastGateResult:
+    return FastGateResult(
+        route_ok=route_ok,
+        hold_pulse=HoldPulseResult(
+            hold_ok=hold_ok,
+            pulse_width_ok=pulse_width_ok,
+            hold_wns_ns=0.01 if hold_ok else -0.01,
+            pulse_width_violations=0 if pulse_width_ok else 1,
+        ),
+        raw_line="fixture",
     )
 
 

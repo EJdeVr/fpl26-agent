@@ -25,6 +25,12 @@ from fpl26_agent.recipes.physopt_portfolio import (
     physopt_attempt_action_params,
     physopt_attempt_scope_digest,
 )
+from fpl26_agent.recipes.selective_reroute import (
+    SelectiveRerouteRecipe,
+    is_selective_reroute_action,
+    selective_reroute_attempt_action_params,
+    selective_reroute_attempt_scope_digest,
+)
 from fpl26_agent.sessions.rw_worker_client import RwWorkerClient
 from fpl26_agent.sessions.vivado_session import VivadoSession
 from fpl26_agent.types import CandidateResult, FeatureSnapshot
@@ -95,6 +101,17 @@ class Phase4LoopResult:
     @property
     def promoted_count(self) -> int:
         return sum(1 for result in self.candidate_results if result.promoted)
+
+
+@dataclass(frozen=True)
+class PlannedP5Action:
+    ranked_action: RankedAction
+    attempt_key: str
+    critical_paths: tuple[object, ...] = ()
+
+    @property
+    def action_id(self) -> str:
+        return self.ranked_action.action_id
 
 
 SessionFactory = Callable[[], object]
@@ -358,6 +375,7 @@ def run_phase5_control_loop(
             current_best_metrics = baseline.contest_metrics
             official_fingerprint_cache = OfficialLogicalFingerprintCache()
             physopt_recipe = PhysoptPortfolioRecipe()
+            selective_reroute_recipe = SelectiveRerouteRecipe()
 
             for iteration in range(1, max_iterations + 1):
                 lifecycle.assert_ready_for_action(
@@ -378,13 +396,20 @@ def run_phase5_control_loop(
                     thresholds=config.policy,
                 )
                 selected = _select_next_untried_p5_action(
-                    last_ranked,
-                    failed_attempt_keys,
+                    ranked=last_ranked,
+                    failed_attempt_keys=failed_attempt_keys,
+                    session=session,
+                    contest_clock=contest_clock,
+                    critical_path_count=config.feature_extraction.critical_path_count,
                 )
                 if selected is None:
                     stop_reason = NO_EXECUTABLE_ACTION
                     break
-                if not is_physopt_action(selected.action_id):
+                ranked_action = selected.ranked_action
+                if not (
+                    is_physopt_action(selected.action_id)
+                    or is_selective_reroute_action(selected.action_id)
+                ):
                     raise RuntimeError(
                         f"{UNSUPPORTED_EXECUTABLE_ACTION}: {selected.action_id}"
                     )
@@ -404,15 +429,21 @@ def run_phase5_control_loop(
                     contract=RecipeEngineContract.vivado_current_candidate(),
                     reason=selected.action_id,
                 )
-                recipe_result = physopt_recipe.execute(
+                recipe = (
+                    physopt_recipe
+                    if is_physopt_action(selected.action_id)
+                    else selective_reroute_recipe
+                )
+                recipe_result = recipe.execute(
                     RecipeExecutionRequest(
                         candidate_id=candidate_id,
                         iteration=iteration,
-                        catalog_entry=selected.admission.entry,
+                        catalog_entry=ranked_action.admission.entry,
                         snapshot=current_snapshot,
                         scratch_checkpoint_path=scratch_path,
                         contest_clock=contest_clock,
                         vivado_session=session,
+                        critical_paths=selected.critical_paths,
                         open_checkpoint_before_execution=False,
                     )
                 )
@@ -432,20 +463,15 @@ def run_phase5_control_loop(
                         provenance_artifact_path=provenance_path,
                     )
                     recipe_provenance_paths.append(provenance_path)
-                    attempt_key = _recipe_attempt_key(
-                        action_id=recipe_result.provenance.action_id,
-                        action_params=recipe_result.action_params,
-                        scope_digest=recipe_result.provenance.to_dict()["scope_digest"],
-                    )
                     promotion_request = None
                     if recipe_result.mutated:
                         promotion_request = PromotionGateRequest(
                             candidate_id=recipe_result.provenance.candidate_id,
                             iteration=iteration,
-                            action_id=selected.action_id,
+                            action_id=ranked_action.action_id,
                             action_params=recipe_result.action_params,
                             equivalence_mode=(
-                                selected.admission.entry.required_equivalence_mode
+                                ranked_action.admission.entry.required_equivalence_mode
                             ),
                             contest_clock=contest_clock,
                             current_best_checkpoint=manager.official_output,
@@ -473,7 +499,7 @@ def run_phase5_control_loop(
                         checkpoint_lifecycle=lifecycle,
                         candidate_id=candidate_id,
                     )
-                    failed_attempt_keys.add(attempt_key)
+                    failed_attempt_keys.add(selected.attempt_key)
                     continue
 
                 gate_result = run_promotion_gate(
@@ -501,7 +527,7 @@ def run_phase5_control_loop(
                         checkpoint_identity=lifecycle.feature_checkpoint_identity(),
                     ).feature_snapshot
                 else:
-                    failed_attempt_keys.add(attempt_key)
+                    failed_attempt_keys.add(selected.attempt_key)
 
     return Phase4LoopResult(
         baseline=baseline,
@@ -610,31 +636,66 @@ def _ensure_current_best_logical_fingerprint_cache(
 
 
 def _select_next_untried_p5_action(
+    *,
     ranked: Iterable[RankedAction],
     failed_attempt_keys: set[str],
-) -> RankedAction | None:
+    session,
+    contest_clock: str,
+    critical_path_count: int,
+) -> PlannedP5Action | None:
+    critical_paths: tuple[object, ...] | None = None
     for action in ranked:
         if not action.admission.executable:
             continue
-        if not is_physopt_action(action.action_id):
+        if is_physopt_action(action.action_id):
+            scope_digest = physopt_attempt_scope_digest(
+                action_id=action.action_id,
+                params=action.admission.entry.params,
+                estimated_runtime_sec=action.admission.entry.estimated_runtime_sec,
+                preset_ref=action.admission.entry.preset_ref,
+            )
+            action_params = physopt_attempt_action_params(
+                action_id=action.action_id,
+                params=action.admission.entry.params,
+                estimated_runtime_sec=action.admission.entry.estimated_runtime_sec,
+            )
+            attempt_key = _recipe_attempt_key(
+                action_id=action.action_id,
+                action_params=action_params,
+                scope_digest=scope_digest,
+            )
+            if attempt_key not in failed_attempt_keys:
+                return PlannedP5Action(ranked_action=action, attempt_key=attempt_key)
             continue
-        scope_digest = physopt_attempt_scope_digest(
+        if not is_selective_reroute_action(action.action_id):
+            continue
+        if critical_paths is None:
+            critical_paths = tuple(
+                session.query_contest_critical_paths(contest_clock, critical_path_count)
+            )
+        scope_digest = selective_reroute_attempt_scope_digest(
             action_id=action.action_id,
             params=action.admission.entry.params,
             estimated_runtime_sec=action.admission.entry.estimated_runtime_sec,
             preset_ref=action.admission.entry.preset_ref,
+            critical_paths=critical_paths,
         )
-        action_params = physopt_attempt_action_params(
+        action_params = selective_reroute_attempt_action_params(
             action_id=action.action_id,
             params=action.admission.entry.params,
             estimated_runtime_sec=action.admission.entry.estimated_runtime_sec,
         )
-        if _recipe_attempt_key(
+        attempt_key = _recipe_attempt_key(
             action_id=action.action_id,
             action_params=action_params,
             scope_digest=scope_digest,
-        ) not in failed_attempt_keys:
-            return action
+        )
+        if attempt_key not in failed_attempt_keys:
+            return PlannedP5Action(
+                ranked_action=action,
+                attempt_key=attempt_key,
+                critical_paths=critical_paths,
+            )
     return None
 
 

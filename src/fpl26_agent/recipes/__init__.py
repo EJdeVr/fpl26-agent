@@ -13,6 +13,7 @@ from fpl26_agent.recipes.base import (
 from fpl26_agent.recipes.physopt_portfolio import PhysoptPortfolioRecipe
 from fpl26_agent.recipes.selective_reroute import (
     SelectiveReroutePlan,
+    SelectiveRerouteRecipe,
     plan_selective_reroute_scope,
     selective_reroute_scope_digest,
 )
@@ -27,6 +28,7 @@ __all__ = [
     "RecipeProvenance",
     "RecipeScopeKind",
     "SelectiveReroutePlan",
+    "SelectiveRerouteRecipe",
     "plan_selective_reroute_scope",
     "selective_reroute_scope_digest",
     "stable_scope_digest",

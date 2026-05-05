@@ -134,11 +134,11 @@
               "recipe": { "type": "string", "minLength": 1 },
               "recipe_version": { "type": ["string", "null"], "minLength": 1 },
               "preset_ref": { "type": ["string", "null"], "minLength": 1 },
-              "route_mode": { "const": "targeted" },
-              "route_directive": { "const": "Default" },
-              "timeout_sec": { "type": "integer", "minimum": 1 },
-              "max_nets": { "type": "integer", "minimum": 1 },
-              "max_pins": { "type": "integer", "minimum": 1 },
+              "route_mode": { "type": ["string", "null"] },
+              "route_directive": { "type": ["string", "null"] },
+              "timeout_sec": { "type": ["integer", "null"], "minimum": 1 },
+              "max_nets": { "type": ["integer", "null"], "minimum": 1 },
+              "max_pins": { "type": ["integer", "null"], "minimum": 1 },
               "max_subpaths": { "type": ["integer", "null"], "minimum": 1 },
               "net_names": {
                 "type": "array",
@@ -170,6 +170,34 @@
                 "type": "array",
                 "items": { "type": "string", "minLength": 1 }
               }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "required": ["action_id", "mutation_status"],
+        "properties": {
+          "action_id": {
+            "enum": ["reroute.hot_branch", "reroute.shared_subpath"]
+          },
+          "mutation_status": {
+            "enum": ["NOT_ATTEMPTED", "MUTATED_SCRATCH"]
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "scope_data": {
+            "type": "object",
+            "properties": {
+              "route_mode": { "const": "targeted" },
+              "route_directive": { "const": "Default" },
+              "timeout_sec": { "type": "integer", "minimum": 1 },
+              "max_nets": { "type": "integer", "minimum": 1 },
+              "max_pins": { "type": "integer", "minimum": 1 },
+              "max_subpaths": { "type": ["integer", "null"], "minimum": 1 }
             },
             "anyOf": [
               {

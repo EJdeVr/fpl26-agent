@@ -92,11 +92,11 @@ The table below is the authoritative starting map for planned runtime files. “
 | `schemas/feature_snapshot.schema.json` | feature snapshot schema | P3 | P3 | high | schema | planned present; P3 seam 1 |
 | `schemas/candidate_result.schema.json` | candidate result schema | P1 | P4 | high | schema | planned present; P4 seam 1 expanded to before/after candidate attempts |
 | `schemas/equivalence_result.schema.json` | equivalence result schema | P4 | P4 | high | schema | planned present; P4 seam 1 concrete result contract |
-| `schemas/recipe_provenance.schema.json` | recipe provenance schema | P5 | P5 | high | schema | planned present; P5 seam 2 physical-only recipe provenance artifacts |
+| `schemas/recipe_provenance.schema.json` | recipe provenance schema | P5 | P5 | high | schema | planned present; P5 seam 4 allows failed selective-reroute planning/tool provenance to carry empty scope arrays while mutated reroute provenance still requires concrete net/pin scope |
 | `src/fpl26_agent/main.py` | CLI entry point | P1 | P1 | medium | no | planned present |
 | `src/fpl26_agent/config.py` | config load/validation helpers, including P3 `FeatureExtractionConfig` | P1 | P2, P3 | medium | config | planned present |
 | `src/fpl26_agent/types.py` | shared dataclasses/enums | P1 | P2, P3, P4 | high | schema/DTO | planned present |
-| `src/fpl26_agent/controller.py` | orchestration loop | P1 | P2, P4, P5, P5.5, P6, P8, P9, P10 | high | multi-boundary | planned present; P5.5 seam 2 optimizes the P5 physopt loop through lifecycle working-best load, current-design mutation, pre-mutation logical fingerprint cache build, minimal reload cleanup, and loaded-best feature measurement while preserving P4 path-based behavior |
+| `src/fpl26_agent/controller.py` | orchestration loop | P1 | P2, P4, P5, P5.5, P6, P8, P9, P10 | high | multi-boundary | planned present; P5 seam 4 dispatches physopt and selective-reroute Vivado-only recipes through the P5.5 lifecycle path, including scoped no-repeat keys, provenance writing, promotion-gate validation, and dirty/stale cleanup |
 | `src/fpl26_agent/sessions/vivado_session.py` | persistent Vivado wrapper | P1 | P4, P5, P5.5 | high | external-tool | planned present; P5 seam 3 adds bounded `run_route_preset(...)` parsing for named selective reroute helpers; P5.5 seam 1 adds bounded current-design logical EDIF export, checked close-before-open checkpoint loading, Tcl status record escaping, and conservative Tcl word brace rejection while keeping explicit checkpoint open/save literal |
 | `src/fpl26_agent/sessions/rw_worker_client.py` | Python client for RW worker | P2 | P3 | high | Python↔Java | planned present; P3 feature calls require Vivado contest critical-path evidence |
 | `src/fpl26_agent/sessions/llm_client.py` | OpenRouter client wrapper | P9 | P9 | high | external service/schema | planned absent |
@@ -112,14 +112,14 @@ The table below is the authoritative starting map for planned runtime files. “
 | `src/fpl26_agent/features/congestion.py` | congestion/fragility proxies | P3 | P3 | medium | Python↔Java | planned present; P3 seam 3 |
 | `src/fpl26_agent/features/pathology_classifier.py` | deterministic pathology labeler | P3 | P3 | medium | no | planned present; P3 seam 3 |
 | `src/fpl26_agent/features/snapshot.py` | final FeatureSnapshot assembly and schema validation | P3 | P3 | high | schema/Python↔Java/Vivado | planned present; P3 QA hardening |
-| `src/fpl26_agent/policy/rules.py` | deterministic action admission/rules | P4 | P5, P6, P7, P8, P10 | high | config/actions | planned present; P4 seam 4 phase-gated admission only |
+| `src/fpl26_agent/policy/rules.py` | deterministic action admission/rules | P4 | P5, P6, P7, P8, P10 | high | config/actions | planned present; P5 seam 4 admits the four implemented P5 recipe actions at phase 5 while future actions remain blocked |
 | `src/fpl26_agent/policy/bandit.py` | contextual bandit/lightweight ranker | P8 | P8 | medium | no | planned absent |
 | `src/fpl26_agent/policy/llm_policy.py` | bounded LLM arbitration | P9 | P10 | high | schema/runtime LLM | planned absent |
-| `src/fpl26_agent/policy/action_catalog.py` | action catalog and gating | P4 | P5, P6, P7, P9, P10 | high | config/recipes | planned present; P4 seam 4 scaffold placeholder plus non-executable future entries |
+| `src/fpl26_agent/policy/action_catalog.py` | action catalog and gating | P4 | P5, P6, P7, P9, P10 | high | config/recipes | planned present; P5 seam 4 marks `reroute.hot_branch` and `reroute.shared_subpath` implemented alongside the physopt entries |
 | `src/fpl26_agent/policy/action_ranker.py` | deterministic/ranker scoring | P4 | P5, P8, P9 | medium | no | planned present; P4 seam 4 side-effect-free ranker |
 | `src/fpl26_agent/recipes/base.py` | recipe interface | P5 | P5, P5.5 | medium | no | planned present; P5.5 seam 2 adds an opt-in request flag for running recipes on an already-loaded design |
 | `src/fpl26_agent/recipes/physopt_portfolio.py` | physopt wrappers | P5 | P5, P5.5 | medium | Tcl/Vivado | planned present; P5.5 seam 2 can skip the scratch open and save the current Vivado design as candidate output |
-| `src/fpl26_agent/recipes/selective_reroute.py` | selective reroute recipe | P5 | P5 | high | Tcl/Vivado | planned present; P5 seam 3 provides scope planning, normalized route params, stable scope digest, and provenance-ready scope data only; controller execution remains seam 4 |
+| `src/fpl26_agent/recipes/selective_reroute.py` | selective reroute recipe | P5 | P5 | high | Tcl/Vivado | planned present; P5 seam 4 adds `SelectiveRerouteRecipe.execute(...)` for bounded Vivado route repair, saved candidates, failed-planning/tool provenance, and stable scoped attempt keys |
 | `src/fpl26_agent/recipes/clustered_replication.py` | topology-changing replication | P6 | P6 | high | Python↔Java/equiv | planned absent |
 | `src/fpl26_agent/recipes/detour_local_move.py` | local movement recipe | P7 | P7 | high | Python↔Java/equiv | planned absent |
 | `src/fpl26_agent/recipes/block_register_opt.py` | specialist block-register wrapper | P10 | P10 | medium | Tcl/Vivado | planned absent |
