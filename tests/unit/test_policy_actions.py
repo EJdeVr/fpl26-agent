@@ -14,6 +14,7 @@ from fpl26_agent.policy.action_catalog import (
 from fpl26_agent.policy.action_ranker import rank_actions, select_best_action
 from fpl26_agent.policy.rules import (
     CLOCKOPT_BLOCKED_UNTIL_P10,
+    FEATURE_NOT_RELEVANT,
     IMPLEMENTATION_NOT_AVAILABLE,
     P4_SCAFFOLD_RESERVED,
     PLACEHOLDER_ALREADY_FAILED,
@@ -58,6 +59,7 @@ class PolicyActionTests(unittest.TestCase):
                 max_detour_ratio=4.0,
                 shared_net_count_top20=20,
                 max_shared_net_path_count=12,
+                hold_margin_min_ns=0.2,
             ),
             thresholds=self.config.policy,
             catalog=build_action_catalog(),
@@ -112,6 +114,53 @@ class PolicyActionTests(unittest.TestCase):
 
         self.assertTrue(admission.executable)
         self.assertEqual(admission.status, "admitted")
+
+    def test_p5_implemented_actions_are_feature_gated(self) -> None:
+        admissions = admit_actions(
+            snapshot=_snapshot(
+                net_delay_fraction_top20_mean=0.2,
+                max_detour_ratio=1.0,
+                shared_net_count_top20=0,
+                hold_margin_min_ns=0.2,
+            ),
+            thresholds=self.config.policy,
+            catalog=build_action_catalog(),
+            current_phase=5,
+        )
+        by_id = {admission.action_id: admission for admission in admissions}
+
+        self.assertFalse(by_id[ActionId.PHYSOPT_RUNTIME.value].executable)
+        self.assertTrue(
+            by_id[ActionId.PHYSOPT_RUNTIME.value].block_reason.startswith(
+                f"{FEATURE_NOT_RELEVANT}:routing_below_threshold"
+            )
+        )
+        self.assertFalse(by_id[ActionId.REROUTE_HOT_BRANCH.value].executable)
+        self.assertTrue(
+            by_id[ActionId.REROUTE_HOT_BRANCH.value].block_reason.startswith(
+                f"{FEATURE_NOT_RELEVANT}:detour_below_threshold"
+            )
+        )
+
+    def test_reroute_actions_require_strong_hold_margin_for_admission(self) -> None:
+        admissions = admit_actions(
+            snapshot=_snapshot(
+                max_detour_ratio=4.0,
+                shared_net_count_top20=20,
+                hold_margin_min_ns=0.01,
+            ),
+            thresholds=self.config.policy,
+            catalog=build_action_catalog(),
+            current_phase=5,
+        )
+        by_id = {admission.action_id: admission for admission in admissions}
+
+        self.assertFalse(by_id[ActionId.REROUTE_HOT_BRANCH.value].executable)
+        self.assertTrue(
+            by_id[ActionId.REROUTE_HOT_BRANCH.value].block_reason.startswith(
+                f"{FEATURE_NOT_RELEVANT}:hold_margin_below_threshold"
+            )
+        )
 
     def test_real_actions_cannot_be_made_executable_with_p4_scaffold_status(self) -> None:
         entry = ActionCatalogEntry(

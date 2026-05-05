@@ -224,18 +224,23 @@ class VivadoSessionTests(unittest.TestCase):
         session = VivadoSession()
         sample = (
             "FPL26_PHYSOPT_PRESET schema_version=1 status=ok "
-            "preset=physopt.explore directive=Explore options=-directive|Explore"
+            "preset=physopt.explore physopt_mode=scoped_placement_routing_opt "
+            "directive=Default path_group=clk options=-placement_opt|-routing_opt|-path_groups|clk"
         )
         with mock.patch.object(session, "run_tcl", return_value=TclRunResult(sample)) as run:
             result = session.run_physopt_preset(
                 preset_name="physopt.explore",
-                directive="Explore",
+                physopt_mode="scoped_placement_routing_opt",
+                path_group="clk",
                 timeout_sec=420,
             )
 
         script = run.call_args.args[0]
         self.assertIn("physopt_presets.tcl", script)
-        self.assertIn("fpl26_physopt_preset {physopt.explore} {Explore}", script)
+        self.assertIn(
+            "fpl26_physopt_preset {physopt.explore} {scoped_placement_routing_opt} {Default} {clk}",
+            script,
+        )
         self.assertEqual(run.call_args.kwargs["timeout_sec"], 420)
         self.assertEqual(result.stdout, sample)
 
@@ -259,7 +264,8 @@ class VivadoSessionTests(unittest.TestCase):
             with self.assertRaisesRegex(VivadoSessionError, "success record"):
                 session.run_physopt_preset(
                     preset_name="physopt.runtime",
-                    directive="RuntimeOptimized",
+                    physopt_mode="scoped_routing_opt",
+                    path_group="clk",
                     timeout_sec=180,
                 )
 
@@ -267,14 +273,15 @@ class VivadoSessionTests(unittest.TestCase):
         session = VivadoSession()
         sample = (
             "FPL26_ROUTE_PRESET schema_version=1 status=ok "
-            "preset=reroute.hot_branch route_mode=targeted route_directive=Default "
-            "net_count=2 pin_count=0 nets=n1|n2 pins= steps=unroute_selected_scope|route_selected_scope"
+            "preset=reroute.hot_branch route_mode=pin_auto_delay route_directive=Default "
+            "net_count=0 pin_count=2 nets= pins=u1/I|u2/I "
+            "steps=unroute_selected_pins|route_selected_pins_auto_delay"
         )
         with mock.patch.object(session, "run_tcl", return_value=TclRunResult(sample)) as run:
             result = session.run_route_preset(
                 preset_name="reroute.hot_branch",
-                route_mode="targeted",
-                net_names=("n1", "n2"),
+                route_mode="pin_auto_delay",
+                pin_names=("u1/I", "u2/I"),
                 route_directive="Default",
                 timeout_sec=240,
             )
@@ -282,7 +289,7 @@ class VivadoSessionTests(unittest.TestCase):
         script = run.call_args.args[0]
         self.assertIn("route_presets.tcl", script)
         self.assertIn(
-            "fpl26_route_preset {reroute.hot_branch} {targeted} [list {n1} {n2}] [list ] {Default}",
+            "fpl26_route_preset {reroute.hot_branch} {pin_auto_delay} [list ] [list {u1/I} {u2/I}] {Default}",
             script,
         )
         self.assertEqual(run.call_args.kwargs["timeout_sec"], 240)
@@ -298,7 +305,7 @@ class VivadoSessionTests(unittest.TestCase):
             with self.assertRaisesRegex(VivadoSessionError, "unresolved_net"):
                 session.run_route_preset(
                     preset_name="reroute.hot_branch",
-                    route_mode="targeted",
+                    route_mode="pin_auto_delay",
                     net_names=("missing",),
                     timeout_sec=240,
                 )
@@ -309,8 +316,8 @@ class VivadoSessionTests(unittest.TestCase):
             with self.assertRaisesRegex(VivadoSessionError, "success record"):
                 session.run_route_preset(
                     preset_name="reroute.hot_branch",
-                    route_mode="targeted",
-                    net_names=("n1",),
+                    route_mode="pin_auto_delay",
+                    pin_names=("u1/I",),
                     timeout_sec=240,
                 )
 

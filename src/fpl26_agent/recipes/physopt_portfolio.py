@@ -17,7 +17,7 @@ from fpl26_agent.types import ActionId, EquivalenceMode
 
 
 PHYSOPT_RECIPE_NAME = "physopt_portfolio"
-PHYSOPT_RECIPE_VERSION = "p5-seam2"
+PHYSOPT_RECIPE_VERSION = "p5-hardening"
 PHYSOPT_ACTION_IDS = {
     ActionId.PHYSOPT_RUNTIME.value,
     ActionId.PHYSOPT_EXPLORE.value,
@@ -26,29 +26,52 @@ PHYSOPT_DIRECTIVES_BY_ACTION = {
     ActionId.PHYSOPT_RUNTIME.value: "RuntimeOptimized",
     ActionId.PHYSOPT_EXPLORE.value: "Explore",
 }
+PHYSOPT_SCOPED_ROUTING_OPT = "scoped_routing_opt"
+PHYSOPT_SCOPED_PLACEMENT_ROUTING_OPT = "scoped_placement_routing_opt"
+PHYSOPT_LEGACY_DIRECTIVE = "legacy_directive"
+PHYSOPT_MODES_BY_ACTION = {
+    ActionId.PHYSOPT_RUNTIME.value: PHYSOPT_SCOPED_ROUTING_OPT,
+    ActionId.PHYSOPT_EXPLORE.value: PHYSOPT_SCOPED_PLACEMENT_ROUTING_OPT,
+}
+SUPPORTED_PHYSOPT_MODES = {
+    PHYSOPT_SCOPED_ROUTING_OPT,
+    PHYSOPT_SCOPED_PLACEMENT_ROUTING_OPT,
+    PHYSOPT_LEGACY_DIRECTIVE,
+}
 
 UNSUPPORTED_PHYSOPT_ACTION = "unsupported_physopt_action"
 INVALID_PHYSOPT_DIRECTIVE = "invalid_physopt_directive"
+INVALID_PHYSOPT_MODE = "invalid_physopt_mode"
+INVALID_PHYSOPT_PATH_GROUP = "invalid_physopt_path_group"
 UNSUPPORTED_PHYSOPT_PARAM = "unsupported_physopt_param"
 PHYSOPT_TOOL_FAILED = "physopt_tool_failed"
 
 
 @dataclass(frozen=True)
 class PhysoptNormalizedParams:
-    directive: str
+    physopt_mode: str
+    directive: str | None
+    path_group: str | None
     timeout_sec: int
 
     def to_action_params(self) -> dict[str, Any]:
-        return {
-            "directive": self.directive,
+        params: dict[str, Any] = {
+            "physopt_mode": self.physopt_mode,
             "timeout_sec": self.timeout_sec,
         }
+        if self.directive is not None:
+            params["directive"] = self.directive
+        if self.path_group is not None:
+            params["path_group"] = self.path_group
+        return params
 
     def scope_data(self, *, preset_ref: str | None) -> dict[str, Any]:
         return {
             "preset_ref": preset_ref,
+            "physopt_mode": self.physopt_mode,
             "directive": self.directive,
-            "options": ["-directive", self.directive],
+            "path_group": self.path_group,
+            "options": _physopt_options(self),
             "timeout_sec": self.timeout_sec,
         }
 
@@ -64,6 +87,7 @@ class PhysoptPortfolioRecipe:
                 action_id=request.action_id,
                 params=request.action_params,
                 estimated_runtime_sec=request.catalog_entry.estimated_runtime_sec,
+                contest_group=_contest_path_group(request),
             )
         except ValueError as exc:
             return _failed_result(
@@ -78,7 +102,9 @@ class PhysoptPortfolioRecipe:
                 request.vivado_session.open_checkpoint(request.scratch_checkpoint_path)
             request.vivado_session.run_physopt_preset(
                 preset_name=request.action_id,
+                physopt_mode=normalized.physopt_mode,
                 directive=normalized.directive,
+                path_group=normalized.path_group,
                 timeout_sec=normalized.timeout_sec,
             )
             request.vivado_session.save_checkpoint(request.scratch_checkpoint_path)
@@ -108,20 +134,43 @@ def normalize_physopt_params(
     action_id: str,
     params: Mapping[str, Any],
     estimated_runtime_sec: int,
+    contest_group: str | None = None,
 ) -> PhysoptNormalizedParams:
     if action_id not in PHYSOPT_ACTION_IDS:
         raise ValueError(UNSUPPORTED_PHYSOPT_ACTION)
-    unexpected = set(params) - {"directive"}
+    unexpected = set(params) - {"directive", "physopt_mode"}
     if unexpected:
         raise ValueError(UNSUPPORTED_PHYSOPT_PARAM)
-    directive = params.get("directive")
-    expected_directive = PHYSOPT_DIRECTIVES_BY_ACTION[action_id]
-    if directive != expected_directive:
-        raise ValueError(INVALID_PHYSOPT_DIRECTIVE)
+    physopt_mode = params.get("physopt_mode")
+    directive: str | None = None
+    path_group: str | None = None
+    if physopt_mode is None:
+        directive = params.get("directive")
+        expected_directive = PHYSOPT_DIRECTIVES_BY_ACTION[action_id]
+        if directive != expected_directive:
+            raise ValueError(INVALID_PHYSOPT_DIRECTIVE)
+        physopt_mode = PHYSOPT_LEGACY_DIRECTIVE
+    else:
+        if physopt_mode not in SUPPORTED_PHYSOPT_MODES:
+            raise ValueError(INVALID_PHYSOPT_MODE)
+        if physopt_mode == PHYSOPT_LEGACY_DIRECTIVE:
+            directive = params.get("directive")
+            expected_directive = PHYSOPT_DIRECTIVES_BY_ACTION[action_id]
+            if directive != expected_directive:
+                raise ValueError(INVALID_PHYSOPT_DIRECTIVE)
+        else:
+            expected_mode = PHYSOPT_MODES_BY_ACTION[action_id]
+            if physopt_mode != expected_mode:
+                raise ValueError(INVALID_PHYSOPT_MODE)
+            if "directive" in params:
+                raise ValueError(UNSUPPORTED_PHYSOPT_PARAM)
+            path_group = _resolved_contest_group(contest_group)
     if not isinstance(estimated_runtime_sec, int) or estimated_runtime_sec <= 0:
         raise ValueError("invalid_physopt_timeout")
     return PhysoptNormalizedParams(
-        directive=expected_directive,
+        physopt_mode=str(physopt_mode),
+        directive=directive,
+        path_group=path_group,
         timeout_sec=estimated_runtime_sec,
     )
 
@@ -132,11 +181,13 @@ def physopt_scope_digest(
     params: Mapping[str, Any],
     estimated_runtime_sec: int,
     preset_ref: str | None,
+    contest_group: str | None = None,
 ) -> str:
     normalized = normalize_physopt_params(
         action_id=action_id,
         params=params,
         estimated_runtime_sec=estimated_runtime_sec,
+        contest_group=contest_group,
     )
     return stable_scope_digest(
         scope_kind=RecipeScopeKind.PHYSOPT_DESIGN,
@@ -150,6 +201,7 @@ def physopt_attempt_scope_digest(
     params: Mapping[str, Any],
     estimated_runtime_sec: int,
     preset_ref: str | None,
+    contest_group: str | None = None,
 ) -> str:
     try:
         return physopt_scope_digest(
@@ -157,13 +209,16 @@ def physopt_attempt_scope_digest(
             params=params,
             estimated_runtime_sec=estimated_runtime_sec,
             preset_ref=preset_ref,
+            contest_group=contest_group,
         )
     except ValueError:
         return stable_scope_digest(
             scope_kind=RecipeScopeKind.PHYSOPT_DESIGN,
             scope_data={
                 "preset_ref": preset_ref,
+                "physopt_mode": params.get("physopt_mode"),
                 "directive": params.get("directive"),
+                "path_group": contest_group,
                 "options": [],
                 "timeout_sec": estimated_runtime_sec,
             },
@@ -175,15 +230,51 @@ def physopt_attempt_action_params(
     action_id: str,
     params: Mapping[str, Any],
     estimated_runtime_sec: int,
+    contest_group: str | None = None,
 ) -> dict[str, Any]:
     try:
         return normalize_physopt_params(
             action_id=action_id,
             params=params,
             estimated_runtime_sec=estimated_runtime_sec,
+            contest_group=contest_group,
         ).to_action_params()
     except ValueError:
         return dict(params)
+
+
+def _contest_path_group(request: RecipeExecutionRequest) -> str:
+    contest = getattr(request.snapshot, "contest", None)
+    path_group = getattr(contest, "path_group", None)
+    return _resolved_contest_group(path_group or request.contest_clock)
+
+
+def _safe_contest_path_group(request: RecipeExecutionRequest) -> str | None:
+    try:
+        return _contest_path_group(request)
+    except ValueError:
+        return None
+
+
+def _resolved_contest_group(contest_group: str | None) -> str:
+    if not isinstance(contest_group, str) or not contest_group.strip():
+        raise ValueError(INVALID_PHYSOPT_PATH_GROUP)
+    return contest_group.strip()
+
+
+def _physopt_options(normalized: PhysoptNormalizedParams) -> list[str]:
+    if normalized.physopt_mode == PHYSOPT_SCOPED_ROUTING_OPT:
+        return ["-routing_opt", "-path_groups", normalized.path_group or ""]
+    if normalized.physopt_mode == PHYSOPT_SCOPED_PLACEMENT_ROUTING_OPT:
+        return [
+            "-placement_opt",
+            "-routing_opt",
+            "-path_groups",
+            normalized.path_group or "",
+        ]
+    if normalized.physopt_mode == PHYSOPT_LEGACY_DIRECTIVE:
+        return ["-directive", normalized.directive or ""]
+    return []
 
 
 def is_physopt_action(action_id: str) -> bool:
@@ -223,7 +314,9 @@ def _provenance(
     if normalized is None:
         scope_data: dict[str, Any] = {
             "preset_ref": request.catalog_entry.preset_ref,
+            "physopt_mode": request.action_params.get("physopt_mode"),
             "directive": request.action_params.get("directive"),
+            "path_group": _safe_contest_path_group(request),
             "options": [],
             "timeout_sec": request.catalog_entry.estimated_runtime_sec,
         }

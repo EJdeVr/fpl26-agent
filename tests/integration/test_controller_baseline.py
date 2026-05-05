@@ -313,13 +313,20 @@ class Phase4ControllerLoopTests(unittest.TestCase):
                 implementation_status=ImplementationStatus.IMPLEMENTED,
             ),
         )
+        config = replace(
+            self.config,
+            policy=replace(
+                self.config.policy,
+                routing_dominated_net_delay_fraction_min=0.5,
+            ),
+        )
 
         with self.assertRaisesRegex(RuntimeError, UNSUPPORTED_EXECUTABLE_ACTION):
             run_phase4_control_loop(
                 input_dcp=self.input_dcp,
                 output_dcp=self.output_dcp,
                 contest_clock="clk_fpl26contest",
-                config=self.config,
+                config=config,
                 run_id="run-001",
                 max_iterations=1,
                 vivado_session_factory=lambda: session,

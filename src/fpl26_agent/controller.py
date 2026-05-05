@@ -401,6 +401,9 @@ def run_phase5_control_loop(
                     session=session,
                     contest_clock=contest_clock,
                     critical_path_count=config.feature_extraction.critical_path_count,
+                    snapshot=current_snapshot,
+                    policy_thresholds=config.policy,
+                    source_checkpoint_identity=lifecycle.feature_checkpoint_identity(),
                 )
                 if selected is None:
                     stop_reason = NO_EXECUTABLE_ACTION
@@ -445,6 +448,8 @@ def run_phase5_control_loop(
                         vivado_session=session,
                         critical_paths=selected.critical_paths,
                         open_checkpoint_before_execution=False,
+                        policy_thresholds=config.policy,
+                        source_checkpoint_identity=lifecycle.feature_checkpoint_identity(),
                     )
                 )
                 try:
@@ -642,6 +647,9 @@ def _select_next_untried_p5_action(
     session,
     contest_clock: str,
     critical_path_count: int,
+    snapshot: FeatureSnapshot,
+    policy_thresholds,
+    source_checkpoint_identity,
 ) -> PlannedP5Action | None:
     critical_paths: tuple[object, ...] | None = None
     for action in ranked:
@@ -653,11 +661,13 @@ def _select_next_untried_p5_action(
                 params=action.admission.entry.params,
                 estimated_runtime_sec=action.admission.entry.estimated_runtime_sec,
                 preset_ref=action.admission.entry.preset_ref,
+                contest_group=snapshot.contest.path_group or contest_clock,
             )
             action_params = physopt_attempt_action_params(
                 action_id=action.action_id,
                 params=action.admission.entry.params,
                 estimated_runtime_sec=action.admission.entry.estimated_runtime_sec,
+                contest_group=snapshot.contest.path_group or contest_clock,
             )
             attempt_key = _recipe_attempt_key(
                 action_id=action.action_id,
@@ -679,6 +689,9 @@ def _select_next_untried_p5_action(
             estimated_runtime_sec=action.admission.entry.estimated_runtime_sec,
             preset_ref=action.admission.entry.preset_ref,
             critical_paths=critical_paths,
+            snapshot=snapshot,
+            policy_thresholds=policy_thresholds,
+            source_checkpoint_identity=source_checkpoint_identity,
         )
         action_params = selective_reroute_attempt_action_params(
             action_id=action.action_id,

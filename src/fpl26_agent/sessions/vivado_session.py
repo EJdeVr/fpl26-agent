@@ -361,13 +361,24 @@ class VivadoSession:
         self,
         *,
         preset_name: str,
-        directive: str,
+        directive: str | None = None,
+        physopt_mode: str | None = None,
+        path_group: str | None = None,
         timeout_sec: int | float,
     ) -> TclRunResult:
+        mode = physopt_mode or "legacy_directive"
+        directive_arg = directive or "Default"
+        path_group_arg = path_group or "none"
         script = "\n".join(
             [
                 f"source {tcl_word(self.project_root / 'tcl' / 'physopt_presets.tcl')}",
-                f"fpl26_physopt_preset {tcl_word(preset_name)} {tcl_word(directive)}",
+                (
+                    "fpl26_physopt_preset "
+                    f"{tcl_word(preset_name)} "
+                    f"{tcl_word(mode)} "
+                    f"{tcl_word(directive_arg)} "
+                    f"{tcl_word(path_group_arg)}"
+                ),
             ]
         )
         result = self.run_tcl(script, timeout_sec=timeout_sec)

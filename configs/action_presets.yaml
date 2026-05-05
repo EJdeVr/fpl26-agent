@@ -3,30 +3,32 @@ schema_version: 1
 presets:
   - action_id: physopt.runtime
     params:
-      directive: RuntimeOptimized
+      physopt_mode: scoped_routing_opt
     estimated_runtime_sec: 180
     estimated_risk: low
 
   - action_id: physopt.explore
     params:
-      directive: Explore
+      physopt_mode: scoped_placement_routing_opt
     estimated_runtime_sec: 420
     estimated_risk: medium
 
   - action_id: reroute.hot_branch
     params:
-      max_nets: 8
-      route_mode: targeted
+      max_nets: 1
+      max_pins: 8
+      route_mode: pin_auto_delay
     estimated_runtime_sec: 240
-    estimated_risk: medium
+    estimated_risk: low
 
   - action_id: reroute.shared_subpath
     params:
-      max_nets: 8
+      max_nets: 1
+      max_pins: 8
       max_subpaths: 4
-      route_mode: targeted
+      route_mode: pin_auto_delay
     estimated_runtime_sec: 300
-    estimated_risk: medium
+    estimated_risk: low
 
   - action_id: move.detour_guided
     params:

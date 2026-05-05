@@ -109,9 +109,11 @@ class RealVivadoSmokeTests(unittest.TestCase):
         )
         with session:
             session.open_checkpoint(scratch_dcp)
+            metrics = session.query_contest_clock(os.environ.get("FPL26_CONTEST_CLOCK", "clk_fpl26contest"))
             session.run_physopt_preset(
                 preset_name="physopt.runtime",
-                directive="RuntimeOptimized",
+                physopt_mode="scoped_routing_opt",
+                path_group=metrics.path_group or metrics.clock_name,
                 timeout_sec=900,
             )
             session.save_checkpoint(scratch_dcp)
@@ -149,7 +151,7 @@ class RealVivadoSmokeTests(unittest.TestCase):
             try:
                 plan = plan_selective_reroute_scope(
                     action_id=ActionId.REROUTE_HOT_BRANCH.value,
-                    params={"max_nets": 4, "route_mode": "targeted"},
+                    params={"max_nets": 1, "max_pins": 4, "route_mode": "pin_auto_delay"},
                     estimated_runtime_sec=900,
                     preset_ref=ActionId.REROUTE_HOT_BRANCH.value,
                     critical_paths=paths,

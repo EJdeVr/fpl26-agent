@@ -8,6 +8,9 @@ from fpl26_agent.recipes.base import RecipeExecutionRequest, RecipeMutationStatu
 from fpl26_agent.recipes.physopt_portfolio import (
     INVALID_PHYSOPT_DIRECTIVE,
     PHYSOPT_TOOL_FAILED,
+    PHYSOPT_LEGACY_DIRECTIVE,
+    PHYSOPT_SCOPED_PLACEMENT_ROUTING_OPT,
+    PHYSOPT_SCOPED_ROUTING_OPT,
     PhysoptPortfolioRecipe,
     normalize_physopt_params,
     physopt_attempt_action_params,
@@ -26,19 +29,23 @@ class PhysoptPortfolioTests(unittest.TestCase):
             action_id=runtime.action_id,
             params=runtime.params,
             estimated_runtime_sec=runtime.estimated_runtime_sec,
+            contest_group="clk_fpl26contest",
         )
         explore_params = normalize_physopt_params(
             action_id=explore.action_id,
             params=explore.params,
             estimated_runtime_sec=explore.estimated_runtime_sec,
+            contest_group="clk_fpl26contest",
         )
 
         self.assertEqual(runtime_params.to_action_params(), {
-            "directive": "RuntimeOptimized",
+            "physopt_mode": PHYSOPT_SCOPED_ROUTING_OPT,
+            "path_group": "clk_fpl26contest",
             "timeout_sec": 180,
         })
         self.assertEqual(explore_params.to_action_params(), {
-            "directive": "Explore",
+            "physopt_mode": PHYSOPT_SCOPED_PLACEMENT_ROUTING_OPT,
+            "path_group": "clk_fpl26contest",
             "timeout_sec": 420,
         })
 
@@ -50,18 +57,38 @@ class PhysoptPortfolioTests(unittest.TestCase):
                 estimated_runtime_sec=180,
             )
 
+    def test_explicit_legacy_directive_mode_is_supported_as_fallback(self) -> None:
+        normalized = normalize_physopt_params(
+            action_id=ActionId.PHYSOPT_RUNTIME.value,
+            params={
+                "physopt_mode": PHYSOPT_LEGACY_DIRECTIVE,
+                "directive": "RuntimeOptimized",
+            },
+            estimated_runtime_sec=180,
+            contest_group="clk_fpl26contest",
+        )
+
+        self.assertEqual(normalized.to_action_params(), {
+            "physopt_mode": PHYSOPT_LEGACY_DIRECTIVE,
+            "directive": "RuntimeOptimized",
+            "timeout_sec": 180,
+        })
+        self.assertIsNone(normalized.path_group)
+
     def test_scope_digest_is_stable_for_same_normalized_params(self) -> None:
         first = physopt_scope_digest(
             action_id=ActionId.PHYSOPT_RUNTIME.value,
-            params={"directive": "RuntimeOptimized"},
+            params={"physopt_mode": PHYSOPT_SCOPED_ROUTING_OPT},
             estimated_runtime_sec=180,
             preset_ref=ActionId.PHYSOPT_RUNTIME.value,
+            contest_group="clk_fpl26contest",
         )
         second = physopt_scope_digest(
             action_id=ActionId.PHYSOPT_RUNTIME.value,
-            params={"directive": "RuntimeOptimized"},
+            params={"physopt_mode": PHYSOPT_SCOPED_ROUTING_OPT},
             estimated_runtime_sec=180,
             preset_ref=ActionId.PHYSOPT_RUNTIME.value,
+            contest_group="clk_fpl26contest",
         )
 
         self.assertEqual(first, second)
@@ -102,7 +129,14 @@ class PhysoptPortfolioTests(unittest.TestCase):
         self.assertEqual(result.action_params["timeout_sec"], 420)
         self.assertEqual(session.calls, [
             ("open", Path("scratch_1.dcp")),
-            ("physopt", "physopt.explore", "Explore", 420),
+            (
+                "physopt",
+                "physopt.explore",
+                PHYSOPT_SCOPED_PLACEMENT_ROUTING_OPT,
+                None,
+                "clk_fpl26contest",
+                420,
+            ),
             ("save", Path("scratch_1.dcp")),
         ])
         self.assertEqual(
@@ -129,7 +163,14 @@ class PhysoptPortfolioTests(unittest.TestCase):
 
         self.assertTrue(result.mutated)
         self.assertEqual(session.calls, [
-            ("physopt", "physopt.runtime", "RuntimeOptimized", 180),
+            (
+                "physopt",
+                "physopt.runtime",
+                PHYSOPT_SCOPED_ROUTING_OPT,
+                None,
+                "clk_fpl26contest",
+                180,
+            ),
             ("save", Path("scratch_1.dcp")),
         ])
 
@@ -162,8 +203,18 @@ class _FakePhysoptSession:
     def open_checkpoint(self, path):
         self.calls.append(("open", Path(path)))
 
-    def run_physopt_preset(self, *, preset_name, directive, timeout_sec):
-        self.calls.append(("physopt", preset_name, directive, timeout_sec))
+    def run_physopt_preset(
+        self,
+        *,
+        preset_name,
+        physopt_mode=None,
+        directive=None,
+        path_group=None,
+        timeout_sec,
+    ):
+        self.calls.append(
+            ("physopt", preset_name, physopt_mode, directive, path_group, timeout_sec)
+        )
         if self.fail:
             raise RuntimeError("physopt failed")
 

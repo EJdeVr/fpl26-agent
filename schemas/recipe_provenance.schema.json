@@ -90,10 +90,27 @@
           "scope_data": {
             "type": "object",
             "additionalProperties": false,
-            "required": ["preset_ref", "directive", "options", "timeout_sec"],
+            "required": [
+              "preset_ref",
+              "physopt_mode",
+              "directive",
+              "path_group",
+              "options",
+              "timeout_sec"
+            ],
             "properties": {
               "preset_ref": { "type": ["string", "null"], "minLength": 1 },
+              "physopt_mode": {
+                "type": ["string", "null"],
+                "enum": [
+                  "scoped_routing_opt",
+                  "scoped_placement_routing_opt",
+                  "legacy_directive",
+                  null
+                ]
+              },
               "directive": { "type": ["string", "null"], "minLength": 1 },
+              "path_group": { "type": ["string", "null"], "minLength": 1 },
               "options": {
                 "type": "array",
                 "items": { "type": "string" }
@@ -123,19 +140,41 @@
               "preset_ref",
               "route_mode",
               "route_directive",
+              "route_options",
               "timeout_sec",
               "net_names",
               "pin_names",
               "source_path_indexes",
               "branch_indexes",
+              "branch_evidence",
+              "route_signatures",
+              "source_checkpoint_identity",
               "reason_tags"
             ],
             "properties": {
               "recipe": { "type": "string", "minLength": 1 },
               "recipe_version": { "type": ["string", "null"], "minLength": 1 },
+              "action_id": {
+                "enum": [
+                  "reroute.hot_branch",
+                  "reroute.shared_subpath"
+                ]
+              },
               "preset_ref": { "type": ["string", "null"], "minLength": 1 },
-              "route_mode": { "type": ["string", "null"] },
+              "route_mode": {
+                "type": ["string", "null"],
+                "enum": [
+                  "pin_auto_delay",
+                  "net_delay_individual",
+                  "preserve_runtime_repair",
+                  null
+                ]
+              },
               "route_directive": { "type": ["string", "null"] },
+              "route_options": {
+                "type": "array",
+                "items": { "type": "string", "minLength": 1 }
+              },
               "timeout_sec": { "type": ["integer", "null"], "minimum": 1 },
               "max_nets": { "type": ["integer", "null"], "minimum": 1 },
               "max_pins": { "type": ["integer", "null"], "minimum": 1 },
@@ -159,6 +198,46 @@
                   "items": { "type": "integer", "minimum": 0 }
                 }
               },
+              "branch_evidence": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "path_index",
+                    "branch_index",
+                    "net_name",
+                    "source_pin",
+                    "sink_pin",
+                    "path_slack_ns",
+                    "path_datapath_delay_ns",
+                    "path_net_delay_ns",
+                    "path_logic_delay_ns",
+                    "path_group",
+                    "route_signature"
+                  ],
+                  "properties": {
+                    "path_index": { "type": "integer", "minimum": 0 },
+                    "branch_index": { "type": "integer", "minimum": 0 },
+                    "net_name": { "type": "string", "minLength": 1 },
+                    "source_pin": { "type": "string", "minLength": 1 },
+                    "sink_pin": { "type": "string", "minLength": 1 },
+                    "path_slack_ns": { "type": "number" },
+                    "path_datapath_delay_ns": { "type": "number" },
+                    "path_net_delay_ns": { "type": "number" },
+                    "path_logic_delay_ns": { "type": "number" },
+                    "path_group": { "type": "string", "minLength": 1 },
+                    "route_signature": { "type": "string", "minLength": 1 }
+                  }
+                }
+              },
+              "route_signatures": {
+                "type": "array",
+                "items": { "type": "string", "minLength": 1 }
+              },
+              "source_checkpoint_identity": {
+                "type": ["object", "null"]
+              },
               "reason_tags": {
                 "type": "array",
                 "minItems": 1,
@@ -167,7 +246,8 @@
               "route_steps": {
                 "type": "array",
                 "items": { "type": "string", "minLength": 1 }
-              }
+              },
+              "later_phase_candidate": { "type": ["string", "null"] }
             }
           }
         }
@@ -190,7 +270,13 @@
           "scope_data": {
             "type": "object",
             "properties": {
-              "route_mode": { "const": "targeted" },
+              "route_mode": {
+                "enum": [
+                  "pin_auto_delay",
+                  "net_delay_individual",
+                  "preserve_runtime_repair"
+                ]
+              },
               "route_directive": { "const": "Default" },
               "timeout_sec": { "type": "integer", "minimum": 1 },
               "max_nets": { "type": "integer", "minimum": 1 },
@@ -198,6 +284,8 @@
               "max_subpaths": { "type": ["integer", "null"], "minimum": 1 },
               "source_path_indexes": { "minItems": 1 },
               "branch_indexes": { "minProperties": 1 },
+              "branch_evidence": { "minItems": 1 },
+              "route_signatures": { "minItems": 1 },
               "reason_tags": { "minItems": 1 }
             },
             "anyOf": [

@@ -182,11 +182,11 @@ Relative paths in `configs/default.yaml` are resolved against the repository roo
 ### P3 seam 4 concrete action preset contract
 `configs/action_presets.yaml` is a declarative data artifact with `schema_version: 1` and a `presets` list. Each preset contains only `action_id`, `params`, `estimated_runtime_sec`, and `estimated_risk`. P3 does not interpret this file for action admission, ordering, or ranking.
 
-P5 seam 3 selective reroute preset update:
-- `reroute.hot_branch` uses `max_nets`, optional `max_pins` defaulting to `max_nets`, and `route_mode: targeted`.
-- `reroute.shared_subpath` uses `max_nets`, optional `max_pins` defaulting to `max_nets`, `max_subpaths`, and `route_mode: targeted`.
-- `route_directive` is normalized internally to `Default` unless a later reviewed seam adds explicit directive support; non-default directives fail closed in seam 3.
-- These params bound planning only until seam 4 marks reroute actions executable.
+P5 hardening selective reroute preset update:
+- `reroute.hot_branch` uses `max_nets`, `max_pins`, and defaults to `route_mode: pin_auto_delay` so multi-sink timing branches are repaired by selected sink pin rather than whole-net route perturbation.
+- `reroute.shared_subpath` uses `max_nets`, `max_pins`, `max_subpaths`, and defaults to `route_mode: pin_auto_delay`; shared-subpath planning requires repeated physical branch evidence such as repeated selected sink pins, not just a repeated net name.
+- Supported route modes are `pin_auto_delay`, `net_delay_individual`, and explicit `preserve_runtime_repair`. `net_delay_individual` routes one net at a time with `-delay` only after Vivado proves the exact net has one input sink pin; `preserve_runtime_repair` may use `route_design -preserve -directive RuntimeOptimized` only after partial route status is proven.
+- `route_directive` remains normalized to `Default`; arbitrary route directives and global reroute fallback remain disallowed.
 
 P3 active-threshold logging:
 - CLI startup logs `policy_thresholds=<json>` from `PolicyThresholds.to_dict()` after config load.
@@ -243,19 +243,20 @@ P3 classifier calibration update:
 
 ### P5 seam 2 physopt execution and provenance contract
 - `physopt.runtime` and `physopt.explore` are `ImplementationStatus.IMPLEMENTED` catalog entries at phase 5.
-- `src/fpl26_agent/recipes/physopt_portfolio.py` normalizes action params to `{"directive": <directive>, "timeout_sec": <estimated_runtime_sec>}`. Current directive mapping is `physopt.runtime -> RuntimeOptimized` and `physopt.explore -> Explore`; any mismatch fails before mutation.
+- P5 hardening changed the default params to scoped physical-only modes: `physopt.runtime -> scoped_routing_opt` and `physopt.explore -> scoped_placement_routing_opt`. The recipe resolves the contest path group from current authoritative Vivado contest metrics and normalizes action params with `physopt_mode`, `path_group`, and `timeout_sec`.
+- Legacy `RuntimeOptimized` and `Explore` directive params remain supported as `legacy_directive` fallback shapes, including explicit `physopt_mode: legacy_directive`; AMD documents broader fanout-style behavior in these directive families, so they are not the default P5 presets and should be ranked/admitted more conservatively.
 - `schemas/recipe_provenance.schema.json` version 1 backs P5 recipe provenance artifacts. `CandidateStore.write_recipe_provenance(...)` validates and writes append-only `*.recipe_provenance.json` files under `artifacts/runs/<benchmark_id>/<run_id>/`, returning the exact allocated artifact path for the controller to retain.
-- `RecipeProvenance.scope_kind=physopt_design` records `preset_ref`, `directive`, exact `options`, `timeout_sec`, and a stable `recipe-scope-sha256:<sha256>` digest. The digest is a no-repeat key component and not an equivalence proof.
+- `RecipeProvenance.scope_kind=physopt_design` records `preset_ref`, `physopt_mode`, `directive`, `path_group`, exact `options`, `timeout_sec`, and a stable `recipe-scope-sha256:<sha256>` digest. The digest is a no-repeat key component and not an equivalence proof.
 
-### P5 seam 3 selective reroute planning contract
-- `src/fpl26_agent/recipes/selective_reroute.py` plans `reroute.hot_branch` and `reroute.shared_subpath` from bounded structured contest-path evidence; seam 4 adds execution through the same module.
+### P5 hardening selective reroute planning contract
+- `src/fpl26_agent/recipes/selective_reroute.py` plans `reroute.hot_branch` and `reroute.shared_subpath` from bounded structured Vivado contest-path branch evidence: net name, source pin, sink pin, path index, branch index, slack, delay fields, path group, route signature, and available checkpoint identity.
 - Planning input is fresh structured `ContestCriticalPath` evidence from Vivado, not raw timing-report text or RapidWright timing.
-- `reroute.hot_branch` selects unique branch nets from the worst contest path order up to configured `max_nets`.
-- `reroute.shared_subpath` selects nets repeated across the top configured `max_subpaths`, bounded by configured `max_nets`.
-- Pin-scoped plans are bounded by `max_pins`, which defaults to `max_nets` when omitted for existing configs.
-- Empty, duplicate, unresolved, invalid-mode, invalid-directive, and over-limit net or pin scopes fail before mutation.
-- `SelectiveReroutePlan.scope_data()` records route mode, route directive, timeout, net/pin limits, net/pin names, source contest-path indexes, `branch_indexes`, reason tags, and route steps. `scope_digest()` uses the existing `recipe-scope-sha256:<sha256>` format and is suitable for seam 4 same-run no-repeat guards, but it is not proof of legality or equivalence.
-- `schemas/recipe_provenance.schema.json` conditionally requires `scope_kind=selective_reroute` and reroute scope evidence fields for `reroute.hot_branch` and `reroute.shared_subpath`. Mutated reroute provenance must include at least one concrete net or pin name plus non-empty source path indexes, branch indexes, and reason tags. Failed planning provenance may carry `net_names=[]`, `pin_names=[]`, `source_path_indexes=[]`, and `branch_indexes={}` with a stable failure reason; failed tool provenance with a valid plan preserves the real planned scope evidence.
+- `reroute.hot_branch` is branch/pin-first by default. Multi-sink branch repair emits sink-pin scope for `route_design -unroute -pins` followed by `route_design -pins -auto_delay`. Whole-net routing is allowed only through `net_delay_individual`, where planner evidence is single-sink/very-low-fanout and the Tcl helper rechecks actual Vivado sink count before routing each net separately with `-delay`.
+- `reroute.shared_subpath` requires repeated physical evidence such as repeated selected sink pins. Repeated net name alone is not enough. If repeated net evidence looks like high-fanout separable sink clusters, P5 records a later P6 replication candidate and skips mutation.
+- Pin-scoped plans are bounded by `max_pins`, while net-scoped plans are bounded by `max_nets`; `reroute.shared_subpath` is also bounded by `max_subpaths`.
+- Empty, duplicate, unresolved, ambiguous, invalid-mode, invalid-directive, over-limit, static/clock/fixed-route, site-local-only, and weak-hold-margin scopes fail before mutation.
+- `SelectiveReroutePlan.scope_data()` records route mode, route directive/options, timeout, net/pin limits, net/pin names, source contest-path indexes, `branch_indexes`, branch evidence, route signatures, checkpoint identity where available, reason tags, and route steps. `scope_digest()` uses the existing `recipe-scope-sha256:<sha256>` format and is suitable for same-run no-repeat guards, but it is not proof of legality or equivalence.
+- `schemas/recipe_provenance.schema.json` conditionally requires `scope_kind=selective_reroute` and reroute scope evidence fields for `reroute.hot_branch` and `reroute.shared_subpath`. Mutated reroute provenance must include at least one concrete net or pin name plus non-empty source path indexes, branch indexes, branch evidence, route signatures, and reason tags. Failed planning provenance may carry empty scope/source arrays with a stable failure reason; failed tool provenance with a valid plan preserves the real planned scope evidence.
 - `controller.run_phase5_control_loop(...)` executes implemented P5 Vivado-only recipes, loads a run-local `working_best_0.dcp` once through `CheckpointLifecycle`, runs the selected recipe on the current loaded Vivado best without opening scratch first, saves the current design to `scratch_<iteration>.dcp`, records the saved Vivado candidate, writes recipe provenance before promotion, retains the returned provenance artifact path on the loop result, and delegates accept/reject to `run_promotion_gate(...)` with lifecycle proof. Unsupported executable entries still fail closed as a defensive guard.
 - P5.5 physopt rejection/provenance/pre-gate cleanup restores only dirty/stale lifecycle engines and discards the saved candidate. For Vivado-only physopt, RW remains loaded on clean best after rejection. Path-based rollback/reload remains the promotion-gate fallback when lifecycle proof is absent.
 - Failed physopt attempts are suppressed by `(action_id, normalized_params, scope_digest)` in the same run so a failed `physopt.runtime` does not block a different `physopt.explore` preset.
@@ -381,19 +382,22 @@ These shells are for checkpoint persistence and service stability only. They do 
 - Fast-gate infrastructure failures emit `FPL26_FAST_GATE_ERROR schema_version=1 stage=<route|hold|pulse_width> message=<token>` and do not emit a normal `FPL26_FAST_GATE` candidate result. Python parsing raises on this error record.
 - `ContestClockMetrics.fmax_mhz` is validated in Python as `1000.0 / (period_ns - wns_ns)`.
 
-### P5 seam 2 physopt Tcl/Vivado contract
-- `tcl/physopt_presets.tcl` exposes `fpl26_physopt_preset preset_name directive`.
-- The only accepted seam 2 presets are `physopt.runtime RuntimeOptimized` and `physopt.explore Explore`.
-- The helper runs `phys_opt_design -directive <directive>` and emits `FPL26_PHYSOPT_PRESET schema_version=1 status=ok ...` on success, or `FPL26_PHYSOPT_PRESET_ERROR schema_version=1 status=error ...` on invalid preset, invalid directive, or command failure.
+### P5 hardening physopt Tcl/Vivado contract
+- `tcl/physopt_presets.tcl` exposes `fpl26_physopt_preset preset_name physopt_mode directive path_group`.
+- The scoped defaults are `physopt.runtime scoped_routing_opt` -> `phys_opt_design -routing_opt -path_groups <contest_group>` and `physopt.explore scoped_placement_routing_opt` -> `phys_opt_design -placement_opt -routing_opt -path_groups <contest_group>`.
+- Legacy `physopt.runtime legacy_directive RuntimeOptimized` and `physopt.explore legacy_directive Explore` remain bounded fallback shapes.
+- The helper exact-resolves the path group for scoped modes and emits `FPL26_PHYSOPT_PRESET ... status=ok` on success, or `FPL26_PHYSOPT_PRESET_ERROR ... status=error` on invalid preset, mode, directive, path group, or command failure.
 - The helper does not expose arbitrary options and does not use `-retime`, `-force_replication_on_nets`, clock optimization, tightened-clock flows, or specialist physopt wrappers.
 
-### P5 seam 3 route Tcl/Vivado contract
+### P5 hardening route Tcl/Vivado contract
 - `tcl/route_presets.tcl` exposes `fpl26_route_preset preset_name route_mode net_names pin_names route_directive`.
-- The only accepted seam 3 presets are `reroute.hot_branch` and `reroute.shared_subpath`; both require `route_mode=targeted` and `route_directive=Default`.
-- The helper uses `get_nets -quiet` and `get_pins -quiet` only to collect candidates, then filters candidates by exact `get_property NAME <object>` equality against the supplied string. Empty, duplicate, unresolved exact-name, ambiguous exact-name, invalid preset, invalid mode, and invalid directive inputs emit `FPL26_ROUTE_PRESET_ERROR`.
-- Successful commands run `route_design -unroute -nets` followed by `route_design -nets` for supplied nets, and `route_design -unroute -pins` followed by `route_design -pins` for supplied pins. No global `route_design` fallback, `-preserve`, or directive option is exposed in seam 3.
+- The only accepted presets are `reroute.hot_branch` and `reroute.shared_subpath`; accepted route modes are `pin_auto_delay`, `net_delay_individual`, and explicit `preserve_runtime_repair`; `route_directive` must remain `Default`.
+- The helper uses glob-escaped `get_nets -quiet`, `get_pins -quiet`, and exact `get_property NAME <object>` equality against the supplied string. Empty, duplicate, unresolved exact-name, ambiguous exact-name, invalid preset, invalid mode, invalid directive, clock/static/fixed-route, multi-sink whole-net delay, and invalid mode-specific scope inputs emit `FPL26_ROUTE_PRESET_ERROR`.
+- `pin_auto_delay` runs `route_design -unroute -pins $one_pin` then `route_design -pins $one_pin -auto_delay` for each selected sink pin.
+- `net_delay_individual` first counts Vivado input sink pins with `get_pins -of_objects $net -filter {DIRECTION == IN}`, rejects anything other than exactly one sink, then runs `route_design -unroute -nets $one_net` and `route_design -nets $one_net -delay` for each selected net; timing-driven `-delay` nets are not batched.
+- `preserve_runtime_repair` first proves `report_route_status -boolean_check PARTIALLY_ROUTED`, then runs only `route_design -preserve -directive RuntimeOptimized`; it is explicit bounded repair, not a fallback from failed selective routing.
 - `VivadoSession.run_route_preset(...)` sources only `route_presets.tcl`, passes Tcl-list encoded net/pin names, requires an explicit timeout, raises on `FPL26_ROUTE_PRESET_ERROR`, and requires a bounded `FPL26_ROUTE_PRESET schema_version=1 status=ok ...` success record.
-- `VivadoSession.run_physopt_preset(preset_name, directive, timeout_sec)` sources the helper, requires a success record, raises on error or missing success, and always passes an explicit timeout from the normalized action params.
+- `VivadoSession.run_physopt_preset(preset_name, physopt_mode, directive, path_group, timeout_sec)` sources the helper, requires a success record, raises on error or missing success, and always passes an explicit timeout from the normalized action params.
 - `PhysoptPortfolioRecipe` saves the optimized scratch through `VivadoSession.save_checkpoint(...)`, which persists with `write_checkpoint -force <scratch.dcp>`. In path-based fallback, the promotion gate opens that candidate scratch before validation. In the P5.5 lifecycle-proven path, the lifecycle records the saved current Vivado candidate and the gate skips the reopen only when proof is valid.
 
 ### P5.5 seam 1 current-design EDIF contract

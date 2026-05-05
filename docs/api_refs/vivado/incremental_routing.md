@@ -17,6 +17,8 @@ Repair local routing damage after ECO edits while preserving as much of the orig
 - `route_design -nets [get_nets ...]`
 - `route_design -unroute -nets [get_nets ...]`
 - `route_design -unroute -pins [get_pins ...]`
+- `route_design -pins [get_pins ...] -auto_delay`
+- `route_design -nets [get_nets ...] -delay`
 - `route_design -preserve`
 - `read_checkpoint -incremental`
 - `report_incremental_reuse`
@@ -24,10 +26,12 @@ Repair local routing damage after ECO edits while preserving as much of the orig
 ## Workflow patterns
 - Local reroute after small ECO:
   1. open scratch DCP
-  2. resolve selected net/pin names by candidate lookup plus exact `get_property NAME` comparison to the persisted requested name
+  2. resolve selected net/pin names by Tcl-glob-escaped candidate lookup plus exact `get_property NAME` comparison to the persisted requested name
   3. run `route_design -unroute -nets <exactly resolved nets>` or `route_design -unroute -pins <exactly resolved pins>` only for the selected scope
-  4. run `route_design -nets <same exact nets>` or `route_design -pins <same exact pins>` for the same selected scope
-  5. follow with legality and timing gates
+  4. for multi-sink branch repair, run `route_design -pins <same exact sink pin> -auto_delay` for each selected sink pin
+  5. for whole-net repair, first prove the exact net has one Vivado input sink pin, then run `route_design -nets <one exact net> -delay` one net at a time; do not batch timing-driven `-delay` nets
+  6. if and only if `report_route_status -boolean_check PARTIALLY_ROUTED` proves partial routing remains, an explicit bounded repair mode may run `route_design -preserve -directive RuntimeOptimized`
+  7. follow with legality and timing gates
 - Incremental reuse flow:
   1. load design
   2. `read_checkpoint -incremental <reference.dcp>`
@@ -37,8 +41,12 @@ Repair local routing damage after ECO edits while preserving as much of the orig
 ## Caveats
 - Exact effectiveness depends on how much routing was damaged by the ECO.
 - `route_design -preserve` is useful conceptually for protecting existing routing, but verify the exact option behavior against your installed UG835/UG904 before depending on it in automation.
+- UG835 describes `-delay` as timing-driven routing for nets, and recommends routing one net at a time to avoid competition for the same routing resources.
+- UG835 describes `-auto_delay` as a constraint-driven route mode for selected nets or pins; P5 uses it for pin-scoped branch repair rather than whole-net fanout perturbation.
 - `route_design -unroute` should be paired with an explicitly resolved selected net or pin collection. Do not use it as a broad route reset in the optimizer control path.
-- Bare `get_nets <name>` and `get_pins <name>` are pattern-style Vivado lookups, so P5 selective reroute treats them only as candidate queries and accepts an object only when `get_property NAME` exactly matches the supplied name.
+- Bare `get_nets <name>` and `get_pins <name>` are pattern-style Vivado lookups, so P5 selective reroute escapes Tcl glob metacharacters before candidate lookup and accepts an object only when `get_property NAME` exactly matches the supplied name.
+- P5 treats Python critical-path evidence as a planner hint for whole-net eligibility, then rechecks the actual Vivado net fanout with `get_pins -of_objects <net> -filter {DIRECTION == IN}` immediately before any whole-net `-delay` mutation.
+- P5 rejects clock, static, fixed-route, unresolved, ambiguous, site-local-only, and weak-hold-margin reroute scopes before mutation.
 - A locally rerouted design still needs hold and pulse-width revalidation.
 - If too many nets are perturbed, starting from a clean known-good DCP may be safer than trying to salvage the current candidate.
 

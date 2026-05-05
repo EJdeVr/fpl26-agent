@@ -21,6 +21,7 @@ PHASE_NOT_AVAILABLE = "phase_not_available"
 IMPLEMENTATION_NOT_AVAILABLE = "implementation_not_available"
 P4_SCAFFOLD_RESERVED = "p4_scaffold_status_reserved"
 PLACEHOLDER_ALREADY_FAILED = "placeholder_already_failed"
+FEATURE_NOT_RELEVANT = "feature_not_relevant"
 
 
 @dataclass(frozen=True)
@@ -86,6 +87,7 @@ def admit_action(
         entry=entry,
         current_phase=current_phase,
         failed_action_ids=failed_action_ids,
+        feature_reason=feature_reason,
     )
     return ActionAdmission(
         entry=entry,
@@ -111,12 +113,16 @@ def feature_reason_for_action(
             else "routing_below_threshold"
         )
     if action_id == ActionId.REROUTE_HOT_BRANCH.value:
+        if not _strong_hold_margin(snapshot, thresholds):
+            return "hold_margin_below_threshold"
         return (
             "detour_dominated"
             if snapshot.max_detour_ratio >= thresholds.detour_ratio_min
             else "detour_below_threshold"
         )
     if action_id == ActionId.REROUTE_SHARED_SUBPATH.value:
+        if not _strong_hold_margin(snapshot, thresholds):
+            return "hold_margin_below_threshold"
         return (
             "shared_subpath"
             if snapshot.shared_net_count_top20 >= thresholds.shared_net_count_top20_min
@@ -174,6 +180,7 @@ def _block_reason(
     entry: ActionCatalogEntry,
     current_phase: int,
     failed_action_ids: Collection[str],
+    feature_reason: str,
 ) -> str | None:
     if entry.required_equivalence_mode == EquivalenceMode.NOT_RUN:
         return MISSING_EQUIVALENCE_DECLARATION
@@ -187,6 +194,34 @@ def _block_reason(
         return P4_SCAFFOLD_RESERVED
     if entry.implementation_status == ImplementationStatus.IMPLEMENTED and entry.scaffold_only:
         return IMPLEMENTATION_NOT_AVAILABLE
+    if (
+        _feature_gates_implemented_action(entry.action_id)
+        and _feature_reason_is_below_threshold(feature_reason)
+    ):
+        return f"{FEATURE_NOT_RELEVANT}:{feature_reason}"
     if entry.action_id == P4_VALIDATION_NOOP and entry.action_id in failed_action_ids:
         return PLACEHOLDER_ALREADY_FAILED
     return None
+
+
+def _feature_gates_implemented_action(action_id: str) -> bool:
+    return action_id in {
+        ActionId.PHYSOPT_RUNTIME.value,
+        ActionId.PHYSOPT_EXPLORE.value,
+        ActionId.REROUTE_HOT_BRANCH.value,
+        ActionId.REROUTE_SHARED_SUBPATH.value,
+    }
+
+
+def _feature_reason_is_below_threshold(feature_reason: str) -> bool:
+    return feature_reason.endswith("_below_threshold")
+
+
+def _strong_hold_margin(
+    snapshot: FeatureSnapshot,
+    thresholds: PolicyThresholds,
+) -> bool:
+    return (
+        snapshot.hold_margin_min_ns is not None
+        and snapshot.hold_margin_min_ns >= thresholds.strong_hold_margin_ns_min
+    )

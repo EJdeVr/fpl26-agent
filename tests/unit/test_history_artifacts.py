@@ -157,7 +157,11 @@ def _recipe_provenance() -> RecipeProvenance:
         iteration=1,
         action_id="physopt.runtime",
         preset_ref="physopt.runtime",
-        action_params={"directive": "RuntimeOptimized", "timeout_sec": 180},
+        action_params={
+            "physopt_mode": "scoped_routing_opt",
+            "path_group": "clk_fpl26contest",
+            "timeout_sec": 180,
+        },
         scratch_checkpoint_path=Path("scratch_1.dcp"),
         mutation_status=RecipeMutationStatus.MUTATED_SCRATCH,
         recipe_name="physopt_portfolio",
@@ -165,8 +169,10 @@ def _recipe_provenance() -> RecipeProvenance:
         scope_kind=RecipeScopeKind.PHYSOPT_DESIGN,
         scope_data={
             "preset_ref": "physopt.runtime",
-            "directive": "RuntimeOptimized",
-            "options": ["-directive", "RuntimeOptimized"],
+            "physopt_mode": "scoped_routing_opt",
+            "directive": None,
+            "path_group": "clk_fpl26contest",
+            "options": ["-routing_opt", "-path_groups", "clk_fpl26contest"],
             "timeout_sec": 180,
         },
     )

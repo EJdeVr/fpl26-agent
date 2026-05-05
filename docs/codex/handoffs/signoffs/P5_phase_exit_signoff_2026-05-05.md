@@ -8,13 +8,14 @@ Updated: 2026-05-05
 - Every P5 recipe declares `EXACT_LOGICAL_HASH` and must pass Vivado fast gate, contest-clock gain, exact logical-hash equivalence, and promotion gate checks before promotion.
 - Candidate execution uses the P5.5 lifecycle working-best/candidate path when proof is valid, with path-based fallback still available in the promotion gate.
 - `official_output.dcp` remains the durable contest-facing best and is updated only through lifecycle or checkpoint-manager promotion primitives.
-- Post-exit QA fix `cf1830a` is included in this signoff state: selective-reroute Tcl exact-filters candidate lookups by `get_property NAME`, and failed planning provenance no longer fabricates source path evidence.
+- Post-exit QA fix `cf1830a` is included in this signoff state. The later P5 hardening follow-up changed physopt defaults to scoped path-group modes and selective-reroute defaults to branch/pin-first mode; see `docs/codex/handoffs/intra_phase/P5_hardening_reroute_physopt_2026-05-05.md`.
 
 ## Implemented Recipe Families
-- `physopt.runtime` runs bounded post-route `phys_opt_design -directive RuntimeOptimized`.
-- `physopt.explore` runs bounded post-route `phys_opt_design -directive Explore`.
-- `reroute.hot_branch` plans a bounded net scope from fresh structured contest critical-path evidence and runs targeted selected-scope unroute/reroute after exact-name object filtering.
-- `reroute.shared_subpath` plans bounded repeated-net scope from top contest paths and runs the same targeted selected-scope route helper after exact-name object filtering.
+- `physopt.runtime` defaults to bounded post-route `phys_opt_design -routing_opt -path_groups <contest_group>`.
+- `physopt.explore` defaults to bounded post-route `phys_opt_design -placement_opt -routing_opt -path_groups <contest_group>`.
+- `RuntimeOptimized` and `Explore` remain bounded `legacy_directive` fallback shapes for compatibility and smoke comparison, but they are not the default P5 presets.
+- `reroute.hot_branch` plans bounded branch/pin-first scope from fresh structured contest critical-path evidence and defaults to selected sink-pin `route_design -unroute -pins` plus `route_design -pins -auto_delay`.
+- `reroute.shared_subpath` requires repeated physical branch evidence, such as repeated selected sink pins, rather than repeated net name alone.
 
 ## Boundaries Held
 - No online LLM, OpenRouter client, policy schema, bandit/history policy, benchmark-specific policy branch, topology-changing certificate, Java edit-service expansion, clustered replication, detour movement, pblock, tightened-clock, specialist clock optimization, or `clockopt.once` admission was introduced.
@@ -37,6 +38,7 @@ Updated: 2026-05-05
   - `python -m pytest -p no:cacheprovider tests/unit/test_selective_reroute.py tests/golden/test_recipe_provenance_schema.py` -> `24 passed`
   - `python -m pytest -p no:cacheprovider tests/unit/test_tcl_contracts.py tests/unit/test_vivado_session.py tests/unit/test_selective_reroute.py tests/golden/test_recipe_provenance_schema.py tests/integration/test_controller_phase5_physopt.py` -> `74 passed`
 - Full unit/golden/integration discovery was not rerun after `cf1830a`; the current deterministic evidence is seam5 full discovery plus the focused current-HEAD QA regression above.
+- P5 hardening follow-up verification passed: `python -m pytest -p no:cacheprovider tests/unit` -> `290 passed`, `python -m pytest -p no:cacheprovider tests/golden` -> `38 passed`, `python -m pytest -p no:cacheprovider tests/integration` -> `32 passed, 9 skipped`, and a final combined unit+golden sweep -> `328 passed`.
 - Opt-in real Vivado tests skipped cleanly because the required real-tool environment variables were not set.
 
 ## Real-Tool Status
@@ -48,8 +50,7 @@ Updated: 2026-05-05
 
 ## Remaining Risks
 - Live Vivado behavior for selected-scope reroute and physopt mutation remains environment-dependent evidence, not proven by the skipped smokes.
-- Pin-scoped reroute is supported by the Tcl/session contract, but current planning emits net scopes from contest paths.
-- Full unit/golden/integration discovery has not been rerun after the post-exit QA fix; focused regression covered the changed Tcl/schema/reroute/controller-facing boundaries.
+- Live Vivado behavior for legacy physopt directives should be treated as fallback evidence only because broad directives can include fanout-style behavior; exact logical hash remains the final gate.
 - Future non-default route directives and specialist wrappers remain phase-owned and must not be enabled without a later reviewed phase.
 
 ## Exit Decision

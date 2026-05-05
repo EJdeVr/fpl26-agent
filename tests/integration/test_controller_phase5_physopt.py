@@ -64,10 +64,14 @@ class Phase5PhysoptControllerTests(unittest.TestCase):
         self.assertEqual(candidate.outcome, CandidateOutcome.REJECTED)
         self.assertEqual(candidate.rejection_reason, "no_contest_fmax_gain")
         self.assertEqual(candidate.action_params, {
-            "directive": "RuntimeOptimized",
+            "physopt_mode": "scoped_routing_opt",
+            "path_group": "clk_fpl26contest",
             "timeout_sec": 180,
         })
-        self.assertEqual(session.physopt_runs, [("physopt.runtime", "RuntimeOptimized", 180)])
+        self.assertEqual(
+            session.physopt_runs,
+            [("physopt.runtime", "scoped_routing_opt", None, "clk_fpl26contest", 180)],
+        )
         self.assertEqual(self.output_dcp.read_text(encoding="utf-8"), "input")
         self.assertFalse((WORK / "scratch" / "scratch_1.dcp").exists())
         working = (WORK / "scratch" / "working_best_0.dcp").resolve()
@@ -201,8 +205,8 @@ class Phase5PhysoptControllerTests(unittest.TestCase):
         self.assertEqual(
             session.physopt_runs,
             [
-                ("physopt.runtime", "RuntimeOptimized", 180),
-                ("physopt.explore", "Explore", 420),
+                ("physopt.runtime", "legacy_directive", "RuntimeOptimized", None, 180),
+                ("physopt.explore", "legacy_directive", "Explore", None, 420),
             ],
         )
         self.assertEqual(len(result.candidate_results), 2)
@@ -321,10 +325,14 @@ class Phase5PhysoptControllerTests(unittest.TestCase):
         self.assertEqual(candidate.action_id, "reroute.hot_branch")
         self.assertEqual(candidate.outcome, CandidateOutcome.REJECTED)
         self.assertEqual(candidate.rejection_reason, "no_contest_fmax_gain")
-        self.assertEqual(session.route_runs, [("reroute.hot_branch", "targeted", ("a_to_b",), (), "Default", 240)])
+        self.assertEqual(
+            session.route_runs,
+            [("reroute.hot_branch", "pin_auto_delay", (), ("b/D",), "Default", 240)],
+        )
         provenance = json.loads(result.recipe_provenance_artifact_paths[0].read_text(encoding="utf-8"))
         self.assertEqual(provenance["scope_kind"], "selective_reroute")
-        self.assertEqual(provenance["scope_data"]["net_names"], ["a_to_b"])
+        self.assertEqual(provenance["scope_data"]["net_names"], [])
+        self.assertEqual(provenance["scope_data"]["pin_names"], ["b/D"])
         self.assertEqual(provenance["scope_data"]["source_path_indexes"], [1])
         self.assertEqual(self.output_dcp.read_text(encoding="utf-8"), "input")
 
@@ -352,7 +360,7 @@ class Phase5PhysoptControllerTests(unittest.TestCase):
 
         candidate = result.candidate_results[0]
         self.assertEqual(candidate.outcome, CandidateOutcome.PROMOTED)
-        self.assertEqual(self.output_dcp.read_text(encoding="utf-8"), "rerouted:reroute.hot_branch:a_to_b")
+        self.assertEqual(self.output_dcp.read_text(encoding="utf-8"), "rerouted:reroute.hot_branch:b/D")
         working = (WORK / "scratch" / "working_best_0.dcp").resolve()
         self.assertEqual(session.opened, [working])
         self.assertEqual(rw_worker.reloaded, [working, self.output_dcp.resolve()])
@@ -441,8 +449,8 @@ class Phase5PhysoptControllerTests(unittest.TestCase):
         self.assertEqual(
             session.route_runs,
             [
-                ("reroute.hot_branch", "targeted", ("a_to_b",), (), "Default", 240),
-                ("reroute.hot_branch", "targeted", ("a_to_b", "b_to_c"), (), "Default", 240),
+                ("reroute.hot_branch", "pin_auto_delay", (), ("b/D",), "Default", 240),
+                ("reroute.hot_branch", "pin_auto_delay", (), ("b/D", "c/D"), "Default", 240),
             ],
         )
         self.assertEqual(len(result.candidate_results), 2)
@@ -460,7 +468,7 @@ class Phase5FakeSession:
         self.fast_gates = list(fast_gates or [])
         self.logical_changes_after_route = logical_changes_after_route
         self.opened: list[Path] = []
-        self.physopt_runs: list[tuple[str, str, int]] = []
+        self.physopt_runs: list[tuple[str, str | None, str | None, str | None, int]] = []
         self.route_runs: list[tuple[str, str, tuple[str, ...], tuple[str, ...], str, int]] = []
         self.logical_edif_exports: list[tuple[Path, Path]] = []
         self.current_logical_edif_exports: list[Path] = []
@@ -493,8 +501,16 @@ class Phase5FakeSession:
             return self.fast_gates.pop(0)
         return _fast_gate()
 
-    def run_physopt_preset(self, *, preset_name: str, directive: str, timeout_sec: int) -> object:
-        self.physopt_runs.append((preset_name, directive, timeout_sec))
+    def run_physopt_preset(
+        self,
+        *,
+        preset_name: str,
+        physopt_mode: str | None = None,
+        directive: str | None = None,
+        path_group: str | None = None,
+        timeout_sec: int,
+    ) -> object:
+        self.physopt_runs.append((preset_name, physopt_mode, directive, path_group, timeout_sec))
         self.events.append(f"physopt:{preset_name}")
         self.current_preset = preset_name
         self.current_content = f"optimized:{preset_name}"
@@ -621,8 +637,8 @@ def worker_feature_fixture():
         "shared_cell_count_top20": 1,
         "max_shared_net_path_count": 2,
         "max_shared_cell_path_count": 1,
-        "max_detour_ratio": 1.5,
-        "mean_detour_ratio_top10": 1.2,
+        "max_detour_ratio": 3.0,
+        "mean_detour_ratio_top10": 2.8,
         "path_spread_tiles_mean": 10.0,
         "path_spread_tiles_max": 20.0,
         "critical_region_clb_site_headroom": 0.45,
@@ -663,7 +679,7 @@ def contest_paths(clock_name: str):
 def _reroute_entry(max_nets: int) -> ActionCatalogEntry:
     return ActionCatalogEntry(
         action_id=ActionId.REROUTE_HOT_BRANCH.value,
-        params={"max_nets": max_nets, "route_mode": "targeted"},
+        params={"max_nets": max_nets, "max_pins": max_nets, "route_mode": "pin_auto_delay"},
         estimated_runtime_sec=240,
         estimated_risk="medium",
         required_equivalence_mode=EquivalenceMode.EXACT_LOGICAL_HASH,
@@ -722,13 +738,14 @@ def _fast_gate(
     route_ok: bool = True,
     hold_ok: bool = True,
     pulse_width_ok: bool = True,
+    hold_wns_ns: float = 0.2,
 ) -> FastGateResult:
     return FastGateResult(
         route_ok=route_ok,
         hold_pulse=HoldPulseResult(
             hold_ok=hold_ok,
             pulse_width_ok=pulse_width_ok,
-            hold_wns_ns=0.01 if hold_ok else -0.01,
+            hold_wns_ns=hold_wns_ns if hold_ok else -0.01,
             pulse_width_violations=0 if pulse_width_ok else 1,
         ),
         raw_line="fixture",

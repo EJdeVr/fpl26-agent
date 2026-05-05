@@ -63,11 +63,19 @@ class TclContractTests(unittest.TestCase):
     def test_physopt_helper_exposes_only_named_bounded_presets(self) -> None:
         helper = self._physopt_helper()
 
-        self.assertIn("proc fpl26_physopt_preset {preset_name directive}", helper)
-        self.assertIn("physopt.runtime RuntimeOptimized", helper)
-        self.assertIn("physopt.explore Explore", helper)
-        self.assertIn("FPL26_PHYSOPT_PRESET schema_version=1 status=ok", helper)
-        self.assertIn("FPL26_PHYSOPT_PRESET_ERROR schema_version=1 status=error", helper)
+        self.assertIn(
+            "proc fpl26_physopt_preset {preset_name physopt_mode directive path_group}",
+            helper,
+        )
+        self.assertIn("scoped_routing_opt", helper)
+        self.assertIn("scoped_placement_routing_opt", helper)
+        self.assertIn("legacy_directive", helper)
+        self.assertIn("proc fpl26_physopt_glob_escape", helper)
+        self.assertIn("get_path_groups -quiet $lookup_name", helper)
+        self.assertIn("-routing_opt -path_groups", helper)
+        self.assertIn("-placement_opt -routing_opt -path_groups", helper)
+        self.assertIn("fpl26_physopt_put_record FPL26_PHYSOPT_PRESET", helper)
+        self.assertIn("fpl26_physopt_put_record FPL26_PHYSOPT_PRESET_ERROR", helper)
         self.assertIn("invalid_preset", helper)
         self.assertIn("invalid_directive", helper)
         self.assertIn("phys_opt_design {*}$options", helper)
@@ -85,23 +93,54 @@ class TclContractTests(unittest.TestCase):
         self.assertIn("fpl26_route_put_record FPL26_ROUTE_PRESET", helper)
         self.assertIn("FPL26_ROUTE_PRESET_ERROR", helper)
         self.assertIn("invalid_preset", helper)
+        self.assertIn("pin_auto_delay net_delay_individual preserve_runtime_repair", helper)
         self.assertIn("invalid_route_mode", helper)
         self.assertIn("empty_scope", helper)
         self.assertIn("duplicate_scope", helper)
         self.assertIn("unresolved_net_exact", helper)
         self.assertIn("ambiguous_net_exact", helper)
-        self.assertIn("route_design -unroute -nets $resolved_nets", helper)
-        self.assertIn("route_design -nets $resolved_nets", helper)
-        self.assertIn("route_design -unroute -pins $resolved_pins", helper)
-        self.assertIn("route_design -pins $resolved_pins", helper)
+        self.assertIn("static_net", helper)
+        self.assertIn("clock_net", helper)
+        self.assertIn("fixed_route_net", helper)
+        self.assertIn("proc fpl26_route_check_nets_single_sink", helper)
+        self.assertIn("get_pins -quiet -of_objects $net -filter {DIRECTION == IN}", helper)
+        self.assertIn("multisink_net_requires_pin_scope", helper)
+        self.assertIn("route_design -unroute -nets $one_net", helper)
+        self.assertIn("route_design -nets $one_net -delay", helper)
+        self.assertIn("route_design -unroute -pins $one_pin", helper)
+        self.assertIn("route_design -pins $one_pin -auto_delay", helper)
         self.assertNotIn("route_design -directive", helper)
-        self.assertNotIn("route_design -preserve", helper)
         self.assertNotIn("route_design\n", helper)
+
+    def test_route_helper_does_not_batch_timing_driven_delay_nets(self) -> None:
+        helper = self._route_helper()
+
+        self.assertIn("foreach net $resolved_nets", helper)
+        self.assertIn("set one_net [list $net]", helper)
+        self.assertLess(
+            helper.index("fpl26_route_check_nets_single_sink $resolved_nets"),
+            helper.index("route_design -unroute -nets $one_net"),
+        )
+        self.assertIn("route_design -nets $one_net -delay", helper)
+        self.assertNotIn("route_design -nets $resolved_nets -delay", helper)
+
+    def test_route_helper_preserve_repair_requires_partial_routing(self) -> None:
+        helper = self._route_helper()
+
+        self.assertIn("proc fpl26_route_require_partial_routing", helper)
+        self.assertIn("report_route_status -boolean_check PARTIALLY_ROUTED", helper)
+        self.assertIn("preserve_repair_requires_partial_routing", helper)
+        self.assertIn("route_design -preserve -directive RuntimeOptimized", helper)
 
     def test_route_helper_filters_vivado_pattern_lookup_to_exact_object_names(self) -> None:
         helper = self._route_helper()
 
+        self.assertIn("proc fpl26_route_glob_escape", helper)
         self.assertIn("proc fpl26_route_filter_exact_names", helper)
+        self.assertIn("set lookup_name [fpl26_route_glob_escape $net_name]", helper)
+        self.assertIn("set lookup_name [fpl26_route_glob_escape $pin_name]", helper)
+        self.assertIn("get_nets -quiet $lookup_name", helper)
+        self.assertIn("get_pins -quiet $lookup_name", helper)
         self.assertIn("set object_name [get_property NAME $object]", helper)
         self.assertIn("if {$object_name eq $requested_name}", helper)
         self.assertIn("fpl26_route_filter_exact_names $objects $net_name exact_objects", helper)
