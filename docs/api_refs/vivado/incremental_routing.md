@@ -15,6 +15,8 @@ Repair local routing damage after ECO edits while preserving as much of the orig
 
 ## Verified or commonly used options
 - `route_design -nets [get_nets ...]`
+- `route_design -unroute -nets [get_nets ...]`
+- `route_design -unroute -pins [get_pins ...]`
 - `route_design -preserve`
 - `read_checkpoint -incremental`
 - `report_incremental_reuse`
@@ -22,8 +24,9 @@ Repair local routing damage after ECO edits while preserving as much of the orig
 ## Workflow patterns
 - Local reroute after small ECO:
   1. open scratch DCP
-  2. run `route_design -nets [get_nets ...]` when the changed net set is known
-  3. follow with legality and timing gates
+  2. run `route_design -unroute -nets [get_nets ...]` or `route_design -unroute -pins [get_pins ...]` only for the selected scope
+  3. run `route_design -nets [get_nets ...]` or `route_design -pins [get_pins ...]` for the same selected scope
+  4. follow with legality and timing gates
 - Incremental reuse flow:
   1. load design
   2. `read_checkpoint -incremental <reference.dcp>`
@@ -33,6 +36,7 @@ Repair local routing damage after ECO edits while preserving as much of the orig
 ## Caveats
 - Exact effectiveness depends on how much routing was damaged by the ECO.
 - `route_design -preserve` is useful conceptually for protecting existing routing, but verify the exact option behavior against your installed UG835/UG904 before depending on it in automation.
+- `route_design -unroute` should be paired with an explicitly resolved selected net or pin collection. Do not use it as a broad route reset in the optimizer control path.
 - A locally rerouted design still needs hold and pulse-width revalidation.
 - If too many nets are perturbed, starting from a clean known-good DCP may be safer than trying to salvage the current candidate.
 

@@ -22,6 +22,7 @@ presets:
 
   - action_id: reroute.shared_subpath
     params:
+      max_nets: 8
       max_subpaths: 4
       route_mode: targeted
     estimated_runtime_sec: 300

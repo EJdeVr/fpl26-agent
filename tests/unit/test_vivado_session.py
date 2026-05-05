@@ -9,6 +9,7 @@ from fpl26_agent.sessions.vivado_session import (
     VivadoSession,
     VivadoSessionError,
     resolve_executable,
+    tcl_list_word,
     tcl_word,
 )
 
@@ -31,6 +32,9 @@ class VivadoSessionTests(unittest.TestCase):
     def test_tcl_word_rejects_unsafe_opening_brace(self) -> None:
         with self.assertRaises(ValueError):
             tcl_word("bad{path")
+
+    def test_tcl_list_word_quotes_each_value(self) -> None:
+        self.assertEqual(tcl_list_word(("net one", "net/two")), "[list {net one} {net/two}]")
 
     def test_query_contest_clock_sources_helper_and_parses_output(self) -> None:
         session = VivadoSession()
@@ -257,6 +261,57 @@ class VivadoSessionTests(unittest.TestCase):
                     preset_name="physopt.runtime",
                     directive="RuntimeOptimized",
                     timeout_sec=180,
+                )
+
+    def test_route_preset_sources_helper_and_uses_explicit_timeout(self) -> None:
+        session = VivadoSession()
+        sample = (
+            "FPL26_ROUTE_PRESET schema_version=1 status=ok "
+            "preset=reroute.hot_branch route_mode=targeted route_directive=Default "
+            "net_count=2 pin_count=0 nets=n1|n2 pins= steps=unroute_selected_scope|route_selected_scope"
+        )
+        with mock.patch.object(session, "run_tcl", return_value=TclRunResult(sample)) as run:
+            result = session.run_route_preset(
+                preset_name="reroute.hot_branch",
+                route_mode="targeted",
+                net_names=("n1", "n2"),
+                route_directive="Default",
+                timeout_sec=240,
+            )
+
+        script = run.call_args.args[0]
+        self.assertIn("route_presets.tcl", script)
+        self.assertIn(
+            "fpl26_route_preset {reroute.hot_branch} {targeted} [list {n1} {n2}] [list ] {Default}",
+            script,
+        )
+        self.assertEqual(run.call_args.kwargs["timeout_sec"], 240)
+        self.assertEqual(result.stdout, sample)
+
+    def test_route_preset_raises_on_error_record(self) -> None:
+        session = VivadoSession()
+        sample = (
+            "FPL26_ROUTE_PRESET_ERROR schema_version=1 status=error "
+            "preset=reroute.hot_branch route_mode=targeted reason=unresolved_net message=bad"
+        )
+        with mock.patch.object(session, "run_tcl", return_value=TclRunResult(sample)):
+            with self.assertRaisesRegex(VivadoSessionError, "unresolved_net"):
+                session.run_route_preset(
+                    preset_name="reroute.hot_branch",
+                    route_mode="targeted",
+                    net_names=("missing",),
+                    timeout_sec=240,
+                )
+
+    def test_route_preset_raises_without_success_record(self) -> None:
+        session = VivadoSession()
+        with mock.patch.object(session, "run_tcl", return_value=TclRunResult("INFO only")):
+            with self.assertRaisesRegex(VivadoSessionError, "success record"):
+                session.run_route_preset(
+                    preset_name="reroute.hot_branch",
+                    route_mode="targeted",
+                    net_names=("n1",),
+                    timeout_sec=240,
                 )
 
     def test_write_logical_edif_uses_bounded_checked_export_script(self) -> None:

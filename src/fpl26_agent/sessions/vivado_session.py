@@ -386,6 +386,45 @@ class VivadoSession:
             raise VivadoSessionError("Vivado physopt preset did not emit a success record")
         return result
 
+    def run_route_preset(
+        self,
+        *,
+        preset_name: str,
+        route_mode: str,
+        net_names: Sequence[str] = (),
+        pin_names: Sequence[str] = (),
+        route_directive: str = "Default",
+        timeout_sec: int | float,
+    ) -> TclRunResult:
+        script = "\n".join(
+            [
+                f"source {tcl_word(self.project_root / 'tcl' / 'route_presets.tcl')}",
+                (
+                    "fpl26_route_preset "
+                    f"{tcl_word(preset_name)} "
+                    f"{tcl_word(route_mode)} "
+                    f"{tcl_list_word(net_names)} "
+                    f"{tcl_list_word(pin_names)} "
+                    f"{tcl_word(route_directive)}"
+                ),
+            ]
+        )
+        result = self.run_tcl(script, timeout_sec=timeout_sec)
+        output_lines = result.stdout.splitlines()
+        error_line = next(
+            (line for line in output_lines if line.startswith("FPL26_ROUTE_PRESET_ERROR")),
+            None,
+        )
+        if error_line is not None:
+            raise VivadoSessionError(f"Vivado route preset failed: {error_line}")
+        success = any(
+            line.startswith("FPL26_ROUTE_PRESET schema_version=1 status=ok ")
+            for line in output_lines
+        )
+        if not success:
+            raise VivadoSessionError("Vivado route preset did not emit a success record")
+        return result
+
     def _run_checked_checkpoint_script(
         self,
         script: str,
@@ -515,6 +554,10 @@ def tcl_word(value: str | Path) -> str:
     if "{" in text or "}" in text or "\n" in text or "\r" in text:
         raise ValueError(f"Cannot safely quote Tcl word: {text!r}")
     return "{" + text + "}"
+
+
+def tcl_list_word(values: Sequence[str | Path]) -> str:
+    return "[list " + " ".join(tcl_word(value) for value in values) + "]"
 
 
 def resolve_executable(executable: str) -> str:

@@ -11,6 +11,11 @@ from fpl26_agent.recipes.base import (
     stable_scope_digest,
 )
 from fpl26_agent.recipes.physopt_portfolio import PhysoptPortfolioRecipe
+from fpl26_agent.recipes.selective_reroute import (
+    SelectiveReroutePlan,
+    plan_selective_reroute_scope,
+    selective_reroute_scope_digest,
+)
 
 __all__ = [
     "P5_RECIPE_SCHEMA_VERSION",
@@ -21,5 +26,8 @@ __all__ = [
     "RecipeMutationStatus",
     "RecipeProvenance",
     "RecipeScopeKind",
+    "SelectiveReroutePlan",
+    "plan_selective_reroute_scope",
+    "selective_reroute_scope_digest",
     "stable_scope_digest",
 ]

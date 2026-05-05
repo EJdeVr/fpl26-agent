@@ -12,6 +12,9 @@ class TclContractTests(unittest.TestCase):
     def _physopt_helper(self) -> str:
         return (repo_root() / "tcl" / "physopt_presets.tcl").read_text(encoding="utf-8")
 
+    def _route_helper(self) -> str:
+        return (repo_root() / "tcl" / "route_presets.tcl").read_text(encoding="utf-8")
+
     def test_contest_clock_helper_allows_multiple_matching_contest_clocks(self) -> None:
         helper = self._contest_helper()
 
@@ -70,6 +73,29 @@ class TclContractTests(unittest.TestCase):
         self.assertIn("phys_opt_design {*}$options", helper)
         self.assertNotIn("-retime", helper)
         self.assertNotIn("-force_replication_on_nets", helper)
+
+    def test_route_helper_exposes_only_named_bounded_presets(self) -> None:
+        helper = self._route_helper()
+
+        self.assertIn(
+            "proc fpl26_route_preset {preset_name route_mode net_names pin_names route_directive}",
+            helper,
+        )
+        self.assertIn("reroute.hot_branch reroute.shared_subpath", helper)
+        self.assertIn("fpl26_route_put_record FPL26_ROUTE_PRESET", helper)
+        self.assertIn("FPL26_ROUTE_PRESET_ERROR", helper)
+        self.assertIn("invalid_preset", helper)
+        self.assertIn("invalid_route_mode", helper)
+        self.assertIn("empty_scope", helper)
+        self.assertIn("duplicate_scope", helper)
+        self.assertIn("unresolved_net", helper)
+        self.assertIn("route_design -unroute -nets $resolved_nets", helper)
+        self.assertIn("route_design -nets $resolved_nets", helper)
+        self.assertIn("route_design -unroute -pins $resolved_pins", helper)
+        self.assertIn("route_design -pins $resolved_pins", helper)
+        self.assertNotIn("route_design -directive", helper)
+        self.assertNotIn("route_design -preserve", helper)
+        self.assertNotIn("route_design\n", helper)
 
 
 if __name__ == "__main__":

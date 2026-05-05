@@ -8,6 +8,8 @@ This is the main Vivado-side recovery step after RapidWright creates a scratch D
 
 ## Relevant Vivado Tcl commands / options / properties
 - `route_design -nets [get_nets ...]`
+- `route_design -unroute -nets [get_nets ...]`
+- `route_design -unroute -pins [get_pins ...]`
 - `route_design -preserve`
 - `read_checkpoint -incremental`
 - `report_incremental_reuse`
@@ -17,7 +19,9 @@ This is the main Vivado-side recovery step after RapidWright creates a scratch D
 | Field | Type | Required | Status | Notes |
 | --- | --- | --- | --- | --- |
 | `changed_net_names` | `list<string>` | yes | project-derived | Names should come from RapidWright metadata or Vivado diff logging. |
+| `changed_pin_names` | `list<string>` | no | project-derived | Use only for a bounded pin scope selected from structured path evidence. |
 | `changed_nets` | `object_collection` | yes | verified | Resolved with `get_nets` before routing. |
+| `changed_pins` | `object_collection` | no | partial | Resolved with `get_pins` before targeted pin unroute/reroute. |
 | `reference_dcp` | `path` | no | verified | Used with incremental checkpoint flow when applicable. |
 
 ### Outputs
@@ -30,6 +34,9 @@ This is the main Vivado-side recovery step after RapidWright creates a scratch D
 | Primitive | Arguments | Returns | Status | Side effects |
 | --- | --- | --- | --- | --- |
 | `route_design` | `-nets <object_collection>` | mutated route state | verified | `mutates_routing` |
+| `route_design` | `-unroute -nets <object_collection>` | mutated route state | partial | `mutates_routing` |
+| `route_design` | `-unroute -pins <object_collection>` | mutated route state | partial | `mutates_routing` |
+| `route_design` | `-pins <object_collection>` | mutated route state | partial | `mutates_routing` |
 | `route_design` | `-preserve` | mutated route state | partial | `mutates_routing` |
 | `read_checkpoint` | `-incremental <path>` | incremental reference state | verified | `invalidates_handles`/stateful |
 | `report_incremental_reuse` | none/options | `report_text` or `file` | verified | `read_only`/`writes_files` |
@@ -58,6 +65,7 @@ This is the main Vivado-side recovery step after RapidWright creates a scratch D
 ## Example Tcl pattern
 ```tcl
 set changed_nets [get_nets {net_a net_b}]
+route_design -unroute -nets $changed_nets
 route_design -nets $changed_nets
 ```
 

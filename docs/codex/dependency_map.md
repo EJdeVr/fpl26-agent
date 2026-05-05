@@ -168,7 +168,8 @@ Python controller
 - **Current surface:** `recipes/base.py` defines internal request/result/provenance dataclasses and stable scope digests for P5 physical-only recipe attempts.
 - **Equivalence scope:** P5 base objects require `EXACT_LOGICAL_HASH`; topology-changing certificate shape remains P6-owned.
 - **P5 seam 2 extension:** `schemas/recipe_provenance.schema.json` and `CandidateStore.write_recipe_provenance(...)` now validate/write physical-only recipe provenance artifacts before promotion-gate evaluation and return the exact append-only artifact path retained by the controller.
-- **Explicitly absent:** selective reroute provenance, route Tcl presets, Java edit behavior, topology-changing certificates, and P8 history/bandit behavior.
+- **P5 seam 3 extension:** `recipes/selective_reroute.py` creates provenance-ready route scope data and stable scope digests from structured Vivado contest paths, but does not write artifacts or execute the controller path yet.
+- **Explicitly absent:** selective reroute controller execution, Java edit behavior, topology-changing certificates, and P8 history/bandit behavior.
 - **Common failure modes:** hiding large scope evidence in candidate params, accepting non-physical equivalence in P5 recipe results, or treating scope digest as proof of equivalence.
 
 ### P5 seam 2 physopt recipe and Tcl boundary
@@ -181,6 +182,15 @@ Python controller
 - **Selector scope:** normal P5 selection skips executable non-physopt entries such as `p4.validation_noop`; after both physopt presets are attempted or suppressed, the loop stops with `no_executable_action`.
 - **Timeout coupling:** normalized physopt params include explicit `timeout_sec` from `configs/action_presets.yaml` estimated runtimes, including `physopt.explore=420`, so the wrapper does not silently inherit the 300-second session default.
 - **Common failure modes:** adding arbitrary Tcl options, admitting specialist clock/retime/replication behavior, writing official output outside `CheckpointManager`, skipping exact logical hash, or retrying the same failed action/scope key.
+
+### P5 seam 3 selective reroute planning and Tcl boundary
+- **Risk:** High
+- **Current surface:** `recipes/selective_reroute.py`, `VivadoSession.run_route_preset(...)`, and `tcl/route_presets.tcl` plan and expose only bounded targeted reroute scopes for `reroute.hot_branch` and `reroute.shared_subpath`.
+- **Catalog scope:** reroute entries remain `NOT_IMPLEMENTED`; seam 3 adds planning and Tcl contract only. Seam 4 owns controller execution, promotion-gate integration, and marking reroute actions executable.
+- **Scope source:** planning consumes structured `ContestCriticalPath` objects with aligned branch nets and source/sink pins. It does not parse free-form timing reports or use RapidWright timing as signoff truth.
+- **Scope bounds:** `reroute.hot_branch` is bounded by `max_nets`; `reroute.shared_subpath` is bounded by both `max_subpaths` and `max_nets`. Empty, duplicate, unresolved, invalid-mode, invalid-directive, and over-limit scopes fail before mutation.
+- **Tcl route command contract:** the route helper resolves supplied names and then runs only selected-scope `route_design -unroute -nets/-pins` and matching `route_design -nets/-pins`. It emits `FPL26_ROUTE_PRESET` or `FPL26_ROUTE_PRESET_ERROR` records and exposes no global reroute fallback, `-preserve`, or arbitrary directive.
+- **Common failure modes:** broadening a selected scope into a global reroute, treating scope digest as legality/equivalence proof, executing reroute before seam 4 promotion/rollback wiring, accepting unresolved Vivado objects, adding Java edit dependencies, or hiding route scope evidence only in free-form logs.
 
 ### 7. Runtime LLM policy ↔ OpenRouter ↔ policy schemas
 - **Risk:** Critical
