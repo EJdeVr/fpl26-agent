@@ -512,7 +512,7 @@ def tcl_word(value: str | Path) -> str:
     text = str(value)
     if isinstance(value, Path):
         text = value.resolve().as_posix()
-    if "}" in text or "\n" in text or "\r" in text:
+    if "{" in text or "}" in text or "\n" in text or "\r" in text:
         raise ValueError(f"Cannot safely quote Tcl word: {text!r}")
     return "{" + text + "}"
 

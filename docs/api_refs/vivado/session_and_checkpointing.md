@@ -28,7 +28,7 @@ Keep a persistent Vivado process alive, load routed checkpoints, recover from fa
 - The persistent-session part is mostly process management outside Tcl. UG835 documents Tcl-shell and batch usage, but this doc set does not pin exact launcher flags beyond the Tcl commands above.
 - UG894 warns that Vivado object handles do not stay valid across design reloads. Future wrappers should reacquire clocks, nets, cells, and timing paths after every `open_checkpoint` or major design reset.
 - Use Tcl `catch { ... } resultDict` around mutating sequences and log both the failing command and Vivado messages before reloading a clean checkpoint.
-- Machine-readable Tcl status rows must use fixed record names/fields and encoded values; raw paths or messages containing `$`, brackets, quotes, spaces, or backslashes must not be embedded inside double-quoted `puts` strings.
+- Machine-readable Tcl status rows must use fixed record names/fields and encoded values; raw paths or messages containing `$`, brackets, quotes, spaces, or backslashes must not be embedded inside double-quoted `puts` strings. Command arguments use conservative braced Tcl words and reject `{`, `}`, LF, and CR before script construction.
 
 ## Good patterns
 - Baseline load: `open_checkpoint`

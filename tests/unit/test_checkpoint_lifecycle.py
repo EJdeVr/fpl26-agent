@@ -346,6 +346,111 @@ class CheckpointLifecycleTests(unittest.TestCase):
                 RecipeEngineContract(reads_vivado_best=True)
             )
 
+    def test_path_based_official_reload_reconciles_lifecycle_to_official(self) -> None:
+        lifecycle = CheckpointLifecycle(checkpoint_manager=self.manager)
+        session = RecordingSession()
+        rw_worker = RecordingRwWorker()
+        lifecycle.load_initial_working_best(vivado_session=session, rw_worker=rw_worker)
+        lifecycle.mark_vivado_dirty(candidate_id="candidate-path", reason="fallback")
+
+        record = lifecycle.record_path_based_official_reload(
+            rw_worker_loaded=True,
+            reason="unit_test_rollback",
+        )
+
+        official_identity = fingerprint_checkpoint(self.official)
+        self.assertEqual(record.generation_id, 0)
+        self.assertEqual(record.durable_best, official_identity)
+        self.assertEqual(lifecycle.vivado.role, EngineRole.CLEAN_BEST)
+        self.assertEqual(lifecycle.rapidwright.role, EngineRole.CLEAN_BEST)
+        self.assertEqual(lifecycle.vivado.checkpoint, official_identity)
+        self.assertEqual(lifecycle.rapidwright.checkpoint, official_identity)
+        self.assertTrue(
+            lifecycle.snapshot().ready_for_action(
+                RecipeEngineContract(reads_vivado_best=True, reads_rapidwright_best=True)
+            )
+        )
+
+    def test_path_based_official_reload_without_rw_leaves_rw_unknown(self) -> None:
+        lifecycle = CheckpointLifecycle(checkpoint_manager=self.manager)
+        session = RecordingSession()
+        rw_worker = RecordingRwWorker()
+        lifecycle.load_initial_working_best(vivado_session=session, rw_worker=rw_worker)
+
+        lifecycle.record_path_based_official_reload(
+            rw_worker_loaded=False,
+            reason="unit_test_vivado_only",
+        )
+
+        self.assertEqual(lifecycle.vivado.role, EngineRole.CLEAN_BEST)
+        self.assertEqual(lifecycle.rapidwright.role, EngineRole.UNKNOWN)
+        self.assertTrue(
+            lifecycle.snapshot().ready_for_action(
+                RecipeEngineContract(reads_vivado_best=True)
+            )
+        )
+        self.assertFalse(
+            lifecycle.snapshot().ready_for_action(
+                RecipeEngineContract(reads_rapidwright_best=True)
+            )
+        )
+
+    def test_requires_clean_reload_contract_fails_closed(self) -> None:
+        lifecycle = CheckpointLifecycle(checkpoint_manager=self.manager)
+        session = RecordingSession()
+        rw_worker = RecordingRwWorker()
+        lifecycle.load_initial_working_best(vivado_session=session, rw_worker=rw_worker)
+        contract = RecipeEngineContract(
+            reads_vivado_best=True,
+            requires_clean_reload_before_execution=True,
+        )
+
+        self.assertFalse(lifecycle.snapshot().ready_for_action(contract))
+        with self.assertRaisesRegex(
+            CheckpointLifecycleError,
+            "requires_clean_reload_before_execution",
+        ):
+            lifecycle.assert_ready_for_action(contract)
+
+    def test_rapidwright_current_candidate_helper_is_unsupported(self) -> None:
+        with self.assertRaisesRegex(CheckpointLifecycleError, "RapidWright-current"):
+            RecipeEngineContract.rapidwright_current_candidate()
+
+    def test_mark_rapidwright_dirty_is_unsupported_and_preserves_clean_state(self) -> None:
+        lifecycle = CheckpointLifecycle(checkpoint_manager=self.manager)
+        session = RecordingSession()
+        rw_worker = RecordingRwWorker()
+        lifecycle.load_initial_working_best(vivado_session=session, rw_worker=rw_worker)
+
+        with self.assertRaisesRegex(CheckpointLifecycleError, "RapidWright dirty"):
+            lifecycle.mark_rapidwright_dirty(candidate_id="candidate-rw", reason="future")
+
+        self.assertEqual(lifecycle.vivado.role, EngineRole.CLEAN_BEST)
+        self.assertEqual(lifecycle.rapidwright.role, EngineRole.CLEAN_BEST)
+        self.assertIsNone(lifecycle.current_candidate)
+        self.assertTrue(lifecycle.current_vivado_clean_best_valid())
+
+    def test_rapidwright_saved_candidate_is_unsupported(self) -> None:
+        lifecycle = CheckpointLifecycle(checkpoint_manager=self.manager)
+        session = RecordingSession()
+        rw_worker = RecordingRwWorker()
+        lifecycle.load_initial_working_best(vivado_session=session, rw_worker=rw_worker)
+        candidate = self.manager.scratch_path(30)
+        candidate.parent.mkdir(parents=True, exist_ok=True)
+        candidate.write_text("candidate", encoding="utf-8")
+
+        with self.assertRaisesRegex(CheckpointLifecycleError, "RapidWright-current"):
+            lifecycle.record_saved_candidate(
+                candidate_id="candidate-rw",
+                candidate_path=candidate,
+                source_engine=EngineName.RAPIDWRIGHT,
+                output_source=CandidateOutputSource.RAPIDWRIGHT_CURRENT,
+            )
+
+        self.assertEqual(lifecycle.vivado.role, EngineRole.CLEAN_BEST)
+        self.assertEqual(lifecycle.rapidwright.role, EngineRole.CLEAN_BEST)
+        self.assertIsNone(lifecycle.current_candidate)
+
 
 if __name__ == "__main__":
     unittest.main()

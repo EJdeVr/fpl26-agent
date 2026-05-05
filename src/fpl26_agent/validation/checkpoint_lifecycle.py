@@ -57,12 +57,31 @@ class RecipeEngineContract:
 
     @classmethod
     def rapidwright_current_candidate(cls) -> RecipeEngineContract:
-        return cls(
-            reads_rapidwright_best=True,
-            mutates_rapidwright=True,
-            output_source=CandidateOutputSource.RAPIDWRIGHT_CURRENT,
-            requires_vivado_signoff_on_current_candidate=False,
+        raise CheckpointLifecycleError(
+            "RapidWright-current candidates are reserved for later phases and "
+            "are unsupported in P5.5"
         )
+
+    def unsupported_p55_reason(self) -> str | None:
+        if self.requires_clean_reload_before_execution:
+            return (
+                "requires_clean_reload_before_execution is reserved for later "
+                "lifecycle policies and is unsupported in P5.5"
+            )
+        if not self.requires_vivado_signoff_on_current_candidate:
+            return (
+                "contracts that skip Vivado current-candidate signoff are "
+                "unsupported in P5.5"
+            )
+        if (
+            self.output_source == CandidateOutputSource.RAPIDWRIGHT_CURRENT
+            or self.mutates_rapidwright
+        ):
+            return (
+                "RapidWright-current or RW-mutating lifecycle recipes are "
+                "reserved for later phases and unsupported in P5.5"
+            )
+        return None
 
     @property
     def read_engines(self) -> tuple[EngineName, ...]:
@@ -157,6 +176,8 @@ class LifecycleSnapshot:
     def ready_for_action(self, contract: RecipeEngineContract) -> bool:
         if self.generation_id is None:
             return False
+        if contract.unsupported_p55_reason() is not None:
+            return False
         for engine in contract.read_engines:
             state = self.vivado if engine == EngineName.VIVADO else self.rapidwright
             if state.role != EngineRole.CLEAN_BEST:
@@ -191,6 +212,23 @@ class PromotionRecord:
     candidate: CandidateHandle
     durable_best: CheckpointIdentity
     reloaded_engines: tuple[EngineName, ...]
+
+
+@dataclass(frozen=True)
+class PathBasedReloadRecord:
+    generation_id: int
+    durable_best: CheckpointIdentity
+    reloaded_engines: tuple[EngineName, ...]
+    rapidwright_loaded: bool
+
+
+@dataclass(frozen=True)
+class PathBasedPromotionRecord:
+    previous_generation_id: int | None
+    generation_id: int
+    durable_best: CheckpointIdentity
+    reloaded_engines: tuple[EngineName, ...]
+    rapidwright_loaded: bool
 
 
 class CheckpointLifecycle:
@@ -301,6 +339,9 @@ class CheckpointLifecycle:
         ).resolve()
 
     def assert_ready_for_action(self, contract: RecipeEngineContract) -> None:
+        unsupported_reason = contract.unsupported_p55_reason()
+        if unsupported_reason is not None:
+            raise CheckpointLifecycleError(unsupported_reason)
         if not self.snapshot().ready_for_action(contract):
             raise CheckpointLifecycleError(
                 "Required engine state is not clean best for the current generation"
@@ -349,17 +390,10 @@ class CheckpointLifecycle:
         return self._vivado
 
     def mark_rapidwright_dirty(self, *, candidate_id: str, reason: str) -> EngineState:
-        contract = RecipeEngineContract(
-            reads_rapidwright_best=True,
-            mutates_rapidwright=True,
-            output_source=CandidateOutputSource.RAPIDWRIGHT_CURRENT,
+        raise CheckpointLifecycleError(
+            "RapidWright dirty/current-candidate lifecycle support is reserved "
+            "for later phases and unsupported in P5.5"
         )
-        self.mark_recipe_started(
-            candidate_id=candidate_id,
-            contract=contract,
-            reason=reason,
-        )
-        return self._rapidwright
 
     def record_saved_candidate(
         self,
@@ -369,6 +403,14 @@ class CheckpointLifecycle:
         source_engine: EngineName,
         output_source: CandidateOutputSource,
     ) -> CandidateHandle:
+        if (
+            source_engine == EngineName.RAPIDWRIGHT
+            or output_source == CandidateOutputSource.RAPIDWRIGHT_CURRENT
+        ):
+            raise CheckpointLifecycleError(
+                "RapidWright-current saved candidates are reserved for later "
+                "phases and unsupported in P5.5"
+            )
         generation_id = self._require_generation()
         state = self._state_for(source_engine)
         state.require_candidate(engine=source_engine, candidate_id=candidate_id)
@@ -613,6 +655,83 @@ class CheckpointLifecycle:
             ) from exc
         finally:
             backup.unlink(missing_ok=True)
+
+    def record_path_based_official_reload(
+        self,
+        *,
+        rw_worker_loaded: bool,
+        reason: str = "path_based_official_reload",
+    ) -> PathBasedReloadRecord:
+        """Reconcile lifecycle after a path-based rollback/reload clobbered tools."""
+
+        generation_id = self._generation_id if self._generation_id is not None else 0
+        official_identity = fingerprint_checkpoint(self.checkpoint_manager.official_output)
+        self._generation_id = generation_id
+        self._durable_best = official_identity
+        self._vivado = EngineState.clean_best(
+            generation_id=generation_id,
+            checkpoint=official_identity,
+        )
+        self._rapidwright = (
+            EngineState.clean_best(
+                generation_id=generation_id,
+                checkpoint=official_identity,
+            )
+            if rw_worker_loaded
+            else EngineState.unknown(reason=f"{reason}_rw_not_loaded")
+        )
+        self._current_candidate = None
+        reloaded = [EngineName.VIVADO]
+        if rw_worker_loaded:
+            reloaded.append(EngineName.RAPIDWRIGHT)
+        return PathBasedReloadRecord(
+            generation_id=generation_id,
+            durable_best=official_identity,
+            reloaded_engines=tuple(reloaded),
+            rapidwright_loaded=rw_worker_loaded,
+        )
+
+    def record_path_based_promotion(
+        self,
+        *,
+        rw_worker_loaded: bool,
+        reason: str = "path_based_promotion",
+    ) -> PathBasedPromotionRecord:
+        """Reconcile lifecycle after CheckpointManager path-based promotion."""
+
+        previous_generation = self._generation_id
+        generation_id = 0 if previous_generation is None else previous_generation + 1
+        official_identity = fingerprint_checkpoint(self.checkpoint_manager.official_output)
+        self._generation_id = generation_id
+        self._durable_best = official_identity
+        self._vivado = EngineState.clean_best(
+            generation_id=generation_id,
+            checkpoint=official_identity,
+        )
+        self._rapidwright = (
+            EngineState.clean_best(
+                generation_id=generation_id,
+                checkpoint=official_identity,
+            )
+            if rw_worker_loaded
+            else EngineState.unknown(reason=f"{reason}_rw_not_loaded")
+        )
+        self._current_candidate = None
+        reloaded = [EngineName.VIVADO]
+        if rw_worker_loaded:
+            reloaded.append(EngineName.RAPIDWRIGHT)
+        return PathBasedPromotionRecord(
+            previous_generation_id=previous_generation,
+            generation_id=generation_id,
+            durable_best=official_identity,
+            reloaded_engines=tuple(reloaded),
+            rapidwright_loaded=rw_worker_loaded,
+        )
+
+    def mark_path_based_state_unknown(self, *, reason: str) -> None:
+        self._vivado = EngineState.unknown(reason=reason)
+        self._rapidwright = EngineState.unknown(reason=reason)
+        self._current_candidate = None
 
     def mark_engine_unknown(self, engine: EngineName, *, reason: str) -> None:
         self._set_state_for(engine, EngineState.unknown(reason=reason))

@@ -106,6 +106,9 @@ def run_promotion_gate(
         candidate_id=request.candidate_id,
         scratch=scratch,
     )
+    lifecycle_path_fallback = (
+        checkpoint_lifecycle is not None and not lifecycle_candidate_loaded
+    )
 
     if not lifecycle_candidate_loaded:
         try:
@@ -124,7 +127,7 @@ def run_promotion_gate(
                 fast_gate=_failed_fast_gate(SCRATCH_OPEN_FAILED, exc),
                 rejection_reason=SCRATCH_OPEN_FAILED,
                 equivalence_result=None,
-                checkpoint_lifecycle=None,
+                checkpoint_lifecycle=checkpoint_lifecycle,
                 use_lifecycle_cleanup=False,
             )
             _persist(
@@ -300,6 +303,20 @@ def run_promotion_gate(
             regression_log,
         )
         return result
+
+    if lifecycle_path_fallback and checkpoint_lifecycle is not None:
+        try:
+            checkpoint_lifecycle.record_path_based_promotion(
+                rw_worker_loaded=rw_worker is not None,
+                reason="promotion_gate_path_based_promotion",
+            )
+        except Exception as exc:
+            checkpoint_lifecycle.mark_path_based_state_unknown(
+                reason="path_based_promotion_reconcile_failed"
+            )
+            raise RuntimeError(
+                "Path-based promotion succeeded but lifecycle reconciliation failed"
+            ) from exc
 
     if official_fingerprint_cache is not None:
         official_fingerprint_cache.update_from_promoted_equivalence(
@@ -492,12 +509,32 @@ def _cleanup_rejected_scratch(
     try:
         provenance = checkpoint_manager.rollback(vivado_session, rw_worker)
     except Exception as exc:
+        if checkpoint_lifecycle is not None:
+            checkpoint_lifecycle.mark_path_based_state_unknown(
+                reason="path_based_rollback_failed"
+            )
         try:
             checkpoint_manager.discard_scratch(scratch)
         finally:
             raise RejectionCleanupError(
                 "Rejected scratch cleanup failed while reloading official_output.dcp"
             ) from exc
+    if checkpoint_lifecycle is not None:
+        try:
+            checkpoint_lifecycle.record_path_based_official_reload(
+                rw_worker_loaded=rw_worker is not None,
+                reason="promotion_gate_path_based_rollback",
+            )
+        except Exception as exc:
+            checkpoint_lifecycle.mark_path_based_state_unknown(
+                reason="path_based_rollback_reconcile_failed"
+            )
+            try:
+                checkpoint_manager.discard_scratch(scratch)
+            finally:
+                raise RejectionCleanupError(
+                    "Rejected scratch cleanup failed while reconciling lifecycle state"
+                ) from exc
     checkpoint_manager.discard_scratch(scratch)
     return str(provenance.official_output)
 

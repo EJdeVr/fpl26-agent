@@ -21,9 +21,16 @@ class VivadoSessionTests(unittest.TestCase):
         self.assertIn("design.dcp", quoted)
         self.assertNotIn("\\", quoted)
 
-    def test_tcl_word_rejects_unsafe_brace(self) -> None:
+    def test_tcl_word_quotes_safe_paths_with_spaces(self) -> None:
+        self.assertEqual(tcl_word("dir with spaces/design.dcp"), "{dir with spaces/design.dcp}")
+
+    def test_tcl_word_rejects_unsafe_closing_brace(self) -> None:
         with self.assertRaises(ValueError):
             tcl_word("bad}path")
+
+    def test_tcl_word_rejects_unsafe_opening_brace(self) -> None:
+        with self.assertRaises(ValueError):
+            tcl_word("bad{path")
 
     def test_query_contest_clock_sources_helper_and_parses_output(self) -> None:
         session = VivadoSession()

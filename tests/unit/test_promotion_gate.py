@@ -27,6 +27,8 @@ from fpl26_agent.validation.checkpoint_lifecycle import (
     CandidateOutputSource,
     CheckpointLifecycle,
     EngineName,
+    EngineRole,
+    RecipeEngineContract,
 )
 from fpl26_agent.validation.fast_gate import ROUTE_NOT_CLEAN
 from fpl26_agent.validation.equivalence import (
@@ -338,6 +340,117 @@ class PromotionGateTests(unittest.TestCase):
                 lifecycle.working_best_path(0),
             ],
         )
+
+    def test_lifecycle_path_fallback_no_gain_reconciles_clean_best(self) -> None:
+        lifecycle = CheckpointLifecycle(checkpoint_manager=self.manager)
+        session = FakePromotionSession(
+            fast_gate=_fast_gate(),
+            contest_after=_metrics(wns=-0.25, fmax=235.294118),
+        )
+        initial_rw = FakeRwWorker()
+        lifecycle.load_initial_working_best(
+            vivado_session=session,
+            rw_worker=initial_rw,
+        )
+        scratch = self.manager.create_scratch(27)
+        scratch.path.write_text("candidate", encoding="utf-8")
+        rw_worker = FakeRwWorker()
+
+        gate_result = run_promotion_gate(
+            request=self._request(scratch.path),
+            vivado_session=session,
+            checkpoint_manager=self.manager,
+            rw_worker=rw_worker,
+            checkpoint_lifecycle=lifecycle,
+        )
+
+        self.assertEqual(
+            gate_result.candidate_result.rejection_reason,
+            "no_contest_fmax_gain",
+        )
+        self.assertEqual(lifecycle.generation_id, 0)
+        self.assertEqual(lifecycle.vivado.role, EngineRole.CLEAN_BEST)
+        self.assertEqual(lifecycle.rapidwright.role, EngineRole.CLEAN_BEST)
+        self.assertEqual(lifecycle.vivado.checkpoint, fingerprint_checkpoint(self.official))
+        self.assertEqual(lifecycle.rapidwright.checkpoint, fingerprint_checkpoint(self.official))
+        self.assertTrue(
+            lifecycle.snapshot().ready_for_action(
+                RecipeEngineContract(reads_vivado_best=True, reads_rapidwright_best=True)
+            )
+        )
+        self.assertEqual(rw_worker.reloaded, [self.official.resolve()])
+
+    def test_lifecycle_path_fallback_promotion_reconciles_new_generation(self) -> None:
+        lifecycle = CheckpointLifecycle(checkpoint_manager=self.manager)
+        session = FakePromotionSession(
+            fast_gate=_fast_gate(),
+            contest_after=_metrics(wns=-0.10, fmax=243.902439),
+            logical_content={
+                self.official.resolve(): "same_logical_netlist",
+            },
+        )
+        initial_rw = FakeRwWorker()
+        lifecycle.load_initial_working_best(
+            vivado_session=session,
+            rw_worker=initial_rw,
+        )
+        scratch = self.manager.create_scratch(28)
+        scratch.path.write_text("candidate", encoding="utf-8")
+        session.logical_content[scratch.path.resolve()] = "same_logical_netlist"
+        rw_worker = FakeRwWorker()
+
+        gate_result = run_promotion_gate(
+            request=self._request(scratch.path),
+            vivado_session=session,
+            checkpoint_manager=self.manager,
+            rw_worker=rw_worker,
+            checkpoint_lifecycle=lifecycle,
+        )
+
+        self.assertEqual(gate_result.candidate_result.outcome, CandidateOutcome.PROMOTED)
+        self.assertEqual(lifecycle.generation_id, 1)
+        self.assertEqual(lifecycle.vivado.role, EngineRole.CLEAN_BEST)
+        self.assertEqual(lifecycle.rapidwright.role, EngineRole.CLEAN_BEST)
+        self.assertEqual(lifecycle.vivado.checkpoint, fingerprint_checkpoint(self.official))
+        self.assertEqual(lifecycle.rapidwright.checkpoint, fingerprint_checkpoint(self.official))
+        self.assertTrue(lifecycle.current_vivado_clean_best_valid())
+        self.assertTrue(
+            lifecycle.snapshot().ready_for_action(
+                RecipeEngineContract(reads_vivado_best=True, reads_rapidwright_best=True)
+            )
+        )
+        self.assertEqual(self.official.read_text(encoding="utf-8"), "candidate")
+        self.assertEqual(rw_worker.reloaded, [self.official.resolve()])
+
+    def test_lifecycle_path_fallback_rollback_mismatch_marks_unknown_and_raises(self) -> None:
+        lifecycle = CheckpointLifecycle(checkpoint_manager=self.manager)
+        session = FakePromotionSession(
+            fast_gate=_fast_gate(),
+            contest_after=_metrics(wns=-0.25, fmax=235.294118),
+        )
+        lifecycle.load_initial_working_best(
+            vivado_session=session,
+            rw_worker=FakeRwWorker(),
+        )
+        scratch = self.manager.create_scratch(29)
+
+        with self.assertRaisesRegex(RejectionCleanupError, "cleanup failed"):
+            run_promotion_gate(
+                request=self._request(scratch.path),
+                vivado_session=session,
+                checkpoint_manager=self.manager,
+                rw_worker=MismatchingRwWorker(),
+                checkpoint_lifecycle=lifecycle,
+            )
+
+        self.assertEqual(lifecycle.vivado.role, EngineRole.UNKNOWN)
+        self.assertEqual(lifecycle.rapidwright.role, EngineRole.UNKNOWN)
+        self.assertFalse(
+            lifecycle.snapshot().ready_for_action(
+                RecipeEngineContract(reads_vivado_best=True, reads_rapidwright_best=True)
+            )
+        )
+        self.assertFalse(scratch.path.exists())
 
     def test_official_cache_survives_equivalence_rejection_after_rollback(self) -> None:
         scratch_one = self.manager.create_scratch(15)

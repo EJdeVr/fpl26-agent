@@ -29,6 +29,7 @@ If a candidate implementation conflicts with this file, the implementation is wr
 - [ ] Candidates are saved to explicit candidate/scratch DCP paths before promotion or evidence persistence.
 - [ ] Rejection reloads every dirty or stale required engine before another action can be selected.
 - [ ] Promotion overwrites `official_output.dcp` immediately, verifies the promoted file identity, and reloads only engines that missed the promoted mutation or are stale.
+- [ ] When lifecycle proof is supplied but stale or incomplete, the path-based fallback must reconcile lifecycle to the explicit official reload/promotion or mark lifecycle unknown before any next action.
 - [ ] No engine is allowed to continue from a rejected scratch checkpoint.
 
 ## C. Measurement and signoff invariants

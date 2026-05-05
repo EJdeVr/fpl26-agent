@@ -52,7 +52,7 @@ This is the baseline wrapper pattern for the optimizer's Vivado side. RapidWrigh
 - Optional promoted best DCP on disk
 
 ## Machine-readable parsing notes
-- Log absolute DCP paths, command success/failure, and the name returned by `current_design`. Project wrappers encode status-record values through Tcl helper code; do not interpolate raw path or message text inside double-quoted `puts` strings.
+- Log absolute DCP paths, command success/failure, and the name returned by `current_design`. Project wrappers encode status-record values through Tcl helper code; do not interpolate raw path or message text inside double-quoted `puts` strings. Command-argument Tcl words are deliberately conservative and reject `{`, `}`, LF, and CR instead of emitting malformed Tcl.
 - After reload, reacquire all Tcl objects instead of reusing stale handles.
 - For current-design EDIF export wrappers, emit a distinct success/error record and do not call `open_checkpoint`; lifecycle provenance must prove the current design identity before the wrapper is used.
 
