@@ -390,8 +390,8 @@ def _failed_scope_data(
         "max_subpaths": action_params.get("max_subpaths"),
         "net_names": [],
         "pin_names": [],
-        "source_path_indexes": [0],
-        "branch_indexes": {"0": []},
+        "source_path_indexes": [],
+        "branch_indexes": {},
         "reason_tags": [failure_reason_code or "reroute_planning_failed"],
         "route_steps": [],
     }

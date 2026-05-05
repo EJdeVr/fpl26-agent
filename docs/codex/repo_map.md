@@ -119,7 +119,7 @@ The table below is the authoritative starting map for planned runtime files. “
 | `src/fpl26_agent/policy/action_ranker.py` | deterministic/ranker scoring | P4 | P5, P8, P9 | medium | no | planned present; P4 seam 4 side-effect-free ranker |
 | `src/fpl26_agent/recipes/base.py` | recipe interface | P5 | P5, P5.5 | medium | no | planned present; P5.5 seam 2 adds an opt-in request flag for running recipes on an already-loaded design |
 | `src/fpl26_agent/recipes/physopt_portfolio.py` | physopt wrappers | P5 | P5, P5.5 | medium | Tcl/Vivado | planned present; P5.5 seam 2 can skip the scratch open and save the current Vivado design as candidate output |
-| `src/fpl26_agent/recipes/selective_reroute.py` | selective reroute recipe | P5 | P5 | high | Tcl/Vivado | planned present; P5 seam 4 adds `SelectiveRerouteRecipe.execute(...)` for bounded Vivado route repair, saved candidates, failed-planning/tool provenance, and stable scoped attempt keys |
+| `src/fpl26_agent/recipes/selective_reroute.py` | selective reroute recipe | P5 | P5 | high | Tcl/Vivado | planned present; P5 seam 4 adds `SelectiveRerouteRecipe.execute(...)` for bounded Vivado route repair, saved candidates, truthful failed-planning/tool provenance, and stable scoped attempt keys |
 | `src/fpl26_agent/recipes/clustered_replication.py` | topology-changing replication | P6 | P6 | high | Python↔Java/equiv | planned absent |
 | `src/fpl26_agent/recipes/detour_local_move.py` | local movement recipe | P7 | P7 | high | Python↔Java/equiv | planned absent |
 | `src/fpl26_agent/recipes/block_register_opt.py` | specialist block-register wrapper | P10 | P10 | medium | Tcl/Vivado | planned absent |
@@ -154,7 +154,7 @@ The table below is the authoritative starting map for planned runtime files. “
 | `tcl/fast_gate.tcl` | quick legality/timing helper | P1 | P1 | high | Python↔Tcl | planned present |
 | `tcl/promotion_gate.tcl` | final promotion helper | P4 | P4 | high | Python↔Tcl | planned absent |
 | `tcl/physopt_presets.tcl` | physopt/clock preset wrapper | P5 | P10 | high | Python↔Tcl | planned present; P5 seam 2 exposes runtime/explore post-route physopt presets only |
-| `tcl/route_presets.tcl` | route directive wrapper | P5 | P5 | high | Python↔Tcl | planned present; P5 seam 3 exposes named selective reroute presets that unroute/route only supplied net or pin scopes and fail closed on invalid/empty/duplicate/unresolved scope |
+| `tcl/route_presets.tcl` | route directive wrapper | P5 | P5 | high | Python↔Tcl | planned present; P5 seam 3 exposes named selective reroute presets that exact-filter supplied net or pin names before unroute/route and fail closed on invalid/empty/duplicate/unresolved/ambiguous scope |
 | `tests/unit/` | unit tests | P1 | P1–P10 | medium | no | planned present |
 | `tests/integration/` | integration tests | P1 | P1–P10 | medium | multi-boundary | planned present |
 | `tests/golden/` | golden/schema/fingerprint tests | P1 | P4–P10 | medium | schema/validation | planned present for P1 candidate schema coverage |

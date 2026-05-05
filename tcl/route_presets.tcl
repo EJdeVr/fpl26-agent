@@ -30,32 +30,59 @@ proc fpl26_route_error {preset_name route_mode reason message net_names pin_name
         reason $reason message $message nets [join $net_names {|}] pins [join $pin_names {|}]]
 }
 
-proc fpl26_route_resolve_nets {net_names resolved_var error_var} {
+proc fpl26_route_filter_exact_names {objects requested_name exact_var} {
+    upvar 1 $exact_var exact_objects
+    set exact_objects [list]
+    foreach object $objects {
+        set object_name [get_property NAME $object]
+        if {$object_name eq $requested_name} {
+            lappend exact_objects $object
+        }
+    }
+}
+
+proc fpl26_route_resolve_nets {net_names resolved_var reason_var error_var} {
     upvar 1 $resolved_var resolved_nets
+    upvar 1 $reason_var error_reason
     upvar 1 $error_var error_message
     set resolved_nets [list]
     foreach net_name $net_names {
         set objects [get_nets -quiet $net_name]
-        if {[llength $objects] != 1} {
-            set error_message [format "net resolves to %d objects: %s" [llength $objects] $net_name]
+        fpl26_route_filter_exact_names $objects $net_name exact_objects
+        if {[llength $exact_objects] == 0} {
+            set error_reason unresolved_net_exact
+            set error_message [format "net exact-name resolves to 0 objects from %d candidates: %s" [llength $objects] $net_name]
             return 0
         }
-        lappend resolved_nets {*}$objects
+        if {[llength $exact_objects] != 1} {
+            set error_reason ambiguous_net_exact
+            set error_message [format "net exact-name resolves to %d objects from %d candidates: %s" [llength $exact_objects] [llength $objects] $net_name]
+            return 0
+        }
+        lappend resolved_nets {*}$exact_objects
     }
     return 1
 }
 
-proc fpl26_route_resolve_pins {pin_names resolved_var error_var} {
+proc fpl26_route_resolve_pins {pin_names resolved_var reason_var error_var} {
     upvar 1 $resolved_var resolved_pins
+    upvar 1 $reason_var error_reason
     upvar 1 $error_var error_message
     set resolved_pins [list]
     foreach pin_name $pin_names {
         set objects [get_pins -quiet $pin_name]
-        if {[llength $objects] != 1} {
-            set error_message [format "pin resolves to %d objects: %s" [llength $objects] $pin_name]
+        fpl26_route_filter_exact_names $objects $pin_name exact_objects
+        if {[llength $exact_objects] == 0} {
+            set error_reason unresolved_pin_exact
+            set error_message [format "pin exact-name resolves to 0 objects from %d candidates: %s" [llength $objects] $pin_name]
             return 0
         }
-        lappend resolved_pins {*}$objects
+        if {[llength $exact_objects] != 1} {
+            set error_reason ambiguous_pin_exact
+            set error_message [format "pin exact-name resolves to %d objects from %d candidates: %s" [llength $exact_objects] [llength $objects] $pin_name]
+            return 0
+        }
+        lappend resolved_pins {*}$exact_objects
     }
     return 1
 }
@@ -87,12 +114,13 @@ proc fpl26_route_preset {preset_name route_mode net_names pin_names route_direct
     }
 
     set message {}
-    if {![fpl26_route_resolve_nets $net_names resolved_nets message]} {
-        fpl26_route_error $preset_name $route_mode unresolved_net $message $net_names $pin_names
+    set reason {}
+    if {![fpl26_route_resolve_nets $net_names resolved_nets reason message]} {
+        fpl26_route_error $preset_name $route_mode $reason $message $net_names $pin_names
         return
     }
-    if {![fpl26_route_resolve_pins $pin_names resolved_pins message]} {
-        fpl26_route_error $preset_name $route_mode unresolved_pin $message $net_names $pin_names
+    if {![fpl26_route_resolve_pins $pin_names resolved_pins reason message]} {
+        fpl26_route_error $preset_name $route_mode $reason $message $net_names $pin_names
         return
     }
 

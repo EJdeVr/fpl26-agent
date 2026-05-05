@@ -30,6 +30,11 @@ class RecipeProvenanceSchemaTests(unittest.TestCase):
 
         validator.validate(_reroute_provenance("reroute.shared_subpath").to_dict())
 
+    def test_failed_reroute_provenance_allows_empty_source_evidence(self) -> None:
+        validator = _validator()
+
+        validator.validate(_failed_reroute_provenance().to_dict())
+
     def test_failed_provenance_requires_failure_reason(self) -> None:
         validator = _validator()
         invalid = _physopt_provenance().to_dict()
@@ -64,6 +69,13 @@ class RecipeProvenanceSchemaTests(unittest.TestCase):
         validator = _validator()
         invalid = _reroute_provenance("reroute.hot_branch").to_dict()
         del invalid["scope_data"]["source_path_indexes"]
+
+        self.assertTrue(list(validator.iter_errors(invalid)))
+
+    def test_mutated_reroute_provenance_rejects_empty_source_path_indexes(self) -> None:
+        validator = _validator()
+        invalid = _reroute_provenance("reroute.hot_branch").to_dict()
+        invalid["scope_data"]["source_path_indexes"] = []
 
         self.assertTrue(list(validator.iter_errors(invalid)))
 
@@ -137,6 +149,46 @@ def _reroute_provenance(action_id: str) -> RecipeProvenance:
             "reason_tags": ["targeted_net_scope"],
             "route_steps": ["unroute_selected_scope", "route_selected_scope"],
         },
+    )
+
+
+def _failed_reroute_provenance() -> RecipeProvenance:
+    action_id = "reroute.hot_branch"
+    return RecipeProvenance(
+        candidate_id="0003_reroute-hot-branch",
+        iteration=3,
+        action_id=action_id,
+        preset_ref=action_id,
+        action_params={
+            "max_nets": 8,
+            "max_pins": 8,
+            "route_mode": "targeted",
+            "route_directive": "Default",
+            "timeout_sec": 240,
+        },
+        scratch_checkpoint_path=Path("scratch_3.dcp"),
+        mutation_status=RecipeMutationStatus.FAILED,
+        recipe_name="selective_reroute",
+        recipe_version="p5-seam4",
+        scope_kind=RecipeScopeKind.SELECTIVE_REROUTE,
+        scope_data={
+            "recipe": "selective_reroute",
+            "recipe_version": "p5-seam4",
+            "preset_ref": action_id,
+            "route_mode": "targeted",
+            "route_directive": "Default",
+            "timeout_sec": 240,
+            "max_nets": 8,
+            "max_pins": 8,
+            "max_subpaths": None,
+            "net_names": [],
+            "pin_names": [],
+            "source_path_indexes": [],
+            "branch_indexes": {},
+            "reason_tags": ["empty_reroute_scope"],
+            "route_steps": [],
+        },
+        failure_reason_code="empty_reroute_scope",
     )
 
 

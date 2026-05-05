@@ -254,6 +254,11 @@ class SelectiveReroutePlanningTests(unittest.TestCase):
         self.assertEqual(result.failure_reason_code, EMPTY_REROUTE_SCOPE)
         self.assertEqual(result.provenance.mutation_status, RecipeMutationStatus.FAILED)
         self.assertEqual(result.provenance.scope_data["net_names"], [])
+        self.assertEqual(result.provenance.scope_data["pin_names"], [])
+        self.assertEqual(result.provenance.scope_data["source_path_indexes"], [])
+        self.assertEqual(result.provenance.scope_data["branch_indexes"], {})
+        self.assertEqual(result.provenance.scope_data["reason_tags"], [EMPTY_REROUTE_SCOPE])
+        self.assertEqual(result.provenance.failure_reason_code, EMPTY_REROUTE_SCOPE)
         validate_recipe_provenance(result.provenance)
 
     def test_recipe_route_tool_failure_fails_closed_after_planning(self) -> None:
@@ -281,6 +286,9 @@ class SelectiveReroutePlanningTests(unittest.TestCase):
         self.assertFalse(result.mutated)
         self.assertEqual(result.failure_reason_code, "reroute_tool_failed")
         self.assertEqual(session.calls[0][0], "route")
+        self.assertEqual(result.provenance.scope_data["net_names"], ["n1"])
+        self.assertEqual(result.provenance.scope_data["source_path_indexes"], [1])
+        self.assertEqual(result.provenance.scope_data["branch_indexes"], {"1": [0]})
         validate_recipe_provenance(result.provenance)
 
 

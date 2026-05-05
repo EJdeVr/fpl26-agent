@@ -150,12 +150,10 @@
               },
               "source_path_indexes": {
                 "type": "array",
-                "minItems": 1,
                 "items": { "type": "integer", "minimum": 0 }
               },
               "branch_indexes": {
                 "type": "object",
-                "minProperties": 1,
                 "additionalProperties": {
                   "type": "array",
                   "items": { "type": "integer", "minimum": 0 }
@@ -197,7 +195,10 @@
               "timeout_sec": { "type": "integer", "minimum": 1 },
               "max_nets": { "type": "integer", "minimum": 1 },
               "max_pins": { "type": "integer", "minimum": 1 },
-              "max_subpaths": { "type": ["integer", "null"], "minimum": 1 }
+              "max_subpaths": { "type": ["integer", "null"], "minimum": 1 },
+              "source_path_indexes": { "minItems": 1 },
+              "branch_indexes": { "minProperties": 1 },
+              "reason_tags": { "minItems": 1 }
             },
             "anyOf": [
               {

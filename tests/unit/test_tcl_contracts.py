@@ -88,7 +88,8 @@ class TclContractTests(unittest.TestCase):
         self.assertIn("invalid_route_mode", helper)
         self.assertIn("empty_scope", helper)
         self.assertIn("duplicate_scope", helper)
-        self.assertIn("unresolved_net", helper)
+        self.assertIn("unresolved_net_exact", helper)
+        self.assertIn("ambiguous_net_exact", helper)
         self.assertIn("route_design -unroute -nets $resolved_nets", helper)
         self.assertIn("route_design -nets $resolved_nets", helper)
         self.assertIn("route_design -unroute -pins $resolved_pins", helper)
@@ -96,6 +97,21 @@ class TclContractTests(unittest.TestCase):
         self.assertNotIn("route_design -directive", helper)
         self.assertNotIn("route_design -preserve", helper)
         self.assertNotIn("route_design\n", helper)
+
+    def test_route_helper_filters_vivado_pattern_lookup_to_exact_object_names(self) -> None:
+        helper = self._route_helper()
+
+        self.assertIn("proc fpl26_route_filter_exact_names", helper)
+        self.assertIn("set object_name [get_property NAME $object]", helper)
+        self.assertIn("if {$object_name eq $requested_name}", helper)
+        self.assertIn("fpl26_route_filter_exact_names $objects $net_name exact_objects", helper)
+        self.assertIn("fpl26_route_filter_exact_names $objects $pin_name exact_objects", helper)
+        self.assertIn("unresolved_net_exact", helper)
+        self.assertIn("ambiguous_net_exact", helper)
+        self.assertIn("unresolved_pin_exact", helper)
+        self.assertIn("ambiguous_pin_exact", helper)
+        self.assertNotIn("lappend resolved_nets {*}$objects", helper)
+        self.assertNotIn("lappend resolved_pins {*}$objects", helper)
 
 
 if __name__ == "__main__":
