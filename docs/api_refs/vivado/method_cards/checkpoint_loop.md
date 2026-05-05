@@ -35,6 +35,7 @@ This is the baseline wrapper pattern for the optimizer's Vivado side. RapidWrigh
 | --- | --- | --- | --- | --- |
 | `open_checkpoint` | `<path>` | open Vivado design state | verified | `invalidates_handles` |
 | `write_checkpoint` | `<path>` | `file` | verified | `writes_files` |
+| `write_edif` | `-force -security_mode all <path>` | `file` | verified | `writes_files`, `read_only_design` |
 | `close_design` | none | closed design state | verified | `invalidates_handles` |
 | `current_design` | none | `string`/design object name | verified | `read_only` |
 | `read_xdc` | `<path>` | loaded constraints | verified | `mutates_constraints` |
@@ -53,11 +54,13 @@ This is the baseline wrapper pattern for the optimizer's Vivado side. RapidWrigh
 ## Machine-readable parsing notes
 - Log absolute DCP paths, command success/failure, and the name returned by `current_design`.
 - After reload, reacquire all Tcl objects instead of reusing stale handles.
+- For current-design EDIF export wrappers, emit a distinct success/error record and do not call `open_checkpoint`; lifecycle provenance must prove the current design identity before the wrapper is used.
 
 ## Failure modes
 - DCP path does not exist or is unreadable.
 - `close_design`/`open_checkpoint` invalidates all previously captured object handles.
 - Temporary constraints remain active if the wrapper fails to reload a clean checkpoint.
+- Current-design EDIF export can fail when no design is open; this is not permission to infer a candidate identity from a file path.
 
 ## Caveats
 - Object handles from the old design state should be treated as invalid after reload.

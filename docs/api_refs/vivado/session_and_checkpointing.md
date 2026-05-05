@@ -20,6 +20,7 @@ Keep a persistent Vivado process alive, load routed checkpoints, recover from fa
   - scratch DCPs from RapidWright
   - current candidate DCPs under Vivado repair
   - official promoted best DCP
+- P5.5 lifecycle may keep a current design resident after mutation or validation. In that case, logical EDIF evidence can be exported from the current design with `write_edif -force -security_mode all` without reopening a DCP, but only when lifecycle state proves the current design belongs to the saved candidate or clean-best generation.
 - If temporary constraints are injected during exploration, write them separately with `write_xdc` or track the exact property mutations so the promoted DCP can be restored cleanly.
 
 ## Persistent session notes
@@ -33,6 +34,7 @@ Keep a persistent Vivado process alive, load routed checkpoints, recover from fa
 - Candidate archival: `write_checkpoint candidate_00017.dcp`
 - Official promotion: `write_checkpoint best_current.dcp`
 - Logical equivalence evidence: close any open design, `open_checkpoint candidate_or_best.dcp`, then `write_edif -force -security_mode all evidence.edn` so the caller can hash logical netlist content rather than checkpoint bytes.
+- Lifecycle-proven current-design logical evidence: confirm `current_design` is non-empty, then `write_edif -force -security_mode all evidence.edn`; do not use this pattern without higher-level state proof.
 
 ## Constraints handling
 - DCPs carry the active implementation state, including constraints already applied to the design.
@@ -43,6 +45,7 @@ Keep a persistent Vivado process alive, load routed checkpoints, recover from fa
 - Treat failed Tcl mutations as contaminated state unless the failure is clearly read-only.
 - Prefer reload over ad hoc undo once routing, placement, or clock constraints have been mutated.
 - Reacquire objects after reload: clocks, cells, nets, pins, timing paths, pblocks.
+- Current-design EDIF export is read-only evidence extraction, but a failed export does not prove the current design is safe; callers should fail closed or fall back to explicit path-based export.
 
 ## Search handles
 - `open_checkpoint`

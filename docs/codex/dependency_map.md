@@ -63,6 +63,14 @@ Python controller
 - **Explicitly absent:** promotion gate, equivalence gate, recipe execution, and Vivado-side file fingerprint reporting.
 - **Common failure modes:** reloading only one engine, continuing after RW identity mismatch, treating SHA-256 as logical equivalence, or allowing rejected scratch state to remain resident in RW memory.
 
+### P5.5 seam 1 checkpoint lifecycle coordinator boundary
+- **Risk:** Critical
+- **Current surface:** `CheckpointLifecycle` tracks durable best identity, run-local generation ID, per-engine roles, saved candidate handles, and recipe engine contracts above the literal Vivado/RapidWright session methods.
+- **Identity check:** lifecycle may use byte identity plus explicit state provenance to decide that a higher-level caller can avoid an open/reload. It must not change `VivadoSession.open_checkpoint(...)` or `RWWorkerClient.reload_from(...)` into smart-open methods, and checkpoint SHA-256 remains a stale-state/file identity guard rather than logical equivalence.
+- **Current coverage:** unit tests prove initial working-best load opens/reloads the working copy once, Vivado-only rejection reloads only Vivado, loaded Vivado promotion skips Vivado reload while reloading RW once, and unknown/stale state blocks feature/action readiness.
+- **Explicitly absent:** controller integration, loaded-candidate promotion gate dispatch, current-design equivalence use, Java lifecycle authority, and selective reroute execution.
+- **Common failure modes:** treating same bytes at a different path as proof of current tool state, selecting another action while an engine is dirty/stale/unknown, losing the clean-best restore path after a saved candidate, marking Vivado clean best after promotion without verifying the official copy, or leaving RW on an old generation after a Vivado-only promotion.
+
 ### 3. Python dataclasses ↔ JSON schemas ↔ Java DTO mirrors
 - **Risk:** Critical
 - **Why risky:** multiple representations of the same contract exist by design

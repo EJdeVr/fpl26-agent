@@ -73,12 +73,12 @@ A boundary is not “done” when code compiles. It is done when all mirrors agr
 - rejected `scratch_<iteration>.dcp` files are deleted after rollback in P4
 
 ### Stable rules
-- startup loads `official_output.dcp` into both Vivado and RapidWright
-- each iteration clones from `official_output.dcp`
-- RapidWright edits only scratch
-- Vivado repairs and validates only scratch
-- rejection reloads both engines from `official_output.dcp` and then discards scratch
-- promotion is transactional: a candidate becomes official only if the official copy and both engine reloads complete; reload failure restores the previous official checkpoint and triggers rejection
+- `official_output.dcp` remains the durable contest-facing best checkpoint on disk.
+- Warm tool sessions may be on a byte-proven working-best or saved-candidate path for the current generation instead of the `official_output.dcp` path.
+- Low-level Vivado/RapidWright load methods remain literal. Lifecycle-level callers decide whether a load is needed; `open_checkpoint(...)` and `reload_from(...)` do not silently skip explicit requests.
+- Feature extraction and action selection require the needed engines to be on clean best for the current generation.
+- Rejection reloads dirty/stale engines before another action is selected and then discards rejected scratch according to the cleanup policy.
+- Promotion copies the saved candidate to `official_output.dcp` immediately, verifies byte identity, and reloads only engines that missed the mutation or are stale.
 
 ### P1 seam 3 concrete filesystem/checkpoint contract
 - The CLI `--output-dcp` path is the authoritative official output path for the current run.
@@ -92,8 +92,20 @@ A boundary is not “done” when code compiles. It is done when all mirrors agr
 - P2 seam 3 synchronized reload adds `CheckpointManager.reload_engines(...)`, which computes a disk `CheckpointIdentity` for `official_output.dcp`, forces Vivado to `open_checkpoint` that exact path, forces the RW worker to `reload_from` that exact path, and rejects any RW path, byte-count, or SHA-256 mismatch.
 - P2 checkpoint identity is `{path, byte_count, sha256}`. The SHA-256 is a file identity proof for disk and worker reload agreement, not a logical-equivalence proof and not a Vivado signoff substitute.
 
+### P5.5 seam 1 lifecycle primitive contract
+- Owner: `src/fpl26_agent/validation/checkpoint_lifecycle.py`.
+- `CheckpointLifecycle` is the checkpoint-state coordinator above `CheckpointManager`, `VivadoSession`, and `RWWorkerClient`. It records `durable_best`, run-local `generation_id`, per-engine `EngineRole`, and an optional saved `CandidateHandle`.
+- Engine roles are `clean_best`, `dirty_candidate`, `saved_candidate`, `stale`, and `unknown`. Action selection is blocked unless the selected recipe contract's required read engines are `clean_best` for the current generation.
+- `load_initial_working_best(...)` copies `official_output.dcp` to `working_best_0.dcp`, verifies byte identity, opens that working best in Vivado, reloads RapidWright from the same working path when a worker is supplied, and records both engine identities.
+- `RecipeEngineContract` records which engines a recipe reads or mutates and whether the output candidate comes from Vivado current design, RapidWright current design, or an external DCP. P5 physopt maps to the Vivado-current candidate shape, but controller integration remains P5.5 seam 2.
+- `record_saved_candidate(...)` stores a candidate identity for the source engine without treating checkpoint SHA-256 as logical equivalence.
+- `mark_candidate_rejected(...)` marks only engines resident on the rejected candidate as stale; `restore_after_rejection(...)` reloads those engines from the recorded clean-best path or durable best.
+- `promote_saved_candidate(...)` is the loaded-candidate promotion primitive: it copies the saved candidate to `official_output.dcp`, verifies byte identity, marks the source engine clean best for the new generation without a reload, and can reload RapidWright once after a Vivado-only promotion.
+- Existing P4/P5 controller and promotion-gate behavior is still path-based until P5.5 seam 2 wires this lifecycle into execution.
+
 ### Interface owner
 - `src/fpl26_agent/validation/checkpoint_manager.py`
+- `src/fpl26_agent/validation/checkpoint_lifecycle.py`
 
 ### Boundary dependencies
 - controller
@@ -331,6 +343,7 @@ These shells are for checkpoint persistence and service stability only. They do 
 - `VivadoSession.run_tcl(script, timeout_sec=None)` is a bounded internal primitive that appends a unique marker and captures stdout until that marker. Runtime policy must not synthesize arbitrary scripts for this method.
 - `VivadoSession.open_checkpoint(dcp_path)` emits a bounded Tcl wrapper around `open_checkpoint <path>`, requires a `FPL26_CHECKPOINT ... status=ok operation=open_checkpoint` record, and raises on `FPL26_CHECKPOINT_ERROR` or a missing success record.
 - `VivadoSession.save_checkpoint(dcp_path)` emits a bounded Tcl wrapper around the verified Vivado persistence command `write_checkpoint -force <path>`, requires a `FPL26_CHECKPOINT ... status=ok operation=write_checkpoint` record, and raises on `FPL26_CHECKPOINT_ERROR` or a missing success record.
+- `VivadoSession.write_logical_edif_current(edif_path)` emits a bounded current-design `write_edif -force -security_mode all <path>` wrapper without `close_design` or `open_checkpoint`, requires a `FPL26_LOGICAL_EDIF_CURRENT ... status=ok` record, and raises on `FPL26_LOGICAL_EDIF_CURRENT_ERROR` or a missing success record.
 - `VivadoSession.query_contest_clock(clock_name)` sources `tcl/contest_clock.tcl` and parses exactly one `FPL26_CONTEST_CLOCK ...` line.
 - `VivadoSession.query_contest_critical_paths(clock_name, max_paths)` sources `tcl/contest_clock.tcl`, scopes setup paths to `-from/-to` the resolved contest clock, and parses one `FPL26_CONTEST_PATH ...` line per path with Vivado `DATAPATH_NET_DELAY`, `DATAPATH_LOGIC_DELAY`, escaped startpoint/endpoint pins, pins, cells, nets, and positional per-net `net_source_pins` / `net_sink_pins`.
 - `VivadoSession.run_fast_gate()` sources `tcl/fast_gate.tcl` and parses exactly one `FPL26_FAST_GATE ...` line on success.
@@ -348,6 +361,10 @@ These shells are for checkpoint persistence and service stability only. They do 
 - The helper does not expose arbitrary options and does not use `-retime`, `-force_replication_on_nets`, clock optimization, tightened-clock flows, or specialist physopt wrappers.
 - `VivadoSession.run_physopt_preset(preset_name, directive, timeout_sec)` sources the helper, requires a success record, raises on error or missing success, and always passes an explicit timeout from the normalized action params.
 - `PhysoptPortfolioRecipe` saves the optimized scratch through `VivadoSession.save_checkpoint(...)`, which persists with `write_checkpoint -force <scratch.dcp>` before the promotion gate opens the candidate.
+
+### P5.5 seam 1 current-design EDIF contract
+- `write_logical_edif_current(...)` is a Vivado current-state evidence helper for later lifecycle-proven promotion/equivalence paths. It does not prove that the current design belongs to any candidate by itself; lifecycle state must provide that proof before seam 2 uses it.
+- `write_logical_edif(checkpoint_path, edif_path)` remains the explicit path-based fallback that closes/reopens the requested checkpoint. The current-design wrapper does not change that literal behavior.
 
 ### Known contract risks
 - multi-clock ambiguity if generic timing-summary logic is used
@@ -525,9 +542,11 @@ P3 QA hardening:
 ### P4 seam 2 logical fingerprint method
 - Owner: `src/fpl26_agent/validation/equivalence.py`
 - Vivado wrapper: `VivadoSession.write_logical_edif(checkpoint_path, edif_path)`
+- Current-design wrapper available for P5.5+: `VivadoSession.write_logical_edif_current(edif_path)`
 - Method ID: `vivado_write_edif_normalized_v1`
 - Exact-hash equivalence operates on explicit before/after DCP paths. Vivado closes any currently open design, opens the requested checkpoint, and exports the full logical netlist with `write_edif -force -security_mode all`.
 - The Vivado wrapper is fail-closed: Tcl `close_design`, `open_checkpoint`, and `write_edif` are individually wrapped with `catch`; the wrapper emits a bounded `FPL26_LOGICAL_EDIF ... status=ok` record on success or `FPL26_LOGICAL_EDIF_ERROR ... step=<step>` on failure. Python raises `VivadoSessionError` if an error record appears or if the success record is absent.
+- P5.5 seam 1 adds a fail-closed current-design export wrapper for lifecycle-proven candidates. The P4/P5 equivalence engine still uses the path-based before/after export until P5.5 seam 2 wires current-state proof through promotion/equivalence.
 - The Python equivalence engine hashes a canonical token stream derived from the exported EDIF text, not the checkpoint file bytes. Canonicalization strips EDIF writer `status` metadata plus line-ending and whitespace differences outside quoted strings while preserving quoted logical values such as LUT/RAM INIT strings.
 - Before an exact-hash comparison attempts an export, the Python equivalence engine removes the expected raw `.logical.edn` and canonical `.logical.canonical.edn` files for the labels it is about to rebuild. `build_logical_fingerprint()` repeats the same per-label cleanup so direct calls remain fail-closed. If export fails, writes nothing, or cannot overwrite the path, the fingerprint builder raises `LogicalFingerprintError` rather than consuming stale evidence.
 - P4 runtime-safety optimization: `OfficialLogicalFingerprintCache` may cache only the current official checkpoint's `LogicalFingerprint`. The cache key is the explicit `fingerprint_checkpoint(...)` identity `{path, byte_count, sha256}` and is used only to reject stale cache entries; the checkpoint SHA is never used as equivalence evidence. A cache hit is allowed only when the identity matches and both cached raw and canonical EDIF evidence files still exist and are non-empty. Scratch candidates are always exported and hashed.

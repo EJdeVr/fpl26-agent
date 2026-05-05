@@ -203,6 +203,53 @@ class VivadoSessionTests(unittest.TestCase):
             with self.assertRaisesRegex(VivadoSessionError, "success record"):
                 session.write_logical_edif("in.dcp", "out.edn")
 
+    def test_write_logical_edif_current_exports_without_reopening_checkpoint(self) -> None:
+        session = VivadoSession()
+        sample = (
+            "FPL26_LOGICAL_EDIF_CURRENT schema_version=1 status=ok "
+            "step=complete edif={out.edn}"
+        )
+        with mock.patch.object(session, "run_tcl", return_value=TclRunResult(sample)) as run:
+            result = session.write_logical_edif_current("out.edn")
+
+        script = run.call_args.args[0]
+        self.assertIn("current_design", script)
+        self.assertIn("write_edif -force -security_mode all", script)
+        self.assertIn("FPL26_LOGICAL_EDIF_CURRENT_ERROR", script)
+        self.assertNotIn("open_checkpoint", script)
+        self.assertNotIn("close_design", script)
+        self.assertEqual(result.stdout, sample)
+
+    def test_write_logical_edif_current_raises_on_error_record(self) -> None:
+        session = VivadoSession()
+        sample = (
+            "FPL26_LOGICAL_EDIF_CURRENT_ERROR schema_version=1 status=error "
+            "step=current_design message={no current design}"
+        )
+        with mock.patch.object(session, "run_tcl", return_value=TclRunResult(sample)):
+            with self.assertRaisesRegex(VivadoSessionError, "current_design"):
+                session.write_logical_edif_current("out.edn")
+
+    def test_write_logical_edif_current_raises_without_success_record(self) -> None:
+        session = VivadoSession()
+        with mock.patch.object(session, "run_tcl", return_value=TclRunResult("INFO only")):
+            with self.assertRaisesRegex(VivadoSessionError, "success record"):
+                session.write_logical_edif_current("out.edn")
+
+    def test_write_logical_edif_current_does_not_accept_echoed_success_string(self) -> None:
+        session = VivadoSession()
+        echoed_script = (
+            '  puts "FPL26_LOGICAL_EDIF_CURRENT schema_version=1 status=ok '
+            'step=complete edif={out.edn}"'
+        )
+        with mock.patch.object(
+            session,
+            "run_tcl",
+            return_value=TclRunResult(echoed_script),
+        ):
+            with self.assertRaisesRegex(VivadoSessionError, "success record"):
+                session.write_logical_edif_current("out.edn")
+
     def test_resolve_executable_uses_path_lookup(self) -> None:
         with mock.patch(
             "fpl26_agent.sessions.vivado_session.shutil.which",

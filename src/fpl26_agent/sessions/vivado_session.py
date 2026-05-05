@@ -229,6 +229,71 @@ class VivadoSession:
             )
         return result
 
+    def write_logical_edif_current(self, edif_path: str | Path) -> TclRunResult:
+        """Export logical EDIF from the currently loaded Vivado design."""
+
+        edif = Path(edif_path)
+        edif.parent.mkdir(parents=True, exist_ok=True)
+        edif_word = tcl_word(edif)
+        script = "\n".join(
+            [
+                "set fpl26_logical_edif_status ok",
+                "set fpl26_logical_edif_step complete",
+                "set fpl26_logical_edif_message {}",
+                "if {[catch {current_design} fpl26_current_design]} {",
+                "  set fpl26_logical_edif_status error",
+                "  set fpl26_logical_edif_step current_design",
+                "  set fpl26_logical_edif_message $fpl26_current_design",
+                "} elseif {[string length $fpl26_current_design] == 0} {",
+                "  set fpl26_logical_edif_status error",
+                "  set fpl26_logical_edif_step current_design",
+                "  set fpl26_logical_edif_message {no current design}",
+                "}",
+                'if {$fpl26_logical_edif_status eq "ok"} {',
+                f"  if {{[catch {{write_edif -force -security_mode all {edif_word}}} "
+                "fpl26_logical_edif_message]} {",
+                "    set fpl26_logical_edif_status error",
+                "    set fpl26_logical_edif_step write_edif",
+                "  }",
+                "}",
+                'if {$fpl26_logical_edif_status eq "ok"} {',
+                (
+                    "  puts \"FPL26_LOGICAL_EDIF_CURRENT schema_version=1 "
+                    f"status=ok step=complete edif={edif_word}\""
+                ),
+                "} else {",
+                (
+                    "  puts \"FPL26_LOGICAL_EDIF_CURRENT_ERROR schema_version=1 "
+                    "status=error step=$fpl26_logical_edif_step "
+                    "message=[string map {\\n { } \\r { }} $fpl26_logical_edif_message]\""
+                ),
+                "}",
+            ]
+        )
+        result = self.run_tcl(script)
+        output_lines = result.stdout.splitlines()
+        error_line = next(
+            (
+                line
+                for line in output_lines
+                if line.startswith("FPL26_LOGICAL_EDIF_CURRENT_ERROR")
+            ),
+            None,
+        )
+        if error_line is not None:
+            raise VivadoSessionError(
+                f"Vivado current logical EDIF export failed: {error_line}"
+            )
+        success = any(
+            line.startswith("FPL26_LOGICAL_EDIF_CURRENT schema_version=1 status=ok")
+            for line in output_lines
+        )
+        if not success:
+            raise VivadoSessionError(
+                "Vivado current logical EDIF export did not emit a success record"
+            )
+        return result
+
     def query_contest_clock(self, clock_name: str) -> ContestClockMetrics:
         script = "\n".join(
             [

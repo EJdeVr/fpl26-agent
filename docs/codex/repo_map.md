@@ -19,7 +19,7 @@ This repo map assumes the baseline is **before optimizer runtime coding begins**
 Known/expected baseline state:
 - `AGENTS.md` and the `docs/codex/` memory pack exist.
 - Git has been initialized at the repo root.
-- `docs/codex/phase_briefs/` exists. `P1_baseline_harness.md` is detailed; `P0_windows_setup.md` and most later phase briefs are intentionally skeletal placeholders unless a human approves filling them in.
+- `docs/codex/phase_briefs/` exists. `P1_baseline_harness.md` is detailed; detailed human-authored briefs now cover P1-P5.5 while later phases may still be placeholders until approved.
 - `docs/codex/handoffs/` exists; the pre-runtime baseline was empty, and current intra-phase handoffs now record P1-P5 seam work and review fixes.
 - Phase 0 support files exist under `tools/phase0/`, `docs/setup/`, and `benchmarks/public/`.
 - Public benchmark DCPs from the official contest archive are present outside the repo under `C:\THESIS\fpl26-benchmarks\Input\fpl26_contest_benchmarks\`.
@@ -43,7 +43,7 @@ Known/expected baseline state:
 | `docs/codex/test_inventory.md` | repo memory | P0 | planned present | medium | phase test baseline |
 | `docs/codex/assumptions_ledger.md` | repo memory | P0 | planned present | medium | tracked uncertainty |
 | `docs/codex/open_issues_ledger.md` | repo memory | P0 | planned present | medium | unresolved decisions |
-| `docs/codex/phase_briefs/` | phase scope docs | P0 | planned present | high | P1 detailed; P0/P2-P10 mostly placeholders |
+| `docs/codex/phase_briefs/` | phase scope docs | P0 | planned present | high | P1-P5.5 detailed as phase work reaches them; later placeholders remain human-authored scope controls |
 | `docs/codex/handoffs/` | handoff memos | P0 | directory placeholder | medium | current intra-phase notes live under `docs/codex/handoffs/intra_phase/` |
 | `tools/phase0/` | setup checks | P0 | planned present | low | checks versions, paths, layout, and write permissions |
 | `artifacts/` | generated evidence and run output root | P0 | directory placeholder | medium | tracked via `.gitkeep`; generated contents ignored |
@@ -97,7 +97,7 @@ The table below is the authoritative starting map for planned runtime files. “
 | `src/fpl26_agent/config.py` | config load/validation helpers, including P3 `FeatureExtractionConfig` | P1 | P2, P3 | medium | config | planned present |
 | `src/fpl26_agent/types.py` | shared dataclasses/enums | P1 | P2, P3, P4 | high | schema/DTO | planned present |
 | `src/fpl26_agent/controller.py` | orchestration loop | P1 | P2, P4, P5, P6, P8, P9, P10 | high | multi-boundary | planned present; P4 seam 5 adds deterministic placeholder loop integration through ranking, scratch creation, promotion gate, and durable records |
-| `src/fpl26_agent/sessions/vivado_session.py` | persistent Vivado wrapper | P1 | P4, P5 | high | external-tool | planned present; P4 seam 2 adds bounded logical EDIF export |
+| `src/fpl26_agent/sessions/vivado_session.py` | persistent Vivado wrapper | P1 | P4, P5, P5.5 | high | external-tool | planned present; P5.5 seam 1 adds bounded current-design logical EDIF export while keeping explicit checkpoint open/save literal |
 | `src/fpl26_agent/sessions/rw_worker_client.py` | Python client for RW worker | P2 | P3 | high | Python↔Java | planned present; P3 feature calls require Vivado contest critical-path evidence |
 | `src/fpl26_agent/sessions/llm_client.py` | OpenRouter client wrapper | P9 | P9 | high | external service/schema | planned absent |
 | `src/fpl26_agent/metrics/contest_clock.py` | contest timing and contest critical-path parsers | P1 | P1, P3 | medium | Tcl/Vivado | planned present; P3 exports top contest paths with aligned per-net branch pins for feature extraction |
@@ -129,6 +129,7 @@ The table below is the authoritative starting map for planned runtime files. “
 | `src/fpl26_agent/validation/fast_gate.py` | quick reject gate | P4 | P4 | high | checkpoint/equiv | planned present; P4 seam 3 wraps Vivado fast-gate evidence into stable rejection reasons |
 | `src/fpl26_agent/validation/promotion_gate.py` | final promotion gate | P4 | P5, P6 | high | checkpoint/equiv | planned present; P4 seam 3 centralizes promote/reject/rollback decisions |
 | `src/fpl26_agent/validation/checkpoint_manager.py` | official/scratch ownership | P1 | P2, P4 | high | filesystem/tools | planned present |
+| `src/fpl26_agent/validation/checkpoint_lifecycle.py` | P5.5 generation and engine-state coordinator above checkpoint manager and tool sessions | P5.5 | P5.5, P6, P7 | high | checkpoint/tools | planned present; P5.5 seam 1 primitive only, controller integration deferred to seam 2 |
 | `src/fpl26_agent/validation/equivalence.py` | equivalence subsystem | P1 | P4, P5, P6, P7 | high | schema/validation | planned present; P4 seam 2 exact logical-hash engine |
 | `src/fpl26_agent/history/action_history.py` | action-memory store | P8 | P8 | medium | no | planned absent |
 | `src/fpl26_agent/history/candidate_store.py` | candidate/result artifact store | P4 | P5, P6, P8 | medium | no | planned present; P4 candidate/equivalence JSON plus P5 append-only recipe provenance artifacts |
@@ -166,6 +167,7 @@ These files should be treated as review-trigger files once they exist:
 - `src/fpl26_agent/sessions/vivado_session.py`
 - `src/fpl26_agent/sessions/rw_worker_client.py`
 - `src/fpl26_agent/validation/checkpoint_manager.py`
+- `src/fpl26_agent/validation/checkpoint_lifecycle.py`
 - `src/fpl26_agent/validation/equivalence.py`
 - `src/fpl26_agent/validation/promotion_gate.py`
 - `src/fpl26_agent/types.py`

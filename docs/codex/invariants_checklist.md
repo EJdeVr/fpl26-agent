@@ -22,12 +22,13 @@ If a candidate implementation conflicts with this file, the implementation is wr
 ## B. Warm-session and checkpoint invariants
 - [ ] Vivado and RapidWright are designed to stay warm during the run.
 - [ ] Cold restarts are fallback paths, not the normal control path.
-- [ ] `official_output.dcp` is the authoritative best legal checkpoint on disk.
-- [ ] Each iteration starts from `scratch_<iteration>.dcp` cloned from `official_output.dcp`.
-- [ ] RapidWright edits only scratch.
-- [ ] Vivado repairs and validates only scratch.
-- [ ] Rejection reloads both engines from `official_output.dcp`.
-- [ ] Promotion overwrites `official_output.dcp` and reloads both engines from the promoted checkpoint.
+- [ ] `official_output.dcp` is the durable authoritative best legal checkpoint on disk.
+- [ ] Tool sessions may remain loaded on a byte-proven working best or saved candidate for the current best generation; they do not have to be loaded from the `official_output.dcp` path when lifecycle provenance proves the state.
+- [ ] Low-level `VivadoSession.open_checkpoint(...)` and `RWWorkerClient.reload_from(...)` remain literal explicit-load methods; any load skipping belongs only in the higher-level lifecycle coordinator.
+- [ ] Feature extraction and action selection require every engine used by the selected contract to be on clean best for the current generation.
+- [ ] Candidates are saved to explicit candidate/scratch DCP paths before promotion or evidence persistence.
+- [ ] Rejection reloads every dirty or stale required engine before another action can be selected.
+- [ ] Promotion overwrites `official_output.dcp` immediately, verifies the promoted file identity, and reloads only engines that missed the promoted mutation or are stale.
 - [ ] No engine is allowed to continue from a rejected scratch checkpoint.
 
 ## C. Measurement and signoff invariants
