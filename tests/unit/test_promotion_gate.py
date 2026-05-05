@@ -29,7 +29,10 @@ from fpl26_agent.validation.checkpoint_lifecycle import (
     EngineName,
 )
 from fpl26_agent.validation.fast_gate import ROUTE_NOT_CLEAN
-from fpl26_agent.validation.equivalence import OfficialLogicalFingerprintCache
+from fpl26_agent.validation.equivalence import (
+    OfficialLogicalFingerprintCache,
+    build_logical_fingerprint,
+)
 from fpl26_agent.validation.promotion_gate import (
     EQUIVALENCE_ARTIFACT_MISSING,
     EQUIVALENCE_FAILED,
@@ -184,9 +187,66 @@ class PromotionGateTests(unittest.TestCase):
             vivado_session=session,
             rw_worker=rw_worker,
         )
+        cache = OfficialLogicalFingerprintCache()
+        cache.store(
+            identity=fingerprint_checkpoint(self.official),
+            fingerprint=build_logical_fingerprint(
+                vivado_session=session,
+                checkpoint_path=self.official,
+                artifact_dir=self.artifact_root / "equivalence" / "bench" / "run-001",
+                label="generation_0000_current_best_before",
+            ),
+        )
         candidate_id = "candidate-loaded-physopt"
         lifecycle.mark_vivado_dirty(candidate_id=candidate_id, reason="physopt")
         scratch = self.manager.scratch_path(24).resolve()
+        scratch.parent.mkdir(parents=True, exist_ok=True)
+        scratch.write_text("candidate", encoding="utf-8")
+        lifecycle.record_saved_candidate(
+            candidate_id=candidate_id,
+            candidate_path=scratch,
+            source_engine=EngineName.VIVADO,
+            output_source=CandidateOutputSource.VIVADO_CURRENT,
+        )
+
+        gate_result = run_promotion_gate(
+            request=self._request(scratch, candidate_id=candidate_id),
+            vivado_session=session,
+            checkpoint_manager=self.manager,
+            rw_worker=rw_worker,
+            official_fingerprint_cache=cache,
+            checkpoint_lifecycle=lifecycle,
+        )
+        result = gate_result.candidate_result
+
+        self.assertEqual(result.outcome, CandidateOutcome.PROMOTED)
+        self.assertEqual(self.official.read_text(encoding="utf-8"), "candidate")
+        self.assertEqual(session.opened, [lifecycle.working_best_path(0)])
+        self.assertEqual(
+            rw_worker.reloaded,
+            [lifecycle.working_best_path(0), self.official.resolve()],
+        )
+        self.assertEqual([call[0] for call in session.logical_edif_exports], [self.official.resolve()])
+        self.assertEqual(len(session.current_logical_edif_exports), 1)
+
+    def test_loaded_vivado_candidate_without_before_cache_rejects_fail_closed(self) -> None:
+        lifecycle = CheckpointLifecycle(checkpoint_manager=self.manager)
+        session = CurrentClobberingPromotionSession(
+            fast_gate=_fast_gate(),
+            contest_after=_metrics(wns=-0.10, fmax=243.902439),
+            logical_content={
+                self.official.resolve(): "same_logical_netlist",
+            },
+            current_logical_content="different_candidate_logical_netlist",
+        )
+        rw_worker = FakeRwWorker()
+        lifecycle.load_initial_working_best(
+            vivado_session=session,
+            rw_worker=rw_worker,
+        )
+        candidate_id = "candidate-loaded-no-cache"
+        lifecycle.mark_vivado_dirty(candidate_id=candidate_id, reason="physopt")
+        scratch = self.manager.scratch_path(25).resolve()
         scratch.parent.mkdir(parents=True, exist_ok=True)
         scratch.write_text("candidate", encoding="utf-8")
         lifecycle.record_saved_candidate(
@@ -205,15 +265,79 @@ class PromotionGateTests(unittest.TestCase):
         )
         result = gate_result.candidate_result
 
-        self.assertEqual(result.outcome, CandidateOutcome.PROMOTED)
-        self.assertEqual(self.official.read_text(encoding="utf-8"), "candidate")
-        self.assertEqual(session.opened, [lifecycle.working_best_path(0)])
+        self.assertEqual(result.outcome, CandidateOutcome.REJECTED)
+        self.assertEqual(result.rejection_reason, EQUIVALENCE_FAILED)
+        self.assertFalse(gate_result.equivalence_result.ok)
+        self.assertEqual(self.official.read_text(encoding="utf-8"), "input")
+        self.assertFalse(scratch.exists())
+        self.assertEqual(session.logical_edif_exports, [])
+        self.assertEqual(session.current_logical_edif_exports, [])
+        self.assertEqual(session.opened, [lifecycle.working_best_path(0), lifecycle.working_best_path(0)])
+        self.assertEqual(rw_worker.reloaded, [lifecycle.working_best_path(0)])
+
+    def test_loaded_candidate_promotion_rw_restore_failure_raises_without_result(self) -> None:
+        lifecycle = CheckpointLifecycle(checkpoint_manager=self.manager)
+        session = FakePromotionSession(
+            fast_gate=_fast_gate(),
+            contest_after=_metrics(wns=-0.10, fmax=243.902439),
+            logical_content={
+                self.official.resolve(): "same_logical_netlist",
+            },
+            current_logical_content="same_logical_netlist",
+        )
+        rw_worker = FailAfterFirstReloadRwWorker()
+        lifecycle.load_initial_working_best(
+            vivado_session=session,
+            rw_worker=rw_worker,
+        )
+        cache = OfficialLogicalFingerprintCache()
+        cache.store(
+            identity=fingerprint_checkpoint(self.official),
+            fingerprint=build_logical_fingerprint(
+                vivado_session=session,
+                checkpoint_path=self.official,
+                artifact_dir=self.artifact_root / "equivalence" / "bench" / "run-001",
+                label="generation_0000_current_best_before",
+            ),
+        )
+        candidate_id = "candidate-loaded-rw-fails"
+        lifecycle.mark_vivado_dirty(candidate_id=candidate_id, reason="physopt")
+        scratch = self.manager.scratch_path(26).resolve()
+        scratch.parent.mkdir(parents=True, exist_ok=True)
+        scratch.write_text("candidate", encoding="utf-8")
+        lifecycle.record_saved_candidate(
+            candidate_id=candidate_id,
+            candidate_path=scratch,
+            source_engine=EngineName.VIVADO,
+            output_source=CandidateOutputSource.VIVADO_CURRENT,
+        )
+
+        with self.assertRaisesRegex(RejectionCleanupError, "cleanup failed"):
+            run_promotion_gate(
+                request=self._request(scratch, candidate_id=candidate_id),
+                vivado_session=session,
+                checkpoint_manager=self.manager,
+                rw_worker=rw_worker,
+                candidate_store=CandidateStore(
+                    self.artifact_root,
+                    benchmark_id="bench",
+                    run_id="run-001",
+                ),
+                official_fingerprint_cache=cache,
+                checkpoint_lifecycle=lifecycle,
+            )
+
+        self.assertEqual(self.official.read_text(encoding="utf-8"), "input")
+        self.assertFalse(scratch.exists())
+        self.assertEqual(_candidate_records(self.artifact_root), [])
         self.assertEqual(
             rw_worker.reloaded,
-            [lifecycle.working_best_path(0), self.official.resolve()],
+            [
+                lifecycle.working_best_path(0),
+                self.official.resolve(),
+                lifecycle.working_best_path(0),
+            ],
         )
-        self.assertEqual([call[0] for call in session.logical_edif_exports], [self.official.resolve()])
-        self.assertEqual(len(session.current_logical_edif_exports), 1)
 
     def test_official_cache_survives_equivalence_rejection_after_rollback(self) -> None:
         scratch_one = self.manager.create_scratch(15)
@@ -710,6 +834,17 @@ class FakePromotionSession:
         return object()
 
 
+class CurrentClobberingPromotionSession(FakePromotionSession):
+    def write_logical_edif(self, checkpoint_path: str | Path, edif_path: str | Path) -> object:
+        result = super().write_logical_edif(checkpoint_path, edif_path)
+        checkpoint = Path(checkpoint_path).resolve()
+        self.current_logical_content = self.logical_content.get(
+            checkpoint,
+            "same_logical_netlist",
+        )
+        return result
+
+
 class FakeRwWorker:
     def __init__(self) -> None:
         self.reloaded: list[Path] = []
@@ -745,6 +880,15 @@ class FailThenRecoverRwWorker(FakeRwWorker):
 
     def reload_from(self, dcp_path: str | Path):
         if len(self.reloaded) < self.fail_count:
+            path = Path(dcp_path).resolve()
+            self.reloaded.append(path)
+            raise RuntimeError("rw reload failed")
+        return super().reload_from(dcp_path)
+
+
+class FailAfterFirstReloadRwWorker(FakeRwWorker):
+    def reload_from(self, dcp_path: str | Path):
+        if self.reloaded:
             path = Path(dcp_path).resolve()
             self.reloaded.append(path)
             raise RuntimeError("rw reload failed")

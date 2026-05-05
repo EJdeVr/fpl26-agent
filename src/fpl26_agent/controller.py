@@ -584,27 +584,6 @@ def _measure_loaded_best(
     )
 
 
-def _measure_current_snapshot(
-    *,
-    manager: CheckpointManager,
-    initialization: CheckpointProvenance,
-    input_dcp: str | Path,
-    contest_clock: str,
-    config: AgentConfig,
-    session,
-    rw_worker,
-) -> FeatureSnapshot:
-    return _measure_baseline(
-        manager=manager,
-        initialization=initialization,
-        input_dcp=input_dcp,
-        contest_clock=contest_clock,
-        config=config,
-        session=session,
-        rw_worker=rw_worker,
-    ).feature_snapshot
-
-
 def _ensure_current_best_logical_fingerprint_cache(
     *,
     official_fingerprint_cache: OfficialLogicalFingerprintCache,

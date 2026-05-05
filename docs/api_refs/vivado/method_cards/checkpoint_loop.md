@@ -52,12 +52,13 @@ This is the baseline wrapper pattern for the optimizer's Vivado side. RapidWrigh
 - Optional promoted best DCP on disk
 
 ## Machine-readable parsing notes
-- Log absolute DCP paths, command success/failure, and the name returned by `current_design`.
+- Log absolute DCP paths, command success/failure, and the name returned by `current_design`. Project wrappers encode status-record values through Tcl helper code; do not interpolate raw path or message text inside double-quoted `puts` strings.
 - After reload, reacquire all Tcl objects instead of reusing stale handles.
 - For current-design EDIF export wrappers, emit a distinct success/error record and do not call `open_checkpoint`; lifecycle provenance must prove the current design identity before the wrapper is used.
 
 ## Failure modes
 - DCP path does not exist or is unreadable.
+- A currently open design cannot be closed; checked wrappers must emit an open-checkpoint error with `step=close_design` and fail closed before opening the requested path.
 - `close_design`/`open_checkpoint` invalidates all previously captured object handles.
 - Temporary constraints remain active if the wrapper fails to reload a clean checkpoint.
 - Current-design EDIF export can fail when no design is open; this is not permission to infer a candidate identity from a file path.
@@ -70,7 +71,9 @@ This is the baseline wrapper pattern for the optimizer's Vivado side. RapidWrigh
 ```tcl
 proc reopen_checkpoint {dcp_path} {
     if {[string length [current_design]] > 0} {
-        close_design
+        if {[catch {close_design} close_result]} {
+            error "close_design failed before open_checkpoint: $close_result"
+        }
     }
     open_checkpoint $dcp_path
 }

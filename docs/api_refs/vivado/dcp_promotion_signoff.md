@@ -21,7 +21,9 @@ Define the Vivado-side promotion gate that decides whether a candidate can repla
 - `write_checkpoint`
 
 ## Recommended promotion sequence
-1. Open the candidate DCP.
+1. Establish the candidate design in Vivado:
+   - Default path-based flow: open the candidate DCP.
+   - P5.5+ lifecycle-proven flow: if the lifecycle coordinator proves the current Vivado design is the saved candidate for the explicit candidate path and identity, keep the current design resident and do not reopen.
 2. Ensure the original contest clock period is restored.
 3. Run route-status and DRC gate.
 4. Run hold and pulse-width gate.
@@ -55,6 +57,7 @@ Define the Vivado-side promotion gate that decides whether a candidate can repla
 - Broader whole-design timing summaries are useful context, but they are secondary to the contest-clock objective.
 - A candidate that improves generic WNS but hurts the contest clock should be rejected.
 - Promotion should be based on a freshly reopened candidate if there is any doubt about current in-memory state contamination.
+- Loaded-current signoff is allowed only with P5.5+ lifecycle proof that the current Vivado design is the saved candidate. Missing, stale, or incomplete proof must fall back to path-based reopen.
 
 ## Sources
 - AMD UG835, `report_timing_summary`, `report_route_status`, `report_drc`, `report_pulse_width`, `write_checkpoint`

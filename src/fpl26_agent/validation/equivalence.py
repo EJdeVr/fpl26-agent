@@ -313,6 +313,43 @@ def compare_exact_logical_hash(
     cache_metadata: dict[str, object] | None = None
     try:
         after_paths = _fingerprint_artifact_paths(evidence_dir, after_label)
+        if after_checkpoint_is_current_design:
+            if official_fingerprint_cache is None:
+                raise LogicalFingerprintError(
+                    "Current-design after export requires a prebuilt official "
+                    "logical fingerprint cache"
+                )
+            lookup = official_fingerprint_cache.lookup(before_checkpoint)
+            cache_metadata = {
+                "official_fingerprint_cache": {
+                    "enabled": True,
+                    "reused": lookup.reused,
+                    "reason": lookup.reason,
+                    "identity": lookup.identity.to_dict(),
+                }
+            }
+            if lookup.fingerprint is None:
+                raise LogicalFingerprintError(
+                    "Current-design after export requires an existing current-best "
+                    f"logical fingerprint cache hit; got {lookup.reason}"
+                )
+            _remove_existing_fingerprint_artifact_sets(after_paths)
+            before = lookup.fingerprint
+            after = build_current_design_logical_fingerprint(
+                vivado_session=vivado_session,
+                checkpoint_path=after_checkpoint,
+                artifact_dir=evidence_dir,
+                label=after_label,
+            )
+            return _exact_logical_hash_result(
+                before=before,
+                after=after,
+                artifact_path=artifact_path,
+                candidate_id=candidate_id,
+                iteration=iteration,
+                action_id=action_id,
+                cache_metadata=cache_metadata,
+            )
         if official_fingerprint_cache is None:
             _remove_existing_fingerprint_artifact_sets(
                 _fingerprint_artifact_paths(evidence_dir, before_label),
@@ -359,20 +396,12 @@ def compare_exact_logical_hash(
                     identity=lookup.identity,
                     fingerprint=before,
                 )
-        if after_checkpoint_is_current_design:
-            after = build_current_design_logical_fingerprint(
-                vivado_session=vivado_session,
-                checkpoint_path=after_checkpoint,
-                artifact_dir=evidence_dir,
-                label=after_label,
-            )
-        else:
-            after = build_logical_fingerprint(
-                vivado_session=vivado_session,
-                checkpoint_path=after_checkpoint,
-                artifact_dir=evidence_dir,
-                label=after_label,
-            )
+        after = build_logical_fingerprint(
+            vivado_session=vivado_session,
+            checkpoint_path=after_checkpoint,
+            artifact_dir=evidence_dir,
+            label=after_label,
+        )
     except Exception as exc:
         write_json_atomic(
             artifact_path,
@@ -397,6 +426,27 @@ def compare_exact_logical_hash(
             artifact_path=artifact_path,
         )
 
+    return _exact_logical_hash_result(
+        before=before,
+        after=after,
+        artifact_path=artifact_path,
+        candidate_id=candidate_id,
+        iteration=iteration,
+        action_id=action_id,
+        cache_metadata=cache_metadata,
+    )
+
+
+def _exact_logical_hash_result(
+    *,
+    before: LogicalFingerprint,
+    after: LogicalFingerprint,
+    artifact_path: Path,
+    candidate_id: str,
+    iteration: int,
+    action_id: str,
+    cache_metadata: Mapping[str, object] | None,
+) -> EquivalenceResult:
     ok = before.fingerprint == after.fingerprint
     reason = (
         EquivalenceReasonCode.LOGICAL_HASH_MATCH

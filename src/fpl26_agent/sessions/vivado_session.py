@@ -108,21 +108,36 @@ class VivadoSession:
         path_word = tcl_word(path)
         script = "\n".join(
             [
+                _TCL_STATUS_HELPERS,
+                f"set fpl26_checkpoint_path {path_word}",
+                "set fpl26_checkpoint_status ok",
+                "set fpl26_checkpoint_step complete",
                 "set fpl26_checkpoint_message {}",
-                f"if {{[catch {{open_checkpoint {path_word}}} "
+                "if {![catch {current_design} fpl26_current_design] "
+                "&& [string length $fpl26_current_design] > 0} {",
+                "  if {[catch {close_design} fpl26_checkpoint_message]} {",
+                "    set fpl26_checkpoint_status error",
+                "    set fpl26_checkpoint_step close_design",
+                "  }",
+                "}",
+                'if {$fpl26_checkpoint_status eq "ok"} {',
+                f"  if {{[catch {{open_checkpoint {path_word}}} "
                 "fpl26_checkpoint_message]} {",
-                (
-                    "  puts \"FPL26_CHECKPOINT_ERROR schema_version=1 "
-                    "status=error operation=open_checkpoint "
-                    f"path={path_word} "
-                    "message=[string map {\\n { } \\r { }} $fpl26_checkpoint_message]\""
-                ),
+                "    set fpl26_checkpoint_status error",
+                "    set fpl26_checkpoint_step open_checkpoint",
+                "  }",
+                "}",
+                'if {$fpl26_checkpoint_status eq "ok"} {',
+                "  fpl26_put_record FPL26_CHECKPOINT [list "
+                "schema_version 1 status ok operation open_checkpoint "
+                "step complete "
+                "path $fpl26_checkpoint_path]",
                 "} else {",
-                (
-                    "  puts \"FPL26_CHECKPOINT schema_version=1 "
-                    "status=ok operation=open_checkpoint "
-                    f"path={path_word}\""
-                ),
+                "  fpl26_put_record FPL26_CHECKPOINT_ERROR [list "
+                "schema_version 1 status error operation open_checkpoint "
+                "step $fpl26_checkpoint_step "
+                "path $fpl26_checkpoint_path "
+                "message $fpl26_checkpoint_message]",
                 "}",
             ]
         )
@@ -136,21 +151,19 @@ class VivadoSession:
         path_word = tcl_word(path)
         script = "\n".join(
             [
+                _TCL_STATUS_HELPERS,
+                f"set fpl26_checkpoint_path {path_word}",
                 "set fpl26_checkpoint_message {}",
                 f"if {{[catch {{write_checkpoint -force {path_word}}} "
                 "fpl26_checkpoint_message]} {",
-                (
-                    "  puts \"FPL26_CHECKPOINT_ERROR schema_version=1 "
-                    "status=error operation=write_checkpoint "
-                    f"path={path_word} "
-                    "message=[string map {\\n { } \\r { }} $fpl26_checkpoint_message]\""
-                ),
+                "  fpl26_put_record FPL26_CHECKPOINT_ERROR [list "
+                "schema_version 1 status error operation write_checkpoint "
+                "path $fpl26_checkpoint_path "
+                "message $fpl26_checkpoint_message]",
                 "} else {",
-                (
-                    "  puts \"FPL26_CHECKPOINT schema_version=1 "
-                    "status=ok operation=write_checkpoint "
-                    f"path={path_word}\""
-                ),
+                "  fpl26_put_record FPL26_CHECKPOINT [list "
+                "schema_version 1 status ok operation write_checkpoint "
+                "path $fpl26_checkpoint_path]",
                 "}",
             ]
         )
@@ -173,6 +186,9 @@ class VivadoSession:
         edif_word = tcl_word(edif)
         script = "\n".join(
             [
+                _TCL_STATUS_HELPERS,
+                f"set fpl26_logical_edif_checkpoint {checkpoint_word}",
+                f"set fpl26_logical_edif_edif {edif_word}",
                 "set fpl26_logical_edif_status ok",
                 "set fpl26_logical_edif_step complete",
                 "set fpl26_logical_edif_message {}",
@@ -198,16 +214,15 @@ class VivadoSession:
                 "  }",
                 "}",
                 'if {$fpl26_logical_edif_status eq "ok"} {',
-                (
-                    "  puts \"FPL26_LOGICAL_EDIF schema_version=1 "
-                    f"status=ok step=complete checkpoint={checkpoint_word} edif={edif_word}\""
-                ),
+                "  fpl26_put_record FPL26_LOGICAL_EDIF [list "
+                "schema_version 1 status ok step complete "
+                "checkpoint $fpl26_logical_edif_checkpoint "
+                "edif $fpl26_logical_edif_edif]",
                 "} else {",
-                (
-                    "  puts \"FPL26_LOGICAL_EDIF_ERROR schema_version=1 "
-                    "status=error step=$fpl26_logical_edif_step "
-                    "message=[string map {\\n { } \\r { }} $fpl26_logical_edif_message]\""
-                ),
+                "  fpl26_put_record FPL26_LOGICAL_EDIF_ERROR [list "
+                "schema_version 1 status error "
+                "step $fpl26_logical_edif_step "
+                "message $fpl26_logical_edif_message]",
                 "}",
             ]
         )
@@ -237,6 +252,8 @@ class VivadoSession:
         edif_word = tcl_word(edif)
         script = "\n".join(
             [
+                _TCL_STATUS_HELPERS,
+                f"set fpl26_logical_edif_edif {edif_word}",
                 "set fpl26_logical_edif_status ok",
                 "set fpl26_logical_edif_step complete",
                 "set fpl26_logical_edif_message {}",
@@ -257,16 +274,14 @@ class VivadoSession:
                 "  }",
                 "}",
                 'if {$fpl26_logical_edif_status eq "ok"} {',
-                (
-                    "  puts \"FPL26_LOGICAL_EDIF_CURRENT schema_version=1 "
-                    f"status=ok step=complete edif={edif_word}\""
-                ),
+                "  fpl26_put_record FPL26_LOGICAL_EDIF_CURRENT [list "
+                "schema_version 1 status ok step complete "
+                "edif $fpl26_logical_edif_edif]",
                 "} else {",
-                (
-                    "  puts \"FPL26_LOGICAL_EDIF_CURRENT_ERROR schema_version=1 "
-                    "status=error step=$fpl26_logical_edif_step "
-                    "message=[string map {\\n { } \\r { }} $fpl26_logical_edif_message]\""
-                ),
+                "  fpl26_put_record FPL26_LOGICAL_EDIF_CURRENT_ERROR [list "
+                "schema_version 1 status error "
+                "step $fpl26_logical_edif_step "
+                "message $fpl26_logical_edif_message]",
                 "}",
             ]
         )
@@ -462,6 +477,35 @@ class VivadoSession:
             if line.strip() == marker:
                 return "\n".join(lines)
             lines.append(line)
+
+
+_TCL_STATUS_HELPERS = r"""
+proc fpl26_status_value {value} {
+    set output {}
+    foreach char [split $value {}] {
+        scan $char %c code
+        if {
+            ($code >= 48 && $code <= 57)
+            || ($code >= 65 && $code <= 90)
+            || ($code >= 97 && $code <= 122)
+            || $char in {. _ - / :}
+        } {
+            append output $char
+        } else {
+            append output %[format %02X $code]
+        }
+    }
+    return $output
+}
+
+proc fpl26_put_record {record_name fields} {
+    set parts [list $record_name]
+    foreach {key value} $fields {
+        lappend parts [format {%s=%s} $key [fpl26_status_value $value]]
+    }
+    puts [join $parts { }]
+}
+""".strip()
 
 
 def tcl_word(value: str | Path) -> str:

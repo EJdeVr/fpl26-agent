@@ -508,6 +508,7 @@ class CheckpointLifecycle:
         previous_vivado = self._vivado
         previous_rapidwright = self._rapidwright
         previous_candidate = self._current_candidate
+        rw_reload_attempted = False
         copy_checkpoint(official, backup)
         try:
             copy_checkpoint(candidate.path, official)
@@ -549,6 +550,7 @@ class CheckpointLifecycle:
                 )
 
             if candidate.source_engine == EngineName.VIVADO and rw_worker is not None:
+                rw_reload_attempted = True
                 response = rw_worker.reload_from(official)
                 rw_identity = identity_from_rw_response(response.result)
                 if rw_identity != durable_identity:
@@ -579,7 +581,20 @@ class CheckpointLifecycle:
                 self._generation_id = previous_generation
                 self._durable_best = previous_durable
                 self._vivado = previous_vivado
-                self._rapidwright = previous_rapidwright
+                self._rapidwright = (
+                    EngineState(
+                        role=EngineRole.STALE,
+                        generation_id=previous_rapidwright.generation_id,
+                        checkpoint=previous_rapidwright.checkpoint,
+                        restore_checkpoint=(
+                            previous_rapidwright.restore_checkpoint
+                            or previous_rapidwright.checkpoint
+                        ),
+                        reason="promotion_rw_reload_failed",
+                    )
+                    if rw_reload_attempted
+                    else previous_rapidwright
+                )
                 self._current_candidate = previous_candidate
             else:
                 self._generation_id = previous_generation

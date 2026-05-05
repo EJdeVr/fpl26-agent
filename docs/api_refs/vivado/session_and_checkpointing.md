@@ -21,12 +21,14 @@ Keep a persistent Vivado process alive, load routed checkpoints, recover from fa
   - current candidate DCPs under Vivado repair
   - official promoted best DCP
 - P5.5 lifecycle may keep a current design resident after mutation or validation. In that case, logical EDIF evidence can be exported from the current design with `write_edif -force -security_mode all` without reopening a DCP, but only when lifecycle state proves the current design belongs to the saved candidate or clean-best generation.
+- Project checkpoint wrappers should close any existing current design through a checked `close_design` step before literal `open_checkpoint <file.dcp>`. A close failure is a fail-closed open-checkpoint error, not permission to reuse the existing design.
 - If temporary constraints are injected during exploration, write them separately with `write_xdc` or track the exact property mutations so the promoted DCP can be restored cleanly.
 
 ## Persistent session notes
 - The persistent-session part is mostly process management outside Tcl. UG835 documents Tcl-shell and batch usage, but this doc set does not pin exact launcher flags beyond the Tcl commands above.
 - UG894 warns that Vivado object handles do not stay valid across design reloads. Future wrappers should reacquire clocks, nets, cells, and timing paths after every `open_checkpoint` or major design reset.
 - Use Tcl `catch { ... } resultDict` around mutating sequences and log both the failing command and Vivado messages before reloading a clean checkpoint.
+- Machine-readable Tcl status rows must use fixed record names/fields and encoded values; raw paths or messages containing `$`, brackets, quotes, spaces, or backslashes must not be embedded inside double-quoted `puts` strings.
 
 ## Good patterns
 - Baseline load: `open_checkpoint`
@@ -46,6 +48,7 @@ Keep a persistent Vivado process alive, load routed checkpoints, recover from fa
 - Prefer reload over ad hoc undo once routing, placement, or clock constraints have been mutated.
 - Reacquire objects after reload: clocks, cells, nets, pins, timing paths, pblocks.
 - Current-design EDIF export is read-only evidence extraction, but a failed export does not prove the current design is safe; callers should fail closed or fall back to explicit path-based export.
+- Path-based logical EDIF export reopens the requested checkpoint and therefore invalidates any lifecycle proof about a loaded candidate. Loaded-current exact hash must have the current-best/before fingerprint available before mutation, or it must fail closed/fall back before relying on current-design after export.
 
 ## Search handles
 - `open_checkpoint`

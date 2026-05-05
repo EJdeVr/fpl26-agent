@@ -98,6 +98,33 @@ class VivadoSessionTests(unittest.TestCase):
             with self.assertRaisesRegex(VivadoSessionError, "open_checkpoint"):
                 session.open_checkpoint("missing.dcp")
 
+    def test_open_checkpoint_closes_existing_design_before_opening_requested_path(self) -> None:
+        session = VivadoSession()
+        sample = (
+            "FPL26_CHECKPOINT schema_version=1 status=ok "
+            "operation=open_checkpoint step=complete path=design.dcp"
+        )
+        with mock.patch.object(session, "run_tcl", return_value=TclRunResult(sample)) as run:
+            session.open_checkpoint("design.dcp")
+
+        script = run.call_args.args[0]
+        current_index = script.index("current_design")
+        close_index = script.index("close_design")
+        open_index = script.index("catch {open_checkpoint")
+        self.assertLess(current_index, close_index)
+        self.assertLess(close_index, open_index)
+
+    def test_open_checkpoint_raises_on_close_design_error_record(self) -> None:
+        session = VivadoSession()
+        sample = (
+            "FPL26_CHECKPOINT_ERROR schema_version=1 status=error "
+            "operation=open_checkpoint step=close_design path=design.dcp "
+            "message=close_failed"
+        )
+        with mock.patch.object(session, "run_tcl", return_value=TclRunResult(sample)):
+            with self.assertRaisesRegex(VivadoSessionError, "close_design"):
+                session.open_checkpoint("design.dcp")
+
     def test_save_checkpoint_raises_on_error_record(self) -> None:
         session = VivadoSession()
         sample = (
@@ -113,6 +140,74 @@ class VivadoSessionTests(unittest.TestCase):
         with mock.patch.object(session, "run_tcl", return_value=TclRunResult("INFO only")):
             with self.assertRaisesRegex(VivadoSessionError, "success record"):
                 session.open_checkpoint("design.dcp")
+
+    def test_checkpoint_status_records_do_not_embed_untrusted_paths_in_puts_strings(self) -> None:
+        session = VivadoSession()
+        path = 'dir with spaces/$bad [exec whoami] "quoted" \\ tail.dcp'
+        open_sample = (
+            "FPL26_CHECKPOINT schema_version=1 status=ok "
+            "operation=open_checkpoint path=encoded"
+        )
+        with mock.patch.object(session, "run_tcl", return_value=TclRunResult(open_sample)) as run:
+            session.open_checkpoint(path)
+
+        open_script = run.call_args.args[0]
+        save_sample = (
+            "FPL26_CHECKPOINT schema_version=1 status=ok "
+            "operation=write_checkpoint path=encoded"
+        )
+        with mock.patch.object(session, "run_tcl", return_value=TclRunResult(save_sample)) as run:
+            session.save_checkpoint(path)
+
+        save_script = run.call_args.args[0]
+        for script in (open_script, save_script):
+            self.assertIn("fpl26_status_value", script)
+            self.assertIn("fpl26_put_record FPL26_CHECKPOINT", script)
+            self.assertNotIn('puts "FPL26_CHECKPOINT', script)
+            self.assertNotIn("string map", script)
+            for line in script.splitlines():
+                if line.lstrip().startswith("puts "):
+                    self.assertNotIn(path, line)
+
+    def test_logical_edif_status_records_do_not_embed_untrusted_paths_in_puts_strings(self) -> None:
+        session = VivadoSession()
+        checkpoint = 'input $bad [exec whoami] "quoted".dcp'
+        edif = 'out $bad [exec whoami] "quoted".edn'
+        sample = (
+            "FPL26_LOGICAL_EDIF schema_version=1 status=ok "
+            "step=complete checkpoint=encoded edif=encoded"
+        )
+        with mock.patch.object(session, "run_tcl", return_value=TclRunResult(sample)) as run:
+            session.write_logical_edif(checkpoint, edif)
+
+        script = run.call_args.args[0]
+        self.assertIn("fpl26_status_value", script)
+        self.assertIn("fpl26_put_record FPL26_LOGICAL_EDIF", script)
+        self.assertNotIn('puts "FPL26_LOGICAL_EDIF', script)
+        self.assertNotIn("string map", script)
+        for line in script.splitlines():
+            if line.lstrip().startswith("puts "):
+                self.assertNotIn(checkpoint, line)
+                self.assertNotIn(edif, line)
+
+    def test_current_edif_status_records_do_not_embed_untrusted_paths_in_puts_strings(self) -> None:
+        session = VivadoSession()
+        edif = 'out $bad [exec whoami] "quoted".edn'
+        sample = (
+            "FPL26_LOGICAL_EDIF_CURRENT schema_version=1 status=ok "
+            "step=complete edif=encoded"
+        )
+        with mock.patch.object(session, "run_tcl", return_value=TclRunResult(sample)) as run:
+            session.write_logical_edif_current(edif)
+
+        script = run.call_args.args[0]
+        self.assertIn("fpl26_status_value", script)
+        self.assertIn("fpl26_put_record FPL26_LOGICAL_EDIF_CURRENT", script)
+        self.assertNotIn('puts "FPL26_LOGICAL_EDIF_CURRENT', script)
+        self.assertNotIn("string map", script)
+        for line in script.splitlines():
+            if line.lstrip().startswith("puts "):
+                self.assertNotIn(edif, line)
 
     def test_physopt_preset_sources_helper_and_uses_explicit_timeout(self) -> None:
         session = VivadoSession()

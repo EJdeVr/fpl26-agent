@@ -73,6 +73,11 @@ class Phase5PhysoptControllerTests(unittest.TestCase):
         self.assertEqual(rw_worker.reloaded, [working])
         self.assertEqual(session.logical_edif_exports, [])
         self.assertEqual(len(session.current_logical_edif_exports), 1)
+        self.assertEqual(session.current_logical_edif_contents, ["input"])
+        self.assertLess(
+            session.events.index("write_logical_edif_current:input"),
+            session.events.index("physopt:physopt.runtime"),
+        )
 
         provenance_files = list(result.run_artifact_dir.glob("*.recipe_provenance.json"))
         self.assertEqual(len(provenance_files), 1)
@@ -117,6 +122,11 @@ class Phase5PhysoptControllerTests(unittest.TestCase):
         )
         self.assertEqual(session.logical_edif_exports, [])
         self.assertEqual(len(session.current_logical_edif_exports), 2)
+        self.assertEqual(session.current_logical_edif_contents[0], "input")
+        self.assertLess(
+            session.events.index("write_logical_edif_current:input"),
+            session.events.index("physopt:physopt.runtime"),
+        )
         self.assertTrue(list(result.equivalence_artifact_dir.glob("*.equivalence.json")))
 
     def test_failed_physopt_scope_does_not_block_different_physopt_preset(self) -> None:
@@ -247,6 +257,8 @@ class Phase5FakeSession:
         self.physopt_runs: list[tuple[str, str, int]] = []
         self.logical_edif_exports: list[tuple[Path, Path]] = []
         self.current_logical_edif_exports: list[Path] = []
+        self.current_logical_edif_contents: list[str] = []
+        self.events: list[str] = []
         self.current_checkpoint: Path | None = None
         self.current_content = ""
 
@@ -259,6 +271,7 @@ class Phase5FakeSession:
     def open_checkpoint(self, dcp_path: str | Path) -> None:
         path = Path(dcp_path).resolve()
         self.opened.append(path)
+        self.events.append(f"open:{path.name}")
         self.current_checkpoint = path
         self.current_content = path.read_text(encoding="utf-8")
 
@@ -282,12 +295,14 @@ class Phase5FakeSession:
 
     def run_physopt_preset(self, *, preset_name: str, directive: str, timeout_sec: int) -> object:
         self.physopt_runs.append((preset_name, directive, timeout_sec))
+        self.events.append(f"physopt:{preset_name}")
         self.current_preset = preset_name
         self.current_content = f"optimized:{preset_name}"
         return object()
 
     def save_checkpoint(self, dcp_path: str | Path) -> object:
         path = Path(dcp_path).resolve()
+        self.events.append(f"save:{path.name}")
         path.write_text(self.current_content, encoding="utf-8")
         self.current_checkpoint = path
         return object()
@@ -303,6 +318,8 @@ class Phase5FakeSession:
     def write_logical_edif_current(self, edif_path: str | Path) -> object:
         edif = Path(edif_path)
         self.current_logical_edif_exports.append(edif)
+        self.current_logical_edif_contents.append(self.current_content)
+        self.events.append(f"write_logical_edif_current:{self.current_content}")
         edif.parent.mkdir(parents=True, exist_ok=True)
         edif.write_text("(edif same_logical_netlist)\n", encoding="utf-8")
         return object()

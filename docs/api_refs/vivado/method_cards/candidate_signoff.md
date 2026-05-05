@@ -19,7 +19,8 @@ This is the last step before replacing the current best checkpoint.
 ### Inputs
 | Field | Type | Required | Status | Notes |
 | --- | --- | --- | --- | --- |
-| `candidate_dcp` | `path` | yes | verified | Reopen in clean Vivado state before signoff. |
+| `candidate_dcp` | `path` | yes | verified | Default path-based signoff reopens this DCP in a clean Vivado state. P5.5+ may skip the reopen only when lifecycle state proves the current Vivado design is the saved candidate for this path. |
+| `lifecycle_current_candidate_proof` | `state evidence` | no | project-derived | Required for loaded-current signoff. If proof is missing, stale, or incomplete, fall back to reopening `candidate_dcp`. |
 | `contest_clock_name` | `string` | yes | verified | Original scoring clock/period must be restored. |
 | `promoted_dcp_path` | `path` | yes | verified | Written only when all gates pass. |
 
@@ -46,8 +47,9 @@ This is the last step before replacing the current best checkpoint.
 | `write_checkpoint` | `<path>` | `file` | verified | `writes_files` |
 
 ## Input state
-- Candidate DCP reopened in a clean Vivado session state
-- Original contest clock restored
+- Path-based default: candidate DCP reopened in a clean Vivado session state.
+- P5.5+ lifecycle exception: current Vivado design may already be the saved candidate and can be signed off without reopening only when the lifecycle coordinator proves the candidate ID, saved candidate path, checkpoint identity, and engine role.
+- Original contest clock restored.
 
 ## Output
 - Pass/fail decision
@@ -58,13 +60,15 @@ This is the last step before replacing the current best checkpoint.
 - Persist one structured record containing route status, DRC count, hold status, pulse-width status, contest slack, contest Fmax, and final decision.
 
 ## Failure modes
-- Candidate was not reopened from disk before signoff.
+- Candidate was not reopened from disk before path-based signoff.
+- Loaded-current signoff was attempted without lifecycle proof that the current design is the saved candidate.
 - Temporary constraints or clock tightening remain active.
 - Report parse fails or returns inconclusive hold/pulse-width status.
 - Checkpoint write fails after a passing decision.
 
 ## Caveats
-- Reopening the candidate before signoff is safer than signing off a heavily mutated in-memory state.
+- Reopening the candidate before signoff is the safe default.
+- Loaded-current signoff is a P5.5+ optimization, not a general shortcut. If there is any doubt about current in-memory state, reopen the candidate DCP and use the path-based flow.
 - Generic design-wide QoR numbers are secondary to the contest-clock objective.
 
 ## Example Tcl pattern

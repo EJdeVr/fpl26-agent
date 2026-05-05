@@ -59,6 +59,31 @@ class FailingReloadRwWorker(RecordingRwWorker):
         raise RuntimeError("rw reload failed")
 
 
+class FailOnReloadNumberRwWorker(RecordingRwWorker):
+    def __init__(self, *, fail_on: set[int]) -> None:
+        super().__init__()
+        self.fail_on = set(fail_on)
+
+    def reload_from(self, dcp_path: str | Path):
+        if len(self.reloaded) + 1 in self.fail_on:
+            path = Path(dcp_path).resolve()
+            self.reloaded.append(path)
+            raise RuntimeError("rw reload failed")
+        return super().reload_from(dcp_path)
+
+
+class MismatchOnReloadNumberRwWorker(RecordingRwWorker):
+    def __init__(self, *, mismatch_on: set[int]) -> None:
+        super().__init__()
+        self.mismatch_on = set(mismatch_on)
+
+    def reload_from(self, dcp_path: str | Path):
+        response = super().reload_from(dcp_path)
+        if len(self.reloaded) in self.mismatch_on:
+            response.result["byte_count"] += 1
+        return response
+
+
 class CheckpointLifecycleTests(unittest.TestCase):
     def setUp(self) -> None:
         shutil.rmtree(WORK, ignore_errors=True)
@@ -226,7 +251,7 @@ class CheckpointLifecycleTests(unittest.TestCase):
     def test_failed_promotion_reload_restores_official_and_lifecycle_candidate(self) -> None:
         lifecycle = CheckpointLifecycle(checkpoint_manager=self.manager)
         session = RecordingSession()
-        rw_worker = RecordingRwWorker()
+        rw_worker = FailOnReloadNumberRwWorker(fail_on={2})
         lifecycle.load_initial_working_best(vivado_session=session, rw_worker=rw_worker)
         lifecycle.mark_vivado_dirty(candidate_id="candidate-4", reason="physopt")
         candidate = self.manager.scratch_path(4)
@@ -242,16 +267,66 @@ class CheckpointLifecycleTests(unittest.TestCase):
         with self.assertRaisesRegex(CheckpointLifecycleError, "promotion failed"):
             lifecycle.promote_saved_candidate(
                 candidate_id="candidate-4",
-                rw_worker=FailingReloadRwWorker(),
+                rw_worker=rw_worker,
             )
 
         self.assertEqual(self.official.read_text(encoding="utf-8"), "input")
         self.assertEqual(lifecycle.generation_id, 0)
+        self.assertEqual(lifecycle.rapidwright.role, EngineRole.STALE)
         self.assertTrue(lifecycle.current_vivado_candidate_valid(candidate_id="candidate-4"))
         lifecycle.mark_candidate_rejected(candidate_id="candidate-4")
-        lifecycle.restore_after_rejection(vivado_session=session, rw_worker=rw_worker)
+        restore = lifecycle.restore_after_rejection(
+            vivado_session=session,
+            rw_worker=rw_worker,
+        )
         self.assertEqual(session.opened, [lifecycle.working_best_path(0), lifecycle.working_best_path(0)])
-        self.assertEqual(rw_worker.reloaded, [lifecycle.working_best_path(0)])
+        self.assertEqual(
+            rw_worker.reloaded,
+            [
+                lifecycle.working_best_path(0),
+                self.official.resolve(),
+                lifecycle.working_best_path(0),
+            ],
+        )
+        self.assertEqual(
+            restore.reloaded_engines,
+            (EngineName.VIVADO, EngineName.RAPIDWRIGHT),
+        )
+
+    def test_failed_promotion_rw_identity_mismatch_requires_rw_rejection_restore(self) -> None:
+        lifecycle = CheckpointLifecycle(checkpoint_manager=self.manager)
+        session = RecordingSession()
+        rw_worker = MismatchOnReloadNumberRwWorker(mismatch_on={2})
+        lifecycle.load_initial_working_best(vivado_session=session, rw_worker=rw_worker)
+        lifecycle.mark_vivado_dirty(candidate_id="candidate-5", reason="physopt")
+        candidate = self.manager.scratch_path(5)
+        candidate.parent.mkdir(parents=True, exist_ok=True)
+        candidate.write_text("candidate", encoding="utf-8")
+        lifecycle.record_saved_candidate(
+            candidate_id="candidate-5",
+            candidate_path=candidate,
+            source_engine=EngineName.VIVADO,
+            output_source=CandidateOutputSource.VIVADO_CURRENT,
+        )
+
+        with self.assertRaisesRegex(CheckpointLifecycleError, "promotion failed"):
+            lifecycle.promote_saved_candidate(
+                candidate_id="candidate-5",
+                rw_worker=rw_worker,
+            )
+
+        self.assertEqual(self.official.read_text(encoding="utf-8"), "input")
+        self.assertEqual(lifecycle.rapidwright.role, EngineRole.STALE)
+        lifecycle.mark_candidate_rejected(candidate_id="candidate-5")
+        lifecycle.restore_after_rejection(vivado_session=session, rw_worker=rw_worker)
+        self.assertEqual(
+            rw_worker.reloaded,
+            [
+                lifecycle.working_best_path(0),
+                self.official.resolve(),
+                lifecycle.working_best_path(0),
+            ],
+        )
 
     def test_unknown_engine_state_blocks_action_selection(self) -> None:
         lifecycle = CheckpointLifecycle(checkpoint_manager=self.manager)

@@ -25,6 +25,7 @@ from fpl26_agent.validation.equivalence import (
     not_run,
     physical_only_required,
 )
+from fpl26_agent.validation.checkpoint_manager import fingerprint_checkpoint
 
 
 class FakeVivadoEdifSession:
@@ -59,6 +60,16 @@ class FakeVivadoEdifSession:
         destination = Path(edif_path)
         self.current_calls.append(destination)
         destination.write_text(self.current_edif, encoding="utf-8", newline="\n")
+
+
+class CurrentClobberingVivadoEdifSession(FakeVivadoEdifSession):
+    def write_logical_edif(
+        self,
+        checkpoint_path: str | Path,
+        edif_path: str | Path,
+    ) -> None:
+        super().write_logical_edif(checkpoint_path, edif_path)
+        self.current_edif = self.edif_by_checkpoint[str(Path(checkpoint_path))]
 
 
 class FailingVivadoEdifSession:
@@ -245,6 +256,21 @@ class LogicalFingerprintTests(unittest.TestCase):
             root = Path(tmp)
             before = root / "official_output.dcp"
             after = root / "scratch_1.dcp"
+            before.write_text("official-bytes", encoding="utf-8")
+            after.write_text("candidate-bytes", encoding="utf-8")
+            prebuild_session = FakeVivadoEdifSession(
+                {str(before): "(edif top (cell U0))"}
+            )
+            cache = OfficialLogicalFingerprintCache()
+            cache.store(
+                identity=fingerprint_checkpoint(before),
+                fingerprint=build_logical_fingerprint(
+                    vivado_session=prebuild_session,
+                    checkpoint_path=before,
+                    artifact_dir=root / "equivalence",
+                    label="generation_0000_current_best_before",
+                ),
+            )
             session = FakeVivadoEdifSession(
                 {
                     str(before): "(edif top (cell U0))",
@@ -261,14 +287,98 @@ class LogicalFingerprintTests(unittest.TestCase):
                 candidate_id="candidate-0009",
                 iteration=9,
                 action_id="physopt.runtime",
+                official_fingerprint_cache=cache,
                 after_checkpoint_is_current_design=True,
             )
 
             self.assertTrue(result.ok)
-            self.assertEqual([call[0] for call in session.calls], [before])
+            self.assertEqual(session.calls, [])
             self.assertEqual(len(session.current_calls), 1)
             payload = json.loads(Path(result.artifact_path or "").read_text(encoding="utf-8"))
             self.assertEqual(Path(payload["after"]["checkpoint_path"]), after)
+
+    def test_current_design_after_export_fails_closed_without_prebuilt_before_cache(self) -> None:
+        with repo_temp_dir() as tmp:
+            root = Path(tmp)
+            before = root / "official_output.dcp"
+            after = root / "scratch_1.dcp"
+            before.write_text("official-bytes", encoding="utf-8")
+            after.write_text("candidate-bytes", encoding="utf-8")
+            session = CurrentClobberingVivadoEdifSession(
+                {
+                    str(before): "(edif top (cell ORIGINAL))",
+                    str(after): "(edif top (cell CANDIDATE))",
+                },
+                current_edif="(edif top (cell CANDIDATE))",
+            )
+
+            result = compare_exact_logical_hash(
+                vivado_session=session,
+                before_checkpoint=before,
+                after_checkpoint=after,
+                artifact_dir=root / "equivalence",
+                candidate_id="candidate-0010",
+                iteration=10,
+                action_id="physopt.runtime",
+                after_checkpoint_is_current_design=True,
+            )
+
+            self.assertFalse(result.ok)
+            self.assertEqual(
+                result.failure_reason_code,
+                EquivalenceReasonCode.LOGICAL_FINGERPRINT_FAILED,
+            )
+            self.assertEqual(session.calls, [])
+            self.assertEqual(session.current_calls, [])
+
+    def test_current_design_after_export_fails_closed_on_stale_before_cache(self) -> None:
+        with repo_temp_dir() as tmp:
+            root = Path(tmp)
+            before = root / "official_output.dcp"
+            after = root / "scratch_1.dcp"
+            before.write_text("official-v1", encoding="utf-8")
+            after.write_text("candidate-bytes", encoding="utf-8")
+            cache = OfficialLogicalFingerprintCache()
+            prebuild_session = FakeVivadoEdifSession(
+                {str(before): "(edif top (cell ORIGINAL))"}
+            )
+            cache.store(
+                identity=fingerprint_checkpoint(before),
+                fingerprint=build_logical_fingerprint(
+                    vivado_session=prebuild_session,
+                    checkpoint_path=before,
+                    artifact_dir=root / "equivalence",
+                    label="generation_0000_current_best_before",
+                ),
+            )
+            before.write_text("official-v2", encoding="utf-8")
+            session = CurrentClobberingVivadoEdifSession(
+                {
+                    str(before): "(edif top (cell UPDATED))",
+                    str(after): "(edif top (cell CANDIDATE))",
+                },
+                current_edif="(edif top (cell CANDIDATE))",
+            )
+
+            result = compare_exact_logical_hash(
+                vivado_session=session,
+                before_checkpoint=before,
+                after_checkpoint=after,
+                artifact_dir=root / "equivalence",
+                candidate_id="candidate-0011",
+                iteration=11,
+                action_id="physopt.runtime",
+                official_fingerprint_cache=cache,
+                after_checkpoint_is_current_design=True,
+            )
+
+            self.assertFalse(result.ok)
+            self.assertEqual(
+                result.failure_reason_code,
+                EquivalenceReasonCode.LOGICAL_FINGERPRINT_FAILED,
+            )
+            self.assertEqual(session.calls, [])
+            self.assertEqual(session.current_calls, [])
 
     def test_official_logical_fingerprint_cache_reuses_unchanged_official(self) -> None:
         with repo_temp_dir() as tmp:
