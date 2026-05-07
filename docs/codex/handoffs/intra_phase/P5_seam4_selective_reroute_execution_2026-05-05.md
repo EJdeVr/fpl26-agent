@@ -1,5 +1,7 @@
 # P5 seam 4 selective reroute execution and controller integration
 
+Historical note: the boundary decision that selective reroute remained Vivado-only is superseded by `P5_selective_reroute_hybrid_reimplementation_QA_fixes_2026-05-05.md`. Current P5 selective reroute is hybrid: Vivado extracts timing evidence, RapidWright validates and performs local route damage, and Vivado repairs/signs off.
+
 ## Scope completed
 - Added `SelectiveRerouteRecipe.execute(...)` for `reroute.hot_branch` and `reroute.shared_subpath`.
 - Marked both selective-reroute actions `IMPLEMENTED` in the P5 catalog while keeping later action families blocked.
@@ -26,7 +28,7 @@
 - `docs/codex/handoffs/intra_phase/P5_seam4_selective_reroute_execution_2026-05-05.md`
 
 ## Boundary decisions
-- Selective reroute remains Vivado-only and physical-only in P5; no Java edit service, topology-changing certificate, P8 history/bandit logic, or future recipe family was introduced.
+- Historical for this handoff: selective reroute was still Vivado-only. Current P5 selective reroute uses the Java edit service for bounded local route damage, while remaining physical-only with exact logical-hash equivalence. No topology-changing certificate, P8 history/bandit logic, or future recipe family was introduced.
 - Mutated reroute provenance still requires concrete net or pin scope. Failed planning/tool provenance may carry empty scope arrays with a stable failure reason so fail-closed attempts can be recorded before cleanup.
 - The controller queries fresh structured contest critical paths for reroute attempt-key planning and passes the same evidence into the recipe execution request.
 

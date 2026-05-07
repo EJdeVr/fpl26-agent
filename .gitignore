@@ -8,6 +8,7 @@ pytest-cache-files-*/
 .venv/
 venv/
 tests/unit/_tmp_*/
+tests/unit/work/
 tests/integration/work/*
 !tests/integration/work/.gitkeep
 tools/phase4/_work/

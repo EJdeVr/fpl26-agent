@@ -34,13 +34,12 @@ proc fpl26_physopt_glob_escape {value} {
     return [string map {\\ \\\\ * \\* ? \\? [ \\[ ] \\]} [format "%s" $value]]
 }
 
-proc fpl26_physopt_filter_exact_names {objects requested_name exact_var} {
-    upvar 1 $exact_var exact_objects
-    set exact_objects [list]
-    foreach object $objects {
-        set object_name [get_property NAME $object]
-        if {$object_name eq $requested_name} {
-            lappend exact_objects $object
+proc fpl26_physopt_filter_exact_path_groups {path_groups requested_name exact_var} {
+    upvar 1 $exact_var exact_path_groups
+    set exact_path_groups [list]
+    foreach path_group $path_groups {
+        if {$path_group eq $requested_name} {
+            lappend exact_path_groups $path_group
         }
     }
 }
@@ -56,19 +55,23 @@ proc fpl26_physopt_resolve_path_group {path_group resolved_var reason_var messag
         return 0
     }
     set lookup_name [fpl26_physopt_glob_escape $path_group]
-    set objects [get_path_groups -quiet $lookup_name]
-    fpl26_physopt_filter_exact_names $objects $path_group exact_objects
-    if {[llength $exact_objects] == 0} {
+    if {[catch {get_path_groups -quiet $lookup_name} path_group_matches]} {
+        set error_reason path_group_lookup_failed
+        set error_message $path_group_matches
+        return 0
+    }
+    fpl26_physopt_filter_exact_path_groups $path_group_matches $path_group exact_path_groups
+    if {[llength $exact_path_groups] == 0} {
         set error_reason unresolved_path_group_exact
-        set error_message [format "path group exact-name resolves to 0 objects from %d candidates: %s" [llength $objects] $path_group]
+        set error_message [format "path group exact-name resolves to 0 entries from %d candidates: %s" [llength $path_group_matches] $path_group]
         return 0
     }
-    if {[llength $exact_objects] != 1} {
+    if {[llength $exact_path_groups] != 1} {
         set error_reason ambiguous_path_group_exact
-        set error_message [format "path group exact-name resolves to %d objects from %d candidates: %s" [llength $exact_objects] [llength $objects] $path_group]
+        set error_message [format "path group exact-name resolves to %d entries from %d candidates: %s" [llength $exact_path_groups] [llength $path_group_matches] $path_group]
         return 0
     }
-    set resolved_path_group $exact_objects
+    set resolved_path_group [lindex $exact_path_groups 0]
     return 1
 }
 

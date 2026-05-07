@@ -71,6 +71,26 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("Vivado contest critical-path evidence is required", timing_source)
         self.assertIn("vivado_contest_paths", timing_source)
 
+    def test_selective_reroute_rejects_zero_disturbance_before_candidate_write(self) -> None:
+        edit_source = (
+            REPO_ROOT
+            / "java"
+            / "rw_worker"
+            / "src"
+            / "main"
+            / "java"
+            / "com"
+            / "fpl26"
+            / "rw"
+            / "EditService.java"
+        ).read_text(encoding="utf-8")
+
+        zero_disturbance_check = edit_source.index("if (disturbedPips == 0)")
+        candidate_write = edit_source.index(
+            "DcpStore.CheckpointState candidateState = store.writeCurrent(candidateDcp)"
+        )
+        self.assertLess(zero_disturbance_check, candidate_write)
+
     def test_detour_source_uses_contest_node_chain_formula(self) -> None:
         timing_source = (
             REPO_ROOT

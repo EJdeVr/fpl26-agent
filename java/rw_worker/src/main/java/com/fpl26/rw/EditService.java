@@ -52,7 +52,25 @@ public final class EditService {
             return error("rw_route_localization_failed", "unsupported repair_mode: " + requestedRepairMode);
         }
 
-        Design design = store.requireCurrentDesign();
+        CheckpointIdentityRequest sourceIdentity;
+        try {
+            sourceIdentity = CheckpointIdentityRequest.fromJson(sourceIdentityJson);
+        } catch (IllegalArgumentException exc) {
+            return error(
+                "rapidwright_checkpoint_identity_mismatch",
+                "invalid source_checkpoint_identity: " + exc.getMessage()
+            );
+        }
+        Design design;
+        try {
+            design = store.requireCurrentForIdentity(
+                sourceIdentity.path,
+                sourceIdentity.byteCount,
+                sourceIdentity.sha256
+            );
+        } catch (IllegalArgumentException exc) {
+            return error("rapidwright_checkpoint_identity_mismatch", exc.getMessage());
+        }
         List<ResolvedBranch> branches = new ArrayList<>();
         int pipCountBefore = 0;
         for (String branchJson : branchObjects) {
@@ -62,6 +80,15 @@ public final class EditService {
             }
             branches.add(branch);
             pipCountBefore += branch.pipCountBefore;
+        }
+        if (
+            requestedRepairMode.equals("targeted_pins_auto_delay")
+                && !allBranchesHaveSinkPins(branches)
+        ) {
+            return error(
+                "unresolved_reroute_scope",
+                "targeted_pins_auto_delay requires RapidWright-resolved sink pins"
+            );
         }
 
         for (ResolvedBranch branch : branches) {
@@ -78,7 +105,6 @@ public final class EditService {
             }
         }
 
-        DcpStore.CheckpointState candidateState = store.writeCurrent(candidateDcp);
         List<String> repairNets = uniqueNetNames(branches);
         String repairMode = repairModeForResolvedBranches(requestedRepairMode, branches);
         String repairPinsJson = "[]";
@@ -97,6 +123,7 @@ public final class EditService {
             return error("site_local_reroute_scope", "selected route scope did not remove inter-site PIPs");
         }
 
+        DcpStore.CheckpointState candidateState = store.writeCurrent(candidateDcp);
         return "\"status\":\"ok\""
             + ",\"candidate_dcp_path\":\"" + JsonSupport.escape(candidateDcp.toString()) + "\""
             + ",\"resolved_scope\":{"
@@ -330,7 +357,7 @@ public final class EditService {
         if (requestedRepairMode.equals("targeted_nets_delay")) {
             return "targeted_nets_delay";
         }
-        if (requestedRepairMode.equals("targeted_pins_auto_delay") || allBranchesHaveSinkPins(branches)) {
+        if (requestedRepairMode.equals("targeted_pins_auto_delay")) {
             return "targeted_pins_auto_delay";
         }
         return "targeted_nets_delay";
@@ -394,6 +421,35 @@ public final class EditService {
         return "\"status\":\"error\""
             + ",\"rejection_reason\":\"" + JsonSupport.escape(reason) + "\""
             + ",\"message\":\"" + JsonSupport.escape(message) + "\"";
+    }
+
+    private static final class CheckpointIdentityRequest {
+        private final Path path;
+        private final long byteCount;
+        private final String sha256;
+
+        private CheckpointIdentityRequest(Path path, long byteCount, String sha256) {
+            this.path = path;
+            this.byteCount = byteCount;
+            this.sha256 = sha256;
+        }
+
+        private static CheckpointIdentityRequest fromJson(String json) {
+            String pathValue = JsonSupport.requiredStringField(json, "path");
+            long byteCount = JsonSupport.requiredLongField(json, "byte_count");
+            if (byteCount < 0) {
+                throw new IllegalArgumentException("byte_count must be non-negative");
+            }
+            String sha256 = JsonSupport.requiredStringField(json, "sha256");
+            if (!sha256.matches("[0-9a-fA-F]{64}")) {
+                throw new IllegalArgumentException("sha256 must be a 64-character hex string");
+            }
+            return new CheckpointIdentityRequest(
+                Path.of(pathValue).toAbsolutePath().normalize(),
+                byteCount,
+                sha256.toLowerCase(Locale.ROOT)
+            );
+        }
     }
 
     private static final class ResolvedBranch {

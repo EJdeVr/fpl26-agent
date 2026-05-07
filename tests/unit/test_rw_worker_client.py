@@ -2,7 +2,10 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import unittest
+import uuid
+from contextlib import contextmanager
 from pathlib import Path
 from unittest import mock
 
@@ -19,6 +22,7 @@ from fpl26_agent.sessions.rw_worker_client import (
     validate_selective_reroute_response,
 )
 from fpl26_agent.types import CheckpointIdentity
+from fpl26_agent.validation.checkpoint_manager import fingerprint_checkpoint
 
 
 class RwWorkerClientUnitTests(unittest.TestCase):
@@ -93,28 +97,35 @@ class RwWorkerClientUnitTests(unittest.TestCase):
 
     def test_selective_reroute_request_uses_structured_rw_boundary(self) -> None:
         client = RwWorkerClient(checkpoint_timeout_sec=88)
-        with mock.patch.object(client, "_request") as request:
-            request.return_value = type(
-                "Response",
-                (),
-                {"result": complete_selective_reroute_response("scratch.dcp")},
-            )()
-            response = client.localize_and_unroute_selective_reroute(
-                candidate_dcp_path="scratch.dcp",
-                action_id="reroute.hot_branch",
-                damage_mode="branch_subtree",
-                repair_mode="auto",
-                branch_evidence=[
-                    {
-                        "path_index": 1,
-                        "branch_index": 0,
-                        "net_name": "n1",
-                        "source_pin": "a/Q",
-                        "sink_pin": "b/D",
-                    }
-                ],
-                source_checkpoint_identity={"path": "best.dcp"},
-            )
+        with _workspace_tempdir() as tmp:
+            scratch = Path(tmp) / "scratch.dcp"
+            scratch.write_text("rw candidate", encoding="utf-8")
+            with mock.patch.object(client, "_request") as request:
+                request.return_value = type(
+                    "Response",
+                    (),
+                    {"result": complete_selective_reroute_response(scratch)},
+                )()
+                response = client.localize_and_unroute_selective_reroute(
+                    candidate_dcp_path=scratch,
+                    action_id="reroute.hot_branch",
+                    damage_mode="branch_subtree",
+                    repair_mode="auto",
+                    branch_evidence=[
+                        {
+                            "path_index": 1,
+                            "branch_index": 0,
+                            "net_name": "n1",
+                            "source_pin": "a/Q",
+                            "sink_pin": "b/D",
+                        }
+                    ],
+                    source_checkpoint_identity={
+                        "path": "best.dcp",
+                        "byte_count": 12,
+                        "sha256": "a" * 64,
+                    },
+                )
 
         self.assertEqual(response.result["status"], "ok")
         self.assertEqual(request.call_args.args[0], "selective_reroute_localize_unroute")
@@ -124,8 +135,23 @@ class RwWorkerClientUnitTests(unittest.TestCase):
         self.assertEqual(params["damage_mode"], "branch_subtree")
         self.assertEqual(params["repair_mode"], "auto")
         self.assertEqual(params["branch_evidence"][0]["sink_pin"], "b/D")
+        self.assertEqual(params["source_checkpoint_identity"]["byte_count"], 12)
+        self.assertTrue(params["source_checkpoint_identity"]["path"].endswith("best.dcp"))
         self.assertNotIn("net_names", params)
         self.assertNotIn("pin_names", params)
+
+    def test_selective_reroute_request_requires_source_checkpoint_identity(self) -> None:
+        client = RwWorkerClient()
+
+        with self.assertRaisesRegex(RwWorkerClientError, "source_checkpoint_identity"):
+            client.localize_and_unroute_selective_reroute(
+                candidate_dcp_path="scratch.dcp",
+                action_id="reroute.hot_branch",
+                damage_mode="branch_subtree",
+                repair_mode="auto",
+                branch_evidence=[{"net_name": "n1", "source_pin": "a/Q", "sink_pin": "b/D"}],
+                source_checkpoint_identity=None,
+            )
 
     def test_feature_snapshot_request_sends_config_backed_extractor_thresholds(self) -> None:
         client = RwWorkerClient(feature_timeout_sec=33)
@@ -245,6 +271,35 @@ class RwWorkerClientUnitTests(unittest.TestCase):
         with self.assertRaisesRegex(RwWorkerClientError, "candidate_checkpoint_identity"):
             validate_selective_reroute_response(response)
 
+    def test_selective_reroute_response_rejects_wrong_candidate_path(self) -> None:
+        with _workspace_tempdir() as tmp:
+            expected = Path(tmp) / "scratch.dcp"
+            returned = Path(tmp) / "other.dcp"
+            expected.write_text("expected", encoding="utf-8")
+            returned.write_text("returned", encoding="utf-8")
+            response = complete_selective_reroute_response(returned)
+
+            with self.assertRaisesRegex(RwWorkerClientError, "candidate_dcp_path mismatch"):
+                validate_selective_reroute_response(
+                    response,
+                    expected_candidate_path=expected,
+                )
+
+    def test_selective_reroute_response_rejects_wrong_candidate_identity(self) -> None:
+        with _workspace_tempdir() as tmp:
+            candidate = Path(tmp) / "scratch.dcp"
+            candidate.write_text("candidate", encoding="utf-8")
+            for field, value in (("byte_count", 999), ("sha256", "b" * 64)):
+                with self.subTest(field=field):
+                    response = complete_selective_reroute_response(candidate)
+                    response["candidate_checkpoint_identity"][field] = value
+
+                    with self.assertRaisesRegex(RwWorkerClientError, field):
+                        validate_selective_reroute_response(
+                            response,
+                            expected_candidate_path=candidate,
+                        )
+
 
 def complete_feature_response():
     return {
@@ -288,10 +343,16 @@ def complete_feature_response():
     }
 
 
-def complete_selective_reroute_response(candidate_path: str):
+def complete_selective_reroute_response(candidate_path: str | Path):
+    candidate = Path(candidate_path)
+    identity = (
+        fingerprint_checkpoint(candidate).to_dict()
+        if candidate.is_file()
+        else {"path": str(candidate), "byte_count": 10, "sha256": "a" * 64}
+    )
     return {
         "status": "ok",
-        "candidate_dcp_path": candidate_path,
+        "candidate_dcp_path": str(candidate),
         "resolved_scope": {
             "net_names": ["n1"],
             "sink_pins": ["b/D"],
@@ -299,9 +360,9 @@ def complete_selective_reroute_response(candidate_path: str):
         },
         "disturbed_route": {"pip_count": 3, "branch_count": 1},
         "repair_scope": {
-            "mode": "targeted_pins_auto_delay",
-            "net_names": [],
-            "pin_names": ["b/D"],
+            "mode": "targeted_nets_delay",
+            "net_names": ["n1"],
+            "pin_names": [],
         },
         "selected_branch_evidence": [
             {
@@ -312,12 +373,12 @@ def complete_selective_reroute_response(candidate_path: str):
                 "sink_pin": "b/D",
             }
         ],
-        "source_checkpoint_identity": {"path": "best.dcp"},
-        "candidate_checkpoint_identity": {
-            "path": candidate_path,
-            "byte_count": 10,
+        "source_checkpoint_identity": {
+            "path": "best.dcp",
+            "byte_count": 12,
             "sha256": "a" * 64,
         },
+        "candidate_checkpoint_identity": identity,
     }
 
 
@@ -341,6 +402,18 @@ def contest_paths():
             net_sink_pins=("b/D",),
         ),
     )
+
+
+@contextmanager
+def _workspace_tempdir():
+    root = Path(__file__).resolve().parent / "_tmp_rw_worker_client"
+    root.mkdir(parents=True, exist_ok=True)
+    path = root / uuid.uuid4().hex
+    path.mkdir()
+    try:
+        yield str(path)
+    finally:
+        shutil.rmtree(path, ignore_errors=True)
 
 
 if __name__ == "__main__":

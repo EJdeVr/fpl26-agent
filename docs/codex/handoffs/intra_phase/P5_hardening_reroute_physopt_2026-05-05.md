@@ -2,6 +2,8 @@
 
 Date: 2026-05-05
 
+Historical note: this handoff describes the pre-hybrid hardening state. It is superseded for selective reroute by `P5_selective_reroute_hybrid_reimplementation_QA_fixes_2026-05-05.md`; do not use the Vivado `route_design -unroute` bullets below as the current implementation contract.
+
 ## Scope Completed
 - Hardened `reroute.hot_branch` from whole-net-first planning to branch/pin-first planning using structured Vivado contest-path evidence: net name, source pin, sink pin, path index, branch index, slack, delay fields, route signatures, and available checkpoint identity.
 - Added explicit route modes:
@@ -28,8 +30,8 @@ Date: 2026-05-05
 - Policy gating avoids spending iterations on implemented-but-irrelevant recipes.
 
 ## Vivado / RapidWright Authority Split
-- RapidWright remains read-only planning/ranking support in this P5 hardening. No Java edit service, RW-current mutation, RWRoute promotion, or RapidWright signoff was added.
-- Vivado executes all mutations through bounded Tcl helpers and remains the sole authority for route legality, timing, hold, pulse width, logical-hash equivalence export, and promotion acceptance.
+- Historical for this handoff: RapidWright was read-only planning/ranking support at this point. Current P5 selective reroute now uses Java `EditService` for bounded local route damage after source checkpoint identity validation.
+- Current invariant retained: Vivado remains the sole authority for route legality, timing, hold, pulse width, logical-hash equivalence export, and promotion acceptance.
 
 ## P5.5 Lifecycle Preservation
 - Recipes still run on the lifecycle-proven current Vivado best when available, save explicit candidate DCPs, and hand acceptance to `run_promotion_gate(...)`.

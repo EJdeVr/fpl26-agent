@@ -272,6 +272,7 @@ Rules:
 - If exact logical hash changes, reject and block/narrow the offending preset instead of weakening equivalence.
 
 ### Selective Reroute
+Historical note: this subsection predates the hybrid RW-local-damage implementation. Current selective reroute uses `max_branches`/`max_subpaths`, `damage_mode`, and `repair_mode`; Vivado `route_mode` and `max_nets` wording below is retained only as original planning context and is superseded by the current interface inventory.
 Initial presets:
 
 - `reroute.hot_branch`: choose a small net or pin scope from the worst contest paths.
@@ -280,7 +281,7 @@ Initial presets:
 Rules:
 
 - Scope comes from fresh structured contest critical path evidence, not free-form reports.
-- Scope limits come from action params or typed config, including `max_nets`, `max_subpaths`, `route_mode`, and any route directive.
+- Historical original scope limits mentioned `max_nets`, `max_subpaths`, `route_mode`, and route directive. Current P5 reroute scope limits are `max_branches` and, for shared-subpath, `max_subpaths`; repair behavior is selected by RW-provided `repair_scope`.
 - Persist the exact net/pin names, source path indexes, reason tags, and route command mode.
 - Empty, unresolved, duplicate-only, or over-limit scope fails before route mutation.
 - Prefer `route_design -unroute` plus bounded `route_design` on selected nets or pins only after command semantics are verified against the installed Vivado version.

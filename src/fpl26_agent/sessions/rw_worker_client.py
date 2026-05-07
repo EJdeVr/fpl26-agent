@@ -18,6 +18,7 @@ from fpl26_agent.config import FeatureExtractionConfig
 from fpl26_agent.config import repo_root
 from fpl26_agent.metrics.contest_clock import ContestCriticalPath
 from fpl26_agent.types import CheckpointIdentity
+from fpl26_agent.validation.checkpoint_manager import fingerprint_checkpoint
 
 
 PROTOCOL_VERSION = 1
@@ -203,19 +204,24 @@ class RwWorkerClient:
         branch_evidence: Sequence[Mapping[str, Any]],
         source_checkpoint_identity: Mapping[str, Any] | None = None,
     ) -> RwWorkerResponse:
+        source_identity = validate_source_checkpoint_identity(source_checkpoint_identity)
+        normalized_candidate_path = normalize_worker_path(candidate_dcp_path)
         response = self._request(
             "selective_reroute_localize_unroute",
             params={
-                "candidate_dcp_path": normalize_worker_path(candidate_dcp_path),
+                "candidate_dcp_path": normalized_candidate_path,
                 "action_id": action_id,
                 "damage_mode": damage_mode,
                 "repair_mode": repair_mode,
                 "branch_evidence": [dict(item) for item in branch_evidence],
-                "source_checkpoint_identity": dict(source_checkpoint_identity or {}),
+                "source_checkpoint_identity": source_identity,
             },
             timeout_sec=self.checkpoint_timeout_sec,
         )
-        validate_selective_reroute_response(response.result)
+        validate_selective_reroute_response(
+            response.result,
+            expected_candidate_path=normalized_candidate_path,
+        )
         return response
 
     def _request(
@@ -451,7 +457,11 @@ def validate_feature_response(result: Mapping[str, Any], checkpoint: CheckpointI
             )
 
 
-def validate_selective_reroute_response(result: Mapping[str, Any]) -> None:
+def validate_selective_reroute_response(
+    result: Mapping[str, Any],
+    *,
+    expected_candidate_path: str | Path | None = None,
+) -> None:
     status = result.get("status")
     if status not in {"ok", "error"}:
         raise RwWorkerClientError("Selective reroute response status must be ok or error")
@@ -483,6 +493,103 @@ def validate_selective_reroute_response(result: Mapping[str, Any]) -> None:
         raise RwWorkerClientError(
             "Selective reroute response selected_branch_evidence must be a non-empty list"
         )
+    if expected_candidate_path is not None:
+        validate_selective_reroute_candidate_identity(
+            result,
+            expected_candidate_path=expected_candidate_path,
+        )
+
+
+def validate_selective_reroute_candidate_identity(
+    result: Mapping[str, Any],
+    *,
+    expected_candidate_path: str | Path,
+) -> None:
+    expected_path = normalize_worker_path(expected_candidate_path)
+    candidate_path = result.get("candidate_dcp_path")
+    if not isinstance(candidate_path, str) or not candidate_path:
+        raise RwWorkerClientError(
+            "Selective reroute response field 'candidate_dcp_path' must be a non-empty string"
+        )
+    actual_candidate_path = normalize_worker_path(candidate_path)
+    if actual_candidate_path != expected_path:
+        raise RwWorkerClientError(
+            "Selective reroute candidate_dcp_path mismatch: "
+            f"expected {expected_path}, got {actual_candidate_path}"
+        )
+    identity = result.get("candidate_checkpoint_identity")
+    if not isinstance(identity, Mapping):
+        raise RwWorkerClientError(
+            "Selective reroute response field 'candidate_checkpoint_identity' must be a mapping"
+        )
+    for key in ("path", "current_path"):
+        value = identity.get(key)
+        if value is None:
+            continue
+        if not isinstance(value, str) or not value:
+            raise RwWorkerClientError(
+                f"Selective reroute candidate_checkpoint_identity.{key} must be a non-empty string"
+            )
+        normalized_value = normalize_worker_path(value)
+        if normalized_value != expected_path:
+            raise RwWorkerClientError(
+                f"Selective reroute candidate_checkpoint_identity.{key} mismatch: "
+                f"expected {expected_path}, got {normalized_value}"
+            )
+    byte_count = identity.get("byte_count")
+    if not isinstance(byte_count, int) or isinstance(byte_count, bool) or byte_count < 0:
+        raise RwWorkerClientError(
+            "Selective reroute candidate_checkpoint_identity.byte_count must be a non-negative integer"
+        )
+    sha256 = identity.get("sha256")
+    if not isinstance(sha256, str) or not sha256:
+        raise RwWorkerClientError(
+            "Selective reroute candidate_checkpoint_identity.sha256 must be a non-empty string"
+        )
+    try:
+        actual_identity = fingerprint_checkpoint(expected_path)
+    except OSError as exc:
+        raise RwWorkerClientError(
+            "Selective reroute candidate checkpoint could not be fingerprinted: "
+            f"{expected_path}"
+        ) from exc
+    if actual_identity.byte_count != byte_count:
+        raise RwWorkerClientError(
+            "Selective reroute candidate_checkpoint_identity.byte_count mismatch"
+        )
+    if actual_identity.sha256 != sha256:
+        raise RwWorkerClientError(
+            "Selective reroute candidate_checkpoint_identity.sha256 mismatch"
+        )
+
+
+def validate_source_checkpoint_identity(
+    source_checkpoint_identity: Mapping[str, Any] | None,
+) -> dict[str, Any]:
+    if not isinstance(source_checkpoint_identity, Mapping) or not source_checkpoint_identity:
+        raise RwWorkerClientError(
+            "Selective reroute request requires source_checkpoint_identity"
+        )
+    path_value = source_checkpoint_identity.get("path")
+    if not isinstance(path_value, str) or not path_value:
+        raise RwWorkerClientError(
+            "Selective reroute source_checkpoint_identity.path must be a non-empty string"
+        )
+    byte_count = source_checkpoint_identity.get("byte_count")
+    if not isinstance(byte_count, int) or isinstance(byte_count, bool) or byte_count < 0:
+        raise RwWorkerClientError(
+            "Selective reroute source_checkpoint_identity.byte_count must be a non-negative integer"
+        )
+    sha256 = source_checkpoint_identity.get("sha256")
+    if not isinstance(sha256, str) or not sha256:
+        raise RwWorkerClientError(
+            "Selective reroute source_checkpoint_identity.sha256 must be a non-empty string"
+        )
+    return {
+        "path": normalize_worker_path(path_value),
+        "byte_count": byte_count,
+        "sha256": sha256,
+    }
 
 
 def _is_finite_number(value: Any) -> bool:

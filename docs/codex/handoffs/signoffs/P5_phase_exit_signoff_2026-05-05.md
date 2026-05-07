@@ -2,6 +2,8 @@
 
 Updated: 2026-05-05
 
+Superseding note: the selective-reroute details below are historical where they describe Vivado-side unroute/pin-first mutation or RapidWright as read-only. Current P5 reroute is the hybrid RapidWright-local-damage plus Vivado-repair implementation described in `docs/codex/handoffs/intra_phase/P5_selective_reroute_hybrid_reimplementation_QA_fixes_2026-05-05.md`.
+
 ## Current Phase 5 State
 - Phase 5 implements the first cheap physical-only recipe portfolio.
 - Exactly these P5 action IDs are executable at `current_phase=5`: `physopt.runtime`, `physopt.explore`, `reroute.hot_branch`, and `reroute.shared_subpath`.
@@ -14,19 +16,19 @@ Updated: 2026-05-05
 - `physopt.runtime` defaults to bounded post-route `phys_opt_design -routing_opt -path_groups <contest_group>`.
 - `physopt.explore` defaults to bounded post-route `phys_opt_design -placement_opt -routing_opt -path_groups <contest_group>`.
 - Legacy broad `RuntimeOptimized` and `Explore` directive modes are no longer part of the active P5 optimizer surface.
-- `reroute.hot_branch` plans bounded branch/pin-first scope from fresh structured contest critical-path evidence and defaults to selected sink-pin `route_design -unroute -pins` plus `route_design -pins -auto_delay`.
-- `reroute.shared_subpath` requires repeated physical branch evidence, such as repeated selected sink pins, rather than repeated net name alone.
+- `reroute.hot_branch` and `reroute.shared_subpath` plan bounded branch evidence from fresh structured contest critical-path evidence. RapidWright validates the source checkpoint identity, localizes/removes precise branch/subtree route resources, and writes the candidate DCP; Vivado opens that candidate and performs bounded repair, defaulting `repair_mode:auto` to `targeted_nets_delay`.
+- `reroute.shared_subpath` requires repeated physical branch evidence rather than repeated net name alone.
 
 ## Boundaries Held
-- No online LLM, OpenRouter client, policy schema, bandit/history policy, benchmark-specific policy branch, topology-changing certificate, Java edit-service expansion, clustered replication, detour movement, pblock, tightened-clock, specialist clock optimization, or `clockopt.once` admission was introduced.
+- No online LLM, OpenRouter client, policy schema, bandit/history policy, benchmark-specific policy branch, topology-changing certificate, clustered replication, detour movement, pblock, tightened-clock, specialist clock optimization, or `clockopt.once` admission was introduced.
 - Tcl helpers expose named presets only. They do not accept arbitrary Tcl, global reroute fallback, route directives beyond `Default`, clock optimization, retiming, or force replication options.
-- RapidWright remains analysis support only. Vivado remains the authority for timing, route legality, hold, pulse width, and promotion signoff.
+- RapidWright is allowed to perform bounded local route damage for P5 selective reroute, but it is not signoff truth. Vivado remains the authority for timing, route legality, hold, pulse width, exact logical-hash export, and promotion signoff.
 - `FeatureSnapshot` was not widened to carry raw route/timing reports.
 
 ## Artifact And Evidence State
 - P5 recipe provenance is schema-backed by `schemas/recipe_provenance.schema.json` and written append-only through `CandidateStore`.
 - Candidate, equivalence, regression, and recipe provenance artifacts are joinable by `candidate_id`.
-- Reroute provenance records route mode, route directive, timeout, net/pin names, source path indexes, branch indexes, branch evidence, route signatures, reason tags, and stable scope digest.
+- Reroute provenance records damage/repair modes, timeout, source path indexes, branch indexes, branch evidence, route signatures, timing-evidence names, source checkpoint identity, RW localization/damage details, reason tags, and stable scope digest.
 - Mutated reroute provenance remains strict about concrete scope and source evidence; failed planning provenance may truthfully record empty net/pin/source evidence with a stable failure reason.
 - Same-run failed-attempt suppression uses `(action_id, normalized_params, scope_digest)`, not action ID alone.
 

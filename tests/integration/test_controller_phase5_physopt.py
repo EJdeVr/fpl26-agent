@@ -308,6 +308,7 @@ class Phase5PhysoptControllerTests(unittest.TestCase):
                 _metrics(wns=-0.25, fmax=235.294118),
             ],
         )
+        rw_worker = Phase5FakeRwWorker()
 
         result = run_phase5_control_loop(
             input_dcp=self.input_dcp,
@@ -317,7 +318,7 @@ class Phase5PhysoptControllerTests(unittest.TestCase):
             run_id="run-reroute",
             max_iterations=1,
             vivado_session_factory=lambda: session,
-            rw_worker_factory=Phase5FakeRwWorker,
+            rw_worker_factory=lambda: rw_worker,
             action_catalog=(_reroute_entry(max_branches=1),),
         )
 
@@ -327,7 +328,13 @@ class Phase5PhysoptControllerTests(unittest.TestCase):
         self.assertEqual(candidate.rejection_reason, "no_contest_fmax_gain")
         self.assertEqual(
             session.route_runs,
-            [("targeted_pins_auto_delay", (), ("b/D",), 240)],
+            [("targeted_nets_delay", ("a_to_b",), (), 240)],
+        )
+        working = (WORK / "scratch" / "working_best_0.dcp").resolve()
+        expected_identity = fingerprint_checkpoint(working).to_dict()
+        self.assertEqual(
+            rw_worker.reroute_requests[0]["source_checkpoint_identity"],
+            expected_identity,
         )
         self.assertEqual(len(result.candidate_results), 1)
         provenance = json.loads(result.recipe_provenance_artifact_paths[0].read_text(encoding="utf-8"))
@@ -335,8 +342,8 @@ class Phase5PhysoptControllerTests(unittest.TestCase):
         self.assertEqual(provenance["scope_data"]["timing_evidence_net_names"], ["a_to_b"])
         self.assertEqual(provenance["scope_data"]["timing_evidence_sink_pins"], ["b/D"])
         self.assertEqual(
-            provenance["scope_data"]["rw_localization"]["repair_scope"]["pin_names"],
-            ["b/D"],
+            provenance["scope_data"]["rw_localization"]["repair_scope"]["net_names"],
+            ["a_to_b"],
         )
         self.assertEqual(provenance["scope_data"]["source_path_indexes"], [1])
         self.assertEqual(self.output_dcp.read_text(encoding="utf-8"), "input")
@@ -368,7 +375,7 @@ class Phase5PhysoptControllerTests(unittest.TestCase):
         self.assertEqual(candidate.outcome, CandidateOutcome.PROMOTED)
         self.assertEqual(
             self.output_dcp.read_text(encoding="utf-8"),
-            "rerouted:targeted_pins_auto_delay:b/D",
+            "rerouted:targeted_nets_delay:a_to_b",
         )
         working = (WORK / "scratch" / "working_best_0.dcp").resolve()
         scratch = (WORK / "scratch" / "scratch_1.dcp").resolve()
@@ -460,8 +467,8 @@ class Phase5PhysoptControllerTests(unittest.TestCase):
         self.assertEqual(
             session.route_runs,
             [
-                ("targeted_pins_auto_delay", (), ("b/D",), 240),
-                ("targeted_pins_auto_delay", (), ("b/D", "c/D"), 240),
+                ("targeted_nets_delay", ("a_to_b",), (), 240),
+                ("targeted_nets_delay", ("a_to_b", "b_to_c"), (), 240),
             ],
         )
         self.assertEqual(len(result.candidate_results), 2)
@@ -636,9 +643,9 @@ class Phase5FakeRwWorker:
                         "branch_count": len(evidence),
                     },
                     "repair_scope": {
-                        "mode": "targeted_pins_auto_delay",
-                        "net_names": [],
-                        "pin_names": pin_names,
+                        "mode": "targeted_nets_delay",
+                        "net_names": net_names,
+                        "pin_names": [],
                     },
                     "selected_branch_evidence": evidence,
                     "source_checkpoint_identity": kwargs.get("source_checkpoint_identity") or {},

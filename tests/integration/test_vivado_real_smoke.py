@@ -3,13 +3,33 @@ from __future__ import annotations
 import os
 import shutil
 import unittest
+import uuid
 from pathlib import Path
 
 from fpl26_agent.config import repo_root
-from fpl26_agent.recipes.selective_reroute import plan_selective_reroute_scope
+from fpl26_agent.policy.action_catalog import ActionCatalogEntry, ImplementationStatus
+from fpl26_agent.recipes.base import RecipeExecutionRequest
+from fpl26_agent.recipes.selective_reroute import (
+    AMBIGUOUS_REROUTE_SCOPE,
+    CLOCK_OR_STATIC_REROUTE_SCOPE,
+    DAMAGE_MODE_BRANCH_SUBTREE,
+    EMPTY_REROUTE_SCOPE,
+    FIXED_ROUTE_REROUTE_SCOPE,
+    REPAIR_MODE_AUTO,
+    SITE_LOCAL_REROUTE_SCOPE,
+    UNRESOLVED_REROUTE_SCOPE,
+    SelectiveRerouteRecipe,
+)
+from fpl26_agent.sessions.rw_worker_client import RwWorkerClient
 from fpl26_agent.sessions.vivado_session import VivadoSession
-from fpl26_agent.types import ActionId
+from fpl26_agent.types import ActionId, EquivalenceMode
+from fpl26_agent.validation.checkpoint_manager import fingerprint_checkpoint
 from fpl26_agent.validation.equivalence import build_logical_fingerprint
+from tests.integration.test_rw_worker_lifecycle import (
+    REPO_ROOT,
+    compile_worker,
+    find_rapidwright_jar,
+)
 
 
 class RealVivadoSmokeTests(unittest.TestCase):
@@ -133,47 +153,91 @@ class RealVivadoSmokeTests(unittest.TestCase):
         source_dcp = Path(os.environ["FPL26_REAL_DCP"])
         clock_name = os.environ.get("FPL26_CONTEST_CLOCK", "clk_fpl26contest")
         vivado_executable = os.environ.get("FPL26_VIVADO_EXECUTABLE", "vivado")
+        if shutil.which("javac") is None or shutil.which("java") is None:
+            self.skipTest("Java toolchain not available")
         artifact_dir = repo_root() / "tests" / "integration" / "work" / "vivado_real_p5_reroute"
         shutil.rmtree(artifact_dir, ignore_errors=True)
         artifact_dir.mkdir(parents=True)
-        scratch_dcp = artifact_dir / "scratch_reroute_hot_branch.dcp"
-        shutil.copyfile(source_dcp, scratch_dcp)
-        self.assertTrue(scratch_dcp.is_file(), scratch_dcp)
+        classes_dir = artifact_dir / "classes"
+        worker_home = artifact_dir / "rw_home"
+        working_dcp = artifact_dir / "working_best_0.dcp"
+        candidate_dcp = artifact_dir / "scratch_reroute_hot_branch.dcp"
+        shutil.copyfile(source_dcp, working_dcp)
+        self.assertTrue(working_dcp.is_file(), working_dcp)
+        compile_worker(classes_dir)
 
         session = VivadoSession(
             executable=vivado_executable,
             command_timeout_sec=900,
             startup_timeout_sec=300,
         )
-        with session:
-            session.open_checkpoint(scratch_dcp)
+        rw_worker = RwWorkerClient(
+            classpath=[classes_dir, find_rapidwright_jar()],
+            jvm_args=[f"-Duser.home={worker_home.as_posix()}"],
+            env={"APPDATA": str(worker_home), "LOCALAPPDATA": str(worker_home)},
+            startup_timeout_sec=30,
+            request_timeout_sec=60,
+            checkpoint_timeout_sec=900,
+            project_root=REPO_ROOT,
+        )
+        with session, rw_worker:
+            session.open_checkpoint(working_dcp)
+            rw_worker.reload_from(working_dcp)
             paths = session.query_contest_critical_paths(clock_name, 5)
-            try:
-                plan = plan_selective_reroute_scope(
-                    action_id=ActionId.REROUTE_HOT_BRANCH.value,
-                    params={"max_nets": 1, "max_pins": 4, "route_mode": "pin_auto_delay"},
-                    estimated_runtime_sec=900,
-                    preset_ref=ActionId.REROUTE_HOT_BRANCH.value,
-                    critical_paths=paths,
+            result = SelectiveRerouteRecipe().execute(
+                RecipeExecutionRequest(
+                    candidate_id=f"real_reroute_{uuid.uuid4().hex}",
+                    iteration=1,
+                    catalog_entry=_reroute_entry(timeout_sec=900),
+                    snapshot=object(),
+                    scratch_checkpoint_path=candidate_dcp,
+                    contest_clock=clock_name,
+                    vivado_session=session,
+                    rw_worker=rw_worker,
+                    critical_paths=tuple(paths),
+                    open_checkpoint_before_execution=False,
+                    source_checkpoint_identity=fingerprint_checkpoint(working_dcp),
                 )
-            except ValueError as exc:
-                self.skipTest(f"No bounded reroute scope available: {exc}")
-            session.run_route_preset(
-                preset_name=ActionId.REROUTE_HOT_BRANCH.value,
-                route_mode=plan.normalized_params.route_mode,
-                net_names=plan.net_names,
-                pin_names=plan.pin_names,
-                route_directive=plan.normalized_params.route_directive,
-                timeout_sec=900,
             )
-            session.save_checkpoint(scratch_dcp)
+            if not result.mutated:
+                if result.failure_reason_code in _NO_SAFE_REROUTE_SCOPE_REASONS:
+                    self.skipTest(
+                        f"No bounded hybrid reroute scope available: {result.failure_reason_code}"
+                    )
+                self.fail(f"Hybrid reroute smoke failed: {result.failure_reason_code}")
             gate = session.run_fast_gate()
 
-        self.assertTrue(scratch_dcp.is_file(), scratch_dcp)
-        self.assertGreater(len(plan.net_names) + len(plan.pin_names), 0)
+        self.assertTrue(candidate_dcp.is_file(), candidate_dcp)
         self.assertIsInstance(gate.route_ok, bool)
         self.assertIsInstance(gate.hold_ok, bool)
         self.assertIsInstance(gate.pulse_width_ok, bool)
+
+
+_NO_SAFE_REROUTE_SCOPE_REASONS = {
+    EMPTY_REROUTE_SCOPE,
+    UNRESOLVED_REROUTE_SCOPE,
+    AMBIGUOUS_REROUTE_SCOPE,
+    CLOCK_OR_STATIC_REROUTE_SCOPE,
+    FIXED_ROUTE_REROUTE_SCOPE,
+    SITE_LOCAL_REROUTE_SCOPE,
+}
+
+
+def _reroute_entry(*, timeout_sec: int) -> ActionCatalogEntry:
+    return ActionCatalogEntry(
+        action_id=ActionId.REROUTE_HOT_BRANCH.value,
+        params={
+            "max_branches": 1,
+            "damage_mode": DAMAGE_MODE_BRANCH_SUBTREE,
+            "repair_mode": REPAIR_MODE_AUTO,
+        },
+        estimated_runtime_sec=timeout_sec,
+        estimated_risk="medium",
+        required_equivalence_mode=EquivalenceMode.EXACT_LOGICAL_HASH,
+        implementation_phase=5,
+        implementation_status=ImplementationStatus.IMPLEMENTED,
+        preset_ref=ActionId.REROUTE_HOT_BRANCH.value,
+    )
 
 
 if __name__ == "__main__":

@@ -8,6 +8,8 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.util.ArrayList;
+import java.util.List;
 
 public final class DcpStore {
     private Design currentDesign;
@@ -83,6 +85,40 @@ public final class DcpStore {
         String actualSha256 = sha256(currentPath);
         if (!actualSha256.equals(expectedSha256)) {
             throw new IllegalArgumentException("Feature checkpoint sha256 mismatch");
+        }
+        return currentDesign;
+    }
+
+    public synchronized Design requireCurrentForIdentity(
+        Path expectedPath,
+        long expectedByteCount,
+        String expectedSha256
+    ) {
+        ensureLoaded();
+        Path normalized = expectedPath.toAbsolutePath().normalize();
+        long actualByteCount = fileSize(currentPath);
+        String actualSha256 = sha256(currentPath);
+        List<String> mismatches = new ArrayList<>();
+        if (!currentPath.equals(normalized)) {
+            mismatches.add("path");
+        }
+        if (actualByteCount != expectedByteCount) {
+            mismatches.add("byte_count");
+        }
+        if (!actualSha256.equals(expectedSha256)) {
+            mismatches.add("sha256");
+        }
+        if (!mismatches.isEmpty()) {
+            throw new IllegalArgumentException(
+                "RapidWright checkpoint identity mismatch: mismatches="
+                    + String.join(",", mismatches)
+                    + " expected path=" + normalized
+                    + " byte_count=" + expectedByteCount
+                    + " sha256=" + expectedSha256
+                    + " loaded path=" + currentPath
+                    + " byte_count=" + actualByteCount
+                    + " sha256=" + actualSha256
+            );
         }
         return currentDesign;
     }

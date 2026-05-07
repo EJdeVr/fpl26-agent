@@ -15,6 +15,10 @@ from fpl26_agent.recipes.base import (
     RecipeScopeKind,
     stable_scope_digest,
 )
+from fpl26_agent.sessions.rw_worker_client import (
+    RwWorkerClientError,
+    validate_selective_reroute_response,
+)
 from fpl26_agent.types import ActionId, EquivalenceMode
 
 
@@ -53,6 +57,8 @@ NO_SHARED_PHYSICAL_REROUTE_SCOPE = "no_shared_physical_reroute_scope"
 P6_REPLICATION_CANDIDATE = "p6_replication_candidate"
 RW_ROUTE_LOCALIZATION_FAILED = "rw_route_localization_failed"
 RW_UNROUTE_FAILED = "rw_unroute_failed"
+RAPIDWRIGHT_CHECKPOINT_IDENTITY_MISMATCH = "rapidwright_checkpoint_identity_mismatch"
+CANDIDATE_CHECKPOINT_IDENTITY_MISMATCH = "candidate_checkpoint_identity_mismatch"
 VIVADO_REPAIR_FAILED = "vivado_repair_failed"
 
 
@@ -241,9 +247,21 @@ class SelectiveRerouteRecipe:
                 rw_result=rw_result,
             )
 
-        candidate_path = Path(
-            str(rw_result.get("candidate_dcp_path") or request.scratch_checkpoint_path)
-        )
+        try:
+            validate_selective_reroute_response(
+                rw_result,
+                expected_candidate_path=request.scratch_checkpoint_path,
+            )
+        except RwWorkerClientError:
+            return _failed_result(
+                request=request,
+                action_params=action_params,
+                failure_reason_code=CANDIDATE_CHECKPOINT_IDENTITY_MISMATCH,
+                plan=plan,
+                rw_result=rw_result,
+            )
+
+        candidate_path = Path(str(rw_result["candidate_dcp_path"]))
         repair_scope = rw_result.get("repair_scope")
         if not isinstance(repair_scope, Mapping):
             return _failed_result(
@@ -768,6 +786,8 @@ def _rw_rejection_reason(result: Mapping[str, Any]) -> str:
         CLOCK_OR_STATIC_REROUTE_SCOPE,
         FIXED_ROUTE_REROUTE_SCOPE,
         SITE_LOCAL_REROUTE_SCOPE,
+        RAPIDWRIGHT_CHECKPOINT_IDENTITY_MISMATCH,
+        CANDIDATE_CHECKPOINT_IDENTITY_MISMATCH,
         RW_ROUTE_LOCALIZATION_FAILED,
         RW_UNROUTE_FAILED,
     }:

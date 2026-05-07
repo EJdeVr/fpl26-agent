@@ -1,11 +1,12 @@
 # P5 seam 3 selective reroute scope planning and route Tcl contract
 
+Historical note: this handoff predates the hybrid RW-local-damage implementation and the removal of `run_route_preset(...)`/`max_nets`/Vivado unroute surfaces. Use `P5_selective_reroute_hybrid_reimplementation_QA_fixes_2026-05-05.md` and `interface_inventory.md` for the current reroute contract.
+
 ## Scope completed
 - Added `src/fpl26_agent/recipes/selective_reroute.py` with bounded planning for `reroute.hot_branch` and `reroute.shared_subpath`.
 - Added provenance-ready `SelectiveReroutePlan.scope_data()` and stable scope digests for same-run no-repeat keys in seam 4.
 - Added `tcl/route_presets.tcl` with named route presets only; it resolves supplied nets/pins, fails closed on invalid or unresolved scope, and runs selected-scope unroute/reroute commands only.
-- Added `VivadoSession.run_route_preset(...)` with explicit timeout, Tcl-list scope passing, and checked success/error record parsing.
-- Added explicit `max_nets` to the `reroute.shared_subpath` action preset.
+- Historical at this seam: added `VivadoSession.run_route_preset(...)` and `max_nets` to the `reroute.shared_subpath` action preset. These surfaces were later superseded by hybrid RW damage plus `VivadoSession.run_route_repair(...)`.
 - Updated repo memory and Vivado API refs for selective route repair and `route_design -unroute` scope semantics.
 
 ## Files changed
@@ -48,7 +49,7 @@
 - Opt-in real Vivado route execution was not added in seam 3 because controller execution is seam 4; existing real-tool smoke remains skipped unless its environment variables are set.
 
 ## Open risks
-- `route_design -unroute -pins` and matching pin scoped route are documented as partial API-ref surface and still need opt-in real Vivado smoke once seam 4 can execute a saved candidate.
+- Historical at this seam: Vivado `route_design -unroute -pins` was documented as partial API-ref surface. Current P5 reroute does not use Vivado unroute as the mutation primitive.
 - Planning currently emits net scopes from contest paths; pin scope is supported by the Tcl/session contract for later bounded use, but no planner selects pins yet.
 - Reroute actions must remain non-executable until seam 4 adds lifecycle-aware mutation, saved-candidate evidence, promotion-gate validation, rollback cleanup, exact logical hash, and no-repeat suppression.
 
