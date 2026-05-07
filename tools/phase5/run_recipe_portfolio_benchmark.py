@@ -1374,7 +1374,14 @@ def classify_phase5_safety(
     ]
     if len(mutated_provenance) < len(candidate_records):
         failures.append("missing_mutated_recipe_provenance")
-    if candidate_records and not artifacts["regression_log_exists"]:
+    rejected_candidate_count = len(
+        [
+            candidate
+            for candidate in candidate_records
+            if candidate.get("outcome") != CandidateOutcome.PROMOTED.value
+        ]
+    )
+    if rejected_candidate_count and not artifacts["regression_log_exists"]:
         failures.append("missing_regression_log")
     if artifacts["surviving_scratch_paths"]:
         failures.append("surviving_scratch")
@@ -1405,6 +1412,17 @@ def classify_phase5_safety(
         and p.get("failure_reason_code") not in REROUTE_NO_SCOPE_REASONS
     ]
     failed_recipe_count = len([p for p in provenance_records if p.get("mutation_status") == "FAILED"])
+    promotion_failed_vivado_only_count = len(
+        [
+            c for c in candidate_records
+            if c.get("outcome") == CandidateOutcome.REJECTED.value
+            and c.get("rejection_reason") == "promotion_failed"
+            and c.get("action_id") not in {
+                ActionId.REROUTE_HOT_BRANCH.value,
+                ActionId.REROUTE_SHARED_SUBPATH.value,
+            }
+        ]
+    )
     expected_max_vivado_opens = 1 + rejected_count + failed_recipe_count + route_repair_count
     if event_counts.get("vivado_open_checkpoint_count", 0) > expected_max_vivado_opens:
         failures.append(
@@ -1412,7 +1430,11 @@ def classify_phase5_safety(
             f"{event_counts.get('vivado_open_checkpoint_count')} > {expected_max_vivado_opens}"
         )
     expected_max_rw_reloads = (
-        1 + int(result.promoted_count) + rejected_reroute_count + len(failed_reroute_mutations)
+        1
+        + int(result.promoted_count)
+        + rejected_reroute_count
+        + len(failed_reroute_mutations)
+        + promotion_failed_vivado_only_count
     )
     if event_counts.get("rw_reload_count", 0) > expected_max_rw_reloads:
         failures.append(

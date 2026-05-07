@@ -118,7 +118,7 @@ class CheckpointManager:
                 restore_error=restore_error,
             ) from (restore_error or exc)
         finally:
-            backup.unlink(missing_ok=True)
+            discard_checkpoint_bundle(backup)
         return CheckpointProvenance(
             official_output=self.official_output,
             source=candidate,
@@ -138,9 +138,7 @@ class CheckpointManager:
         )
 
     def discard_scratch(self, scratch_dcp: str | Path) -> Path:
-        scratch = Path(scratch_dcp).resolve()
-        scratch.unlink(missing_ok=True)
-        return scratch
+        return discard_checkpoint_bundle(scratch_dcp)
 
     def reload_engines(self, vivado_session, rw_worker=None, *, action: str) -> EngineReloadProvenance:
         identity = fingerprint_checkpoint(self.official_output)
@@ -172,6 +170,48 @@ def copy_checkpoint(source: Path, destination: Path) -> None:
     # Benchmark inputs can be read-only; copied outputs must remain writable so
     # repeated runs and future promotions can replace them deterministically.
     destination.chmod(destination.stat().st_mode | stat.S_IWRITE)
+    _copy_checkpoint_edif_sidecar(source, destination)
+
+
+def discard_checkpoint_bundle(checkpoint: str | Path) -> Path:
+    path = Path(checkpoint).resolve()
+    _unlink_path(path)
+    _unlink_path(checkpoint_edif_path(path))
+    return path
+
+
+def checkpoint_edif_path(checkpoint: str | Path) -> Path:
+    return Path(checkpoint).with_suffix(".edf")
+
+
+def _copy_checkpoint_edif_sidecar(source: Path, destination: Path) -> None:
+    source_edif = checkpoint_edif_path(source)
+    destination_edif = checkpoint_edif_path(destination)
+    if not source_edif.is_file():
+        _unlink_path(destination_edif)
+        return
+    destination_edif.parent.mkdir(parents=True, exist_ok=True)
+    if destination_edif.exists():
+        _unlink_path(destination_edif)
+    shutil.copyfile(source_edif, destination_edif)
+    destination_edif.chmod(destination_edif.stat().st_mode | stat.S_IWRITE)
+
+
+def _unlink_path(path: Path) -> None:
+    if not path.exists():
+        return
+    _make_writable(path)
+    if path.is_dir():
+        shutil.rmtree(path)
+    else:
+        path.unlink()
+
+
+def _make_writable(path: Path) -> None:
+    try:
+        path.chmod(path.stat().st_mode | stat.S_IWRITE)
+    except FileNotFoundError:
+        return
 
 
 def fingerprint_checkpoint(path: str | Path) -> CheckpointIdentity:

@@ -8,6 +8,7 @@ from fpl26_agent.config import repo_root
 from fpl26_agent.validation.checkpoint_manager import (
     CheckpointManager,
     PromotionReloadError,
+    checkpoint_edif_path,
     fingerprint_checkpoint,
 )
 
@@ -89,6 +90,7 @@ class CheckpointManagerTests(unittest.TestCase):
         self.input_dcp.write_text("input", encoding="utf-8")
 
     def test_initialize_official_copies_input_without_mutating_input(self) -> None:
+        checkpoint_edif_path(self.input_dcp).write_text("input-edif", encoding="utf-8")
         manager = CheckpointManager(
             input_dcp=self.input_dcp,
             official_output=self.official,
@@ -101,6 +103,10 @@ class CheckpointManagerTests(unittest.TestCase):
         self.assertEqual(provenance.identity, fingerprint_checkpoint(self.official))
         self.assertEqual(self.input_dcp.read_text(encoding="utf-8"), "input")
         self.assertEqual(self.official.read_text(encoding="utf-8"), "input")
+        self.assertEqual(
+            checkpoint_edif_path(self.official).read_text(encoding="utf-8"),
+            "input-edif",
+        )
 
     def test_initialize_official_overwrites_readonly_output(self) -> None:
         manager = CheckpointManager(
@@ -116,7 +122,20 @@ class CheckpointManagerTests(unittest.TestCase):
         self.assertEqual(self.official.read_text(encoding="utf-8"), "input")
         self.official.write_text("still writable", encoding="utf-8")
 
+    def test_initialize_official_removes_stale_output_edif_without_input_edif(self) -> None:
+        checkpoint_edif_path(self.official).write_text("stale-edif", encoding="utf-8")
+        manager = CheckpointManager(
+            input_dcp=self.input_dcp,
+            official_output=self.official,
+            scratch_root=self.scratch_root,
+        )
+
+        manager.initialize_official()
+
+        self.assertFalse(checkpoint_edif_path(self.official).exists())
+
     def test_scratch_path_generation_and_clone(self) -> None:
+        checkpoint_edif_path(self.input_dcp).write_text("input-edif", encoding="utf-8")
         manager = CheckpointManager(
             input_dcp=self.input_dcp,
             official_output=self.official,
@@ -129,6 +148,10 @@ class CheckpointManagerTests(unittest.TestCase):
 
         self.assertEqual(scratch.path, (self.scratch_root / "scratch_3.dcp").resolve())
         self.assertEqual(scratch.path.read_text(encoding="utf-8"), "input")
+        self.assertEqual(
+            checkpoint_edif_path(scratch.path).read_text(encoding="utf-8"),
+            "input-edif",
+        )
 
     def test_promote_overwrites_official_and_reloads_session(self) -> None:
         manager = CheckpointManager(
@@ -139,12 +162,17 @@ class CheckpointManagerTests(unittest.TestCase):
         manager.initialize_official()
         scratch = manager.create_scratch(0)
         scratch.path.write_text("candidate", encoding="utf-8")
+        checkpoint_edif_path(scratch.path).write_text("candidate-edif", encoding="utf-8")
         session = RecordingSession()
 
         provenance = manager.promote(scratch.path, session)
 
         self.assertEqual(provenance.action, "promote")
         self.assertEqual(self.official.read_text(encoding="utf-8"), "candidate")
+        self.assertEqual(
+            checkpoint_edif_path(self.official).read_text(encoding="utf-8"),
+            "candidate-edif",
+        )
         self.assertEqual(session.opened, [self.official.resolve()])
 
     def test_promote_reloads_vivado_and_rw_worker(self) -> None:
@@ -172,8 +200,10 @@ class CheckpointManagerTests(unittest.TestCase):
             scratch_root=self.scratch_root,
         )
         manager.initialize_official()
+        checkpoint_edif_path(self.official).write_text("input-edif", encoding="utf-8")
         scratch = manager.create_scratch(0)
         scratch.path.write_text("candidate", encoding="utf-8")
+        checkpoint_edif_path(scratch.path).write_text("candidate-edif", encoding="utf-8")
         session = RecordingSession()
         rw_worker = FailingRwWorker()
 
@@ -181,6 +211,10 @@ class CheckpointManagerTests(unittest.TestCase):
             manager.promote(scratch.path, session, rw_worker)
 
         self.assertEqual(self.official.read_text(encoding="utf-8"), "input")
+        self.assertEqual(
+            checkpoint_edif_path(self.official).read_text(encoding="utf-8"),
+            "input-edif",
+        )
         self.assertEqual(session.opened[-1], self.official.resolve())
         self.assertEqual(rw_worker.reloaded, [self.official.resolve(), self.official.resolve()])
         self.assertIsNotNone(cm.exception.restore_error)
@@ -229,11 +263,13 @@ class CheckpointManagerTests(unittest.TestCase):
         )
         manager.initialize_official()
         scratch = manager.create_scratch(0)
+        checkpoint_edif_path(scratch.path).write_text("scratch-edif", encoding="utf-8")
 
         removed = manager.discard_scratch(scratch.path)
 
         self.assertEqual(removed, scratch.path)
         self.assertFalse(scratch.path.exists())
+        self.assertFalse(checkpoint_edif_path(scratch.path).exists())
 
     def test_rollback_reloads_vivado_and_rw_worker_from_official(self) -> None:
         manager = CheckpointManager(

@@ -16,6 +16,7 @@ from fpl26_agent.validation.checkpoint_lifecycle import (
 )
 from fpl26_agent.validation.checkpoint_manager import (
     CheckpointManager,
+    checkpoint_edif_path,
     fingerprint_checkpoint,
 )
 
@@ -197,6 +198,7 @@ class CheckpointLifecycleTests(unittest.TestCase):
         candidate = self.manager.scratch_path(2)
         candidate.parent.mkdir(parents=True, exist_ok=True)
         candidate.write_text("candidate", encoding="utf-8")
+        checkpoint_edif_path(candidate).write_text("candidate-edif", encoding="utf-8")
         handle = lifecycle.record_saved_candidate(
             candidate_id="candidate-2",
             candidate_path=candidate,
@@ -216,6 +218,10 @@ class CheckpointLifecycleTests(unittest.TestCase):
         self.assertEqual(promoted.reloaded_engines, (EngineName.RAPIDWRIGHT,))
         self.assertEqual(session.opened, [lifecycle.working_best_path(0)])
         self.assertEqual(rw_worker.reloaded[-1], self.official.resolve())
+        self.assertEqual(
+            checkpoint_edif_path(self.official).read_text(encoding="utf-8"),
+            "candidate-edif",
+        )
         self.assertEqual(lifecycle.vivado.role, EngineRole.CLEAN_BEST)
         self.assertEqual(lifecycle.vivado.checkpoint, handle.identity)
         self.assertTrue(lifecycle.current_vivado_clean_best_valid())

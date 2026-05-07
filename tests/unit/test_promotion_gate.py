@@ -21,6 +21,7 @@ from fpl26_agent.types import (
 import fpl26_agent.validation.promotion_gate as promotion_gate_module
 from fpl26_agent.validation.checkpoint_manager import (
     CheckpointManager,
+    checkpoint_edif_path,
     fingerprint_checkpoint,
 )
 from fpl26_agent.validation.checkpoint_lifecycle import (
@@ -150,6 +151,7 @@ class PromotionGateTests(unittest.TestCase):
     def test_passing_candidate_promotes_through_checkpoint_manager(self) -> None:
         scratch = self.manager.create_scratch(4)
         scratch.path.write_text("candidate", encoding="utf-8")
+        checkpoint_edif_path(scratch.path).write_text("candidate-edif", encoding="utf-8")
         session = FakePromotionSession(
             fast_gate=_fast_gate(),
             contest_after=_metrics(wns=-0.10, fmax=243.902439),
@@ -173,12 +175,16 @@ class PromotionGateTests(unittest.TestCase):
         self.assertIsNone(result.rejection_reason)
         self.assertGreater(result.delta_fmax_mhz, 0.0)
         self.assertEqual(self.official.read_text(encoding="utf-8"), "candidate")
+        self.assertEqual(checkpoint_edif_path(self.official).read_text(encoding="utf-8"), "candidate-edif")
+        self.assertFalse(scratch.path.exists())
+        self.assertFalse(checkpoint_edif_path(scratch.path).exists())
         self.assertEqual(session.opened[-1], self.official.resolve())
         self.assertEqual(rw_worker.reloaded[-1], self.official.resolve())
 
     def test_promoted_path_candidate_persistence_failure_raises_after_promotion(self) -> None:
         scratch = self.manager.create_scratch(31)
         scratch.path.write_text("candidate", encoding="utf-8")
+        checkpoint_edif_path(scratch.path).write_text("candidate-edif", encoding="utf-8")
         session = FakePromotionSession(
             fast_gate=_fast_gate(),
             contest_after=_metrics(wns=-0.10, fmax=243.902439),
@@ -201,6 +207,9 @@ class PromotionGateTests(unittest.TestCase):
             )
 
         self.assertEqual(self.official.read_text(encoding="utf-8"), "candidate")
+        self.assertEqual(checkpoint_edif_path(self.official).read_text(encoding="utf-8"), "candidate-edif")
+        self.assertFalse(scratch.path.exists())
+        self.assertFalse(checkpoint_edif_path(scratch.path).exists())
         self.assertEqual(_candidate_records(self.artifact_root), [])
 
     def test_loaded_vivado_candidate_skips_scratch_open_and_promotes_without_vivado_reload(self) -> None:
@@ -233,6 +242,7 @@ class PromotionGateTests(unittest.TestCase):
         scratch = self.manager.scratch_path(24).resolve()
         scratch.parent.mkdir(parents=True, exist_ok=True)
         scratch.write_text("candidate", encoding="utf-8")
+        checkpoint_edif_path(scratch).write_text("candidate-edif", encoding="utf-8")
         lifecycle.record_saved_candidate(
             candidate_id=candidate_id,
             candidate_path=scratch,
@@ -252,6 +262,9 @@ class PromotionGateTests(unittest.TestCase):
 
         self.assertEqual(result.outcome, CandidateOutcome.PROMOTED)
         self.assertEqual(self.official.read_text(encoding="utf-8"), "candidate")
+        self.assertEqual(checkpoint_edif_path(self.official).read_text(encoding="utf-8"), "candidate-edif")
+        self.assertFalse(scratch.exists())
+        self.assertFalse(checkpoint_edif_path(scratch).exists())
         self.assertEqual(session.opened, [lifecycle.working_best_path(0)])
         self.assertEqual(
             rw_worker.reloaded,
@@ -290,6 +303,7 @@ class PromotionGateTests(unittest.TestCase):
         scratch = self.manager.scratch_path(32).resolve()
         scratch.parent.mkdir(parents=True, exist_ok=True)
         scratch.write_text("candidate", encoding="utf-8")
+        checkpoint_edif_path(scratch).write_text("candidate-edif", encoding="utf-8")
         lifecycle.record_saved_candidate(
             candidate_id=candidate_id,
             candidate_path=scratch,
@@ -312,6 +326,9 @@ class PromotionGateTests(unittest.TestCase):
             )
 
         self.assertEqual(self.official.read_text(encoding="utf-8"), "candidate")
+        self.assertEqual(checkpoint_edif_path(self.official).read_text(encoding="utf-8"), "candidate-edif")
+        self.assertFalse(scratch.exists())
+        self.assertFalse(checkpoint_edif_path(scratch).exists())
         self.assertEqual(lifecycle.generation_id, 1)
         self.assertTrue(lifecycle.current_vivado_clean_best_valid())
         self.assertEqual(lifecycle.feature_checkpoint_identity().path, self.official.resolve())

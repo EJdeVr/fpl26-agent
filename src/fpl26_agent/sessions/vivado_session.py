@@ -148,22 +148,38 @@ class VivadoSession:
 
     def save_checkpoint(self, dcp_path: str | Path) -> TclRunResult:
         path = Path(dcp_path)
+        edif = path.with_suffix(".edf")
         path_word = tcl_word(path)
+        edif_word = tcl_word(edif)
         script = "\n".join(
             [
                 _TCL_STATUS_HELPERS,
                 f"set fpl26_checkpoint_path {path_word}",
+                f"set fpl26_checkpoint_edif {edif_word}",
+                "set fpl26_checkpoint_status ok",
+                "set fpl26_checkpoint_step write_checkpoint",
                 "set fpl26_checkpoint_message {}",
                 f"if {{[catch {{write_checkpoint -force {path_word}}} "
                 "fpl26_checkpoint_message]} {",
-                "  fpl26_put_record FPL26_CHECKPOINT_ERROR [list "
-                "schema_version 1 status error operation write_checkpoint "
-                "path $fpl26_checkpoint_path "
-                "message $fpl26_checkpoint_message]",
-                "} else {",
+                "  set fpl26_checkpoint_status error",
+                "}",
+                'if {$fpl26_checkpoint_status eq "ok"} {',
+                "  set fpl26_checkpoint_step write_edif",
+                f"  if {{[catch {{write_edif -force {edif_word}}} "
+                "fpl26_checkpoint_message]} {",
+                "    set fpl26_checkpoint_status error",
+                "  }",
+                "}",
+                'if {$fpl26_checkpoint_status eq "ok"} {',
                 "  fpl26_put_record FPL26_CHECKPOINT [list "
                 "schema_version 1 status ok operation write_checkpoint "
-                "path $fpl26_checkpoint_path]",
+                "path $fpl26_checkpoint_path edif $fpl26_checkpoint_edif]",
+                "} else {",
+                "  fpl26_put_record FPL26_CHECKPOINT_ERROR [list "
+                "schema_version 1 status error operation write_checkpoint "
+                "step $fpl26_checkpoint_step "
+                "path $fpl26_checkpoint_path edif $fpl26_checkpoint_edif "
+                "message $fpl26_checkpoint_message]",
                 "}",
             ]
         )

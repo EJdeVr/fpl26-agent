@@ -97,6 +97,8 @@ class VivadoSessionTests(unittest.TestCase):
         script = run.call_args.args[0]
         self.assertIn("FPL26_CHECKPOINT_ERROR", script)
         self.assertIn("write_checkpoint -force", script)
+        self.assertIn("write_edif -force", script)
+        self.assertIn("set fpl26_checkpoint_edif", script)
         self.assertNotIn("save_checkpoint", script)
 
     def test_open_checkpoint_raises_on_error_record(self) -> None:

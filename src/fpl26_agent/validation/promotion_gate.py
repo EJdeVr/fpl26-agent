@@ -342,13 +342,30 @@ def run_promotion_gate(
         rollback_source=None,
         equivalence_result=equivalence_result,
     )
+    persist_error: Exception | None = None
     try:
         _persist(result, equivalence_result, candidate_store, regression_log)
     except Exception as exc:
+        persist_error = exc
+    cleanup_error: Exception | None = None
+    try:
+        checkpoint_manager.discard_scratch(scratch)
+    except Exception as exc:
+        cleanup_error = exc
+    if persist_error is not None:
+        if cleanup_error is not None:
+            persist_error.add_note(
+                f"Promoted scratch cleanup also failed: {cleanup_error}"
+            )
         raise PromotionPersistenceError(
             "Candidate was promoted but artifact persistence failed; "
             "official_output.dcp and tool lifecycle state remain on the promoted design"
-        ) from exc
+        ) from persist_error
+    if cleanup_error is not None:
+        raise PromotionPersistenceError(
+            "Candidate was promoted but scratch cleanup failed; "
+            "official_output.dcp and tool lifecycle state remain on the promoted design"
+        ) from cleanup_error
     return PromotionGateResult(candidate_result=result, equivalence_result=equivalence_result)
 
 

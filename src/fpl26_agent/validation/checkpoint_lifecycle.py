@@ -8,6 +8,7 @@ from fpl26_agent.types import CheckpointIdentity
 from fpl26_agent.validation.checkpoint_manager import (
     CheckpointManager,
     copy_checkpoint,
+    discard_checkpoint_bundle,
     fingerprint_checkpoint,
     identity_from_rw_response,
 )
@@ -666,7 +667,7 @@ class CheckpointLifecycle:
                 else "Lifecycle promotion failed and official_output.dcp restore failed"
             ) from exc
         finally:
-            backup.unlink(missing_ok=True)
+            discard_checkpoint_bundle(backup)
 
     def record_path_based_official_reload(
         self,

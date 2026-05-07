@@ -126,6 +126,7 @@ class Phase5PhysoptControllerTests(unittest.TestCase):
             rw_worker.reloaded,
             [working, self.output_dcp.resolve()],
         )
+        self.assertFalse((WORK / "scratch" / "scratch_1.dcp").exists())
         self.assertEqual(session.logical_edif_exports, [])
         self.assertEqual(len(session.current_logical_edif_exports), 2)
         self.assertEqual(session.current_logical_edif_contents[0], "input")
@@ -381,6 +382,7 @@ class Phase5PhysoptControllerTests(unittest.TestCase):
         scratch = (WORK / "scratch" / "scratch_1.dcp").resolve()
         self.assertEqual(session.opened, [working, scratch])
         self.assertEqual(rw_worker.reloaded, [working, self.output_dcp.resolve()])
+        self.assertFalse(scratch.exists())
 
     def test_reroute_fast_gate_failure_rejects_and_restores(self) -> None:
         session = Phase5FakeSession(
