@@ -57,8 +57,8 @@ This is the main Vivado-side recovery step after RapidWright creates a scratch D
 ## Machine-readable parsing notes
 - Persist exact selected net and pin names, source path indexes, branch indexes, source/sink pins, path slack/delay fields, route mode, route options, and route signatures.
 - Treat bare `get_nets <name>` and `get_pins <name>` as pattern-style candidate lookups only; the automation must escape glob metacharacters and require exactly one object whose `get_property NAME` equals the persisted requested string before mutation.
-- For `repair_mode:auto`, map the RW net repair scope to one bounded `route_design -nets <resolved_nets> -auto_delay` command, then immediately require whole-design route-clean status.
-- Keep timing-driven `targeted_nets_delay` one net at a time; do not batch `-delay` nets.
+- For `repair_mode:auto`, map the RW net repair scope to `targeted_nets_delay`: run `route_design -nets <one resolved net> -delay` one net at a time, then immediately require whole-design route-clean status.
+- Keep `targeted_nets_auto_delay` as an explicit opt-in bounded net-set mode; it is constraint-driven and can be worse on already-violating designs.
 - Capture `report_incremental_reuse` output when a reference checkpoint is involved.
 - A repeated net name alone is not enough evidence for `shared_subpath`; prefer repeated selected sink pins or other physical route/corridor signatures.
 - If repeated net evidence looks like a high-fanout separable sink cluster, record a later P6 replication candidate and skip P5 mutation.
@@ -66,7 +66,7 @@ This is the main Vivado-side recovery step after RapidWright creates a scratch D
 ## Failure modes
 - One or more changed net names resolve to an empty collection.
 - A supplied net or pin name has no exact `NAME` match among lookup candidates, or multiple exact matches, so the repair must fail closed before unroute/reroute.
-- The selected scope is a clock net, static net, fixed-route net, multi-sink whole-net `-delay` scope, site-local-only branch, or a branch selected while hold margin is not strong enough.
+- The selected scope is a clock net, static net, fixed-route net, broad control-like physical sink bundle, multi-sink whole-net `-delay` scope, site-local-only branch, or a branch selected while hold margin is not strong enough.
 - Local reroute disturbs unrelated routing despite preservation intent.
 - `route_design` returns command success but leaves partial or erroneous routing; active P5 helper must emit `route_not_clean` before saving/evaluating the candidate.
 - Route repair succeeds and is route-clean but creates hold, pulse-width, timing, or DRC failures.
@@ -94,7 +94,7 @@ P5 hardened branch-pin pattern:
 error "inactive for hybrid branch_subtree damage"
 ```
 
-P5 active bounded net-auto pattern:
+P5 explicit bounded net-auto pattern:
 ```tcl
 set changed_nets [list $net_a $net_b]
 route_design -nets $changed_nets -auto_delay

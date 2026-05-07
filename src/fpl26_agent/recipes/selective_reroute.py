@@ -39,6 +39,7 @@ SUPPORTED_DAMAGE_MODES = {DAMAGE_MODE_BRANCH_SUBTREE}
 SUPPORTED_REPAIR_MODES = {
     REPAIR_MODE_AUTO,
     REPAIR_MODE_TARGETED_NETS,
+    VIVADO_REPAIR_MODE_TARGETED_NETS_AUTO_DELAY,
 }
 
 UNSUPPORTED_REROUTE_ACTION = "unsupported_reroute_action"
@@ -53,6 +54,7 @@ CLOCK_OR_STATIC_REROUTE_SCOPE = "clock_or_static_reroute_scope"
 FIXED_ROUTE_REROUTE_SCOPE = "fixed_route_reroute_scope"
 SITE_LOCAL_REROUTE_SCOPE = "site_local_reroute_scope"
 HOLD_RISK_REROUTE_SCOPE = "hold_risk_reroute_scope"
+CONTROL_FANOUT_REROUTE_SCOPE = "control_fanout_reroute_scope"
 NO_SHARED_REROUTE_SCOPE = "no_shared_reroute_scope"
 NO_SHARED_PHYSICAL_REROUTE_SCOPE = "no_shared_physical_reroute_scope"
 P6_REPLICATION_CANDIDATE = "p6_replication_candidate"
@@ -279,11 +281,14 @@ class SelectiveRerouteRecipe:
             )
 
         try:
+            rw_repair_mode = _rw_repair_mode_for_request(
+                plan.normalized_params.repair_mode
+            )
             rw_response = request.rw_worker.localize_and_unroute_selective_reroute(
                 candidate_dcp_path=request.scratch_checkpoint_path,
                 action_id=request.action_id,
                 damage_mode=plan.normalized_params.damage_mode,
-                repair_mode=plan.normalized_params.repair_mode,
+                repair_mode=rw_repair_mode,
                 branch_evidence=[evidence.to_dict() for evidence in plan.branch_evidence],
                 source_checkpoint_identity=plan.source_checkpoint_identity,
             )
@@ -342,7 +347,8 @@ class SelectiveRerouteRecipe:
             )
         vivado_repair_mode = (
             VIVADO_REPAIR_MODE_TARGETED_NETS_AUTO_DELAY
-            if plan.normalized_params.repair_mode == REPAIR_MODE_AUTO
+            if plan.normalized_params.repair_mode
+            == VIVADO_REPAIR_MODE_TARGETED_NETS_AUTO_DELAY
             and repair_mode == REPAIR_MODE_TARGETED_NETS
             and repair_nets
             else repair_mode
@@ -844,7 +850,7 @@ def _repeated_physical_branches(
         if not _looks_inter_site_likely(evidence):
             continue
         by_signature[(evidence.net_name, evidence.sink_pin)].append(evidence)
-    selected: list[tuple[int, float, int, int, RerouteBranchEvidence]] = []
+    selected: list[tuple[int, int, float, int, int, RerouteBranchEvidence]] = []
     for group in by_signature.values():
         distinct_path_count = len({evidence.path_index for evidence in group})
         if distinct_path_count < 2:
@@ -856,6 +862,7 @@ def _repeated_physical_branches(
         selected.append(
             (
                 -distinct_path_count,
+                1 if _is_control_like_net_name(representative.net_name) else 0,
                 representative.path_slack_ns,
                 representative.path_index,
                 representative.branch_index,
@@ -941,12 +948,14 @@ def _branch_priority_score(
     repeated_net_bonus = min(max(net_count - 1, 0), 8) * 0.5
     slack_urgency = max(-evidence.path_slack_ns, 0.0)
     branch_locality = 1.0 / (1.0 + evidence.branch_index)
+    control_net_penalty = 3.0 if _is_control_like_net_name(evidence.net_name) else 0.0
     return (
         repeated_physical_bonus
         + repeated_net_bonus
         + net_fraction
         + (0.1 * slack_urgency)
         + (0.01 * branch_locality)
+        - control_net_penalty
     )
 
 
@@ -973,6 +982,24 @@ def _looks_inter_site_likely(evidence: RerouteBranchEvidence) -> bool:
 def _pin_terminal(pin_name: str) -> str:
     terminal = pin_name.rsplit("/", 1)[-1] if "/" in pin_name else pin_name
     return terminal.split("[", 1)[0].upper()
+
+
+def _is_control_like_net_name(net_name: str) -> bool:
+    upper = net_name.upper()
+    tokens = upper.replace("/", "_").replace(".", "_").replace("[", "_").replace("]", "_")
+    token_parts = [part for part in tokens.split("_") if part]
+    return (
+        "TVALID" in upper
+        or "TREADY" in upper
+        or "TLAST" in upper
+        or "TUSER" in upper
+        or "TKEEP" in upper
+        or "TSTRB" in upper
+        or any(
+            part in {"VALID", "READY", "RESET", "RST", "CE", "EN", "ENABLE"}
+            for part in token_parts
+        )
+    )
 
 
 def _has_repeated_net_with_distinct_sinks(
@@ -1097,6 +1124,12 @@ def _worker_result(response: object) -> Mapping[str, Any]:
     return result if isinstance(result, Mapping) else {}
 
 
+def _rw_repair_mode_for_request(repair_mode: str) -> str:
+    if repair_mode == VIVADO_REPAIR_MODE_TARGETED_NETS_AUTO_DELAY:
+        return REPAIR_MODE_TARGETED_NETS
+    return repair_mode
+
+
 def _rw_rejection_reason(result: Mapping[str, Any]) -> str:
     reason = result.get("rejection_reason") or result.get("failure_reason_code")
     if reason in {
@@ -1106,6 +1139,7 @@ def _rw_rejection_reason(result: Mapping[str, Any]) -> str:
         CLOCK_OR_STATIC_REROUTE_SCOPE,
         FIXED_ROUTE_REROUTE_SCOPE,
         SITE_LOCAL_REROUTE_SCOPE,
+        CONTROL_FANOUT_REROUTE_SCOPE,
         RAPIDWRIGHT_CHECKPOINT_IDENTITY_MISMATCH,
         CANDIDATE_CHECKPOINT_IDENTITY_MISMATCH,
         RW_ROUTE_LOCALIZATION_FAILED,

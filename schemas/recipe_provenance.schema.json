@@ -170,6 +170,7 @@
                 "enum": [
                   "auto",
                   "targeted_pins_auto_delay",
+                  "targeted_nets_auto_delay",
                   "targeted_nets_delay",
                   null
                 ]
@@ -270,6 +271,7 @@
                 "enum": [
                   "auto",
                   "targeted_pins_auto_delay",
+                  "targeted_nets_auto_delay",
                   "targeted_nets_delay"
                 ]
               },

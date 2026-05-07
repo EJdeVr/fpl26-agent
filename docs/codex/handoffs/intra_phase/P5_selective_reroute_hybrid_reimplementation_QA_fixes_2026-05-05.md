@@ -7,7 +7,7 @@ Date: 2026-05-05
 - Vivado remains the source of authoritative contest timing evidence and signoff.
 - RapidWright now validates the lifecycle-proven source checkpoint identity before local route damage, localizes branch/subtree damage, and writes only the requested candidate DCP.
 - Python rejects worker responses that return an unexpected candidate path or a candidate identity that does not match the candidate file bytes.
-- `repair_mode:auto` now defaults to Vivado `targeted_nets_delay`; explicit `targeted_pins_auto_delay` remains supported only when RW has proven sink pins.
+- `repair_mode:auto` defaults to Vivado `targeted_nets_delay`. Later 2026-05-07 hardening removed explicit `targeted_pins_auto_delay` from the active surface and kept only net-scoped delay/auto-delay repair; see `P5_reroute_delay_default_control_scope_guard_2026-05-07.md`.
 - The opt-in real P5 reroute smoke now uses the current hybrid recipe path instead of stale Vivado-only route-preset APIs.
 
 ## Files Changed

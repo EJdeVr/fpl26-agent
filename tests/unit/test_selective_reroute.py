@@ -25,6 +25,7 @@ from fpl26_agent.recipes.selective_reroute import (
     REPAIR_MODE_TARGETED_NETS,
     VIVADO_REPAIR_MODE_TARGETED_NETS_AUTO_DELAY,
     CANDIDATE_CHECKPOINT_IDENTITY_MISMATCH,
+    CONTROL_FANOUT_REROUTE_SCOPE,
     RAPIDWRIGHT_CHECKPOINT_IDENTITY_MISMATCH,
     RW_ROUTE_LOCALIZATION_FAILED,
     SITE_LOCAL_REROUTE_SCOPE,
@@ -191,7 +192,7 @@ class SelectiveReroutePlanningTests(unittest.TestCase):
             vivado.calls,
             [
                 ("open", scratch),
-                ("repair", VIVADO_REPAIR_MODE_TARGETED_NETS_AUTO_DELAY, ("n1",), (), 240),
+                ("repair", REPAIR_MODE_TARGETED_NETS, ("n1",), (), 240),
                 ("save", scratch),
             ],
         )
@@ -274,8 +275,75 @@ class SelectiveReroutePlanningTests(unittest.TestCase):
         self.assertTrue(result.mutated)
         self.assertEqual(
             vivado.calls[1],
+            ("repair", REPAIR_MODE_TARGETED_NETS, ("n1",), (), 240),
+        )
+
+    def test_explicit_auto_delay_repair_mode_is_vivado_only(self) -> None:
+        vivado = _RecipeFakeVivado()
+        rw = _RecipeFakeRw()
+
+        with _workspace_tempdir() as tmp:
+            scratch = Path(tmp) / "scratch_1.dcp"
+            result = SelectiveRerouteRecipe().execute(
+                RecipeExecutionRequest(
+                    candidate_id="0002_reroute-hot-branch",
+                    iteration=2,
+                    catalog_entry=_entry(
+                        ActionId.REROUTE_HOT_BRANCH.value,
+                        {
+                            "max_branches": 1,
+                            "damage_mode": DAMAGE_MODE_BRANCH_SUBTREE,
+                            "repair_mode": VIVADO_REPAIR_MODE_TARGETED_NETS_AUTO_DELAY,
+                        },
+                        240,
+                    ),
+                    snapshot=object(),
+                    scratch_checkpoint_path=scratch,
+                    contest_clock="clk",
+                    vivado_session=vivado,
+                    rw_worker=rw,
+                    critical_paths=(_path(index=1, slack=-0.5, nets=("n1",)),),
+                    open_checkpoint_before_execution=False,
+                    source_checkpoint_identity=_identity("working_best.dcp"),
+                )
+            )
+
+        self.assertTrue(result.mutated)
+        self.assertEqual(rw.requests[0]["repair_mode"], REPAIR_MODE_TARGETED_NETS)
+        self.assertEqual(
+            vivado.calls[1],
             ("repair", VIVADO_REPAIR_MODE_TARGETED_NETS_AUTO_DELAY, ("n1",), (), 240),
         )
+
+    def test_hot_branch_penalizes_control_like_nets(self) -> None:
+        plan = plan_selective_reroute_scope(
+            action_id=ActionId.REROUTE_HOT_BRANCH.value,
+            params={
+                "max_branches": 1,
+                "damage_mode": DAMAGE_MODE_BRANCH_SUBTREE,
+                "repair_mode": REPAIR_MODE_AUTO,
+            },
+            estimated_runtime_sec=240,
+            preset_ref=ActionId.REROUTE_HOT_BRANCH.value,
+            critical_paths=(
+                _custom_path(
+                    index=1,
+                    slack=-0.5,
+                    nets=("axis_tvalid",),
+                    source_pins=("src_ctrl/Q",),
+                    sink_pins=("dst_ctrl/D",),
+                ),
+                _custom_path(
+                    index=2,
+                    slack=-0.49,
+                    nets=("data_path",),
+                    source_pins=("src_data/Q",),
+                    sink_pins=("dst_data/D",),
+                ),
+            ),
+        )
+
+        self.assertEqual([e.net_name for e in plan.branch_evidence], ["data_path"])
 
     def test_rw_no_scope_reason_is_not_tool_failure(self) -> None:
         recipe = SelectiveRerouteRecipe()
@@ -314,6 +382,11 @@ class SelectiveReroutePlanningTests(unittest.TestCase):
                 _RecipeFakeRw(error_reason=RAPIDWRIGHT_CHECKPOINT_IDENTITY_MISMATCH),
                 _RecipeFakeVivado(),
                 RAPIDWRIGHT_CHECKPOINT_IDENTITY_MISMATCH,
+            ),
+            (
+                _RecipeFakeRw(error_reason=CONTROL_FANOUT_REROUTE_SCOPE),
+                _RecipeFakeVivado(),
+                CONTROL_FANOUT_REROUTE_SCOPE,
             ),
         ):
             with self.subTest(reason=reason):

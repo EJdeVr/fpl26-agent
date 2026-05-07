@@ -2,7 +2,7 @@
 
 Updated: 2026-05-05
 
-Superseding note: the selective-reroute details below are historical where they describe Vivado-side unroute/pin-first mutation or RapidWright as read-only. Current P5 reroute is the hybrid RapidWright-local-damage plus Vivado-repair implementation described in `docs/codex/handoffs/intra_phase/P5_selective_reroute_hybrid_reimplementation_QA_fixes_2026-05-05.md`.
+Superseding note: the selective-reroute details below are historical where they describe Vivado-side unroute/pin-first mutation or RapidWright as read-only. Current P5 reroute is the hybrid RapidWright-local-damage plus Vivado-repair implementation described in `docs/codex/handoffs/intra_phase/P5_selective_reroute_hybrid_reimplementation_QA_fixes_2026-05-05.md`, with the later delay-default/control-scope update in `docs/codex/handoffs/intra_phase/P5_reroute_delay_default_control_scope_guard_2026-05-07.md`.
 
 ## Current Phase 5 State
 - Phase 5 implements the first cheap physical-only recipe portfolio.
@@ -10,7 +10,7 @@ Superseding note: the selective-reroute details below are historical where they 
 - Every P5 recipe declares `EXACT_LOGICAL_HASH` and must pass Vivado fast gate, contest-clock gain, exact logical-hash equivalence, and promotion gate checks before promotion.
 - Candidate execution uses the P5.5 lifecycle working-best/candidate path when proof is valid, with path-based fallback still available in the promotion gate.
 - `official_output.dcp` remains the durable contest-facing best and is updated only through lifecycle or checkpoint-manager promotion primitives.
-- Post-exit QA fix `cf1830a` is included in this signoff state. The later P5 hardening follow-up changed physopt defaults to scoped path-group modes and selective-reroute defaults to branch/pin-first mode; see `docs/codex/handoffs/intra_phase/P5_hardening_reroute_physopt_2026-05-05.md`.
+- Post-exit QA fix `cf1830a` is included in this signoff state. Later P5 hardening changed physopt defaults to scoped path-group modes and selective-reroute defaults to RapidWright branch/subtree damage plus bounded net repair; see `docs/codex/handoffs/intra_phase/P5_hardening_reroute_physopt_2026-05-05.md` and `docs/codex/handoffs/intra_phase/P5_reroute_delay_default_control_scope_guard_2026-05-07.md`.
 
 ## Implemented Recipe Families
 - `physopt.runtime` defaults to bounded post-route `phys_opt_design -routing_opt -path_groups <contest_group>`.

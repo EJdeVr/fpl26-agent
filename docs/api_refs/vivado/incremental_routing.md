@@ -29,8 +29,8 @@ Repair local routing damage after ECO edits while preserving as much of the orig
   1. open scratch DCP
   2. resolve selected net/pin names by Tcl-glob-escaped candidate lookup plus exact `get_property NAME` comparison to the persisted requested name
   3. for the active P5 hybrid selective-reroute path, let RapidWright perform local branch/subtree damage and emit the exact net repair scope
-  4. for the normal `repair_mode:auto` path, run `route_design -nets <exactly resolved bounded net set> -auto_delay` and immediately prove the design is route-clean with `report_route_status -boolean_check`
-  5. for explicit `targeted_nets_delay`, run `route_design -nets <one exact net> -delay` one net at a time; do not batch timing-driven `-delay` nets
+  4. for the normal `repair_mode:auto` path, run `route_design -nets <one exact net> -delay` one net at a time and immediately prove the design is route-clean with `report_route_status -boolean_check`
+  5. keep explicit `targeted_nets_auto_delay` as an opt-in bounded net-set mode when the caller deliberately wants constraint-driven repair
   6. follow with legality and timing gates
 - Incremental reuse flow:
   1. load design
@@ -42,7 +42,8 @@ Repair local routing damage after ECO edits while preserving as much of the orig
 - Exact effectiveness depends on how much routing was damaged by the ECO.
 - `route_design -preserve` is useful conceptually for protecting existing routing, but it is not exposed by the active P5 optimizer because there is no controller-level partial-route recovery path.
 - UG835 describes `-delay` as timing-driven routing for nets, and recommends routing one net at a time to avoid competition for the same routing resources.
-- UG835 describes `-auto_delay` as a constraint-driven route mode for selected nets or pins and recommends keeping the selected count bounded; P5 uses it for the bounded net set returned by RapidWright after local branch/subtree damage.
+- UG835 describes `-auto_delay` as a constraint-driven route mode for selected nets or pins and recommends keeping the selected count bounded; P5 keeps it explicit because violated setup constraints and tight hold margins can make it worse than shortest-delay local repair.
+- P5 rejects broad control-like physical sink bundles before RW unroute because a logical timing branch can map to several physical site pins on a shared valid/ready/reset-style net.
 - `route_design -unroute` should be paired with an explicitly resolved selected net or pin collection. Do not use it as a broad route reset in the optimizer control path.
 - Bare `get_nets <name>` and `get_pins <name>` are pattern-style Vivado lookups, so P5 selective reroute escapes Tcl glob metacharacters before candidate lookup and accepts an object only when `get_property NAME` exactly matches the supplied name.
 - P5 treats Python critical-path evidence as a planner hint and RapidWright as the local physical damage authority. The Vivado repair helper repairs exact resolved net names only and rejects a repaired candidate immediately if whole-design route status is not clean.

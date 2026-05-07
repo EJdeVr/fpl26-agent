@@ -15,6 +15,8 @@ import java.util.List;
 import java.util.Locale;
 
 public final class EditService {
+    private static final int CONTROL_SCOPE_MAX_PHYSICAL_SINK_PINS = 4;
+
     private final DcpStore store;
 
     public EditService(DcpStore store) {
@@ -47,7 +49,6 @@ public final class EditService {
         if (
             !requestedRepairMode.equals("auto")
                 && !requestedRepairMode.equals("targeted_nets_delay")
-                && !requestedRepairMode.equals("targeted_pins_auto_delay")
         ) {
             return error("rw_route_localization_failed", "unsupported repair_mode: " + requestedRepairMode);
         }
@@ -81,22 +82,13 @@ public final class EditService {
             branches.add(branch);
             pipCountBefore += branch.pipCountBefore;
         }
-        if (
-            requestedRepairMode.equals("targeted_pins_auto_delay")
-                && !allBranchesHaveSinkPins(branches)
-        ) {
-            return error(
-                "unresolved_reroute_scope",
-                "targeted_pins_auto_delay requires RapidWright-resolved sink pins"
-            );
+        String broadControlScopeMessage = broadControlScopeMessage(branches);
+        if (broadControlScopeMessage != null) {
+            return error("control_fanout_reroute_scope", broadControlScopeMessage);
         }
 
         for (ResolvedBranch branch : branches) {
-            if (requestedRepairMode.equals("targeted_pins_auto_delay") && !branch.sinkPins.isEmpty()) {
-                for (SitePinInst sinkPin : branch.sinkPins) {
-                    branch.net.unroutePin(sinkPin);
-                }
-            } else if (!branch.sinkPins.isEmpty() && branch.net.getFanOut() > 1) {
+            if (!branch.sinkPins.isEmpty() && branch.net.getFanOut() > 1) {
                 for (SitePinInst sinkPin : branch.sinkPins) {
                     branch.net.unroutePin(sinkPin);
                 }
@@ -109,10 +101,6 @@ public final class EditService {
         String repairMode = repairModeForResolvedBranches(requestedRepairMode, branches);
         String repairPinsJson = "[]";
         String repairNetsJson = stringArrayJson(repairNets);
-        if (repairMode.equals("targeted_pins_auto_delay")) {
-            repairPinsJson = stringArrayJson(sinkPinNames(branches));
-            repairNetsJson = "[]";
-        }
 
         int pipCountAfter = 0;
         for (ResolvedBranch branch : branches) {
@@ -339,6 +327,58 @@ public final class EditService {
             || upper.contains("CLK[");
     }
 
+    private static boolean controlLike(String netName) {
+        String upper = netName.toUpperCase(Locale.ROOT);
+        String tokenized = upper
+            .replace('/', '_')
+            .replace('.', '_')
+            .replace('[', '_')
+            .replace(']', '_');
+        if (
+            upper.contains("TVALID")
+                || upper.contains("TREADY")
+                || upper.contains("TLAST")
+                || upper.contains("TUSER")
+                || upper.contains("TKEEP")
+                || upper.contains("TSTRB")
+        ) {
+            return true;
+        }
+        for (String part : tokenized.split("_")) {
+            if (
+                part.equals("VALID")
+                    || part.equals("READY")
+                    || part.equals("RESET")
+                    || part.equals("RST")
+                    || part.equals("CE")
+                    || part.equals("EN")
+                    || part.equals("ENABLE")
+            ) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static String broadControlScopeMessage(List<ResolvedBranch> branches) {
+        for (ResolvedBranch branch : branches) {
+            String netName = branch.net.getName();
+            if (!controlLike(netName)) {
+                continue;
+            }
+            int sinkPinCount = branch.sinkPins.size();
+            if (sinkPinCount > CONTROL_SCOPE_MAX_PHYSICAL_SINK_PINS) {
+                return "control-like net maps to too many physical sink pins before unroute: "
+                    + netName
+                    + " sink_site_pin_count="
+                    + sinkPinCount
+                    + " fanout="
+                    + branch.net.getFanOut();
+            }
+        }
+        return null;
+    }
+
     private static List<String> uniqueNetNames(List<ResolvedBranch> branches) {
         List<String> names = new ArrayList<>();
         for (ResolvedBranch branch : branches) {
@@ -357,29 +397,7 @@ public final class EditService {
         if (requestedRepairMode.equals("targeted_nets_delay")) {
             return "targeted_nets_delay";
         }
-        if (requestedRepairMode.equals("targeted_pins_auto_delay")) {
-            return "targeted_pins_auto_delay";
-        }
         return "targeted_nets_delay";
-    }
-
-    private static boolean allBranchesHaveSinkPins(List<ResolvedBranch> branches) {
-        for (ResolvedBranch branch : branches) {
-            if (branch.sinkPins.isEmpty() || branch.sinkPinName.isBlank()) {
-                return false;
-            }
-        }
-        return !branches.isEmpty();
-    }
-
-    private static List<String> sinkPinNames(List<ResolvedBranch> branches) {
-        List<String> names = new ArrayList<>();
-        for (ResolvedBranch branch : branches) {
-            if (!names.contains(branch.sinkPinName)) {
-                names.add(branch.sinkPinName);
-            }
-        }
-        return names;
     }
 
     private static List<String> physicalSinkPinNames(List<ResolvedBranch> branches) {
