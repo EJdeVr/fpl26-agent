@@ -154,7 +154,7 @@ The table below is the authoritative starting map for planned runtime files. “
 | `tcl/fast_gate.tcl` | quick legality/timing helper | P1 | P1 | high | Python↔Tcl | planned present |
 | `tcl/promotion_gate.tcl` | final promotion helper | P4 | P4 | high | Python↔Tcl | planned absent |
 | `tcl/physopt_presets.tcl` | physopt/clock preset wrapper | P5 | P10 | high | Python↔Tcl | planned present; P5 hardening exposes named scoped physopt modes only, exact path-group resolution, and no retime/force-replication/clock options |
-| `tcl/route_repair.tcl` | route repair wrapper | P5 | P5 | high | Python↔Tcl | planned present; P5 hybrid reroute exposes bounded `targeted_pins_auto_delay` and `targeted_nets_delay` repair only, with exact object filtering and no unroute/global fallback |
+| `tcl/route_repair.tcl` | route repair wrapper | P5 | P5 | high | Python↔Tcl | planned present; P5 hybrid reroute exposes bounded net-scoped `targeted_nets_auto_delay` and `targeted_nets_delay` repair only, with exact object filtering, immediate route-clean validation, and no unroute/global fallback |
 | `tests/unit/` | unit tests | P1 | P1–P10 | medium | no | planned present |
 | `tests/integration/` | integration tests | P1 | P1–P10 | medium | multi-boundary | planned present |
 | `tests/golden/` | golden/schema/fingerprint tests | P1 | P4–P10 | medium | schema/validation | planned present for P1 candidate schema coverage |

@@ -14,6 +14,7 @@ tests/integration/work/*
 tools/phase4/_work/
 tools/phase4/__pycache__/
 tools/phase4/outputs/
+tools/phase5/reroute_sandbox/
 
 # Java/build tools
 .gradle/

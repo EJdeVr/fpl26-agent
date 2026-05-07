@@ -277,12 +277,13 @@ class VivadoSessionTests(unittest.TestCase):
         session = VivadoSession()
         sample = (
             "FPL26_ROUTE_REPAIR schema_version=1 status=ok "
-            "repair_mode=targeted_nets_delay net_count=1 pin_count=0 nets=n1 pins= "
-            "command=route_design%20-nets%20%3Cone_net%3E%20-delay"
+            "repair_mode=targeted_nets_auto_delay net_count=1 pin_count=0 nets=n1 pins= "
+            "command=route_design%20-nets%20%3Cresolved_nets%3E%20-auto_delay "
+            "route_status=placed_fully|1|routed_fully|1|partially_routed|0|errors_in_routes|0"
         )
         with mock.patch.object(session, "run_tcl", return_value=TclRunResult(sample)) as run:
             result = session.run_route_repair(
-                repair_mode="targeted_nets_delay",
+                repair_mode="targeted_nets_auto_delay",
                 net_names=("n1",),
                 timeout_sec=240,
             )
@@ -290,7 +291,7 @@ class VivadoSessionTests(unittest.TestCase):
         script = run.call_args.args[0]
         self.assertIn("route_repair.tcl", script)
         self.assertIn(
-            "fpl26_route_repair {targeted_nets_delay} [list {n1}] [list ]",
+            "fpl26_route_repair {targeted_nets_auto_delay} [list {n1}] [list ]",
             script,
         )
         self.assertEqual(run.call_args.kwargs["timeout_sec"], 240)
@@ -315,8 +316,8 @@ class VivadoSessionTests(unittest.TestCase):
         with mock.patch.object(session, "run_tcl", return_value=TclRunResult("INFO only")):
             with self.assertRaisesRegex(VivadoSessionError, "success record"):
                 session.run_route_repair(
-                    repair_mode="targeted_pins_auto_delay",
-                    pin_names=("u1/I",),
+                    repair_mode="targeted_nets_auto_delay",
+                    net_names=("n1",),
                     timeout_sec=240,
                 )
 

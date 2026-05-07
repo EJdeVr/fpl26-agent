@@ -329,7 +329,7 @@ class Phase5PhysoptControllerTests(unittest.TestCase):
         self.assertEqual(candidate.rejection_reason, "no_contest_fmax_gain")
         self.assertEqual(
             session.route_runs,
-            [("targeted_nets_delay", ("a_to_b",), (), 240)],
+            [("targeted_nets_auto_delay", ("a_to_b",), (), 240)],
         )
         working = (WORK / "scratch" / "working_best_0.dcp").resolve()
         expected_identity = fingerprint_checkpoint(working).to_dict()
@@ -376,7 +376,7 @@ class Phase5PhysoptControllerTests(unittest.TestCase):
         self.assertEqual(candidate.outcome, CandidateOutcome.PROMOTED)
         self.assertEqual(
             self.output_dcp.read_text(encoding="utf-8"),
-            "rerouted:targeted_nets_delay:a_to_b",
+            "rerouted:targeted_nets_auto_delay:a_to_b",
         )
         working = (WORK / "scratch" / "working_best_0.dcp").resolve()
         scratch = (WORK / "scratch" / "scratch_1.dcp").resolve()
@@ -469,8 +469,8 @@ class Phase5PhysoptControllerTests(unittest.TestCase):
         self.assertEqual(
             session.route_runs,
             [
-                ("targeted_nets_delay", ("a_to_b",), (), 240),
-                ("targeted_nets_delay", ("a_to_b", "b_to_c"), (), 240),
+                ("targeted_nets_auto_delay", ("a_to_b",), (), 240),
+                ("targeted_nets_auto_delay", ("a_to_b", "b_to_c"), (), 240),
             ],
         )
         self.assertEqual(len(result.candidate_results), 2)

@@ -95,21 +95,24 @@ class TclContractTests(unittest.TestCase):
         )
         self.assertIn("fpl26_route_repair_put_record FPL26_ROUTE_REPAIR", helper)
         self.assertIn("FPL26_ROUTE_REPAIR_ERROR", helper)
-        self.assertIn("targeted_pins_auto_delay targeted_nets_delay", helper)
+        self.assertIn("targeted_nets_auto_delay targeted_nets_delay", helper)
+        self.assertNotIn("targeted_pins_auto_delay", helper)
         self.assertNotIn("preserve_runtime_repair", helper)
         self.assertIn("invalid_repair_mode", helper)
         self.assertIn("duplicate_scope", helper)
         self.assertIn("unresolved_net_exact", helper)
         self.assertIn("ambiguous_net_exact", helper)
+        self.assertIn("route_design -nets $resolved_nets -auto_delay", helper)
         self.assertIn("route_design -nets $one_net -delay", helper)
-        self.assertIn("route_design -pins $one_pin -auto_delay", helper)
+        self.assertNotIn("route_design -pins", helper)
         self.assertNotIn("route_design -unroute", helper)
         self.assertNotIn("route_design -directive", helper)
         self.assertNotIn("route_design\n", helper)
 
-    def test_route_helper_does_not_batch_timing_driven_delay_nets(self) -> None:
+    def test_route_helper_batches_auto_delay_but_not_timing_driven_delay_nets(self) -> None:
         helper = self._route_helper()
 
+        self.assertIn("route_design -nets $resolved_nets -auto_delay", helper)
         self.assertIn("foreach net $resolved_nets", helper)
         self.assertIn("set one_net [list $net]", helper)
         self.assertIn("route_design -nets $one_net -delay", helper)
@@ -119,9 +122,19 @@ class TclContractTests(unittest.TestCase):
         helper = self._route_helper()
 
         self.assertNotIn("proc fpl26_route_require_partial_routing", helper)
-        self.assertNotIn("report_route_status -boolean_check PARTIALLY_ROUTED", helper)
+        self.assertIn("report_route_status -boolean_check $check", helper)
+        self.assertIn("PARTIALLY_ROUTED", helper)
         self.assertNotIn("preserve_repair_requires_partial_routing", helper)
         self.assertNotIn("route_design -preserve", helper)
+
+    def test_route_helper_fails_when_repair_does_not_leave_clean_route(self) -> None:
+        helper = self._route_helper()
+
+        self.assertIn("proc fpl26_route_repair_route_status", helper)
+        self.assertIn("ROUTED_FULLY", helper)
+        self.assertIn("ERRORS_IN_ROUTES", helper)
+        self.assertIn("route_not_clean", helper)
+        self.assertIn("route_status [join $route_status_fields {|}]", helper)
 
     def test_route_helper_filters_vivado_pattern_lookup_to_exact_object_names(self) -> None:
         helper = self._route_helper()

@@ -23,6 +23,7 @@ from fpl26_agent.recipes.selective_reroute import (
     HOLD_RISK_REROUTE_SCOPE,
     REPAIR_MODE_AUTO,
     REPAIR_MODE_TARGETED_NETS,
+    VIVADO_REPAIR_MODE_TARGETED_NETS_AUTO_DELAY,
     CANDIDATE_CHECKPOINT_IDENTITY_MISMATCH,
     RAPIDWRIGHT_CHECKPOINT_IDENTITY_MISMATCH,
     RW_ROUTE_LOCALIZATION_FAILED,
@@ -55,12 +56,13 @@ class SelectiveReroutePlanningTests(unittest.TestCase):
         )
 
         scope = plan.scope_data()
-        self.assertEqual(plan.source_path_indexes, (1,))
-        self.assertEqual(scope["timing_evidence_net_names"], ["worst_a", "worst_b"])
-        self.assertEqual(scope["timing_evidence_sink_pins"], ["dst_worst_a/I", "dst_worst_b/I"])
+        self.assertEqual(plan.source_path_indexes, (2, 1))
+        self.assertEqual(scope["timing_evidence_net_names"], ["later", "worst_a"])
+        self.assertEqual(scope["timing_evidence_sink_pins"], ["dst_later/D", "dst_worst_a/D"])
         self.assertNotIn("net_names", scope)
         self.assertNotIn("pin_names", scope)
         self.assertEqual(scope["rw_localization"], None)
+        self.assertIn("ranked_branch_selection", plan.reason_tags)
 
     def test_shared_subpath_plan_uses_repeated_physical_branch_evidence(self) -> None:
         plan = plan_selective_reroute_scope(
@@ -80,9 +82,10 @@ class SelectiveReroutePlanningTests(unittest.TestCase):
             ),
         )
 
-        self.assertEqual(plan.source_path_indexes, (1, 2))
-        self.assertEqual([e.net_name for e in plan.branch_evidence], ["shared", "shared"])
+        self.assertEqual(plan.source_path_indexes, (1,))
+        self.assertEqual([e.net_name for e in plan.branch_evidence], ["shared"])
         self.assertIn("shared_physical_branch", plan.reason_tags)
+        self.assertIn("ranked_branch_selection", plan.reason_tags)
 
     def test_stable_scope_digest_for_same_evidence(self) -> None:
         kwargs = dict(
@@ -188,7 +191,7 @@ class SelectiveReroutePlanningTests(unittest.TestCase):
             vivado.calls,
             [
                 ("open", scratch),
-                ("repair", REPAIR_MODE_TARGETED_NETS, ("n1",), (), 240),
+                ("repair", VIVADO_REPAIR_MODE_TARGETED_NETS_AUTO_DELAY, ("n1",), (), 240),
                 ("save", scratch),
             ],
         )
@@ -259,7 +262,7 @@ class SelectiveReroutePlanningTests(unittest.TestCase):
                             index=1,
                             slack=-0.5,
                             nets=("n1",),
-                            source_pins=("src/O",),
+                            source_pins=("src/Q",),
                             sink_pins=(weird_sink,),
                         ),
                     ),
@@ -271,7 +274,7 @@ class SelectiveReroutePlanningTests(unittest.TestCase):
         self.assertTrue(result.mutated)
         self.assertEqual(
             vivado.calls[1],
-            ("repair", REPAIR_MODE_TARGETED_NETS, ("n1",), (), 240),
+            ("repair", VIVADO_REPAIR_MODE_TARGETED_NETS_AUTO_DELAY, ("n1",), (), 240),
         )
 
     def test_rw_no_scope_reason_is_not_tool_failure(self) -> None:
@@ -346,8 +349,8 @@ def _path(
     nets: tuple[str, ...],
     sink_suffix: str = "",
 ) -> ContestCriticalPath:
-    source_pins = tuple(f"src_{net}/O" for net in nets)
-    sink_pins = tuple(f"dst_{net}{sink_suffix}/I" for net in nets)
+    source_pins = tuple(f"src_{net}/Q" for net in nets)
+    sink_pins = tuple(f"dst_{net}{sink_suffix}/D" for net in nets)
     return _custom_path(
         index=index,
         slack=slack,

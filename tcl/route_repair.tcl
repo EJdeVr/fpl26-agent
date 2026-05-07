@@ -117,8 +117,31 @@ proc fpl26_route_repair_resolve_pins {pin_names resolved_var reason_var error_va
     return 1
 }
 
+proc fpl26_route_repair_bool {value} {
+    return [expr {$value in {1 true TRUE True yes YES Yes}}]
+}
+
+proc fpl26_route_repair_route_status {fields_var} {
+    upvar 1 $fields_var fields
+    set fields [list]
+    foreach check {PLACED_FULLY ROUTED_FULLY PARTIALLY_ROUTED ERRORS_IN_ROUTES} {
+        if {[catch {report_route_status -boolean_check $check} value]} {
+            set fields [list route_status_error $value]
+            return 0
+        }
+        set route_value($check) [fpl26_route_repair_bool $value]
+        lappend fields [string tolower $check] $route_value($check)
+    }
+    return [expr {
+        $route_value(PLACED_FULLY)
+        && $route_value(ROUTED_FULLY)
+        && !$route_value(PARTIALLY_ROUTED)
+        && !$route_value(ERRORS_IN_ROUTES)
+    }]
+}
+
 proc fpl26_route_repair {repair_mode net_names pin_names} {
-    if {$repair_mode ni {targeted_pins_auto_delay targeted_nets_delay}} {
+    if {$repair_mode ni {targeted_nets_auto_delay targeted_nets_delay}} {
         fpl26_route_repair_error $repair_mode invalid_repair_mode "unsupported route repair mode" $net_names $pin_names none
         return
     }
@@ -143,24 +166,18 @@ proc fpl26_route_repair {repair_mode net_names pin_names} {
         return
     }
 
-    if {$repair_mode eq "targeted_pins_auto_delay"} {
-        if {[llength $resolved_pins] == 0 || [llength $resolved_nets] != 0} {
-            fpl26_route_repair_error $repair_mode invalid_pin_scope "targeted_pins_auto_delay requires pins only" $net_names $pin_names none
+    if {[llength $resolved_nets] == 0 || [llength $resolved_pins] != 0} {
+        fpl26_route_repair_error $repair_mode invalid_net_scope "$repair_mode requires nets only" $net_names $pin_names none
+        return
+    }
+
+    if {$repair_mode eq "targeted_nets_auto_delay"} {
+        set command "route_design -nets <resolved_nets> -auto_delay"
+        if {[catch {route_design -nets $resolved_nets -auto_delay} message]} {
+            fpl26_route_repair_error $repair_mode route_command_failed $message $net_names $pin_names $command
             return
-        }
-        foreach pin $resolved_pins {
-            set one_pin [list $pin]
-            set command "route_design -pins <one_pin> -auto_delay"
-            if {[catch {route_design -pins $one_pin -auto_delay} message]} {
-                fpl26_route_repair_error $repair_mode route_command_failed $message $net_names $pin_names $command
-                return
-            }
         }
     } elseif {$repair_mode eq "targeted_nets_delay"} {
-        if {[llength $resolved_nets] == 0 || [llength $resolved_pins] != 0} {
-            fpl26_route_repair_error $repair_mode invalid_net_scope "targeted_nets_delay requires nets only" $net_names $pin_names none
-            return
-        }
         foreach net $resolved_nets {
             set one_net [list $net]
             set command "route_design -nets <one_net> -delay"
@@ -171,8 +188,15 @@ proc fpl26_route_repair {repair_mode net_names pin_names} {
         }
     }
 
+    set route_status_fields [list]
+    if {![fpl26_route_repair_route_status route_status_fields]} {
+        fpl26_route_repair_error $repair_mode route_not_clean [join $route_status_fields {|}] $net_names $pin_names $command
+        return
+    }
+
     fpl26_route_repair_put_record FPL26_ROUTE_REPAIR [list \
         schema_version 1 status ok repair_mode $repair_mode \
         net_count [llength $resolved_nets] pin_count [llength $resolved_pins] \
-        nets [join $net_names {|}] pins [join $pin_names {|}] command $command]
+        nets [join $net_names {|}] pins [join $pin_names {|}] command $command \
+        route_status [join $route_status_fields {|}]]
 }

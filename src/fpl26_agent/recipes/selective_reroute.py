@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from dataclasses import dataclass
+import heapq
 from pathlib import Path
 from typing import Any, Iterable, Mapping
 
@@ -33,10 +34,10 @@ DAMAGE_MODE_BRANCH_SUBTREE = "branch_subtree"
 REPAIR_MODE_AUTO = "auto"
 REPAIR_MODE_TARGETED_PINS = "targeted_pins_auto_delay"
 REPAIR_MODE_TARGETED_NETS = "targeted_nets_delay"
+VIVADO_REPAIR_MODE_TARGETED_NETS_AUTO_DELAY = "targeted_nets_auto_delay"
 SUPPORTED_DAMAGE_MODES = {DAMAGE_MODE_BRANCH_SUBTREE}
 SUPPORTED_REPAIR_MODES = {
     REPAIR_MODE_AUTO,
-    REPAIR_MODE_TARGETED_PINS,
     REPAIR_MODE_TARGETED_NETS,
 }
 
@@ -62,6 +63,23 @@ CANDIDATE_CHECKPOINT_IDENTITY_MISMATCH = "candidate_checkpoint_identity_mismatch
 VIVADO_REPAIR_FAILED = "vivado_repair_failed"
 
 
+# Production guardrails for the first serious reroute attempt. These keep
+# caller-provided experimental values from turning a local recipe into a broad
+# route search while preserving the current P5 preset values.
+MAX_BRANCHES_CAP = 2
+MAX_SUBPATHS_CAP = 16
+MAX_HOT_PATHS_SCANNED = 20
+MAX_CANDIDATE_BRANCHES = 512
+
+MAX_BRANCHES_CAPPED = "max_branches_capped"
+MAX_SUBPATHS_CAPPED = "max_subpaths_capped"
+MAX_PATHS_SCANNED_CAPPED = "max_paths_scanned_capped"
+MAX_CANDIDATE_BRANCHES_CAPPED = "max_candidate_branches_capped"
+CANDIDATE_SCAN_TRUNCATED = "candidate_scan_truncated"
+BOUNDED_CANDIDATE_SCAN = "bounded_candidate_scan"
+RANKED_BRANCH_SELECTION = "ranked_branch_selection"
+
+
 @dataclass(frozen=True)
 class SelectiveRerouteNormalizedParams:
     max_branches: int
@@ -69,6 +87,12 @@ class SelectiveRerouteNormalizedParams:
     damage_mode: str = DAMAGE_MODE_BRANCH_SUBTREE
     repair_mode: str = REPAIR_MODE_AUTO
     max_subpaths: int | None = None
+    max_paths_scanned: int = MAX_HOT_PATHS_SCANNED
+    max_candidate_branches: int = MAX_CANDIDATE_BRANCHES
+    requested_max_branches: int | None = None
+    requested_max_subpaths: int | None = None
+    requested_max_paths_scanned: int | None = None
+    requested_max_candidate_branches: int | None = None
 
     def to_action_params(self) -> dict[str, Any]:
         params: dict[str, Any] = {
@@ -80,6 +104,30 @@ class SelectiveRerouteNormalizedParams:
         if self.max_subpaths is not None:
             params["max_subpaths"] = self.max_subpaths
         return params
+
+    def cap_reason_tags(self) -> tuple[str, ...]:
+        tags: list[str] = []
+        if (
+            self.requested_max_branches is not None
+            and self.requested_max_branches != self.max_branches
+        ):
+            tags.append(MAX_BRANCHES_CAPPED)
+        if (
+            self.requested_max_subpaths is not None
+            and self.requested_max_subpaths != self.max_subpaths
+        ):
+            tags.append(MAX_SUBPATHS_CAPPED)
+        if (
+            self.requested_max_paths_scanned is not None
+            and self.requested_max_paths_scanned != self.max_paths_scanned
+        ):
+            tags.append(MAX_PATHS_SCANNED_CAPPED)
+        if (
+            self.requested_max_candidate_branches is not None
+            and self.requested_max_candidate_branches != self.max_candidate_branches
+        ):
+            tags.append(MAX_CANDIDATE_BRANCHES_CAPPED)
+        return tuple(tags)
 
 
 @dataclass(frozen=True)
@@ -113,6 +161,16 @@ class RerouteBranchEvidence:
             "path_group": self.path_group,
             "route_signature": self.route_signature,
         }
+
+
+@dataclass(frozen=True)
+class SafeBranchCandidateCollection:
+    candidates: tuple[RerouteBranchEvidence, ...]
+    scanned_path_count: int
+    scanned_branch_count: int
+    truncated: bool
+    skipped_static: bool
+    skipped_site_local: bool
 
 
 @dataclass(frozen=True)
@@ -274,11 +332,26 @@ class SelectiveRerouteRecipe:
         repair_mode = str(repair_scope.get("mode") or REPAIR_MODE_TARGETED_NETS)
         repair_nets = tuple(str(value) for value in repair_scope.get("net_names", ()))
         repair_pins = tuple(str(value) for value in repair_scope.get("pin_names", ()))
+        if repair_pins or repair_mode == REPAIR_MODE_TARGETED_PINS:
+            return _failed_result(
+                request=request,
+                action_params=action_params,
+                failure_reason_code=VIVADO_REPAIR_FAILED,
+                plan=plan,
+                rw_result=rw_result,
+            )
+        vivado_repair_mode = (
+            VIVADO_REPAIR_MODE_TARGETED_NETS_AUTO_DELAY
+            if plan.normalized_params.repair_mode == REPAIR_MODE_AUTO
+            and repair_mode == REPAIR_MODE_TARGETED_NETS
+            and repair_nets
+            else repair_mode
+        )
 
         try:
             request.vivado_session.open_checkpoint(candidate_path)
             request.vivado_session.run_route_repair(
-                repair_mode=repair_mode,
+                repair_mode=vivado_repair_mode,
                 net_names=repair_nets,
                 pin_names=repair_pins,
                 timeout_sec=plan.normalized_params.timeout_sec,
@@ -324,25 +397,46 @@ def plan_selective_reroute_scope(
         estimated_runtime_sec=estimated_runtime_sec,
     )
     _reject_hold_risk_if_needed(snapshot=snapshot, policy_thresholds=policy_thresholds)
-    paths = tuple(_sort_paths(critical_paths))
+    path_limit = (
+        normalized.max_subpaths
+        if action_id == REROUTE_SHARED_SUBPATH and normalized.max_subpaths is not None
+        else normalized.max_paths_scanned
+    )
+    paths = tuple(_sort_paths(critical_paths, limit=path_limit))
     if not paths:
         raise ValueError(EMPTY_REROUTE_SCOPE)
     checkpoint_identity = _checkpoint_identity_to_dict(source_checkpoint_identity)
     if action_id == REROUTE_HOT_BRANCH:
-        selected = _select_hot_branches(paths, normalized.max_branches)
+        selected, selection_tags = _select_hot_branches_ranked(
+            paths,
+            max_branches=normalized.max_branches,
+            max_candidate_branches=normalized.max_candidate_branches,
+        )
         return _make_plan(
             action_id=action_id,
             preset_ref=preset_ref,
             normalized=normalized,
             selected=selected,
             source_checkpoint_identity=checkpoint_identity,
-            reason_tags=("worst_contest_path_branch", "rw_branch_subtree_request"),
+            reason_tags=(
+                "worst_contest_path_branch",
+                "rw_branch_subtree_request",
+                *selection_tags,
+                *normalized.cap_reason_tags(),
+            ),
         )
     if action_id == REROUTE_SHARED_SUBPATH:
         if normalized.max_subpaths is None:
             raise ValueError(INVALID_REROUTE_LIMIT)
-        candidates = _safe_branch_candidates(paths[: normalized.max_subpaths])
-        selected = _repeated_physical_branches(candidates)
+        collection = _collect_safe_branch_candidates(
+            paths[: normalized.max_subpaths],
+            max_candidates=normalized.max_candidate_branches,
+        )
+        candidates = collection.candidates
+        selected = _repeated_physical_branches(
+            candidates,
+            max_branches=normalized.max_branches,
+        )
         if not selected:
             if _has_repeated_net_with_distinct_sinks(candidates):
                 if _looks_like_p6_replication_candidate(
@@ -356,9 +450,16 @@ def plan_selective_reroute_scope(
             action_id=action_id,
             preset_ref=preset_ref,
             normalized=normalized,
-            selected=selected[: normalized.max_branches],
+            selected=selected,
             source_checkpoint_identity=checkpoint_identity,
-            reason_tags=("shared_physical_branch", "rw_branch_subtree_request"),
+            reason_tags=(
+                "shared_physical_branch",
+                "rw_branch_subtree_request",
+                BOUNDED_CANDIDATE_SCAN,
+                RANKED_BRANCH_SELECTION,
+                *(() if not collection.truncated else (CANDIDATE_SCAN_TRUNCATED,)),
+                *normalized.cap_reason_tags(),
+            ),
         )
     raise ValueError(UNSUPPORTED_REROUTE_ACTION)
 
@@ -371,27 +472,61 @@ def normalize_selective_reroute_params(
 ) -> SelectiveRerouteNormalizedParams:
     if action_id not in SELECTIVE_REROUTE_ACTION_IDS:
         raise ValueError(UNSUPPORTED_REROUTE_ACTION)
-    allowed = {"max_branches", "damage_mode", "repair_mode"}
+    allowed = {
+        "max_branches",
+        "damage_mode",
+        "repair_mode",
+        "max_paths_scanned",
+        "max_candidate_branches",
+    }
     if action_id == REROUTE_SHARED_SUBPATH:
         allowed.add("max_subpaths")
     if set(params) - allowed:
         raise ValueError(UNSUPPORTED_REROUTE_PARAM)
-    max_branches = _positive_int(params.get("max_branches"), INVALID_REROUTE_LIMIT)
+    requested_max_branches = _positive_int(
+        params.get("max_branches"),
+        INVALID_REROUTE_LIMIT,
+    )
+    max_branches = min(requested_max_branches, MAX_BRANCHES_CAP)
     damage_mode = str(params.get("damage_mode", DAMAGE_MODE_BRANCH_SUBTREE))
     if damage_mode not in SUPPORTED_DAMAGE_MODES:
         raise ValueError(INVALID_DAMAGE_MODE)
     repair_mode = str(params.get("repair_mode", REPAIR_MODE_AUTO))
     if repair_mode not in SUPPORTED_REPAIR_MODES:
         raise ValueError(INVALID_REPAIR_MODE)
+    requested_max_paths_scanned = _positive_int(
+        params.get("max_paths_scanned", MAX_HOT_PATHS_SCANNED),
+        INVALID_REROUTE_LIMIT,
+    )
+    max_paths_scanned = min(requested_max_paths_scanned, MAX_HOT_PATHS_SCANNED)
+    requested_max_candidate_branches = _positive_int(
+        params.get("max_candidate_branches", MAX_CANDIDATE_BRANCHES),
+        INVALID_REROUTE_LIMIT,
+    )
+    max_candidate_branches = min(
+        requested_max_candidate_branches,
+        MAX_CANDIDATE_BRANCHES,
+    )
     max_subpaths = None
+    requested_max_subpaths = None
     if action_id == REROUTE_SHARED_SUBPATH:
-        max_subpaths = _positive_int(params.get("max_subpaths"), INVALID_REROUTE_LIMIT)
+        requested_max_subpaths = _positive_int(
+            params.get("max_subpaths"),
+            INVALID_REROUTE_LIMIT,
+        )
+        max_subpaths = min(requested_max_subpaths, MAX_SUBPATHS_CAP)
     return SelectiveRerouteNormalizedParams(
         max_branches=max_branches,
         max_subpaths=max_subpaths,
         damage_mode=damage_mode,
         repair_mode=repair_mode,
         timeout_sec=_positive_int(estimated_runtime_sec, INVALID_REROUTE_LIMIT),
+        max_paths_scanned=max_paths_scanned,
+        max_candidate_branches=max_candidate_branches,
+        requested_max_branches=requested_max_branches,
+        requested_max_subpaths=requested_max_subpaths,
+        requested_max_paths_scanned=requested_max_paths_scanned,
+        requested_max_candidate_branches=requested_max_candidate_branches,
     )
 
 
@@ -595,22 +730,62 @@ def _select_hot_branches(
     paths: tuple[ContestCriticalPath, ...],
     max_branches: int,
 ) -> tuple[RerouteBranchEvidence, ...]:
-    candidates = _safe_branch_candidates(paths)
-    return candidates[:max_branches]
+    selected, _ = _select_hot_branches_ranked(
+        paths,
+        max_branches=max_branches,
+        max_candidate_branches=MAX_CANDIDATE_BRANCHES,
+    )
+    return selected
+
+
+def _select_hot_branches_ranked(
+    paths: tuple[ContestCriticalPath, ...],
+    *,
+    max_branches: int,
+    max_candidate_branches: int,
+) -> tuple[tuple[RerouteBranchEvidence, ...], tuple[str, ...]]:
+    collection = _collect_safe_branch_candidates(
+        paths,
+        max_candidates=max_candidate_branches,
+    )
+    selected = _ranked_distinct_branches(
+        collection.candidates,
+        max_branches=max_branches,
+    )
+    tags = [
+        BOUNDED_CANDIDATE_SCAN,
+        RANKED_BRANCH_SELECTION,
+    ]
+    if collection.truncated:
+        tags.append(CANDIDATE_SCAN_TRUNCATED)
+    return selected, tuple(tags)
 
 
 def _safe_branch_candidates(
     paths: Iterable[ContestCriticalPath],
 ) -> tuple[RerouteBranchEvidence, ...]:
+    return _collect_safe_branch_candidates(paths, max_candidates=None).candidates
+
+
+def _collect_safe_branch_candidates(
+    paths: Iterable[ContestCriticalPath],
+    *,
+    max_candidates: int | None,
+) -> SafeBranchCandidateCollection:
     skipped_site_local = False
     skipped_static = False
+    scanned_path_count = 0
+    scanned_branch_count = 0
+    truncated = False
     candidates: list[RerouteBranchEvidence] = []
     for path in paths:
+        scanned_path_count += 1
         if len(path.nets) != len(path.net_source_pins) or len(path.nets) != len(
             path.net_sink_pins
         ):
             raise ValueError(UNRESOLVED_REROUTE_SCOPE)
         for branch_index, net_name in enumerate(path.nets):
+            scanned_branch_count += 1
             source_pin = path.net_source_pins[branch_index]
             sink_pin = path.net_sink_pins[branch_index]
             if not (
@@ -639,27 +814,165 @@ def _safe_branch_candidates(
                     path_group=path.group,
                 )
             )
+            if max_candidates is not None and len(candidates) >= max_candidates:
+                truncated = True
+                break
+        if truncated:
+            break
     if not candidates:
         if skipped_static:
             raise ValueError(CLOCK_OR_STATIC_REROUTE_SCOPE)
         if skipped_site_local:
             raise ValueError(SITE_LOCAL_REROUTE_SCOPE)
-    return tuple(candidates)
+    return SafeBranchCandidateCollection(
+        candidates=tuple(candidates),
+        scanned_path_count=scanned_path_count,
+        scanned_branch_count=scanned_branch_count,
+        truncated=truncated,
+        skipped_static=skipped_static,
+        skipped_site_local=skipped_site_local,
+    )
 
 
 def _repeated_physical_branches(
     candidates: Iterable[RerouteBranchEvidence],
+    *,
+    max_branches: int | None = None,
 ) -> tuple[RerouteBranchEvidence, ...]:
     by_signature: dict[tuple[str, str], list[RerouteBranchEvidence]] = defaultdict(list)
     for evidence in candidates:
+        if not _looks_inter_site_likely(evidence):
+            continue
         by_signature[(evidence.net_name, evidence.sink_pin)].append(evidence)
-    selected: list[RerouteBranchEvidence] = []
+    selected: list[tuple[int, float, int, int, RerouteBranchEvidence]] = []
     for group in by_signature.values():
-        if len({evidence.path_index for evidence in group}) >= 2:
-            selected.extend(group)
-    return tuple(
-        sorted(selected, key=lambda item: (item.path_slack_ns, item.path_index, item.branch_index))
+        distinct_path_count = len({evidence.path_index for evidence in group})
+        if distinct_path_count < 2:
+            continue
+        representative = min(
+            group,
+            key=lambda item: (item.path_slack_ns, item.path_index, item.branch_index),
+        )
+        selected.append(
+            (
+                -distinct_path_count,
+                representative.path_slack_ns,
+                representative.path_index,
+                representative.branch_index,
+                representative,
+            )
+        )
+    selected.sort()
+    representatives = tuple(item[-1] for item in selected)
+    if max_branches is None:
+        return representatives
+    return representatives[:max_branches]
+
+
+def _ranked_distinct_branches(
+    candidates: Iterable[RerouteBranchEvidence],
+    *,
+    max_branches: int,
+) -> tuple[RerouteBranchEvidence, ...]:
+    candidate_tuple = tuple(
+        evidence for evidence in candidates if _looks_inter_site_likely(evidence)
     )
+    if not candidate_tuple:
+        return ()
+    signature_counts: dict[tuple[str, str], int] = defaultdict(int)
+    net_counts: dict[str, int] = defaultdict(int)
+    for evidence in candidate_tuple:
+        signature_counts[(evidence.net_name, evidence.sink_pin)] += 1
+        net_counts[evidence.net_name] += 1
+    ranked = sorted(
+        candidate_tuple,
+        key=lambda evidence: (
+            -_branch_priority_score(
+                evidence,
+                signature_count=signature_counts[(evidence.net_name, evidence.sink_pin)],
+                net_count=net_counts[evidence.net_name],
+            ),
+            evidence.path_slack_ns,
+            evidence.path_index,
+            evidence.branch_index,
+            evidence.net_name,
+            evidence.sink_pin,
+        ),
+    )
+
+    selected: list[RerouteBranchEvidence] = []
+    used_signatures: set[tuple[str, str]] = set()
+    used_nets: set[str] = set()
+    used_paths: set[int] = set()
+    for prefer_new_path, prefer_new_net in (
+        (True, True),
+        (True, False),
+        (False, True),
+        (False, False),
+    ):
+        for evidence in ranked:
+            signature = (evidence.net_name, evidence.sink_pin)
+            if signature in used_signatures:
+                continue
+            if prefer_new_path and evidence.path_index in used_paths:
+                continue
+            if prefer_new_net and evidence.net_name in used_nets:
+                continue
+            selected.append(evidence)
+            used_signatures.add(signature)
+            used_nets.add(evidence.net_name)
+            used_paths.add(evidence.path_index)
+            if len(selected) >= max_branches:
+                return tuple(selected)
+    return tuple(selected)
+
+
+def _branch_priority_score(
+    evidence: RerouteBranchEvidence,
+    *,
+    signature_count: int,
+    net_count: int,
+) -> float:
+    datapath_delay = evidence.path_datapath_delay_ns
+    net_fraction = (
+        evidence.path_net_delay_ns / datapath_delay if datapath_delay > 0 else 0.0
+    )
+    repeated_physical_bonus = min(max(signature_count - 1, 0), 8) * 4.0
+    repeated_net_bonus = min(max(net_count - 1, 0), 8) * 0.5
+    slack_urgency = max(-evidence.path_slack_ns, 0.0)
+    branch_locality = 1.0 / (1.0 + evidence.branch_index)
+    return (
+        repeated_physical_bonus
+        + repeated_net_bonus
+        + net_fraction
+        + (0.1 * slack_urgency)
+        + (0.01 * branch_locality)
+    )
+
+
+def _looks_inter_site_likely(evidence: RerouteBranchEvidence) -> bool:
+    source_terminal = _pin_terminal(evidence.source_pin)
+    sink_terminal = _pin_terminal(evidence.sink_pin)
+    if source_terminal.startswith("CO") or sink_terminal in {"CI", "CIN"}:
+        return False
+    if source_terminal in {"O", "O5", "O6"} and (
+        sink_terminal.startswith("S")
+        or sink_terminal in {"DI", "CIN", "CI"}
+        or sink_terminal.startswith("RAM")
+    ):
+        return False
+    if source_terminal in {"Q", "Q0", "Q1", "Q2", "Q3"}:
+        return True
+    if sink_terminal in {"D", "CE", "R", "S"}:
+        return True
+    if sink_terminal.startswith("I") and source_terminal not in {"O", "O5", "O6"}:
+        return True
+    return False
+
+
+def _pin_terminal(pin_name: str) -> str:
+    terminal = pin_name.rsplit("/", 1)[-1] if "/" in pin_name else pin_name
+    return terminal.split("[", 1)[0].upper()
 
 
 def _has_repeated_net_with_distinct_sinks(
@@ -703,8 +1016,15 @@ def _reject_hold_risk_if_needed(
         raise ValueError(HOLD_RISK_REROUTE_SCOPE)
 
 
-def _sort_paths(paths: Iterable[ContestCriticalPath]) -> tuple[ContestCriticalPath, ...]:
-    return tuple(sorted(paths, key=lambda path: (path.slack_ns, path.path_index)))
+def _sort_paths(
+    paths: Iterable[ContestCriticalPath],
+    *,
+    limit: int | None = None,
+) -> tuple[ContestCriticalPath, ...]:
+    key = lambda path: (path.slack_ns, path.path_index)
+    if limit is None:
+        return tuple(sorted(paths, key=key))
+    return tuple(heapq.nsmallest(limit, paths, key=key))
 
 
 def _positive_int(value: Any, reason_code: str) -> int:
