@@ -17,7 +17,68 @@ from fpl26_agent.utils.json_io import write_json_atomic
 from fpl26_agent.validation.checkpoint_manager import fingerprint_checkpoint
 
 
-LOGICAL_FINGERPRINT_METHOD = "vivado_write_edif_normalized_v1"
+LOGICAL_FINGERPRINT_METHOD = "vivado_write_edif_logical_normalized_v2"
+
+_NON_LOGICAL_EDIF_FORM_NAMES = frozenset(
+    {
+        "comment",
+        "status",
+    }
+)
+
+_NON_LOGICAL_EDIF_PROPERTY_NAMES = frozenset(
+    {
+        "ASYNC_REG",
+        "BEL",
+        "CLOCK_DEDICATED_ROUTE",
+        "CLOCK_DOMAINS",
+        "DONT_TOUCH",
+        "ECO_CHECKSUM",
+        "FSM_ENCODED_STATES",
+        "FSM_ENCODING",
+        "HD.CLK_SRC",
+        "HLUTNM",
+        "KEEP",
+        "KEEP_HIERARCHY",
+        "LOC",
+        "LOCK_PINS",
+        "MARK_DEBUG",
+        "METHODOLOGY_DRC_VIOS",
+        "OPT_MODIFIED",
+        "ORIG_REF_NAME",
+        "PART",
+        "PHYS_OPT_MODIFIED",
+        "PHYS_OPT_SKIPPED",
+        "RLOC",
+        "RLOC_ORIGIN",
+        "RTL_RAM_BITS",
+        "RTL_RAM_NAME",
+        "RTL_RAM_STYLE",
+        "RTL_RAM_TYPE",
+        "SHREG_EXTRACT",
+        "SIM_COLLISION_CHECK",
+        "SOFT_HLUTNM",
+        "USE_DSP",
+        "ram_addr_begin",
+        "ram_addr_end",
+        "ram_offset",
+        "ram_slice_begin",
+        "ram_slice_end",
+    }
+)
+_NON_LOGICAL_EDIF_PROPERTY_NAMES_UPPER = frozenset(
+    name.upper() for name in _NON_LOGICAL_EDIF_PROPERTY_NAMES
+)
+
+_NON_LOGICAL_EDIF_PROPERTY_PREFIXES = (
+    "HD.",
+    "X_INTERFACE_",
+)
+
+_NON_LOGICAL_EDIF_PROPERTY_SUFFIXES = (
+    "_MODIFIED",
+    "_SKIPPED",
+)
 
 
 class LogicalEdifExporter(Protocol):
@@ -706,7 +767,7 @@ def _strip_edif_metadata_form(
     token = tokens[index]
     if token != "(":
         return [token], index + 1
-    if index + 1 < len(tokens) and tokens[index + 1].lower() == "status":
+    if _is_non_logical_edif_form(tokens, index):
         return [], _skip_balanced_edif_form(tokens, index)
 
     output = ["("]
@@ -718,6 +779,59 @@ def _strip_edif_metadata_form(
         raise LogicalFingerprintError("Unbalanced EDIF form in artifact")
     output.append(")")
     return output, index + 1
+
+
+def _is_non_logical_edif_form(tokens: list[str], index: int) -> bool:
+    if index + 1 >= len(tokens):
+        return False
+    form_name = tokens[index + 1].lower()
+    if form_name in _NON_LOGICAL_EDIF_FORM_NAMES:
+        return True
+    if form_name != "property":
+        return False
+    return any(
+        _is_non_logical_edif_property_name(name)
+        for name in _edif_property_names(tokens, index)
+    )
+
+
+def _edif_property_names(tokens: list[str], index: int) -> tuple[str, ...]:
+    name_index = index + 2
+    if name_index >= len(tokens):
+        return ()
+    name = tokens[name_index]
+    if name != "(":
+        return (_unquote_edif_token(name),)
+    if (
+        name_index + 3 < len(tokens)
+        and tokens[name_index + 1].lower() == "rename"
+    ):
+        return (
+            _unquote_edif_token(tokens[name_index + 2]),
+            _unquote_edif_token(tokens[name_index + 3]),
+        )
+    return ()
+
+
+def _is_non_logical_edif_property_name(name: str) -> bool:
+    upper_name = name.upper()
+    if upper_name in _NON_LOGICAL_EDIF_PROPERTY_NAMES_UPPER:
+        return True
+    if any(
+        upper_name.startswith(prefix)
+        for prefix in _NON_LOGICAL_EDIF_PROPERTY_PREFIXES
+    ):
+        return True
+    return any(
+        upper_name.endswith(suffix)
+        for suffix in _NON_LOGICAL_EDIF_PROPERTY_SUFFIXES
+    )
+
+
+def _unquote_edif_token(token: str) -> str:
+    if len(token) >= 2 and token[0] == '"' and token[-1] == '"':
+        return token[1:-1]
+    return token
 
 
 def _skip_balanced_edif_form(tokens: list[str], index: int) -> int:
