@@ -22,7 +22,7 @@ from fpl26_agent.validation.recipe_certificates import (
 
 
 CLUSTERED_REPLICATION_RECIPE_NAME = "clustered_replication"
-CLUSTERED_REPLICATION_RECIPE_VERSION = "p6-seam4-lut-equivalent-primitives"
+CLUSTERED_REPLICATION_RECIPE_VERSION = "p6-seam5-short-cone-region-clustering"
 CLUSTERED_REPLICATION_PLANNER_ALGORITHM = "clustered_replication_v1"
 CLUSTERED_REPLICATION_CERTIFICATE_KIND = "clustered_replication_v1"
 
@@ -261,6 +261,23 @@ class ClusteredReplicationPlan:
             and self.selected_replica_count != 0
         ):
             raise ValueError(PLAN_OVER_CAP)
+        if self.replication_type == SHORT_CONE_REPLICATION:
+            if self.selected_object.get("source_object_kind") != "short_cone":
+                raise ValueError(EMPTY_REPLICATION_PLAN)
+            if not self.selected_object.get("cone_root"):
+                raise ValueError(EMPTY_REPLICATION_PLAN)
+            for field_name in ("cone_cell_count", "cone_depth"):
+                field_value = self.selected_object.get(field_name)
+                if (
+                    not isinstance(field_value, int)
+                    or isinstance(field_value, bool)
+                    or field_value <= 0
+                ):
+                    raise ValueError(EMPTY_REPLICATION_PLAN)
+            if self.selected_object["cone_cell_count"] > self.normalized_params.max_cone_cells:
+                raise ValueError(PLAN_OVER_CAP)
+            if self.selected_object["cone_depth"] > self.normalized_params.max_cone_depth:
+                raise ValueError(PLAN_OVER_CAP)
         if self.selected_replica_count > self.normalized_params.max_replicas:
             raise ValueError(PLAN_OVER_CAP)
         if len(self.sink_clusters) > self.normalized_params.max_sink_groups:
@@ -948,7 +965,7 @@ def _finalize_replication_certificate(
         "method",
         _worker_method_for_replication_type(payload.get("replication_type")),
     )
-    worker_evidence.setdefault("worker_version", "p6-seam4-python-finalized")
+    worker_evidence.setdefault("worker_version", "p6-seam5-python-finalized")
     worker_evidence["plan_digest"] = str(
         worker_evidence.get("plan_digest") or plan.get("plan_digest") or ""
     )

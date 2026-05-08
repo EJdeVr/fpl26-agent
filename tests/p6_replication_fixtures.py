@@ -80,6 +80,11 @@ def replication_certificate(
                 "source_pin": "top/cone_root/A",
                 "replica_pin": "top/cone_root_rep0/A",
                 "net": "top/cone_in_a",
+            },
+            {
+                "source_pin": "top/cone_mid/B",
+                "replica_pin": "top/cone_mid_rep0/B",
+                "net": "top/cone_mid_b",
             }
         ]
     else:

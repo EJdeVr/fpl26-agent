@@ -719,10 +719,42 @@ def _validate_replication_variant_proof(payload: Mapping[str, Any]) -> list[str]
         _expect(proof.get("bounded_cone_root") == source_cell, errors, "short-cone root mismatch")
         _expect(bool(cone_cells), errors, "short-cone proof missing cone_cells")
         _expect(set(topo_order) == set(cone_cells), errors, "short-cone topological order mismatch")
+        clone_mapping = proof.get("clone_mapping")
+        _expect(
+            _non_empty_string_mapping(clone_mapping),
+            errors,
+            "short-cone proof missing clone_mapping",
+        )
+        if _non_empty_string_mapping(clone_mapping):
+            clone_map = dict(clone_mapping)  # type: ignore[arg-type]
+            _expect(
+                set(cone_cells).issubset(set(clone_map)),
+                errors,
+                "short-cone clone_mapping does not cover cone_cells",
+            )
+            replica_driver_cells = set(_replica_driver_cells(payload.get("replica_map")))
+            _expect(
+                bool(replica_driver_cells & set(clone_map.values())),
+                errors,
+                "short-cone clone_mapping does not include a replica driver cell",
+            )
+        property_rows = proof.get("cell_property_preservation")
+        _expect(
+            _short_cone_property_rows_match(property_rows, cone_cells, clone_mapping),
+            errors,
+            "short-cone cell_property_preservation does not prove cloned LUT properties",
+        )
         _expect(
             bool(_string_list(proof.get("cone_boundary_inputs"))),
             errors,
             "short-cone proof missing cone_boundary_inputs",
+        )
+        boundary_inputs = set(_string_list(proof.get("cone_boundary_inputs")))
+        boundary_source_pins = _source_pins_from_boundary(payload.get("preserved_boundary_pins"))
+        _expect(
+            boundary_inputs.issubset(boundary_source_pins),
+            errors,
+            "short-cone boundary inputs are not preserved",
         )
         _expect(
             _pins_from_reassignment(proof.get("selected_sink_reassignment"))
@@ -1057,6 +1089,40 @@ def _replica_driver_cells(value: object) -> list[str]:
         if isinstance(item, Mapping) and isinstance(item.get("replica_driver_cell"), str):
             cells.append(item["replica_driver_cell"])
     return cells
+
+
+def _short_cone_property_rows_match(
+    value: object,
+    cone_cells: list[str],
+    clone_mapping: object,
+) -> bool:
+    if (
+        not isinstance(value, list)
+        or not value
+        or not _non_empty_string_mapping(clone_mapping)
+    ):
+        return False
+    clone_map = dict(clone_mapping)  # type: ignore[arg-type]
+    rows_by_source: dict[str, Mapping[str, object]] = {}
+    for item in value:
+        if not isinstance(item, Mapping):
+            return False
+        source_cell = item.get("source_cell")
+        replica_cell = item.get("replica_cell")
+        primitive_type = item.get("primitive_type")
+        properties = item.get("properties")
+        if (
+            not isinstance(source_cell, str)
+            or source_cell not in clone_map
+            or replica_cell != clone_map[source_cell]
+            or primitive_type not in _SUPPORTED_LUT_PRIMITIVES
+            or not isinstance(properties, Mapping)
+            or not isinstance(properties.get("INIT"), str)
+            or not properties.get("INIT")
+        ):
+            return False
+        rows_by_source[source_cell] = item
+    return set(cone_cells).issubset(rows_by_source)
 
 
 def _replica_ids(value: object) -> set[str]:

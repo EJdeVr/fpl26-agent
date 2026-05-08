@@ -399,6 +399,55 @@ class ReplicationCertificateValidationTests(unittest.TestCase):
         self.assertFalse(result.ok)
         self.assertIn("cone_cell_count exceeds max_cone_cells", result.detail)
 
+    def test_short_cone_certificate_requires_clone_mapping_and_boundary_proof(self) -> None:
+        missing_mapping = replication_certificate(
+            self.before,
+            self.after,
+            replication_type="short_cone_replication_v1",
+        )
+        missing_mapping["variant_proof"]["short_cone_clone"]["clone_mapping"] = {
+            "top/cone_root": "top/cone_root_rep0"
+        }
+        refresh_digest(missing_mapping)
+
+        result = self._validate(missing_mapping)
+
+        self.assertFalse(result.ok)
+        self.assertIn("clone_mapping does not cover cone_cells", result.detail)
+
+        missing_boundary = replication_certificate(
+            self.before,
+            self.after,
+            replication_type="short_cone_replication_v1",
+        )
+        missing_boundary["preserved_boundary_pins"] = [
+            item
+            for item in missing_boundary["preserved_boundary_pins"]
+            if item["source_pin"] != "top/cone_mid/B"
+        ]
+        refresh_digest(missing_boundary)
+
+        result = self._validate(missing_boundary)
+
+        self.assertFalse(result.ok)
+        self.assertIn("boundary inputs are not preserved", result.detail)
+
+    def test_short_cone_certificate_requires_lut_property_preservation(self) -> None:
+        certificate = replication_certificate(
+            self.before,
+            self.after,
+            replication_type="short_cone_replication_v1",
+        )
+        certificate["variant_proof"]["short_cone_clone"]["cell_property_preservation"][0][
+            "properties"
+        ] = {}
+        refresh_digest(certificate)
+
+        result = self._validate(certificate)
+
+        self.assertFalse(result.ok)
+        self.assertIn("cell_property_preservation", result.detail)
+
     def test_digest_mismatch_fails_closed(self) -> None:
         certificate = replication_certificate(self.before, self.after)
         self.assertEqual(

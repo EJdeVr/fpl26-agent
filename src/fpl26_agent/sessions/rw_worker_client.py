@@ -896,6 +896,42 @@ def _validate_clustered_replication_plan_payload(plan: Mapping[str, Any]) -> Non
         raise RwWorkerClientError(
             "Clustered replication plan selected_replica_count must be zero for equivalent-driver rewire"
         )
+    if replication_type == "short_cone_replication_v1":
+        if selected_object.get("source_object_kind") != "short_cone":
+            raise RwWorkerClientError(
+                "Clustered replication plan short-cone selected_object_kind must be short_cone"
+            )
+        if not isinstance(selected_object.get("cone_root"), str) or not selected_object.get("cone_root"):
+            raise RwWorkerClientError(
+                "Clustered replication plan short-cone selected_object must include cone_root"
+            )
+        for field_name in ("cone_cell_count", "cone_depth"):
+            field_value = selected_object.get(field_name)
+            if (
+                not isinstance(field_value, int)
+                or isinstance(field_value, bool)
+                or field_value <= 0
+            ):
+                raise RwWorkerClientError(
+                    "Clustered replication plan short-cone selected_object "
+                    f"{field_name} must be a positive integer"
+                )
+        selected_caps = plan.get("selected_planner_caps")
+        if isinstance(selected_caps, Mapping):
+            max_cone_cells = selected_caps.get("max_cone_cells", 0)
+            max_cone_depth = selected_caps.get("max_cone_depth", 0)
+            if not isinstance(max_cone_cells, int) or isinstance(max_cone_cells, bool):
+                max_cone_cells = 0
+            if not isinstance(max_cone_depth, int) or isinstance(max_cone_depth, bool):
+                max_cone_depth = 0
+            if selected_object["cone_cell_count"] > max_cone_cells:
+                raise RwWorkerClientError(
+                    "Clustered replication plan short-cone cone_cell_count exceeds max_cone_cells"
+                )
+            if selected_object["cone_depth"] > max_cone_depth:
+                raise RwWorkerClientError(
+                    "Clustered replication plan short-cone cone_depth exceeds max_cone_depth"
+                )
     sink_group_count = plan.get("selected_sink_group_count")
     if (
         not isinstance(sink_group_count, int)

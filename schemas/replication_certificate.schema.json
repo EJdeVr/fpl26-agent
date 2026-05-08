@@ -566,8 +566,10 @@
             "properties": {
               "source_cell": { "type": "string", "minLength": 1 },
               "replica_cell": { "type": "string", "minLength": 1 },
-              "primitive_type": { "type": "string", "minLength": 1 },
-              "properties": { "type": "object" }
+              "primitive_type": {
+                "enum": ["LUT1", "LUT2", "LUT3", "LUT4", "LUT5", "LUT6"]
+              },
+              "properties": { "type": "object", "minProperties": 1 }
             }
           }
         },

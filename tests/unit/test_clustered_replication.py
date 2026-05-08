@@ -11,6 +11,7 @@ from fpl26_agent.recipes.base import RecipeExecutionRequest
 from fpl26_agent.recipes.clustered_replication import (
     CLUSTERED_REPLICATION_PLANNER_ALGORITHM,
     CANDIDATE_CHECKPOINT_IDENTITY_MISMATCH,
+    EMPTY_REPLICATION_PLAN,
     EMPTY_REPLICATION_TIMING_EVIDENCE,
     EQUIVALENT_DRIVER_REWIRE,
     FF_DRIVER_FANOUT_REPLICATION,
@@ -19,6 +20,7 @@ from fpl26_agent.recipes.clustered_replication import (
     ClusteredReplicationCleanupError,
     REPLICATION_CERTIFICATE_WRITE_FAILED,
     RW_REPLICATION_APPLY_FAILED,
+    SHORT_CONE_REPLICATION,
     SOURCE_CHECKPOINT_IDENTITY_REQUIRED,
     SUPPORTED_REPLICATION_TYPES,
     VIVADO_CANDIDATE_OPEN_FAILED,
@@ -234,6 +236,63 @@ class ClusteredReplicationPlanningTests(unittest.TestCase):
             _plan_for_replication_type(
                 EQUIVALENT_DRIVER_REWIRE,
                 selected_replica_count=1,
+            )
+
+    def test_medium_plan_may_keep_single_short_cone_replica_when_evidence_is_narrow(self) -> None:
+        params = normalize_clustered_replication_params(
+            action_id="replicate.clustered.medium",
+            params=_medium_params(),
+        )
+
+        plan = _plan(
+            action_id="replicate.clustered.medium",
+            normalized_params=params,
+            selected_object={
+                "source_object_kind": "short_cone",
+                "logical_name": "u_cone_root",
+                "source_cell": "u_cone_root",
+                "source_net": "hot_net",
+                "driver_pin": "u_cone_root/O",
+                "cone_root": "u_cone_root",
+                "cone_cell_count": 1,
+                "cone_depth": 1,
+            },
+            replication_type=SHORT_CONE_REPLICATION,
+            selected_replica_count=1,
+            reason_tags=("short_cone_clone_candidate", "timing_region_balanced_v1"),
+        )
+
+        self.assertEqual(params.max_replicas, 4)
+        self.assertEqual(plan.selected_replica_count, 1)
+        self.assertEqual(plan.to_worker_plan()["replication_type"], SHORT_CONE_REPLICATION)
+
+    def test_short_cone_plan_requires_bounded_cone_fields(self) -> None:
+        with self.assertRaisesRegex(ValueError, EMPTY_REPLICATION_PLAN):
+            _plan(
+                selected_object={
+                    "source_object_kind": "short_cone",
+                    "logical_name": "u_cone_root",
+                    "source_cell": "u_cone_root",
+                    "source_net": "hot_net",
+                    "driver_pin": "u_cone_root/O",
+                },
+                replication_type=SHORT_CONE_REPLICATION,
+                selected_replica_count=1,
+            )
+
+        with self.assertRaisesRegex(ValueError, PLAN_OVER_CAP):
+            _plan_for_replication_type(
+                SHORT_CONE_REPLICATION,
+                selected_object={
+                    "source_object_kind": "short_cone",
+                    "logical_name": "top/cone_root",
+                    "source_cell": "top/cone_root",
+                    "source_net": "top/cone_root/fanout_net",
+                    "driver_pin": "top/cone_root/O",
+                    "cone_root": "top/cone_root",
+                    "cone_cell_count": 99,
+                    "cone_depth": 1,
+                },
             )
 
     def test_direct_ff_driver_recipe_repairs_candidate_and_writes_certificate(self) -> None:
@@ -791,6 +850,40 @@ def _plan_for_replication_type(replication_type: str, **overrides) -> ClusteredR
                     "alternative": ["top/sink_b/D", "top/sink_c/D"],
                 },
             },
+            **overrides,
+        }
+    elif replication_type == SHORT_CONE_REPLICATION:
+        overrides = {
+            "selected_object": {
+                "source_object_kind": "short_cone",
+                "logical_name": "top/cone_root",
+                "source_cell": "top/cone_root",
+                "source_net": "top/cone_root/fanout_net",
+                "driver_pin": "top/cone_root/O",
+                "cone_root": "top/cone_root",
+                "cone_cell_count": 1,
+                "cone_depth": 1,
+            },
+            "replication_type": SHORT_CONE_REPLICATION,
+            "sink_clusters": (
+                {"cluster_id": "original", "sink_pins": ["top/sink_a/D"]},
+                {
+                    "cluster_id": "replica_0",
+                    "sink_pins": ["top/sink_b/D", "top/sink_c/D"],
+                },
+            ),
+            "partition_evidence": {
+                "original_sink_pins": [
+                    "top/sink_a/D",
+                    "top/sink_b/D",
+                    "top/sink_c/D",
+                ],
+                "sink_partition": {
+                    "original": ["top/sink_a/D"],
+                    "replica_0": ["top/sink_b/D", "top/sink_c/D"],
+                },
+            },
+            "reason_tags": ("short_cone_clone_candidate", "timing_region_balanced_v1"),
             **overrides,
         }
     else:

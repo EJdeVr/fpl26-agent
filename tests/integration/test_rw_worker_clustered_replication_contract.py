@@ -29,8 +29,8 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 
-public final class P6Seam4ContractHarness {
-    private P6Seam4ContractHarness() {
+public final class P6Seam5ContractHarness {
+    private P6Seam5ContractHarness() {
     }
 
     public static void main(String[] args) throws Exception {
@@ -61,10 +61,13 @@ public final class P6Seam4ContractHarness {
                 String contract = EditService.replicationPlannerContractJson(
                     "replicate.clustered.small",
                     identityJson,
-                    List.of("lut_cell_replication_v1", "equivalent_driver_rewire_v1"),
+                    List.of("lut_cell_replication_v1", "equivalent_driver_rewire_v1", "short_cone_replication_v1"),
                     1
                 );
                 System.out.println(contract);
+                return;
+            case "partition-policy":
+                System.out.println(EditService.regionAwareSinkPartitionPolicyJsonForTest());
                 return;
             default:
                 throw new IllegalArgumentException("unknown mode: " + args[0]);
@@ -92,7 +95,7 @@ SANDBOX_DCP = (
 class RwWorkerClusteredReplicationContractTests(unittest.TestCase):
     def setUp(self) -> None:
         WORK_ROOT.mkdir(parents=True, exist_ok=True)
-        self.tmp = WORK_ROOT / f"p6_seam4_contract_{uuid.uuid4().hex}"
+        self.tmp = WORK_ROOT / f"p6_seam5_contract_{uuid.uuid4().hex}"
         self.classes_dir = self.tmp / "classes"
         self.data_dir = self.tmp / "data"
         self.classes_dir.mkdir(parents=True)
@@ -111,7 +114,10 @@ class RwWorkerClusteredReplicationContractTests(unittest.TestCase):
                 _apply_request(
                     source_path=self.data_dir / "best.dcp",
                     candidate_path=candidate_path,
-                    selected_replica_count=1,
+                    plan=_equivalent_plan(
+                        source_path=self.data_dir / "best.dcp",
+                        selected_replica_count=1,
+                    ),
                 ),
                 sort_keys=True,
             ),
@@ -162,13 +168,17 @@ class RwWorkerClusteredReplicationContractTests(unittest.TestCase):
         )
         self.assertEqual(safe["result"], "OK")
 
-    def test_planner_contract_behavior_lists_seam4_selected_object_fields(self) -> None:
+    def test_planner_contract_behavior_lists_seam5_selected_object_fields(self) -> None:
         contract = self._run_harness("planner-contract")
 
         self.assertEqual(contract["schema_version"], 1)
         self.assertEqual(
             contract["replication_type_options"],
-            ["lut_cell_replication_v1", "equivalent_driver_rewire_v1"],
+            [
+                "lut_cell_replication_v1",
+                "equivalent_driver_rewire_v1",
+                "short_cone_replication_v1",
+            ],
         )
         self.assertGreaterEqual(
             set(contract["selected_object_fields"]),
@@ -177,12 +187,57 @@ class RwWorkerClusteredReplicationContractTests(unittest.TestCase):
                 "alternative_driver",
                 "alternative_net",
                 "alternative_driver_pin",
+                "cone_root",
+                "cone_cell_count",
+                "cone_depth",
             },
         )
 
-    def test_opt_in_real_dcp_plan_failure_returns_seam4_planner_contract_fields(self) -> None:
-        if os.environ.get("FPL26_REAL_P6_SEAM4_CONTRACT_SMOKE") != "1":
-            self.skipTest("set FPL26_REAL_P6_SEAM4_CONTRACT_SMOKE=1 to run real-DCP smoke")
+    def test_region_aware_partition_policy_groups_critical_region_sinks(self) -> None:
+        response = self._run_harness("partition-policy")
+
+        groups = {item["cluster_id"]: item for item in response["sink_clusters"]}
+        self.assertEqual(groups["original"]["sink_pins"], ["top/sink_a/D"])
+        self.assertEqual(
+            groups["replica_0"]["sink_pins"],
+            ["top/sink_b/D", "top/sink_c/D"],
+        )
+        self.assertEqual(groups["replica_0"]["region"]["clock_region"], "X1Y0")
+        self.assertEqual(groups["replica_0"]["centroid"]["tile_x"], 41.0)
+        self.assertIn("region_aware_sink_partition", groups["replica_0"]["reason_tags"])
+        self.assertIn("critical_timing_sink", groups["replica_0"]["reason_tags"])
+
+    def test_short_cone_zero_replica_count_rejects_before_candidate_write(self) -> None:
+        request_path = self.data_dir / "zero_short_cone_request.json"
+        candidate_path = self.data_dir / "short_cone_candidate.dcp"
+        request_path.write_text(
+            json.dumps(
+                _apply_request(
+                    source_path=self.data_dir / "best.dcp",
+                    candidate_path=candidate_path,
+                    plan=_short_cone_plan(
+                        source_path=self.data_dir / "best.dcp",
+                        selected_replica_count=0,
+                    ),
+                ),
+                sort_keys=True,
+            ),
+            encoding="utf-8",
+        )
+
+        response = self._run_harness("apply", request_path)
+
+        self.assertEqual(response["status"], "error")
+        self.assertEqual(
+            response["rejection_reason"],
+            "replication_plan_contract_mismatch",
+        )
+        self.assertIn("positive for clone replication", response["message"])
+        self.assertFalse(candidate_path.exists())
+
+    def test_opt_in_real_dcp_plan_failure_returns_seam5_planner_contract_fields(self) -> None:
+        if os.environ.get("FPL26_REAL_P6_SEAM5_CONTRACT_SMOKE") != "1":
+            self.skipTest("set FPL26_REAL_P6_SEAM5_CONTRACT_SMOKE=1 to run real-DCP smoke")
         if not SANDBOX_DCP.is_file():
             self.skipTest(f"real DCP fixture not available: {SANDBOX_DCP}")
 
@@ -218,7 +273,7 @@ class RwWorkerClusteredReplicationContractTests(unittest.TestCase):
         self.assertEqual(response["status"], "error")
         self.assertEqual(
             response["rejection_reason"],
-            "replication_planning_no_supported_lut_or_equivalent_driver",
+            "replication_planning_no_supported_replication_candidate",
         )
         self.assertGreaterEqual(
             set(response["planner_contract"]["selected_object_fields"]),
@@ -227,11 +282,14 @@ class RwWorkerClusteredReplicationContractTests(unittest.TestCase):
                 "alternative_driver",
                 "alternative_net",
                 "alternative_driver_pin",
+                "cone_root",
+                "cone_cell_count",
+                "cone_depth",
             },
         )
 
     def _compile_harness(self) -> None:
-        harness_path = self.tmp / "P6Seam4ContractHarness.java"
+        harness_path = self.tmp / "P6Seam5ContractHarness.java"
         harness_path.write_text(HARNESS_SOURCE, encoding="utf-8")
         classpath = os.pathsep.join(
             [str(self.classes_dir), str(find_rapidwright_jar())]
@@ -260,7 +318,7 @@ class RwWorkerClusteredReplicationContractTests(unittest.TestCase):
                 f"-Duser.home={self.tmp.as_posix()}",
                 "-cp",
                 classpath,
-                "com.fpl26.rw.P6Seam4ContractHarness",
+                "com.fpl26.rw.P6Seam5ContractHarness",
                 *(str(arg) for arg in args),
             ],
             check=True,
@@ -336,7 +394,7 @@ def _equivalent_plan(
     plan = {
         "schema_version": 1,
         "recipe": "clustered_replication",
-        "recipe_version": "p6-seam4-lut-equivalent-primitives",
+        "recipe_version": "p6-seam5-short-cone-region-clustering",
         "planner_algorithm": "clustered_replication_v1",
         "certificate_kind": "clustered_replication_v1",
         "action_id": "replicate.clustered.small",
@@ -383,17 +441,74 @@ def _equivalent_plan(
     return plan
 
 
+def _short_cone_plan(
+    *,
+    source_path: Path,
+    selected_replica_count: int,
+) -> dict:
+    params = _clustered_replication_params()
+    identity = _identity(source_path)
+    plan = {
+        "schema_version": 1,
+        "recipe": "clustered_replication",
+        "recipe_version": "p6-seam5-short-cone-region-clustering",
+        "planner_algorithm": "clustered_replication_v1",
+        "certificate_kind": "clustered_replication_v1",
+        "action_id": "replicate.clustered.small",
+        "preset_ref": "replicate.clustered.small",
+        "normalized_action_params": params,
+        "selected_planner_caps": params,
+        "source_checkpoint_identity": identity,
+        "selected_object": {
+            "source_object_kind": "short_cone",
+            "logical_name": "top/cone_root",
+            "source_cell": "top/cone_root",
+            "source_net": "top/cone_root/fanout_net",
+            "driver_pin": "top/cone_root/O",
+            "cone_root": "top/cone_root",
+            "cone_cell_count": 1,
+            "cone_depth": 1,
+        },
+        "replication_type": "short_cone_replication_v1",
+        "sink_clusters": [
+            {"cluster_id": "original", "sink_pins": ["top/sink_a/D"]},
+            {
+                "cluster_id": "replica_0",
+                "sink_pins": ["top/sink_b/D", "top/sink_c/D"],
+            },
+        ],
+        "selected_replica_count": selected_replica_count,
+        "selected_sink_group_count": 2,
+        "placement_targets": (
+            [{"replica_id": "replica_0", "site": "SLICE_X10Y20", "bel": "A6LUT"}]
+            if selected_replica_count > 0
+            else []
+        ),
+        "partition_evidence": {
+            "original_sink_pins": [
+                "top/sink_a/D",
+                "top/sink_b/D",
+                "top/sink_c/D",
+            ],
+            "sink_partition": {
+                "original": ["top/sink_a/D"],
+                "replica_0": ["top/sink_b/D", "top/sink_c/D"],
+            },
+        },
+        "reason_tags": ["short_cone_clone_candidate", "timing_region_balanced_v1"],
+        "scope_digest": "replication-scope-sha256:" + "b" * 64,
+    }
+    plan["plan_digest"] = clustered_replication_plan_payload_digest(plan)
+    return plan
+
+
 def _apply_request(
     *,
     source_path: Path,
     candidate_path: Path,
-    selected_replica_count: int,
+    plan: dict,
 ) -> dict:
     params = _clustered_replication_params()
-    plan = _equivalent_plan(
-        source_path=source_path,
-        selected_replica_count=selected_replica_count,
-    )
     return {
         "candidate_dcp_path": candidate_path.as_posix(),
         "action_id": "replicate.clustered.small",

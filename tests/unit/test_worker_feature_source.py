@@ -95,7 +95,7 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         )
         self.assertLess(zero_disturbance_check, candidate_write)
 
-    def test_clustered_replication_worker_endpoints_guard_plan_and_seam4_apply(self) -> None:
+    def test_clustered_replication_worker_endpoints_guard_plan_and_seam5_apply(self) -> None:
         server_source = (
             REPO_ROOT
             / "java"
@@ -129,7 +129,7 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("requireCurrentForIdentity", plan_source)
         self.assertIn("requireCurrentForIdentity", apply_source)
         self.assertIn("planClusteredReplicationCandidate", plan_source)
-        self.assertIn("replication_planning_no_supported_lut_or_equivalent_driver", plan_source)
+        self.assertIn("replication_planning_no_supported_replication_candidate", plan_source)
         self.assertIn("planner_contract", plan_source)
         self.assertIn("replication_plan_digest_mismatch", apply_source)
         self.assertIn("replicationPlanDigest(planJson)", apply_source)
@@ -143,6 +143,7 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("FanOutOptimization.cutFanOutOfRoutedNet", apply_source)
         self.assertIn("applyLutCellReplication", apply_source)
         self.assertIn("applyEquivalentDriverRewire", apply_source)
+        self.assertIn("applyShortConeReplication", apply_source)
         self.assertIn("ECOTools.connectNet", edit_source)
         self.assertIn("ECOTools.disconnectNetPath", edit_source)
         self.assertIn("recoverSourceAfterReplicationFailure", apply_source)
@@ -190,6 +191,10 @@ class WorkerFeatureSourceTests(unittest.TestCase):
             apply_source.index("applyEquivalentDriverRewire"),
         )
         self.assertLess(
+            apply_source.index("sourceSafetyEvidence"),
+            apply_source.index("applyShortConeReplication"),
+        )
+        self.assertLess(
             apply_source.index("FanOutOptimization.cutFanOutOfRoutedNet"),
             apply_source.index(
                 "DcpStore.CheckpointState candidateState = store.writeCurrent(candidateDcp)"
@@ -203,6 +208,12 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         )
         self.assertLess(
             apply_source.index("applyEquivalentDriverRewire"),
+            apply_source.index(
+                "DcpStore.CheckpointState candidateState = store.writeCurrent(candidateDcp)"
+            ),
+        )
+        self.assertLess(
+            apply_source.index("applyShortConeReplication"),
             apply_source.index(
                 "DcpStore.CheckpointState candidateState = store.writeCurrent(candidateDcp)"
             ),
@@ -291,7 +302,7 @@ class WorkerFeatureSourceTests(unittest.TestCase):
             apply_source.index("moveSinkGroupToNet"),
         )
 
-    def test_ecotools_precondition_guard_runs_before_seam4_mutation(self) -> None:
+    def test_ecotools_precondition_guard_runs_before_seam5_mutation(self) -> None:
         edit_source = (
             REPO_ROOT
             / "java"
@@ -313,6 +324,10 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         equivalent_source = function_body(
             edit_source,
             "private static ReplicationChangeSet applyEquivalentDriverRewire",
+        )
+        short_cone_source = function_body(
+            edit_source,
+            "private static ReplicationChangeSet applyShortConeReplication",
         )
         move_source = function_body(edit_source, "private static void moveSinkGroupToNet")
         precondition_source = function_body(
@@ -338,6 +353,14 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertLess(
             equivalent_source.index("ecotoolsTopologyEditPrecondition(design)"),
             equivalent_source.index("moveSinkGroupToNet"),
+        )
+        self.assertLess(
+            short_cone_source.index("ecotoolsTopologyEditPrecondition(design)"),
+            short_cone_source.index("design.createAndPlaceCell"),
+        )
+        self.assertLess(
+            short_cone_source.index("ecotoolsTopologyEditPrecondition(design)"),
+            short_cone_source.index("ECOTools.connectNet"),
         )
         self.assertLess(
             move_source.index("ecotoolsTopologyEditPrecondition(design)"),
@@ -381,6 +404,53 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("logicalPinMapping(replicaCell)", lut_source)
         self.assertIn("!logicalPinMapping.equals(copiedReplicaMapping)", lut_source)
         self.assertIn("replica_logical_pin_mapping", proof_source)
+
+    def test_short_cone_clone_records_bounded_cone_proof(self) -> None:
+        edit_source = (
+            REPO_ROOT
+            / "java"
+            / "rw_worker"
+            / "src"
+            / "main"
+            / "java"
+            / "com"
+            / "fpl26"
+            / "rw"
+            / "EditService.java"
+        ).read_text(encoding="utf-8")
+
+        apply_source = function_body(
+            edit_source,
+            "private static ReplicationChangeSet applyShortConeReplication",
+        )
+        proof_source = function_body(
+            edit_source,
+            "private static Map<String, Object> shortConeCloneProof",
+        )
+        planner_source = function_body(
+            edit_source,
+            "private static String planClusteredReplicationCandidate",
+        )
+
+        self.assertIn("SHORT_CONE_REPLICATION", planner_source)
+        self.assertIn("FF_DRIVER_FANOUT_REPLICATION", planner_source)
+        self.assertIn("findEmptyFlipFlopPlacementTarget", planner_source)
+        self.assertIn("SinkPartitionPlan.timingRegionBalanced", planner_source)
+        self.assertIn('"cone_root"', planner_source)
+        self.assertIn('"cone_cell_count"', planner_source)
+        self.assertIn('"cone_depth"', planner_source)
+        self.assertIn("actionParams.maxConeCells >= 1", planner_source)
+        self.assertIn("actionParams.maxConeDepth >= 1", planner_source)
+        self.assertIn("boundaryInputPins", apply_source)
+        self.assertIn("sourceCell.getPinMappingsP2L()", apply_source)
+        self.assertIn("moveSinkGroupToNet", apply_source)
+        self.assertIn('"short_cone_clone"', apply_source)
+        self.assertIn('"bounded_cone_root"', proof_source)
+        self.assertIn('"cone_cells"', proof_source)
+        self.assertIn('"acyclic_topological_order"', proof_source)
+        self.assertIn('"cell_property_preservation"', proof_source)
+        self.assertIn('"cone_boundary_inputs"', proof_source)
+        self.assertIn('"clone_mapping"', proof_source)
 
     def test_clustered_replication_apply_rejects_broad_control_sources_before_mutation(self) -> None:
         edit_source = (

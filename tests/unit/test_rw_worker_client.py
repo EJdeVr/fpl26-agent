@@ -169,7 +169,7 @@ class RwWorkerClientUnitTests(unittest.TestCase):
                 {
                     "result": {
                         "status": "error",
-                        "rejection_reason": "replication_planning_no_supported_lut_or_equivalent_driver",
+                        "rejection_reason": "replication_planning_no_supported_replication_candidate",
                     }
                 },
             )()
@@ -594,6 +594,46 @@ class RwWorkerClientUnitTests(unittest.TestCase):
                 {"status": "ok", "replication_plan": positive_equivalent}
             )
 
+        short_cone = complete_clustered_replication_plan()
+        short_cone["selected_object"] = {
+            "source_object_kind": "short_cone",
+            "logical_name": "u_cone_root",
+            "source_cell": "u_cone_root",
+            "source_net": "hot_net",
+            "driver_pin": "u_cone_root/O",
+            "cone_root": "u_cone_root",
+            "cone_cell_count": 1,
+            "cone_depth": 1,
+        }
+        short_cone["replication_type"] = "short_cone_replication_v1"
+        short_cone["reason_tags"] = ["short_cone_clone_candidate", "timing_region_balanced_v1"]
+        short_cone["plan_digest"] = clustered_replication_plan_payload_digest(short_cone)
+        validate_clustered_replication_plan_response(
+            {"status": "ok", "replication_plan": short_cone}
+        )
+
+        missing_cone_root = dict(short_cone)
+        missing_cone_root["selected_object"] = dict(short_cone["selected_object"])
+        missing_cone_root["selected_object"].pop("cone_root")
+        missing_cone_root["plan_digest"] = clustered_replication_plan_payload_digest(
+            missing_cone_root
+        )
+        with self.assertRaisesRegex(RwWorkerClientError, "cone_root"):
+            validate_clustered_replication_plan_response(
+                {"status": "ok", "replication_plan": missing_cone_root}
+            )
+
+        over_cap_cone = dict(short_cone)
+        over_cap_cone["selected_object"] = dict(short_cone["selected_object"])
+        over_cap_cone["selected_object"]["cone_depth"] = 99
+        over_cap_cone["plan_digest"] = clustered_replication_plan_payload_digest(
+            over_cap_cone
+        )
+        with self.assertRaisesRegex(RwWorkerClientError, "max_cone_depth"):
+            validate_clustered_replication_plan_response(
+                {"status": "ok", "replication_plan": over_cap_cone}
+            )
+
     def test_clustered_replication_apply_response_validator_checks_success_contract(self) -> None:
         with _workspace_tempdir() as tmp:
             candidate = Path(tmp) / "scratch.dcp"
@@ -719,7 +759,7 @@ def complete_clustered_replication_plan():
     plan = {
         "schema_version": 1,
         "recipe": "clustered_replication",
-        "recipe_version": "p6-seam4-lut-equivalent-primitives",
+        "recipe_version": "p6-seam5-short-cone-region-clustering",
         "planner_algorithm": "clustered_replication_v1",
         "certificate_kind": "clustered_replication_v1",
         "action_id": "replicate.clustered.small",

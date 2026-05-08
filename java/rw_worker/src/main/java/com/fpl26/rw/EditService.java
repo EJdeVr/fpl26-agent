@@ -168,8 +168,8 @@ public final class EditService {
             return error("replication_planning_failed", exc.getMessage());
         }
         return error(
-            "replication_planning_no_supported_lut_or_equivalent_driver",
-            "no supported seam 4 LUT clone or equivalent-driver rewire plan was found",
+            "replication_planning_no_supported_replication_candidate",
+            "no supported seam 5 FF/LUT/equivalent-driver/short-cone replication plan was found",
             "\"planner_contract\":" + replicationPlannerContractJson(
                 actionId,
                 sourceIdentityJson,
@@ -243,10 +243,11 @@ public final class EditService {
             !plan.replicationType.equals(FF_DRIVER_FANOUT_REPLICATION)
                 && !plan.replicationType.equals(LUT_CELL_REPLICATION)
                 && !plan.replicationType.equals(EQUIVALENT_DRIVER_REWIRE)
+                && !plan.replicationType.equals(SHORT_CONE_REPLICATION)
         ) {
             return error(
                 "unsupported_replication_type",
-                "seam 4 apply supports FF-driver fanout, LUT clone, and equivalent-driver rewire only"
+                "seam 5 apply supports FF-driver fanout, LUT clone, equivalent-driver rewire, and bounded short-cone clone only"
             );
         }
         if (!actionParams.allowedReplicationTypes.contains(plan.replicationType)) {
@@ -387,10 +388,20 @@ public final class EditService {
                     recoveredOriginalSinks,
                     sourceSafety
                 );
+            } else if (plan.replicationType.equals(SHORT_CONE_REPLICATION)) {
+                changes = applyShortConeReplication(
+                    design,
+                    sourceNet,
+                    sourceCell,
+                    plan,
+                    actionParams,
+                    recoveredOriginalSinks,
+                    sourceSafety
+                );
             } else {
                 return error(
                     "unsupported_replication_type",
-                    "replication primitive is not implemented in seam 4: " + plan.replicationType
+                    "replication primitive is not implemented in seam 5: " + plan.replicationType
                 );
             }
             ReplicationValidationFailure changeFailure = changes.validationFailure(
@@ -1040,7 +1051,10 @@ public final class EditService {
                 "driver_pin",
                 "alternative_driver",
                 "alternative_net",
-                "alternative_driver_pin"
+                "alternative_driver_pin",
+                "cone_root",
+                "cone_cell_count",
+                "cone_depth"
             ))
             + ",\"sink_cluster_fields\":" + stringArrayJson(List.of(
                 "cluster_id",
@@ -1059,6 +1073,36 @@ public final class EditService {
             + ",\"rejected_counts_by_reason\":{}"
             + ",\"requires_plan_digest\":true"
             + "}";
+    }
+
+    static String regionAwareSinkPartitionPolicyJsonForTest() {
+        List<String> logicalPins = List.of("top/sink_a/D", "top/sink_b/D", "top/sink_c/D");
+        Map<String, String> physicalPins = new LinkedHashMap<>();
+        physicalPins.put("top/sink_a/D", "A");
+        physicalPins.put("top/sink_b/D", "B");
+        physicalPins.put("top/sink_c/D", "C");
+        Map<String, SinkSiteEvidence> siteEvidence = new LinkedHashMap<>();
+        siteEvidence.put(
+            "top/sink_a/D",
+            SinkSiteEvidence.synthetic("A", "SLICE_X10Y10", "X0Y0", 10, 10)
+        );
+        siteEvidence.put(
+            "top/sink_b/D",
+            SinkSiteEvidence.synthetic("B", "SLICE_X40Y10", "X1Y0", 40, 10)
+        );
+        siteEvidence.put(
+            "top/sink_c/D",
+            SinkSiteEvidence.synthetic("C", "SLICE_X42Y12", "X1Y0", 42, 12)
+        );
+        SinkPartitionPlan partition = SinkPartitionPlan.timingRegionBalanced(
+            RecoveredSinkSet.ok(logicalPins, physicalPins, siteEvidence),
+            "top/sink_b/D",
+            "timing_region_balanced_v1"
+        );
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("sink_clusters", partition.sinkClusters());
+        payload.put("partition_evidence", partition.sinkPartitionMap());
+        return jsonValue(payload, false);
     }
 
     private static String planClusteredReplicationCandidate(
@@ -1089,10 +1133,48 @@ public final class EditService {
                 if (safety.isBroadControl || sourceNet.isStaticNet() || sourceNet.isClockNet()) {
                     continue;
                 }
-                SinkPartitionPlan partition = SinkPartitionPlan.fromCriticalSink(
-                    recovered.logicalPins,
-                    evidence.sinkPinName
+                if (actionParams.maxSinkGroups < 2) {
+                    continue;
+                }
+                SinkPartitionPlan partition = SinkPartitionPlan.timingRegionBalanced(
+                    recovered,
+                    evidence.sinkPinName,
+                    actionParams.clusterPolicy
                 );
+                if (
+                    allowedReplicationTypes.contains(FF_DRIVER_FANOUT_REPLICATION)
+                        && isSupportedFlipFlop(sourceCell)
+                        && actionParams.maxReplicas > 0
+                ) {
+                    PlacementTarget target = findEmptyFlipFlopPlacementTarget(
+                        design,
+                        sourceCell,
+                        actionParams.placementSearchRadiusTiles,
+                        actionParams.onlyUseEmptySites
+                    );
+                    if (target == null) {
+                        continue;
+                    }
+                    return clusteredReplicationPlanJson(
+                        actionId,
+                        sourceIdentity,
+                        actionParams,
+                        FF_DRIVER_FANOUT_REPLICATION,
+                        "ff",
+                        sourceCell.getName(),
+                        sourceNet.getName(),
+                        evidence.sourcePinName,
+                        1,
+                        partition,
+                        List.of(target.toMap()),
+                        Map.of(),
+                        List.of(
+                            "ff_driver_fanout_candidate",
+                            "timing_region_balanced_v1",
+                            "rw_source_identity_revalidated"
+                        )
+                    );
+                }
                 if (
                     allowedReplicationTypes.contains(EQUIVALENT_DRIVER_REWIRE)
                         && actionParams.maxReplicas >= 0
@@ -1160,6 +1242,49 @@ public final class EditService {
                         List.of("lut_cell_clone_candidate", "rw_source_identity_revalidated")
                     );
                 }
+                if (
+                    allowedReplicationTypes.contains(SHORT_CONE_REPLICATION)
+                        && isSupportedLutCell(sourceCell)
+                        && actionParams.maxReplicas > 0
+                        && actionParams.maxConeCells >= 1
+                        && actionParams.maxConeDepth >= 1
+                ) {
+                    PlacementTarget target = findEmptyLutPlacementTarget(
+                        design,
+                        sourceCell,
+                        actionParams.placementSearchRadiusTiles
+                    );
+                    if (target == null) {
+                        continue;
+                    }
+                    return clusteredReplicationPlanJson(
+                        actionId,
+                        sourceIdentity,
+                        actionParams,
+                        SHORT_CONE_REPLICATION,
+                        "short_cone",
+                        sourceCell.getName(),
+                        sourceNet.getName(),
+                        evidence.sourcePinName,
+                        1,
+                        partition,
+                        List.of(target.toMap()),
+                        Map.of(
+                            "cone_root",
+                            sourceCell.getName(),
+                            "cone_cell_count",
+                            1,
+                            "cone_depth",
+                            1
+                        ),
+                        List.of(
+                            "short_cone_clone_candidate",
+                            "bounded_single_lut_cone",
+                            "timing_region_balanced_v1",
+                            "rw_source_identity_revalidated"
+                        )
+                    );
+                }
             }
         }
         return "";
@@ -1195,7 +1320,7 @@ public final class EditService {
         Map<String, Object> plan = new LinkedHashMap<>();
         plan.put("schema_version", 1);
         plan.put("recipe", "clustered_replication");
-        plan.put("recipe_version", "p6-seam4-lut-equivalent-primitives");
+        plan.put("recipe_version", "p6-seam5-short-cone-region-clustering");
         plan.put("planner_algorithm", "clustered_replication_v1");
         plan.put("certificate_kind", "clustered_replication_v1");
         plan.put("action_id", actionId);
@@ -1282,6 +1407,7 @@ public final class EditService {
         }
         List<String> logicalPins = new ArrayList<>();
         Map<String, String> physicalSitePins = new LinkedHashMap<>();
+        Map<String, SinkSiteEvidence> sinkSiteEvidence = new LinkedHashMap<>();
         for (SitePinInst sinkPin : sinkPins) {
             if (sinkPin == null || sinkPin.getSiteInst() == null) {
                 return RecoveredSinkSet.error(
@@ -1308,13 +1434,14 @@ public final class EditService {
             String logicalPin = matches.get(0);
             logicalPins.add(logicalPin);
             physicalSitePins.put(logicalPin, sinkPin.getName());
+            sinkSiteEvidence.put(logicalPin, SinkSiteEvidence.fromSitePin(sinkPin));
         }
         if (new LinkedHashSet<>(logicalPins).size() != logicalPins.size()) {
             return RecoveredSinkSet.error(
                 "pre-mutation source net maps multiple physical sinks to one logical pin"
             );
         }
-        return RecoveredSinkSet.ok(logicalPins, physicalSitePins);
+        return RecoveredSinkSet.ok(logicalPins, physicalSitePins, sinkSiteEvidence);
     }
 
     private static List<String> recoverLogicalSinkPinsAtSite(
@@ -1583,6 +1710,192 @@ public final class EditService {
         );
     }
 
+    private static ReplicationChangeSet applyShortConeReplication(
+        Design design,
+        Net sourceNet,
+        Cell sourceCell,
+        ReplicationApplyPlan plan,
+        ReplicationActionParams actionParams,
+        RecoveredSinkSet recoveredOriginalSinks,
+        SourceSafetyEvidence sourceSafety
+    ) {
+        String ecotoolsPrecondition = ecotoolsTopologyEditPrecondition(design);
+        if (ecotoolsPrecondition != null) {
+            return ReplicationChangeSet.incompleteEvidence(
+                design,
+                plan,
+                sourceSafety,
+                ecotoolsPrecondition
+            );
+        }
+        String init = lutInit(sourceCell);
+        if (init == null || init.isEmpty()) {
+            return ReplicationChangeSet.incompleteEvidence(
+                design,
+                plan,
+                sourceSafety,
+                "short-cone root LUT INIT property is unavailable"
+            );
+        }
+        if (plan.selectedReplicaCount != 1) {
+            return ReplicationChangeSet.incompleteEvidence(
+                design,
+                plan,
+                sourceSafety,
+                "short_cone_replication_v1 seam 5 apply supports exactly one replica"
+            );
+        }
+        if (actionParams.maxConeCells < 1 || actionParams.maxConeDepth < 1) {
+            return ReplicationChangeSet.incompleteEvidence(
+                design,
+                plan,
+                sourceSafety,
+                "short-cone plan exceeds selected cone caps"
+            );
+        }
+        if (plan.placementTargets.isEmpty()) {
+            return ReplicationChangeSet.incompleteEvidence(
+                design,
+                plan,
+                sourceSafety,
+                "short-cone replication plan does not provide a placement target"
+            );
+        }
+        Map<String, String> logicalPinMapping = logicalPinMapping(sourceCell);
+        if (logicalPinMapping.isEmpty()) {
+            return ReplicationChangeSet.incompleteEvidence(
+                design,
+                plan,
+                sourceSafety,
+                "short-cone root physical-to-logical pin mapping is unavailable"
+            );
+        }
+        List<String> boundaryInputPins = connectedLutInputPins(design, sourceCell);
+        if (boundaryInputPins.isEmpty()) {
+            return ReplicationChangeSet.incompleteEvidence(
+                design,
+                plan,
+                sourceSafety,
+                "short-cone boundary input proof is unavailable"
+            );
+        }
+        String outputPin = outputPinNameForCell(sourceCell);
+        PlacementTarget target = plan.placementTargets.get(0);
+        if (!target.isUsableFor(design, actionParams.onlyUseEmptySites)) {
+            return ReplicationChangeSet.incompleteEvidence(
+                design,
+                plan,
+                sourceSafety,
+                "short-cone replica placement target is unavailable or occupied: " + target.site
+            );
+        }
+
+        String evidenceError = null;
+        Cell replicaCell;
+        try {
+            replicaCell = design.createAndPlaceCell(
+                sourceCell.getParentCell(),
+                sourceCell.getName() + "_cone_rep0",
+                Unisim.valueOf(sourceCell.getType()),
+                target.resolveSite(design),
+                target.resolveBel(design)
+            );
+        } catch (RuntimeException exc) {
+            return ReplicationChangeSet.incompleteEvidence(
+                design,
+                plan,
+                sourceSafety,
+                "short-cone replica creation failed: " + exc.getMessage()
+            );
+        }
+        replicaCell.addProperty("INIT", init);
+        for (Map.Entry<String, String> entry : sourceCell.getPinMappingsP2L().entrySet()) {
+            replicaCell.addPinMapping(entry.getKey(), entry.getValue());
+        }
+        if (!logicalPinMapping.equals(logicalPinMapping(replicaCell))) {
+            evidenceError = firstEvidenceError(
+                evidenceError,
+                "short-cone replica physical-to-logical pin mapping does not match source: "
+                    + replicaCell.getName()
+            );
+        }
+
+        List<Map<String, Object>> preservedBoundaryPins = new ArrayList<>();
+        List<String> coneNets = new ArrayList<>();
+        coneNets.add(sourceNet.getName());
+        for (String sourcePin : boundaryInputPins) {
+            LogicalPin pin = LogicalPin.from(sourcePin);
+            if (pin == null) {
+                continue;
+            }
+            String netName = connectedNetNameStrict(design, sourceCell.getName(), pin.pinName);
+            Net boundaryNet = netName == null ? null : design.getNet(netName);
+            if (boundaryNet == null) {
+                evidenceError = firstEvidenceError(
+                    evidenceError,
+                    "short-cone boundary input net is unavailable: " + sourcePin
+                );
+                continue;
+            }
+            ECOTools.connectNet(design, replicaCell, pin.pinName, boundaryNet);
+            coneNets.add(boundaryNet.getName());
+            preservedBoundaryPins.add(boundaryPin(
+                sourceCell.getName() + "/" + pin.pinName,
+                replicaCell.getName() + "/" + pin.pinName,
+                null,
+                boundaryNet.getName()
+            ));
+        }
+        Net replicaNet = design.createNet(replicaCell.getName() + "/fanout_net");
+        ECOTools.connectNet(design, replicaCell, outputPin, replicaNet);
+
+        moveSinkGroupToNet(design, plan.sinkGroups, "replica_0", replicaNet.getName());
+        Map<String, String> driverByGroup = new LinkedHashMap<>();
+        driverByGroup.put("original", plan.driverPin);
+        driverByGroup.put("replica_0", replicaCell.getName() + "/" + outputPin);
+        PostMutationEvidence evidence = postMutationEvidenceForDrivers(
+            design,
+            plan,
+            recoveredOriginalSinks,
+            driverByGroup,
+            evidenceError
+        );
+        Map<String, Object> proof = Map.of(
+            "short_cone_clone",
+            shortConeCloneProof(
+                sourceCell,
+                replicaCell,
+                init,
+                logicalPinMapping,
+                boundaryInputPins,
+                uniqueStrings(coneNets),
+                evidence.sinkRepartition
+            )
+        );
+        return new ReplicationChangeSet(
+            design,
+            plan.replicationType,
+            "short_cone_clone_v1",
+            sourceNet.getName(),
+            sourceCell.getType(),
+            sourcePhysicalDriverPin(sourceNet),
+            sourceSafety.isBroadControl,
+            List.of(replicaCell.getName()),
+            List.of(replicaCell.getName()),
+            List.of(replicaNet.getName()),
+            uniqueStrings(List.of(sourceNet.getName(), replicaNet.getName())),
+            evidence.originalSinks,
+            evidence.sinkPartition,
+            evidence.sinkRepartition,
+            evidence.preservedBoundaryPins.isEmpty()
+                ? preservedBoundaryPins
+                : evidence.preservedBoundaryPins,
+            proof,
+            "short_cone_clone",
+            evidence.evidenceError
+        );
+    }
+
     private static ReplicationChangeSet applyEquivalentDriverRewire(
         Design design,
         Net sourceNet,
@@ -1701,7 +2014,8 @@ public final class EditService {
 
     private static boolean usesEcotoolsTopologyEdit(String replicationType) {
         return LUT_CELL_REPLICATION.equals(replicationType)
-            || EQUIVALENT_DRIVER_REWIRE.equals(replicationType);
+            || EQUIVALENT_DRIVER_REWIRE.equals(replicationType)
+            || SHORT_CONE_REPLICATION.equals(replicationType);
     }
 
     private static String ecotoolsTopologyEditPrecondition(Design design) {
@@ -1785,6 +2099,11 @@ public final class EditService {
             return isSupportedLutCell(sourceCell)
                 ? null
                 : "equivalent_driver_rewire_v1 requires a supported combinational LUT driver";
+        }
+        if (plan.replicationType.equals(SHORT_CONE_REPLICATION)) {
+            return isSupportedLutCell(sourceCell)
+                ? null
+                : "short_cone_replication_v1 supports only bounded combinational LUT cone roots in seam 5";
         }
         return "unsupported replication primitive";
     }
@@ -1969,8 +2288,15 @@ public final class EditService {
             group.put("group_id", groupIdForDriverMap(driverByGroup, entry.getKey()));
             group.put("driver", entry.getKey());
             group.put("sink_logical_pins", entry.getValue());
-            group.put("centroid", null);
-            group.put("region", null);
+            group.put("centroid", centroidForPins(
+                entry.getValue(),
+                recoveredOriginalSinks.sinkSiteEvidence
+            ));
+            group.put("region", regionSummaryForPins(
+                entry.getValue(),
+                recoveredOriginalSinks.sinkSiteEvidence,
+                plan.selectedPlannerCaps.clusterPolicy
+            ));
             group.put("timing_summary", null);
             sinkPartition.add(group);
             sinkRepartition.put(entry.getKey(), entry.getValue());
@@ -1993,6 +2319,62 @@ public final class EditService {
         return "unknown";
     }
 
+    private static Map<String, Object> centroidForPins(
+        List<String> pins,
+        Map<String, SinkSiteEvidence> sinkSiteEvidence
+    ) {
+        int count = 0;
+        double xSum = 0.0;
+        double ySum = 0.0;
+        for (String pin : pins) {
+            SinkSiteEvidence evidence = sinkSiteEvidence.get(pin);
+            if (evidence == null || !evidence.hasCoordinates()) {
+                continue;
+            }
+            xSum += evidence.siteX;
+            ySum += evidence.siteY;
+            count++;
+        }
+        if (count == 0) {
+            return Map.of();
+        }
+        Map<String, Object> centroid = new LinkedHashMap<>();
+        centroid.put("tile_x", xSum / count);
+        centroid.put("tile_y", ySum / count);
+        return centroid;
+    }
+
+    private static Map<String, Object> regionSummaryForPins(
+        List<String> pins,
+        Map<String, SinkSiteEvidence> sinkSiteEvidence,
+        String clusterPolicy
+    ) {
+        Set<String> regions = new LinkedHashSet<>();
+        Set<String> sites = new LinkedHashSet<>();
+        for (String pin : pins) {
+            SinkSiteEvidence evidence = sinkSiteEvidence.get(pin);
+            if (evidence == null) {
+                continue;
+            }
+            if (evidence.clockRegion != null && !evidence.clockRegion.isEmpty()) {
+                regions.add(evidence.clockRegion);
+            }
+            if (evidence.siteName != null && !evidence.siteName.isEmpty()) {
+                sites.add(evidence.siteName);
+            }
+        }
+        if (regions.isEmpty() && sites.isEmpty()) {
+            return Map.of();
+        }
+        Map<String, Object> region = new LinkedHashMap<>();
+        region.put(
+            "clock_region",
+            regions.size() == 1 ? regions.iterator().next() : "mixed:" + String.join(",", regions)
+        );
+        region.put("slr", null);
+        return region;
+    }
+
     private static Map<String, Object> lutCellCloneProof(
         Cell sourceCell,
         String init,
@@ -2010,6 +2392,38 @@ public final class EditService {
         proof.put("boundary_input_pins", boundaryInputPins);
         proof.put("output_sink_reassignment", outputSinkReassignment);
         proof.put("replica_placements", replicaPlacements);
+        return proof;
+    }
+
+    private static Map<String, Object> shortConeCloneProof(
+        Cell sourceCell,
+        Cell replicaCell,
+        String init,
+        Map<String, String> logicalPinMapping,
+        List<String> boundaryInputPins,
+        List<String> coneNets,
+        Map<String, List<String>> outputSinkReassignment
+    ) {
+        Map<String, Object> properties = new LinkedHashMap<>();
+        properties.put("INIT", init);
+        properties.put("logical_pin_mapping", logicalPinMapping);
+        Map<String, Object> propertyProof = new LinkedHashMap<>();
+        propertyProof.put("source_cell", sourceCell.getName());
+        propertyProof.put("replica_cell", replicaCell.getName());
+        propertyProof.put("primitive_type", sourceCell.getType());
+        propertyProof.put("properties", properties);
+        Map<String, Object> cloneMapping = new LinkedHashMap<>();
+        cloneMapping.put(sourceCell.getName(), replicaCell.getName());
+
+        Map<String, Object> proof = new LinkedHashMap<>();
+        proof.put("bounded_cone_root", sourceCell.getName());
+        proof.put("cone_cells", List.of(sourceCell.getName()));
+        proof.put("cone_nets", coneNets);
+        proof.put("acyclic_topological_order", List.of(sourceCell.getName()));
+        proof.put("cell_property_preservation", List.of(propertyProof));
+        proof.put("cone_boundary_inputs", boundaryInputPins);
+        proof.put("clone_mapping", cloneMapping);
+        proof.put("selected_sink_reassignment", outputSinkReassignment);
         return proof;
     }
 
@@ -2267,6 +2681,37 @@ public final class EditService {
         Cell sourceCell,
         int searchRadius
     ) {
+        return findEmptyCompatiblePlacementTarget(
+            design,
+            sourceCell,
+            searchRadius,
+            true,
+            "replica_0"
+        );
+    }
+
+    private static PlacementTarget findEmptyFlipFlopPlacementTarget(
+        Design design,
+        Cell sourceCell,
+        int searchRadius,
+        boolean onlyUseEmptySites
+    ) {
+        return findEmptyCompatiblePlacementTarget(
+            design,
+            sourceCell,
+            searchRadius,
+            onlyUseEmptySites,
+            "replica_0"
+        );
+    }
+
+    private static PlacementTarget findEmptyCompatiblePlacementTarget(
+        Design design,
+        Cell sourceCell,
+        int searchRadius,
+        boolean onlyUseEmptySites,
+        String replicaId
+    ) {
         Site sourceSite = sourceCell.getSite();
         if (sourceSite == null) {
             return null;
@@ -2289,8 +2734,8 @@ public final class EditService {
                         continue;
                     }
                     for (String belName : compatibleBels) {
-                        PlacementTarget target = new PlacementTarget("replica_0", candidateSite.getName(), belName);
-                        if (target.isUsableFor(design, true)) {
+                        PlacementTarget target = new PlacementTarget(replicaId, candidateSite.getName(), belName);
+                        if (target.isUsableFor(design, onlyUseEmptySites)) {
                             return target;
                         }
                     }
@@ -2350,7 +2795,7 @@ public final class EditService {
             "method",
             changes.workerMethod,
             "worker_version",
-            "p6-seam4-rw-worker",
+            "p6-seam5-rw-worker",
             "plan_digest",
             planDigest
         ));
@@ -2856,6 +3301,9 @@ public final class EditService {
         private final String alternativeDriverCellName;
         private final String alternativeNetName;
         private final String alternativeDriverPin;
+        private final String coneRootName;
+        private final int declaredConeCellCount;
+        private final int declaredConeDepth;
         private final int selectedReplicaCount;
         private final List<SinkGroup> sinkGroups;
         private final List<PlacementTarget> placementTargets;
@@ -2875,6 +3323,9 @@ public final class EditService {
             String alternativeDriverCellName,
             String alternativeNetName,
             String alternativeDriverPin,
+            String coneRootName,
+            int declaredConeCellCount,
+            int declaredConeDepth,
             int selectedReplicaCount,
             List<SinkGroup> sinkGroups,
             List<PlacementTarget> placementTargets,
@@ -2893,6 +3344,9 @@ public final class EditService {
             this.alternativeDriverCellName = alternativeDriverCellName;
             this.alternativeNetName = alternativeNetName;
             this.alternativeDriverPin = alternativeDriverPin;
+            this.coneRootName = coneRootName;
+            this.declaredConeCellCount = declaredConeCellCount;
+            this.declaredConeDepth = declaredConeDepth;
             this.selectedReplicaCount = selectedReplicaCount;
             this.sinkGroups = sinkGroups;
             this.placementTargets = placementTargets;
@@ -2976,6 +3430,9 @@ public final class EditService {
                 JsonSupport.optionalStringField(selectedObjectJson, "alternative_driver"),
                 JsonSupport.optionalStringField(selectedObjectJson, "alternative_net"),
                 JsonSupport.optionalStringField(selectedObjectJson, "alternative_driver_pin"),
+                JsonSupport.optionalStringField(selectedObjectJson, "cone_root"),
+                JsonSupport.optionalIntField(selectedObjectJson, "cone_cell_count", -1),
+                JsonSupport.optionalIntField(selectedObjectJson, "cone_depth", -1),
                 JsonSupport.requiredIntField(planJson, "selected_replica_count"),
                 groups,
                 placementTargets,
@@ -3005,6 +3462,10 @@ public final class EditService {
             if (replicaCountError != null) {
                 return replicaCountError;
             }
+            String shortConeError = shortConeContractError();
+            if (shortConeError != null) {
+                return shortConeError;
+            }
             return null;
         }
 
@@ -3027,10 +3488,27 @@ public final class EditService {
             return null;
         }
 
+        private String shortConeContractError() {
+            if (!replicationType.equals(SHORT_CONE_REPLICATION)) {
+                return null;
+            }
+            if (coneRootName.isEmpty() || !coneRootName.equals(sourceCellName)) {
+                return "short-cone selected_object.cone_root must match selected source_cell";
+            }
+            if (declaredConeCellCount != 1 || declaredConeDepth != 1) {
+                return "short_cone_replication_v1 seam 5 apply supports only one-cell LUT cones";
+            }
+            return null;
+        }
+
         private String partitionCoverageError(List<String> actualOriginalSinkPins) {
             String replicaCountError = selectedReplicaCountError();
             if (replicaCountError != null) {
                 return replicaCountError;
+            }
+            String shortConeError = shortConeContractError();
+            if (shortConeError != null) {
+                return shortConeError;
             }
             if (actualOriginalSinkPins.isEmpty()) {
                 return "source-net sink set is empty";
@@ -3225,38 +3703,73 @@ public final class EditService {
         private final List<String> originalSinkPins;
         private final List<String> originalGroupPins;
         private final List<String> replicaGroupPins;
+        private final Map<String, SinkSiteEvidence> sinkSiteEvidence;
+        private final String criticalSinkPin;
+        private final String clusterPolicy;
 
         private SinkPartitionPlan(
             List<String> originalSinkPins,
             List<String> originalGroupPins,
-            List<String> replicaGroupPins
+            List<String> replicaGroupPins,
+            Map<String, SinkSiteEvidence> sinkSiteEvidence,
+            String criticalSinkPin,
+            String clusterPolicy
         ) {
             this.originalSinkPins = originalSinkPins;
             this.originalGroupPins = originalGroupPins;
             this.replicaGroupPins = replicaGroupPins;
+            this.sinkSiteEvidence = new LinkedHashMap<>(sinkSiteEvidence);
+            this.criticalSinkPin = criticalSinkPin;
+            this.clusterPolicy = clusterPolicy;
         }
 
-        private static SinkPartitionPlan fromCriticalSink(
-            List<String> sinkPins,
-            String criticalSinkPin
+        private static SinkPartitionPlan timingRegionBalanced(
+            RecoveredSinkSet recovered,
+            String requestedCriticalSinkPin,
+            String clusterPolicy
         ) {
-            List<String> all = uniqueStrings(sinkPins);
-            String selected = all.contains(criticalSinkPin)
-                ? criticalSinkPin
+            List<String> all = uniqueStrings(recovered.logicalPins);
+            String selected = all.contains(requestedCriticalSinkPin)
+                ? requestedCriticalSinkPin
                 : all.get(all.size() - 1);
+            SinkSiteEvidence selectedEvidence = recovered.sinkSiteEvidence.get(selected);
+            String selectedRegion = selectedEvidence == null ? "" : selectedEvidence.clockRegion;
             List<String> original = new ArrayList<>();
             List<String> replica = new ArrayList<>();
             for (String pin : all) {
-                if (pin.equals(selected)) {
+                SinkSiteEvidence evidence = recovered.sinkSiteEvidence.get(pin);
+                boolean sameRegion = selectedRegion != null
+                    && !selectedRegion.isEmpty()
+                    && evidence != null
+                    && selectedRegion.equals(evidence.clockRegion);
+                if (pin.equals(selected) || sameRegion) {
                     replica.add(pin);
                 } else {
                     original.add(pin);
                 }
             }
             if (original.isEmpty() && !replica.isEmpty()) {
-                original.add(replica.remove(0));
+                int fallbackIndex = 0;
+                for (int index = 0; index < replica.size(); index++) {
+                    if (!replica.get(index).equals(selected)) {
+                        fallbackIndex = index;
+                        break;
+                    }
+                }
+                original.add(replica.remove(fallbackIndex));
             }
-            return new SinkPartitionPlan(all, original, replica);
+            if (replica.isEmpty() && !original.isEmpty()) {
+                replica.add(selected);
+                original.remove(selected);
+            }
+            return new SinkPartitionPlan(
+                all,
+                original,
+                replica,
+                recovered.sinkSiteEvidence,
+                selected,
+                clusterPolicy
+            );
         }
 
         private List<Map<String, Object>> sinkClusters() {
@@ -3273,14 +3786,77 @@ public final class EditService {
             return partition;
         }
 
-        private static Map<String, Object> sinkCluster(String groupId, List<String> pins) {
+        private Map<String, Object> sinkCluster(String groupId, List<String> pins) {
             Map<String, Object> cluster = new LinkedHashMap<>();
             cluster.put("cluster_id", groupId);
             cluster.put("sink_pins", pins);
-            cluster.put("centroid", null);
-            cluster.put("region", null);
-            cluster.put("reason_tags", List.of("timing_sink_partition"));
+            cluster.put("centroid", centroid(pins));
+            cluster.put("region", regionSummary(pins));
+            cluster.put("reason_tags", reasonTags(groupId, pins));
             return cluster;
+        }
+
+        private Map<String, Object> centroid(List<String> pins) {
+            int count = 0;
+            double xSum = 0.0;
+            double ySum = 0.0;
+            for (String pin : pins) {
+                SinkSiteEvidence evidence = sinkSiteEvidence.get(pin);
+                if (evidence == null || !evidence.hasCoordinates()) {
+                    continue;
+                }
+                xSum += evidence.siteX;
+                ySum += evidence.siteY;
+                count++;
+            }
+            if (count == 0) {
+                return Map.of();
+            }
+            Map<String, Object> centroid = new LinkedHashMap<>();
+            centroid.put("tile_x", xSum / count);
+            centroid.put("tile_y", ySum / count);
+            return centroid;
+        }
+
+        private Map<String, Object> regionSummary(List<String> pins) {
+            Set<String> regions = new LinkedHashSet<>();
+            Set<String> sites = new LinkedHashSet<>();
+            for (String pin : pins) {
+                SinkSiteEvidence evidence = sinkSiteEvidence.get(pin);
+                if (evidence == null) {
+                    continue;
+                }
+                if (evidence.clockRegion != null && !evidence.clockRegion.isEmpty()) {
+                    regions.add(evidence.clockRegion);
+                }
+                if (evidence.siteName != null && !evidence.siteName.isEmpty()) {
+                    sites.add(evidence.siteName);
+                }
+            }
+            if (regions.isEmpty() && sites.isEmpty()) {
+                return Map.of();
+            }
+            Map<String, Object> region = new LinkedHashMap<>();
+            region.put(
+                "clock_region",
+                regions.size() == 1 ? regions.iterator().next() : "mixed:" + String.join(",", regions)
+            );
+            region.put("slr", null);
+            return region;
+        }
+
+        private List<String> reasonTags(String groupId, List<String> pins) {
+            List<String> tags = new ArrayList<>();
+            tags.add("timing_sink_partition");
+            tags.add(clusterPolicy);
+            if (!sinkSiteEvidence.isEmpty()) {
+                tags.add("region_aware_sink_partition");
+            }
+            if (pins.contains(criticalSinkPin)) {
+                tags.add("critical_timing_sink");
+            }
+            tags.add(groupId.equals("original") ? "original_driver_group" : "replica_driver_group");
+            return uniqueStrings(tags);
         }
     }
 
@@ -3610,11 +4186,41 @@ public final class EditService {
             values.put("selected_replica_count", replicaCells.size());
             values.put("selected_sink_group_count", sinkPartition.size());
             values.put("candidate_sink_count", originalSinks.size());
-            values.put("cone_cell_count", 0);
-            values.put("cone_depth", 0);
+            values.put("cone_cell_count", shortConeCellCount());
+            values.put("cone_depth", shortConeDepth());
             values.put("changed_cell_count", changedCells.size());
             values.put("changed_net_count", changedNets.size());
             return values;
+        }
+
+        private int shortConeCellCount() {
+            if (!replicationType.equals(SHORT_CONE_REPLICATION)) {
+                return 0;
+            }
+            Object proof = variantProof.get("short_cone_clone");
+            if (!(proof instanceof Map<?, ?> proofMap)) {
+                return 0;
+            }
+            Object coneCells = proofMap.get("cone_cells");
+            if (coneCells instanceof Collection<?> cells) {
+                return cells.size();
+            }
+            return 0;
+        }
+
+        private int shortConeDepth() {
+            if (!replicationType.equals(SHORT_CONE_REPLICATION)) {
+                return 0;
+            }
+            Object proof = variantProof.get("short_cone_clone");
+            if (!(proof instanceof Map<?, ?> proofMap)) {
+                return 0;
+            }
+            Object topoOrder = proofMap.get("acyclic_topological_order");
+            if (topoOrder instanceof Collection<?> cells) {
+                return cells.size();
+            }
+            return 0;
         }
 
         private Map<String, Object> changedObjects() {
@@ -3788,8 +4394,15 @@ public final class EditService {
             group.put("group_id", groupIdForDriver(plan, replicaCells, driver));
             group.put("driver", driver);
             group.put("sink_logical_pins", entry.getValue());
-            group.put("centroid", null);
-            group.put("region", null);
+            group.put("centroid", centroidForPins(
+                entry.getValue(),
+                recoveredOriginalSinks.sinkSiteEvidence
+            ));
+            group.put("region", regionSummaryForPins(
+                entry.getValue(),
+                recoveredOriginalSinks.sinkSiteEvidence,
+                plan.selectedPlannerCaps.clusterPolicy
+            ));
             group.put("timing_summary", null);
             sinkPartition.add(group);
             sinkRepartition.put(driver, entry.getValue());
@@ -3911,31 +4524,88 @@ public final class EditService {
     private static final class RecoveredSinkSet {
         private final List<String> logicalPins;
         private final Map<String, String> physicalSitePins;
+        private final Map<String, SinkSiteEvidence> sinkSiteEvidence;
         private final String evidenceError;
 
         private RecoveredSinkSet(
             List<String> logicalPins,
             Map<String, String> physicalSitePins,
+            Map<String, SinkSiteEvidence> sinkSiteEvidence,
             String evidenceError
         ) {
             this.logicalPins = logicalPins;
             this.physicalSitePins = physicalSitePins;
+            this.sinkSiteEvidence = sinkSiteEvidence;
             this.evidenceError = evidenceError;
         }
 
         private static RecoveredSinkSet ok(
             List<String> logicalPins,
-            Map<String, String> physicalSitePins
+            Map<String, String> physicalSitePins,
+            Map<String, SinkSiteEvidence> sinkSiteEvidence
         ) {
             return new RecoveredSinkSet(
                 List.copyOf(logicalPins),
                 new LinkedHashMap<>(physicalSitePins),
+                new LinkedHashMap<>(sinkSiteEvidence),
                 null
             );
         }
 
         private static RecoveredSinkSet error(String message) {
-            return new RecoveredSinkSet(List.of(), Map.of(), message);
+            return new RecoveredSinkSet(List.of(), Map.of(), Map.of(), message);
+        }
+    }
+
+    private static final class SinkSiteEvidence {
+        private final String physicalSitePin;
+        private final String siteName;
+        private final String clockRegion;
+        private final int siteX;
+        private final int siteY;
+
+        private SinkSiteEvidence(
+            String physicalSitePin,
+            String siteName,
+            String clockRegion,
+            int siteX,
+            int siteY
+        ) {
+            this.physicalSitePin = physicalSitePin;
+            this.siteName = siteName;
+            this.clockRegion = clockRegion;
+            this.siteX = siteX;
+            this.siteY = siteY;
+        }
+
+        private static SinkSiteEvidence fromSitePin(SitePinInst pin) {
+            Site site = pin.getSite();
+            String siteName = site == null ? "" : site.getName();
+            String clockRegion = "";
+            int siteX = Integer.MIN_VALUE;
+            int siteY = Integer.MIN_VALUE;
+            if (site != null) {
+                if (site.getClockRegion() != null) {
+                    clockRegion = String.valueOf(site.getClockRegion());
+                }
+                siteX = site.getInstanceX();
+                siteY = site.getInstanceY();
+            }
+            return new SinkSiteEvidence(pin.getName(), siteName, clockRegion, siteX, siteY);
+        }
+
+        private static SinkSiteEvidence synthetic(
+            String physicalSitePin,
+            String siteName,
+            String clockRegion,
+            int siteX,
+            int siteY
+        ) {
+            return new SinkSiteEvidence(physicalSitePin, siteName, clockRegion, siteX, siteY);
+        }
+
+        private boolean hasCoordinates() {
+            return siteX != Integer.MIN_VALUE && siteY != Integer.MIN_VALUE;
         }
     }
 
