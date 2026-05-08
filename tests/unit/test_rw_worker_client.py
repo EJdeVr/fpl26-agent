@@ -584,6 +584,16 @@ class RwWorkerClientUnitTests(unittest.TestCase):
             {"status": "ok", "replication_plan": equivalent}
         )
 
+        positive_equivalent = dict(equivalent)
+        positive_equivalent["selected_replica_count"] = 1
+        positive_equivalent["plan_digest"] = clustered_replication_plan_payload_digest(
+            positive_equivalent
+        )
+        with self.assertRaisesRegex(RwWorkerClientError, "zero"):
+            validate_clustered_replication_plan_response(
+                {"status": "ok", "replication_plan": positive_equivalent}
+            )
+
     def test_clustered_replication_apply_response_validator_checks_success_contract(self) -> None:
         with _workspace_tempdir() as tmp:
             candidate = Path(tmp) / "scratch.dcp"

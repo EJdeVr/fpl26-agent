@@ -229,6 +229,13 @@ class ClusteredReplicationPlanningTests(unittest.TestCase):
         self.assertEqual(plan.selected_replica_count, 0)
         self.assertEqual(plan.to_worker_plan()["placement_targets"], [])
 
+    def test_equivalent_driver_plan_rejects_positive_replica_count(self) -> None:
+        with self.assertRaisesRegex(ValueError, PLAN_OVER_CAP):
+            _plan_for_replication_type(
+                EQUIVALENT_DRIVER_REWIRE,
+                selected_replica_count=1,
+            )
+
     def test_direct_ff_driver_recipe_repairs_candidate_and_writes_certificate(self) -> None:
         source = self.root / "best.dcp"
         source.write_text("source checkpoint", encoding="utf-8")

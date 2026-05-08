@@ -1035,8 +1035,12 @@ public final class EditService {
             + ",\"selected_object_fields\":" + stringArrayJson(List.of(
                 "source_object_kind",
                 "logical_name",
+                "source_cell",
                 "source_net",
-                "driver_pin"
+                "driver_pin",
+                "alternative_driver",
+                "alternative_net",
+                "alternative_driver_pin"
             ))
             + ",\"sink_cluster_fields\":" + stringArrayJson(List.of(
                 "cluster_id",
@@ -1599,6 +1603,7 @@ public final class EditService {
         EquivalentDriverCandidate equivalent = resolveEquivalentDriverCandidate(
             design,
             sourceCell,
+            sourceNet,
             plan
         );
         if (equivalent == null) {
@@ -2027,10 +2032,7 @@ public final class EditService {
             String outputPin = outputPinNameForCell(candidate);
             String netName = connectedNetNameStrict(design, candidate.getName(), outputPin);
             Net alternativeNet = netName == null ? null : design.getNet(netName);
-            if (alternativeNet == null || alternativeNet.equals(sourceNet)) {
-                continue;
-            }
-            if (alternativeNet.isStaticNet() || alternativeNet.isClockNet()) {
+            if (equivalentAlternativeNetSafetyError(sourceNet, alternativeNet) != null) {
                 continue;
             }
             return new EquivalentDriverCandidate(
@@ -2045,6 +2047,7 @@ public final class EditService {
     private static EquivalentDriverCandidate resolveEquivalentDriverCandidate(
         Design design,
         Cell sourceCell,
+        Net sourceNet,
         ReplicationApplyPlan plan
     ) {
         if (
@@ -2057,6 +2060,9 @@ public final class EditService {
         Cell alternativeCell = design.getCell(plan.alternativeDriverCellName);
         Net alternativeNet = design.getNet(plan.alternativeNetName);
         if (alternativeCell == null || alternativeNet == null || !isSupportedLutCell(alternativeCell)) {
+            return null;
+        }
+        if (equivalentAlternativeNetSafetyError(sourceNet, alternativeNet) != null) {
             return null;
         }
         LogicalPin alternativePin = LogicalPin.from(plan.alternativeDriverPin);
@@ -2079,6 +2085,31 @@ public final class EditService {
             return null;
         }
         return new EquivalentDriverCandidate(alternativeCell, alternativeNet, plan.alternativeDriverPin);
+    }
+
+    private static String equivalentAlternativeNetSafetyError(Net sourceNet, Net alternativeNet) {
+        if (alternativeNet == null) {
+            return "equivalent-driver alternative net is unavailable";
+        }
+        if (sourceNet != null && alternativeNet.equals(sourceNet)) {
+            return "equivalent-driver alternative net must differ from source net";
+        }
+        String alternativeNetName = alternativeNet.getName();
+        if (
+            alternativeNet.isStaticNet()
+                || staticLike(alternativeNetName)
+                || alternativeNet.isClockNet()
+                || clockLike(alternativeNetName)
+                || controlLike(alternativeNetName)
+        ) {
+            return "equivalent-driver alternative net is clock/static/control-like: "
+                + alternativeNetName;
+        }
+        if (routeFixed(alternativeNet)) {
+            return "equivalent-driver alternative net has fixed routing: "
+                + alternativeNetName;
+        }
+        return null;
     }
 
     private static Map<String, Object> equivalentStructuralProof(
@@ -2948,16 +2979,36 @@ public final class EditService {
             if (!selectedPlannerCaps.sameSemantics(requestActionParams)) {
                 return "replication_plan.selected_planner_caps does not match request action_params";
             }
+            String replicaCountError = selectedReplicaCountError();
+            if (replicaCountError != null) {
+                return replicaCountError;
+            }
+            return null;
+        }
+
+        private String selectedReplicaCountError() {
+            if (selectedReplicaCount < 0) {
+                return "selected_replica_count is invalid for replication_type";
+            }
+            if (
+                replicationType.equals(EQUIVALENT_DRIVER_REWIRE)
+                    && selectedReplicaCount != 0
+            ) {
+                return "selected_replica_count must be zero for equivalent-driver rewire";
+            }
+            if (
+                !replicationType.equals(EQUIVALENT_DRIVER_REWIRE)
+                    && selectedReplicaCount <= 0
+            ) {
+                return "selected_replica_count must be positive for clone replication";
+            }
             return null;
         }
 
         private String partitionCoverageError(List<String> actualOriginalSinkPins) {
-            if (
-                selectedReplicaCount < 0
-                    || (!replicationType.equals(EQUIVALENT_DRIVER_REWIRE)
-                        && selectedReplicaCount <= 0)
-            ) {
-                return "selected_replica_count is invalid for replication_type";
+            String replicaCountError = selectedReplicaCountError();
+            if (replicaCountError != null) {
+                return replicaCountError;
             }
             if (actualOriginalSinkPins.isEmpty()) {
                 return "source-net sink set is empty";

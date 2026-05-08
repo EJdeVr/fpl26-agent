@@ -892,6 +892,10 @@ def _validate_clustered_replication_plan_payload(plan: Mapping[str, Any]) -> Non
         raise RwWorkerClientError(
             "Clustered replication plan selected_replica_count must be positive for clone replication"
         )
+    if replication_type == "equivalent_driver_rewire_v1" and replica_count != 0:
+        raise RwWorkerClientError(
+            "Clustered replication plan selected_replica_count must be zero for equivalent-driver rewire"
+        )
     sink_group_count = plan.get("selected_sink_group_count")
     if (
         not isinstance(sink_group_count, int)

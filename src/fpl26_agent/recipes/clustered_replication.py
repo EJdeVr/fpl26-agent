@@ -256,6 +256,11 @@ class ClusteredReplicationPlan:
             and self.selected_replica_count <= 0
         ):
             raise ValueError(PLAN_OVER_CAP)
+        if (
+            self.replication_type == EQUIVALENT_DRIVER_REWIRE
+            and self.selected_replica_count != 0
+        ):
+            raise ValueError(PLAN_OVER_CAP)
         if self.selected_replica_count > self.normalized_params.max_replicas:
             raise ValueError(PLAN_OVER_CAP)
         if len(self.sink_clusters) > self.normalized_params.max_sink_groups:
