@@ -194,6 +194,17 @@ class ReplicationCertificateValidationTests(unittest.TestCase):
         self.assertEqual(result.reason, EquivalenceReasonCode.RECIPE_CERTIFICATE_INVALID)
         self.assertIn("source_object", result.detail)
 
+    def test_broad_control_source_object_fails_closed(self) -> None:
+        certificate = replication_certificate(self.before, self.after)
+        certificate["source_object"]["is_broad_control"] = True
+        refresh_digest(certificate)
+
+        result = self._validate(certificate)
+
+        self.assertFalse(result.ok)
+        self.assertEqual(result.reason, EquivalenceReasonCode.RECIPE_CERTIFICATE_INVALID)
+        self.assertIn("is_broad_control", result.detail)
+
     def test_over_cap_cone_fails_closed(self) -> None:
         certificate = replication_certificate(
             self.before,

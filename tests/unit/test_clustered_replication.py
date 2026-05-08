@@ -333,6 +333,7 @@ class ClusteredReplicationPlanningTests(unittest.TestCase):
                 self.assertFalse(result.mutated)
                 self.assertEqual(result.failure_reason_code, expected)
                 if name in {
+                    "apply_worker_failure",
                     "candidate_identity_mismatch",
                     "vivado_open_failure",
                     "route_repair_failure",
@@ -349,6 +350,71 @@ class ClusteredReplicationPlanningTests(unittest.TestCase):
                     "certificate_write_failure",
                 }:
                     self.assertEqual(vivado.open_events[-1], source.resolve())
+
+    def test_direct_recipe_restores_rw_and_preserves_structured_apply_error_reason(self) -> None:
+        source = self.root / "best.dcp"
+        source.write_text("source checkpoint", encoding="utf-8")
+        candidate = self.root / "scratch.dcp"
+        worker = _FakeReplicationWorker(
+            source=source,
+            candidate=candidate,
+            apply_result={
+                "status": "error",
+                "rejection_reason": "rapidwright_recovery_failed",
+            },
+        )
+        request = _recipe_request(
+            source=source,
+            candidate=candidate,
+            rw_worker=worker,
+            vivado_session=_FakeVivadoSession(),
+        )
+
+        result = ClusteredReplicationRecipe().execute_direct(
+            request,
+            certificate_store=CandidateStore(
+                self.root / "artifacts",
+                benchmark_id="bench",
+                run_id="structured_apply_error",
+            ),
+        )
+
+        self.assertFalse(result.mutated)
+        self.assertEqual(result.failure_reason_code, "rapidwright_recovery_failed")
+        self.assertEqual(worker.reload_events, [source.resolve()])
+
+    def test_direct_recipe_raises_when_structured_apply_error_cleanup_fails(self) -> None:
+        source = self.root / "best.dcp"
+        source.write_text("source checkpoint", encoding="utf-8")
+        candidate = self.root / "scratch.dcp"
+        worker = _FakeReplicationWorker(
+            source=source,
+            candidate=candidate,
+            apply_result={
+                "status": "error",
+                "rejection_reason": RW_REPLICATION_APPLY_FAILED,
+            },
+            fail_reload=True,
+        )
+        request = _recipe_request(
+            source=source,
+            candidate=candidate,
+            rw_worker=worker,
+            vivado_session=_FakeVivadoSession(),
+        )
+
+        with self.assertRaises(ClusteredReplicationCleanupError) as raised:
+            ClusteredReplicationRecipe().execute_direct(
+                request,
+                certificate_store=CandidateStore(
+                    self.root / "artifacts",
+                    benchmark_id="bench",
+                    run_id="structured_apply_cleanup_failure",
+                ),
+            )
+
+        self.assertEqual(raised.exception.failure_reason_code, RW_REPLICATION_APPLY_FAILED)
+        self.assertEqual(worker.reload_events, [source.resolve()])
 
     def test_direct_recipe_restores_both_engines_for_post_apply_vivado_failures(self) -> None:
         source = self.root / "best.dcp"

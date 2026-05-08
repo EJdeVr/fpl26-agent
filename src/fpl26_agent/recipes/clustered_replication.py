@@ -631,7 +631,9 @@ class ClusteredReplicationRecipe:
 
         apply_result = _worker_result(apply_response)
         if apply_result.get("status") != "ok":
-            return ClusteredReplicationExecutionResult.failed(
+            return _restore_and_fail_after_rw_apply(
+                request=request,
+                source_checkpoint_identity=source_identity,
                 candidate_dcp_path=request.scratch_checkpoint_path,
                 action_params=action_params,
                 failure_reason_code=_rw_rejection_reason(
@@ -640,6 +642,7 @@ class ClusteredReplicationRecipe:
                 ),
                 replication_plan=plan,
                 rw_result=apply_result,
+                restore_vivado=False,
             )
         try:
             validate_clustered_replication_apply_response(

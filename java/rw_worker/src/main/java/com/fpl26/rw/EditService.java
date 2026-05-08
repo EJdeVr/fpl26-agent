@@ -36,6 +36,12 @@ public final class EditService {
         "S",
         "CLR",
         "PRE",
+        "SR",
+        "SET",
+        "RESET",
+        "RST",
+        "EN",
+        "ENABLE",
         "I",
         "I0",
         "I1",
@@ -49,6 +55,22 @@ public final class EditService {
         "B",
         "DI",
         "SRI"
+    );
+    private static final Set<String> CONTROL_REPLICATION_SINK_PIN_NAMES = Set.of(
+        "CE",
+        "R",
+        "S",
+        "CLR",
+        "PRE",
+        "SR",
+        "SET",
+        "RESET",
+        "RST",
+        "EN",
+        "ENABLE",
+        "WE",
+        "WEA",
+        "WEB"
     );
 
     private final DcpStore store;
@@ -272,6 +294,13 @@ public final class EditService {
         if (partitionError != null) {
             return error("invalid_replication_plan", partitionError);
         }
+        SourceSafetyEvidence sourceSafety = sourceSafetyEvidence(
+            sourceNet,
+            recoveredOriginalSinks
+        );
+        if (sourceSafety.isBroadControl) {
+            return error("unsupported_replication_driver", sourceSafety.message);
+        }
 
         Set<String> beforeCells = cellNameSet(design);
         Set<String> beforeNets = netNameSet(design);
@@ -289,7 +318,8 @@ public final class EditService {
                 beforeCells,
                 beforeNets,
                 plan,
-                recoveredOriginalSinks
+                recoveredOriginalSinks,
+                sourceSafety
             );
             ReplicationValidationFailure changeFailure = changes.validationFailure(
                 plan,
@@ -1049,6 +1079,44 @@ public final class EditService {
             }
         }
         return uniqueStrings(matches);
+    }
+
+    private static SourceSafetyEvidence sourceSafetyEvidence(
+        Net sourceNet,
+        RecoveredSinkSet recoveredOriginalSinks
+    ) {
+        if (controlLike(sourceNet.getName())) {
+            return SourceSafetyEvidence.broadControl(
+                "control-like FF-driver source net rejected before replication: "
+                    + sourceNet.getName()
+            );
+        }
+        int controlSinkCount = 0;
+        for (String logicalPin : recoveredOriginalSinks.logicalPins) {
+            if (isControlLogicalSinkPin(logicalPin)) {
+                controlSinkCount++;
+            }
+        }
+        if (
+            controlSinkCount > 0
+                && controlSinkCount * 2 >= recoveredOriginalSinks.logicalPins.size()
+        ) {
+            return SourceSafetyEvidence.broadControl(
+                "FF-driver source net drives a dominant control-pin sink set: control_sinks="
+                    + controlSinkCount
+                    + " total_sinks="
+                    + recoveredOriginalSinks.logicalPins.size()
+            );
+        }
+        return SourceSafetyEvidence.safe();
+    }
+
+    private static boolean isControlLogicalSinkPin(String logicalPin) {
+        String pinName = logicalPinName(logicalPin);
+        return pinName != null
+            && CONTROL_REPLICATION_SINK_PIN_NAMES.contains(
+                pinName.toUpperCase(Locale.ROOT)
+            );
     }
 
     private static String validateReplicationSourceDriver(
@@ -1821,7 +1889,7 @@ public final class EditService {
             source.put("is_static", false);
             source.put("is_constant", false);
             source.put("is_unresolved", false);
-            source.put("is_broad_control", false);
+            source.put("is_broad_control", changes.sourceIsBroadControl);
             return source;
         }
 
@@ -1927,6 +1995,7 @@ public final class EditService {
         private final String sourceNetName;
         private final String sourcePrimitiveType;
         private final String sourcePhysicalDriverPin;
+        private final boolean sourceIsBroadControl;
         private final List<String> replicaCells;
         private final List<String> replicaNets;
         private final List<String> changedNets;
@@ -1941,6 +2010,7 @@ public final class EditService {
             String sourceNetName,
             String sourcePrimitiveType,
             String sourcePhysicalDriverPin,
+            boolean sourceIsBroadControl,
             List<String> replicaCells,
             List<String> replicaNets,
             List<String> changedNets,
@@ -1954,6 +2024,7 @@ public final class EditService {
             this.sourceNetName = sourceNetName;
             this.sourcePrimitiveType = sourcePrimitiveType;
             this.sourcePhysicalDriverPin = sourcePhysicalDriverPin;
+            this.sourceIsBroadControl = sourceIsBroadControl;
             this.replicaCells = replicaCells;
             this.replicaNets = replicaNets;
             this.changedNets = changedNets;
@@ -1969,7 +2040,8 @@ public final class EditService {
             Set<String> beforeCells,
             Set<String> beforeNets,
             ReplicationApplyPlan plan,
-            RecoveredSinkSet recoveredOriginalSinks
+            RecoveredSinkSet recoveredOriginalSinks,
+            SourceSafetyEvidence sourceSafety
         ) {
             List<String> newCells = new ArrayList<>();
             for (String name : cellNameSet(design)) {
@@ -2056,6 +2128,7 @@ public final class EditService {
                 plan.sourceNetName,
                 primitiveType,
                 sourcePhysicalDriverPin,
+                sourceSafety.isBroadControl,
                 newCells,
                 replicaNets,
                 changedNets,
@@ -2447,6 +2520,24 @@ public final class EditService {
 
         private static RecoveredSinkSet error(String message) {
             return new RecoveredSinkSet(List.of(), Map.of(), message);
+        }
+    }
+
+    private static final class SourceSafetyEvidence {
+        private final boolean isBroadControl;
+        private final String message;
+
+        private SourceSafetyEvidence(boolean isBroadControl, String message) {
+            this.isBroadControl = isBroadControl;
+            this.message = message;
+        }
+
+        private static SourceSafetyEvidence safe() {
+            return new SourceSafetyEvidence(false, "");
+        }
+
+        private static SourceSafetyEvidence broadControl(String message) {
+            return new SourceSafetyEvidence(true, message);
         }
     }
 

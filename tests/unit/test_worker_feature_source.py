@@ -138,6 +138,7 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("validateReplicationSourceDriver", apply_source)
         self.assertIn("replication_source_driver_mismatch", apply_source)
         self.assertIn("recoverSourceNetSinks", apply_source)
+        self.assertIn("sourceSafetyEvidence", apply_source)
         self.assertIn("FanOutOptimization.cutFanOutOfRoutedNet", apply_source)
         self.assertIn("recoverSourceAfterReplicationFailure", apply_source)
         self.assertIn("ReplicationChangeSet.fromDesignDiff", apply_source)
@@ -169,6 +170,10 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         )
         self.assertLess(
             apply_source.index("recoverSourceNetSinks"),
+            apply_source.index("FanOutOptimization.cutFanOutOfRoutedNet"),
+        )
+        self.assertLess(
+            apply_source.index("sourceSafetyEvidence"),
             apply_source.index("FanOutOptimization.cutFanOutOfRoutedNet"),
         )
         self.assertLess(
@@ -216,6 +221,41 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("preservedBoundaryPins", change_source)
         self.assertIn("replication_certificate_evidence_incomplete", edit_source)
         self.assertIn("replica boundary pin is not proven", evidence_source)
+
+    def test_clustered_replication_apply_rejects_broad_control_sources_before_mutation(self) -> None:
+        edit_source = (
+            REPO_ROOT
+            / "java"
+            / "rw_worker"
+            / "src"
+            / "main"
+            / "java"
+            / "com"
+            / "fpl26"
+            / "rw"
+            / "EditService.java"
+        ).read_text(encoding="utf-8")
+
+        apply_source = function_body(edit_source, "public String clusteredReplicationApply")
+        safety_source = function_body(
+            edit_source,
+            "private static SourceSafetyEvidence sourceSafetyEvidence",
+        )
+        source_object_source = function_body(
+            edit_source,
+            "private Map<String, Object> sourceObject",
+        )
+
+        self.assertIn("controlLike(sourceNet.getName())", safety_source)
+        self.assertIn("recoveredOriginalSinks.logicalPins", safety_source)
+        self.assertIn("isControlLogicalSinkPin", safety_source)
+        self.assertIn("dominant control-pin sink set", safety_source)
+        self.assertLess(
+            apply_source.index("sourceSafetyEvidence"),
+            apply_source.index("FanOutOptimization.cutFanOutOfRoutedNet"),
+        )
+        self.assertNotIn('source.put("is_broad_control", false)', source_object_source)
+        self.assertIn('source.put("is_broad_control", changes.sourceIsBroadControl)', source_object_source)
 
     def test_clustered_replication_apply_proves_source_driver_pin_before_mutation(self) -> None:
         edit_source = (
