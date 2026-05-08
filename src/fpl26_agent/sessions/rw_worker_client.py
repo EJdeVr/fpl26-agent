@@ -201,6 +201,7 @@ class RwWorkerClient:
         action_id: str,
         damage_mode: str,
         repair_mode: str,
+        max_branches: int,
         branch_evidence: Sequence[Mapping[str, Any]],
         source_checkpoint_identity: Mapping[str, Any] | None = None,
     ) -> RwWorkerResponse:
@@ -213,6 +214,7 @@ class RwWorkerClient:
                 "action_id": action_id,
                 "damage_mode": damage_mode,
                 "repair_mode": repair_mode,
+                "max_branches": int(max_branches),
                 "branch_evidence": [dict(item) for item in branch_evidence],
                 "source_checkpoint_identity": source_identity,
             },

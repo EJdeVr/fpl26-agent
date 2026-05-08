@@ -111,6 +111,7 @@ class RwWorkerClientUnitTests(unittest.TestCase):
                     action_id="reroute.hot_branch",
                     damage_mode="branch_subtree",
                     repair_mode="auto",
+                    max_branches=1,
                     branch_evidence=[
                         {
                             "path_index": 1,
@@ -134,6 +135,7 @@ class RwWorkerClientUnitTests(unittest.TestCase):
         self.assertEqual(params["action_id"], "reroute.hot_branch")
         self.assertEqual(params["damage_mode"], "branch_subtree")
         self.assertEqual(params["repair_mode"], "auto")
+        self.assertEqual(params["max_branches"], 1)
         self.assertEqual(params["branch_evidence"][0]["sink_pin"], "b/D")
         self.assertEqual(params["source_checkpoint_identity"]["byte_count"], 12)
         self.assertTrue(params["source_checkpoint_identity"]["path"].endswith("best.dcp"))
@@ -149,6 +151,7 @@ class RwWorkerClientUnitTests(unittest.TestCase):
                 action_id="reroute.hot_branch",
                 damage_mode="branch_subtree",
                 repair_mode="auto",
+                max_branches=1,
                 branch_evidence=[{"net_name": "n1", "source_pin": "a/Q", "sink_pin": "b/D"}],
                 source_checkpoint_identity=None,
             )

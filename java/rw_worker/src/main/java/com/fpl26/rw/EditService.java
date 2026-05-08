@@ -11,8 +11,12 @@ import java.io.IOException;
 import java.lang.reflect.Method;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
 
 public final class EditService {
     private static final int CONTROL_SCOPE_MAX_PHYSICAL_SINK_PINS = 4;
@@ -34,6 +38,10 @@ public final class EditService {
         String actionId = JsonSupport.requiredStringField(paramsJson, "action_id");
         String damageMode = JsonSupport.requiredStringField(paramsJson, "damage_mode");
         String requestedRepairMode = JsonSupport.requiredStringField(paramsJson, "repair_mode");
+        int maxBranches = JsonSupport.optionalIntField(paramsJson, "max_branches", 1);
+        if (maxBranches <= 0) {
+            return error("invalid_reroute_limit", "max_branches must be positive");
+        }
         String sourceIdentityJson = JsonSupport.requiredObjectField(
             paramsJson,
             "source_checkpoint_identity"
@@ -73,18 +81,62 @@ public final class EditService {
             return error("rapidwright_checkpoint_identity_mismatch", exc.getMessage());
         }
         List<ResolvedBranch> branches = new ArrayList<>();
+        Map<String, Integer> rejectedCounts = new LinkedHashMap<>();
+        String firstRejectionReason = "";
+        String firstRejectionMessage = "";
+        Set<String> selectedSignatures = new HashSet<>();
         int pipCountBefore = 0;
         for (String branchJson : branchObjects) {
             ResolvedBranch branch = resolveBranch(design, branchJson);
             if (branch.rejectionReason != null) {
-                return error(branch.rejectionReason, branch.message);
+                rejectedCounts.put(
+                    branch.rejectionReason,
+                    rejectedCounts.getOrDefault(branch.rejectionReason, 0) + 1
+                );
+                if (firstRejectionReason.isEmpty()) {
+                    firstRejectionReason = branch.rejectionReason;
+                    firstRejectionMessage = branch.message;
+                }
+                continue;
+            }
+            if (selectedSignatures.contains(branch.routeSignature)) {
+                rejectedCounts.put(
+                    "duplicate_reroute_scope",
+                    rejectedCounts.getOrDefault("duplicate_reroute_scope", 0) + 1
+                );
+                continue;
+            }
+            List<ResolvedBranch> trialBranches = new ArrayList<>(branches);
+            trialBranches.add(branch);
+            String broadControlScopeMessage = broadControlScopeMessage(trialBranches);
+            if (broadControlScopeMessage != null) {
+                rejectedCounts.put(
+                    "control_fanout_reroute_scope",
+                    rejectedCounts.getOrDefault("control_fanout_reroute_scope", 0) + 1
+                );
+                if (firstRejectionReason.isEmpty()) {
+                    firstRejectionReason = "control_fanout_reroute_scope";
+                    firstRejectionMessage = broadControlScopeMessage;
+                }
+                continue;
             }
             branches.add(branch);
             pipCountBefore += branch.pipCountBefore;
+            selectedSignatures.add(branch.routeSignature);
+            if (branches.size() >= maxBranches) {
+                break;
+            }
         }
-        String broadControlScopeMessage = broadControlScopeMessage(branches);
-        if (broadControlScopeMessage != null) {
-            return error("control_fanout_reroute_scope", broadControlScopeMessage);
+        if (branches.isEmpty()) {
+            String reason = dominantRejectionReason(rejectedCounts, firstRejectionReason);
+            String message = firstRejectionMessage.isEmpty()
+                ? "no physically reroutable branch evidence remained after RapidWright validation"
+                : firstRejectionMessage;
+            return error(
+                reason,
+                message,
+                "\"candidate_scope\":" + candidateScopeJson(branchObjects.size(), branches, rejectedCounts)
+            );
         }
 
         for (ResolvedBranch branch : branches) {
@@ -101,6 +153,7 @@ public final class EditService {
         String repairMode = repairModeForResolvedBranches(requestedRepairMode, branches);
         String repairPinsJson = "[]";
         String repairNetsJson = stringArrayJson(repairNets);
+        String selectedBranchArray = selectedBranchArrayJson(branches);
 
         int pipCountAfter = 0;
         for (ResolvedBranch branch : branches) {
@@ -108,7 +161,11 @@ public final class EditService {
         }
         int disturbedPips = Math.max(0, pipCountBefore - pipCountAfter);
         if (disturbedPips == 0) {
-            return error("site_local_reroute_scope", "selected route scope did not remove inter-site PIPs");
+            return error(
+                "site_local_reroute_scope",
+                "selected route scope did not remove inter-site PIPs",
+                "\"candidate_scope\":" + candidateScopeJson(branchObjects.size(), branches, rejectedCounts)
+            );
         }
 
         DcpStore.CheckpointState candidateState = store.writeCurrent(candidateDcp);
@@ -132,7 +189,8 @@ public final class EditService {
             + ",\"net_names\":" + repairNetsJson
             + ",\"pin_names\":" + repairPinsJson
             + "}"
-            + ",\"selected_branch_evidence\":" + branchArray
+            + ",\"selected_branch_evidence\":" + selectedBranchArray
+            + ",\"candidate_scope\":" + candidateScopeJson(branchObjects.size(), branches, rejectedCounts)
             + ",\"source_checkpoint_identity\":" + sourceIdentityJson
             + ",\"candidate_checkpoint_identity\":{" + candidateState.toJsonFields() + "}";
     }
@@ -190,7 +248,16 @@ public final class EditService {
                 "branch source pin could not be mapped to RapidWright: " + sourcePinName
             );
         }
-        return new ResolvedBranch(net, sinkPins, sinkPinName, net.getPIPs().size(), null, null);
+        return new ResolvedBranch(
+            net,
+            sinkPins,
+            sinkPinName,
+            net.getPIPs().size(),
+            branchJson,
+            routeSignature(branchJson, netName, sourcePinName, sinkPinName),
+            null,
+            null
+        );
     }
 
     private static List<SitePinInst> sitePinsFromVivadoPin(
@@ -423,6 +490,56 @@ public final class EditService {
         return names;
     }
 
+    private static String selectedBranchArrayJson(List<ResolvedBranch> branches) {
+        StringBuilder builder = new StringBuilder("[");
+        for (int index = 0; index < branches.size(); index++) {
+            if (index > 0) {
+                builder.append(',');
+            }
+            builder.append(branches.get(index).branchJson);
+        }
+        builder.append(']');
+        return builder.toString();
+    }
+
+    private static String candidateScopeJson(
+        int candidateCount,
+        List<ResolvedBranch> selectedBranches,
+        Map<String, Integer> rejectedCounts
+    ) {
+        return "{"
+            + "\"candidate_count\":" + candidateCount
+            + ",\"selected_branch_count\":" + selectedBranches.size()
+            + ",\"selected_route_signatures\":" + stringArrayJson(routeSignatures(selectedBranches))
+            + ",\"rejected_counts_by_reason\":" + intMapJson(rejectedCounts)
+            + "}";
+    }
+
+    private static List<String> routeSignatures(List<ResolvedBranch> branches) {
+        List<String> signatures = new ArrayList<>();
+        for (ResolvedBranch branch : branches) {
+            signatures.add(branch.routeSignature);
+        }
+        return signatures;
+    }
+
+    private static String intMapJson(Map<String, Integer> values) {
+        StringBuilder builder = new StringBuilder("{");
+        int index = 0;
+        for (Map.Entry<String, Integer> entry : values.entrySet()) {
+            if (index > 0) {
+                builder.append(',');
+            }
+            builder.append('"')
+                .append(JsonSupport.escape(entry.getKey()))
+                .append("\":")
+                .append(entry.getValue());
+            index++;
+        }
+        builder.append('}');
+        return builder.toString();
+    }
+
     private static String stringArrayJson(List<String> values) {
         StringBuilder builder = new StringBuilder("[");
         for (int index = 0; index < values.size(); index++) {
@@ -435,10 +552,43 @@ public final class EditService {
         return builder.toString();
     }
 
+    private static String dominantRejectionReason(
+        Map<String, Integer> rejectedCounts,
+        String fallbackReason
+    ) {
+        String reason = fallbackReason == null ? "" : fallbackReason;
+        int bestCount = -1;
+        for (Map.Entry<String, Integer> entry : rejectedCounts.entrySet()) {
+            if (entry.getValue() > bestCount) {
+                reason = entry.getKey();
+                bestCount = entry.getValue();
+            }
+        }
+        return reason.isEmpty() ? "empty_reroute_scope" : reason;
+    }
+
+    private static String routeSignature(
+        String branchJson,
+        String netName,
+        String sourcePinName,
+        String sinkPinName
+    ) {
+        String provided = JsonSupport.optionalStringField(branchJson, "route_signature");
+        if (!provided.isEmpty()) {
+            return provided;
+        }
+        return netName + "|" + sourcePinName + "|" + sinkPinName;
+    }
+
     private static String error(String reason, String message) {
+        return error(reason, message, "");
+    }
+
+    private static String error(String reason, String message, String extraFields) {
         return "\"status\":\"error\""
             + ",\"rejection_reason\":\"" + JsonSupport.escape(reason) + "\""
-            + ",\"message\":\"" + JsonSupport.escape(message) + "\"";
+            + ",\"message\":\"" + JsonSupport.escape(message) + "\""
+            + (extraFields.isEmpty() ? "" : "," + extraFields);
     }
 
     private static final class CheckpointIdentityRequest {
@@ -475,6 +625,8 @@ public final class EditService {
         private final List<SitePinInst> sinkPins;
         private final String sinkPinName;
         private final int pipCountBefore;
+        private final String branchJson;
+        private final String routeSignature;
         private final String rejectionReason;
         private final String message;
 
@@ -483,6 +635,8 @@ public final class EditService {
             List<SitePinInst> sinkPins,
             String sinkPinName,
             int pipCountBefore,
+            String branchJson,
+            String routeSignature,
             String rejectionReason,
             String message
         ) {
@@ -490,12 +644,14 @@ public final class EditService {
             this.sinkPins = sinkPins;
             this.sinkPinName = sinkPinName;
             this.pipCountBefore = pipCountBefore;
+            this.branchJson = branchJson;
+            this.routeSignature = routeSignature;
             this.rejectionReason = rejectionReason;
             this.message = message;
         }
 
         private static ResolvedBranch rejected(String reason, String message) {
-            return new ResolvedBranch(null, List.of(), "", 0, reason, message);
+            return new ResolvedBranch(null, List.of(), "", 0, "", "", reason, message);
         }
     }
 }

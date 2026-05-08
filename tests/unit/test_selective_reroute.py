@@ -201,6 +201,56 @@ class SelectiveReroutePlanningTests(unittest.TestCase):
         self.assertEqual(scope["rw_localization"]["repair_scope"]["net_names"], ["n1"])
         validate_recipe_provenance(result.provenance)
 
+    def test_recipe_sends_candidate_pool_and_records_rw_selected_subset(self) -> None:
+        vivado = _RecipeFakeVivado()
+        rw = _RecipeFakeRw(selected_branch_index=1)
+
+        with _workspace_tempdir() as tmp:
+            scratch = Path(tmp) / "scratch_1.dcp"
+            result = SelectiveRerouteRecipe().execute(
+                RecipeExecutionRequest(
+                    candidate_id="0001_reroute-hot-branch",
+                    iteration=1,
+                    catalog_entry=_entry(
+                        ActionId.REROUTE_HOT_BRANCH.value,
+                        {"max_branches": 1, "damage_mode": DAMAGE_MODE_BRANCH_SUBTREE},
+                        240,
+                    ),
+                    snapshot=object(),
+                    scratch_checkpoint_path=scratch,
+                    contest_clock="clk",
+                    vivado_session=vivado,
+                    rw_worker=rw,
+                    critical_paths=(
+                        _path(index=1, slack=-0.5, nets=("first_choice",)),
+                        _path(index=2, slack=-0.49, nets=("rw_valid_choice",)),
+                    ),
+                    open_checkpoint_before_execution=False,
+                    source_checkpoint_identity=_identity("working_best.dcp"),
+                )
+            )
+
+        self.assertTrue(result.mutated)
+        self.assertEqual(rw.requests[0]["max_branches"], 1)
+        self.assertEqual(
+            [item["net_name"] for item in rw.requests[0]["branch_evidence"]],
+            ["first_choice", "rw_valid_choice"],
+        )
+        self.assertEqual(
+            vivado.calls[1],
+            ("repair", REPAIR_MODE_TARGETED_NETS, ("rw_valid_choice",), (), 240),
+        )
+        scope = result.provenance.scope_data
+        self.assertEqual(scope["timing_evidence_net_names"], ["rw_valid_choice"])
+        self.assertEqual(
+            scope["rw_localization"]["candidate_scope"]["candidate_count"],
+            2,
+        )
+        self.assertEqual(
+            scope["rw_localization"]["candidate_scope"]["selected_branch_count"],
+            1,
+        )
+
     def test_recipe_rejects_unverified_worker_candidate_before_vivado_open(self) -> None:
         vivado = _RecipeFakeVivado()
         with _workspace_tempdir() as tmp:
@@ -512,9 +562,11 @@ class _RecipeFakeRw:
         *,
         error_reason: str | None = None,
         candidate_path_override: Path | None = None,
+        selected_branch_index: int | None = None,
     ) -> None:
         self.error_reason = error_reason
         self.candidate_path_override = candidate_path_override
+        self.selected_branch_index = selected_branch_index
         self.requests = []
 
     def localize_and_unroute_selective_reroute(self, **kwargs):
@@ -525,6 +577,12 @@ class _RecipeFakeRw:
         candidate.parent.mkdir(parents=True, exist_ok=True)
         candidate.write_text("rw candidate", encoding="utf-8")
         identity = fingerprint_checkpoint(candidate)
+        evidence = list(kwargs["branch_evidence"])
+        if self.selected_branch_index is None:
+            selected = evidence[: int(kwargs.get("max_branches", len(evidence)))]
+        else:
+            selected = [evidence[self.selected_branch_index]]
+        selected_net_names = [item["net_name"] for item in selected]
         return type(
             "Response",
             (),
@@ -532,14 +590,22 @@ class _RecipeFakeRw:
                 "result": {
                     "status": "ok",
                     "candidate_dcp_path": str(candidate),
-                    "resolved_scope": {"net_names": ["n1"], "branch_count": 1},
+                    "resolved_scope": {
+                        "net_names": selected_net_names,
+                        "branch_count": len(selected),
+                    },
                     "disturbed_route": {"pip_count": 3},
                     "repair_scope": {
                         "mode": REPAIR_MODE_TARGETED_NETS,
-                        "net_names": ["n1"],
+                        "net_names": selected_net_names,
                         "pin_names": [],
                     },
-                    "selected_branch_evidence": kwargs["branch_evidence"],
+                    "selected_branch_evidence": selected,
+                    "candidate_scope": {
+                        "candidate_count": len(evidence),
+                        "selected_branch_count": len(selected),
+                        "rejected_counts_by_reason": {},
+                    },
                     "source_checkpoint_identity": kwargs.get("source_checkpoint_identity") or {},
                     "candidate_checkpoint_identity": identity.to_dict(),
                 }

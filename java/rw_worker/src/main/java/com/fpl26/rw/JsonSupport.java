@@ -24,6 +24,15 @@ public final class JsonSupport {
         return Integer.parseInt(matcher.group(1));
     }
 
+    public static int optionalIntField(String json, String fieldName, int defaultValue) {
+        Pattern pattern = Pattern.compile("\"" + Pattern.quote(fieldName) + "\"\\s*:\\s*([-+]?[0-9]+)");
+        Matcher matcher = pattern.matcher(json);
+        if (!matcher.find()) {
+            return defaultValue;
+        }
+        return Integer.parseInt(matcher.group(1));
+    }
+
     public static long requiredLongField(String json, String fieldName) {
         Pattern pattern = Pattern.compile("\"" + Pattern.quote(fieldName) + "\"\\s*:\\s*([-+]?[0-9]+)");
         Matcher matcher = pattern.matcher(json);

@@ -185,6 +185,7 @@ class SelectiveReroutePlan:
     source_path_branch_indexes: Mapping[int, tuple[int, ...]]
     reason_tags: tuple[str, ...]
     source_checkpoint_identity: Mapping[str, Any] | None = None
+    candidate_branch_evidence: tuple[RerouteBranchEvidence, ...] = ()
 
     def __post_init__(self) -> None:
         if self.action_id not in SELECTIVE_REROUTE_ACTION_IDS:
@@ -193,11 +194,20 @@ class SelectiveReroutePlan:
             raise ValueError(EMPTY_REROUTE_SCOPE)
         if len(self.branch_evidence) > self.normalized_params.max_branches:
             raise ValueError(INVALID_REROUTE_LIMIT)
+        candidate_pool = self.candidate_branch_evidence or self.branch_evidence
+        if not candidate_pool:
+            raise ValueError(EMPTY_REROUTE_SCOPE)
+        if len(candidate_pool) > self.normalized_params.max_candidate_branches:
+            raise ValueError(INVALID_REROUTE_LIMIT)
         if not self.reason_tags:
             raise ValueError(EMPTY_REROUTE_SCOPE)
 
     def scope_data(self, *, rw_result: Mapping[str, Any] | None = None) -> dict[str, Any]:
-        branch_evidence = [evidence.to_dict() for evidence in self.branch_evidence]
+        branch_evidence = _selected_branch_dicts(
+            self.branch_evidence,
+            rw_result=rw_result,
+        )
+        branch_indexes = _branch_indexes_for_evidence_dicts(branch_evidence)
         return {
             "recipe": SELECTIVE_REROUTE_RECIPE_NAME,
             "recipe_version": SELECTIVE_REROUTE_RECIPE_VERSION,
@@ -208,22 +218,30 @@ class SelectiveReroutePlan:
             "timeout_sec": self.normalized_params.timeout_sec,
             "max_branches": self.normalized_params.max_branches,
             "max_subpaths": self.normalized_params.max_subpaths,
-            "source_path_indexes": list(self.source_path_indexes),
+            "source_path_indexes": list(
+                _unique_in_order(
+                    int(evidence["path_index"])
+                    for evidence in branch_evidence
+                    if "path_index" in evidence
+                )
+            ),
             "branch_indexes": {
                 str(path_index): list(branch_indexes)
-                for path_index, branch_indexes in sorted(
-                    self.source_path_branch_indexes.items()
-                )
+                for path_index, branch_indexes in sorted(branch_indexes.items())
             },
             "selected_branch_evidence": branch_evidence,
             "route_signatures": [
-                evidence.route_signature for evidence in self.branch_evidence
+                str(
+                    evidence.get("route_signature")
+                    or _route_signature_from_dict(evidence)
+                )
+                for evidence in branch_evidence
             ],
             "timing_evidence_net_names": [
-                evidence.net_name for evidence in self.branch_evidence
+                str(evidence.get("net_name") or "") for evidence in branch_evidence
             ],
             "timing_evidence_sink_pins": [
-                evidence.sink_pin for evidence in self.branch_evidence
+                str(evidence.get("sink_pin") or "") for evidence in branch_evidence
             ],
             "source_checkpoint_identity": self.source_checkpoint_identity,
             "reason_tags": list(self.reason_tags),
@@ -289,7 +307,13 @@ class SelectiveRerouteRecipe:
                 action_id=request.action_id,
                 damage_mode=plan.normalized_params.damage_mode,
                 repair_mode=rw_repair_mode,
-                branch_evidence=[evidence.to_dict() for evidence in plan.branch_evidence],
+                max_branches=plan.normalized_params.max_branches,
+                branch_evidence=[
+                    evidence.to_dict()
+                    for evidence in (
+                        plan.candidate_branch_evidence or plan.branch_evidence
+                    )
+                ],
                 source_checkpoint_identity=plan.source_checkpoint_identity,
             )
         except Exception:
@@ -418,7 +442,7 @@ def plan_selective_reroute_scope(
         raise ValueError(EMPTY_REROUTE_SCOPE)
     checkpoint_identity = _checkpoint_identity_to_dict(source_checkpoint_identity)
     if action_id == REROUTE_HOT_BRANCH:
-        selected, selection_tags = _select_hot_branches_ranked(
+        selected, candidate_pool, selection_tags = _select_hot_branches_ranked(
             paths,
             max_branches=normalized.max_branches,
             max_candidate_branches=normalized.max_candidate_branches,
@@ -428,6 +452,7 @@ def plan_selective_reroute_scope(
             preset_ref=preset_ref,
             normalized=normalized,
             selected=selected,
+            candidate_pool=candidate_pool,
             source_checkpoint_identity=checkpoint_identity,
             reason_tags=(
                 "worst_contest_path_branch",
@@ -444,10 +469,11 @@ def plan_selective_reroute_scope(
             max_candidates=normalized.max_candidate_branches,
         )
         candidates = collection.candidates
-        selected = _repeated_physical_branches(
+        candidate_pool = _repeated_physical_branches(
             candidates,
-            max_branches=normalized.max_branches,
+            max_branches=None,
         )
+        selected = candidate_pool[: normalized.max_branches]
         if not selected:
             if _has_repeated_net_with_distinct_sinks(candidates):
                 if _looks_like_p6_replication_candidate(
@@ -462,6 +488,7 @@ def plan_selective_reroute_scope(
             preset_ref=preset_ref,
             normalized=normalized,
             selected=selected,
+            candidate_pool=candidate_pool,
             source_checkpoint_identity=checkpoint_identity,
             reason_tags=(
                 "shared_physical_branch",
@@ -739,11 +766,13 @@ def _make_plan(
     preset_ref: str | None,
     normalized: SelectiveRerouteNormalizedParams,
     selected: tuple[RerouteBranchEvidence, ...],
+    candidate_pool: tuple[RerouteBranchEvidence, ...] | None = None,
     source_checkpoint_identity: Mapping[str, Any] | None,
     reason_tags: tuple[str, ...],
 ) -> SelectiveReroutePlan:
     if not selected:
         raise ValueError(EMPTY_REROUTE_SCOPE)
+    candidates = candidate_pool or selected
     branch_indexes: dict[int, list[int]] = defaultdict(list)
     for evidence in selected:
         branch_indexes[evidence.path_index].append(evidence.branch_index)
@@ -756,6 +785,7 @@ def _make_plan(
         source_path_branch_indexes=_freeze_branch_indexes(branch_indexes),
         reason_tags=reason_tags,
         source_checkpoint_identity=source_checkpoint_identity,
+        candidate_branch_evidence=candidates,
     )
 
 
@@ -763,7 +793,7 @@ def _select_hot_branches(
     paths: tuple[ContestCriticalPath, ...],
     max_branches: int,
 ) -> tuple[RerouteBranchEvidence, ...]:
-    selected, _ = _select_hot_branches_ranked(
+    selected, _, _ = _select_hot_branches_ranked(
         paths,
         max_branches=max_branches,
         max_candidate_branches=MAX_CANDIDATE_BRANCHES,
@@ -776,22 +806,24 @@ def _select_hot_branches_ranked(
     *,
     max_branches: int,
     max_candidate_branches: int,
-) -> tuple[tuple[RerouteBranchEvidence, ...], tuple[str, ...]]:
+) -> tuple[
+    tuple[RerouteBranchEvidence, ...],
+    tuple[RerouteBranchEvidence, ...],
+    tuple[str, ...],
+]:
     collection = _collect_safe_branch_candidates(
         paths,
         max_candidates=max_candidate_branches,
     )
-    selected = _ranked_distinct_branches(
-        collection.candidates,
-        max_branches=max_branches,
-    )
+    candidate_pool = _ordered_distinct_branch_pool(collection.candidates)
+    selected = candidate_pool[:max_branches]
     tags = [
         BOUNDED_CANDIDATE_SCAN,
         RANKED_BRANCH_SELECTION,
     ]
     if collection.truncated:
         tags.append(CANDIDATE_SCAN_TRUNCATED)
-    return selected, tuple(tags)
+    return selected, candidate_pool, tuple(tags)
 
 
 def _safe_branch_candidates(
@@ -908,6 +940,12 @@ def _ranked_distinct_branches(
     *,
     max_branches: int,
 ) -> tuple[RerouteBranchEvidence, ...]:
+    return _ordered_distinct_branch_pool(candidates)[:max_branches]
+
+
+def _ordered_distinct_branch_pool(
+    candidates: Iterable[RerouteBranchEvidence],
+) -> tuple[RerouteBranchEvidence, ...]:
     candidate_tuple = tuple(
         evidence for evidence in candidates if _looks_inter_site_likely(evidence)
     )
@@ -956,8 +994,6 @@ def _ranked_distinct_branches(
             used_signatures.add(signature)
             used_nets.add(evidence.net_name)
             used_paths.add(evidence.path_index)
-            if len(selected) >= max_branches:
-                return tuple(selected)
     return tuple(selected)
 
 
@@ -1130,6 +1166,46 @@ def _unique_in_order(values: Iterable[Any]) -> tuple[Any, ...]:
         seen.add(value)
         unique.append(value)
     return tuple(unique)
+
+
+def _selected_branch_dicts(
+    branch_evidence: Iterable[RerouteBranchEvidence],
+    *,
+    rw_result: Mapping[str, Any] | None,
+) -> list[dict[str, Any]]:
+    if isinstance(rw_result, Mapping) and rw_result.get("status") == "ok":
+        selected = rw_result.get("selected_branch_evidence")
+        if (
+            isinstance(selected, list)
+            and selected
+            and all(isinstance(item, Mapping) for item in selected)
+        ):
+            return [dict(item) for item in selected]
+    return [evidence.to_dict() for evidence in branch_evidence]
+
+
+def _branch_indexes_for_evidence_dicts(
+    branch_evidence: Iterable[Mapping[str, Any]],
+) -> dict[int, tuple[int, ...]]:
+    branch_indexes: dict[int, list[int]] = defaultdict(list)
+    for evidence in branch_evidence:
+        try:
+            path_index = int(evidence["path_index"])
+            branch_index = int(evidence["branch_index"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        branch_indexes[path_index].append(branch_index)
+    return _freeze_branch_indexes(branch_indexes)
+
+
+def _route_signature_from_dict(evidence: Mapping[str, Any]) -> str:
+    return "|".join(
+        (
+            str(evidence.get("net_name") or ""),
+            str(evidence.get("source_pin") or ""),
+            str(evidence.get("sink_pin") or ""),
+        )
+    )
 
 
 def _checkpoint_identity_to_dict(identity: object | None) -> Mapping[str, Any] | None:

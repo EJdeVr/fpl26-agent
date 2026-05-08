@@ -618,8 +618,9 @@ class Phase5FakeRwWorker:
         candidate.parent.mkdir(parents=True, exist_ok=True)
         candidate.write_text("rw_damaged_candidate", encoding="utf-8")
         evidence = list(kwargs["branch_evidence"])
-        pin_names = [item["sink_pin"] for item in evidence]
-        net_names = [item["net_name"] for item in evidence]
+        selected = evidence[: int(kwargs.get("max_branches", len(evidence)))]
+        pin_names = [item["sink_pin"] for item in selected]
+        net_names = [item["net_name"] for item in selected]
         identity = fingerprint_checkpoint(candidate)
         return type(
             "Response",
@@ -631,18 +632,23 @@ class Phase5FakeRwWorker:
                     "resolved_scope": {
                         "net_names": net_names,
                         "sink_pins": pin_names,
-                        "branch_count": len(evidence),
+                        "branch_count": len(selected),
                     },
                     "disturbed_route": {
-                        "pip_count": len(evidence) * 3,
-                        "branch_count": len(evidence),
+                        "pip_count": len(selected) * 3,
+                        "branch_count": len(selected),
                     },
                     "repair_scope": {
                         "mode": "targeted_nets_delay",
                         "net_names": net_names,
                         "pin_names": [],
                     },
-                    "selected_branch_evidence": evidence,
+                    "selected_branch_evidence": selected,
+                    "candidate_scope": {
+                        "candidate_count": len(evidence),
+                        "selected_branch_count": len(selected),
+                        "rejected_counts_by_reason": {},
+                    },
                     "source_checkpoint_identity": kwargs.get("source_checkpoint_identity") or {},
                     "candidate_checkpoint_identity": identity.to_dict(),
                 }
