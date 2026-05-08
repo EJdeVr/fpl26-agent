@@ -573,7 +573,7 @@ P3 QA hardening:
 
 ### Stable equivalence modes
 - `EXACT_LOGICAL_HASH` for exact logical-netlist comparison when a recipe has no stronger local certificate or when an audit/fallback path requests it.
-- `RECIPE_CERTIFICATE` for recipe-local proofs. Current P5 uses this for physical-only physopt/reroute certificates; P6+ topology-changing certificates remain a separate shape.
+- `RECIPE_CERTIFICATE` for recipe-local proofs. Current P5 uses this for physical-only physopt/reroute certificates. P6 seam 1 adds a distinct clustered-replication certificate shape for topology-changing replication actions.
 
 ### Concrete CandidateResult equivalence fields
 - `equivalence_required`
@@ -610,6 +610,18 @@ P3 QA hardening:
 - This method intentionally ignores placement, routing, PIPs, sites, timing reports, and checkpoint file identity because those are not present in the logical EDIF export. It includes the logical EDIF netlist content exported by Vivado, including logical cells/modules, ports, connectivity, and logical properties represented in EDIF.
 - `tests.integration.test_vivado_real_smoke` includes an opt-in repeated-export stability smoke for this method. Set `FPL26_REAL_DCP` and optionally `FPL26_VIVADO_EXECUTABLE` to run it; CI without Vivado skips it cleanly.
 - `RECIPE_CERTIFICATE` remains fail-closed for unsupported actions: missing certificates return `missing_certificate`, invalid JSON returns `malformed_certificate`, unsupported action IDs return `unsupported_certificate_mode`, and invalid P5 physical-only certificates return `recipe_certificate_invalid`.
+
+### P6 seam 1 replication certificate contract
+- Owner: `src/fpl26_agent/validation/recipe_certificates.py`.
+- Schema mirror: `schemas/replication_certificate.schema.json`.
+- Certificate kind: `clustered_replication_v1`.
+- Supported action IDs: `replicate.clustered.small` and `replicate.clustered.medium`.
+- Supported replication types: `ff_driver_fanout_replication_v1`, `lut_cell_replication_v1`, `equivalent_driver_rewire_v1`, and `short_cone_replication_v1`.
+- The artifact records candidate/action identity, selected planner caps, selected actual replica/group/cone/change counts, source/candidate checkpoint identities, source object flags, original sinks, exact sink partition, replica map, preserved boundary pins, changed objects, bounded Vivado repair scope, worker method evidence, variant-specific proof blocks, and a `replication-certificate-sha256:<sha256>` digest over the semantic proof payload.
+- `RECIPE_CERTIFICATE` dispatch now preserves the P5 physical-only path and routes replication action IDs to the P6 validator. Valid P6 certificates return `recipe_certificate_match` with status `p6_clustered_replication_valid`; invalid proofs return `recipe_certificate_invalid` with status `p6_clustered_replication_invalid`; unsupported certificate kind or replication type returns `unsupported_certificate_mode`.
+- The P6 validator checks source/candidate file identity against supplied before/after checkpoint paths, exact sink coverage with no duplicate sinks, source-object safety flags, selected values within certificate-recorded caps, changed-object counts, replica/source relationships, bounded repair scope, variant proof consistency, worker method/version alignment, and digest recomputation.
+- `CandidateStore.write_replication_certificate(...)` can write append-only schema-valid replication certificate artifacts under the run artifact directory. It does not make replication executable and does not replace promotion-gate validation.
+- Exact logical hash is not the required proof for clustered replication; it remains available only as a separate audit/debug equivalence mode.
 
 ### P1 seam 4 concrete placeholder API
 - `validation/equivalence.py` preserves placeholder result constructors `not_run()`, `physical_only_required()`, and `certificate_required()` for action declaration plumbing.
@@ -675,6 +687,7 @@ Phase 0 reserves these repo-local generated-evidence roots:
 - `artifacts/logs/` for general run logs
 - `artifacts/runs/<benchmark_id>/<run_id>/` for P4 candidate JSON records and compact `regressions.jsonl`
 - `artifacts/runs/<benchmark_id>/<run_id>/` for P5 `*.recipe_provenance.json` records joined by `candidate_id`
+- `artifacts/runs/<benchmark_id>/<run_id>/` for P6 `*.replication_certificate.json` records joined by `candidate_id`
 - `artifacts/equivalence/` for equivalence evidence
 - `artifacts/equivalence/<benchmark_id>/<run_id>/` for P4 equivalence artifacts
 - `artifacts/qualification/` for benchmark qualification outputs

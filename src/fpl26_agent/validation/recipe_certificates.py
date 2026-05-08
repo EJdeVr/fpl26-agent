@@ -1,17 +1,30 @@
 from __future__ import annotations
 
+import hashlib
 import json
 from dataclasses import dataclass
+from enum import Enum
 from pathlib import Path
 from typing import Any, Mapping
 
+from jsonschema import Draft202012Validator
+
+from fpl26_agent.config import repo_root
 from fpl26_agent.recipes.base import RecipeScopeKind, stable_scope_digest
 from fpl26_agent.types import ActionId, EquivalenceReasonCode
+from fpl26_agent.utils.json_io import read_json
 from fpl26_agent.validation.checkpoint_manager import fingerprint_checkpoint
 
 
 P5_CERTIFICATE_VALID = "p5_physical_only_valid"
 P5_CERTIFICATE_INVALID = "p5_physical_only_invalid"
+P5_CERTIFICATE_METHOD = "recipe_certificate_p5_physical_only_v1"
+
+P6_CERTIFICATE_VALID = "p6_clustered_replication_valid"
+P6_CERTIFICATE_INVALID = "p6_clustered_replication_invalid"
+P6_CERTIFICATE_UNSUPPORTED = "unsupported_p6_replication_certificate"
+P6_CERTIFICATE_METHOD = "replication_certificate_clustered_v1"
+P6_CERTIFICATE_DIGEST_PREFIX = "replication-certificate-sha256:"
 
 _REROUTE_ACTIONS = {
     ActionId.REROUTE_HOT_BRANCH.value,
@@ -22,6 +35,40 @@ _PHYSOPT_ACTIONS = {
     ActionId.PHYSOPT_EXPLORE.value,
 }
 _P5_ACTIONS = _REROUTE_ACTIONS | _PHYSOPT_ACTIONS
+_P6_REPLICATION_ACTIONS = {
+    ActionId.REPLICATE_CLUSTERED_SMALL.value,
+    ActionId.REPLICATE_CLUSTERED_MEDIUM.value,
+}
+_P6_REPLICATION_TYPES = {
+    "ff_driver_fanout_replication_v1",
+    "lut_cell_replication_v1",
+    "equivalent_driver_rewire_v1",
+    "short_cone_replication_v1",
+}
+_P6_SUPPORTED_SOURCE_KINDS = {
+    "ff",
+    "lut",
+    "equivalent_driver",
+    "short_cone",
+}
+_P6_METHOD_BY_REPLICATION_TYPE = {
+    "ff_driver_fanout_replication_v1": "fanout_optimization_cut_fanout_v1",
+    "lut_cell_replication_v1": "lut_cell_clone_v1",
+    "equivalent_driver_rewire_v1": "equivalent_driver_rewire_v1",
+    "short_cone_replication_v1": "short_cone_clone_v1",
+}
+_P6_SOURCE_KIND_BY_REPLICATION_TYPE = {
+    "ff_driver_fanout_replication_v1": "ff",
+    "lut_cell_replication_v1": "lut",
+    "equivalent_driver_rewire_v1": "equivalent_driver",
+    "short_cone_replication_v1": "short_cone",
+}
+_P6_PROOF_KEY_BY_REPLICATION_TYPE = {
+    "ff_driver_fanout_replication_v1": "ff_driver_fanout",
+    "lut_cell_replication_v1": "lut_cell_clone",
+    "equivalent_driver_rewire_v1": "equivalent_driver_rewire",
+    "short_cone_replication_v1": "short_cone_clone",
+}
 
 _ALLOWED_REROUTE_VIVADO_REPAIR_MODES = {
     "targeted_nets_delay",
@@ -50,6 +97,33 @@ class RecipeCertificateValidation:
 
 def supports_p5_recipe_certificate(action_id: str) -> bool:
     return action_id in _P5_ACTIONS
+
+
+def supports_p6_replication_certificate(action_id: str) -> bool:
+    return action_id in _P6_REPLICATION_ACTIONS
+
+
+def validate_replication_certificate_schema(payload: Mapping[str, Any]) -> None:
+    _replication_certificate_validator().validate(_json_ready(payload))
+
+
+def replication_certificate_to_dict(payload: Mapping[str, Any]) -> dict[str, Any]:
+    return dict(_json_ready(payload))
+
+
+def replication_certificate_digest(payload: Mapping[str, Any]) -> str:
+    semantic_payload = {
+        str(key): _json_ready(value)
+        for key, value in payload.items()
+        if key != "certificate_digest"
+    }
+    encoded = json.dumps(
+        semantic_payload,
+        sort_keys=True,
+        separators=(",", ":"),
+        allow_nan=False,
+    ).encode("utf-8")
+    return P6_CERTIFICATE_DIGEST_PREFIX + hashlib.sha256(encoded).hexdigest()
 
 
 def validate_p5_recipe_certificate(
@@ -98,6 +172,433 @@ def validate_p5_recipe_certificate(
         detail="P5 physical-only recipe certificate validated",
         certificate_payload=payload,
     )
+
+
+def validate_p6_replication_certificate(
+    *,
+    certificate_path: str | Path,
+    candidate_id: str,
+    iteration: int,
+    action_id: str,
+    before_checkpoint: str | Path | None,
+    after_checkpoint: str | Path | None,
+) -> RecipeCertificateValidation:
+    path = Path(certificate_path)
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError:
+        return RecipeCertificateValidation(
+            ok=False,
+            reason=EquivalenceReasonCode.MALFORMED_CERTIFICATE,
+            status="malformed",
+            detail="Replication-certificate JSON could not be parsed",
+        )
+    if not isinstance(payload, Mapping):
+        return RecipeCertificateValidation(
+            ok=False,
+            reason=EquivalenceReasonCode.RECIPE_CERTIFICATE_INVALID,
+            status=P6_CERTIFICATE_INVALID,
+            detail="certificate root must be a JSON object",
+        )
+
+    unsupported = _unsupported_p6_certificate_reason(payload, action_id=action_id)
+    if unsupported is not None:
+        return RecipeCertificateValidation(
+            ok=False,
+            reason=EquivalenceReasonCode.UNSUPPORTED_CERTIFICATE_MODE,
+            status=P6_CERTIFICATE_UNSUPPORTED,
+            detail=unsupported,
+            certificate_payload=payload,
+        )
+
+    errors = _validate_replication_schema(payload)
+    if not errors:
+        errors.extend(
+            _validate_common_p6_certificate(
+                payload=payload,
+                candidate_id=candidate_id,
+                iteration=iteration,
+                action_id=action_id,
+                before_checkpoint=before_checkpoint,
+                after_checkpoint=after_checkpoint,
+            )
+        )
+    if not errors:
+        errors.extend(_validate_replication_variant_proof(payload))
+    if errors:
+        return RecipeCertificateValidation(
+            ok=False,
+            reason=EquivalenceReasonCode.RECIPE_CERTIFICATE_INVALID,
+            status=P6_CERTIFICATE_INVALID,
+            detail="; ".join(errors),
+            certificate_payload=payload,
+        )
+    return RecipeCertificateValidation(
+        ok=True,
+        reason=EquivalenceReasonCode.RECIPE_CERTIFICATE_MATCH,
+        status=P6_CERTIFICATE_VALID,
+        detail="P6 clustered-replication certificate validated",
+        certificate_payload=payload,
+    )
+
+
+def _unsupported_p6_certificate_reason(
+    payload: Mapping[str, Any],
+    *,
+    action_id: str,
+) -> str | None:
+    if action_id not in _P6_REPLICATION_ACTIONS:
+        return "unsupported P6 replication action"
+    if payload.get("certificate_kind") != "clustered_replication_v1":
+        return "unsupported replication certificate kind"
+    replication_type = payload.get("replication_type")
+    if replication_type not in _P6_REPLICATION_TYPES:
+        return "unsupported replication_type"
+    return None
+
+
+def _validate_replication_schema(payload: Mapping[str, Any]) -> list[str]:
+    errors = sorted(
+        _replication_certificate_validator().iter_errors(_json_ready(payload)),
+        key=lambda error: tuple(str(item) for item in error.path),
+    )
+    return [
+        "schema violation"
+        + (f" at {_format_error_path(error.path)}" if error.path else "")
+        + f": {error.message}"
+        for error in errors
+    ]
+
+
+def _validate_common_p6_certificate(
+    *,
+    payload: Mapping[str, Any],
+    candidate_id: str,
+    iteration: int,
+    action_id: str,
+    before_checkpoint: str | Path | None,
+    after_checkpoint: str | Path | None,
+) -> list[str]:
+    errors: list[str] = []
+    replication_type = payload.get("replication_type")
+    caps = payload.get("selected_planner_caps")
+    actual = payload.get("selected_actual_values")
+    source = payload.get("source_object")
+    original_sinks = payload.get("original_sinks")
+    sink_partition = payload.get("sink_partition")
+    replica_map = payload.get("replica_map")
+    boundary_pins = payload.get("preserved_boundary_pins")
+    changed_objects = payload.get("changed_objects")
+    repair_scope = payload.get("vivado_repair_scope")
+    worker_evidence = payload.get("worker_evidence")
+
+    _expect(payload.get("candidate_id") == candidate_id, errors, "candidate_id mismatch")
+    _expect(payload.get("iteration") == iteration, errors, "iteration mismatch")
+    _expect(payload.get("action_id") == action_id, errors, "action_id mismatch")
+    if before_checkpoint is not None:
+        _expect(
+            _identity_matches_checkpoint_path(
+                payload.get("source_checkpoint_identity"),
+                before_checkpoint,
+            ),
+            errors,
+            "source checkpoint identity mismatch",
+        )
+    if after_checkpoint is not None:
+        _expect(
+            _identity_matches_checkpoint_path(
+                payload.get("candidate_checkpoint_identity"),
+                after_checkpoint,
+            ),
+            errors,
+            "candidate checkpoint identity mismatch",
+        )
+
+    if isinstance(caps, Mapping):
+        allowed_types = caps.get("allowed_replication_types")
+        _expect(
+            isinstance(allowed_types, list) and replication_type in allowed_types,
+            errors,
+            "replication_type not allowed by selected planner caps",
+        )
+    if isinstance(source, Mapping):
+        source_kind = source.get("source_object_kind")
+        _expect(
+            source_kind in _P6_SUPPORTED_SOURCE_KINDS,
+            errors,
+            "unsupported source object kind",
+        )
+        _expect(
+            source_kind == _P6_SOURCE_KIND_BY_REPLICATION_TYPE.get(str(replication_type)),
+            errors,
+            "source object kind does not match replication_type",
+        )
+        for flag in ("is_clock", "is_static", "is_constant", "is_unresolved", "is_broad_control"):
+            _expect(source.get(flag) is False, errors, f"source object {flag} must be false")
+
+    original_pins = _logical_sink_pin_set(original_sinks)
+    _expect(bool(original_pins), errors, "original sink set is empty")
+    if isinstance(original_sinks, list):
+        _expect(
+            len(original_sinks) == len(original_pins),
+            errors,
+            "original sink set contains duplicate logical pins",
+        )
+    partition_pins = _partition_sink_pins(sink_partition)
+    _expect(
+        partition_pins.seen == original_pins and not partition_pins.duplicates,
+        errors,
+        "sink partition must cover every original sink exactly once",
+    )
+    if partition_pins.duplicates:
+        errors.append("sink partition contains duplicate sinks")
+    if isinstance(caps, Mapping) and isinstance(actual, Mapping):
+        _expect(
+            _int(actual.get("candidate_sink_count")) == len(original_pins),
+            errors,
+            "candidate_sink_count does not match original sink count",
+        )
+        _expect(
+            len(original_pins) <= _int(caps.get("max_candidate_sinks")),
+            errors,
+            "candidate sink count exceeds max_candidate_sinks",
+        )
+        _expect(
+            _int(actual.get("selected_sink_group_count"))
+            == _list_len(sink_partition),
+            errors,
+            "selected_sink_group_count does not match sink_partition",
+        )
+        _expect(
+            _int(actual.get("selected_sink_group_count"))
+            <= _int(caps.get("max_sink_groups")),
+            errors,
+            "selected_sink_group_count exceeds max_sink_groups",
+        )
+        _expect(
+            _int(actual.get("selected_replica_count"))
+            <= _int(caps.get("max_replicas")),
+            errors,
+            "selected_replica_count exceeds max_replicas",
+        )
+        _expect(
+            _int(actual.get("cone_cell_count")) <= _int(caps.get("max_cone_cells")),
+            errors,
+            "cone_cell_count exceeds max_cone_cells",
+        )
+        _expect(
+            _int(actual.get("cone_depth")) <= _int(caps.get("max_cone_depth")),
+            errors,
+            "cone_depth exceeds max_cone_depth",
+        )
+        _expect(
+            _int(actual.get("changed_cell_count")) <= _int(caps.get("max_changed_cells")),
+            errors,
+            "changed_cell_count exceeds max_changed_cells",
+        )
+        _expect(
+            _int(actual.get("changed_net_count")) <= _int(caps.get("max_changed_nets")),
+            errors,
+            "changed_net_count exceeds max_changed_nets",
+        )
+    if isinstance(actual, Mapping) and isinstance(changed_objects, Mapping):
+        _expect(
+            _int(actual.get("changed_cell_count"))
+            == len(_string_list(changed_objects.get("logical_cells"))),
+            errors,
+            "changed_cell_count does not match changed logical cells",
+        )
+        _expect(
+            _int(actual.get("changed_net_count"))
+            == len(_string_list(changed_objects.get("logical_nets"))),
+            errors,
+            "changed_net_count does not match changed logical nets",
+        )
+
+    selected_replica_count = _int(actual.get("selected_replica_count")) if isinstance(actual, Mapping) else -1
+    if replication_type == "equivalent_driver_rewire_v1":
+        _expect(selected_replica_count == 0, errors, "equivalent-driver rewire must not create replicas")
+        _expect(_list_len(replica_map) == 0, errors, "equivalent-driver rewire replica_map must be empty")
+    else:
+        _expect(selected_replica_count >= 1, errors, "replication must create at least one replica")
+        _expect(
+            selected_replica_count == _list_len(replica_map),
+            errors,
+            "selected_replica_count does not match replica_map",
+        )
+    if isinstance(replica_map, list) and isinstance(source, Mapping):
+        original_driver = source.get("source_cell")
+        for replica in replica_map:
+            if isinstance(replica, Mapping):
+                _expect(
+                    replica.get("original_driver") == original_driver,
+                    errors,
+                    "replica original_driver does not reference source object",
+                )
+    _expect(
+        isinstance(boundary_pins, list) and len(boundary_pins) > 0,
+        errors,
+        "preserved_boundary_pins is empty",
+    )
+    if isinstance(boundary_pins, list):
+        for boundary_pin in boundary_pins:
+            if isinstance(boundary_pin, Mapping):
+                replica_pin = boundary_pin.get("replica_pin")
+                equivalent_pin = boundary_pin.get("equivalent_pin")
+                _expect(
+                    isinstance(replica_pin, str) and bool(replica_pin)
+                    or isinstance(equivalent_pin, str) and bool(equivalent_pin),
+                    errors,
+                    "preserved boundary pin missing replica or equivalent pin",
+                )
+
+    if isinstance(worker_evidence, Mapping):
+        _expect(
+            worker_evidence.get("method")
+            == _P6_METHOD_BY_REPLICATION_TYPE.get(str(replication_type)),
+            errors,
+            "worker method does not match replication_type",
+        )
+    if isinstance(changed_objects, Mapping) and isinstance(repair_scope, Mapping):
+        changed_nets = set(_string_list(changed_objects.get("logical_nets"))) | set(
+            _string_list(changed_objects.get("physical_nets"))
+        )
+        changed_cells = set(_string_list(changed_objects.get("logical_cells"))) | set(
+            _string_list(changed_objects.get("physical_cells"))
+        )
+        _expect(
+            set(_string_list(repair_scope.get("net_names"))).issubset(changed_nets),
+            errors,
+            "Vivado repair net scope exceeds changed nets",
+        )
+        _expect(
+            set(_string_list(repair_scope.get("cell_names"))).issubset(changed_cells),
+            errors,
+            "Vivado repair cell scope exceeds changed cells",
+        )
+        _expect(
+            not _string_list(repair_scope.get("pin_names")),
+            errors,
+            "Vivado repair pin scope must be empty",
+        )
+
+    _expect(
+        payload.get("certificate_digest") == replication_certificate_digest(payload),
+        errors,
+        "certificate_digest mismatch",
+    )
+    return errors
+
+
+def _validate_replication_variant_proof(payload: Mapping[str, Any]) -> list[str]:
+    errors: list[str] = []
+    replication_type = str(payload.get("replication_type"))
+    proof_key = _P6_PROOF_KEY_BY_REPLICATION_TYPE.get(replication_type)
+    proof_container = payload.get("variant_proof")
+    proof = (
+        proof_container.get(proof_key)
+        if isinstance(proof_container, Mapping) and proof_key is not None
+        else None
+    )
+    if isinstance(proof_container, Mapping) and proof_key is not None:
+        extra_proofs = set(proof_container) - {proof_key}
+        _expect(
+            not extra_proofs,
+            errors,
+            "variant_proof contains proofs unrelated to replication_type",
+        )
+    _expect(isinstance(proof, Mapping), errors, f"missing {proof_key} proof")
+    if not isinstance(proof, Mapping):
+        return errors
+    original_pins = _logical_sink_pin_set(payload.get("original_sinks"))
+    source = payload.get("source_object")
+    source_cell = source.get("source_cell") if isinstance(source, Mapping) else None
+    actual = payload.get("selected_actual_values")
+    replica_count = _int(actual.get("selected_replica_count")) if isinstance(actual, Mapping) else -1
+
+    if replication_type == "ff_driver_fanout_replication_v1":
+        _expect(proof.get("original_ff") == source_cell, errors, "FF proof original_ff mismatch")
+        _expect(bool(proof.get("clock_pin")), errors, "FF proof missing clock_pin")
+        _expect(bool(proof.get("data_pin")), errors, "FF proof missing data_pin")
+        _expect(
+            len(_string_list(proof.get("replica_ffs"))) == replica_count,
+            errors,
+            "FF proof replica_ffs does not match selected_replica_count",
+        )
+        _expect(
+            _pins_from_reassignment(proof.get("sink_repartition")) == original_pins,
+            errors,
+            "FF proof sink_repartition does not cover original sinks",
+        )
+    elif replication_type == "lut_cell_replication_v1":
+        _expect(bool(proof.get("primitive_type")), errors, "LUT proof missing primitive_type")
+        _expect(bool(proof.get("init")), errors, "LUT proof missing INIT")
+        _expect(
+            isinstance(proof.get("logical_pin_mapping"), Mapping)
+            and bool(proof["logical_pin_mapping"]),
+            errors,
+            "LUT proof missing logical_pin_mapping",
+        )
+        _expect(
+            bool(_string_list(proof.get("boundary_input_pins"))),
+            errors,
+            "LUT proof missing boundary_input_pins",
+        )
+        _expect(
+            _pins_from_reassignment(proof.get("output_sink_reassignment"))
+            == original_pins,
+            errors,
+            "LUT proof output_sink_reassignment does not cover original sinks",
+        )
+    elif replication_type == "equivalent_driver_rewire_v1":
+        _expect(
+            proof.get("original_driver") == source_cell,
+            errors,
+            "equivalent-driver proof original_driver mismatch",
+        )
+        _expect(bool(proof.get("alternative_driver")), errors, "equivalent-driver proof missing alternative_driver")
+        _expect(
+            isinstance(proof.get("structural_equivalence_proof"), Mapping)
+            and bool(proof["structural_equivalence_proof"]),
+            errors,
+            "equivalent-driver proof missing structural_equivalence_proof",
+        )
+        _expect(
+            bool(proof.get("no_state_divergence_proof")),
+            errors,
+            "equivalent-driver proof missing no_state_divergence_proof",
+        )
+        _expect(
+            _pins_from_reassignment(proof.get("selected_sink_reassignment"))
+            == original_pins,
+            errors,
+            "equivalent-driver sink reassignment does not cover original sinks",
+        )
+    elif replication_type == "short_cone_replication_v1":
+        cone_cells = _string_list(proof.get("cone_cells"))
+        topo_order = _string_list(proof.get("acyclic_topological_order"))
+        _expect(proof.get("bounded_cone_root") == source_cell, errors, "short-cone root mismatch")
+        _expect(bool(cone_cells), errors, "short-cone proof missing cone_cells")
+        _expect(set(topo_order) == set(cone_cells), errors, "short-cone topological order mismatch")
+        _expect(
+            bool(_string_list(proof.get("cone_boundary_inputs"))),
+            errors,
+            "short-cone proof missing cone_boundary_inputs",
+        )
+        _expect(
+            _pins_from_reassignment(proof.get("selected_sink_reassignment"))
+            == original_pins,
+            errors,
+            "short-cone sink reassignment does not cover original sinks",
+        )
+        if isinstance(actual, Mapping):
+            _expect(
+                _int(actual.get("cone_cell_count")) == len(cone_cells),
+                errors,
+                "cone_cell_count does not match cone_cells",
+            )
+            _expect(_int(actual.get("cone_depth")) > 0, errors, "short-cone depth must be positive")
+    return errors
 
 
 def _validate_common_p5_certificate(
@@ -284,6 +785,99 @@ def _identity_matches_checkpoint(value: object, checkpoint: str | Path) -> bool:
         value.get("byte_count") == identity.byte_count
         and value.get("sha256") == identity.sha256
     )
+
+
+def _identity_matches_checkpoint_path(value: object, checkpoint: str | Path) -> bool:
+    if not isinstance(value, Mapping):
+        return False
+    identity = fingerprint_checkpoint(checkpoint)
+    path_value = value.get("path")
+    if not isinstance(path_value, str) or not path_value:
+        return False
+    return (
+        Path(path_value).resolve() == identity.path
+        and value.get("byte_count") == identity.byte_count
+        and value.get("sha256") == identity.sha256
+    )
+
+
+def _replication_certificate_validator() -> Draft202012Validator:
+    schema = read_json(repo_root() / "schemas" / "replication_certificate.schema.json")
+    return Draft202012Validator(schema)
+
+
+def _format_error_path(path: object) -> str:
+    return ".".join(str(item) for item in path)
+
+
+def _json_ready(value: Any) -> Any:
+    if isinstance(value, Path):
+        return str(value)
+    if isinstance(value, Enum):
+        return value.value
+    if isinstance(value, Mapping):
+        return {str(key): _json_ready(item) for key, item in value.items()}
+    if isinstance(value, tuple):
+        return [_json_ready(item) for item in value]
+    if isinstance(value, list):
+        return [_json_ready(item) for item in value]
+    return value
+
+
+def _logical_sink_pin_set(value: object) -> set[str]:
+    if not isinstance(value, list):
+        return set()
+    pins: set[str] = set()
+    for sink in value:
+        if isinstance(sink, Mapping) and isinstance(sink.get("logical_pin"), str):
+            pins.add(sink["logical_pin"])
+    return pins
+
+
+@dataclass(frozen=True)
+class _PartitionPins:
+    seen: set[str]
+    duplicates: set[str]
+
+
+def _partition_sink_pins(value: object) -> _PartitionPins:
+    seen: set[str] = set()
+    duplicates: set[str] = set()
+    if not isinstance(value, list):
+        return _PartitionPins(seen=seen, duplicates=duplicates)
+    for group in value:
+        if not isinstance(group, Mapping):
+            continue
+        for pin in _string_list(group.get("sink_logical_pins")):
+            if pin in seen:
+                duplicates.add(pin)
+            seen.add(pin)
+    return _PartitionPins(seen=seen, duplicates=duplicates)
+
+
+def _pins_from_reassignment(value: object) -> set[str]:
+    pins: set[str] = set()
+    if not isinstance(value, Mapping):
+        return pins
+    for sink_group in value.values():
+        pins.update(_string_list(sink_group))
+    return pins
+
+
+def _string_list(value: object) -> list[str]:
+    if not isinstance(value, list):
+        return []
+    return [item for item in value if isinstance(item, str)]
+
+
+def _list_len(value: object) -> int:
+    return len(value) if isinstance(value, list) else -1
+
+
+def _int(value: object) -> int:
+    if isinstance(value, int) and not isinstance(value, bool):
+        return value
+    return -1
 
 
 def _expect(condition: bool, errors: list[str], message: str) -> None:

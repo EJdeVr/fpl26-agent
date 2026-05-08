@@ -20,7 +20,11 @@ from fpl26_agent.validation.edif_semantics import (
     canonicalize_edif_semantics,
 )
 from fpl26_agent.validation.recipe_certificates import (
+    P5_CERTIFICATE_METHOD,
+    P6_CERTIFICATE_METHOD,
+    supports_p6_replication_certificate,
     supports_p5_recipe_certificate,
+    validate_p6_replication_certificate,
     validate_p5_recipe_certificate,
 )
 
@@ -641,7 +645,7 @@ def validate_recipe_certificate_fail_closed(
         reason = EquivalenceReasonCode.MISSING_CERTIFICATE
         status = "missing"
         detail = "Recipe-certificate mode requires a certificate artifact"
-    elif not supports_p5_recipe_certificate(action_id):
+    else:
         try:
             json.loads(path.read_text(encoding="utf-8"))
         except json.JSONDecodeError:
@@ -649,45 +653,80 @@ def validate_recipe_certificate_fail_closed(
             status = "malformed"
             detail = "Recipe-certificate JSON could not be parsed"
         else:
+            if supports_p5_recipe_certificate(action_id):
+                validation = validate_p5_recipe_certificate(
+                    certificate_path=path,
+                    candidate_id=candidate_id,
+                    iteration=iteration,
+                    action_id=action_id,
+                    before_checkpoint=before_checkpoint,
+                    after_checkpoint=after_checkpoint,
+                )
+                artifact_path = _write_certificate_artifact(
+                    artifact_dir,
+                    candidate_id=candidate_id,
+                    iteration=iteration,
+                    action_id=action_id,
+                    ok=validation.ok,
+                    reason=validation.reason,
+                    detail=validation.detail,
+                    certificate_path=path,
+                    certificate_validation_status=validation.status,
+                    method=P5_CERTIFICATE_METHOD,
+                )
+                return EquivalenceResult(
+                    candidate_id=candidate_id,
+                    iteration=iteration,
+                    action_id=action_id,
+                    required=True,
+                    mode=EquivalenceMode.RECIPE_CERTIFICATE,
+                    ok=validation.ok,
+                    outcome=EquivalenceOutcome.PASS if validation.ok else EquivalenceOutcome.FAIL,
+                    artifact_path=artifact_path,
+                    failure_reason_code=validation.reason,
+                    certificate_path=path,
+                    certificate_validation_status=validation.status,
+                )
+            if supports_p6_replication_certificate(action_id):
+                validation = validate_p6_replication_certificate(
+                    certificate_path=path,
+                    candidate_id=candidate_id,
+                    iteration=iteration,
+                    action_id=action_id,
+                    before_checkpoint=before_checkpoint,
+                    after_checkpoint=after_checkpoint,
+                )
+                artifact_path = _write_certificate_artifact(
+                    artifact_dir,
+                    candidate_id=candidate_id,
+                    iteration=iteration,
+                    action_id=action_id,
+                    ok=validation.ok,
+                    reason=validation.reason,
+                    detail=validation.detail,
+                    certificate_path=path,
+                    certificate_validation_status=validation.status,
+                    method=P6_CERTIFICATE_METHOD,
+                )
+                return EquivalenceResult(
+                    candidate_id=candidate_id,
+                    iteration=iteration,
+                    action_id=action_id,
+                    required=True,
+                    mode=EquivalenceMode.RECIPE_CERTIFICATE,
+                    ok=validation.ok,
+                    outcome=EquivalenceOutcome.PASS if validation.ok else EquivalenceOutcome.FAIL,
+                    artifact_path=artifact_path,
+                    failure_reason_code=validation.reason,
+                    certificate_path=path,
+                    certificate_validation_status=validation.status,
+                )
             reason = EquivalenceReasonCode.UNSUPPORTED_CERTIFICATE_MODE
-            status = "unsupported_in_p4"
+            status = "unsupported_certificate_mode"
             detail = (
-                "Recipe-certificate equivalence is implemented only for "
-                "Phase 5 physical-only actions"
+                "Recipe-certificate equivalence is implemented only for Phase 5 "
+                "physical-only actions and Phase 6 clustered-replication actions"
             )
-    else:
-        validation = validate_p5_recipe_certificate(
-            certificate_path=path,
-            candidate_id=candidate_id,
-            iteration=iteration,
-            action_id=action_id,
-            before_checkpoint=before_checkpoint,
-            after_checkpoint=after_checkpoint,
-        )
-        artifact_path = _write_certificate_artifact(
-            artifact_dir,
-            candidate_id=candidate_id,
-            iteration=iteration,
-            action_id=action_id,
-            ok=validation.ok,
-            reason=validation.reason,
-            detail=validation.detail,
-            certificate_path=path,
-            certificate_validation_status=validation.status,
-        )
-        return EquivalenceResult(
-            candidate_id=candidate_id,
-            iteration=iteration,
-            action_id=action_id,
-            required=True,
-            mode=EquivalenceMode.RECIPE_CERTIFICATE,
-            ok=validation.ok,
-            outcome=EquivalenceOutcome.PASS if validation.ok else EquivalenceOutcome.FAIL,
-            artifact_path=artifact_path,
-            failure_reason_code=validation.reason,
-            certificate_path=path,
-            certificate_validation_status=validation.status,
-        )
 
     artifact_path = _write_failure_artifact(
         artifact_dir,
@@ -858,6 +897,7 @@ def _write_certificate_artifact(
     detail: str,
     certificate_path: Path,
     certificate_validation_status: str,
+    method: str,
 ) -> Path:
     path = _comparison_artifact_path(
         Path(artifact_dir),
@@ -880,7 +920,7 @@ def _write_certificate_artifact(
             ),
             "failure_reason_code": reason.value,
             "detail": detail,
-            "method": "recipe_certificate_p5_physical_only_v1",
+            "method": method,
             "certificate_path": str(certificate_path),
             "certificate_validation_status": certificate_validation_status,
         },

@@ -68,7 +68,7 @@ This is a pre-implementation ownership map. It defines what each layer is expect
 | `src/fpl26_agent/validation/promotion_gate.py` | authoritative promotion decision | signoff/equivalence/promotion |
 | `src/fpl26_agent/validation/checkpoint_manager.py` | `official_output.dcp` and `scratch_<iteration>.dcp` ownership | filesystem/tool-state boundary |
 | `src/fpl26_agent/validation/equivalence.py` | semantic exact-hash checks and dispatch to recipe-certificate validation | validation/equivalence boundary |
-| `src/fpl26_agent/validation/recipe_certificates.py` | P5 physical-only certificate validation and future certificate-validation boundary | validation/equivalence boundary |
+| `src/fpl26_agent/validation/recipe_certificates.py` | P5 physical-only certificate validation and P6 clustered-replication certificate validation | validation/equivalence boundary |
 | `src/fpl26_agent/history/candidate_store.py` | append-only candidate/equivalence record paths under the P4 artifact convention | policy decisions or promotion decisions |
 | `src/fpl26_agent/history/regression_log.py` | compact rejection/no-gain JSONL records for later history consumers | P8 stop rules, learned ranking, or benchmark-specific policy |
 | `src/fpl26_agent/history/*` | action memory, candidate memory, regression reasons | history→policy |
@@ -120,6 +120,7 @@ This is a pre-implementation ownership map. It defines what each layer is expect
 | `schemas/candidate_result.schema.json` | versioned serialized result contract |
 | `schemas/feature_snapshot.schema.json` | versioned compact state-vector contract |
 | `schemas/equivalence_result.schema.json` | versioned equivalence verdict contract |
+| `schemas/replication_certificate.schema.json` | versioned clustered-replication topology-certificate contract |
 | `schemas/policy_request.schema.json` | versioned bounded LLM request contract |
 | `schemas/policy_response.schema.json` | versioned bounded LLM response contract |
 

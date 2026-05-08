@@ -27,6 +27,8 @@ from fpl26_agent.validation.equivalence import (
     physical_only_required,
 )
 from fpl26_agent.validation.checkpoint_manager import fingerprint_checkpoint
+from fpl26_agent.validation.recipe_certificates import replication_certificate_digest
+from tests.p6_replication_fixtures import replication_certificate, write_checkpoint_pair
 
 
 class FakeVivadoEdifSession:
@@ -756,7 +758,7 @@ class LogicalFingerprintTests(unittest.TestCase):
             )
             self.assertEqual(result.certificate_validation_status, "malformed")
 
-    def test_recipe_certificate_mode_fails_closed_when_valid_but_unimplemented(self) -> None:
+    def test_recipe_certificate_mode_fails_closed_when_action_is_unsupported(self) -> None:
         with repo_temp_dir() as tmp:
             root = Path(tmp)
             certificate = root / "certificate.json"
@@ -768,7 +770,7 @@ class LogicalFingerprintTests(unittest.TestCase):
                 certificate_path=certificate,
                 candidate_id="candidate-0006",
                 iteration=6,
-                action_id="replicate.clustered.small",
+                action_id="move.detour_guided",
             )
 
             self.assertFalse(result.ok)
@@ -776,7 +778,69 @@ class LogicalFingerprintTests(unittest.TestCase):
                 result.failure_reason_code,
                 EquivalenceReasonCode.UNSUPPORTED_CERTIFICATE_MODE,
             )
-            self.assertEqual(result.certificate_validation_status, "unsupported_in_p4")
+            self.assertEqual(result.certificate_validation_status, "unsupported_certificate_mode")
+
+    def test_p6_replication_recipe_certificate_passes(self) -> None:
+        with repo_temp_dir() as tmp:
+            root = Path(tmp)
+            before, after = write_checkpoint_pair(root)
+            payload = replication_certificate(before, after)
+            certificate = root / "replication_certificate.json"
+            certificate.write_text(json.dumps(payload), encoding="utf-8")
+
+            result = evaluate_equivalence(
+                mode=EquivalenceMode.RECIPE_CERTIFICATE,
+                artifact_dir=root,
+                certificate_path=certificate,
+                candidate_id=payload["candidate_id"],
+                iteration=payload["iteration"],
+                action_id=payload["action_id"],
+                before_checkpoint=before,
+                after_checkpoint=after,
+            )
+
+            self.assertTrue(result.ok)
+            self.assertEqual(
+                result.failure_reason_code,
+                EquivalenceReasonCode.RECIPE_CERTIFICATE_MATCH,
+            )
+            self.assertEqual(
+                result.certificate_validation_status,
+                "p6_clustered_replication_valid",
+            )
+            artifact = json.loads(result.artifact_path.read_text(encoding="utf-8"))
+            self.assertEqual(artifact["method"], "replication_certificate_clustered_v1")
+
+    def test_p6_replication_recipe_certificate_rejects_invalid_proof(self) -> None:
+        with repo_temp_dir() as tmp:
+            root = Path(tmp)
+            before, after = write_checkpoint_pair(root)
+            payload = replication_certificate(before, after)
+            payload["preserved_boundary_pins"] = []
+            payload["certificate_digest"] = replication_certificate_digest(payload)
+            certificate = root / "replication_certificate.json"
+            certificate.write_text(json.dumps(payload), encoding="utf-8")
+
+            result = evaluate_equivalence(
+                mode=EquivalenceMode.RECIPE_CERTIFICATE,
+                artifact_dir=root,
+                certificate_path=certificate,
+                candidate_id=payload["candidate_id"],
+                iteration=payload["iteration"],
+                action_id=payload["action_id"],
+                before_checkpoint=before,
+                after_checkpoint=after,
+            )
+
+            self.assertFalse(result.ok)
+            self.assertEqual(
+                result.failure_reason_code,
+                EquivalenceReasonCode.RECIPE_CERTIFICATE_INVALID,
+            )
+            self.assertEqual(
+                result.certificate_validation_status,
+                "p6_clustered_replication_invalid",
+            )
 
     def test_p5_physopt_recipe_certificate_passes(self) -> None:
         with repo_temp_dir() as tmp:

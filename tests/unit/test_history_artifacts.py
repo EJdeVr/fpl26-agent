@@ -27,6 +27,7 @@ from fpl26_agent.types import (
     EquivalenceReasonCode,
     EquivalenceResult,
 )
+from tests.p6_replication_fixtures import replication_certificate, write_checkpoint_pair
 
 
 class HistoryArtifactTests(unittest.TestCase):
@@ -92,6 +93,19 @@ class HistoryArtifactTests(unittest.TestCase):
         self.assertEqual(path.parent, self.root / "runs" / "bench" / "run-001")
         self.assertEqual(data["candidate_id"], "candidate-0001")
         self.assertEqual(data["scope_kind"], "physopt_design")
+
+    def test_candidate_store_writes_replication_certificate_under_run_root(self) -> None:
+        before, after = write_checkpoint_pair(self.root)
+        store = CandidateStore(self.root, benchmark_id="bench", run_id="run-001")
+
+        path = store.write_replication_certificate(
+            replication_certificate(before, after)
+        )
+
+        data = json.loads(path.read_text(encoding="utf-8"))
+        self.assertEqual(path.parent, self.root / "runs" / "bench" / "run-001")
+        self.assertEqual(data["certificate_kind"], "clustered_replication_v1")
+        self.assertEqual(data["candidate_id"], "0001_replicate-clustered-small")
 
     def test_regression_log_appends_compact_jsonl_records(self) -> None:
         log = RegressionLog(self.root, benchmark_id="bench", run_id="run-001")

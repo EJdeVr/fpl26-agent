@@ -1,0 +1,569 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://fpl26-agent.local/schemas/replication_certificate.schema.json",
+  "title": "FPL26 ReplicationCertificate",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "certificate_kind",
+    "replication_type",
+    "candidate_id",
+    "iteration",
+    "action_id",
+    "preset_ref",
+    "action_params",
+    "selected_planner_caps",
+    "selected_actual_values",
+    "cluster_policy",
+    "cluster_reason_tags",
+    "source_checkpoint_identity",
+    "candidate_checkpoint_identity",
+    "source_object",
+    "original_sinks",
+    "sink_partition",
+    "replica_map",
+    "preserved_boundary_pins",
+    "changed_objects",
+    "vivado_repair_scope",
+    "worker_evidence",
+    "variant_proof",
+    "certificate_digest"
+  ],
+  "properties": {
+    "schema_version": { "const": 1 },
+    "certificate_kind": { "const": "clustered_replication_v1" },
+    "replication_type": {
+      "enum": [
+        "ff_driver_fanout_replication_v1",
+        "lut_cell_replication_v1",
+        "equivalent_driver_rewire_v1",
+        "short_cone_replication_v1"
+      ]
+    },
+    "candidate_id": { "type": "string", "minLength": 1 },
+    "iteration": { "type": "integer", "minimum": 1 },
+    "action_id": {
+      "enum": [
+        "replicate.clustered.small",
+        "replicate.clustered.medium"
+      ]
+    },
+    "preset_ref": { "type": "string", "minLength": 1 },
+    "action_params": { "type": "object" },
+    "selected_planner_caps": { "$ref": "#/$defs/plannerCaps" },
+    "selected_actual_values": { "$ref": "#/$defs/actualValues" },
+    "cluster_policy": { "type": "string", "minLength": 1 },
+    "cluster_reason_tags": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "type": "string", "minLength": 1 }
+    },
+    "source_checkpoint_identity": { "$ref": "#/$defs/checkpointIdentity" },
+    "candidate_checkpoint_identity": { "$ref": "#/$defs/checkpointIdentity" },
+    "source_object": { "$ref": "#/$defs/sourceObject" },
+    "original_sinks": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "$ref": "#/$defs/sink" }
+    },
+    "sink_partition": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "$ref": "#/$defs/sinkGroup" }
+    },
+    "replica_map": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/replica" }
+    },
+    "preserved_boundary_pins": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "$ref": "#/$defs/boundaryPin" }
+    },
+    "changed_objects": { "$ref": "#/$defs/changedObjects" },
+    "vivado_repair_scope": { "$ref": "#/$defs/vivadoRepairScope" },
+    "worker_evidence": { "$ref": "#/$defs/workerEvidence" },
+    "variant_proof": { "$ref": "#/$defs/variantProof" },
+    "certificate_digest": {
+      "type": "string",
+      "pattern": "^replication-certificate-sha256:[0-9a-f]{64}$"
+    }
+  },
+  "$defs": {
+    "checkpointIdentity": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path", "byte_count", "sha256"],
+      "properties": {
+        "path": { "type": "string", "minLength": 1 },
+        "byte_count": { "type": "integer", "minimum": 0 },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      }
+    },
+    "plannerCaps": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "allowed_replication_types",
+        "max_candidate_objects",
+        "max_paths_scanned",
+        "max_candidate_sinks",
+        "max_sink_groups",
+        "max_replicas",
+        "max_cone_cells",
+        "max_cone_depth",
+        "max_changed_cells",
+        "max_changed_nets",
+        "placement_search_radius_tiles",
+        "cluster_policy",
+        "only_use_empty_sites",
+        "repair_mode",
+        "timeout_sec"
+      ],
+      "properties": {
+        "allowed_replication_types": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "enum": [
+              "ff_driver_fanout_replication_v1",
+              "lut_cell_replication_v1",
+              "equivalent_driver_rewire_v1",
+              "short_cone_replication_v1"
+            ]
+          }
+        },
+        "max_candidate_objects": { "type": "integer", "minimum": 1 },
+        "max_paths_scanned": { "type": "integer", "minimum": 1 },
+        "max_candidate_sinks": { "type": "integer", "minimum": 1 },
+        "max_sink_groups": { "type": "integer", "minimum": 1 },
+        "max_replicas": { "type": "integer", "minimum": 0 },
+        "max_cone_cells": { "type": "integer", "minimum": 0 },
+        "max_cone_depth": { "type": "integer", "minimum": 0 },
+        "max_changed_cells": { "type": "integer", "minimum": 0 },
+        "max_changed_nets": { "type": "integer", "minimum": 0 },
+        "placement_search_radius_tiles": { "type": "integer", "minimum": 0 },
+        "cluster_policy": { "type": "string", "minLength": 1 },
+        "only_use_empty_sites": { "type": "boolean" },
+        "repair_mode": { "type": "string", "minLength": 1 },
+        "timeout_sec": { "type": "integer", "minimum": 1 }
+      }
+    },
+    "actualValues": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "selected_replica_count",
+        "selected_sink_group_count",
+        "candidate_sink_count",
+        "cone_cell_count",
+        "cone_depth",
+        "changed_cell_count",
+        "changed_net_count"
+      ],
+      "properties": {
+        "selected_replica_count": { "type": "integer", "minimum": 0 },
+        "selected_sink_group_count": { "type": "integer", "minimum": 1 },
+        "candidate_sink_count": { "type": "integer", "minimum": 1 },
+        "cone_cell_count": { "type": "integer", "minimum": 0 },
+        "cone_depth": { "type": "integer", "minimum": 0 },
+        "changed_cell_count": { "type": "integer", "minimum": 0 },
+        "changed_net_count": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "sourceObject": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "source_object_kind",
+        "source_cell",
+        "source_net",
+        "logical_driver",
+        "driver_pin",
+        "is_clock",
+        "is_static",
+        "is_constant",
+        "is_unresolved",
+        "is_broad_control"
+      ],
+      "properties": {
+        "source_object_kind": {
+          "enum": ["ff", "lut", "equivalent_driver", "short_cone"]
+        },
+        "source_cell": { "type": "string", "minLength": 1 },
+        "source_net": { "type": "string", "minLength": 1 },
+        "logical_driver": { "type": "string", "minLength": 1 },
+        "driver_pin": { "type": "string", "minLength": 1 },
+        "physical_driver_site_pin": { "type": ["string", "null"], "minLength": 1 },
+        "primitive_type": { "type": ["string", "null"], "minLength": 1 },
+        "is_clock": { "type": "boolean" },
+        "is_static": { "type": "boolean" },
+        "is_constant": { "type": "boolean" },
+        "is_unresolved": { "type": "boolean" },
+        "is_broad_control": { "type": "boolean" }
+      }
+    },
+    "sink": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["logical_pin"],
+      "properties": {
+        "logical_pin": { "type": "string", "minLength": 1 },
+        "physical_site_pin": { "type": ["string", "null"], "minLength": 1 },
+        "timing_path_indexes": {
+          "type": "array",
+          "items": { "type": "integer", "minimum": 0 }
+        }
+      }
+    },
+    "sinkGroup": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["group_id", "driver", "sink_logical_pins"],
+      "properties": {
+        "group_id": { "type": "string", "minLength": 1 },
+        "driver": { "type": "string", "minLength": 1 },
+        "sink_logical_pins": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "centroid": {
+          "type": ["object", "null"],
+          "additionalProperties": false,
+          "properties": {
+            "tile_x": { "type": "number" },
+            "tile_y": { "type": "number" }
+          }
+        },
+        "region": {
+          "type": ["object", "null"],
+          "additionalProperties": false,
+          "properties": {
+            "clock_region": { "type": ["string", "null"], "minLength": 1 },
+            "slr": { "type": ["string", "null"], "minLength": 1 }
+          }
+        },
+        "timing_summary": {
+          "type": ["object", "null"],
+          "additionalProperties": false,
+          "properties": {
+            "min_slack_ns": { "type": "number" },
+            "max_net_delay_ns": { "type": "number" }
+          }
+        }
+      }
+    },
+    "replica": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "replica_id",
+        "original_driver",
+        "replica_driver_cell",
+        "replica_net",
+        "source_to_replica"
+      ],
+      "properties": {
+        "replica_id": { "type": "string", "minLength": 1 },
+        "original_driver": { "type": "string", "minLength": 1 },
+        "replica_driver_cell": { "type": "string", "minLength": 1 },
+        "replica_driver_pin": { "type": ["string", "null"], "minLength": 1 },
+        "replica_net": { "type": "string", "minLength": 1 },
+        "placement_site": { "type": ["string", "null"], "minLength": 1 },
+        "placement_bel": { "type": ["string", "null"], "minLength": 1 },
+        "source_to_replica": { "type": "string", "minLength": 1 }
+      }
+    },
+    "boundaryPin": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["source_pin", "net"],
+      "anyOf": [
+        { "required": ["replica_pin"] },
+        { "required": ["equivalent_pin"] }
+      ],
+      "properties": {
+        "source_pin": { "type": "string", "minLength": 1 },
+        "replica_pin": { "type": ["string", "null"], "minLength": 1 },
+        "equivalent_pin": { "type": ["string", "null"], "minLength": 1 },
+        "net": { "type": "string", "minLength": 1 }
+      }
+    },
+    "changedObjects": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "logical_cells",
+        "logical_nets",
+        "physical_cells",
+        "physical_nets",
+        "site_instances"
+      ],
+      "properties": {
+        "logical_cells": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "logical_nets": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "physical_cells": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "physical_nets": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "site_instances": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        }
+      }
+    },
+    "vivadoRepairScope": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["mode", "net_names", "cell_names", "pin_names"],
+      "properties": {
+        "mode": { "type": "string", "minLength": 1 },
+        "net_names": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "cell_names": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "pin_names": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        }
+      }
+    },
+    "workerEvidence": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["method", "worker_version", "plan_digest"],
+      "properties": {
+        "method": {
+          "enum": [
+            "fanout_optimization_cut_fanout_v1",
+            "lut_cell_clone_v1",
+            "equivalent_driver_rewire_v1",
+            "short_cone_clone_v1"
+          ]
+        },
+        "worker_version": { "type": "string", "minLength": 1 },
+        "plan_digest": {
+          "type": "string",
+          "pattern": "^replication-plan-sha256:[0-9a-f]{64}$"
+        }
+      }
+    },
+    "variantProof": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "ff_driver_fanout": { "$ref": "#/$defs/ffDriverFanoutProof" },
+        "lut_cell_clone": { "$ref": "#/$defs/lutCellCloneProof" },
+        "equivalent_driver_rewire": { "$ref": "#/$defs/equivalentDriverRewireProof" },
+        "short_cone_clone": { "$ref": "#/$defs/shortConeCloneProof" }
+      }
+    },
+    "ffDriverFanoutProof": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "original_ff",
+        "clock_pin",
+        "control_pins",
+        "data_pin",
+        "sink_repartition",
+        "replica_ffs"
+      ],
+      "properties": {
+        "original_ff": { "type": "string", "minLength": 1 },
+        "clock_pin": { "type": "string", "minLength": 1 },
+        "control_pins": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "data_pin": { "type": "string", "minLength": 1 },
+        "sink_repartition": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "array",
+            "items": { "type": "string", "minLength": 1 }
+          }
+        },
+        "replica_ffs": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        }
+      }
+    },
+    "lutCellCloneProof": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "primitive_type",
+        "init",
+        "logical_pin_mapping",
+        "boundary_input_pins",
+        "output_sink_reassignment",
+        "replica_placements"
+      ],
+      "properties": {
+        "primitive_type": { "type": "string", "minLength": 1 },
+        "init": { "type": "string", "minLength": 1 },
+        "logical_pin_mapping": {
+          "type": "object",
+          "minProperties": 1,
+          "additionalProperties": { "type": "string", "minLength": 1 }
+        },
+        "boundary_input_pins": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "output_sink_reassignment": {
+          "type": "object",
+          "minProperties": 1,
+          "additionalProperties": {
+            "type": "array",
+            "items": { "type": "string", "minLength": 1 }
+          }
+        },
+        "replica_placements": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/placement" }
+        }
+      }
+    },
+    "equivalentDriverRewireProof": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "original_driver",
+        "alternative_driver",
+        "structural_equivalence_proof",
+        "boundary_input_equivalence",
+        "selected_sink_reassignment",
+        "no_state_divergence_proof"
+      ],
+      "properties": {
+        "original_driver": { "type": "string", "minLength": 1 },
+        "alternative_driver": { "type": "string", "minLength": 1 },
+        "structural_equivalence_proof": {
+          "type": "object",
+          "minProperties": 1
+        },
+        "boundary_input_equivalence": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["source_pin", "alternative_pin", "equivalence"],
+            "properties": {
+              "source_pin": { "type": "string", "minLength": 1 },
+              "alternative_pin": { "type": "string", "minLength": 1 },
+              "equivalence": { "type": "string", "minLength": 1 }
+            }
+          }
+        },
+        "selected_sink_reassignment": {
+          "type": "object",
+          "minProperties": 1,
+          "additionalProperties": {
+            "type": "array",
+            "items": { "type": "string", "minLength": 1 }
+          }
+        },
+        "no_state_divergence_proof": { "type": "string", "minLength": 1 }
+      }
+    },
+    "shortConeCloneProof": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "bounded_cone_root",
+        "cone_cells",
+        "cone_nets",
+        "acyclic_topological_order",
+        "cell_property_preservation",
+        "cone_boundary_inputs",
+        "clone_mapping",
+        "selected_sink_reassignment"
+      ],
+      "properties": {
+        "bounded_cone_root": { "type": "string", "minLength": 1 },
+        "cone_cells": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "cone_nets": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "acyclic_topological_order": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "cell_property_preservation": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["source_cell", "replica_cell", "primitive_type", "properties"],
+            "properties": {
+              "source_cell": { "type": "string", "minLength": 1 },
+              "replica_cell": { "type": "string", "minLength": 1 },
+              "primitive_type": { "type": "string", "minLength": 1 },
+              "properties": { "type": "object" }
+            }
+          }
+        },
+        "cone_boundary_inputs": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "clone_mapping": {
+          "type": "object",
+          "minProperties": 1,
+          "additionalProperties": { "type": "string", "minLength": 1 }
+        },
+        "selected_sink_reassignment": {
+          "type": "object",
+          "minProperties": 1,
+          "additionalProperties": {
+            "type": "array",
+            "items": { "type": "string", "minLength": 1 }
+          }
+        }
+      }
+    },
+    "placement": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["replica_id", "site"],
+      "properties": {
+        "replica_id": { "type": "string", "minLength": 1 },
+        "site": { "type": "string", "minLength": 1 },
+        "bel": { "type": ["string", "null"], "minLength": 1 }
+      }
+    }
+  }
+}

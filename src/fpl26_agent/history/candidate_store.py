@@ -2,10 +2,16 @@ from __future__ import annotations
 
 import re
 from pathlib import Path
+from typing import Any, Mapping
 
 from fpl26_agent.recipes.base import RecipeProvenance, validate_recipe_provenance
 from fpl26_agent.types import CandidateResult, EquivalenceResult
 from fpl26_agent.utils.json_io import write_json_atomic
+from fpl26_agent.validation.recipe_certificates import (
+    replication_certificate_digest,
+    replication_certificate_to_dict,
+    validate_replication_certificate_schema,
+)
 
 
 SAFE_ID_PATTERN = re.compile(r"^[A-Za-z0-9_.-]+$")
@@ -79,6 +85,20 @@ class CandidateStore:
         )
         path = _append_only_path(self.run_dir / filename)
         return write_json_atomic(path, provenance.to_dict())
+
+    def write_replication_certificate(self, certificate: Mapping[str, Any]) -> Path:
+        validate_replication_certificate_schema(certificate)
+        payload = replication_certificate_to_dict(certificate)
+        if payload.get("certificate_digest") != replication_certificate_digest(payload):
+            raise ValueError("Replication certificate digest mismatch")
+        candidate_id = str(payload["candidate_id"])
+        iteration = int(payload["iteration"])
+        filename = (
+            f"{iteration:04d}_"
+            f"{_safe_artifact_id(candidate_id)}.replication_certificate.json"
+        )
+        path = _append_only_path(self.run_dir / filename)
+        return write_json_atomic(path, payload)
 
 
 def _append_only_path(path: Path) -> Path:

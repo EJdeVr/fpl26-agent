@@ -1,0 +1,318 @@
+from __future__ import annotations
+
+import copy
+from pathlib import Path
+from typing import Any
+
+from fpl26_agent.validation.checkpoint_manager import fingerprint_checkpoint
+from fpl26_agent.validation.recipe_certificates import replication_certificate_digest
+
+
+def write_checkpoint_pair(root: Path) -> tuple[Path, Path]:
+    root.mkdir(parents=True, exist_ok=True)
+    before = root / "official_output.dcp"
+    after = root / "scratch_1.dcp"
+    before.write_text("best checkpoint", encoding="utf-8")
+    after.write_text("replicated checkpoint", encoding="utf-8")
+    return before, after
+
+
+def replication_certificate(
+    before: Path,
+    after: Path,
+    *,
+    replication_type: str = "ff_driver_fanout_replication_v1",
+    action_id: str = "replicate.clustered.small",
+    candidate_id: str = "0001_replicate-clustered-small",
+    iteration: int = 1,
+) -> dict[str, Any]:
+    source_kind = {
+        "ff_driver_fanout_replication_v1": "ff",
+        "lut_cell_replication_v1": "lut",
+        "equivalent_driver_rewire_v1": "equivalent_driver",
+        "short_cone_replication_v1": "short_cone",
+    }[replication_type]
+    source_cell = {
+        "ff_driver_fanout_replication_v1": "top/src_ff",
+        "lut_cell_replication_v1": "top/src_lut",
+        "equivalent_driver_rewire_v1": "top/src_equiv",
+        "short_cone_replication_v1": "top/cone_root",
+    }[replication_type]
+    source_net = f"{source_cell}/fanout_net"
+    sinks = [
+        {"logical_pin": "top/sink_a/D", "physical_site_pin": "SLICE_X10Y10/A"},
+        {"logical_pin": "top/sink_b/D", "physical_site_pin": "SLICE_X40Y10/B"},
+        {"logical_pin": "top/sink_c/D", "physical_site_pin": "SLICE_X42Y12/C"},
+    ]
+    if replication_type == "equivalent_driver_rewire_v1":
+        replica_count = 0
+        replica_map: list[dict[str, Any]] = []
+        changed_cells: list[str] = []
+        changed_nets = [source_net, "top/alt_equiv/fanout_net"]
+        boundary_pins = [
+            {
+                "source_pin": "top/src_equiv/A",
+                "equivalent_pin": "top/alt_equiv/A",
+                "net": "top/shared_a",
+            }
+        ]
+    elif replication_type == "short_cone_replication_v1":
+        replica_count = 1
+        replica_map = [
+            {
+                "replica_id": "replica_0",
+                "original_driver": source_cell,
+                "replica_driver_cell": "top/cone_root_rep0",
+                "replica_driver_pin": "top/cone_root_rep0/O",
+                "replica_net": "top/cone_fanout_rep0",
+                "placement_site": "SLICE_X41Y12",
+                "placement_bel": "A6LUT",
+                "source_to_replica": "short_cone_clone",
+            }
+        ]
+        changed_cells = ["top/cone_root_rep0", "top/cone_mid_rep0"]
+        changed_nets = [source_net, "top/cone_fanout_rep0"]
+        boundary_pins = [
+            {
+                "source_pin": "top/cone_root/A",
+                "replica_pin": "top/cone_root_rep0/A",
+                "net": "top/cone_in_a",
+            }
+        ]
+    else:
+        replica_count = 1
+        replica_cell = "top/src_ff_rep0" if source_kind == "ff" else "top/src_lut_rep0"
+        replica_map = [
+            {
+                "replica_id": "replica_0",
+                "original_driver": source_cell,
+                "replica_driver_cell": replica_cell,
+                "replica_driver_pin": f"{replica_cell}/O",
+                "replica_net": f"{replica_cell}/fanout_net",
+                "placement_site": "SLICE_X40Y12",
+                "placement_bel": "AFF" if source_kind == "ff" else "A6LUT",
+                "source_to_replica": "ff_clone" if source_kind == "ff" else "lut_clone",
+            }
+        ]
+        changed_cells = [replica_cell]
+        changed_nets = [source_net, f"{replica_cell}/fanout_net"]
+        boundary_pins = [
+            {
+                "source_pin": f"{source_cell}/A",
+                "replica_pin": f"{replica_cell}/A",
+                "net": "top/shared_a",
+            }
+        ]
+    cone_cell_count = 2 if replication_type == "short_cone_replication_v1" else 0
+    cone_depth = 2 if replication_type == "short_cone_replication_v1" else 0
+    certificate = {
+        "schema_version": 1,
+        "certificate_kind": "clustered_replication_v1",
+        "replication_type": replication_type,
+        "candidate_id": candidate_id,
+        "iteration": iteration,
+        "action_id": action_id,
+        "preset_ref": action_id,
+        "action_params": {
+            "allowed_replication_types": [replication_type],
+            "max_sink_groups": 3,
+            "max_replicas": max(replica_count, 1),
+        },
+        "selected_planner_caps": {
+            "allowed_replication_types": [replication_type],
+            "max_candidate_objects": 8,
+            "max_paths_scanned": 12,
+            "max_candidate_sinks": 4,
+            "max_sink_groups": 3,
+            "max_replicas": max(replica_count, 1),
+            "max_cone_cells": 4,
+            "max_cone_depth": 3,
+            "max_changed_cells": 4,
+            "max_changed_nets": 4,
+            "placement_search_radius_tiles": 20,
+            "cluster_policy": "timing_region_balanced_v1",
+            "only_use_empty_sites": True,
+            "repair_mode": "targeted_nets_delay",
+            "timeout_sec": 120,
+        },
+        "selected_actual_values": {
+            "selected_replica_count": replica_count,
+            "selected_sink_group_count": 2,
+            "candidate_sink_count": len(sinks),
+            "cone_cell_count": cone_cell_count,
+            "cone_depth": cone_depth,
+            "changed_cell_count": len(changed_cells),
+            "changed_net_count": len(changed_nets),
+        },
+        "cluster_policy": "timing_region_balanced_v1",
+        "cluster_reason_tags": ["fanout_cluster", "timing_critical"],
+        "source_checkpoint_identity": fingerprint_checkpoint(before).to_dict(),
+        "candidate_checkpoint_identity": fingerprint_checkpoint(after).to_dict(),
+        "source_object": {
+            "source_object_kind": source_kind,
+            "source_cell": source_cell,
+            "source_net": source_net,
+            "logical_driver": f"{source_cell}/O",
+            "driver_pin": f"{source_cell}/O",
+            "physical_driver_site_pin": "SLICE_X10Y10/AQ",
+            "primitive_type": "FDRE" if source_kind == "ff" else "LUT6",
+            "is_clock": False,
+            "is_static": False,
+            "is_constant": False,
+            "is_unresolved": False,
+            "is_broad_control": False,
+        },
+        "original_sinks": sinks,
+        "sink_partition": [
+            {
+                "group_id": "original",
+                "driver": f"{source_cell}/O",
+                "sink_logical_pins": ["top/sink_a/D"],
+                "centroid": {"tile_x": 10.0, "tile_y": 10.0},
+                "region": {"clock_region": "X0Y0", "slr": "SLR0"},
+                "timing_summary": {"min_slack_ns": -0.12, "max_net_delay_ns": 0.8},
+            },
+            {
+                "group_id": "replica_0" if replica_count else "alternative",
+                "driver": (
+                    "top/alt_equiv/O"
+                    if replication_type == "equivalent_driver_rewire_v1"
+                    else replica_map[0]["replica_driver_pin"]
+                ),
+                "sink_logical_pins": ["top/sink_b/D", "top/sink_c/D"],
+                "centroid": {"tile_x": 41.0, "tile_y": 11.0},
+                "region": {"clock_region": "X1Y0", "slr": "SLR0"},
+                "timing_summary": {"min_slack_ns": -0.24, "max_net_delay_ns": 1.2},
+            },
+        ],
+        "replica_map": replica_map,
+        "preserved_boundary_pins": boundary_pins,
+        "changed_objects": {
+            "logical_cells": changed_cells,
+            "logical_nets": changed_nets,
+            "physical_cells": changed_cells,
+            "physical_nets": changed_nets,
+            "site_instances": ["SLICE_X40Y12"] if changed_cells else [],
+        },
+        "vivado_repair_scope": {
+            "mode": "targeted_nets_delay",
+            "net_names": changed_nets,
+            "cell_names": changed_cells,
+            "pin_names": [],
+        },
+        "worker_evidence": {
+            "method": {
+                "ff_driver_fanout_replication_v1": "fanout_optimization_cut_fanout_v1",
+                "lut_cell_replication_v1": "lut_cell_clone_v1",
+                "equivalent_driver_rewire_v1": "equivalent_driver_rewire_v1",
+                "short_cone_replication_v1": "short_cone_clone_v1",
+            }[replication_type],
+            "worker_version": "p6-seam1-fixture",
+            "plan_digest": "replication-plan-sha256:" + "0" * 64,
+        },
+        "variant_proof": _variant_proof(replication_type, source_cell, replica_map),
+    }
+    refresh_digest(certificate)
+    return certificate
+
+
+def refresh_digest(certificate: dict[str, Any]) -> dict[str, Any]:
+    certificate["certificate_digest"] = replication_certificate_digest(certificate)
+    return certificate
+
+
+def clone_certificate(certificate: dict[str, Any]) -> dict[str, Any]:
+    return copy.deepcopy(certificate)
+
+
+def _variant_proof(
+    replication_type: str,
+    source_cell: str,
+    replica_map: list[dict[str, Any]],
+) -> dict[str, Any]:
+    reassignment = {
+        f"{source_cell}/O": ["top/sink_a/D"],
+        (
+            "top/alt_equiv/O"
+            if replication_type == "equivalent_driver_rewire_v1"
+            else replica_map[0]["replica_driver_pin"]
+        ): ["top/sink_b/D", "top/sink_c/D"],
+    }
+    if replication_type == "ff_driver_fanout_replication_v1":
+        return {
+            "ff_driver_fanout": {
+                "original_ff": source_cell,
+                "clock_pin": f"{source_cell}/C",
+                "control_pins": [f"{source_cell}/CE", f"{source_cell}/R"],
+                "data_pin": f"{source_cell}/D",
+                "sink_repartition": reassignment,
+                "replica_ffs": [replica_map[0]["replica_driver_cell"]],
+            }
+        }
+    if replication_type == "lut_cell_replication_v1":
+        return {
+            "lut_cell_clone": {
+                "primitive_type": "LUT6",
+                "init": "64'h0123456789abcdef",
+                "logical_pin_mapping": {"I0": "I0", "I1": "I1", "O": "O"},
+                "boundary_input_pins": [f"{source_cell}/I0", f"{source_cell}/I1"],
+                "output_sink_reassignment": reassignment,
+                "replica_placements": [
+                    {
+                        "replica_id": "replica_0",
+                        "site": "SLICE_X40Y12",
+                        "bel": "A6LUT",
+                    }
+                ],
+            }
+        }
+    if replication_type == "equivalent_driver_rewire_v1":
+        return {
+            "equivalent_driver_rewire": {
+                "original_driver": source_cell,
+                "alternative_driver": "top/alt_equiv",
+                "structural_equivalence_proof": {
+                    "method": "same_lut_init_and_inputs_v1",
+                    "digest": "structural-sha256:" + "1" * 64,
+                },
+                "boundary_input_equivalence": [
+                    {
+                        "source_pin": f"{source_cell}/A",
+                        "alternative_pin": "top/alt_equiv/A",
+                        "equivalence": "same_net",
+                    }
+                ],
+                "selected_sink_reassignment": reassignment,
+                "no_state_divergence_proof": "combinational_equivalent_driver",
+            }
+        }
+    if replication_type == "short_cone_replication_v1":
+        return {
+            "short_cone_clone": {
+                "bounded_cone_root": source_cell,
+                "cone_cells": [source_cell, "top/cone_mid"],
+                "cone_nets": ["top/cone_in_a", "top/cone_mid_net"],
+                "acyclic_topological_order": ["top/cone_mid", source_cell],
+                "cell_property_preservation": [
+                    {
+                        "source_cell": source_cell,
+                        "replica_cell": "top/cone_root_rep0",
+                        "primitive_type": "LUT6",
+                        "properties": {"INIT": "64'h0123456789abcdef"},
+                    },
+                    {
+                        "source_cell": "top/cone_mid",
+                        "replica_cell": "top/cone_mid_rep0",
+                        "primitive_type": "LUT5",
+                        "properties": {"INIT": "32'h89abcdef"},
+                    },
+                ],
+                "cone_boundary_inputs": [f"{source_cell}/A", "top/cone_mid/B"],
+                "clone_mapping": {
+                    source_cell: "top/cone_root_rep0",
+                    "top/cone_mid": "top/cone_mid_rep0",
+                },
+                "selected_sink_reassignment": reassignment,
+            }
+        }
+    raise ValueError(f"Unsupported fixture replication type: {replication_type}")
