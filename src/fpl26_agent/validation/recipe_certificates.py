@@ -25,6 +25,7 @@ P6_CERTIFICATE_INVALID = "p6_clustered_replication_invalid"
 P6_CERTIFICATE_UNSUPPORTED = "unsupported_p6_replication_certificate"
 P6_CERTIFICATE_METHOD = "replication_certificate_clustered_v1"
 P6_CERTIFICATE_DIGEST_PREFIX = "replication-certificate-sha256:"
+EQUIVALENT_STRUCTURAL_DIGEST_PREFIX = "structural-sha256:"
 
 _REROUTE_ACTIONS = {
     ActionId.REROUTE_HOT_BRANCH.value,
@@ -39,6 +40,13 @@ _P6_REPLICATION_ACTIONS = {
     ActionId.REPLICATE_CLUSTERED_SMALL.value,
     ActionId.REPLICATE_CLUSTERED_MEDIUM.value,
 }
+_SUPPORTED_LUT_PRIMITIVES = {"LUT1", "LUT2", "LUT3", "LUT4", "LUT5", "LUT6"}
+_EQUIVALENT_STRUCTURAL_DIGEST_FIELDS = (
+    "method",
+    "primitive_type",
+    "init",
+    "input_net_by_pin",
+)
 _P6_REPLICATION_TYPES = {
     "ff_driver_fanout_replication_v1",
     "lut_cell_replication_v1",
@@ -130,6 +138,20 @@ def replication_certificate_digest(payload: Mapping[str, Any]) -> str:
         allow_nan=False,
     ).encode("utf-8")
     return P6_CERTIFICATE_DIGEST_PREFIX + hashlib.sha256(encoded).hexdigest()
+
+
+def equivalent_structural_proof_digest(payload: Mapping[str, Any]) -> str:
+    semantic_payload = {
+        field: _json_ready(payload.get(field))
+        for field in _EQUIVALENT_STRUCTURAL_DIGEST_FIELDS
+    }
+    encoded = json.dumps(
+        semantic_payload,
+        sort_keys=True,
+        separators=(",", ":"),
+        allow_nan=False,
+    ).encode("utf-8")
+    return EQUIVALENT_STRUCTURAL_DIGEST_PREFIX + hashlib.sha256(encoded).hexdigest()
 
 
 def validate_p5_recipe_certificate(
@@ -558,12 +580,37 @@ def _validate_replication_variant_proof(payload: Mapping[str, Any]) -> list[str]
                 "LUT proof source primitive_type must be a LUT",
             )
         _expect(bool(proof.get("init")), errors, "LUT proof missing INIT")
+        logical_pin_mapping = proof.get("logical_pin_mapping")
         _expect(
-            isinstance(proof.get("logical_pin_mapping"), Mapping)
-            and bool(proof["logical_pin_mapping"]),
+            _non_empty_string_mapping(logical_pin_mapping),
             errors,
             "LUT proof missing logical_pin_mapping",
         )
+        if _non_empty_string_mapping(logical_pin_mapping):
+            mapping = dict(logical_pin_mapping)  # type: ignore[arg-type]
+            _expect(
+                any(str(key) != str(value) for key, value in mapping.items()),
+                errors,
+                "LUT proof logical_pin_mapping must be physical-to-logical, not identity-only",
+            )
+            boundary_logical_pins = _pin_names_from_logical_pins(
+                proof.get("boundary_input_pins")
+            )
+            _expect(
+                boundary_logical_pins.issubset(set(mapping.values())),
+                errors,
+                "LUT proof logical_pin_mapping does not cover boundary inputs",
+            )
+            replica_pin_mapping = proof.get("replica_logical_pin_mapping")
+            _expect(
+                _replica_pin_mappings_match(
+                    replica_pin_mapping,
+                    payload.get("replica_map"),
+                    mapping,
+                ),
+                errors,
+                "LUT proof replica_logical_pin_mapping does not match copied source mapping",
+            )
         _expect(
             bool(_string_list(proof.get("boundary_input_pins"))),
             errors,
@@ -608,11 +655,33 @@ def _validate_replication_variant_proof(payload: Mapping[str, Any]) -> list[str]
                 errors,
                 "equivalent-driver proof must use structural same_lut_init_and_inputs_v1",
             )
+            primitive_type = structural.get("primitive_type")
             _expect(
-                isinstance(structural.get("digest"), str)
-                and structural["digest"].startswith("structural-sha256:"),
+                primitive_type in _SUPPORTED_LUT_PRIMITIVES,
                 errors,
-                "equivalent-driver structural proof missing digest",
+                "equivalent-driver structural proof primitive_type must be a supported LUT",
+            )
+            if isinstance(source, Mapping):
+                _expect(
+                    primitive_type == source.get("primitive_type"),
+                    errors,
+                    "equivalent-driver structural proof primitive_type does not match source_object",
+                )
+            _expect(
+                isinstance(structural.get("init"), str) and bool(structural.get("init")),
+                errors,
+                "equivalent-driver structural proof missing init",
+            )
+            input_net_by_pin = structural.get("input_net_by_pin")
+            _expect(
+                _non_empty_string_mapping(input_net_by_pin),
+                errors,
+                "equivalent-driver structural proof missing input_net_by_pin",
+            )
+            _expect(
+                structural.get("digest") == equivalent_structural_proof_digest(structural),
+                errors,
+                "equivalent-driver structural proof digest mismatch",
             )
         boundary_equivalence = proof.get("boundary_input_equivalence")
         _expect(
@@ -1010,6 +1079,32 @@ def _replica_placement_ids(value: object) -> set[str]:
     return ids
 
 
+def _pin_names_from_logical_pins(value: object) -> set[str]:
+    names: set[str] = set()
+    for pin in _string_list(value):
+        if "/" in pin:
+            names.add(pin.rsplit("/", 1)[-1])
+    return names
+
+
+def _replica_pin_mappings_match(
+    value: object,
+    replica_map: object,
+    source_mapping: Mapping[str, str],
+) -> bool:
+    if not isinstance(value, Mapping):
+        return False
+    replica_ids = _replica_ids(replica_map)
+    if set(value.keys()) != replica_ids:
+        return False
+    for mapping in value.values():
+        if not _non_empty_string_mapping(mapping):
+            return False
+        if dict(mapping) != dict(source_mapping):  # type: ignore[arg-type]
+            return False
+    return True
+
+
 def _source_pins_from_boundary(value: object) -> set[str]:
     if not isinstance(value, list):
         return set()
@@ -1018,6 +1113,18 @@ def _source_pins_from_boundary(value: object) -> set[str]:
         if isinstance(item, Mapping) and isinstance(item.get("source_pin"), str):
             pins.add(item["source_pin"])
     return pins
+
+
+def _non_empty_string_mapping(value: object) -> bool:
+    if not isinstance(value, Mapping) or not value:
+        return False
+    return all(
+        isinstance(key, str)
+        and bool(key)
+        and isinstance(item, str)
+        and bool(item)
+        for key, item in value.items()
+    )
 
 
 def _equivalent_boundary_pins_match(

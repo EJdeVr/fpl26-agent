@@ -5,7 +5,10 @@ from pathlib import Path
 from typing import Any
 
 from fpl26_agent.validation.checkpoint_manager import fingerprint_checkpoint
-from fpl26_agent.validation.recipe_certificates import replication_certificate_digest
+from fpl26_agent.validation.recipe_certificates import (
+    equivalent_structural_proof_digest,
+    replication_certificate_digest,
+)
 
 
 def write_checkpoint_pair(root: Path) -> tuple[Path, Path]:
@@ -265,7 +268,10 @@ def _variant_proof(
             "lut_cell_clone": {
                 "primitive_type": "LUT6",
                 "init": "64'h0123456789abcdef",
-                "logical_pin_mapping": {"I0": "I0", "I1": "I1", "O": "O"},
+                "logical_pin_mapping": {"A1": "I0", "A2": "I1", "O6": "O"},
+                "replica_logical_pin_mapping": {
+                    "replica_0": {"A1": "I0", "A2": "I1", "O6": "O"}
+                },
                 "boundary_input_pins": [f"{source_cell}/I0", f"{source_cell}/I1"],
                 "output_sink_reassignment": reassignment,
                 "replica_placements": [
@@ -278,14 +284,18 @@ def _variant_proof(
             }
         }
     if replication_type == "equivalent_driver_rewire_v1":
+        structural_proof = {
+            "method": "same_lut_init_and_inputs_v1",
+            "primitive_type": "LUT6",
+            "init": "64'h0123456789abcdef",
+            "input_net_by_pin": {"A": "top/shared_a"},
+        }
+        structural_proof["digest"] = equivalent_structural_proof_digest(structural_proof)
         return {
             "equivalent_driver_rewire": {
                 "original_driver": source_cell,
                 "alternative_driver": "top/alt_equiv",
-                "structural_equivalence_proof": {
-                    "method": "same_lut_init_and_inputs_v1",
-                    "digest": "structural-sha256:" + "1" * 64,
-                },
+                "structural_equivalence_proof": structural_proof,
                 "boundary_input_equivalence": [
                     {
                         "source_pin": f"{source_cell}/A",

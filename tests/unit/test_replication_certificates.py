@@ -225,6 +225,73 @@ class ReplicationCertificateValidationTests(unittest.TestCase):
         self.assertFalse(result.ok)
         self.assertIn("replica_placements", result.detail)
 
+    def test_lut_certificate_requires_actual_copied_pin_mapping(self) -> None:
+        certificate = replication_certificate(
+            self.before,
+            self.after,
+            replication_type="lut_cell_replication_v1",
+        )
+        proof = certificate["variant_proof"]["lut_cell_clone"]
+        self.assertEqual(
+            proof["logical_pin_mapping"],
+            {"A1": "I0", "A2": "I1", "O6": "O"},
+        )
+        self.assertEqual(
+            proof["replica_logical_pin_mapping"]["replica_0"],
+            proof["logical_pin_mapping"],
+        )
+
+        identity_only = replication_certificate(
+            self.before,
+            self.after,
+            replication_type="lut_cell_replication_v1",
+        )
+        identity_only["variant_proof"]["lut_cell_clone"][
+            "logical_pin_mapping"
+        ] = {"I0": "I0", "I1": "I1"}
+        identity_only["variant_proof"]["lut_cell_clone"][
+            "replica_logical_pin_mapping"
+        ] = {"replica_0": {"I0": "I0", "I1": "I1"}}
+        refresh_digest(identity_only)
+
+        result = self._validate(identity_only)
+
+        self.assertFalse(result.ok)
+        self.assertIn("physical-to-logical", result.detail)
+
+        missing_boundary_mapping = replication_certificate(
+            self.before,
+            self.after,
+            replication_type="lut_cell_replication_v1",
+        )
+        missing_boundary_mapping["variant_proof"]["lut_cell_clone"][
+            "logical_pin_mapping"
+        ]["A2"] = "I2"
+        missing_boundary_mapping["variant_proof"]["lut_cell_clone"][
+            "replica_logical_pin_mapping"
+        ]["replica_0"]["A2"] = "I2"
+        refresh_digest(missing_boundary_mapping)
+
+        result = self._validate(missing_boundary_mapping)
+
+        self.assertFalse(result.ok)
+        self.assertIn("does not cover boundary inputs", result.detail)
+
+        corrupt_replica_mapping = replication_certificate(
+            self.before,
+            self.after,
+            replication_type="lut_cell_replication_v1",
+        )
+        corrupt_replica_mapping["variant_proof"]["lut_cell_clone"][
+            "replica_logical_pin_mapping"
+        ]["replica_0"]["A2"] = "I2"
+        refresh_digest(corrupt_replica_mapping)
+
+        result = self._validate(corrupt_replica_mapping)
+
+        self.assertFalse(result.ok)
+        self.assertIn("replica_logical_pin_mapping", result.detail)
+
     def test_equivalent_driver_certificate_requires_structural_nonstate_proof(self) -> None:
         certificate = replication_certificate(
             self.before,
@@ -255,6 +322,57 @@ class ReplicationCertificateValidationTests(unittest.TestCase):
 
         self.assertFalse(result.ok)
         self.assertIn("boundary equivalence", result.detail)
+
+    def test_equivalent_driver_structural_proof_requires_semantic_fields(self) -> None:
+        for field_name in ("primitive_type", "init", "input_net_by_pin"):
+            with self.subTest(field_name=field_name):
+                certificate = replication_certificate(
+                    self.before,
+                    self.after,
+                    replication_type="equivalent_driver_rewire_v1",
+                )
+                structural = certificate["variant_proof"]["equivalent_driver_rewire"][
+                    "structural_equivalence_proof"
+                ]
+                structural.pop(field_name)
+                refresh_digest(certificate)
+
+                result = self._validate(certificate)
+
+                self.assertFalse(result.ok)
+                self.assertIn(field_name, result.detail)
+
+        empty_input_map = replication_certificate(
+            self.before,
+            self.after,
+            replication_type="equivalent_driver_rewire_v1",
+        )
+        empty_input_map["variant_proof"]["equivalent_driver_rewire"][
+            "structural_equivalence_proof"
+        ]["input_net_by_pin"] = {}
+        refresh_digest(empty_input_map)
+
+        result = self._validate(empty_input_map)
+
+        self.assertFalse(result.ok)
+        self.assertIn("input_net_by_pin", result.detail)
+
+    def test_equivalent_driver_structural_digest_is_recomputed_from_semantic_fields(self) -> None:
+        certificate = replication_certificate(
+            self.before,
+            self.after,
+            replication_type="equivalent_driver_rewire_v1",
+        )
+        structural = certificate["variant_proof"]["equivalent_driver_rewire"][
+            "structural_equivalence_proof"
+        ]
+        structural["input_net_by_pin"]["A"] = "top/other_shared_a"
+        refresh_digest(certificate)
+
+        result = self._validate(certificate)
+
+        self.assertFalse(result.ok)
+        self.assertIn("structural proof digest mismatch", result.detail)
 
     def test_broad_control_source_object_fails_closed(self) -> None:
         certificate = replication_certificate(self.before, self.after)

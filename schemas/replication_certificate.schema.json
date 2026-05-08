@@ -417,6 +417,7 @@
         "primitive_type",
         "init",
         "logical_pin_mapping",
+        "replica_logical_pin_mapping",
         "boundary_input_pins",
         "output_sink_reassignment",
         "replica_placements"
@@ -428,6 +429,15 @@
           "type": "object",
           "minProperties": 1,
           "additionalProperties": { "type": "string", "minLength": 1 }
+        },
+        "replica_logical_pin_mapping": {
+          "type": "object",
+          "minProperties": 1,
+          "additionalProperties": {
+            "type": "object",
+            "minProperties": 1,
+            "additionalProperties": { "type": "string", "minLength": 1 }
+          }
         },
         "boundary_input_pins": {
           "type": "array",
@@ -463,8 +473,7 @@
         "original_driver": { "type": "string", "minLength": 1 },
         "alternative_driver": { "type": "string", "minLength": 1 },
         "structural_equivalence_proof": {
-          "type": "object",
-          "minProperties": 1
+          "$ref": "#/$defs/equivalentStructuralProof"
         },
         "boundary_input_equivalence": {
           "type": "array",
@@ -489,6 +498,33 @@
           }
         },
         "no_state_divergence_proof": { "type": "string", "minLength": 1 }
+      }
+    },
+    "equivalentStructuralProof": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "method",
+        "primitive_type",
+        "init",
+        "input_net_by_pin",
+        "digest"
+      ],
+      "properties": {
+        "method": { "const": "same_lut_init_and_inputs_v1" },
+        "primitive_type": {
+          "enum": ["LUT1", "LUT2", "LUT3", "LUT4", "LUT5", "LUT6"]
+        },
+        "init": { "type": "string", "minLength": 1 },
+        "input_net_by_pin": {
+          "type": "object",
+          "minProperties": 1,
+          "additionalProperties": { "type": "string", "minLength": 1 }
+        },
+        "digest": {
+          "type": "string",
+          "pattern": "^structural-sha256:[0-9a-f]{64}$"
+        }
       }
     },
     "shortConeCloneProof": {

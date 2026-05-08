@@ -12,6 +12,9 @@ import com.xilinx.rapidwright.device.BEL;
 import com.xilinx.rapidwright.device.Site;
 import com.xilinx.rapidwright.eco.ECOTools;
 import com.xilinx.rapidwright.eco.FanOutOptimization;
+import com.xilinx.rapidwright.edif.EDIFCell;
+import com.xilinx.rapidwright.edif.EDIFCellInst;
+import com.xilinx.rapidwright.edif.EDIFLibrary;
 
 import java.io.IOException;
 import java.lang.reflect.Method;
@@ -36,6 +39,8 @@ public final class EditService {
     private static final String LUT_CELL_REPLICATION = "lut_cell_replication_v1";
     private static final String EQUIVALENT_DRIVER_REWIRE = "equivalent_driver_rewire_v1";
     private static final String SHORT_CONE_REPLICATION = "short_cone_replication_v1";
+    private static final String ECOTOOLS_TOPOLOGY_PRECONDITION_FAILED =
+        "ecotools_topology_precondition_failed";
 
     private static final int CONTROL_SCOPE_MAX_PHYSICAL_SINK_PINS = 4;
     private static final List<String> COMMON_REPLICATION_SINK_LOGICAL_PINS = List.of(
@@ -334,6 +339,12 @@ public final class EditService {
         );
         if (sourceSafety.isBroadControl) {
             return error("unsupported_replication_driver", sourceSafety.message);
+        }
+        if (usesEcotoolsTopologyEdit(plan.replicationType)) {
+            String ecotoolsPrecondition = ecotoolsTopologyEditPrecondition(design);
+            if (ecotoolsPrecondition != null) {
+                return error(ECOTOOLS_TOPOLOGY_PRECONDITION_FAILED, ecotoolsPrecondition);
+            }
         }
 
         Set<String> beforeCells = cellNameSet(design);
@@ -1407,6 +1418,15 @@ public final class EditService {
         RecoveredSinkSet recoveredOriginalSinks,
         SourceSafetyEvidence sourceSafety
     ) {
+        String ecotoolsPrecondition = ecotoolsTopologyEditPrecondition(design);
+        if (ecotoolsPrecondition != null) {
+            return ReplicationChangeSet.incompleteEvidence(
+                design,
+                plan,
+                sourceSafety,
+                ecotoolsPrecondition
+            );
+        }
         String init = lutInit(sourceCell);
         if (init == null || init.isEmpty()) {
             return ReplicationChangeSet.incompleteEvidence(
@@ -1428,7 +1448,16 @@ public final class EditService {
         List<String> replicaNets = new ArrayList<>();
         List<Map<String, Object>> preservedBoundaryPins = new ArrayList<>();
         List<Map<String, Object>> replicaPlacements = new ArrayList<>();
-        Map<String, String> logicalPinMapping = logicalPinMapping(design, sourceCell);
+        Map<String, String> logicalPinMapping = logicalPinMapping(sourceCell);
+        if (logicalPinMapping.isEmpty()) {
+            return ReplicationChangeSet.incompleteEvidence(
+                design,
+                plan,
+                sourceSafety,
+                "LUT source physical-to-logical pin mapping is unavailable"
+            );
+        }
+        Map<String, Object> replicaLogicalPinMapping = new LinkedHashMap<>();
         List<String> boundaryInputPins = connectedLutInputPins(design, sourceCell);
         String outputPin = outputPinNameForCell(sourceCell);
         String evidenceError = null;
@@ -1461,6 +1490,15 @@ public final class EditService {
             for (Map.Entry<String, String> entry : sourceCell.getPinMappingsP2L().entrySet()) {
                 replicaCell.addPinMapping(entry.getKey(), entry.getValue());
             }
+            Map<String, String> copiedReplicaMapping = logicalPinMapping(replicaCell);
+            if (!logicalPinMapping.equals(copiedReplicaMapping)) {
+                evidenceError = firstEvidenceError(
+                    evidenceError,
+                    "LUT replica physical-to-logical pin mapping does not match source: "
+                        + replicaCell.getName()
+                );
+            }
+            replicaLogicalPinMapping.put("replica_" + index, copiedReplicaMapping);
             replicaCells.add(replicaCell.getName());
             replicaPlacements.add(target.toMap("replica_" + index));
             for (String sourcePin : boundaryInputPins) {
@@ -1508,6 +1546,7 @@ public final class EditService {
                 sourceCell,
                 init,
                 logicalPinMapping,
+                replicaLogicalPinMapping,
                 boundaryInputPins,
                 evidence.sinkRepartition,
                 replicaPlacements
@@ -1548,6 +1587,15 @@ public final class EditService {
         RecoveredSinkSet recoveredOriginalSinks,
         SourceSafetyEvidence sourceSafety
     ) {
+        String ecotoolsPrecondition = ecotoolsTopologyEditPrecondition(design);
+        if (ecotoolsPrecondition != null) {
+            return ReplicationChangeSet.incompleteEvidence(
+                design,
+                plan,
+                sourceSafety,
+                ecotoolsPrecondition
+            );
+        }
         EquivalentDriverCandidate equivalent = resolveEquivalentDriverCandidate(
             design,
             sourceCell,
@@ -1646,6 +1694,64 @@ public final class EditService {
         };
     }
 
+    private static boolean usesEcotoolsTopologyEdit(String replicationType) {
+        return LUT_CELL_REPLICATION.equals(replicationType)
+            || EQUIVALENT_DRIVER_REWIRE.equals(replicationType);
+    }
+
+    private static String ecotoolsTopologyEditPrecondition(Design design) {
+        if (design == null || design.getNetlist() == null) {
+            return "ECOTools topology edit requires a loaded EDIF netlist";
+        }
+        try {
+            Map<EDIFCell, Integer> nonPrimitiveInstantiationCount = new LinkedHashMap<>();
+            for (EDIFLibrary library : design.getNetlist().getLibraries()) {
+                if (library == null) {
+                    continue;
+                }
+                for (EDIFCell parentCell : library.getCells()) {
+                    if (parentCell == null) {
+                        continue;
+                    }
+                    for (EDIFCellInst childInst : parentCell.getCellInsts()) {
+                        if (childInst == null || childInst.getCellType() == null) {
+                            continue;
+                        }
+                        EDIFCell childType = childInst.getCellType();
+                        if (isEcotoolsSharedDefinitionExempt(childType)) {
+                            continue;
+                        }
+                        nonPrimitiveInstantiationCount.merge(childType, 1, Integer::sum);
+                    }
+                }
+            }
+            for (Map.Entry<EDIFCell, Integer> entry : nonPrimitiveInstantiationCount.entrySet()) {
+                EDIFCell cell = entry.getKey();
+                int observedCount = Math.max(entry.getValue(), cell.getNonHierInstantiationCount());
+                if (observedCount > 1) {
+                    return "EDIF netlist is not unfolded/uniqueified for ECOTools: non-leaf cell "
+                        + cell.getName()
+                        + " has "
+                        + observedCount
+                        + " non-hierarchical instantiations";
+                }
+            }
+            return null;
+        } catch (RuntimeException exc) {
+            return "ECOTools topology edit could not prove EDIF netlist uniqueness: "
+                + exc.getMessage();
+        }
+    }
+
+    private static boolean isEcotoolsSharedDefinitionExempt(EDIFCell cell) {
+        if (cell == null) {
+            return true;
+        }
+        EDIFLibrary library = cell.getLibrary();
+        return cell.isLeafCellOrBlackBox()
+            || (library != null && library.isHDIPrimitivesLibrary());
+    }
+
     private static String sourceToReplicaForReplicationType(String replicationType) {
         return switch (replicationType) {
             case FF_DRIVER_FANOUT_REPLICATION -> "ff_clone";
@@ -1700,15 +1806,12 @@ public final class EditService {
         return source == null ? null : source.getName();
     }
 
-    private static Map<String, String> logicalPinMapping(Design design, Cell sourceCell) {
+    private static Map<String, String> logicalPinMapping(Cell sourceCell) {
         Map<String, String> mapping = new LinkedHashMap<>();
-        for (String sourcePin : connectedLutInputPins(design, sourceCell)) {
-            LogicalPin pin = LogicalPin.from(sourcePin);
-            if (pin != null) {
-                mapping.put(pin.pinName, pin.pinName);
-            }
+        if (sourceCell == null) {
+            return mapping;
         }
-        mapping.put(outputPinNameForCell(sourceCell), outputPinNameForCell(sourceCell));
+        mapping.putAll(sourceCell.getPinMappingsP2L());
         return mapping;
     }
 
@@ -1750,6 +1853,12 @@ public final class EditService {
         String groupId,
         String targetNetName
     ) {
+        String ecotoolsPrecondition = ecotoolsTopologyEditPrecondition(design);
+        if (ecotoolsPrecondition != null) {
+            throw new IllegalStateException(
+                ECOTOOLS_TOPOLOGY_PRECONDITION_FAILED + ": " + ecotoolsPrecondition
+            );
+        }
         Net targetNet = design.getNet(targetNetName);
         if (targetNet == null) {
             throw new IllegalArgumentException("target net not found for sink reassignment: " + targetNetName);
@@ -1883,6 +1992,7 @@ public final class EditService {
         Cell sourceCell,
         String init,
         Map<String, String> logicalPinMapping,
+        Map<String, Object> replicaLogicalPinMapping,
         List<String> boundaryInputPins,
         Map<String, List<String>> outputSinkReassignment,
         List<Map<String, Object>> replicaPlacements
@@ -1891,6 +2001,7 @@ public final class EditService {
         proof.put("primitive_type", sourceCell.getType());
         proof.put("init", init);
         proof.put("logical_pin_mapping", logicalPinMapping);
+        proof.put("replica_logical_pin_mapping", replicaLogicalPinMapping);
         proof.put("boundary_input_pins", boundaryInputPins);
         proof.put("output_sink_reassignment", outputSinkReassignment);
         proof.put("replica_placements", replicaPlacements);
@@ -1978,25 +2089,23 @@ public final class EditService {
         if (!isSupportedLutCell(sourceCell) || !isSupportedLutCell(alternativeCell)) {
             return Map.of();
         }
+        if (!sourceCell.getType().equals(alternativeCell.getType())) {
+            return Map.of();
+        }
         String sourceInit = lutInit(sourceCell);
         String alternativeInit = lutInit(alternativeCell);
         if (sourceInit == null || !sourceInit.equals(alternativeInit)) {
             return Map.of();
         }
-        Map<String, String> inputNetByPin = new LinkedHashMap<>();
-        for (String sourcePin : connectedLutInputPins(design, sourceCell)) {
-            LogicalPin pin = LogicalPin.from(sourcePin);
-            if (pin == null) {
-                return Map.of();
-            }
-            String sourceNet = connectedNetNameStrict(design, sourceCell.getName(), pin.pinName);
-            String alternativeNet = connectedNetNameStrict(design, alternativeCell.getName(), pin.pinName);
-            if (sourceNet == null || !sourceNet.equals(alternativeNet)) {
-                return Map.of();
-            }
-            inputNetByPin.put(pin.pinName, sourceNet);
-        }
+        Map<String, String> inputNetByPin = connectedLutInputNetByPin(design, sourceCell);
+        Map<String, String> alternativeInputNetByPin = connectedLutInputNetByPin(
+            design,
+            alternativeCell
+        );
         if (inputNetByPin.isEmpty()) {
+            return Map.of();
+        }
+        if (!inputNetByPin.equals(alternativeInputNetByPin)) {
             return Map.of();
         }
         Map<String, Object> semantic = new LinkedHashMap<>();
@@ -2007,6 +2116,21 @@ public final class EditService {
         Map<String, Object> proof = new LinkedHashMap<>(semantic);
         proof.put("digest", prefixedSha256("structural-sha256", semantic));
         return proof;
+    }
+
+    private static Map<String, String> connectedLutInputNetByPin(Design design, Cell cell) {
+        Map<String, String> inputNetByPin = new LinkedHashMap<>();
+        for (String sourcePin : connectedLutInputPins(design, cell)) {
+            LogicalPin pin = LogicalPin.from(sourcePin);
+            if (pin == null) {
+                return Map.of();
+            }
+            String netName = connectedNetNameStrict(design, cell.getName(), pin.pinName);
+            if (netName != null) {
+                inputNetByPin.put(pin.pinName, netName);
+            }
+        }
+        return inputNetByPin;
     }
 
     private static List<Map<String, Object>> equivalentBoundaryPins(

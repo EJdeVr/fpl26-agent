@@ -247,6 +247,141 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("replication_certificate_evidence_incomplete", edit_source)
         self.assertIn("replica boundary pin is not proven", evidence_source)
 
+    def test_equivalent_driver_proof_requires_exact_lut_type_and_full_input_set(self) -> None:
+        edit_source = (
+            REPO_ROOT
+            / "java"
+            / "rw_worker"
+            / "src"
+            / "main"
+            / "java"
+            / "com"
+            / "fpl26"
+            / "rw"
+            / "EditService.java"
+        ).read_text(encoding="utf-8")
+
+        proof_source = function_body(
+            edit_source,
+            "private static Map<String, Object> equivalentStructuralProof",
+        )
+        helper_source = function_body(
+            edit_source,
+            "private static Map<String, String> connectedLutInputNetByPin",
+        )
+        apply_source = function_body(
+            edit_source,
+            "private static ReplicationChangeSet applyEquivalentDriverRewire",
+        )
+
+        self.assertIn("isSupportedLutCell(sourceCell)", proof_source)
+        self.assertIn("isSupportedLutCell(alternativeCell)", proof_source)
+        self.assertIn("!sourceCell.getType().equals(alternativeCell.getType())", proof_source)
+        self.assertIn("sourceInit.equals(alternativeInit)", proof_source)
+        self.assertIn("connectedLutInputNetByPin(design, sourceCell)", proof_source)
+        self.assertIn("connectedLutInputNetByPin(", helper_source)
+        self.assertIn("connectedLutInputPins(design, cell)", helper_source)
+        self.assertIn("alternativeInputNetByPin", proof_source)
+        self.assertIn("!inputNetByPin.equals(alternativeInputNetByPin)", proof_source)
+        self.assertIn('semantic.put("primitive_type", sourceCell.getType())', proof_source)
+        self.assertIn('semantic.put("init", sourceInit)', proof_source)
+        self.assertIn('semantic.put("input_net_by_pin", inputNetByPin)', proof_source)
+        self.assertLess(
+            apply_source.index("equivalentStructuralProof"),
+            apply_source.index("moveSinkGroupToNet"),
+        )
+
+    def test_ecotools_precondition_guard_runs_before_seam4_mutation(self) -> None:
+        edit_source = (
+            REPO_ROOT
+            / "java"
+            / "rw_worker"
+            / "src"
+            / "main"
+            / "java"
+            / "com"
+            / "fpl26"
+            / "rw"
+            / "EditService.java"
+        ).read_text(encoding="utf-8")
+
+        apply_source = function_body(edit_source, "public String clusteredReplicationApply")
+        lut_source = function_body(
+            edit_source,
+            "private static ReplicationChangeSet applyLutCellReplication",
+        )
+        equivalent_source = function_body(
+            edit_source,
+            "private static ReplicationChangeSet applyEquivalentDriverRewire",
+        )
+        move_source = function_body(edit_source, "private static void moveSinkGroupToNet")
+        precondition_source = function_body(
+            edit_source,
+            "private static String ecotoolsTopologyEditPrecondition",
+        )
+
+        self.assertIn("ecotools_topology_precondition_failed", edit_source)
+        self.assertIn("usesEcotoolsTopologyEdit", apply_source)
+        self.assertIn("ecotoolsTopologyEditPrecondition(design)", apply_source)
+        self.assertLess(
+            apply_source.index("ecotoolsTopologyEditPrecondition(design)"),
+            apply_source.index("Set<String> beforeCells"),
+        )
+        self.assertLess(
+            lut_source.index("ecotoolsTopologyEditPrecondition(design)"),
+            lut_source.index("design.createAndPlaceCell"),
+        )
+        self.assertLess(
+            lut_source.index("ecotoolsTopologyEditPrecondition(design)"),
+            lut_source.index("ECOTools.connectNet"),
+        )
+        self.assertLess(
+            equivalent_source.index("ecotoolsTopologyEditPrecondition(design)"),
+            equivalent_source.index("moveSinkGroupToNet"),
+        )
+        self.assertLess(
+            move_source.index("ecotoolsTopologyEditPrecondition(design)"),
+            move_source.index("ECOTools.disconnectNetPath"),
+        )
+        self.assertIn("getCellInsts()", precondition_source)
+        self.assertIn("getCellType()", precondition_source)
+        self.assertIn("getNonHierInstantiationCount()", precondition_source)
+        self.assertIn("isLeafCellOrBlackBox()", edit_source)
+        self.assertIn("isHDIPrimitivesLibrary()", edit_source)
+
+    def test_lut_clone_certificate_records_actual_copied_pin_mapping(self) -> None:
+        edit_source = (
+            REPO_ROOT
+            / "java"
+            / "rw_worker"
+            / "src"
+            / "main"
+            / "java"
+            / "com"
+            / "fpl26"
+            / "rw"
+            / "EditService.java"
+        ).read_text(encoding="utf-8")
+
+        lut_source = function_body(
+            edit_source,
+            "private static ReplicationChangeSet applyLutCellReplication",
+        )
+        mapping_source = function_body(
+            edit_source,
+            "private static Map<String, String> logicalPinMapping",
+        )
+        proof_source = function_body(edit_source, "private static Map<String, Object> lutCellCloneProof")
+
+        self.assertIn("sourceCell.getPinMappingsP2L()", lut_source)
+        self.assertIn("logicalPinMapping(sourceCell)", lut_source)
+        self.assertNotIn("pin.pinName, pin.pinName", mapping_source)
+        self.assertIn("sourceCell.getPinMappingsP2L()", mapping_source)
+        self.assertIn("replicaCell.addPinMapping(entry.getKey(), entry.getValue())", lut_source)
+        self.assertIn("logicalPinMapping(replicaCell)", lut_source)
+        self.assertIn("!logicalPinMapping.equals(copiedReplicaMapping)", lut_source)
+        self.assertIn("replica_logical_pin_mapping", proof_source)
+
     def test_clustered_replication_apply_rejects_broad_control_sources_before_mutation(self) -> None:
         edit_source = (
             REPO_ROOT
