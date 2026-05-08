@@ -9,10 +9,15 @@ paths:
   official_output_name: official_output.dcp
   scratch_prefix: scratch_
 
+resources:
+  logical_cores: auto
+  reserve_cores: 0
+
 vivado:
   executable: vivado
   startup_timeout_sec: 120
   command_timeout_sec: 300
+  max_threads: auto
 
 rw_worker:
   java_executable: java

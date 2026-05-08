@@ -25,6 +25,15 @@ class TclRunResult:
     stdout: str
 
 
+@dataclass(frozen=True)
+class VivadoThreadBudget:
+    requested: int
+    actual: int
+
+    def to_dict(self) -> dict[str, int]:
+        return {"requested": self.requested, "actual": self.actual}
+
+
 class VivadoSessionError(RuntimeError):
     pass
 
@@ -36,12 +45,17 @@ class VivadoSession:
         executable: str | Sequence[str] = "vivado",
         command_timeout_sec: int = 300,
         startup_timeout_sec: int = 120,
+        max_threads: int | None = None,
         project_root: Path | None = None,
     ) -> None:
+        if max_threads is not None and max_threads <= 0:
+            raise ValueError("max_threads must be positive when provided")
         self.executable = executable
         self.command_timeout_sec = command_timeout_sec
         self.startup_timeout_sec = startup_timeout_sec
+        self.max_threads = max_threads
         self.project_root = project_root or repo_root()
+        self.thread_budget: VivadoThreadBudget | None = None
         self._process: subprocess.Popen[str] | None = None
         self._stdout_queue: queue.Queue[str] = queue.Queue()
         self._reader_thread: threading.Thread | None = None
@@ -70,6 +84,8 @@ class VivadoSession:
         self._reader_thread.start()
         try:
             self.run_tcl("puts FPL26_SESSION_READY", timeout_sec=self.startup_timeout_sec)
+            if self.max_threads is not None:
+                self.thread_budget = self.configure_thread_budget(self.max_threads)
         except Exception:
             self.close()
             raise
@@ -373,6 +389,43 @@ class VivadoSession:
         )
         return parse_fast_gate_output(self.run_tcl(script).stdout)
 
+    def configure_thread_budget(self, max_threads: int) -> VivadoThreadBudget:
+        if max_threads <= 0:
+            raise ValueError("max_threads must be positive")
+        script = "\n".join(
+            [
+                _TCL_STATUS_HELPERS,
+                f"set fpl26_requested_threads {int(max_threads)}",
+                "set fpl26_thread_status ok",
+                "set fpl26_thread_message {}",
+                "set fpl26_thread_actual {}",
+                (
+                    "if {[catch {set_param general.maxThreads "
+                    "$fpl26_requested_threads} fpl26_thread_message]} {"
+                ),
+                "  set fpl26_thread_status error",
+                "}",
+                'if {$fpl26_thread_status eq "ok"} {',
+                "  if {[catch {get_param general.maxThreads} fpl26_thread_actual]} {",
+                "    set fpl26_thread_status error",
+                "    set fpl26_thread_message $fpl26_thread_actual",
+                "    set fpl26_thread_actual {}",
+                "  }",
+                "}",
+                'if {$fpl26_thread_status eq "ok"} {',
+                "  fpl26_put_record FPL26_VIVADO_THREADS [list "
+                "schema_version 1 status ok requested $fpl26_requested_threads "
+                "actual $fpl26_thread_actual]",
+                "} else {",
+                "  fpl26_put_record FPL26_VIVADO_THREADS_ERROR [list "
+                "schema_version 1 status error requested $fpl26_requested_threads "
+                "actual $fpl26_thread_actual message $fpl26_thread_message]",
+                "}",
+            ]
+        )
+        result = self.run_tcl(script, timeout_sec=self.startup_timeout_sec)
+        return parse_thread_budget_output(result.stdout)
+
     def run_physopt_preset(
         self,
         *,
@@ -583,3 +636,40 @@ def resolve_executable(executable: str) -> str:
     # interactive shell does; path lookup makes "vivado" find vivado.bat.
     resolved = shutil.which(executable)
     return resolved if resolved is not None else executable
+
+
+def parse_thread_budget_output(output: str) -> VivadoThreadBudget:
+    lines = output.splitlines()
+    error_line = next(
+        (line for line in lines if line.startswith("FPL26_VIVADO_THREADS_ERROR ")),
+        None,
+    )
+    if error_line is not None:
+        raise VivadoSessionError(f"Vivado thread budget configuration failed: {error_line}")
+    success_line = next(
+        (line for line in lines if line.startswith("FPL26_VIVADO_THREADS ")),
+        None,
+    )
+    if success_line is None:
+        raise VivadoSessionError("Vivado thread budget command did not emit a success record")
+    fields = _parse_status_fields(success_line)
+    if fields.get("schema_version") != "1" or fields.get("status") != "ok":
+        raise VivadoSessionError(f"Malformed Vivado thread budget record: {success_line}")
+    try:
+        requested = int(fields["requested"])
+        actual = int(fields["actual"])
+    except (KeyError, ValueError) as exc:
+        raise VivadoSessionError(f"Malformed Vivado thread budget record: {success_line}") from exc
+    if requested <= 0 or actual <= 0:
+        raise VivadoSessionError(f"Invalid Vivado thread budget record: {success_line}")
+    return VivadoThreadBudget(requested=requested, actual=actual)
+
+
+def _parse_status_fields(line: str) -> dict[str, str]:
+    fields: dict[str, str] = {}
+    for token in line.split()[1:]:
+        if "=" not in token:
+            continue
+        key, value = token.split("=", 1)
+        fields[key] = value
+    return fields

@@ -8,6 +8,7 @@ from fpl26_agent.sessions.vivado_session import (
     TclRunResult,
     VivadoSession,
     VivadoSessionError,
+    parse_thread_budget_output,
     resolve_executable,
     tcl_list_word,
     tcl_word,
@@ -84,6 +85,34 @@ class VivadoSessionTests(unittest.TestCase):
 
         self.assertIn("fast_gate.tcl", run.call_args.args[0])
         self.assertTrue(result.ok)
+
+    def test_configure_thread_budget_sets_param_and_parses_actual(self) -> None:
+        session = VivadoSession()
+        sample = "FPL26_VIVADO_THREADS schema_version=1 status=ok requested=6 actual=6"
+        with mock.patch.object(session, "run_tcl", return_value=TclRunResult(sample)) as run:
+            budget = session.configure_thread_budget(6)
+
+        script = run.call_args.args[0]
+        self.assertIn("set_param general.maxThreads", script)
+        self.assertIn("get_param general.maxThreads", script)
+        self.assertIn("FPL26_VIVADO_THREADS", script)
+        self.assertEqual(run.call_args.kwargs["timeout_sec"], session.startup_timeout_sec)
+        self.assertEqual(budget.requested, 6)
+        self.assertEqual(budget.actual, 6)
+
+    def test_configure_thread_budget_raises_on_error_record(self) -> None:
+        session = VivadoSession()
+        sample = (
+            "FPL26_VIVADO_THREADS_ERROR schema_version=1 status=error "
+            "requested=6 actual= message=bad"
+        )
+        with mock.patch.object(session, "run_tcl", return_value=TclRunResult(sample)):
+            with self.assertRaisesRegex(VivadoSessionError, "thread budget"):
+                session.configure_thread_budget(6)
+
+    def test_parse_thread_budget_rejects_missing_success_record(self) -> None:
+        with self.assertRaisesRegex(VivadoSessionError, "success record"):
+            parse_thread_budget_output("INFO only")
 
     def test_save_checkpoint_uses_verified_write_checkpoint_command(self) -> None:
         session = VivadoSession()

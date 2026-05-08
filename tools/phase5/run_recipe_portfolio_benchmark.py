@@ -30,6 +30,7 @@ from fpl26_agent.policy.action_catalog import (
     build_action_catalog,
     entry_by_id,
 )
+from fpl26_agent.resources import ResourcePlan, resolve_resource_plan
 from fpl26_agent.sessions.rw_worker_client import RwWorkerClient
 from fpl26_agent.sessions.vivado_session import VivadoSession
 from fpl26_agent.types import ActionId, CandidateOutcome, EquivalenceMode
@@ -217,7 +218,12 @@ class CountingVivadoSession:
         self._timeline.event(
             "tool.startup.end",
             duration_sec=time.perf_counter() - started,
-            details={"tool": "vivado"},
+            details={
+                "tool": "vivado",
+                "thread_budget": thread_budget_to_dict(
+                    getattr(self._inner, "thread_budget", None)
+                ),
+            },
         )
         return self
 
@@ -996,6 +1002,7 @@ def run_one_scenario(
     rw_counter: CountingRwWorker | None = None
     active_config = None
     action_catalog = None
+    resource_plan: ResourcePlan | None = None
 
     try:
         validate_artifact_id(benchmark_id)
@@ -1030,12 +1037,14 @@ def run_one_scenario(
             )
         if scenario != POLICY_SCENARIO and not strict_policy:
             active_config = relax_policy_for_forced_scenario(active_config)
+        resource_plan = resolve_resource_plan(active_config)
         timeline.event(
             "config.effective",
             details={
                 "contest_clock": active_config.contest_clock,
                 "config_path": str(active_config.config_path),
                 "benchmark_override_applied": active_config.benchmark_override_applied,
+                "resources": resource_plan.to_dict(),
                 "feature_extraction": active_config.feature_extraction.to_dict(),
                 "policy": active_config.policy.to_dict(),
                 "policy_relaxed_for_forced_scenario": scenario != POLICY_SCENARIO and not strict_policy,
@@ -1043,6 +1052,7 @@ def run_one_scenario(
                     "executable": active_config.vivado.executable,
                     "startup_timeout_sec": active_config.vivado.startup_timeout_sec,
                     "command_timeout_sec": active_config.vivado.command_timeout_sec,
+                    "max_threads": active_config.vivado.max_threads,
                 },
                 "rw_worker": {
                     "java_executable": active_config.rw_worker.java_executable,
@@ -1072,6 +1082,7 @@ def run_one_scenario(
                 executable=active_config.vivado.executable,
                 startup_timeout_sec=active_config.vivado.startup_timeout_sec,
                 command_timeout_sec=active_config.vivado.command_timeout_sec,
+                max_threads=resource_plan.vivado_max_threads_effective,
             )
             vivado_counter = CountingVivadoSession(inner, timeline)
             return vivado_counter
@@ -1230,6 +1241,7 @@ def run_one_scenario(
         "promoted_count": None if result is None else result.promoted_count,
         "stop_reason": None if result is None else result.stop_reason,
         "event_counts": event_count_summary(vivado_counter, rw_counter),
+        "resources": resource_plan_record(resource_plan, vivado_counter),
         "surviving_scratch_paths": [str(path) for path in surviving_scratch_dcps(paths.scratch_root)],
         "lifecycle_working_best_paths": [
             str(path) for path in lifecycle_working_best_dcps(paths.scratch_root)
@@ -1465,6 +1477,36 @@ def classify_phase5_safety(
         failures=tuple(sorted(set(failures))),
         warnings=tuple(sorted(set(warnings))),
     )
+
+
+def thread_budget_to_dict(thread_budget: object | None) -> dict[str, int] | None:
+    if thread_budget is None:
+        return None
+    if hasattr(thread_budget, "to_dict"):
+        value = thread_budget.to_dict()
+        if isinstance(value, dict):
+            return value
+    requested = getattr(thread_budget, "requested", None)
+    actual = getattr(thread_budget, "actual", None)
+    if isinstance(requested, int) and isinstance(actual, int):
+        return {"requested": requested, "actual": actual}
+    return None
+
+
+def resource_plan_record(
+    resource_plan: ResourcePlan | None,
+    vivado: CountingVivadoSession | None,
+) -> dict[str, Any] | None:
+    if resource_plan is None:
+        return None
+    record = dict(resource_plan.to_dict())
+    thread_budget = None if vivado is None else thread_budget_to_dict(
+        getattr(vivado, "thread_budget", None)
+    )
+    record["vivado_max_threads_actual"] = (
+        None if thread_budget is None else thread_budget.get("actual")
+    )
+    return record
 
 
 def event_count_summary(

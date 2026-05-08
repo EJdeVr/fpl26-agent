@@ -138,9 +138,12 @@ A boundary is not “done” when code compiles. It is done when all mirrors agr
 - `paths.log_root`
 - `paths.official_output_name`
 - `paths.scratch_prefix`
+- `resources.logical_cores`
+- `resources.reserve_cores`
 - `vivado.executable`
 - `vivado.startup_timeout_sec`
 - `vivado.command_timeout_sec`
+- `vivado.max_threads`
 - `rw_worker.java_executable`
 - `rw_worker.classpath`
 - `rw_worker.main_class`
@@ -152,6 +155,9 @@ A boundary is not “done” when code compiles. It is done when all mirrors agr
 - `logging.json`
 
 Relative paths in `configs/default.yaml` are resolved against the repository root by `src/fpl26_agent/config.py`. `rw_worker.classpath` may be a string or a list of strings. The special `rapidwright` classpath entry resolves to the standalone RapidWright jar installed by the Python `rapidwright` package, or to `FPL26_RAPIDWRIGHT_JAR` when that environment variable is set. RapidWright worker timeouts are operation-specific: `request_timeout_sec` stays short for cheap protocol calls, `checkpoint_timeout_sec` covers DCP load/reload/write/clone operations, and `feature_timeout_sec` covers worker-side feature extraction after the checkpoint is loaded.
+
+### P5 single-run resource contract
+`resources.logical_cores` is either `auto` or a positive integer. `resources.reserve_cores` is a non-negative integer. `vivado.max_threads` is either `auto` or a positive integer. The optimizer, not Vivado, resolves `auto` at startup through `src/fpl26_agent/resources.py`: `logical_cores:auto` uses the OS-visible logical core count, `usable_logical_cores = visible_logical_cores - reserve_cores`, and `vivado.max_threads:auto` resolves to `usable_logical_cores`. Explicit `vivado.max_threads` must not exceed usable logical cores. This is a single-run deterministic resource plan, not a scheduler, process-affinity feature, multi-job knob, or RapidWright worker-pool policy.
 
 ### Required threshold keys by no later than P3
 - `policy.shared_net_count_top20_min`
@@ -367,6 +373,7 @@ These shells are for checkpoint persistence and service stability only. They do 
 
 ### P1 seam 2 concrete Vivado/Tcl contract
 - `VivadoSession.start()` launches a persistent `vivado -mode tcl -nojournal -nolog` process and verifies command responsiveness with a marker.
+- When constructed with a resolved `max_threads`, `VivadoSession.start()` applies the session-level Vivado budget once after the ready marker with `set_param general.maxThreads <N>`, immediately queries `get_param general.maxThreads`, emits/parses `FPL26_VIVADO_THREADS schema_version=1 status=ok requested=<N> actual=<M>`, and stores the result as `thread_budget`. Error or missing-success records fail startup. This does not add per-command physopt options or process affinity.
 - On Windows, the configured executable name is resolved through Python path lookup before launch so `vivado` can resolve to the installed `vivado.bat`.
 - `VivadoSession.run_tcl(script, timeout_sec=None)` is a bounded internal primitive that appends a unique marker and captures stdout until that marker. Runtime policy must not synthesize arbitrary scripts for this method.
 - `VivadoSession.open_checkpoint(dcp_path)` emits a bounded Tcl wrapper that checks `current_design`, closes any existing design through a checked `close_design`, then calls literal `open_checkpoint <path>`; it requires a `FPL26_CHECKPOINT ... status=ok operation=open_checkpoint` record and raises on close/open error records or a missing success record.
@@ -660,6 +667,7 @@ Every candidate should log enough information to explain:
 - contest-clock metrics before/after
 - why the candidate was rejected, promoted, or abandoned
 - active threshold values that materially affected the decision
+- effective runtime resource values that materially affect timing evidence, including requested/effective/actual Vivado thread budget
 
 ### Artifact areas
 Phase 0 reserves these repo-local generated-evidence roots:
@@ -677,6 +685,9 @@ Large mutable checkpoint outputs do not belong under `artifacts/`; they belong u
 
 ### P1 seam 1 concrete logging surface
 `src/fpl26_agent/utils/logging.py` configures root logging to stderr, with optional JSON-line formatting and optional file output for later seams. The CLI skeleton logs normalized startup inputs and exits without writing checkpoint outputs.
+
+### P5 benchmark resource evidence
+`tools/phase5/run_recipe_portfolio_benchmark.py` records `resources` in the `config.effective` timeline event and in the final scenario record. The resource record includes `logical_cores_source`, `visible_logical_cores`, `reserve_cores`, `usable_logical_cores`, `vivado_max_threads_requested`, `vivado_max_threads_effective`, and `vivado_max_threads_actual` when Vivado startup reached the thread-budget handshake. The Vivado startup timeline event also includes the parsed `thread_budget`.
 
 ### Important distinction
 Logs and artifacts are evidence. They do not replace the authoritative checkpoint or the authoritative tool state.

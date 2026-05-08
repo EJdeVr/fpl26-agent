@@ -7,9 +7,11 @@ from copy import deepcopy
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any, Literal, Mapping
 
 import yaml
+
+ThreadBudgetSetting = int | Literal["auto"]
 
 
 @dataclass(frozen=True)
@@ -23,10 +25,17 @@ class PathConfig:
 
 
 @dataclass(frozen=True)
+class ResourceConfig:
+    logical_cores: ThreadBudgetSetting
+    reserve_cores: int
+
+
+@dataclass(frozen=True)
 class VivadoConfig:
     executable: str
     startup_timeout_sec: int
     command_timeout_sec: int
+    max_threads: ThreadBudgetSetting
 
 
 @dataclass(frozen=True)
@@ -115,6 +124,7 @@ class AgentConfig:
     schema_version: int
     contest_clock: str
     paths: PathConfig
+    resources: ResourceConfig
     vivado: VivadoConfig
     rw_worker: RwWorkerConfig
     feature_extraction: FeatureExtractionConfig
@@ -164,6 +174,7 @@ def load_config(
 
     contest_clock = _require_nonempty_str(raw, "contest_clock")
     paths_raw = _require_mapping(raw, "paths")
+    resources_raw = _optional_mapping(raw, "resources")
     vivado_raw = _require_mapping(raw, "vivado")
     rw_worker_raw = _require_mapping(raw, "rw_worker")
     feature_extraction_raw = _require_mapping(raw, "feature_extraction")
@@ -183,10 +194,27 @@ def load_config(
             official_output_name=_require_nonempty_str(paths_raw, "official_output_name"),
             scratch_prefix=_require_nonempty_str(paths_raw, "scratch_prefix"),
         ),
+        resources=ResourceConfig(
+            logical_cores=_require_thread_budget_setting(
+                resources_raw,
+                "logical_cores",
+                default="auto",
+            ),
+            reserve_cores=_require_nonnegative_int_with_default(
+                resources_raw,
+                "reserve_cores",
+                default=0,
+            ),
+        ),
         vivado=VivadoConfig(
             executable=_require_nonempty_str(vivado_raw, "executable"),
             startup_timeout_sec=_require_positive_int(vivado_raw, "startup_timeout_sec"),
             command_timeout_sec=_require_positive_int(vivado_raw, "command_timeout_sec"),
+            max_threads=_require_thread_budget_setting(
+                vivado_raw,
+                "max_threads",
+                default="auto",
+            ),
         ),
         rw_worker=RwWorkerConfig(
             java_executable=_require_nonempty_str(rw_worker_raw, "java_executable"),
@@ -422,6 +450,13 @@ def _require_mapping(mapping: Mapping[str, Any], key: str) -> Mapping[str, Any]:
     return value
 
 
+def _optional_mapping(mapping: Mapping[str, Any], key: str) -> Mapping[str, Any]:
+    value = mapping.get(key, {})
+    if not isinstance(value, Mapping):
+        raise ValueError(f"Config key '{key}' must be a mapping")
+    return value
+
+
 def _require_nonempty_str(mapping: Mapping[str, Any], key: str) -> str:
     value = mapping.get(key)
     if not isinstance(value, str) or not value.strip():
@@ -448,6 +483,34 @@ def _require_nonnegative_int(mapping: Mapping[str, Any], key: str) -> int:
     if value < 0:
         raise ValueError(f"Config key '{key}' must be non-negative")
     return value
+
+
+def _require_nonnegative_int_with_default(
+    mapping: Mapping[str, Any],
+    key: str,
+    *,
+    default: int,
+) -> int:
+    value = mapping.get(key, default)
+    if not isinstance(value, int) or isinstance(value, bool):
+        raise ValueError(f"Config key '{key}' must be an integer")
+    if value < 0:
+        raise ValueError(f"Config key '{key}' must be non-negative")
+    return value
+
+
+def _require_thread_budget_setting(
+    mapping: Mapping[str, Any],
+    key: str,
+    *,
+    default: ThreadBudgetSetting,
+) -> ThreadBudgetSetting:
+    value = mapping.get(key, default)
+    if isinstance(value, str) and value.strip().lower() == "auto":
+        return "auto"
+    if isinstance(value, int) and not isinstance(value, bool) and value > 0:
+        return value
+    raise ValueError(f"Config key '{key}' must be 'auto' or a positive integer")
 
 
 def _require_number(mapping: Mapping[str, Any], key: str) -> float:

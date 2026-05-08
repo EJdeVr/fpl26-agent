@@ -11,6 +11,8 @@ Keep a persistent Vivado process alive, load routed checkpoints, recover from fa
 - `current_design`
 - `read_xdc`
 - `write_xdc`
+- `set_param general.maxThreads`
+- `get_param general.maxThreads`
 - `get_files -of_objects [current_design]` as a useful inspection pattern from Tcl scripting flows
 
 ## Project use
@@ -29,6 +31,7 @@ Keep a persistent Vivado process alive, load routed checkpoints, recover from fa
 - UG894 warns that Vivado object handles do not stay valid across design reloads. Future wrappers should reacquire clocks, nets, cells, and timing paths after every `open_checkpoint` or major design reset.
 - Use Tcl `catch { ... } resultDict` around mutating sequences and log both the failing command and Vivado messages before reloading a clean checkpoint.
 - Machine-readable Tcl status rows must use fixed record names/fields and encoded values; raw paths or messages containing `$`, brackets, quotes, spaces, or backslashes must not be embedded inside double-quoted `puts` strings. Command arguments use conservative braced Tcl words and reject `{`, `}`, LF, and CR before script construction.
+- Thread budget setup is a session-start concern: apply `set_param general.maxThreads <N>` once after the Tcl shell is responsive, then query `get_param general.maxThreads` and log the accepted value before running implementation commands such as `phys_opt_design` or `route_design`.
 
 ## Good patterns
 - Baseline load: `open_checkpoint`
@@ -57,6 +60,8 @@ Keep a persistent Vivado process alive, load routed checkpoints, recover from fa
 - `close_design`
 - `catch`
 - `write_xdc`
+- `set_param general.maxThreads`
+- `get_param general.maxThreads`
 
 ## Sources
 - AMD UG835, `open_checkpoint`, `write_checkpoint`, `close_design`, `read_xdc`, `write_xdc`, `current_design`

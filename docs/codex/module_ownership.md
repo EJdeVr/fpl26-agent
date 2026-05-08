@@ -48,6 +48,7 @@ This is a pre-implementation ownership map. It defines what each layer is expect
 | Path | Owns | Key boundaries |
 |---|---|---|
 | `src/fpl26_agent/main.py` | CLI entry point and process start/exit contract | human/API-facing entry |
+| `src/fpl26_agent/resources.py` | deterministic single-run resource-plan resolution such as Vivado thread budget from config and OS-visible logical cores | config-to-tool-startup; no scheduler or process-affinity ownership |
 | `src/fpl26_agent/config.py` | loading and exposing config values, including P3 feature-extraction bounds/thresholds | YAML→Python contract |
 | `src/fpl26_agent/types.py` | shared enums/dataclasses mirrored by schemas and DTOs | Python↔schema, Python↔Java |
 | `src/fpl26_agent/controller.py` | top-level control loop, sequencing, stop decisions, and orchestration between tools; P4 owns the validation-noop path, while P5 dispatches implemented physopt and hybrid selective-reroute recipes through lifecycle, provenance, promotion gate, and cleanup | all major boundaries; highest-risk file |

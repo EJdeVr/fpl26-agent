@@ -17,6 +17,9 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(config.contest_clock, "clk_fpl26contest")
         self.assertEqual(config.paths.official_output_name, "official_output.dcp")
         self.assertEqual(config.paths.scratch_prefix, "scratch_")
+        self.assertEqual(config.resources.logical_cores, "auto")
+        self.assertEqual(config.resources.reserve_cores, 0)
+        self.assertEqual(config.vivado.max_threads, "auto")
         self.assertEqual(config.rw_worker.main_class, "com.fpl26.rw.RwWorkerServer")
         self.assertEqual(config.rw_worker.request_timeout_sec, 10)
         self.assertEqual(config.rw_worker.checkpoint_timeout_sec, 600)
@@ -52,6 +55,9 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(config.logging.level, "DEBUG")
         self.assertTrue(config.logging.json)
         self.assertEqual(config.vivado.startup_timeout_sec, 10)
+        self.assertEqual(config.resources.logical_cores, 8)
+        self.assertEqual(config.resources.reserve_cores, 1)
+        self.assertEqual(config.vivado.max_threads, 4)
         self.assertEqual(config.rw_worker.request_timeout_sec, 6)
         self.assertEqual(config.rw_worker.checkpoint_timeout_sec, 70)
         self.assertEqual(config.rw_worker.feature_timeout_sec, 8)
@@ -94,6 +100,14 @@ class ConfigTests(unittest.TestCase):
                 benchmark_id="fixture_bench",
                 benchmark_overrides_path=FIXTURES / "benchmark_overrides_invalid_type.yaml",
             )
+
+    def test_invalid_resource_config_rejects_bad_thread_setting(self) -> None:
+        with self.assertRaisesRegex(ValueError, "logical_cores"):
+            load_config(FIXTURES / "invalid_config_bad_resources.yaml")
+
+    def test_invalid_vivado_thread_config_is_rejected(self) -> None:
+        with self.assertRaisesRegex(ValueError, "max_threads"):
+            load_config(FIXTURES / "invalid_config_bad_vivado_threads.yaml")
 
     def test_invalid_config_rejects_missing_mapping(self) -> None:
         with self.assertRaisesRegex(ValueError, "paths"):

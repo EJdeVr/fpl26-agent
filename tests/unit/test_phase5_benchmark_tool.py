@@ -79,6 +79,27 @@ class Phase5BenchmarkToolTests(unittest.TestCase):
         self.assertEqual(classification.status, "succeeded")
         self.assertNotIn("unexpected_rw_reload_count:2 > 1", classification.failures)
 
+    def test_resource_plan_record_includes_vivado_actual_threads(self) -> None:
+        tool = _load_tool_module()
+        plan = tool.ResourcePlan(
+            logical_cores_source="auto",
+            visible_logical_cores=6,
+            reserve_cores=0,
+            usable_logical_cores=6,
+            vivado_max_threads_requested="auto",
+            vivado_max_threads_effective=6,
+        )
+
+        record = tool.resource_plan_record(
+            plan,
+            SimpleNamespace(thread_budget=SimpleNamespace(requested=6, actual=6)),
+        )
+
+        self.assertEqual(record["visible_logical_cores"], 6)
+        self.assertEqual(record["vivado_max_threads_requested"], "auto")
+        self.assertEqual(record["vivado_max_threads_effective"], 6)
+        self.assertEqual(record["vivado_max_threads_actual"], 6)
+
 
 def _candidate(tool, *, promoted: bool, rejection_reason: str | None = None) -> dict[str, object]:
     return {

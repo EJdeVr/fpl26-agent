@@ -32,6 +32,7 @@ from fpl26_agent.recipes.selective_reroute import (
     selective_reroute_attempt_action_params,
     selective_reroute_attempt_scope_digest,
 )
+from fpl26_agent.resources import ResourcePlan, resolve_resource_plan
 from fpl26_agent.sessions.rw_worker_client import RwWorkerClient
 from fpl26_agent.sessions.vivado_session import VivadoSession
 from fpl26_agent.types import CandidateResult, EquivalenceMode, FeatureSnapshot
@@ -118,11 +119,16 @@ class PlannedP5Action:
 SessionFactory = Callable[[], object]
 
 
-def build_vivado_session(config: AgentConfig) -> VivadoSession:
+def build_vivado_session(
+    config: AgentConfig,
+    resource_plan: ResourcePlan | None = None,
+) -> VivadoSession:
+    plan = resource_plan or resolve_resource_plan(config)
     return VivadoSession(
         executable=config.vivado.executable,
         command_timeout_sec=config.vivado.command_timeout_sec,
         startup_timeout_sec=config.vivado.startup_timeout_sec,
+        max_threads=plan.vivado_max_threads_effective,
         project_root=config.repo_root,
     )
 

@@ -184,6 +184,13 @@ Python controller
 - **Timeout/provenance coupling:** normalized physopt params include explicit `timeout_sec` from `configs/action_presets.yaml` estimated runtimes, including `physopt.explore=420`, plus `physopt_mode` and `path_group`, so the wrapper does not silently inherit the 300-second session default and provenance records the exact scoped option set.
 - **Common failure modes:** adding arbitrary Tcl options, admitting specialist clock/retime/replication behavior, writing official output outside `CheckpointManager`, skipping P5 physical-only certificate validation, or retrying the same failed action/scope key.
 
+### P5 single-run resource plan and Vivado thread-budget boundary
+- **Risk:** High
+- **Current surface:** `configs/default.yaml` exposes `resources.logical_cores`, `resources.reserve_cores`, and `vivado.max_threads`; `src/fpl26_agent/resources.py` resolves them into one deterministic `ResourcePlan`; `VivadoSession.start()` applies `set_param general.maxThreads <N>` once after the ready marker and records Vivado's accepted value.
+- **Explicitly absent:** multi-job benchmark execution, candidate parallelism, OS process affinity, RapidWright compute-thread pools, and per-physopt command thread options.
+- **Common failure modes:** treating `auto` as a Vivado-side default instead of optimizer-side resolution, failing to log Vivado's actual accepted thread count, silently oversubscribing explicit thread counts beyond visible cores, or widening the seam into scheduler/parallel-run behavior.
+- **Review trigger:** review recommended when changing config keys, startup Tcl, or benchmark resource artifact shape.
+
 ### P5 hybrid selective reroute planning, RW damage, Vivado repair boundary
 - **Risk:** High
 - **Current surface:** `recipes/selective_reroute.py`, `RWWorkerClient.localize_and_unroute_selective_reroute(...)`, Java `EditService.selectiveRerouteLocalizeUnroute(...)`, `VivadoSession.run_route_repair(...)`, `tcl/route_repair.tcl`, and `controller.run_phase5_control_loop(...)` implement the hybrid reroute path: Vivado timing evidence ranks a bounded branch candidate pool, RapidWright validates candidates against the actual routed DCP and selects the final route scope, RapidWright locally damages the physical route tree and writes the candidate DCP, Vivado reloads that candidate and performs bounded repair, then the existing fast gate, contest-clock Fmax, P5 recipe certificate, and promotion gate decide acceptance.
