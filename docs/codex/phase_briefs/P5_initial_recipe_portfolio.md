@@ -18,6 +18,15 @@ P5 seam 1 and seam 2 were implemented before the intermediary P5.5 checkpoint-li
 - Promotion must go through `CheckpointLifecycle.promote_saved_candidate(...)` or `CheckpointManager.promote(...)`, never direct recipe/session mutation of `official_output.dcp`.
 - Rejection cleanup reloads dirty/stale required engines according to lifecycle proof; it does not unconditionally reload both engines from official unless using the path-based fallback.
 
+## Post-Implementation Update - 2026-05-08
+This brief is historical where it requires `EXACT_LOGICAL_HASH` for every P5 recipe or describes selective reroute as Vivado-side route mutation. The current Phase 5 implementation is:
+
+- P5 physical-only actions declare `RECIPE_CERTIFICATE` through `P5_PHYSICAL_ONLY_EQUIVALENCE`; the promotion gate validates the recipe-provenance certificate independently before promotion.
+- The semantic EDIF logical fingerprint remains available for `EXACT_LOGICAL_HASH` users and fallback/audit paths. It canonicalizes EDIF semantically, including bus representation, property ordering, and interface port declarations/directions.
+- P5 physopt certificates validate only the whitelisted scoped Vivado command lines: `-routing_opt -path_groups <contest_group>` and `-placement_opt -routing_opt -path_groups <contest_group>`.
+- P5 reroute certificates validate RW route damage, net-only Vivado repair, matching net scope, and immediate `report_route_status` route-clean evidence.
+- Selective reroute now sends a bounded ranked branch candidate pool to RapidWright. RapidWright validates the actual routed DCP, skips site-local/control/duplicate/invalid candidates, selects up to `max_branches`, and reports `candidate_scope` rejection counts plus selected branch evidence.
+
 ---
 
 ## Phase Objective
@@ -27,7 +36,7 @@ The end state should be:
 
 - `physopt.runtime` and `physopt.explore` executable through bounded Tcl/Python wrappers.
 - `reroute.hot_branch` and `reroute.shared_subpath` executable through bounded scope planning and Vivado route repair.
-- Every Phase 5 recipe declares `EXACT_LOGICAL_HASH` and is rejected if the logical EDIF hash changes.
+- Every Phase 5 recipe declares `RECIPE_CERTIFICATE`; the certificate must prove the attempted mutation stayed inside the physical-only P5 surface. Exact semantic EDIF hashing remains a slower fallback or audit path when explicitly requested.
 - Candidate execution uses the P5.5 lifecycle working-best/candidate flow when lifecycle proof is available, validates through Vivado, and promotes only through the promotion gate plus checkpoint lifecycle/manager primitives.
 - Recipe parameters and thresholds live in `configs/action_presets.yaml` or typed config, not hidden code.
 
@@ -66,17 +75,17 @@ Timing gain is desired, but Phase 5 is not complete merely because a command ran
 ---
 
 ## Uncertainty And Conservative Resolution
-- The source PDFs describe selective reroute and sometimes mention RapidWright selective unroute support. The current stable repo surface does not expose Java edit methods for this. Resolve P5 as a Vivado-side bounded route recipe using fresh contest-path evidence and `route_design` net/pin scope. If a Java unroute/edit surface becomes necessary, stop and split; that is not an implicit P5 expansion.
+- The source PDFs describe selective reroute and sometimes mention RapidWright selective unroute support. This brief originally resolved P5 as a Vivado-side bounded route recipe. That decision was superseded: current P5 uses bounded RapidWright branch/subtree route damage followed by bounded Vivado net repair.
 - Local API refs mention `route_design -nets` and `-preserve`; official UG835 also documents `route_design -unroute` with `-nets` or `-pins`. If implementation relies on `-unroute`, update the Vivado API ref in the implementation seam, because this brief-only task cannot edit API refs.
 - Since `FeatureSnapshot` lacks exact route scope names, selective reroute may query fresh `ContestCriticalPath` objects through `VivadoSession.query_contest_clock_and_critical_paths(...)` before planning. Do not broaden `FeatureSnapshot` schema unless this narrow approach cannot work.
-- If either `physopt.runtime` or `physopt.explore` changes logical EDIF on real DCPs, reject the candidate and block or narrow that preset. Do not convert it to certificate equivalence in P5.
+- If either `physopt.runtime` or `physopt.explore` broadens beyond the whitelisted physical-only command lines, reject the candidate and block or narrow that preset. Do not use the P5 physical-only certificate to bless arbitrary phys_opt topology changes.
 
 ---
 
 ## Phase Boundary
 ### Include
 - Recipe base interface and recipe result/provenance objects internal to Python.
-- Versioned recipe provenance artifacts for P5 physical-only attempts. This is scope/provenance evidence, not P6 recipe-certificate equivalence.
+- Versioned recipe provenance artifacts for P5 physical-only attempts. For current P5 these artifacts are also the validated physical-only recipe certificates; they are not P6 topology-changing certificates.
 - Vivado post-route physopt wrappers for `physopt.runtime` and `physopt.explore`.
 - Selective reroute wrappers for `reroute.hot_branch` and `reroute.shared_subpath`.
 - Bounded Tcl preset files for physopt and route operations.
@@ -159,7 +168,7 @@ Each recipe returns explicit outputs:
 
 - mutated scratch checkpoint path, or a fail-closed recipe failure before promotion,
 - exact action params actually used,
-- declared equivalence mode, always `EXACT_LOGICAL_HASH` in P5,
+- declared equivalence mode, currently `RECIPE_CERTIFICATE` for P5 physical-only recipes,
 - recipe provenance object plus append-only artifact path,
 - optional reject-only fast-gate evidence if freshly produced,
 - stable reason code on recipe failure.
@@ -193,7 +202,7 @@ The provenance artifact must include at least:
 - a stable scope digest suitable for in-run no-repeat guards,
 - stable failure reason code when planning or mutation fails.
 
-The artifact must not include raw timing reports, unbounded Tcl text, or topology-equivalence certificate semantics. P6 owns certificate shape and certificate validation.
+The artifact must not include raw timing reports, unbounded Tcl text, or topology-changing equivalence certificate semantics. Current P5 uses the same provenance artifact as a physical-only certificate; P6 still owns replicated-cone and other topology-changing certificate shapes.
 
 ### Tcl Preset Contract
 Tcl files expose named procedures, not arbitrary command pass-through.
@@ -213,7 +222,7 @@ Only these actions may become executable in P5:
 - `reroute.hot_branch`
 - `reroute.shared_subpath`
 
-They must declare `EXACT_LOGICAL_HASH`. Future actions may remain visible for ranking tests, but must stay non-executable with explicit block reasons. `clockopt.once` remains blocked until P10.
+They must declare `RECIPE_CERTIFICATE` in the current catalog. Future actions may remain visible for ranking tests, but must stay non-executable with explicit block reasons. `clockopt.once` remains blocked until P10.
 
 P5 must introduce an explicit non-scaffold executable recipe state, for example `IMPLEMENTED`, or an equivalently clear recipe-available state in the action catalog. Do not mark real P5 recipes as `P4_SCAFFOLD`.
 
@@ -250,7 +259,7 @@ P5 must reuse Phase 4 gate semantics:
 - No recipe bypasses hold, pulse-width, route-status, contest-clock gain, or equivalence checks.
 - Rejected candidates restore through lifecycle dirty/stale cleanup or path-based `CheckpointManager.rollback(...)`, and delete scratch/candidate files only after cleanup succeeds.
 - Promotion occurs only through `CheckpointLifecycle.promote_saved_candidate(...)` or path-based `CheckpointManager.promote(...)`.
-- Physical-only equivalence uses the existing exact logical EDIF hash method.
+- Physical-only P5 equivalence uses a validated recipe certificate. Exact semantic EDIF hashing is still available for actions or fallback paths that explicitly request `EXACT_LOGICAL_HASH`.
 
 ---
 
@@ -269,7 +278,7 @@ Rules:
 - Use an explicit timeout from action params or typed config. `physopt.explore` must not inherit the current 300-second default Vivado command timeout while its configured estimated runtime is longer.
 - Do not use `-retime`, `-force_replication_on_nets`, clock optimization, or clock/tightened-clock flows in P5.
 - Any additional physopt option must be named in config/action presets and justified as physical-only before admission.
-- If exact logical hash changes, reject and block/narrow the offending preset instead of weakening equivalence.
+- If the physical-only certificate cannot validate the scoped command line, reject and block/narrow the offending preset instead of weakening equivalence. If the semantic exact-hash fallback is used and detects a logical change, reject.
 
 ### Selective Reroute
 Historical note: this subsection predates the hybrid RW-local-damage implementation. Current selective reroute uses `max_branches`/`max_subpaths`, `damage_mode`, and `repair_mode`; Vivado `route_mode` and `max_nets` wording below is retained only as original planning context and is superseded by the current interface inventory.
@@ -382,7 +391,7 @@ Acceptance checks:
 - recipe output records exact directive/options used
 - recipe provenance artifact is written and schema-valid for every mutated candidate
 - recipe wrapper uses an explicit timeout that can cover the configured action runtime
-- logical hash equivalence is required before promotion
+- recipe-certificate equivalence is required before promotion
 - rejection restores dirty/stale required engines and keeps path-based official reload fallback available
 
 Tests:
@@ -396,7 +405,7 @@ Tests:
 Stop conditions:
 
 - Vivado option support cannot be verified
-- physopt changes logical hash on representative DCPs
+- physopt certificate evidence cannot prove the whitelisted physical-only command line on representative DCPs
 - hold or pulse-width failures are ignored instead of rejected
 - controller begins implementing recipe logic inline
 
@@ -488,7 +497,7 @@ Acceptance checks:
 - at least one selective reroute action executes end-to-end with fake sessions
 - bounded real-tool smoke is attempted or a documented tool blocker is recorded
 - route/hold/pulse failures reject and roll back
-- exact logical hash is unchanged for promoted candidates
+- P5 physical-only certificate validates for promoted candidates; if exact semantic hashing is used as an audit/fallback, the logical fingerprint must match
 - rejected scratch cleanup remains deterministic
 - repeated failed scoped attempts are suppressed by `(action_id, params, scope_digest)`, not action ID alone
 
@@ -503,7 +512,7 @@ Stop conditions:
 
 - selective route scope expands beyond configured limits
 - unrelated routing is intentionally disturbed without explicit approval
-- exact logical hash changes
+- P5 physical-only certificate validation fails, or exact semantic logical hash changes when that fallback/audit path is used
 - cleanup/reload failure is swallowed
 
 ### Seam 5 - Phase verification and handoff
@@ -579,8 +588,8 @@ Stop conditions:
 ### Golden And Negative
 - schema-valid `CandidateResult` examples for rejected and promoted P5 physical-only candidates
 - schema-valid `recipe_provenance` examples for physopt and selective reroute attempts
-- exact logical hash unchanged for physical-only cheap recipes
-- logical hash mismatch blocks promotion
+- P5 physical-only certificates validate for cheap physical recipes
+- certificate failure, malformed proof, or semantic logical-hash mismatch blocks promotion
 - unresolved reroute net/pin scope fails before mutation
 - unsupported Tcl preset or directive fails closed
 
@@ -598,9 +607,9 @@ Phase 5 is complete when:
 - `tcl/physopt_presets.tcl` and `tcl/route_presets.tcl` expose bounded, parseable procedures.
 - Exactly the four P5 action IDs can be executable; future actions remain blocked.
 - Recipe parameters and route/physopt directives are config or action-preset driven.
-- At least one physopt recipe and one selective reroute recipe can run through candidate mutation, save, fast gate, promotion gate, exact-hash equivalence, and promote/rollback.
+- At least one physopt recipe and one selective reroute recipe can run through candidate mutation, save, fast gate, promotion gate, recipe-certificate equivalence, and promote/rollback.
 - Rejections leave required engines clean on the current best generation and clean rejected scratch/candidate files when rollback succeeds.
-- Candidate/regression/equivalence artifacts are joinable with recipe provenance artifacts that explain action params, recipe scope, gate verdicts, and equivalence evidence.
+- Candidate/regression/equivalence artifacts are joinable with recipe provenance artifacts that explain action params, recipe scope, gate verdicts, and certificate/equivalence evidence.
 - No online LLM, bandit/history policy, topology-changing recipe, detour movement, specialist wrapper, pblock, tightened-clock, or clock optimization behavior is introduced.
 
 ---
@@ -632,15 +641,15 @@ Separate QA becomes necessary if any of those risks touch schema, Java, promotio
 Stop and re-plan instead of widening scope when:
 
 - a recipe needs topology-changing equivalence
-- `RECIPE_CERTIFICATE` would need to pass
+- a P5 physical-only certificate cannot independently validate the mutation surface
 - selective reroute needs Java edit service changes
 - Vivado cannot verify the requested physopt or route command semantics
 - a route scope cannot be bounded by config/action preset limits
-- a recipe changes the logical EDIF hash
+- a recipe changes the semantic logical EDIF hash when exact-hash fallback/audit is used
 - rejected scratch cleanup or engine reload becomes ambiguous
 - controller changes break P4 placeholder-loop compatibility
 - P5 executable status cannot be added without weakening P4 no-op isolation
-- provenance requires P6 recipe-certificate semantics or P8 history enrichment
+- provenance requires P6 topology-changing certificate semantics or P8 history enrichment
 - action selection starts using persistent history, bandit rewards, benchmark overrides, or LLM arbitration
 - implementation requires P6, P7, P8, P9, or P10 files
 

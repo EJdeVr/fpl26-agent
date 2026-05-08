@@ -14,6 +14,8 @@ Phase 4 should turn the P1-P3 infrastructure into a guarded candidate pipeline:
 
 The main risk in this phase is accepting an invalid candidate, not failing to improve timing.
 
+Post-P5 note: this brief remains authoritative for Phase 4 behavior. Later P5 work implemented physical-only recipe-certificate validation for the four P5 physopt/reroute recipes and upgraded exact logical hashing to semantic EDIF canonicalization. P6 still owns topology-changing certificate semantics.
+
 ---
 
 ## Phase Objective

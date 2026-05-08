@@ -1,6 +1,6 @@
 # P5 seam 3 selective reroute scope planning and route Tcl contract
 
-Historical note: this handoff predates the hybrid RW-local-damage implementation and the removal of `run_route_preset(...)`/`max_nets`/Vivado unroute surfaces. Use `P5_selective_reroute_hybrid_reimplementation_QA_fixes_2026-05-05.md` and `interface_inventory.md` for the current reroute contract.
+Historical note: this handoff predates the hybrid RW-local-damage implementation, P5 physical-only recipe certificates, RW-side candidate-pool validation, and the removal of `run_route_preset(...)`/`max_nets`/Vivado unroute surfaces. Use `P5_selective_reroute_hybrid_reimplementation_QA_fixes_2026-05-05.md`, `P5_post_signoff_equivalence_reroute_scope_docs_2026-05-08.md`, and `interface_inventory.md` for the current reroute contract.
 
 ## Scope completed
 - Added `src/fpl26_agent/recipes/selective_reroute.py` with bounded planning for `reroute.hot_branch` and `reroute.shared_subpath`.
@@ -54,4 +54,4 @@ Historical note: this handoff predates the hybrid RW-local-damage implementation
 - Reroute actions must remain non-executable until seam 4 adds lifecycle-aware mutation, saved-candidate evidence, promotion-gate validation, rollback cleanup, exact logical hash, and no-repeat suppression.
 
 ## Next smallest task
-- P5 seam 4: integrate `SelectiveReroutePlan` into the P5 lifecycle/controller path, execute selected-scope route repair, persist recipe provenance, and route candidates through the existing promotion gate with exact logical hash and lifecycle cleanup.
+- Historical next step at this seam: integrate `SelectiveReroutePlan` into the P5 lifecycle/controller path, execute selected-scope route repair, persist recipe provenance, and route candidates through the promotion gate. Current P5 uses hybrid RW damage, Vivado repair, recipe-certificate equivalence, and lifecycle cleanup.

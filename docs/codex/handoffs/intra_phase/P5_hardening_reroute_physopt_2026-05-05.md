@@ -2,7 +2,7 @@
 
 Date: 2026-05-05
 
-Historical note: this handoff describes the pre-hybrid hardening state. It is superseded for selective reroute by `P5_selective_reroute_hybrid_reimplementation_QA_fixes_2026-05-05.md`; do not use the Vivado `route_design -unroute` bullets below as the current implementation contract.
+Historical note: this handoff describes the pre-hybrid hardening state. It is superseded for selective reroute by `P5_selective_reroute_hybrid_reimplementation_QA_fixes_2026-05-05.md` and for equivalence by `P5_post_signoff_equivalence_reroute_scope_docs_2026-05-08.md`; do not use the Vivado `route_design -unroute` bullets below or the "no certificate validation" statement as the current implementation contract.
 
 ## Scope Completed
 - Hardened `reroute.hot_branch` from whole-net-first planning to branch/pin-first planning using structured Vivado contest-path evidence: net name, source pin, sink pin, path index, branch index, slack, delay fields, route signatures, and available checkpoint identity.

@@ -2,6 +2,8 @@
 
 Date: 2026-05-07
 
+Postscript 2026-05-08: this handoff predates P5 physical-only recipe-certificate equivalence and RW-side final candidate-pool validation. The route repair default and control-scope guard remain current; mentions of later exact logical-hash rejection are historical because current P5 reroute promotion uses validated `RECIPE_CERTIFICATE`.
+
 ## Scope
 - Changed selective reroute `repair_mode:auto` back to one-net-at-a-time `targeted_nets_delay`.
 - Kept `targeted_nets_auto_delay` as an explicit action parameter only; Python maps that request to RW net damage and then asks Vivado for the opt-in auto-delay repair.
@@ -31,7 +33,7 @@ Date: 2026-05-07
   - Both reroute actions reached Vivado repair with `targeted_nets_delay`.
   - Both route-repair calls reported `status=succeeded`.
   - Both candidates had `fast_gate.route_ok=true`, `hold_ok=true`, and `pulse_width_ok=true`.
-  - Both candidates were later rejected by exact logical hash equivalence, not by route cleanliness.
+  - At the time of this handoff, both candidates were later rejected by exact logical hash equivalence, not by route cleanliness. Current P5 reroute uses validated physical-only recipe certificates on the promotion hot path.
 
 ## Notes
 - This does not add retry loops or additional candidate variants.

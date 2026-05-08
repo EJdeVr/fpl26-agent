@@ -1,6 +1,8 @@
 # P4 phase exit signoff
 
-Updated: 2026-05-04
+Updated: 2026-05-08
+
+Post-P5 note: this P4 signoff remains accurate for Phase 4 behavior. Its P5 handoff note about physical-only recipes using `EXACT_LOGICAL_HASH` was later superseded by P5 physical-only recipe certificates and semantic EDIF exact-hash fallback.
 
 ## Current Phase 4 State
 - Phase 4 now has the first complete deterministic candidate loop through `controller.run_phase4_control_loop(...)`.
@@ -61,7 +63,7 @@ Updated: 2026-05-04
 - Real Vivado EDIF export determinism remains opt-in evidence rather than always-on CI because Vivado availability is environment-dependent.
 - Candidate schema could be tightened later to require an equivalence artifact whenever `equivalence_required=true` and `equivalence_ok=true`, including rejected post-equivalence rows. This is a bounded hardening opportunity, not a Phase 4 merge blocker.
 - P5 must preserve the P4 placeholder path while adding real recipe execution. P5 should refresh feature state after promoted real candidates and should avoid suppressing future failed attempts by action ID alone.
-- P5 must continue to use `EXACT_LOGICAL_HASH` for physical-only recipes and must not make `RECIPE_CERTIFICATE` pass before its owning topology-changing phase.
+- Historical P5 handoff note: at P4 exit, P5 was expected to use `EXACT_LOGICAL_HASH` for physical-only recipes. Current P5 instead validates physical-only `RECIPE_CERTIFICATE` payloads for its four implemented recipes; P6 still owns topology-changing certificate semantics.
 
 ## Remaining Checkpoint
 - Phase 4 is safe to treat as signed off for transition into Phase 5, subject to normal human review of this signoff and the committed cleanup that keeps generated Phase 4 outputs out of git.

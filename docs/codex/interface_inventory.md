@@ -236,7 +236,7 @@ P3 classifier calibration update:
 
 ### P5 seam 1 recipe interface and executable-status contract
 - `src/fpl26_agent/recipes/base.py` introduces an internal, schema-versioned recipe interface: `RecipeExecutionRequest`, `RecipeExecutionResult`, `RecipeProvenance`, `RecipeMutationStatus`, `RecipeScopeKind`, and `stable_scope_digest(...)`.
-- P5 recipe base objects are physical-only by default and reject any equivalence mode other than `EXACT_LOGICAL_HASH`. This is provenance/result shape only; no artifact schema, Tcl wrapper, controller dispatch, or recipe execution path is introduced in seam 1.
+- P5 recipe base objects are physical-only by default and now require `RECIPE_CERTIFICATE` through `P5_PHYSICAL_ONLY_EQUIVALENCE`. This is still a P5 physical-only proof surface, not a P6 topology-changing certificate.
 - `ImplementationStatus` now has an explicit `IMPLEMENTED` value for real recipe seams. `P4_SCAFFOLD` remains reserved for `scaffold_only=true` entries such as `p4.validation_noop`; a real action marked `P4_SCAFFOLD` is blocked with `p4_scaffold_status_reserved`.
 - The default catalog marks `physopt.runtime`, `physopt.explore`, `reroute.hot_branch`, and `reroute.shared_subpath` as implemented at `current_phase=5`. Future action families remain non-executable until their owning phases.
 - `clockopt.once` remains blocked before P10 regardless of feature relevance or implementation metadata.
@@ -254,16 +254,17 @@ P3 classifier calibration update:
 - `reroute.hot_branch` selects branch evidence for RW route-tree localization; it no longer emits Vivado pin/net strings as the mutation primitive.
 - `reroute.shared_subpath` requires repeated physical evidence such as repeated selected sink pins. Repeated net name alone is not enough. If repeated net evidence looks like high-fanout separable sink clusters, P5 records a later P6 replication candidate and skips mutation.
 - Plans are bounded by capped `max_branches`; `reroute.shared_subpath` is also bounded by capped `max_subpaths`. Production caps are `max_branches <= 2`, `max_subpaths <= 16`, `max_paths_scanned <= 20`, and `max_candidate_branches <= 512`.
-- Empty, unresolved, static/clock, site-local-only, and weak-hold-margin scopes fail before mutation in Python. RW localization returns stable rejection reasons for unresolved, ambiguous, fixed-route, static/clock, site-local, and route-localization failures after inspecting the actual routed design.
+- Python planning ranks and prunes a bounded candidate pool; it does not decide the final physical reroute scope. RapidWright validates candidates against the loaded routed DCP, skips invalid/site-local/control/duplicate/no-PIP branches, and selects the final branch subset up to `max_branches`.
+- Empty, unresolved, static/clock, site-local-only, and weak-hold-margin scopes fail before mutation in Python when cheap evidence is sufficient. RW localization returns stable rejection reasons for unresolved, ambiguous, fixed-route, static/clock, site-local, control-fanout, duplicate, and route-localization failures after inspecting the actual routed design.
 - The RW request must include the lifecycle-proven `source_checkpoint_identity`. Java validates loaded path, byte count, and SHA-256 before branch resolution or route mutation and returns `rapidwright_checkpoint_identity_mismatch` on stale/wrong worker state. Python validates that the returned `candidate_dcp_path` is the requested scratch path and that `candidate_checkpoint_identity` matches the file bytes before Vivado opens the candidate.
-- `SelectiveReroutePlan.scope_data()` records damage mode, repair mode, timeout, branch limits, source contest-path indexes, `branch_indexes`, selected branch evidence, route signatures, source checkpoint identity where available, reason tags, timing-evidence names, and optional RW localization/damage details. `scope_digest()` uses the existing `recipe-scope-sha256:<sha256>` format and is suitable for same-run no-repeat guards, but it is not proof of legality or equivalence.
+- `SelectiveReroutePlan.scope_data()` records damage mode, repair mode, timeout, branch limits, source contest-path indexes, `branch_indexes`, selected branch evidence, route signatures, source checkpoint identity where available, reason tags, timing-evidence names, optional RW localization/damage details, and RW `candidate_scope` evidence when present. After a successful RW mutation, selected branch evidence comes from RW's final selected subset rather than the full candidate pool. `scope_digest()` uses the existing `recipe-scope-sha256:<sha256>` format and is suitable for same-run no-repeat guards, but it is not proof of legality or equivalence by itself.
 - `schemas/recipe_provenance.schema.json` conditionally requires `scope_kind=selective_reroute` and reroute evidence fields for `reroute.hot_branch` and `reroute.shared_subpath`. Mutated reroute provenance must include non-empty source path indexes, branch indexes, branch evidence, route signatures, reason tags, timing-evidence net/sink names, and RW localization/damage details. Failed planning provenance may carry empty scope/source arrays with a stable failure reason; failed tool provenance with a valid plan preserves the real planned evidence.
 - `controller.run_phase5_control_loop(...)` executes implemented P5 physical recipes, loads a run-local `working_best_0.dcp` once through `CheckpointLifecycle`, runs physopt on the current loaded Vivado best, and runs selective reroute through RW damage plus Vivado candidate repair. Unsupported executable entries still fail closed as a defensive guard.
 - P5.5 rejection/provenance/pre-gate cleanup restores only dirty/stale lifecycle engines and discards the saved candidate. Hybrid reroute marks both Vivado and RW dirty; rejection reloads both from working best, while promotion immediately mirrors the repaired candidate to `official_output.dcp` and reloads RW from official.
 - Failed physopt attempts are suppressed by `(action_id, normalized_params, scope_digest)` in the same run so a failed `physopt.runtime` does not block a different `physopt.explore` preset.
 
 ### P5 seam 4 selective reroute execution contract
-- `reroute.hot_branch` and `reroute.shared_subpath` are `ImplementationStatus.IMPLEMENTED` catalog entries at phase 5 and still require `EXACT_LOGICAL_HASH`.
+- `reroute.hot_branch` and `reroute.shared_subpath` are `ImplementationStatus.IMPLEMENTED` catalog entries at phase 5 and require `RECIPE_CERTIFICATE`.
 - `SelectiveRerouteRecipe.execute(...)` plans from fresh `ContestCriticalPath` evidence, calls `RWWorkerClient.localize_and_unroute_selective_reroute(...)`, opens the RW-written candidate in Vivado, maps the worker-provided net repair scope to the chosen Vivado repair mode, calls `VivadoSession.run_route_repair(...)`, saves the repaired candidate only after the Tcl helper reports success, and returns schema-backed `RecipeProvenance`.
 - `controller.run_phase5_control_loop(...)` can dispatch either physopt or selective-reroute recipes through the P5.5 lifecycle path. Reroute is treated as a hybrid mutation: RW becomes current on the damaged candidate it wrote, Vivado explicitly opens and repairs that candidate, RW is stale after Vivado repair until lifecycle restore or promotion reload, and promotion goes through `run_promotion_gate(...)` plus lifecycle promotion.
 - Same-run failed-attempt suppression is keyed by `(action_id, normalized_params, scope_digest)`. For reroute, `scope_digest` includes the planned route scope, so a failed `reroute.hot_branch` on one bounded scope does not block a later distinct scope or parameterization for the same action ID.
@@ -393,8 +394,8 @@ These shells are for checkpoint persistence and service stability only. They do 
 - `tcl/route_repair.tcl` exposes `fpl26_route_repair repair_mode net_names pin_names`.
 - The only accepted repair modes are `targeted_nets_auto_delay` and `targeted_nets_delay`. RapidWright owns initial route damage; this helper never runs `route_design -unroute`.
 - The helper uses glob-escaped `get_nets -quiet`, `get_pins -quiet`, and exact `get_property NAME <object>` equality against the supplied string. Empty, duplicate, unresolved exact-name, ambiguous exact-name, invalid repair mode, and invalid mode-specific scope inputs emit `FPL26_ROUTE_REPAIR_ERROR`.
-- `targeted_nets_auto_delay` runs one bounded `route_design -nets $resolved_nets -auto_delay` command and then immediately checks whole-design route cleanliness with `report_route_status -boolean_check`; `targeted_nets_delay` runs `route_design -nets $one_net -delay` one net at a time and performs the same clean-route check.
-- `targeted_nets_delay` runs `route_design -nets $one_net -delay` one net at a time; timing-driven `-delay` nets are not batched. The same immediate route-clean check applies after the repair command(s).
+- `targeted_nets_auto_delay` runs one bounded `route_design -nets $resolved_nets -auto_delay` command and then immediately checks whole-design route cleanliness with `report_route_status -boolean_check`.
+- `targeted_nets_delay` runs `route_design -nets $one_net -delay` one net at a time; `-delay` nets are not batched. The same immediate route-clean check applies after the repair command(s).
 - `VivadoSession.run_route_repair(...)` sources only `route_repair.tcl`, passes Tcl-list encoded net/pin names, requires an explicit timeout, raises on `FPL26_ROUTE_REPAIR_ERROR`, and requires a bounded `FPL26_ROUTE_REPAIR schema_version=1 status=ok ...` success record.
 - `VivadoSession.run_physopt_preset(preset_name, physopt_mode, path_group, timeout_sec)` sources the helper, requires a success record, raises on error or missing success, and always passes an explicit timeout from the normalized action params.
 - `PhysoptPortfolioRecipe` saves the optimized scratch through `VivadoSession.save_checkpoint(...)`, which persists with `write_checkpoint -force <scratch.dcp>`. In path-based fallback, the promotion gate opens that candidate scratch before validation. In the P5.5 lifecycle-proven path, the lifecycle records the saved current Vivado candidate and the gate skips the reopen only when proof is valid.
@@ -503,10 +504,11 @@ P3 seam 2 admitted feature method:
 - `GeometryService` exposes analysis-only geometry/congestion support data, not site ranking or edit planning. Its P3 QA-hardened spread, clock-region span, hard-block crossing, CLB/Slice site headroom, congestion, and route-fragility values come from selected critical-branch tile/PIP evidence and real fabric/site resources in the critical-path region, using the same official contest repo mechanics documented for `analyze_critical_path_spread`, `analyze_fabric_for_pblock`, `get_tile_info`, and `search_sites`. Spread is measured as per-path critical bounding-box span rather than max sequential cell-to-cell distance; `critical_region_clb_site_headroom` counts available and occupied SLICE-like sites in the critical region expanded by `site_headroom_margin_tiles`; hard-block crossing is a bounded selected-branch DSP/BRAM/URAM hard-block-column and clear interface-route crossing severity that still excludes endpoints and IO-only columns; congestion is a route-pressure proxy from branch tile/PIP reuse, branch sharing, local thin-route pressure, hard-block column pressure, and a minor occupancy-density component; route fragility combines detour, route pressure, alternate-routing richness only for inter-site routed branches, hard-block crossing, clock-region span, and fanout/shared critical pressure. Headroom is not Vivado legal-placement proof and CLB headroom does not represent DSP/BRAM/URAM move freedom.
 
 P5 selective-reroute edit method:
-- `selective_reroute_localize_unroute` takes `candidate_dcp_path`, `action_id`, `damage_mode`, `repair_mode`, `branch_evidence`, and `source_checkpoint_identity`.
+- `selective_reroute_localize_unroute` takes `candidate_dcp_path`, `action_id`, `damage_mode`, `repair_mode`, `branch_evidence`, `max_branches`, and `source_checkpoint_identity`. `branch_evidence` is a bounded ranked candidate pool; Java owns final physical validation and selection.
 - `source_checkpoint_identity` is required for normal controller calls and must contain `path`, `byte_count`, and `sha256`. Java calls `DcpStore.requireCurrentForIdentity(...)` before resolving branches or calling RapidWright unroute APIs; mismatches return `status:error`, `rejection_reason: rapidwright_checkpoint_identity_mismatch`, and a diagnostic message.
-- On success, Java returns `candidate_dcp_path`, `resolved_scope`, `disturbed_route`, `repair_scope`, `selected_branch_evidence`, `source_checkpoint_identity`, and `candidate_checkpoint_identity`. Python rejects any candidate path other than the requested scratch path and fingerprints the returned candidate before Vivado opens it.
-- A zero-disturbance route scope returns `site_local_reroute_scope` and does not create a candidate DCP when RapidWright can detect zero removed PIPs before writing.
+- On success, Java returns `candidate_dcp_path`, `resolved_scope`, `disturbed_route`, `repair_scope`, `selected_branch_evidence`, `candidate_scope`, `source_checkpoint_identity`, and `candidate_checkpoint_identity`. Python rejects any candidate path other than the requested scratch path, requires non-empty `selected_branch_evidence`, and fingerprints the returned candidate before Vivado opens it.
+- `candidate_scope` records `candidate_count`, `selected_branch_count`, `selected_route_signatures`, and `rejected_counts_by_reason`.
+- A zero-disturbance or no-reroutable-branch route scope returns a stable no-scope reason such as `site_local_reroute_scope` and does not create a candidate DCP when RapidWright can detect zero removed PIPs before writing.
 
 P3 QA hardening:
 - `features/snapshot.py` is the final Python assembly boundary for Phase 3. It combines authoritative Vivado contest metrics, fast-gate hold margin, validated RW worker support data, and deterministic pathology classification.
@@ -556,13 +558,15 @@ P3 QA hardening:
 ## 8. Equivalence contract
 ### Owners
 - `src/fpl26_agent/validation/equivalence.py`
+- `src/fpl26_agent/validation/edif_semantics.py`
+- `src/fpl26_agent/validation/recipe_certificates.py`
 - `schemas/equivalence_result.schema.json`
 - `schemas/candidate_result.schema.json`
-- recipe-local certificate producers for topology-changing actions
+- recipe-local certificate producers for physical-only and topology-changing actions
 
 ### Stable equivalence modes
-- `EXACT_LOGICAL_HASH` for physical-only actions
-- `RECIPE_CERTIFICATE` for topology-changing but intent-preserving actions
+- `EXACT_LOGICAL_HASH` for exact logical-netlist comparison when a recipe has no stronger local certificate or when an audit/fallback path requests it.
+- `RECIPE_CERTIFICATE` for recipe-local proofs. Current P5 uses this for physical-only physopt/reroute certificates; P6+ topology-changing certificates remain a separate shape.
 
 ### Concrete CandidateResult equivalence fields
 - `equivalence_required`
@@ -577,20 +581,20 @@ P3 QA hardening:
 - Schema mirror: `schemas/equivalence_result.schema.json`
 - Schema version: `1`
 - Required serialized fields: `candidate_id`, `iteration`, `action_id`, `required`, `mode`, `ok`, `outcome`, `artifact_path`, `failure_reason_code`, `before_logical_fingerprint`, `after_logical_fingerprint`, `certificate_path`, and `certificate_validation_status`.
-- P4 reason-code taxonomy is stable and schema-enforced: `not_required`, `logical_hash_match`, `logical_hash_mismatch`, `logical_fingerprint_failed`, `missing_certificate`, `malformed_certificate`, `unsupported_certificate_mode`, and `unsupported_equivalence_mode`.
-- Exact-hash mode uses the before/after logical fingerprint fields; certificate mode records certificate path and validation status even though full certificate validation remains P6-owned.
+- Reason-code taxonomy is stable and schema-enforced: `not_required`, `logical_hash_match`, `logical_hash_mismatch`, `logical_fingerprint_failed`, `recipe_certificate_match`, `recipe_certificate_invalid`, `missing_certificate`, `malformed_certificate`, `unsupported_certificate_mode`, and `unsupported_equivalence_mode`.
+- Exact-hash mode uses the before/after logical fingerprint fields. Certificate mode records certificate path and validation status; P5 physical-only certificate validation is implemented, while P6 topology-changing certificate semantics remain phase-owned.
 - Schema hardening: `mode=EXACT_LOGICAL_HASH` with `ok=true` requires non-null `artifact_path`, `before_logical_fingerprint`, and `after_logical_fingerprint`.
-- Schema consistency hardening: `ok=true/false` requires `outcome=PASS/FAIL` respectively; `required=false` requires `mode=NOT_RUN`, `ok=null`, `outcome=NOT_RUN`, and `failure_reason_code=not_required`; `mode=RECIPE_CERTIFICATE` cannot have `ok=true` in P4.
+- Schema consistency hardening: `ok=true/false` requires `outcome=PASS/FAIL` respectively; `required=false` requires `mode=NOT_RUN`, `ok=null`, `outcome=NOT_RUN`, and `failure_reason_code=not_required`. In P4, `mode=RECIPE_CERTIFICATE` remains fail-closed; in P5, supported physical-only certificates may pass.
 
 ### P4 seam 2 logical fingerprint method
 - Owner: `src/fpl26_agent/validation/equivalence.py`
 - Vivado wrapper: `VivadoSession.write_logical_edif(checkpoint_path, edif_path)`
 - Current-design wrapper available for P5.5+: `VivadoSession.write_logical_edif_current(edif_path)`
-- Method ID: `vivado_write_edif_normalized_v1`
+- Current method ID: `vivado_write_edif_logical_semantic_v3`
 - Exact-hash equivalence normally operates on explicit before/after DCP paths. Vivado closes any currently open design, opens the requested checkpoint, and exports the full logical netlist with `write_edif -force -security_mode all`.
 - The Vivado wrapper is fail-closed: Tcl `close_design`, `open_checkpoint`, and `write_edif` are individually wrapped with `catch`; the wrapper emits a bounded `FPL26_LOGICAL_EDIF ... status=ok` record on success or `FPL26_LOGICAL_EDIF_ERROR ... step=<step>` on failure. Python raises `VivadoSessionError` if an error record appears or if the success record is absent.
 - P5.5 seam 2 adds current-design after-fingerprint support for lifecycle-proven candidates. The before fingerprint is built or reused from the current loaded best before the first physical-only mutation of a generation; the after fingerprint can be exported through `write_logical_edif_current(...)` without reopening the saved candidate. The loaded-current exact-hash path requires an official/current-best fingerprint cache hit or equivalent precomputed before fingerprint before using current-design after export. If that cache is missing or stale, it fails closed with `LOGICAL_FINGERPRINT_FAILED` instead of running a path-based before export that could reopen official and destroy current-candidate proof. Path-based before/after export remains the fallback when lifecycle proof is absent.
-- The Python equivalence engine hashes a canonical token stream derived from the exported EDIF text, not the checkpoint file bytes. Canonicalization strips EDIF writer `status` metadata plus line-ending and whitespace differences outside quoted strings while preserving quoted logical values such as LUT/RAM INIT strings.
+- The Python equivalence engine hashes semantic EDIF canonicalization derived from the exported EDIF text, not the checkpoint file bytes. Canonicalization strips EDIF writer metadata and normalizes benign serialization differences such as scalar bus bits versus EDIF array/member forms and property ordering, while preserving logical values such as LUT/RAM INIT strings and interface port declarations/directions/properties.
 - Before an exact-hash comparison attempts an export, the Python equivalence engine removes the expected raw `.logical.edn` and canonical `.logical.canonical.edn` files for the labels it is about to rebuild. `build_logical_fingerprint()` repeats the same per-label cleanup so direct calls remain fail-closed. If export fails, writes nothing, or cannot overwrite the path, the fingerprint builder raises `LogicalFingerprintError` rather than consuming stale evidence.
 - Runtime-safety optimization: `OfficialLogicalFingerprintCache` may cache only the current official checkpoint's `LogicalFingerprint`. The cache key is the explicit `fingerprint_checkpoint(...)` identity `{path, byte_count, sha256}` and is used only to reject stale cache entries; the checkpoint SHA is never used as equivalence evidence. A cache hit is allowed only when the identity matches and both cached raw and canonical EDIF evidence files still exist and are non-empty. Path-based fallback exports scratch candidates from disk; lifecycle-proven P5.5 candidates export the after fingerprint from the current Vivado design only after that before-fingerprint cache hit has already been established.
 - Promotion-gate cache lifecycle: rejected candidates keep the official logical cache after rollback succeeds because `official_output.dcp` did not change. After a successful promotion, the gate updates the official cache from the promoted candidate's exact-hash after-fingerprint evidence when that artifact and raw/canonical EDIF evidence are safely available; otherwise it invalidates the cache so the next candidate rebuilds the official fingerprint.
@@ -598,14 +602,14 @@ P3 QA hardening:
 - The hash identifier format is `logical-edif-sha256:<sha256>`.
 - This method intentionally ignores placement, routing, PIPs, sites, timing reports, and checkpoint file identity because those are not present in the logical EDIF export. It includes the logical EDIF netlist content exported by Vivado, including logical cells/modules, ports, connectivity, and logical properties represented in EDIF.
 - `tests.integration.test_vivado_real_smoke` includes an opt-in repeated-export stability smoke for this method. Set `FPL26_REAL_DCP` and optionally `FPL26_VIVADO_EXECUTABLE` to run it; CI without Vivado skips it cleanly.
-- `RECIPE_CERTIFICATE` remains fail-closed in P4: missing certificates return `missing_certificate`, invalid JSON returns `malformed_certificate`, and parseable certificates return `unsupported_certificate_mode` until the P6 certificate validator exists.
+- `RECIPE_CERTIFICATE` remains fail-closed for unsupported actions: missing certificates return `missing_certificate`, invalid JSON returns `malformed_certificate`, unsupported action IDs return `unsupported_certificate_mode`, and invalid P5 physical-only certificates return `recipe_certificate_invalid`.
 
 ### P1 seam 4 concrete placeholder API
 - `validation/equivalence.py` preserves placeholder result constructors `not_run()`, `physical_only_required()`, and `certificate_required()` for action declaration plumbing.
 - `NOT_RUN` is valid only when no equivalence check is required, such as the baseline candidate.
-- `PHYSICAL_ONLY_REQUIRED` marks future physical-only actions that must use `EXACT_LOGICAL_HASH` before promotion.
-- `CERTIFICATE_REQUIRED` marks future topology-changing actions that must provide a recipe certificate before promotion.
-- P4 seam 2 implements `EXACT_LOGICAL_HASH`; recipe-certificate validation remains P6-owned and fail-closed before then.
+- `PHYSICAL_ONLY_REQUIRED` is the older placeholder for physical-only exact-hash actions. Current P5 physical-only recipes use `P5_PHYSICAL_ONLY_EQUIVALENCE = RECIPE_CERTIFICATE`.
+- `CERTIFICATE_REQUIRED` marks actions that must provide a recipe certificate before promotion.
+- P4 seam 2 implements `EXACT_LOGICAL_HASH`; P5 implements physical-only recipe-certificate validation; P6 still owns topology-changing certificate semantics.
 
 ### Stable promotion rule
 Legality, hold, pulse width, contest-clock gain, and equivalence are all mandatory. Improvement without equivalence is still failure.

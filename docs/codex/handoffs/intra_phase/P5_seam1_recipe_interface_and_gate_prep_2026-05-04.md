@@ -1,5 +1,7 @@
 # P5 seam 1 recipe interface and gate preparation
 
+Postscript 2026-05-08: this seam predates P5 physical-only recipe certificates. The original `EXACT_LOGICAL_HASH` default was later superseded by `P5_PHYSICAL_ONLY_EQUIVALENCE = RECIPE_CERTIFICATE` for implemented P5 recipes.
+
 ## Scope completed
 - Added `src/fpl26_agent/recipes/base.py` and package export wiring for internal P5 recipe request/result/provenance objects.
 - Added physical-only default enforcement for P5 recipe provenance/results via `EXACT_LOGICAL_HASH`.

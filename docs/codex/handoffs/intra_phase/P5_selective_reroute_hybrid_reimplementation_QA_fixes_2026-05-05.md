@@ -2,6 +2,8 @@
 
 Date: 2026-05-05
 
+Postscript 2026-05-08: this handoff predates P5 physical-only recipe certificates and RW-side final candidate-pool validation. The hybrid RW-damage/Vivado-repair boundary remains current, but exact logical hash is no longer the P5 reroute promotion hot path.
+
 ## Scope Completed
 - Hardened the hybrid selective-reroute boundary after QA review.
 - Vivado remains the source of authoritative contest timing evidence and signoff.
@@ -30,7 +32,7 @@ Date: 2026-05-05
 - Exact checkpoint identity is mandatory across the Python/Java boundary. Empty or partial source identities are not accepted for normal P5 reroute calls.
 - Candidate DCP identity is verified before Vivado can open or repair the candidate.
 - No legacy Vivado unroute mutation path, preserve/global reroute fallback, compatibility shim, or broad repair fallback is reintroduced.
-- Exact logical hash, route/hold/pulse gates, lifecycle rollback/promotion, and `official_output.dcp` semantics remain mandatory.
+- Route/hold/pulse gates, the required equivalence mode, lifecycle rollback/promotion, and `official_output.dcp` semantics remain mandatory. Current P5 reroute uses validated physical-only recipe certificates; exact semantic hash remains available for fallback/audit.
 - RapidWright is a bounded mutation tool for local physical damage only; Vivado remains timing, legality, equivalence-export, and promotion authority.
 
 ## Tests Run So Far

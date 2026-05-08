@@ -119,9 +119,10 @@ Check:
 
 ### If a patch touches `equivalence.py`, `promotion_gate.py`, or recipe certificate logic
 Check:
-- exact equivalence mode used
+- the declared equivalence mode matches the recipe/action contract
 - artifact path and verdict logging
 - rejection on missing or malformed proof
+- P5 physical-only certificates validate only whitelisted mutation surfaces and do not bless topology changes
 - no legal-but-nonequivalent promotion path
 
 ### If a patch touches policy, config, or action presets

@@ -46,7 +46,7 @@ Use Vivado's built-in optimization passes as a cheap post-route improvement or r
 - Replication and retiming-like transforms can contaminate more of the design than desired for a local optimizer.
 - `-retime`, `-force_replication_on_nets`, and aggressive clock-related optimization should be opt-in and signoff-gated.
 - `RuntimeOptimized` and `Explore` are documented Vivado directive presets, but they are not exposed by the active P5 optimizer because the scoped path-group options are faster to evaluate and easier to keep physical-only.
-- The P5 scoped presets remain physical-only candidates and still require exact logical EDIF hash equivalence before promotion.
+- The P5 scoped presets remain physical-only candidates and now require validated P5 physical-only recipe certificates before promotion. Exact semantic EDIF hashing remains available for actions or audits that explicitly request `EXACT_LOGICAL_HASH`.
 
 ## Sources
 - AMD UG835, `phys_opt_design`, `write_iphys_opt_tcl`
