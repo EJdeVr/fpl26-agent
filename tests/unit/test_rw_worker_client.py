@@ -16,6 +16,7 @@ from fpl26_agent.sessions.rw_worker_client import (
     RwWorkerClient,
     RwWorkerClientError,
     build_classpath_arg,
+    clustered_replication_plan_payload_digest,
     normalize_worker_path,
     parse_worker_response,
     validate_clustered_replication_apply_response,
@@ -250,6 +251,151 @@ class RwWorkerClientUnitTests(unittest.TestCase):
         self.assertEqual(params["replication_plan"]["replication_type"], "ff_driver_fanout_replication_v1")
         self.assertTrue(params["candidate_dcp_path"].endswith("scratch.dcp"))
 
+    def test_clustered_replication_apply_rejects_tampered_plan_digest(self) -> None:
+        client = RwWorkerClient(checkpoint_timeout_sec=101)
+        with _workspace_tempdir() as tmp:
+            scratch = Path(tmp) / "scratch.dcp"
+            plan = complete_clustered_replication_plan()
+            tampered = dict(plan)
+            tampered["reason_tags"] = ["fanout_cluster", "tampered_scope"]
+            with mock.patch.object(client, "_request") as request:
+                with self.assertRaisesRegex(RwWorkerClientError, "plan_digest mismatch"):
+                    client.apply_clustered_replication(
+                        candidate_dcp_path=scratch,
+                        action_id="replicate.clustered.small",
+                        action_params=clustered_replication_params(),
+                        source_checkpoint_identity={
+                            "path": "best.dcp",
+                            "byte_count": 12,
+                            "sha256": "a" * 64,
+                        },
+                        plan_digest=plan["plan_digest"],
+                        replication_plan=tampered,
+                        candidate_id="0001_replicate-clustered-small",
+                        iteration=1,
+                        preset_ref="replicate.clustered.small",
+                    )
+
+        request.assert_not_called()
+
+    def test_clustered_replication_apply_rejects_embedded_plan_source_identity_mismatch(self) -> None:
+        client = RwWorkerClient(checkpoint_timeout_sec=101)
+        with _workspace_tempdir() as tmp:
+            scratch = Path(tmp) / "scratch.dcp"
+            plan = complete_clustered_replication_plan()
+            plan["source_checkpoint_identity"] = {
+                "path": "other_best.dcp",
+                "byte_count": 12,
+                "sha256": "a" * 64,
+            }
+            _refresh_plan_digest(plan)
+            with mock.patch.object(client, "_request") as request:
+                with self.assertRaisesRegex(RwWorkerClientError, "source_checkpoint_identity"):
+                    client.apply_clustered_replication(
+                        candidate_dcp_path=scratch,
+                        action_id="replicate.clustered.small",
+                        action_params=clustered_replication_params(),
+                        source_checkpoint_identity={
+                            "path": "best.dcp",
+                            "byte_count": 12,
+                            "sha256": "a" * 64,
+                        },
+                        plan_digest=plan["plan_digest"],
+                        replication_plan=plan,
+                        candidate_id="0001_replicate-clustered-small",
+                        iteration=1,
+                        preset_ref="replicate.clustered.small",
+                    )
+
+        request.assert_not_called()
+
+    def test_clustered_replication_apply_rejects_embedded_plan_action_mismatch(self) -> None:
+        client = RwWorkerClient(checkpoint_timeout_sec=101)
+        with _workspace_tempdir() as tmp:
+            scratch = Path(tmp) / "scratch.dcp"
+            plan = complete_clustered_replication_plan()
+            plan["action_id"] = "replicate.clustered.medium"
+            _refresh_plan_digest(plan)
+            with mock.patch.object(client, "_request") as request:
+                with self.assertRaisesRegex(RwWorkerClientError, "action_id"):
+                    client.apply_clustered_replication(
+                        candidate_dcp_path=scratch,
+                        action_id="replicate.clustered.small",
+                        action_params=clustered_replication_params(),
+                        source_checkpoint_identity={
+                            "path": "best.dcp",
+                            "byte_count": 12,
+                            "sha256": "a" * 64,
+                        },
+                        plan_digest=plan["plan_digest"],
+                        replication_plan=plan,
+                        candidate_id="0001_replicate-clustered-small",
+                        iteration=1,
+                        preset_ref="replicate.clustered.small",
+                    )
+
+        request.assert_not_called()
+
+    def test_clustered_replication_apply_rejects_embedded_plan_param_mismatch(self) -> None:
+        client = RwWorkerClient(checkpoint_timeout_sec=101)
+        with _workspace_tempdir() as tmp:
+            scratch = Path(tmp) / "scratch.dcp"
+            plan = complete_clustered_replication_plan()
+            plan["normalized_action_params"] = {
+                **clustered_replication_params(),
+                "max_replicas": 2,
+            }
+            _refresh_plan_digest(plan)
+            with mock.patch.object(client, "_request") as request:
+                with self.assertRaisesRegex(RwWorkerClientError, "normalized_action_params"):
+                    client.apply_clustered_replication(
+                        candidate_dcp_path=scratch,
+                        action_id="replicate.clustered.small",
+                        action_params=clustered_replication_params(),
+                        source_checkpoint_identity={
+                            "path": "best.dcp",
+                            "byte_count": 12,
+                            "sha256": "a" * 64,
+                        },
+                        plan_digest=plan["plan_digest"],
+                        replication_plan=plan,
+                        candidate_id="0001_replicate-clustered-small",
+                        iteration=1,
+                        preset_ref="replicate.clustered.small",
+                    )
+
+        request.assert_not_called()
+
+    def test_clustered_replication_apply_rejects_embedded_plan_caps_mismatch(self) -> None:
+        client = RwWorkerClient(checkpoint_timeout_sec=101)
+        with _workspace_tempdir() as tmp:
+            scratch = Path(tmp) / "scratch.dcp"
+            plan = complete_clustered_replication_plan()
+            plan["selected_planner_caps"] = {
+                **clustered_replication_params(),
+                "max_changed_nets": 99,
+            }
+            _refresh_plan_digest(plan)
+            with mock.patch.object(client, "_request") as request:
+                with self.assertRaisesRegex(RwWorkerClientError, "selected_planner_caps"):
+                    client.apply_clustered_replication(
+                        candidate_dcp_path=scratch,
+                        action_id="replicate.clustered.small",
+                        action_params=clustered_replication_params(),
+                        source_checkpoint_identity={
+                            "path": "best.dcp",
+                            "byte_count": 12,
+                            "sha256": "a" * 64,
+                        },
+                        plan_digest=plan["plan_digest"],
+                        replication_plan=plan,
+                        candidate_id="0001_replicate-clustered-small",
+                        iteration=1,
+                        preset_ref="replicate.clustered.small",
+                    )
+
+        request.assert_not_called()
+
     def test_feature_snapshot_request_sends_config_backed_extractor_thresholds(self) -> None:
         client = RwWorkerClient(feature_timeout_sec=33)
         checkpoint = CheckpointIdentity(Path("official_output.dcp"), 12, "a" * 64)
@@ -398,8 +544,13 @@ class RwWorkerClientUnitTests(unittest.TestCase):
                         )
 
     def test_clustered_replication_plan_response_validator_checks_plan_shape(self) -> None:
+        plan = complete_clustered_replication_plan()
+        self.assertEqual(
+            plan["plan_digest"],
+            clustered_replication_plan_payload_digest(plan),
+        )
         validate_clustered_replication_plan_response(
-            {"status": "ok", "replication_plan": complete_clustered_replication_plan()}
+            {"status": "ok", "replication_plan": plan}
         )
         validate_clustered_replication_plan_response(
             {"status": "error", "rejection_reason": "empty_replication_timing_evidence"}
@@ -536,7 +687,7 @@ def clustered_replication_params():
 
 
 def complete_clustered_replication_plan():
-    return {
+    plan = {
         "schema_version": 1,
         "recipe": "clustered_replication",
         "recipe_version": "p6-seam3-ff-fanout-primitive",
@@ -572,9 +723,14 @@ def complete_clustered_replication_plan():
             "sink_partition": {"original": ["a/D"], "replica_0": ["b/D"]},
         },
         "reason_tags": ["fanout_cluster", "sink_separability"],
-        "plan_digest": "replication-plan-sha256:" + "a" * 64,
         "scope_digest": "replication-scope-sha256:" + "b" * 64,
     }
+    plan["plan_digest"] = clustered_replication_plan_payload_digest(plan)
+    return plan
+
+
+def _refresh_plan_digest(plan: dict) -> None:
+    plan["plan_digest"] = clustered_replication_plan_payload_digest(plan)
 
 
 def complete_clustered_replication_apply_response(candidate_path: str | Path):

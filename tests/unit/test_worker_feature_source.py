@@ -131,9 +131,18 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("replication_planning_not_implemented", plan_source)
         self.assertIn("planner_contract", plan_source)
         self.assertIn("replication_plan_digest_mismatch", apply_source)
+        self.assertIn("replicationPlanDigest(planJson)", apply_source)
+        self.assertIn("replication_plan_contract_mismatch", apply_source)
+        self.assertIn("plan.contractError", apply_source)
         self.assertIn("unsupported_replication_driver", apply_source)
+        self.assertIn("validateReplicationSourceDriver", apply_source)
+        self.assertIn("replication_source_driver_mismatch", apply_source)
+        self.assertIn("recoverSourceNetSinks", apply_source)
         self.assertIn("FanOutOptimization.cutFanOutOfRoutedNet", apply_source)
         self.assertIn("recoverSourceAfterReplicationFailure", apply_source)
+        self.assertIn("ReplicationChangeSet.fromDesignDiff", apply_source)
+        self.assertIn("replication_certificate_evidence_incomplete", edit_source)
+        self.assertIn("source recovery loaded different checkpoint identity", edit_source)
         self.assertLess(
             plan_source.index("requireCurrentForIdentity"),
             plan_source.index("replication_planning_not_implemented"),
@@ -143,7 +152,23 @@ class WorkerFeatureSourceTests(unittest.TestCase):
             apply_source.index("FanOutOptimization.cutFanOutOfRoutedNet"),
         )
         self.assertLess(
+            apply_source.index("replicationPlanDigest(planJson)"),
+            apply_source.index("FanOutOptimization.cutFanOutOfRoutedNet"),
+        )
+        self.assertLess(
+            apply_source.index("plan.contractError"),
+            apply_source.index("FanOutOptimization.cutFanOutOfRoutedNet"),
+        )
+        self.assertLess(
             apply_source.index("unsupported_replication_driver"),
+            apply_source.index("FanOutOptimization.cutFanOutOfRoutedNet"),
+        )
+        self.assertLess(
+            apply_source.index("validateReplicationSourceDriver"),
+            apply_source.index("FanOutOptimization.cutFanOutOfRoutedNet"),
+        )
+        self.assertLess(
+            apply_source.index("recoverSourceNetSinks"),
             apply_source.index("FanOutOptimization.cutFanOutOfRoutedNet"),
         )
         self.assertLess(
@@ -153,6 +178,154 @@ class WorkerFeatureSourceTests(unittest.TestCase):
             ),
         )
         self.assertNotIn("writeCurrent", plan_source)
+
+    def test_replication_certificate_uses_post_mutation_evidence_not_requested_partition(self) -> None:
+        edit_source = (
+            REPO_ROOT
+            / "java"
+            / "rw_worker"
+            / "src"
+            / "main"
+            / "java"
+            / "com"
+            / "fpl26"
+            / "rw"
+            / "EditService.java"
+        ).read_text(encoding="utf-8")
+
+        certificate_source = function_body(
+            edit_source,
+            "private static Map<String, Object> replicationCertificate",
+        )
+        change_source = class_body(edit_source, "private static final class ReplicationChangeSet")
+        evidence_source = function_body(edit_source, "private static PostMutationEvidence postMutationEvidence")
+        recover_sinks_source = function_body(edit_source, "private static RecoveredSinkSet recoverSourceNetSinks")
+        partition_source = function_body(edit_source, "private String partitionCoverageError")
+
+        self.assertIn('certificate.put("original_sinks", changes.originalSinks())', certificate_source)
+        self.assertIn('certificate.put("sink_partition", changes.sinkPartition())', certificate_source)
+        self.assertNotIn("plan.originalSinks()", certificate_source)
+        self.assertNotIn("plan.sinkPartition", certificate_source)
+        self.assertIn("sourceNet.getSinkPins()", recover_sinks_source)
+        self.assertIn("recoverLogicalSinkPinsAtSite", recover_sinks_source)
+        self.assertIn("plan original sink evidence must match", partition_source)
+        self.assertIn("pre-mutation source-net sink set", partition_source)
+        self.assertIn("connectedNetNameStrict", evidence_source)
+        self.assertIn("recoveredOriginalSinks.logicalPins", evidence_source)
+        self.assertIn("post-mutation sink evidence", evidence_source)
+        self.assertIn("preservedBoundaryPins", change_source)
+        self.assertIn("replication_certificate_evidence_incomplete", edit_source)
+        self.assertIn("replica boundary pin is not proven", evidence_source)
+
+    def test_clustered_replication_apply_proves_source_driver_pin_before_mutation(self) -> None:
+        edit_source = (
+            REPO_ROOT
+            / "java"
+            / "rw_worker"
+            / "src"
+            / "main"
+            / "java"
+            / "com"
+            / "fpl26"
+            / "rw"
+            / "EditService.java"
+        ).read_text(encoding="utf-8")
+
+        driver_source = function_body(
+            edit_source,
+            "private static String validateReplicationSourceDriver",
+        )
+
+        self.assertIn("LogicalPin.from(plan.driverPin)", driver_source)
+        self.assertIn("!driverPin.cellName.equals(plan.sourceCellName)", driver_source)
+        self.assertIn('!driverPin.pinName.equals("Q")', driver_source)
+        self.assertIn("connectedNetNameStrict", driver_source)
+        self.assertIn("!plan.sourceNetName.equals(drivenNet)", driver_source)
+        self.assertIn("sourceNet.getSource()", driver_source)
+        self.assertIn("sourceCell.getSiteInst()", driver_source)
+
+    def test_java_replication_apply_compares_request_and_embedded_plan_contract(self) -> None:
+        edit_source = (
+            REPO_ROOT
+            / "java"
+            / "rw_worker"
+            / "src"
+            / "main"
+            / "java"
+            / "com"
+            / "fpl26"
+            / "rw"
+            / "EditService.java"
+        ).read_text(encoding="utf-8")
+
+        plan_source = class_body(edit_source, "private static final class ReplicationApplyPlan")
+        contract_source = function_body(edit_source, "private String contractError")
+
+        self.assertIn('requiredStringField(planJson, "action_id")', plan_source)
+        self.assertIn('requiredObjectField(planJson, "source_checkpoint_identity")', plan_source)
+        self.assertIn('requiredObjectField(planJson, "normalized_action_params")', plan_source)
+        self.assertIn('requiredObjectField(planJson, "selected_planner_caps")', plan_source)
+        self.assertIn("sourceCheckpointIdentity.sameIdentity", contract_source)
+        self.assertIn("normalizedActionParams.sameSemantics", contract_source)
+        self.assertIn("selectedPlannerCaps.sameSemantics", contract_source)
+        self.assertIn("replication_plan.action_id", contract_source)
+
+    def test_java_replication_recovery_verifies_reloaded_checkpoint_identity(self) -> None:
+        edit_source = (
+            REPO_ROOT
+            / "java"
+            / "rw_worker"
+            / "src"
+            / "main"
+            / "java"
+            / "com"
+            / "fpl26"
+            / "rw"
+            / "EditService.java"
+        ).read_text(encoding="utf-8")
+
+        recovery_source = function_body(
+            edit_source,
+            "private String recoverSourceAfterReplicationFailure",
+        )
+        identity_source = class_body(
+            edit_source,
+            "private static final class CheckpointIdentityRequest",
+        )
+
+        self.assertIn("DcpStore.CheckpointState recovered = store.reloadFrom", recovery_source)
+        self.assertIn("sourceIdentity.matchesState(recovered)", recovery_source)
+        self.assertIn("source recovery loaded different checkpoint identity", recovery_source)
+        self.assertIn("byteCount == state.byteCount()", identity_source)
+        self.assertIn("sha256.equals(state.sha256().toLowerCase", identity_source)
+        self.assertIn("Path.of(state.path()).toAbsolutePath().normalize()", identity_source)
+
+    def test_java_replication_plan_digest_recomputes_canonical_payload(self) -> None:
+        edit_source = (
+            REPO_ROOT
+            / "java"
+            / "rw_worker"
+            / "src"
+            / "main"
+            / "java"
+            / "com"
+            / "fpl26"
+            / "rw"
+            / "EditService.java"
+        ).read_text(encoding="utf-8")
+
+        digest_source = function_body(
+            edit_source,
+            "private static String replicationPlanDigest",
+        )
+        parser_source = class_body(edit_source, "private static final class SimpleJsonParser")
+
+        self.assertIn('!key.equals("plan_digest")', digest_source)
+        self.assertIn('!key.equals("scope_digest")', digest_source)
+        self.assertIn('prefixedSha256("replication-plan-sha256"', digest_source)
+        self.assertIn("jsonValue(semantic, true)", edit_source)
+        self.assertIn("parseObject", parser_source)
+        self.assertIn("parseArray", parser_source)
 
     def test_detour_source_uses_contest_node_chain_formula(self) -> None:
         timing_source = (
@@ -758,6 +931,10 @@ def function_body(source: str, signature: str) -> str:
             if depth == 0:
                 return source[start : index + 1]
     raise AssertionError(f"Function body not found: {signature}")
+
+
+def class_body(source: str, signature: str) -> str:
+    return function_body(source, signature)
 
 
 def sink_cluster_score(points: list[tuple[int, int]]) -> float:

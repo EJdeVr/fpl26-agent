@@ -96,13 +96,23 @@ def replication_certificate(
         ]
         changed_cells = [replica_cell]
         changed_nets = [source_net, f"{replica_cell}/fanout_net"]
-        boundary_pins = [
-            {
-                "source_pin": f"{source_cell}/A",
-                "replica_pin": f"{replica_cell}/A",
-                "net": "top/shared_a",
-            }
-        ]
+        if source_kind == "ff":
+            boundary_pins = [
+                {
+                    "source_pin": f"{source_cell}/{pin_name}",
+                    "replica_pin": f"{replica_cell}/{pin_name}",
+                    "net": f"top/shared_{pin_name.lower()}",
+                }
+                for pin_name in ("D", "C", "CE", "R")
+            ]
+        else:
+            boundary_pins = [
+                {
+                    "source_pin": f"{source_cell}/A",
+                    "replica_pin": f"{replica_cell}/A",
+                    "net": "top/shared_a",
+                }
+            ]
     cone_cell_count = 2 if replication_type == "short_cone_replication_v1" else 0
     cone_depth = 2 if replication_type == "short_cone_replication_v1" else 0
     certificate = {

@@ -66,6 +66,7 @@ VIVADO_CANDIDATE_OPEN_FAILED = "vivado_candidate_open_failed"
 VIVADO_REPAIR_FAILED = "vivado_repair_failed"
 VIVADO_SAVE_FAILED = "vivado_save_failed"
 REPLICATION_CERTIFICATE_WRITE_FAILED = "replication_certificate_write_failed"
+REPLICATION_CLEANUP_FAILED = "replication_cleanup_failed"
 
 MAX_CANDIDATE_OBJECTS_CAPPED = "max_candidate_objects_capped"
 MAX_PATHS_SCANNED_CAPPED = "max_paths_scanned_capped"
@@ -440,6 +441,15 @@ def clustered_replication_plan_digest(plan: ClusteredReplicationPlan) -> str:
     return plan.plan_digest()
 
 
+def clustered_replication_plan_payload_digest(plan_payload: Mapping[str, Any]) -> str:
+    semantic_payload = {
+        str(key): value
+        for key, value in dict(plan_payload).items()
+        if key not in {"plan_digest", "scope_digest"}
+    }
+    return _stable_digest("replication-plan-sha256", semantic_payload)
+
+
 def is_clustered_replication_action(action_id: str) -> bool:
     return action_id in CLUSTERED_REPLICATION_ACTION_IDS
 
@@ -504,6 +514,16 @@ class ClusteredReplicationExecutionResult:
             replication_certificate_artifact_path=Path(replication_certificate_artifact_path),
             rw_result=dict(rw_result),
             vivado_repair=dict(vivado_repair),
+        )
+
+
+class ClusteredReplicationCleanupError(RuntimeError):
+    def __init__(self, *, failure_reason_code: str, cleanup_errors: Iterable[str]) -> None:
+        self.failure_reason_code = failure_reason_code
+        self.cleanup_errors = tuple(cleanup_errors)
+        super().__init__(
+            f"{REPLICATION_CLEANUP_FAILED}: {failure_reason_code}: "
+            + "; ".join(self.cleanup_errors)
         )
 
 
@@ -595,6 +615,13 @@ class ClusteredReplicationRecipe:
                 preset_ref=request.catalog_entry.preset_ref,
             )
         except Exception:
+            _restore_direct_harness_engines(
+                request=request,
+                source_checkpoint_identity=source_identity,
+                failure_reason_code=RW_REPLICATION_APPLY_FAILED,
+                restore_rw=True,
+                restore_vivado=False,
+            )
             return ClusteredReplicationExecutionResult.failed(
                 candidate_dcp_path=request.scratch_checkpoint_path,
                 action_params=action_params,
@@ -620,45 +647,57 @@ class ClusteredReplicationRecipe:
                 expected_candidate_path=request.scratch_checkpoint_path,
             )
         except RwWorkerClientError:
-            return ClusteredReplicationExecutionResult.failed(
+            return _restore_and_fail_after_rw_apply(
+                request=request,
+                source_checkpoint_identity=source_identity,
                 candidate_dcp_path=request.scratch_checkpoint_path,
                 action_params=action_params,
                 failure_reason_code=CANDIDATE_CHECKPOINT_IDENTITY_MISMATCH,
                 replication_plan=plan,
                 rw_result=apply_result,
+                restore_vivado=False,
             )
 
         repair_scope = apply_result.get("repair_scope")
         if not isinstance(repair_scope, Mapping):
-            return ClusteredReplicationExecutionResult.failed(
+            return _restore_and_fail_after_rw_apply(
+                request=request,
+                source_checkpoint_identity=source_identity,
                 candidate_dcp_path=request.scratch_checkpoint_path,
                 action_params=action_params,
                 failure_reason_code=VIVADO_REPAIR_FAILED,
                 replication_plan=plan,
                 rw_result=apply_result,
+                restore_vivado=False,
             )
         repair_mode = str(repair_scope.get("mode") or normalized.repair_mode)
         repair_nets = tuple(str(value) for value in repair_scope.get("net_names", ()))
         repair_pins = tuple(str(value) for value in repair_scope.get("pin_names", ()))
         if repair_pins or not repair_nets:
-            return ClusteredReplicationExecutionResult.failed(
+            return _restore_and_fail_after_rw_apply(
+                request=request,
+                source_checkpoint_identity=source_identity,
                 candidate_dcp_path=request.scratch_checkpoint_path,
                 action_params=action_params,
                 failure_reason_code=VIVADO_REPAIR_FAILED,
                 replication_plan=plan,
                 rw_result=apply_result,
+                restore_vivado=False,
             )
 
         candidate_path = Path(str(apply_result["candidate_dcp_path"]))
         try:
             request.vivado_session.open_checkpoint(candidate_path)
         except Exception:
-            return ClusteredReplicationExecutionResult.failed(
+            return _restore_and_fail_after_rw_apply(
+                request=request,
+                source_checkpoint_identity=source_identity,
                 candidate_dcp_path=candidate_path,
                 action_params=action_params,
                 failure_reason_code=VIVADO_CANDIDATE_OPEN_FAILED,
                 replication_plan=plan,
                 rw_result=apply_result,
+                restore_vivado=True,
             )
         try:
             request.vivado_session.run_route_repair(
@@ -668,22 +707,28 @@ class ClusteredReplicationRecipe:
                 timeout_sec=normalized.timeout_sec,
             )
         except Exception:
-            return ClusteredReplicationExecutionResult.failed(
+            return _restore_and_fail_after_rw_apply(
+                request=request,
+                source_checkpoint_identity=source_identity,
                 candidate_dcp_path=candidate_path,
                 action_params=action_params,
                 failure_reason_code=VIVADO_REPAIR_FAILED,
                 replication_plan=plan,
                 rw_result=apply_result,
+                restore_vivado=True,
             )
         try:
             request.vivado_session.save_checkpoint(candidate_path)
         except Exception:
-            return ClusteredReplicationExecutionResult.failed(
+            return _restore_and_fail_after_rw_apply(
+                request=request,
+                source_checkpoint_identity=source_identity,
                 candidate_dcp_path=candidate_path,
                 action_params=action_params,
                 failure_reason_code=VIVADO_SAVE_FAILED,
                 replication_plan=plan,
                 rw_result=apply_result,
+                restore_vivado=True,
             )
 
         try:
@@ -707,12 +752,15 @@ class ClusteredReplicationRecipe:
                 raise ValueError("replication certificate writer is required")
             certificate_path = writer.write_replication_certificate(certificate)
         except Exception:
-            return ClusteredReplicationExecutionResult.failed(
+            return _restore_and_fail_after_rw_apply(
+                request=request,
+                source_checkpoint_identity=source_identity,
                 candidate_dcp_path=candidate_path,
                 action_params=action_params,
                 failure_reason_code=REPLICATION_CERTIFICATE_WRITE_FAILED,
                 replication_plan=plan,
                 rw_result=apply_result,
+                restore_vivado=True,
             )
 
         return ClusteredReplicationExecutionResult.mutated_scratch(
@@ -726,6 +774,123 @@ class ClusteredReplicationRecipe:
                 repair_mode=repair_mode,
                 net_names=repair_nets,
             ),
+        )
+
+
+def _restore_and_fail_after_rw_apply(
+    *,
+    request: RecipeExecutionRequest,
+    source_checkpoint_identity: Mapping[str, Any],
+    candidate_dcp_path: str | Path,
+    action_params: Mapping[str, Any],
+    failure_reason_code: str,
+    replication_plan: Mapping[str, Any],
+    rw_result: Mapping[str, Any],
+    restore_vivado: bool,
+) -> ClusteredReplicationExecutionResult:
+    _restore_direct_harness_engines(
+        request=request,
+        source_checkpoint_identity=source_checkpoint_identity,
+        failure_reason_code=failure_reason_code,
+        restore_rw=True,
+        restore_vivado=restore_vivado,
+    )
+    return ClusteredReplicationExecutionResult.failed(
+        candidate_dcp_path=candidate_dcp_path,
+        action_params=action_params,
+        failure_reason_code=failure_reason_code,
+        replication_plan=replication_plan,
+        rw_result=rw_result,
+    )
+
+
+def _restore_direct_harness_engines(
+    *,
+    request: RecipeExecutionRequest,
+    source_checkpoint_identity: Mapping[str, Any],
+    failure_reason_code: str,
+    restore_rw: bool,
+    restore_vivado: bool,
+) -> None:
+    source_checkpoint_path = Path(str(source_checkpoint_identity["path"]))
+    cleanup_errors: list[str] = []
+    if restore_rw:
+        try:
+            reload_response = request.rw_worker.reload_from(source_checkpoint_path)
+            _validate_cleanup_reload_identity(
+                reload_response,
+                expected_identity=source_checkpoint_identity,
+            )
+        except Exception as exc:
+            cleanup_errors.append(f"rw_worker.reload_from failed: {exc}")
+    if restore_vivado:
+        try:
+            request.vivado_session.open_checkpoint(source_checkpoint_path)
+            _validate_cleanup_source_file_identity(
+                source_checkpoint_path,
+                expected_identity=source_checkpoint_identity,
+            )
+        except Exception as exc:
+            cleanup_errors.append(f"vivado_session.open_checkpoint failed: {exc}")
+    if cleanup_errors:
+        raise ClusteredReplicationCleanupError(
+            failure_reason_code=failure_reason_code,
+            cleanup_errors=cleanup_errors,
+        )
+
+
+def _validate_cleanup_reload_identity(
+    response: object,
+    *,
+    expected_identity: Mapping[str, Any],
+) -> None:
+    result = _worker_result(response)
+    identity_fields = {
+        key: result.get(key)
+        for key in ("path", "current_path", "byte_count", "sha256")
+        if key in result
+    }
+    if not identity_fields:
+        return
+    if "byte_count" in identity_fields and int(identity_fields["byte_count"]) != int(
+        expected_identity["byte_count"]
+    ):
+        raise ClusteredReplicationCleanupError(
+            failure_reason_code=RW_REPLICATION_APPLY_FAILED,
+            cleanup_errors=["rw_worker.reload_from returned byte_count mismatch"],
+        )
+    if "sha256" in identity_fields and str(identity_fields["sha256"]).lower() != str(
+        expected_identity["sha256"]
+    ).lower():
+        raise ClusteredReplicationCleanupError(
+            failure_reason_code=RW_REPLICATION_APPLY_FAILED,
+            cleanup_errors=["rw_worker.reload_from returned sha256 mismatch"],
+        )
+    for path_key in ("path", "current_path"):
+        path_value = identity_fields.get(path_key)
+        if path_value is None:
+            continue
+        if Path(str(path_value)).resolve() != Path(str(expected_identity["path"])).resolve():
+            raise ClusteredReplicationCleanupError(
+                failure_reason_code=RW_REPLICATION_APPLY_FAILED,
+                cleanup_errors=[f"rw_worker.reload_from returned {path_key} mismatch"],
+            )
+
+
+def _validate_cleanup_source_file_identity(
+    source_checkpoint_path: Path,
+    *,
+    expected_identity: Mapping[str, Any],
+) -> None:
+    fingerprint = fingerprint_checkpoint(source_checkpoint_path)
+    if (
+        fingerprint.path.resolve() != Path(str(expected_identity["path"])).resolve()
+        or fingerprint.byte_count != int(expected_identity["byte_count"])
+        or fingerprint.sha256.lower() != str(expected_identity["sha256"]).lower()
+    ):
+        raise ClusteredReplicationCleanupError(
+            failure_reason_code=RW_REPLICATION_APPLY_FAILED,
+            cleanup_errors=["source checkpoint identity changed before cleanup reload completed"],
         )
 
 

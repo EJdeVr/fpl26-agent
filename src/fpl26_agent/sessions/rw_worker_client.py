@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import hashlib
 import math
 import os
 import queue
@@ -270,6 +271,19 @@ class RwWorkerClient:
         source_identity = validate_replication_source_checkpoint_identity(
             source_checkpoint_identity
         )
+        plan_payload = dict(replication_plan)
+        _validate_clustered_replication_plan_payload(plan_payload)
+        embedded_plan_digest = str(plan_payload["plan_digest"])
+        if embedded_plan_digest != plan_digest:
+            raise RwWorkerClientError(
+                "Clustered replication plan_digest does not match replication_plan.plan_digest"
+            )
+        _validate_clustered_replication_apply_plan_contract(
+            plan_payload=plan_payload,
+            action_id=action_id,
+            action_params=action_params,
+            source_identity=source_identity,
+        )
         normalized_candidate_path = normalize_worker_path(candidate_dcp_path)
         params: dict[str, Any] = {
             "candidate_dcp_path": normalized_candidate_path,
@@ -277,7 +291,7 @@ class RwWorkerClient:
             "action_params": dict(action_params),
             "source_checkpoint_identity": source_identity,
             "plan_digest": plan_digest,
-            "replication_plan": dict(replication_plan),
+            "replication_plan": plan_payload,
         }
         if candidate_id is not None:
             params["candidate_id"] = str(candidate_id)
@@ -905,6 +919,77 @@ def _validate_clustered_replication_plan_payload(plan: Mapping[str, Any]) -> Non
         raise RwWorkerClientError(
             "Clustered replication plan reason_tags must be non-empty strings"
         )
+    recomputed_plan_digest = clustered_replication_plan_payload_digest(plan)
+    if plan_digest != recomputed_plan_digest:
+        raise RwWorkerClientError(
+            "Clustered replication plan_digest mismatch for replication_plan payload"
+        )
+
+
+def _validate_clustered_replication_apply_plan_contract(
+    *,
+    plan_payload: Mapping[str, Any],
+    action_id: str,
+    action_params: Mapping[str, Any],
+    source_identity: Mapping[str, Any],
+) -> None:
+    plan_source_identity = validate_replication_source_checkpoint_identity(
+        plan_payload.get("source_checkpoint_identity")
+    )
+    if plan_source_identity != dict(source_identity):
+        raise RwWorkerClientError(
+            "Clustered replication plan source_checkpoint_identity must match request source_checkpoint_identity"
+        )
+    if plan_payload.get("action_id") != action_id:
+        raise RwWorkerClientError(
+            "Clustered replication plan action_id must match request action_id"
+        )
+    requested_params = _json_ready(dict(action_params))
+    normalized_action_params = plan_payload.get("normalized_action_params")
+    if not isinstance(normalized_action_params, Mapping):
+        raise RwWorkerClientError(
+            "Clustered replication plan normalized_action_params must be a mapping"
+        )
+    if _json_ready(dict(normalized_action_params)) != requested_params:
+        raise RwWorkerClientError(
+            "Clustered replication plan normalized_action_params must match request action_params"
+        )
+    selected_planner_caps = plan_payload.get("selected_planner_caps")
+    if not isinstance(selected_planner_caps, Mapping):
+        raise RwWorkerClientError(
+            "Clustered replication plan selected_planner_caps must be a mapping"
+        )
+    if _json_ready(dict(selected_planner_caps)) != requested_params:
+        raise RwWorkerClientError(
+            "Clustered replication plan selected_planner_caps must be compatible with request action_params"
+        )
+
+
+def clustered_replication_plan_payload_digest(plan_payload: Mapping[str, Any]) -> str:
+    semantic_payload = {
+        str(key): value
+        for key, value in dict(plan_payload).items()
+        if key not in {"plan_digest", "scope_digest"}
+    }
+    encoded = json.dumps(
+        _json_ready(semantic_payload),
+        sort_keys=True,
+        separators=(",", ":"),
+        allow_nan=False,
+    ).encode("utf-8")
+    return "replication-plan-sha256:" + hashlib.sha256(encoded).hexdigest()
+
+
+def _json_ready(value: Any) -> Any:
+    if isinstance(value, Mapping):
+        return {str(key): _json_ready(item) for key, item in value.items()}
+    if isinstance(value, tuple):
+        return [_json_ready(item) for item in value]
+    if isinstance(value, list):
+        return [_json_ready(item) for item in value]
+    if hasattr(value, "value"):
+        return value.value
+    return value
 
 
 def _is_finite_number(value: Any) -> bool:

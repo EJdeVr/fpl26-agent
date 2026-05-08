@@ -1,5 +1,7 @@
 """Bounded optimization recipe interfaces."""
 
+from importlib import import_module
+
 from fpl26_agent.recipes.base import (
     P5_RECIPE_SCHEMA_VERSION,
     Recipe,
@@ -11,16 +13,6 @@ from fpl26_agent.recipes.base import (
     stable_scope_digest,
 )
 from fpl26_agent.recipes.physopt_portfolio import PhysoptPortfolioRecipe
-from fpl26_agent.recipes.clustered_replication import (
-    ClusteredReplicationExecutionResult,
-    ClusteredReplicationNormalizedParams,
-    ClusteredReplicationPlan,
-    ClusteredReplicationRecipe,
-    build_clustered_replication_plan_request,
-    clustered_replication_plan_digest,
-    clustered_replication_scope_digest,
-    normalize_clustered_replication_params,
-)
 from fpl26_agent.recipes.selective_reroute import (
     SelectiveReroutePlan,
     SelectiveRerouteRecipe,
@@ -45,9 +37,32 @@ __all__ = [
     "SelectiveRerouteRecipe",
     "build_clustered_replication_plan_request",
     "clustered_replication_plan_digest",
+    "clustered_replication_plan_payload_digest",
     "clustered_replication_scope_digest",
     "normalize_clustered_replication_params",
     "plan_selective_reroute_scope",
     "selective_reroute_scope_digest",
     "stable_scope_digest",
 ]
+
+
+_CLUSTERED_REPLICATION_EXPORTS = {
+    "ClusteredReplicationExecutionResult",
+    "ClusteredReplicationNormalizedParams",
+    "ClusteredReplicationPlan",
+    "ClusteredReplicationRecipe",
+    "build_clustered_replication_plan_request",
+    "clustered_replication_plan_digest",
+    "clustered_replication_plan_payload_digest",
+    "clustered_replication_scope_digest",
+    "normalize_clustered_replication_params",
+}
+
+
+def __getattr__(name: str):
+    if name in _CLUSTERED_REPLICATION_EXPORTS:
+        clustered_replication = import_module(
+            "fpl26_agent.recipes.clustered_replication"
+        )
+        return getattr(clustered_replication, name)
+    raise AttributeError(name)

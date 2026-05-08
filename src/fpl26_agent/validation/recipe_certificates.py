@@ -69,6 +69,12 @@ _P6_PROOF_KEY_BY_REPLICATION_TYPE = {
     "equivalent_driver_rewire_v1": "equivalent_driver_rewire",
     "short_cone_replication_v1": "short_cone_clone",
 }
+_FF_REQUIRED_BOUNDARY_PINS_BY_PRIMITIVE = {
+    "FDRE": ("D", "C", "CE", "R"),
+    "FDSE": ("D", "C", "CE", "S"),
+    "FDCE": ("D", "C", "CE", "CLR"),
+    "FDPE": ("D", "C", "CE", "PRE"),
+}
 
 _ALLOWED_REROUTE_VIVADO_REPAIR_MODES = {
     "targeted_nets_delay",
@@ -530,6 +536,14 @@ def _validate_replication_variant_proof(payload: Mapping[str, Any]) -> list[str]
             errors,
             "FF proof sink_repartition does not cover original sinks",
         )
+        errors.extend(
+            _validate_ff_boundary_pin_proof(
+                payload=payload,
+                proof=proof,
+                source=source,
+                replica_count=replica_count,
+            )
+        )
     elif replication_type == "lut_cell_replication_v1":
         _expect(bool(proof.get("primitive_type")), errors, "LUT proof missing primitive_type")
         _expect(bool(proof.get("init")), errors, "LUT proof missing INIT")
@@ -853,6 +867,71 @@ def _partition_sink_pins(value: object) -> _PartitionPins:
                 duplicates.add(pin)
             seen.add(pin)
     return _PartitionPins(seen=seen, duplicates=duplicates)
+
+
+def _validate_ff_boundary_pin_proof(
+    *,
+    payload: Mapping[str, Any],
+    proof: Mapping[str, Any],
+    source: object,
+    replica_count: int,
+) -> list[str]:
+    errors: list[str] = []
+    if not isinstance(source, Mapping):
+        return ["FF boundary proof missing source_object"]
+    source_cell = source.get("source_cell")
+    primitive_type = source.get("primitive_type")
+    if not isinstance(source_cell, str) or not source_cell:
+        return ["FF boundary proof missing source_cell"]
+    if primitive_type not in _FF_REQUIRED_BOUNDARY_PINS_BY_PRIMITIVE:
+        return ["FF boundary proof requires supported source FF primitive_type"]
+    required_pin_names = _FF_REQUIRED_BOUNDARY_PINS_BY_PRIMITIVE[str(primitive_type)]
+    replica_ffs = _string_list(proof.get("replica_ffs"))
+    replica_map_cells = _replica_driver_cells(payload.get("replica_map"))
+    _expect(
+        len(replica_ffs) == replica_count,
+        errors,
+        "FF boundary proof replica_ffs does not match selected_replica_count",
+    )
+    _expect(
+        set(replica_ffs) == set(replica_map_cells),
+        errors,
+        "FF boundary proof replica_ffs must match replica_map",
+    )
+
+    boundary_by_pair: dict[tuple[str, str], str] = {}
+    boundary_pins = payload.get("preserved_boundary_pins")
+    if isinstance(boundary_pins, list):
+        for item in boundary_pins:
+            if not isinstance(item, Mapping):
+                continue
+            source_pin = item.get("source_pin")
+            replica_pin = item.get("replica_pin")
+            net = item.get("net")
+            if isinstance(source_pin, str) and isinstance(replica_pin, str) and isinstance(net, str):
+                boundary_by_pair[(source_pin, replica_pin)] = net
+
+    for replica_cell in replica_ffs:
+        for pin_name in required_pin_names:
+            source_pin = f"{source_cell}/{pin_name}"
+            replica_pin = f"{replica_cell}/{pin_name}"
+            net = boundary_by_pair.get((source_pin, replica_pin))
+            _expect(
+                isinstance(net, str) and bool(net),
+                errors,
+                f"FF boundary proof missing preserved {pin_name} pin for {replica_cell}",
+            )
+    return errors
+
+
+def _replica_driver_cells(value: object) -> list[str]:
+    if not isinstance(value, list):
+        return []
+    cells: list[str] = []
+    for item in value:
+        if isinstance(item, Mapping) and isinstance(item.get("replica_driver_cell"), str):
+            cells.append(item["replica_driver_cell"])
+    return cells
 
 
 def _pins_from_reassignment(value: object) -> set[str]:

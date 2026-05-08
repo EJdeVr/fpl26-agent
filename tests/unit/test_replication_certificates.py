@@ -117,6 +117,72 @@ class ReplicationCertificateValidationTests(unittest.TestCase):
         self.assertFalse(result.ok)
         self.assertIn("preserved_boundary_pins", result.detail)
 
+    def test_ff_boundary_pin_proof_requires_required_source_pins(self) -> None:
+        for pin_name in ("D", "C", "CE", "R"):
+            with self.subTest(pin_name=pin_name):
+                certificate = replication_certificate(self.before, self.after)
+                certificate["preserved_boundary_pins"] = [
+                    item
+                    for item in certificate["preserved_boundary_pins"]
+                    if item["source_pin"] != f"top/src_ff/{pin_name}"
+                ]
+                refresh_digest(certificate)
+
+                result = self._validate(certificate)
+
+                self.assertFalse(result.ok)
+                self.assertIn(f"missing preserved {pin_name} pin", result.detail)
+
+    def test_ff_boundary_pin_proof_requires_supported_primitive_type(self) -> None:
+        certificate = replication_certificate(self.before, self.after)
+        certificate["source_object"]["primitive_type"] = None
+        refresh_digest(certificate)
+
+        result = self._validate(certificate)
+
+        self.assertFalse(result.ok)
+        self.assertIn("supported source FF primitive_type", result.detail)
+
+    def test_ff_boundary_pin_proof_requires_every_replica(self) -> None:
+        certificate = replication_certificate(self.before, self.after)
+        replica = clone_certificate(certificate["replica_map"][0])
+        replica["replica_id"] = "replica_1"
+        replica["replica_driver_cell"] = "top/src_ff_rep1"
+        replica["replica_driver_pin"] = "top/src_ff_rep1/O"
+        replica["replica_net"] = "top/src_ff_rep1/fanout_net"
+        certificate["replica_map"].append(replica)
+        certificate["variant_proof"]["ff_driver_fanout"]["replica_ffs"].append(
+            "top/src_ff_rep1"
+        )
+        certificate["selected_actual_values"]["selected_replica_count"] = 2
+        certificate["selected_actual_values"]["changed_cell_count"] = 2
+        certificate["selected_actual_values"]["changed_net_count"] = 3
+        certificate["selected_planner_caps"]["max_replicas"] = 2
+        certificate["changed_objects"]["logical_cells"] = [
+            "top/src_ff_rep0",
+            "top/src_ff_rep1",
+        ]
+        certificate["changed_objects"]["physical_cells"] = [
+            "top/src_ff_rep0",
+            "top/src_ff_rep1",
+        ]
+        certificate["changed_objects"]["logical_nets"] = [
+            "top/src_ff/fanout_net",
+            "top/src_ff_rep0/fanout_net",
+            "top/src_ff_rep1/fanout_net",
+        ]
+        certificate["changed_objects"]["physical_nets"] = [
+            "top/src_ff/fanout_net",
+            "top/src_ff_rep0/fanout_net",
+            "top/src_ff_rep1/fanout_net",
+        ]
+        refresh_digest(certificate)
+
+        result = self._validate(certificate)
+
+        self.assertFalse(result.ok)
+        self.assertIn("missing preserved D pin for top/src_ff_rep1", result.detail)
+
     def test_unsupported_source_object_fails_closed(self) -> None:
         certificate = replication_certificate(self.before, self.after)
         certificate["source_object"]["source_object_kind"] = "clock"
