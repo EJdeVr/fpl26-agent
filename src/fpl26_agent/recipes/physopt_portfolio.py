@@ -13,7 +13,7 @@ from fpl26_agent.recipes.base import (
     RecipeScopeKind,
     stable_scope_digest,
 )
-from fpl26_agent.types import ActionId, EquivalenceMode
+from fpl26_agent.types import ActionId
 
 
 PHYSOPT_RECIPE_NAME = "physopt_portfolio"
@@ -54,13 +54,19 @@ class PhysoptNormalizedParams:
         params["path_group"] = self.path_group
         return params
 
-    def scope_data(self, *, preset_ref: str | None) -> dict[str, Any]:
+    def scope_data(
+        self,
+        *,
+        preset_ref: str | None,
+        source_checkpoint_identity: Mapping[str, Any] | None,
+    ) -> dict[str, Any]:
         return {
             "preset_ref": preset_ref,
             "physopt_mode": self.physopt_mode,
             "path_group": self.path_group,
             "options": _physopt_options(self),
             "timeout_sec": self.timeout_sec,
+            "source_checkpoint_identity": source_checkpoint_identity,
         }
 
 
@@ -160,7 +166,10 @@ def physopt_scope_digest(
     )
     return stable_scope_digest(
         scope_kind=RecipeScopeKind.PHYSOPT_DESIGN,
-        scope_data=normalized.scope_data(preset_ref=preset_ref),
+        scope_data=normalized.scope_data(
+            preset_ref=preset_ref,
+            source_checkpoint_identity=None,
+        ),
     )
 
 
@@ -189,6 +198,7 @@ def physopt_attempt_scope_digest(
                 "path_group": contest_group,
                 "options": [],
                 "timeout_sec": estimated_runtime_sec,
+                "source_checkpoint_identity": None,
             },
         )
 
@@ -284,9 +294,17 @@ def _provenance(
             "path_group": _safe_contest_path_group(request),
             "options": [],
             "timeout_sec": request.catalog_entry.estimated_runtime_sec,
+            "source_checkpoint_identity": _checkpoint_identity_to_dict(
+                request.source_checkpoint_identity
+            ),
         }
     else:
-        scope_data = normalized.scope_data(preset_ref=request.catalog_entry.preset_ref)
+        scope_data = normalized.scope_data(
+            preset_ref=request.catalog_entry.preset_ref,
+            source_checkpoint_identity=_checkpoint_identity_to_dict(
+                request.source_checkpoint_identity
+            ),
+        )
     scope_digest = stable_scope_digest(
         scope_kind=RecipeScopeKind.PHYSOPT_DESIGN,
         scope_data=scope_data,
@@ -305,5 +323,30 @@ def _provenance(
         scope_data=scope_data,
         scope_digest=scope_digest,
         failure_reason_code=failure_reason_code,
-        equivalence_mode=EquivalenceMode.EXACT_LOGICAL_HASH,
+        equivalence_mode=P5_PHYSICAL_ONLY_EQUIVALENCE,
     )
+
+
+def _checkpoint_identity_to_dict(value: object | None) -> dict[str, object] | None:
+    if value is None:
+        return None
+    if hasattr(value, "to_dict"):
+        data = value.to_dict()
+    elif isinstance(value, Mapping):
+        data = value
+    else:
+        return None
+    if not isinstance(data, Mapping):
+        return None
+    path = data.get("path")
+    byte_count = data.get("byte_count")
+    sha256 = data.get("sha256")
+    if not isinstance(path, str) or not isinstance(byte_count, int):
+        return None
+    if not isinstance(sha256, str):
+        return None
+    return {
+        "path": path,
+        "byte_count": byte_count,
+        "sha256": sha256,
+    }

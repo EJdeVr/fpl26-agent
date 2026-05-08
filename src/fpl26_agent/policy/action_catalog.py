@@ -154,13 +154,13 @@ def _metadata_for(action: ActionId) -> dict[str, Any]:
     if action in {ActionId.PHYSOPT_RUNTIME, ActionId.PHYSOPT_EXPLORE}:
         return _metadata(
             phase=5,
-            mode=EquivalenceMode.EXACT_LOGICAL_HASH,
+            mode=EquivalenceMode.RECIPE_CERTIFICATE,
             status=ImplementationStatus.IMPLEMENTED,
         )
     if action in {ActionId.REROUTE_HOT_BRANCH, ActionId.REROUTE_SHARED_SUBPATH}:
         return _metadata(
             phase=5,
-            mode=EquivalenceMode.EXACT_LOGICAL_HASH,
+            mode=EquivalenceMode.RECIPE_CERTIFICATE,
             status=ImplementationStatus.IMPLEMENTED,
         )
     if action in {

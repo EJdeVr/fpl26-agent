@@ -173,6 +173,11 @@ def _recipe_provenance() -> RecipeProvenance:
             "path_group": "clk_fpl26contest",
             "options": ["-routing_opt", "-path_groups", "clk_fpl26contest"],
             "timeout_sec": 180,
+            "source_checkpoint_identity": {
+                "path": "best.dcp",
+                "byte_count": 10,
+                "sha256": "a" * 64,
+            },
         },
     )
 

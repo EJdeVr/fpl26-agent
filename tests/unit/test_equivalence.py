@@ -14,6 +14,7 @@ from fpl26_agent.types import (
     EquivalenceReasonCode,
     EquivalenceResult,
 )
+from fpl26_agent.recipes.base import RecipeScopeKind, stable_scope_digest
 from fpl26_agent.validation.equivalence import (
     LogicalFingerprintError,
     OfficialLogicalFingerprintCache,
@@ -204,6 +205,30 @@ class LogicalFingerprintTests(unittest.TestCase):
         )
 
         self.assertEqual(canonicalize_edif_text(left), canonicalize_edif_text(right))
+
+    def test_canonicalize_edif_normalizes_scalarized_bus_portrefs(self) -> None:
+        scalarized = (
+            "(edif top (library work (cell top (view netlist "
+            "(interface "
+            "(port (rename data_out_reg[63] \"data_out_reg[63]\") (direction OUTPUT)) "
+            "(port (rename data_out_reg[62] \"data_out_reg[62]\") (direction OUTPUT))) "
+            "(contents "
+            "(net n63 (joined (portRef (rename data_out_reg[63] \"data_out_reg[63]\")))) "
+            "(net n62 (joined (portRef (rename data_out_reg[62] \"data_out_reg[62]\")))))))))"
+        )
+        arrayed = (
+            "(edif top (library work (cell top (view netlist "
+            "(interface "
+            "(port (array (rename data_out_reg \"data_out_reg[63:62]\") 2) (direction OUTPUT))) "
+            "(contents "
+            "(net n63 (joined (portRef (member data_out_reg 0)))) "
+            "(net n62 (joined (portRef (member data_out_reg 1)))))))))"
+        )
+
+        self.assertEqual(
+            canonicalize_edif_text(scalarized),
+            canonicalize_edif_text(arrayed),
+        )
 
     def test_exact_logical_hash_passes_for_same_logical_edif(self) -> None:
         with repo_temp_dir() as tmp:
@@ -692,6 +717,182 @@ class LogicalFingerprintTests(unittest.TestCase):
                 EquivalenceReasonCode.UNSUPPORTED_CERTIFICATE_MODE,
             )
             self.assertEqual(result.certificate_validation_status, "unsupported_in_p4")
+
+    def test_p5_physopt_recipe_certificate_passes(self) -> None:
+        with repo_temp_dir() as tmp:
+            root = Path(tmp)
+            before = root / "official_output.dcp"
+            after = root / "scratch_1.dcp"
+            before.write_text("input", encoding="utf-8")
+            after.write_text("optimized", encoding="utf-8")
+            scope_data = {
+                "preset_ref": "physopt.runtime",
+                "physopt_mode": "scoped_routing_opt",
+                "path_group": "clk_fpl26contest",
+                "options": ["-routing_opt", "-path_groups", "clk_fpl26contest"],
+                "timeout_sec": 180,
+                "source_checkpoint_identity": fingerprint_checkpoint(before).to_dict(),
+            }
+            certificate = _write_certificate(
+                root,
+                candidate_id="0001_physopt-runtime",
+                iteration=1,
+                action_id="physopt.runtime",
+                recipe_name="physopt_portfolio",
+                scope_kind=RecipeScopeKind.PHYSOPT_DESIGN,
+                scope_data=scope_data,
+                scratch_checkpoint=after,
+            )
+
+            result = evaluate_equivalence(
+                mode=EquivalenceMode.RECIPE_CERTIFICATE,
+                artifact_dir=root,
+                certificate_path=certificate,
+                candidate_id="0001_physopt-runtime",
+                iteration=1,
+                action_id="physopt.runtime",
+                before_checkpoint=before,
+                after_checkpoint=after,
+            )
+
+            self.assertTrue(result.ok)
+            self.assertEqual(
+                result.failure_reason_code,
+                EquivalenceReasonCode.RECIPE_CERTIFICATE_MATCH,
+            )
+            self.assertEqual(result.certificate_validation_status, "p5_physical_only_valid")
+
+    def test_p5_reroute_recipe_certificate_rejects_pin_repair(self) -> None:
+        with repo_temp_dir() as tmp:
+            root = Path(tmp)
+            before = root / "official_output.dcp"
+            after = root / "scratch_1.dcp"
+            before.write_text("input", encoding="utf-8")
+            after.write_text("rerouted", encoding="utf-8")
+            scope_data = _reroute_certificate_scope_data(before)
+            scope_data["vivado_repair"]["pin_names"] = ["top/sink_a/D"]
+            certificate = _write_certificate(
+                root,
+                candidate_id="0001_reroute-hot_branch",
+                iteration=1,
+                action_id="reroute.hot_branch",
+                recipe_name="selective_reroute",
+                scope_kind=RecipeScopeKind.SELECTIVE_REROUTE,
+                scope_data=scope_data,
+                scratch_checkpoint=after,
+            )
+
+            result = evaluate_equivalence(
+                mode=EquivalenceMode.RECIPE_CERTIFICATE,
+                artifact_dir=root,
+                certificate_path=certificate,
+                candidate_id="0001_reroute-hot_branch",
+                iteration=1,
+                action_id="reroute.hot_branch",
+                before_checkpoint=before,
+                after_checkpoint=after,
+            )
+
+            self.assertFalse(result.ok)
+            self.assertEqual(
+                result.failure_reason_code,
+                EquivalenceReasonCode.RECIPE_CERTIFICATE_INVALID,
+            )
+            self.assertEqual(result.certificate_validation_status, "p5_physical_only_invalid")
+
+
+def _write_certificate(
+    root: Path,
+    *,
+    candidate_id: str,
+    iteration: int,
+    action_id: str,
+    recipe_name: str,
+    scope_kind: RecipeScopeKind,
+    scope_data: dict[str, object],
+    scratch_checkpoint: Path,
+) -> Path:
+    certificate = root / f"{candidate_id}.recipe_provenance.json"
+    payload = {
+        "schema_version": 1,
+        "candidate_id": candidate_id,
+        "iteration": iteration,
+        "action_id": action_id,
+        "preset_ref": action_id,
+        "equivalence_mode": "RECIPE_CERTIFICATE",
+        "action_params": {},
+        "scratch_checkpoint_path": str(scratch_checkpoint),
+        "mutation_status": "MUTATED_SCRATCH",
+        "recipe_name": recipe_name,
+        "recipe_version": "test",
+        "scope_kind": scope_kind.value,
+        "scope_data": scope_data,
+        "scope_digest": stable_scope_digest(
+            scope_kind=scope_kind,
+            scope_data=scope_data,
+        ),
+        "failure_reason_code": None,
+    }
+    certificate.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    return certificate
+
+
+def _reroute_certificate_scope_data(before_checkpoint: Path) -> dict[str, object]:
+    branch_evidence = {
+        "path_index": 1,
+        "branch_index": 0,
+        "net_name": "top/net_a",
+        "source_pin": "top/src_a/Q",
+        "sink_pin": "top/sink_a/D",
+        "path_slack_ns": -0.2,
+        "path_datapath_delay_ns": 4.2,
+        "path_net_delay_ns": 2.7,
+        "path_logic_delay_ns": 1.5,
+        "path_group": "clk_fpl26contest",
+        "route_signature": "top/net_a|top/src_a/Q|top/sink_a/D",
+    }
+    source_identity = fingerprint_checkpoint(before_checkpoint).to_dict()
+    return {
+        "recipe": "selective_reroute",
+        "recipe_version": "test",
+        "action_id": "reroute.hot_branch",
+        "preset_ref": "reroute.hot_branch",
+        "damage_mode": "branch_subtree",
+        "repair_mode": "auto",
+        "timeout_sec": 240,
+        "max_branches": 1,
+        "max_subpaths": None,
+        "source_path_indexes": [1],
+        "branch_indexes": {"1": [0]},
+        "selected_branch_evidence": [branch_evidence],
+        "route_signatures": [branch_evidence["route_signature"]],
+        "timing_evidence_net_names": ["top/net_a"],
+        "timing_evidence_sink_pins": ["top/sink_a/D"],
+        "source_checkpoint_identity": source_identity,
+        "reason_tags": ["branch_pin_scope"],
+        "rw_localization": {
+            "status": "ok",
+            "candidate_dcp_path": "scratch_1.dcp",
+            "resolved_scope": {"net_names": ["top/net_a"]},
+            "disturbed_route": {"pip_count": 3},
+            "repair_scope": {
+                "mode": "targeted_nets_delay",
+                "net_names": ["top/net_a"],
+                "pin_names": [],
+            },
+            "selected_branch_evidence": [branch_evidence],
+            "source_checkpoint_identity": source_identity,
+            "candidate_checkpoint_identity": {},
+        },
+        "vivado_repair": {
+            "command_family": "route_design",
+            "repair_mode": "targeted_nets_delay",
+            "net_names": ["top/net_a"],
+            "pin_names": [],
+            "options": ["-nets", "-delay"],
+            "route_clean_validation": "immediate_report_route_status",
+        },
+    }
 
 
 if __name__ == "__main__":

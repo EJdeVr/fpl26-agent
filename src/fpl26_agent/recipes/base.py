@@ -16,7 +16,7 @@ from fpl26_agent.utils.json_io import read_json
 
 
 P5_RECIPE_SCHEMA_VERSION = 1
-P5_PHYSICAL_ONLY_EQUIVALENCE = EquivalenceMode.EXACT_LOGICAL_HASH
+P5_PHYSICAL_ONLY_EQUIVALENCE = EquivalenceMode.RECIPE_CERTIFICATE
 
 
 class RecipeMutationStatus(str, Enum):
@@ -75,7 +75,7 @@ class RecipeProvenance:
 
     def __post_init__(self) -> None:
         if self.equivalence_mode != P5_PHYSICAL_ONLY_EQUIVALENCE:
-            raise ValueError("P5 recipe provenance must use EXACT_LOGICAL_HASH")
+            raise ValueError("P5 recipe provenance must use RECIPE_CERTIFICATE")
         if self.mutation_status == RecipeMutationStatus.FAILED and not self.failure_reason_code:
             raise ValueError("Failed recipe provenance requires a failure reason code")
         if (
@@ -121,7 +121,7 @@ class RecipeExecutionResult:
 
     def __post_init__(self) -> None:
         if self.equivalence_mode != P5_PHYSICAL_ONLY_EQUIVALENCE:
-            raise ValueError("P5 recipe results must use EXACT_LOGICAL_HASH")
+            raise ValueError("P5 recipe results must use RECIPE_CERTIFICATE")
         if self.mutated and self.failure_reason_code is not None:
             raise ValueError("Mutated recipe result cannot carry a failure reason code")
         if not self.mutated and self.failure_reason_code is None:

@@ -46,7 +46,7 @@ class RecipeProvenanceSchemaTests(unittest.TestCase):
     def test_non_physical_equivalence_mode_is_rejected(self) -> None:
         validator = _validator()
         invalid = _physopt_provenance().to_dict()
-        invalid["equivalence_mode"] = "RECIPE_CERTIFICATE"
+        invalid["equivalence_mode"] = "EXACT_LOGICAL_HASH"
 
         self.assertTrue(list(validator.iter_errors(invalid)))
 
@@ -114,6 +114,11 @@ def _physopt_provenance() -> RecipeProvenance:
             "path_group": "clk_fpl26contest",
             "options": ["-routing_opt", "-path_groups", "clk_fpl26contest"],
             "timeout_sec": 180,
+            "source_checkpoint_identity": {
+                "path": "best.dcp",
+                "byte_count": 10,
+                "sha256": "a" * 64,
+            },
         },
     )
 
@@ -200,6 +205,14 @@ def _reroute_provenance(action_id: str) -> RecipeProvenance:
                 "selected_branch_evidence": [],
                 "source_checkpoint_identity": {},
                 "candidate_checkpoint_identity": {},
+            },
+            "vivado_repair": {
+                "command_family": "route_design",
+                "repair_mode": "targeted_nets_delay",
+                "net_names": ["top/net_a", "top/net_b"],
+                "pin_names": [],
+                "options": ["-nets", "-delay"],
+                "route_clean_validation": "immediate_report_route_status",
             },
         },
     )

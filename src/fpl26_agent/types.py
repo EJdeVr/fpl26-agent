@@ -73,6 +73,8 @@ class EquivalenceReasonCode(str, Enum):
     LOGICAL_HASH_MATCH = "logical_hash_match"
     LOGICAL_HASH_MISMATCH = "logical_hash_mismatch"
     LOGICAL_FINGERPRINT_FAILED = "logical_fingerprint_failed"
+    RECIPE_CERTIFICATE_MATCH = "recipe_certificate_match"
+    RECIPE_CERTIFICATE_INVALID = "recipe_certificate_invalid"
     MISSING_CERTIFICATE = "missing_certificate"
     MALFORMED_CERTIFICATE = "malformed_certificate"
     UNSUPPORTED_CERTIFICATE_MODE = "unsupported_certificate_mode"

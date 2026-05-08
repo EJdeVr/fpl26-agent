@@ -48,6 +48,8 @@
         "logical_fingerprint_failed",
         "missing_certificate",
         "malformed_certificate",
+        "recipe_certificate_match",
+        "recipe_certificate_invalid",
         "unsupported_certificate_mode",
         "unsupported_equivalence_mode"
       ]
@@ -108,12 +110,18 @@
     },
     {
       "if": {
-        "required": ["mode"],
-        "properties": { "mode": { "const": "RECIPE_CERTIFICATE" } }
+        "required": ["mode", "ok"],
+        "properties": {
+          "mode": { "const": "RECIPE_CERTIFICATE" },
+          "ok": { "const": true }
+        }
       },
       "then": {
         "properties": {
-          "ok": { "not": { "const": true } }
+          "artifact_path": { "type": "string", "minLength": 1 },
+          "certificate_path": { "type": "string", "minLength": 1 },
+          "certificate_validation_status": { "type": "string", "minLength": 1 },
+          "failure_reason_code": { "const": "recipe_certificate_match" }
         }
       }
     }

@@ -81,6 +81,7 @@ class PromotionGateRequest:
     scratch_checkpoint: Path
     equivalence_artifact_dir: Path
     fast_gate_evidence: FastGateResult | None = None
+    certificate_path: Path | None = None
 
 
 @dataclass(frozen=True)
@@ -234,6 +235,7 @@ def run_promotion_gate(
             before_checkpoint=best,
             after_checkpoint=scratch,
             vivado_session=vivado_session,
+            certificate_path=request.certificate_path,
             official_fingerprint_cache=official_fingerprint_cache,
             after_checkpoint_is_current_design=lifecycle_candidate_loaded,
         )

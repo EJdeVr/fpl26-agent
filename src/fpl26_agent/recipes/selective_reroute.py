@@ -378,6 +378,11 @@ class SelectiveRerouteRecipe:
             mutation_status=RecipeMutationStatus.MUTATED_SCRATCH,
             plan=plan,
             rw_result=rw_result,
+            vivado_repair=_vivado_repair_evidence(
+                repair_mode=vivado_repair_mode,
+                net_names=repair_nets,
+                pin_names=repair_pins,
+            ),
         )
         return RecipeExecutionResult.mutated_scratch(
             scratch_checkpoint_path=candidate_path,
@@ -630,6 +635,7 @@ def _provenance(
     plan: SelectiveReroutePlan | None,
     failure_reason_code: str | None = None,
     rw_result: Mapping[str, Any] | None = None,
+    vivado_repair: Mapping[str, Any] | None = None,
 ) -> RecipeProvenance:
     if plan is None:
         scope_data = _failed_scope_data(
@@ -644,6 +650,8 @@ def _provenance(
         )
     else:
         scope_data = plan.scope_data(rw_result=rw_result)
+        if vivado_repair is not None:
+            scope_data = {**scope_data, "vivado_repair": dict(vivado_repair)}
     return RecipeProvenance(
         candidate_id=request.candidate_id,
         iteration=request.iteration,
@@ -661,8 +669,27 @@ def _provenance(
             scope_data=scope_data,
         ),
         failure_reason_code=failure_reason_code,
-        equivalence_mode=EquivalenceMode.EXACT_LOGICAL_HASH,
+        equivalence_mode=P5_PHYSICAL_ONLY_EQUIVALENCE,
     )
+
+
+def _vivado_repair_evidence(
+    *,
+    repair_mode: str,
+    net_names: tuple[str, ...],
+    pin_names: tuple[str, ...],
+) -> dict[str, Any]:
+    options = ["-nets", "-delay"]
+    if repair_mode == VIVADO_REPAIR_MODE_TARGETED_NETS_AUTO_DELAY:
+        options = ["-nets", "-auto_delay"]
+    return {
+        "command_family": "route_design",
+        "repair_mode": repair_mode,
+        "net_names": list(net_names),
+        "pin_names": list(pin_names),
+        "options": options,
+        "route_clean_validation": "immediate_report_route_status",
+    }
 
 
 def _failed_scope_data(

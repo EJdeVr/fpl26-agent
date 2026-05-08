@@ -78,12 +78,7 @@ class Phase5PhysoptControllerTests(unittest.TestCase):
         self.assertEqual(session.opened, [working, working])
         self.assertEqual(rw_worker.reloaded, [working])
         self.assertEqual(session.logical_edif_exports, [])
-        self.assertEqual(len(session.current_logical_edif_exports), 1)
-        self.assertEqual(session.current_logical_edif_contents, ["input"])
-        self.assertLess(
-            session.events.index("write_logical_edif_current:input"),
-            session.events.index("physopt:physopt.runtime"),
-        )
+        self.assertEqual(session.current_logical_edif_exports, [])
 
         provenance_files = list(result.run_artifact_dir.glob("*.recipe_provenance.json"))
         self.assertEqual(len(provenance_files), 1)
@@ -128,12 +123,7 @@ class Phase5PhysoptControllerTests(unittest.TestCase):
         )
         self.assertFalse((WORK / "scratch" / "scratch_1.dcp").exists())
         self.assertEqual(session.logical_edif_exports, [])
-        self.assertEqual(len(session.current_logical_edif_exports), 2)
-        self.assertEqual(session.current_logical_edif_contents[0], "input")
-        self.assertLess(
-            session.events.index("write_logical_edif_current:input"),
-            session.events.index("physopt:physopt.runtime"),
-        )
+        self.assertEqual(session.current_logical_edif_exports, [])
         self.assertTrue(list(result.equivalence_artifact_dir.glob("*.equivalence.json")))
 
     def test_promoted_candidate_persistence_failure_stops_after_promotion(self) -> None:
@@ -415,10 +405,11 @@ class Phase5PhysoptControllerTests(unittest.TestCase):
         self.assertEqual(session.opened, [working, scratch, working])
         self.assertEqual(self.output_dcp.read_text(encoding="utf-8"), "input")
 
-    def test_reroute_equivalence_failure_rejects_and_restores(self) -> None:
+    def test_reroute_certificate_passes_without_logical_edif_exports(self) -> None:
         session = Phase5FakeSession(
             contest_metrics=[
                 _metrics(wns=-0.25, fmax=235.294118),
+                _metrics(wns=-0.10, fmax=243.902439),
                 _metrics(wns=-0.10, fmax=243.902439),
             ],
             logical_changes_after_route=True,
@@ -437,9 +428,11 @@ class Phase5PhysoptControllerTests(unittest.TestCase):
         )
 
         candidate = result.candidate_results[0]
-        self.assertEqual(candidate.outcome, CandidateOutcome.REJECTED)
-        self.assertEqual(candidate.rejection_reason, "equivalence_failed")
-        self.assertEqual(self.output_dcp.read_text(encoding="utf-8"), "input")
+        self.assertEqual(candidate.outcome, CandidateOutcome.PROMOTED)
+        self.assertTrue(candidate.promoted)
+        self.assertEqual(candidate.equivalence_mode, EquivalenceMode.RECIPE_CERTIFICATE)
+        self.assertEqual(session.logical_edif_exports, [])
+        self.assertEqual(session.current_logical_edif_exports, [])
 
     def test_failed_reroute_scope_does_not_block_different_scope_same_action_id(self) -> None:
         session = Phase5FakeSession(
@@ -741,7 +734,7 @@ def _reroute_entry(max_branches: int) -> ActionCatalogEntry:
         },
         estimated_runtime_sec=240,
         estimated_risk="medium",
-        required_equivalence_mode=EquivalenceMode.EXACT_LOGICAL_HASH,
+        required_equivalence_mode=EquivalenceMode.RECIPE_CERTIFICATE,
         implementation_phase=5,
         implementation_status=ImplementationStatus.IMPLEMENTED,
         preset_ref=ActionId.REROUTE_HOT_BRANCH.value,
@@ -760,7 +753,7 @@ def _physopt_entry(
         params={"physopt_mode": physopt_mode},
         estimated_runtime_sec=timeout_sec,
         estimated_risk=risk,
-        required_equivalence_mode=EquivalenceMode.EXACT_LOGICAL_HASH,
+        required_equivalence_mode=EquivalenceMode.RECIPE_CERTIFICATE,
         implementation_phase=5,
         implementation_status=ImplementationStatus.IMPLEMENTED,
         preset_ref=action_id,

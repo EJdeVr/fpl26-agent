@@ -34,7 +34,7 @@ from fpl26_agent.recipes.selective_reroute import (
 )
 from fpl26_agent.sessions.rw_worker_client import RwWorkerClient
 from fpl26_agent.sessions.vivado_session import VivadoSession
-from fpl26_agent.types import CandidateResult, FeatureSnapshot
+from fpl26_agent.types import CandidateResult, EquivalenceMode, FeatureSnapshot
 from fpl26_agent.validation.checkpoint_lifecycle import (
     CandidateOutputSource,
     CheckpointLifecycle,
@@ -463,13 +463,17 @@ def run_phase5_control_loop(
                         failed_attempt_keys.add(selected.attempt_key)
                         continue
 
-                _ensure_current_best_logical_fingerprint_cache(
-                    official_fingerprint_cache=official_fingerprint_cache,
-                    lifecycle=lifecycle,
-                    manager=manager,
-                    session=session,
-                    artifact_dir=store.equivalence_dir,
+                required_equivalence_mode = (
+                    ranked_action.admission.entry.required_equivalence_mode
                 )
+                if required_equivalence_mode == EquivalenceMode.EXACT_LOGICAL_HASH:
+                    _ensure_current_best_logical_fingerprint_cache(
+                        official_fingerprint_cache=official_fingerprint_cache,
+                        lifecycle=lifecycle,
+                        manager=manager,
+                        session=session,
+                        artifact_dir=store.equivalence_dir,
+                    )
                 contract = (
                     RecipeEngineContract.vivado_current_candidate()
                     if is_physopt_action(selected.action_id)
@@ -519,15 +523,19 @@ def run_phase5_control_loop(
                             iteration=iteration,
                             action_id=ranked_action.action_id,
                             action_params=recipe_result.action_params,
-                            equivalence_mode=(
-                                ranked_action.admission.entry.required_equivalence_mode
-                            ),
+                            equivalence_mode=required_equivalence_mode,
                             contest_clock=contest_clock,
                             current_best_checkpoint=manager.official_output,
                             current_best_metrics=current_best_metrics,
                             scratch_checkpoint=recipe_result.scratch_checkpoint_path,
                             equivalence_artifact_dir=store.equivalence_dir,
                             fast_gate_evidence=recipe_result.fast_gate_evidence,
+                            certificate_path=(
+                                provenance_path
+                                if required_equivalence_mode
+                                == EquivalenceMode.RECIPE_CERTIFICATE
+                                else None
+                            ),
                         )
                 except Exception:
                     _cleanup_failed_recipe_attempt(

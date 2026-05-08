@@ -15,70 +15,17 @@ from fpl26_agent.types import (
 )
 from fpl26_agent.utils.json_io import write_json_atomic
 from fpl26_agent.validation.checkpoint_manager import fingerprint_checkpoint
-
-
-LOGICAL_FINGERPRINT_METHOD = "vivado_write_edif_logical_normalized_v2"
-
-_NON_LOGICAL_EDIF_FORM_NAMES = frozenset(
-    {
-        "comment",
-        "status",
-    }
+from fpl26_agent.validation.edif_semantics import (
+    EdifSemanticError,
+    canonicalize_edif_semantics,
+)
+from fpl26_agent.validation.recipe_certificates import (
+    supports_p5_recipe_certificate,
+    validate_p5_recipe_certificate,
 )
 
-_NON_LOGICAL_EDIF_PROPERTY_NAMES = frozenset(
-    {
-        "ASYNC_REG",
-        "BEL",
-        "CLOCK_DEDICATED_ROUTE",
-        "CLOCK_DOMAINS",
-        "DONT_TOUCH",
-        "ECO_CHECKSUM",
-        "FSM_ENCODED_STATES",
-        "FSM_ENCODING",
-        "HD.CLK_SRC",
-        "HLUTNM",
-        "KEEP",
-        "KEEP_HIERARCHY",
-        "LOC",
-        "LOCK_PINS",
-        "MARK_DEBUG",
-        "METHODOLOGY_DRC_VIOS",
-        "OPT_MODIFIED",
-        "ORIG_REF_NAME",
-        "PART",
-        "PHYS_OPT_MODIFIED",
-        "PHYS_OPT_SKIPPED",
-        "RLOC",
-        "RLOC_ORIGIN",
-        "RTL_RAM_BITS",
-        "RTL_RAM_NAME",
-        "RTL_RAM_STYLE",
-        "RTL_RAM_TYPE",
-        "SHREG_EXTRACT",
-        "SIM_COLLISION_CHECK",
-        "SOFT_HLUTNM",
-        "USE_DSP",
-        "ram_addr_begin",
-        "ram_addr_end",
-        "ram_offset",
-        "ram_slice_begin",
-        "ram_slice_end",
-    }
-)
-_NON_LOGICAL_EDIF_PROPERTY_NAMES_UPPER = frozenset(
-    name.upper() for name in _NON_LOGICAL_EDIF_PROPERTY_NAMES
-)
 
-_NON_LOGICAL_EDIF_PROPERTY_PREFIXES = (
-    "HD.",
-    "X_INTERFACE_",
-)
-
-_NON_LOGICAL_EDIF_PROPERTY_SUFFIXES = (
-    "_MODIFIED",
-    "_SKIPPED",
-)
+LOGICAL_FINGERPRINT_METHOD = "vivado_write_edif_logical_semantic_v3"
 
 
 class LogicalEdifExporter(Protocol):
@@ -333,6 +280,8 @@ def evaluate_equivalence(
             action_id=action_id,
             artifact_dir=artifact_dir,
             certificate_path=certificate_path,
+            before_checkpoint=before_checkpoint,
+            after_checkpoint=after_checkpoint,
         )
     return _unsupported_mode_result(
         candidate_id=candidate_id,
@@ -671,8 +620,10 @@ def _remove_existing_fingerprint_artifact_sets(
 
 
 def canonicalize_edif_text(text: str) -> str:
-    tokens = _strip_edif_metadata_forms(_edif_tokens(text))
-    return "\n".join(tokens) + "\n" if tokens else ""
+    try:
+        return canonicalize_edif_semantics(text)
+    except EdifSemanticError as exc:
+        raise LogicalFingerprintError(str(exc)) from exc
 
 
 def validate_recipe_certificate_fail_closed(
@@ -682,16 +633,17 @@ def validate_recipe_certificate_fail_closed(
     action_id: str,
     artifact_dir: str | Path,
     certificate_path: str | Path | None,
+    before_checkpoint: str | Path | None = None,
+    after_checkpoint: str | Path | None = None,
 ) -> EquivalenceResult:
     path = None if certificate_path is None else Path(certificate_path)
     if path is None or not path.exists():
         reason = EquivalenceReasonCode.MISSING_CERTIFICATE
         status = "missing"
-        detail = "Recipe-certificate mode is not implemented in P4 and no certificate exists"
-    else:
+        detail = "Recipe-certificate mode requires a certificate artifact"
+    elif not supports_p5_recipe_certificate(action_id):
         try:
-            with path.open("r", encoding="utf-8") as handle:
-                json.load(handle)
+            json.loads(path.read_text(encoding="utf-8"))
         except json.JSONDecodeError:
             reason = EquivalenceReasonCode.MALFORMED_CERTIFICATE
             status = "malformed"
@@ -699,7 +651,43 @@ def validate_recipe_certificate_fail_closed(
         else:
             reason = EquivalenceReasonCode.UNSUPPORTED_CERTIFICATE_MODE
             status = "unsupported_in_p4"
-            detail = "Recipe-certificate validation is deferred until P6"
+            detail = (
+                "Recipe-certificate equivalence is implemented only for "
+                "Phase 5 physical-only actions"
+            )
+    else:
+        validation = validate_p5_recipe_certificate(
+            certificate_path=path,
+            candidate_id=candidate_id,
+            iteration=iteration,
+            action_id=action_id,
+            before_checkpoint=before_checkpoint,
+            after_checkpoint=after_checkpoint,
+        )
+        artifact_path = _write_certificate_artifact(
+            artifact_dir,
+            candidate_id=candidate_id,
+            iteration=iteration,
+            action_id=action_id,
+            ok=validation.ok,
+            reason=validation.reason,
+            detail=validation.detail,
+            certificate_path=path,
+            certificate_validation_status=validation.status,
+        )
+        return EquivalenceResult(
+            candidate_id=candidate_id,
+            iteration=iteration,
+            action_id=action_id,
+            required=True,
+            mode=EquivalenceMode.RECIPE_CERTIFICATE,
+            ok=validation.ok,
+            outcome=EquivalenceOutcome.PASS if validation.ok else EquivalenceOutcome.FAIL,
+            artifact_path=artifact_path,
+            failure_reason_code=validation.reason,
+            certificate_path=path,
+            certificate_validation_status=validation.status,
+        )
 
     artifact_path = _write_failure_artifact(
         artifact_dir,
@@ -725,144 +713,6 @@ def validate_recipe_certificate_fail_closed(
         certificate_path=path,
         certificate_validation_status=status,
     )
-
-
-def _edif_tokens(text: str) -> list[str]:
-    tokens: list[str] = []
-    index = 0
-    length = len(text)
-    while index < length:
-        char = text[index]
-        if char.isspace():
-            index += 1
-            continue
-        if char in "()":
-            tokens.append(char)
-            index += 1
-            continue
-        if char == '"':
-            token, index = _read_quoted_token(text, index)
-            tokens.append(token)
-            continue
-        start = index
-        while index < length and (not text[index].isspace()) and text[index] not in "()":
-            index += 1
-        tokens.append(text[start:index])
-    return tokens
-
-
-def _strip_edif_metadata_forms(tokens: list[str]) -> list[str]:
-    stripped: list[str] = []
-    index = 0
-    while index < len(tokens):
-        item, index = _strip_edif_metadata_form(tokens, index)
-        stripped.extend(item)
-    return stripped
-
-
-def _strip_edif_metadata_form(
-    tokens: list[str],
-    index: int,
-) -> tuple[list[str], int]:
-    token = tokens[index]
-    if token != "(":
-        return [token], index + 1
-    if _is_non_logical_edif_form(tokens, index):
-        return [], _skip_balanced_edif_form(tokens, index)
-
-    output = ["("]
-    index += 1
-    while index < len(tokens) and tokens[index] != ")":
-        item, index = _strip_edif_metadata_form(tokens, index)
-        output.extend(item)
-    if index >= len(tokens):
-        raise LogicalFingerprintError("Unbalanced EDIF form in artifact")
-    output.append(")")
-    return output, index + 1
-
-
-def _is_non_logical_edif_form(tokens: list[str], index: int) -> bool:
-    if index + 1 >= len(tokens):
-        return False
-    form_name = tokens[index + 1].lower()
-    if form_name in _NON_LOGICAL_EDIF_FORM_NAMES:
-        return True
-    if form_name != "property":
-        return False
-    return any(
-        _is_non_logical_edif_property_name(name)
-        for name in _edif_property_names(tokens, index)
-    )
-
-
-def _edif_property_names(tokens: list[str], index: int) -> tuple[str, ...]:
-    name_index = index + 2
-    if name_index >= len(tokens):
-        return ()
-    name = tokens[name_index]
-    if name != "(":
-        return (_unquote_edif_token(name),)
-    if (
-        name_index + 3 < len(tokens)
-        and tokens[name_index + 1].lower() == "rename"
-    ):
-        return (
-            _unquote_edif_token(tokens[name_index + 2]),
-            _unquote_edif_token(tokens[name_index + 3]),
-        )
-    return ()
-
-
-def _is_non_logical_edif_property_name(name: str) -> bool:
-    upper_name = name.upper()
-    if upper_name in _NON_LOGICAL_EDIF_PROPERTY_NAMES_UPPER:
-        return True
-    if any(
-        upper_name.startswith(prefix)
-        for prefix in _NON_LOGICAL_EDIF_PROPERTY_PREFIXES
-    ):
-        return True
-    return any(
-        upper_name.endswith(suffix)
-        for suffix in _NON_LOGICAL_EDIF_PROPERTY_SUFFIXES
-    )
-
-
-def _unquote_edif_token(token: str) -> str:
-    if len(token) >= 2 and token[0] == '"' and token[-1] == '"':
-        return token[1:-1]
-    return token
-
-
-def _skip_balanced_edif_form(tokens: list[str], index: int) -> int:
-    depth = 0
-    while index < len(tokens):
-        if tokens[index] == "(":
-            depth += 1
-        elif tokens[index] == ")":
-            depth -= 1
-            if depth == 0:
-                return index + 1
-        index += 1
-    raise LogicalFingerprintError("Unbalanced EDIF metadata form in artifact")
-
-
-def _read_quoted_token(text: str, index: int) -> tuple[str, int]:
-    token = ['"']
-    index += 1
-    escaped = False
-    while index < len(text):
-        char = text[index]
-        token.append(char)
-        index += 1
-        if escaped:
-            escaped = False
-        elif char == "\\":
-            escaped = True
-        elif char == '"':
-            return "".join(token), index
-    raise LogicalFingerprintError("Unterminated quoted string in EDIF artifact")
-
 
 def _comparison_artifact_path(
     artifact_dir: Path,
@@ -991,6 +841,47 @@ def _write_failure_artifact(
             "detail": detail,
             "method": LOGICAL_FINGERPRINT_METHOD,
             "certificate_path": None if certificate_path is None else str(certificate_path),
+            "certificate_validation_status": certificate_validation_status,
+        },
+    )
+    return path
+
+
+def _write_certificate_artifact(
+    artifact_dir: str | Path,
+    *,
+    candidate_id: str,
+    iteration: int,
+    action_id: str,
+    ok: bool,
+    reason: EquivalenceReasonCode,
+    detail: str,
+    certificate_path: Path,
+    certificate_validation_status: str,
+) -> Path:
+    path = _comparison_artifact_path(
+        Path(artifact_dir),
+        candidate_id=candidate_id,
+        iteration=iteration,
+    )
+    write_json_atomic(
+        path,
+        {
+            "schema_version": 1,
+            "candidate_id": candidate_id,
+            "iteration": iteration,
+            "action_id": action_id,
+            "mode": EquivalenceMode.RECIPE_CERTIFICATE.value,
+            "ok": ok,
+            "outcome": (
+                EquivalenceOutcome.PASS.value
+                if ok
+                else EquivalenceOutcome.FAIL.value
+            ),
+            "failure_reason_code": reason.value,
+            "detail": detail,
+            "method": "recipe_certificate_p5_physical_only_v1",
+            "certificate_path": str(certificate_path),
             "certificate_validation_status": certificate_validation_status,
         },
     )

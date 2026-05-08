@@ -91,7 +91,7 @@ def _candidate(tool, *, promoted: bool, rejection_reason: str | None = None) -> 
         ),
         "promoted": promoted,
         "rejection_reason": rejection_reason,
-        "equivalence_mode": tool.EquivalenceMode.EXACT_LOGICAL_HASH.value,
+        "equivalence_mode": tool.EquivalenceMode.RECIPE_CERTIFICATE.value,
         "equivalence_ok": True,
         "delta_fmax_mhz": 1.0 if promoted else 0.0,
         "fast_gate": {"ok": True},
@@ -103,14 +103,14 @@ def _provenance(tool) -> dict[str, object]:
         "candidate_id": "0001_physopt-explore",
         "action_id": tool.ActionId.PHYSOPT_EXPLORE.value,
         "mutation_status": "MUTATED_SCRATCH",
-        "equivalence_mode": tool.EquivalenceMode.EXACT_LOGICAL_HASH.value,
+        "equivalence_mode": tool.EquivalenceMode.RECIPE_CERTIFICATE.value,
     }
 
 
 def _equivalence(tool) -> dict[str, object]:
     return {
         "candidate_id": "0001_physopt-explore",
-        "mode": tool.EquivalenceMode.EXACT_LOGICAL_HASH.value,
+        "mode": tool.EquivalenceMode.RECIPE_CERTIFICATE.value,
     }
 
 

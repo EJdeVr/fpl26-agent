@@ -34,13 +34,14 @@ class RecipeBaseTests(unittest.TestCase):
                 "physopt_mode": "scoped_routing_opt",
                 "path_group": "clk_fpl26contest",
                 "options": ("-routing_opt", "-path_groups", "clk_fpl26contest"),
+                "source_checkpoint_identity": None,
             },
         )
 
         data = provenance.to_dict()
 
         self.assertEqual(data["schema_version"], 1)
-        self.assertEqual(data["equivalence_mode"], EquivalenceMode.EXACT_LOGICAL_HASH.value)
+        self.assertEqual(data["equivalence_mode"], EquivalenceMode.RECIPE_CERTIFICATE.value)
         self.assertEqual(data["mutation_status"], RecipeMutationStatus.MUTATED_SCRATCH.value)
         self.assertEqual(data["scope_kind"], RecipeScopeKind.PHYSOPT_DESIGN.value)
         self.assertEqual(
@@ -62,7 +63,7 @@ class RecipeBaseTests(unittest.TestCase):
         self.assertEqual(first, second)
 
     def test_p5_provenance_rejects_non_physical_equivalence_mode(self) -> None:
-        with self.assertRaisesRegex(ValueError, "EXACT_LOGICAL_HASH"):
+        with self.assertRaisesRegex(ValueError, "RECIPE_CERTIFICATE"):
             RecipeProvenance(
                 candidate_id="cand-001",
                 iteration=1,
@@ -72,7 +73,7 @@ class RecipeBaseTests(unittest.TestCase):
                 scratch_checkpoint_path=Path("scratch_1.dcp"),
                 mutation_status=RecipeMutationStatus.MUTATED_SCRATCH,
                 recipe_name="bad_recipe",
-                equivalence_mode=EquivalenceMode.RECIPE_CERTIFICATE,
+                equivalence_mode=EquivalenceMode.EXACT_LOGICAL_HASH,
             )
 
     def test_result_helpers_require_matching_mutation_status(self) -> None:

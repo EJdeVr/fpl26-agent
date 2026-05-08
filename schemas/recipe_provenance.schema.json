@@ -34,7 +34,7 @@
       ]
     },
     "preset_ref": { "type": ["string", "null"], "minLength": 1 },
-    "equivalence_mode": { "const": "EXACT_LOGICAL_HASH" },
+    "equivalence_mode": { "const": "RECIPE_CERTIFICATE" },
     "action_params": { "type": "object" },
     "scratch_checkpoint_path": { "type": "string", "minLength": 1 },
     "mutation_status": {
@@ -95,7 +95,8 @@
               "physopt_mode",
               "path_group",
               "options",
-              "timeout_sec"
+              "timeout_sec",
+              "source_checkpoint_identity"
             ],
             "properties": {
               "preset_ref": { "type": ["string", "null"], "minLength": 1 },
@@ -112,7 +113,10 @@
                 "type": "array",
                 "items": { "type": "string" }
               },
-              "timeout_sec": { "type": "integer", "minimum": 1 }
+              "timeout_sec": { "type": "integer", "minimum": 1 },
+              "source_checkpoint_identity": {
+                "type": ["object", "null"]
+              }
             }
           }
         }
@@ -243,6 +247,42 @@
                 "items": { "type": "string", "minLength": 1 }
               },
               "rw_localization": { "type": ["object", "null"] },
+              "vivado_repair": {
+                "type": ["object", "null"],
+                "additionalProperties": false,
+                "required": [
+                  "command_family",
+                  "repair_mode",
+                  "net_names",
+                  "pin_names",
+                  "options",
+                  "route_clean_validation"
+                ],
+                "properties": {
+                  "command_family": { "const": "route_design" },
+                  "repair_mode": {
+                    "enum": [
+                      "targeted_nets_auto_delay",
+                      "targeted_nets_delay"
+                    ]
+                  },
+                  "net_names": {
+                    "type": "array",
+                    "items": { "type": "string", "minLength": 1 }
+                  },
+                  "pin_names": {
+                    "type": "array",
+                    "maxItems": 0
+                  },
+                  "options": {
+                    "type": "array",
+                    "items": { "type": "string" }
+                  },
+                  "route_clean_validation": {
+                    "const": "immediate_report_route_status"
+                  }
+                }
+              },
               "later_phase_candidate": { "type": ["string", "null"] }
             }
           }
@@ -288,9 +328,12 @@
               "rw_localization": {
                 "type": "object",
                 "required": ["status", "candidate_dcp_path", "repair_scope", "disturbed_route"]
+              },
+              "vivado_repair": {
+                "type": "object"
               }
             },
-            "required": ["rw_localization"]
+            "required": ["rw_localization", "vivado_repair"]
           }
         }
       }

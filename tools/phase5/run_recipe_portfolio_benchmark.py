@@ -1351,8 +1351,8 @@ def classify_phase5_safety(
         action_id = candidate.get("action_id")
         if action_id not in P5_ACTION_IDS:
             failures.append(f"non_p5_action_executed:{action_id}")
-        if candidate.get("equivalence_mode") != EquivalenceMode.EXACT_LOGICAL_HASH.value:
-            failures.append(f"candidate_not_exact_logical_hash:{candidate.get('candidate_id')}")
+        if candidate.get("equivalence_mode") != EquivalenceMode.RECIPE_CERTIFICATE.value:
+            failures.append(f"candidate_not_recipe_certificate:{candidate.get('candidate_id')}")
         if candidate.get("promoted") is True:
             if float(candidate.get("delta_fmax_mhz") or 0.0) <= 0.0:
                 failures.append(f"promoted_without_positive_fmax_delta:{candidate.get('candidate_id')}")
@@ -1386,13 +1386,13 @@ def classify_phase5_safety(
     if artifacts["surviving_scratch_paths"]:
         failures.append("surviving_scratch")
     for record in provenance_records:
-        if record.get("equivalence_mode") != EquivalenceMode.EXACT_LOGICAL_HASH.value:
-            failures.append(f"provenance_not_exact_logical_hash:{record.get('candidate_id')}")
+        if record.get("equivalence_mode") != EquivalenceMode.RECIPE_CERTIFICATE.value:
+            failures.append(f"provenance_not_recipe_certificate:{record.get('candidate_id')}")
         if record.get("action_id") not in P5_ACTION_IDS:
             failures.append(f"non_p5_recipe_provenance:{record.get('action_id')}")
     for record in equivalence_records:
-        if record.get("mode") != EquivalenceMode.EXACT_LOGICAL_HASH.value:
-            failures.append(f"equivalence_not_exact_logical_hash:{record.get('candidate_id')}")
+        if record.get("mode") != EquivalenceMode.RECIPE_CERTIFICATE.value:
+            failures.append(f"equivalence_not_recipe_certificate:{record.get('candidate_id')}")
     route_repair_count = event_counts.get("vivado_route_repair_call_count", 0)
     for candidate_path in event_counts.get("candidate_scratch_open_paths", []):
         if route_repair_count <= 0:
