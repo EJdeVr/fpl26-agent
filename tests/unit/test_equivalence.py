@@ -230,6 +230,66 @@ class LogicalFingerprintTests(unittest.TestCase):
             canonicalize_edif_text(arrayed),
         )
 
+    def test_canonicalize_edif_preserves_interface_port_direction(self) -> None:
+        output_port = _top_edif_with_interface(
+            "(port A (direction OUTPUT))",
+            "(net n (joined (portRef A)))",
+        )
+        input_port = _top_edif_with_interface(
+            "(port A (direction INPUT))",
+            "(net n (joined (portRef A)))",
+        )
+
+        self.assertNotEqual(
+            canonicalize_edif_text(output_port),
+            canonicalize_edif_text(input_port),
+        )
+
+    def test_canonicalize_edif_preserves_added_interface_ports(self) -> None:
+        one_port = _top_edif_with_interface(
+            "(port A (direction OUTPUT))",
+            "(net n (joined (portRef A)))",
+        )
+        extra_port = _top_edif_with_interface(
+            "(port A (direction OUTPUT)) (port B (direction INPUT))",
+            "(net n (joined (portRef A)))",
+        )
+
+        self.assertNotEqual(
+            canonicalize_edif_text(one_port),
+            canonicalize_edif_text(extra_port),
+        )
+
+    def test_canonicalize_edif_preserves_interface_port_rename(self) -> None:
+        original = _top_edif_with_interface(
+            "(port A (direction OUTPUT))",
+            "(net n (joined (portRef A)))",
+        )
+        renamed = _top_edif_with_interface(
+            "(port (rename A \"A_renamed\") (direction OUTPUT))",
+            "(net n (joined (portRef A)))",
+        )
+
+        self.assertNotEqual(
+            canonicalize_edif_text(original),
+            canonicalize_edif_text(renamed),
+        )
+
+    def test_canonicalize_edif_preserves_logical_interface_properties(self) -> None:
+        low = _top_edif_with_interface(
+            "(port A (direction OUTPUT) (property INIT (string \"0\")))",
+            "(net n (joined (portRef A)))",
+        )
+        high = _top_edif_with_interface(
+            "(port A (direction OUTPUT) (property INIT (string \"1\")))",
+            "(net n (joined (portRef A)))",
+        )
+
+        self.assertNotEqual(
+            canonicalize_edif_text(low),
+            canonicalize_edif_text(high),
+        )
+
     def test_exact_logical_hash_passes_for_same_logical_edif(self) -> None:
         with repo_temp_dir() as tmp:
             root = Path(tmp)
@@ -835,6 +895,15 @@ def _write_certificate(
     }
     certificate.write_text(json.dumps(payload, indent=2), encoding="utf-8")
     return certificate
+
+
+def _top_edif_with_interface(interface_ports: str, contents: str) -> str:
+    return (
+        "(edif top (library work (cell top (view netlist "
+        f"(interface {interface_ports}) "
+        f"(contents {contents})"
+        "))))"
+    )
 
 
 def _reroute_certificate_scope_data(before_checkpoint: Path) -> dict[str, object]:

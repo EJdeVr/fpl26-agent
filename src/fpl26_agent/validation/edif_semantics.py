@@ -271,12 +271,7 @@ def _normalize_interface(
     output: list[EdifNode] = ["interface"]
     for child in interface[1:]:
         if _form_name(child) == "port":
-            # Vivado can serialize equivalent buses as explicit scalar ports or
-            # as EDIF arrays, and can retain extra unconnected interface bits
-            # after physical-only checkpoint rewrites. Connectivity-preserving
-            # portRefs below carry the logical boundary used by the netlist
-            # hash, while standalone interface declarations are treated as
-            # writer-shape metadata.
+            output.extend(_normalize_interface_port(child, cell_ports, context))
             continue
         output.append(_normalize_node(child, cell_ports=cell_ports, context=context))
     return _sort_form(output)
@@ -291,6 +286,39 @@ def _normalize_contents(
     for child in contents[1:]:
         output.append(_normalize_node(child, cell_ports=cell_ports, context=context))
     return _sort_form(output)
+
+
+def _normalize_interface_port(
+    port: list[EdifNode],
+    cell_ports: dict[str, PortMap],
+    context: CellContext,
+) -> list[EdifNode]:
+    if len(port) < 2:
+        return [
+            _sort_form(
+                [
+                    _normalize_node(child, cell_ports=cell_ports, context=context)
+                    for child in port
+                ]
+            )
+        ]
+    scalar_names = [external for _internal, external in _port_scalar_names(port[1])]
+    array_names = [
+        external for _internal, _index, external in _port_array_members(port[1])
+    ]
+    names = scalar_names or array_names
+    if not names:
+        normalized_name = _normalize_node(
+            port[1],
+            cell_ports=cell_ports,
+            context=context,
+        )
+        names = [_serialize_inline(normalized_name)]
+    suffix = [
+        _normalize_node(child, cell_ports=cell_ports, context=context)
+        for child in port[2:]
+    ]
+    return [_sort_form(["port", name, *suffix]) for name in names]
 
 
 def _normalize_portref(
