@@ -12,8 +12,10 @@ from fpl26_agent.recipes.base import (
 )
 from fpl26_agent.recipes.physopt_portfolio import PhysoptPortfolioRecipe
 from fpl26_agent.recipes.clustered_replication import (
+    ClusteredReplicationExecutionResult,
     ClusteredReplicationNormalizedParams,
     ClusteredReplicationPlan,
+    ClusteredReplicationRecipe,
     build_clustered_replication_plan_request,
     clustered_replication_plan_digest,
     clustered_replication_scope_digest,
@@ -35,8 +37,10 @@ __all__ = [
     "RecipeMutationStatus",
     "RecipeProvenance",
     "RecipeScopeKind",
+    "ClusteredReplicationExecutionResult",
     "ClusteredReplicationNormalizedParams",
     "ClusteredReplicationPlan",
+    "ClusteredReplicationRecipe",
     "SelectiveReroutePlan",
     "SelectiveRerouteRecipe",
     "build_clustered_replication_plan_request",

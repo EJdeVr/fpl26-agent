@@ -25,6 +25,7 @@ from fpl26_agent.sessions.rw_worker_client import (
 )
 from fpl26_agent.types import CheckpointIdentity
 from fpl26_agent.validation.checkpoint_manager import fingerprint_checkpoint
+from tests.p6_replication_fixtures import replication_certificate
 
 
 class RwWorkerClientUnitTests(unittest.TestCase):
@@ -217,7 +218,7 @@ class RwWorkerClientUnitTests(unittest.TestCase):
                     {
                         "result": {
                             "status": "error",
-                            "rejection_reason": "replication_apply_not_implemented",
+                            "rejection_reason": "replication_apply_failed",
                         }
                     },
                 )()
@@ -232,6 +233,9 @@ class RwWorkerClientUnitTests(unittest.TestCase):
                     },
                     plan_digest=plan["plan_digest"],
                     replication_plan=plan,
+                    candidate_id="0001_replicate-clustered-small",
+                    iteration=1,
+                    preset_ref="replicate.clustered.small",
                 )
 
         self.assertEqual(response.result["status"], "error")
@@ -240,6 +244,9 @@ class RwWorkerClientUnitTests(unittest.TestCase):
         params = request.call_args.kwargs["params"]
         self.assertEqual(params["action_id"], "replicate.clustered.small")
         self.assertEqual(params["plan_digest"], plan["plan_digest"])
+        self.assertEqual(params["candidate_id"], "0001_replicate-clustered-small")
+        self.assertEqual(params["iteration"], 1)
+        self.assertEqual(params["preset_ref"], "replicate.clustered.small")
         self.assertEqual(params["replication_plan"]["replication_type"], "ff_driver_fanout_replication_v1")
         self.assertTrue(params["candidate_dcp_path"].endswith("scratch.dcp"))
 
@@ -532,25 +539,13 @@ def complete_clustered_replication_plan():
     return {
         "schema_version": 1,
         "recipe": "clustered_replication",
-        "recipe_version": "p6-seam2-plan-contract",
+        "recipe_version": "p6-seam3-ff-fanout-primitive",
         "planner_algorithm": "clustered_replication_v1",
         "certificate_kind": "clustered_replication_v1",
         "action_id": "replicate.clustered.small",
         "preset_ref": "replicate.clustered.small",
         "normalized_action_params": clustered_replication_params(),
-        "selected_planner_caps": {
-            "max_candidate_objects": 12,
-            "max_paths_scanned": 12,
-            "max_candidate_sinks": 48,
-            "max_sink_groups": 2,
-            "max_replicas": 1,
-            "max_cone_cells": 4,
-            "max_cone_depth": 2,
-            "max_changed_cells": 6,
-            "max_changed_nets": 8,
-            "placement_search_radius_tiles": 12,
-            "timeout_sec": 180,
-        },
+        "selected_planner_caps": clustered_replication_params(),
         "source_checkpoint_identity": {
             "path": "best.dcp",
             "byte_count": 12,
@@ -584,25 +579,36 @@ def complete_clustered_replication_plan():
 
 def complete_clustered_replication_apply_response(candidate_path: str | Path):
     candidate = Path(candidate_path)
+    source = candidate.parent / "best.dcp"
+    if not source.exists():
+        source.write_text("source", encoding="utf-8")
     identity = fingerprint_checkpoint(candidate)
+    certificate = replication_certificate(
+        source,
+        candidate,
+        candidate_id="0001_replicate-clustered-small",
+        iteration=1,
+        action_id="replicate.clustered.small",
+    )
     return {
         "status": "ok",
         "candidate_dcp_path": str(candidate),
-        "source_checkpoint_identity": {
-            "path": "best.dcp",
-            "byte_count": 12,
-            "sha256": "a" * 64,
-        },
+        "source_checkpoint_identity": fingerprint_checkpoint(source).to_dict(),
         "candidate_checkpoint_identity": identity.to_dict(),
         "replication_plan": complete_clustered_replication_plan(),
-        "replication_certificate": {
-            "certificate_kind": "clustered_replication_v1",
-            "replication_type": "ff_driver_fanout_replication_v1",
+        "replication_certificate": certificate,
+        "repair_scope": {
+            "mode": "targeted_nets_delay",
+            "net_names": ["hot_net", "hot_net_replica_0"],
+            "cell_names": ["u_src_reg_replica_0"],
+            "pin_names": [],
         },
-        "repair_scope": {"mode": "targeted_nets_delay", "net_names": ["hot_net"]},
         "changed_objects": {
             "logical_cells": ["u_src_reg_replica_0"],
-            "logical_nets": ["hot_net_replica_0"],
+            "logical_nets": ["hot_net", "hot_net_replica_0"],
+            "physical_cells": ["u_src_reg_replica_0"],
+            "physical_nets": ["hot_net", "hot_net_replica_0"],
+            "site_instances": ["SLICE_X10Y20"],
         },
     }
 

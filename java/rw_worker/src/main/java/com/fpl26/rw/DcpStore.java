@@ -218,5 +218,17 @@ public final class DcpStore {
                 + ",\"generation\":" + generation
                 + ",\"action\":\"" + JsonSupport.escape(action) + "\"";
         }
+
+        public String path() {
+            return path;
+        }
+
+        public long byteCount() {
+            return byteCount;
+        }
+
+        public String sha256() {
+            return sha256;
+        }
     }
 }

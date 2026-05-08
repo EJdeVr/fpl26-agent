@@ -1,25 +1,47 @@
 from __future__ import annotations
 
+import shutil
 import unittest
+from pathlib import Path
 
 from fpl26_agent.metrics.contest_clock import ContestCriticalPath
+from fpl26_agent.history.candidate_store import CandidateStore
+from fpl26_agent.policy.action_catalog import ActionCatalogEntry, ImplementationStatus
+from fpl26_agent.recipes.base import RecipeExecutionRequest
 from fpl26_agent.recipes.clustered_replication import (
     CLUSTERED_REPLICATION_PLANNER_ALGORITHM,
+    CANDIDATE_CHECKPOINT_IDENTITY_MISMATCH,
     EMPTY_REPLICATION_TIMING_EVIDENCE,
     FF_DRIVER_FANOUT_REPLICATION,
     PLAN_OVER_CAP,
+    REPLICATION_CERTIFICATE_WRITE_FAILED,
+    RW_REPLICATION_APPLY_FAILED,
     SOURCE_CHECKPOINT_IDENTITY_REQUIRED,
     SUPPORTED_REPLICATION_TYPES,
+    VIVADO_CANDIDATE_OPEN_FAILED,
+    VIVADO_REPAIR_FAILED,
+    VIVADO_SAVE_FAILED,
     ClusteredReplicationPlan,
+    ClusteredReplicationRecipe,
     build_clustered_replication_plan_request,
     clustered_replication_plan_digest,
     clustered_replication_scope_digest,
     normalize_clustered_replication_params,
 )
-from fpl26_agent.types import ActionId
+from fpl26_agent.types import ActionId, EquivalenceMode
+from fpl26_agent.validation.checkpoint_manager import fingerprint_checkpoint
+from tests.p6_replication_fixtures import refresh_digest, replication_certificate
 
 
 class ClusteredReplicationPlanningTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.root = Path("tests/unit/_tmp_clustered_replication")
+        shutil.rmtree(self.root, ignore_errors=True)
+        self.root.mkdir(parents=True)
+
+    def tearDown(self) -> None:
+        shutil.rmtree(self.root, ignore_errors=True)
+
     def test_normalized_params_are_deterministic_explicit_cap_profiles(self) -> None:
         small = normalize_clustered_replication_params(
             action_id=ActionId.REPLICATE_CLUSTERED_SMALL.value,
@@ -172,6 +194,132 @@ class ClusteredReplicationPlanningTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, PLAN_OVER_CAP):
             _plan(selected_replica_count=2)
 
+    def test_direct_ff_driver_recipe_repairs_candidate_and_writes_certificate(self) -> None:
+        source = self.root / "best.dcp"
+        source.write_text("source checkpoint", encoding="utf-8")
+        candidate = self.root / "scratch.dcp"
+        store = CandidateStore(
+            self.root / "artifacts",
+            benchmark_id="bench",
+            run_id="run",
+        )
+        request = _recipe_request(
+            source=source,
+            candidate=candidate,
+            rw_worker=_FakeReplicationWorker(source=source, candidate=candidate),
+            vivado_session=_FakeVivadoSession(),
+        )
+
+        result = ClusteredReplicationRecipe().execute_direct(
+            request,
+            certificate_store=store,
+        )
+
+        self.assertTrue(result.mutated)
+        self.assertIsNone(result.failure_reason_code)
+        self.assertIsNotNone(result.replication_certificate_artifact_path)
+        self.assertTrue(result.replication_certificate_artifact_path.is_file())
+        self.assertEqual(
+            result.replication_certificate["candidate_checkpoint_identity"]["sha256"],
+            fingerprint_checkpoint(candidate).sha256,
+        )
+        self.assertEqual(
+            result.vivado_repair["route_clean_validation"],
+            "immediate_report_route_status",
+        )
+
+    def test_direct_ff_driver_recipe_fails_closed_for_worker_and_repair_errors(self) -> None:
+        cases = (
+            (
+                "apply_worker_failure",
+                _FakeReplicationWorker(
+                    source=self.root / "best.dcp",
+                    candidate=self.root / "scratch.dcp",
+                    apply_result={
+                        "status": "error",
+                        "rejection_reason": RW_REPLICATION_APPLY_FAILED,
+                    },
+                ),
+                _FakeVivadoSession(),
+                None,
+                RW_REPLICATION_APPLY_FAILED,
+            ),
+            (
+                "candidate_identity_mismatch",
+                _FakeReplicationWorker(
+                    source=self.root / "best.dcp",
+                    candidate=self.root / "scratch.dcp",
+                    wrong_candidate_identity=True,
+                ),
+                _FakeVivadoSession(),
+                None,
+                CANDIDATE_CHECKPOINT_IDENTITY_MISMATCH,
+            ),
+            (
+                "vivado_open_failure",
+                _FakeReplicationWorker(
+                    source=self.root / "best.dcp",
+                    candidate=self.root / "scratch.dcp",
+                ),
+                _FakeVivadoSession(fail_at="open"),
+                None,
+                VIVADO_CANDIDATE_OPEN_FAILED,
+            ),
+            (
+                "route_repair_failure",
+                _FakeReplicationWorker(
+                    source=self.root / "best.dcp",
+                    candidate=self.root / "scratch.dcp",
+                ),
+                _FakeVivadoSession(fail_at="repair"),
+                None,
+                VIVADO_REPAIR_FAILED,
+            ),
+            (
+                "save_failure",
+                _FakeReplicationWorker(
+                    source=self.root / "best.dcp",
+                    candidate=self.root / "scratch.dcp",
+                ),
+                _FakeVivadoSession(fail_at="save"),
+                None,
+                VIVADO_SAVE_FAILED,
+            ),
+            (
+                "certificate_write_failure",
+                _FakeReplicationWorker(
+                    source=self.root / "best.dcp",
+                    candidate=self.root / "scratch.dcp",
+                ),
+                _FakeVivadoSession(),
+                _FailingCertificateStore(),
+                REPLICATION_CERTIFICATE_WRITE_FAILED,
+            ),
+        )
+        for name, worker, vivado, store, expected in cases:
+            with self.subTest(name=name):
+                source = self.root / "best.dcp"
+                source.write_text("source checkpoint", encoding="utf-8")
+                candidate = self.root / "scratch.dcp"
+                request = _recipe_request(
+                    source=source,
+                    candidate=candidate,
+                    rw_worker=worker,
+                    vivado_session=vivado,
+                )
+
+                result = ClusteredReplicationRecipe().execute_direct(
+                    request,
+                    certificate_store=store or CandidateStore(
+                        self.root / "artifacts",
+                        benchmark_id="bench",
+                        run_id=name,
+                    ),
+                )
+
+                self.assertFalse(result.mutated)
+                self.assertEqual(result.failure_reason_code, expected)
+
 
 def _base_params() -> dict:
     return {
@@ -279,6 +427,123 @@ def _path(*, index: int, slack: float, net: str) -> ContestCriticalPath:
         net_source_pins=("src/Q",),
         net_sink_pins=("dst/D",),
     )
+
+
+def _recipe_request(
+    *,
+    source: Path,
+    candidate: Path,
+    rw_worker,
+    vivado_session,
+) -> RecipeExecutionRequest:
+    return RecipeExecutionRequest(
+        candidate_id="0001_replicate-clustered-small",
+        iteration=1,
+        catalog_entry=ActionCatalogEntry(
+            action_id=ActionId.REPLICATE_CLUSTERED_SMALL.value,
+            params=_base_params(),
+            estimated_runtime_sec=180,
+            estimated_risk="high",
+            required_equivalence_mode=EquivalenceMode.RECIPE_CERTIFICATE,
+            implementation_phase=6,
+            implementation_status=ImplementationStatus.NOT_IMPLEMENTED,
+            preset_ref=ActionId.REPLICATE_CLUSTERED_SMALL.value,
+        ),
+        snapshot={},
+        scratch_checkpoint_path=candidate,
+        contest_clock="clk_fpl26contest",
+        vivado_session=vivado_session,
+        rw_worker=rw_worker,
+        critical_paths=(_path(index=1, slack=-0.1, net="hot_net"),),
+        source_checkpoint_identity=fingerprint_checkpoint(source).to_dict(),
+    )
+
+
+class _Response:
+    def __init__(self, result):
+        self.result = result
+
+
+class _FakeReplicationWorker:
+    def __init__(
+        self,
+        *,
+        source: Path,
+        candidate: Path,
+        plan_result: dict | None = None,
+        apply_result: dict | None = None,
+        wrong_candidate_identity: bool = False,
+    ) -> None:
+        self.source = source
+        self.candidate = candidate
+        self.plan_result = plan_result
+        self.apply_result = apply_result
+        self.wrong_candidate_identity = wrong_candidate_identity
+
+    def plan_clustered_replication(self, **kwargs):
+        if self.plan_result is not None:
+            return _Response(self.plan_result)
+        plan = _plan(
+            source_checkpoint_identity=fingerprint_checkpoint(self.source).to_dict()
+        ).to_worker_plan()
+        return _Response({"status": "ok", "replication_plan": plan})
+
+    def apply_clustered_replication(self, **kwargs):
+        if self.apply_result is not None:
+            return _Response(self.apply_result)
+        self.candidate.write_text("rw candidate", encoding="utf-8")
+        plan = dict(kwargs["replication_plan"])
+        certificate = replication_certificate(
+            self.source,
+            self.candidate,
+            candidate_id=str(kwargs["candidate_id"]),
+            iteration=int(kwargs["iteration"]),
+            action_id=str(kwargs["action_id"]),
+        )
+        certificate["worker_evidence"]["plan_digest"] = str(kwargs["plan_digest"])
+        refresh_digest(certificate)
+        identity = fingerprint_checkpoint(self.candidate).to_dict()
+        if self.wrong_candidate_identity:
+            identity["sha256"] = "b" * 64
+        return _Response(
+            {
+                "status": "ok",
+                "candidate_dcp_path": str(self.candidate),
+                "source_checkpoint_identity": fingerprint_checkpoint(self.source).to_dict(),
+                "candidate_checkpoint_identity": identity,
+                "replication_plan": plan,
+                "replication_certificate": certificate,
+                "repair_scope": certificate["vivado_repair_scope"],
+                "changed_objects": certificate["changed_objects"],
+            }
+        )
+
+
+class _FakeVivadoSession:
+    def __init__(self, *, fail_at: str | None = None) -> None:
+        self.fail_at = fail_at
+        self.events: list[str] = []
+
+    def open_checkpoint(self, path):
+        self.events.append("open")
+        if self.fail_at == "open":
+            raise RuntimeError("open failed")
+
+    def run_route_repair(self, *, repair_mode, net_names=(), pin_names=(), timeout_sec):
+        self.events.append("repair")
+        if self.fail_at == "repair":
+            raise RuntimeError("repair failed")
+
+    def save_checkpoint(self, path):
+        self.events.append("save")
+        if self.fail_at == "save":
+            raise RuntimeError("save failed")
+        Path(path).write_text("vivado repaired candidate", encoding="utf-8")
+
+
+class _FailingCertificateStore:
+    def write_replication_certificate(self, certificate):
+        raise OSError("certificate write failed")
 
 
 if __name__ == "__main__":

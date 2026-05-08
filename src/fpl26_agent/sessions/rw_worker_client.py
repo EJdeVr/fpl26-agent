@@ -263,21 +263,31 @@ class RwWorkerClient:
         source_checkpoint_identity: Mapping[str, Any] | None,
         plan_digest: str,
         replication_plan: Mapping[str, Any],
+        candidate_id: str | None = None,
+        iteration: int | None = None,
+        preset_ref: str | None = None,
     ) -> RwWorkerResponse:
         source_identity = validate_replication_source_checkpoint_identity(
             source_checkpoint_identity
         )
         normalized_candidate_path = normalize_worker_path(candidate_dcp_path)
+        params: dict[str, Any] = {
+            "candidate_dcp_path": normalized_candidate_path,
+            "action_id": action_id,
+            "action_params": dict(action_params),
+            "source_checkpoint_identity": source_identity,
+            "plan_digest": plan_digest,
+            "replication_plan": dict(replication_plan),
+        }
+        if candidate_id is not None:
+            params["candidate_id"] = str(candidate_id)
+        if iteration is not None:
+            params["iteration"] = int(iteration)
+        if preset_ref is not None:
+            params["preset_ref"] = str(preset_ref)
         response = self._request(
             "clustered_replication_apply",
-            params={
-                "candidate_dcp_path": normalized_candidate_path,
-                "action_id": action_id,
-                "action_params": dict(action_params),
-                "source_checkpoint_identity": source_identity,
-                "plan_digest": plan_digest,
-                "replication_plan": dict(replication_plan),
-            },
+            params=params,
             timeout_sec=self.checkpoint_timeout_sec,
         )
         validate_clustered_replication_apply_response(
@@ -681,6 +691,16 @@ def validate_clustered_replication_apply_response(
                 f"Clustered replication apply response field {key!r} must be a mapping"
             )
     _validate_clustered_replication_plan_payload(result["replication_plan"])
+    try:
+        from fpl26_agent.validation.recipe_certificates import (
+            validate_replication_certificate_schema,
+        )
+
+        validate_replication_certificate_schema(result["replication_certificate"])
+    except Exception as exc:
+        raise RwWorkerClientError(
+            "Clustered replication apply response replication_certificate failed schema validation"
+        ) from exc
     if expected_candidate_path is not None:
         validate_clustered_replication_candidate_identity(
             result,

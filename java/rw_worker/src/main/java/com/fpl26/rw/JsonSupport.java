@@ -33,6 +33,15 @@ public final class JsonSupport {
         return Integer.parseInt(matcher.group(1));
     }
 
+    public static boolean requiredBooleanField(String json, String fieldName) {
+        Pattern pattern = Pattern.compile("\"" + Pattern.quote(fieldName) + "\"\\s*:\\s*(true|false)");
+        Matcher matcher = pattern.matcher(json);
+        if (!matcher.find()) {
+            throw new IllegalArgumentException("Request boolean field is required: " + fieldName);
+        }
+        return Boolean.parseBoolean(matcher.group(1));
+    }
+
     public static long requiredLongField(String json, String fieldName) {
         Pattern pattern = Pattern.compile("\"" + Pattern.quote(fieldName) + "\"\\s*:\\s*([-+]?[0-9]+)");
         Matcher matcher = pattern.matcher(json);
@@ -90,6 +99,14 @@ public final class JsonSupport {
         throw new IllegalArgumentException("Request object field is unterminated: " + fieldName);
     }
 
+    public static String optionalObjectField(String json, String fieldName) {
+        try {
+            return requiredObjectField(json, fieldName);
+        } catch (IllegalArgumentException exc) {
+            return "";
+        }
+    }
+
     public static String requiredArrayField(String json, String fieldName) {
         int nameIndex = json.indexOf("\"" + fieldName + "\"");
         if (nameIndex < 0) {
@@ -136,6 +153,14 @@ public final class JsonSupport {
             }
         }
         throw new IllegalArgumentException("Request array field is unterminated: " + fieldName);
+    }
+
+    public static String optionalArrayField(String json, String fieldName) {
+        try {
+            return requiredArrayField(json, fieldName);
+        } catch (IllegalArgumentException exc) {
+            return "";
+        }
     }
 
     public static double requiredDoubleField(String json, String fieldName) {

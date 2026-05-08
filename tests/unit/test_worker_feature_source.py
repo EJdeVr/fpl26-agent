@@ -85,13 +85,17 @@ class WorkerFeatureSourceTests(unittest.TestCase):
             / "EditService.java"
         ).read_text(encoding="utf-8")
 
-        zero_disturbance_check = edit_source.index("if (disturbedPips == 0)")
-        candidate_write = edit_source.index(
+        reroute_source = function_body(
+            edit_source,
+            "public String selectiveRerouteLocalizeUnroute",
+        )
+        zero_disturbance_check = reroute_source.index("if (disturbedPips == 0)")
+        candidate_write = reroute_source.index(
             "DcpStore.CheckpointState candidateState = store.writeCurrent(candidateDcp)"
         )
         self.assertLess(zero_disturbance_check, candidate_write)
 
-    def test_clustered_replication_worker_endpoints_fail_before_mutation(self) -> None:
+    def test_clustered_replication_worker_endpoints_guard_plan_and_ff_apply(self) -> None:
         server_source = (
             REPO_ROOT
             / "java"
@@ -125,19 +129,30 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("requireCurrentForIdentity", plan_source)
         self.assertIn("requireCurrentForIdentity", apply_source)
         self.assertIn("replication_planning_not_implemented", plan_source)
-        self.assertIn("replication_apply_not_implemented", apply_source)
         self.assertIn("planner_contract", plan_source)
         self.assertIn("replication_plan_digest_mismatch", apply_source)
+        self.assertIn("unsupported_replication_driver", apply_source)
+        self.assertIn("FanOutOptimization.cutFanOutOfRoutedNet", apply_source)
+        self.assertIn("recoverSourceAfterReplicationFailure", apply_source)
         self.assertLess(
             plan_source.index("requireCurrentForIdentity"),
             plan_source.index("replication_planning_not_implemented"),
         )
         self.assertLess(
             apply_source.index("requireCurrentForIdentity"),
-            apply_source.index("replication_apply_not_implemented"),
+            apply_source.index("FanOutOptimization.cutFanOutOfRoutedNet"),
+        )
+        self.assertLess(
+            apply_source.index("unsupported_replication_driver"),
+            apply_source.index("FanOutOptimization.cutFanOutOfRoutedNet"),
+        )
+        self.assertLess(
+            apply_source.index("FanOutOptimization.cutFanOutOfRoutedNet"),
+            apply_source.index(
+                "DcpStore.CheckpointState candidateState = store.writeCurrent(candidateDcp)"
+            ),
         )
         self.assertNotIn("writeCurrent", plan_source)
-        self.assertNotIn("writeCurrent", apply_source)
 
     def test_detour_source_uses_contest_node_chain_formula(self) -> None:
         timing_source = (
