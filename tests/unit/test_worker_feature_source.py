@@ -95,7 +95,7 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         )
         self.assertLess(zero_disturbance_check, candidate_write)
 
-    def test_clustered_replication_worker_endpoints_guard_plan_and_ff_apply(self) -> None:
+    def test_clustered_replication_worker_endpoints_guard_plan_and_seam4_apply(self) -> None:
         server_source = (
             REPO_ROOT
             / "java"
@@ -128,7 +128,8 @@ class WorkerFeatureSourceTests(unittest.TestCase):
 
         self.assertIn("requireCurrentForIdentity", plan_source)
         self.assertIn("requireCurrentForIdentity", apply_source)
-        self.assertIn("replication_planning_not_implemented", plan_source)
+        self.assertIn("planClusteredReplicationCandidate", plan_source)
+        self.assertIn("replication_planning_no_supported_lut_or_equivalent_driver", plan_source)
         self.assertIn("planner_contract", plan_source)
         self.assertIn("replication_plan_digest_mismatch", apply_source)
         self.assertIn("replicationPlanDigest(planJson)", apply_source)
@@ -140,13 +141,17 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("recoverSourceNetSinks", apply_source)
         self.assertIn("sourceSafetyEvidence", apply_source)
         self.assertIn("FanOutOptimization.cutFanOutOfRoutedNet", apply_source)
+        self.assertIn("applyLutCellReplication", apply_source)
+        self.assertIn("applyEquivalentDriverRewire", apply_source)
+        self.assertIn("ECOTools.connectNet", edit_source)
+        self.assertIn("ECOTools.disconnectNetPath", edit_source)
         self.assertIn("recoverSourceAfterReplicationFailure", apply_source)
-        self.assertIn("ReplicationChangeSet.fromDesignDiff", apply_source)
+        self.assertIn("ReplicationChangeSet.fromFanoutDesignDiff", apply_source)
         self.assertIn("replication_certificate_evidence_incomplete", edit_source)
         self.assertIn("source recovery loaded different checkpoint identity", edit_source)
         self.assertLess(
             plan_source.index("requireCurrentForIdentity"),
-            plan_source.index("replication_planning_not_implemented"),
+            plan_source.index("planClusteredReplicationCandidate"),
         )
         self.assertLess(
             apply_source.index("requireCurrentForIdentity"),
@@ -177,7 +182,27 @@ class WorkerFeatureSourceTests(unittest.TestCase):
             apply_source.index("FanOutOptimization.cutFanOutOfRoutedNet"),
         )
         self.assertLess(
+            apply_source.index("sourceSafetyEvidence"),
+            apply_source.index("applyLutCellReplication"),
+        )
+        self.assertLess(
+            apply_source.index("sourceSafetyEvidence"),
+            apply_source.index("applyEquivalentDriverRewire"),
+        )
+        self.assertLess(
             apply_source.index("FanOutOptimization.cutFanOutOfRoutedNet"),
+            apply_source.index(
+                "DcpStore.CheckpointState candidateState = store.writeCurrent(candidateDcp)"
+            ),
+        )
+        self.assertLess(
+            apply_source.index("applyLutCellReplication"),
+            apply_source.index(
+                "DcpStore.CheckpointState candidateState = store.writeCurrent(candidateDcp)"
+            ),
+        )
+        self.assertLess(
+            apply_source.index("applyEquivalentDriverRewire"),
             apply_source.index(
                 "DcpStore.CheckpointState candidateState = store.writeCurrent(candidateDcp)"
             ),
@@ -203,7 +228,7 @@ class WorkerFeatureSourceTests(unittest.TestCase):
             "private static Map<String, Object> replicationCertificate",
         )
         change_source = class_body(edit_source, "private static final class ReplicationChangeSet")
-        evidence_source = function_body(edit_source, "private static PostMutationEvidence postMutationEvidence")
+        evidence_source = function_body(edit_source, "private static PostMutationEvidence postMutationEvidence(")
         recover_sinks_source = function_body(edit_source, "private static RecoveredSinkSet recoverSourceNetSinks")
         partition_source = function_body(edit_source, "private String partitionCoverageError")
 
@@ -278,7 +303,8 @@ class WorkerFeatureSourceTests(unittest.TestCase):
 
         self.assertIn("LogicalPin.from(plan.driverPin)", driver_source)
         self.assertIn("!driverPin.cellName.equals(plan.sourceCellName)", driver_source)
-        self.assertIn('!driverPin.pinName.equals("Q")', driver_source)
+        self.assertIn("outputPinNameForCell(sourceCell)", driver_source)
+        self.assertIn("!driverPin.pinName.equals(expectedOutputPin)", driver_source)
         self.assertIn("connectedNetNameStrict", driver_source)
         self.assertIn("!plan.sourceNetName.equals(drivenNet)", driver_source)
         self.assertIn("sourceNet.getSource()", driver_source)

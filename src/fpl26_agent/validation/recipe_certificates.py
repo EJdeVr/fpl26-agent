@@ -546,6 +546,17 @@ def _validate_replication_variant_proof(payload: Mapping[str, Any]) -> list[str]
         )
     elif replication_type == "lut_cell_replication_v1":
         _expect(bool(proof.get("primitive_type")), errors, "LUT proof missing primitive_type")
+        if isinstance(source, Mapping):
+            _expect(
+                proof.get("primitive_type") == source.get("primitive_type"),
+                errors,
+                "LUT proof primitive_type does not match source_object",
+            )
+            _expect(
+                str(source.get("primitive_type") or "").startswith("LUT"),
+                errors,
+                "LUT proof source primitive_type must be a LUT",
+            )
         _expect(bool(proof.get("init")), errors, "LUT proof missing INIT")
         _expect(
             isinstance(proof.get("logical_pin_mapping"), Mapping)
@@ -557,6 +568,19 @@ def _validate_replication_variant_proof(payload: Mapping[str, Any]) -> list[str]
             bool(_string_list(proof.get("boundary_input_pins"))),
             errors,
             "LUT proof missing boundary_input_pins",
+        )
+        boundary_inputs = set(_string_list(proof.get("boundary_input_pins")))
+        boundary_source_pins = _source_pins_from_boundary(payload.get("preserved_boundary_pins"))
+        _expect(
+            boundary_inputs.issubset(boundary_source_pins),
+            errors,
+            "LUT proof boundary_input_pins are not preserved",
+        )
+        _expect(
+            _replica_placement_ids(proof.get("replica_placements"))
+            == _replica_ids(payload.get("replica_map")),
+            errors,
+            "LUT proof replica_placements do not match replica_map",
         )
         _expect(
             _pins_from_reassignment(proof.get("output_sink_reassignment"))
@@ -577,10 +601,42 @@ def _validate_replication_variant_proof(payload: Mapping[str, Any]) -> list[str]
             errors,
             "equivalent-driver proof missing structural_equivalence_proof",
         )
+        structural = proof.get("structural_equivalence_proof")
+        if isinstance(structural, Mapping):
+            _expect(
+                structural.get("method") == "same_lut_init_and_inputs_v1",
+                errors,
+                "equivalent-driver proof must use structural same_lut_init_and_inputs_v1",
+            )
+            _expect(
+                isinstance(structural.get("digest"), str)
+                and structural["digest"].startswith("structural-sha256:"),
+                errors,
+                "equivalent-driver structural proof missing digest",
+            )
+        boundary_equivalence = proof.get("boundary_input_equivalence")
+        _expect(
+            isinstance(boundary_equivalence, list) and len(boundary_equivalence) > 0,
+            errors,
+            "equivalent-driver proof missing boundary_input_equivalence",
+        )
+        _expect(
+            _equivalent_boundary_pins_match(
+                proof.get("boundary_input_equivalence"),
+                payload.get("preserved_boundary_pins"),
+            ),
+            errors,
+            "equivalent-driver boundary equivalence is not preserved",
+        )
         _expect(
             bool(proof.get("no_state_divergence_proof")),
             errors,
             "equivalent-driver proof missing no_state_divergence_proof",
+        )
+        _expect(
+            str(proof.get("no_state_divergence_proof") or "").startswith("combinational"),
+            errors,
+            "equivalent-driver no_state_divergence_proof must be structural",
         )
         _expect(
             _pins_from_reassignment(proof.get("selected_sink_reassignment"))
@@ -932,6 +988,66 @@ def _replica_driver_cells(value: object) -> list[str]:
         if isinstance(item, Mapping) and isinstance(item.get("replica_driver_cell"), str):
             cells.append(item["replica_driver_cell"])
     return cells
+
+
+def _replica_ids(value: object) -> set[str]:
+    if not isinstance(value, list):
+        return set()
+    ids: set[str] = set()
+    for item in value:
+        if isinstance(item, Mapping) and isinstance(item.get("replica_id"), str):
+            ids.add(item["replica_id"])
+    return ids
+
+
+def _replica_placement_ids(value: object) -> set[str]:
+    if not isinstance(value, list):
+        return set()
+    ids: set[str] = set()
+    for item in value:
+        if isinstance(item, Mapping) and isinstance(item.get("replica_id"), str):
+            ids.add(item["replica_id"])
+    return ids
+
+
+def _source_pins_from_boundary(value: object) -> set[str]:
+    if not isinstance(value, list):
+        return set()
+    pins: set[str] = set()
+    for item in value:
+        if isinstance(item, Mapping) and isinstance(item.get("source_pin"), str):
+            pins.add(item["source_pin"])
+    return pins
+
+
+def _equivalent_boundary_pins_match(
+    equivalence: object,
+    boundary_pins: object,
+) -> bool:
+    if not isinstance(equivalence, list) or not isinstance(boundary_pins, list):
+        return False
+    preserved: set[tuple[str, str]] = set()
+    for item in boundary_pins:
+        if not isinstance(item, Mapping):
+            continue
+        source_pin = item.get("source_pin")
+        equivalent_pin = item.get("equivalent_pin")
+        if isinstance(source_pin, str) and isinstance(equivalent_pin, str):
+            preserved.add((source_pin, equivalent_pin))
+    if not preserved:
+        return False
+    for item in equivalence:
+        if not isinstance(item, Mapping):
+            return False
+        source_pin = item.get("source_pin")
+        alternative_pin = item.get("alternative_pin")
+        if not isinstance(source_pin, str) or not isinstance(alternative_pin, str):
+            return False
+        if item.get("equivalence") != "same_net":
+            return False
+        if (source_pin, alternative_pin) not in preserved:
+            return False
+    return True
 
 
 def _pins_from_reassignment(value: object) -> set[str]:

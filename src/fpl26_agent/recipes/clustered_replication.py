@@ -22,7 +22,7 @@ from fpl26_agent.validation.recipe_certificates import (
 
 
 CLUSTERED_REPLICATION_RECIPE_NAME = "clustered_replication"
-CLUSTERED_REPLICATION_RECIPE_VERSION = "p6-seam3-ff-fanout-primitive"
+CLUSTERED_REPLICATION_RECIPE_VERSION = "p6-seam4-lut-equivalent-primitives"
 CLUSTERED_REPLICATION_PLANNER_ALGORITHM = "clustered_replication_v1"
 CLUSTERED_REPLICATION_CERTIFICATE_KIND = "clustered_replication_v1"
 
@@ -245,7 +245,17 @@ class ClusteredReplicationPlan:
             raise ValueError(EMPTY_REPLICATION_PLAN)
         if not self.partition_evidence:
             raise ValueError(EMPTY_REPLICATION_PLAN)
-        _positive_int(self.selected_replica_count, PLAN_OVER_CAP)
+        if (
+            not isinstance(self.selected_replica_count, int)
+            or isinstance(self.selected_replica_count, bool)
+            or self.selected_replica_count < 0
+        ):
+            raise ValueError(PLAN_OVER_CAP)
+        if (
+            self.replication_type != EQUIVALENT_DRIVER_REWIRE
+            and self.selected_replica_count <= 0
+        ):
+            raise ValueError(PLAN_OVER_CAP)
         if self.selected_replica_count > self.normalized_params.max_replicas:
             raise ValueError(PLAN_OVER_CAP)
         if len(self.sink_clusters) > self.normalized_params.max_sink_groups:
@@ -929,8 +939,11 @@ def _finalize_replication_certificate(
         changed_objects=changed_objects,
     )
     worker_evidence = dict(payload.get("worker_evidence") or {})
-    worker_evidence.setdefault("method", "fanout_optimization_cut_fanout_v1")
-    worker_evidence.setdefault("worker_version", "p6-seam3-python-finalized")
+    worker_evidence.setdefault(
+        "method",
+        _worker_method_for_replication_type(payload.get("replication_type")),
+    )
+    worker_evidence.setdefault("worker_version", "p6-seam4-python-finalized")
     worker_evidence["plan_digest"] = str(
         worker_evidence.get("plan_digest") or plan.get("plan_digest") or ""
     )
@@ -988,6 +1001,15 @@ def _vivado_repair_evidence(
         "options": ["-nets", "-delay"],
         "route_clean_validation": "immediate_report_route_status",
     }
+
+
+def _worker_method_for_replication_type(replication_type: object) -> str:
+    return {
+        FF_DRIVER_FANOUT_REPLICATION: "fanout_optimization_cut_fanout_v1",
+        LUT_CELL_REPLICATION: "lut_cell_clone_v1",
+        EQUIVALENT_DRIVER_REWIRE: "equivalent_driver_rewire_v1",
+        SHORT_CONE_REPLICATION: "short_cone_clone_v1",
+    }.get(str(replication_type), "fanout_optimization_cut_fanout_v1")
 
 
 def _worker_result(response: object) -> Mapping[str, Any]:

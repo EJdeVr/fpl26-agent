@@ -12,7 +12,9 @@ from fpl26_agent.recipes.clustered_replication import (
     CLUSTERED_REPLICATION_PLANNER_ALGORITHM,
     CANDIDATE_CHECKPOINT_IDENTITY_MISMATCH,
     EMPTY_REPLICATION_TIMING_EVIDENCE,
+    EQUIVALENT_DRIVER_REWIRE,
     FF_DRIVER_FANOUT_REPLICATION,
+    LUT_CELL_REPLICATION,
     PLAN_OVER_CAP,
     ClusteredReplicationCleanupError,
     REPLICATION_CERTIFICATE_WRITE_FAILED,
@@ -207,6 +209,26 @@ class ClusteredReplicationPlanningTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, PLAN_OVER_CAP):
             _plan(selected_replica_count=2)
 
+    def test_equivalent_driver_plan_allows_zero_replicas(self) -> None:
+        plan = _plan(
+            selected_object={
+                "source_object_kind": "equivalent_driver",
+                "logical_name": "u_src_lut",
+                "source_cell": "u_src_lut",
+                "source_net": "hot_net",
+                "driver_pin": "u_src_lut/O",
+                "alternative_driver": "u_alt_lut",
+                "alternative_net": "alt_hot_net",
+                "alternative_driver_pin": "u_alt_lut/O",
+            },
+            replication_type=EQUIVALENT_DRIVER_REWIRE,
+            selected_replica_count=0,
+            placement_targets=(),
+        )
+
+        self.assertEqual(plan.selected_replica_count, 0)
+        self.assertEqual(plan.to_worker_plan()["placement_targets"], [])
+
     def test_direct_ff_driver_recipe_repairs_candidate_and_writes_certificate(self) -> None:
         source = self.root / "best.dcp"
         source.write_text("source checkpoint", encoding="utf-8")
@@ -240,6 +262,45 @@ class ClusteredReplicationPlanningTests(unittest.TestCase):
             result.vivado_repair["route_clean_validation"],
             "immediate_report_route_status",
         )
+
+    def test_direct_lut_and_equivalent_driver_recipe_preserve_variant_certificate_method(self) -> None:
+        for replication_type, expected_method in (
+            (LUT_CELL_REPLICATION, "lut_cell_clone_v1"),
+            (EQUIVALENT_DRIVER_REWIRE, "equivalent_driver_rewire_v1"),
+        ):
+            with self.subTest(replication_type=replication_type):
+                source = self.root / f"best_{replication_type}.dcp"
+                source.write_text("source checkpoint", encoding="utf-8")
+                candidate = self.root / f"scratch_{replication_type}.dcp"
+                store = CandidateStore(
+                    self.root / "artifacts",
+                    benchmark_id="bench",
+                    run_id=replication_type,
+                )
+                worker = _FakeReplicationWorker(
+                    source=source,
+                    candidate=candidate,
+                    replication_type=replication_type,
+                )
+                request = _recipe_request(
+                    source=source,
+                    candidate=candidate,
+                    rw_worker=worker,
+                    vivado_session=_FakeVivadoSession(),
+                )
+
+                result = ClusteredReplicationRecipe().execute_direct(
+                    request,
+                    certificate_store=store,
+                )
+
+                self.assertTrue(result.mutated)
+                self.assertEqual(result.replication_certificate["replication_type"], replication_type)
+                self.assertEqual(
+                    result.replication_certificate["worker_evidence"]["method"],
+                    expected_method,
+                )
+                self.assertTrue(result.replication_certificate_artifact_path.is_file())
 
     def test_direct_ff_driver_recipe_fails_closed_for_worker_and_repair_errors(self) -> None:
         cases = (
@@ -659,6 +720,77 @@ def _plan(**overrides) -> ClusteredReplicationPlan:
     return ClusteredReplicationPlan(**values)
 
 
+def _plan_for_replication_type(replication_type: str, **overrides) -> ClusteredReplicationPlan:
+    if replication_type == LUT_CELL_REPLICATION:
+        overrides = {
+            "selected_object": {
+                "source_object_kind": "lut",
+                "logical_name": "top/src_lut",
+                "source_cell": "top/src_lut",
+                "source_net": "top/src_lut/fanout_net",
+                "driver_pin": "top/src_lut/O",
+            },
+            "replication_type": LUT_CELL_REPLICATION,
+            "sink_clusters": (
+                {"cluster_id": "original", "sink_pins": ["top/sink_a/D"]},
+                {
+                    "cluster_id": "replica_0",
+                    "sink_pins": ["top/sink_b/D", "top/sink_c/D"],
+                },
+            ),
+            "partition_evidence": {
+                "original_sink_pins": [
+                    "top/sink_a/D",
+                    "top/sink_b/D",
+                    "top/sink_c/D",
+                ],
+                "sink_partition": {
+                    "original": ["top/sink_a/D"],
+                    "replica_0": ["top/sink_b/D", "top/sink_c/D"],
+                },
+            },
+            **overrides,
+        }
+    elif replication_type == EQUIVALENT_DRIVER_REWIRE:
+        overrides = {
+            "selected_object": {
+                "source_object_kind": "equivalent_driver",
+                "logical_name": "top/src_equiv",
+                "source_cell": "top/src_equiv",
+                "source_net": "top/src_equiv/fanout_net",
+                "driver_pin": "top/src_equiv/O",
+                "alternative_driver": "top/alt_equiv",
+                "alternative_net": "top/alt_equiv/fanout_net",
+                "alternative_driver_pin": "top/alt_equiv/O",
+            },
+            "replication_type": EQUIVALENT_DRIVER_REWIRE,
+            "selected_replica_count": 0,
+            "placement_targets": (),
+            "sink_clusters": (
+                {"cluster_id": "original", "sink_pins": ["top/sink_a/D"]},
+                {
+                    "cluster_id": "alternative",
+                    "sink_pins": ["top/sink_b/D", "top/sink_c/D"],
+                },
+            ),
+            "partition_evidence": {
+                "original_sink_pins": [
+                    "top/sink_a/D",
+                    "top/sink_b/D",
+                    "top/sink_c/D",
+                ],
+                "sink_partition": {
+                    "original": ["top/sink_a/D"],
+                    "alternative": ["top/sink_b/D", "top/sink_c/D"],
+                },
+            },
+            **overrides,
+        }
+    else:
+        overrides = {"replication_type": replication_type, **overrides}
+    return _plan(**overrides)
+
+
 def _identity() -> dict:
     return {"path": "working_best.dcp", "byte_count": 12, "sha256": "a" * 64}
 
@@ -731,6 +863,7 @@ class _FakeReplicationWorker:
         raise_after_apply: bool = False,
         wrong_reload_identity: bool = False,
         drift_source_on_reload: bool = False,
+        replication_type: str = FF_DRIVER_FANOUT_REPLICATION,
     ) -> None:
         self.source = source
         self.candidate = candidate
@@ -741,13 +874,15 @@ class _FakeReplicationWorker:
         self.raise_after_apply = raise_after_apply
         self.wrong_reload_identity = wrong_reload_identity
         self.drift_source_on_reload = drift_source_on_reload
+        self.replication_type = replication_type
         self.reload_events: list[Path] = []
 
     def plan_clustered_replication(self, **kwargs):
         if self.plan_result is not None:
             return _Response(self.plan_result)
-        plan = _plan(
-            source_checkpoint_identity=fingerprint_checkpoint(self.source).to_dict()
+        plan = _plan_for_replication_type(
+            self.replication_type,
+            source_checkpoint_identity=fingerprint_checkpoint(self.source).to_dict(),
         ).to_worker_plan()
         return _Response({"status": "ok", "replication_plan": plan})
 
@@ -761,6 +896,7 @@ class _FakeReplicationWorker:
         certificate = replication_certificate(
             self.source,
             self.candidate,
+            replication_type=self.replication_type,
             candidate_id=str(kwargs["candidate_id"]),
             iteration=int(kwargs["iteration"]),
             action_id=str(kwargs["action_id"]),

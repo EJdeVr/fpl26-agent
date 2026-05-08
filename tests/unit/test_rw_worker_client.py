@@ -169,7 +169,7 @@ class RwWorkerClientUnitTests(unittest.TestCase):
                 {
                     "result": {
                         "status": "error",
-                        "rejection_reason": "replication_planning_not_implemented",
+                        "rejection_reason": "replication_planning_no_supported_lut_or_equivalent_driver",
                     }
                 },
             )()
@@ -565,6 +565,25 @@ class RwWorkerClientUnitTests(unittest.TestCase):
                 {"status": "ok", "replication_plan": bad}
             )
 
+        equivalent = complete_clustered_replication_plan()
+        equivalent["selected_object"] = {
+            "source_object_kind": "equivalent_driver",
+            "logical_name": "u_src_lut",
+            "source_cell": "u_src_lut",
+            "source_net": "hot_net",
+            "driver_pin": "u_src_lut/O",
+            "alternative_driver": "u_alt_lut",
+            "alternative_net": "alt_hot_net",
+            "alternative_driver_pin": "u_alt_lut/O",
+        }
+        equivalent["replication_type"] = "equivalent_driver_rewire_v1"
+        equivalent["selected_replica_count"] = 0
+        equivalent["placement_targets"] = []
+        equivalent["plan_digest"] = clustered_replication_plan_payload_digest(equivalent)
+        validate_clustered_replication_plan_response(
+            {"status": "ok", "replication_plan": equivalent}
+        )
+
     def test_clustered_replication_apply_response_validator_checks_success_contract(self) -> None:
         with _workspace_tempdir() as tmp:
             candidate = Path(tmp) / "scratch.dcp"
@@ -690,7 +709,7 @@ def complete_clustered_replication_plan():
     plan = {
         "schema_version": 1,
         "recipe": "clustered_replication",
-        "recipe_version": "p6-seam3-ff-fanout-primitive",
+        "recipe_version": "p6-seam4-lut-equivalent-primitives",
         "planner_algorithm": "clustered_replication_v1",
         "certificate_kind": "clustered_replication_v1",
         "action_id": "replicate.clustered.small",

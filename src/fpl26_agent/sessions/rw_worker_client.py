@@ -883,9 +883,14 @@ def _validate_clustered_replication_plan_payload(plan: Mapping[str, Any]) -> Non
             "Clustered replication plan sink_clusters must be a non-empty list of mappings"
         )
     replica_count = plan.get("selected_replica_count")
-    if not isinstance(replica_count, int) or isinstance(replica_count, bool) or replica_count <= 0:
+    if not isinstance(replica_count, int) or isinstance(replica_count, bool) or replica_count < 0:
         raise RwWorkerClientError(
-            "Clustered replication plan selected_replica_count must be a positive integer"
+            "Clustered replication plan selected_replica_count must be a non-negative integer"
+        )
+    replication_type = plan.get("replication_type")
+    if replication_type != "equivalent_driver_rewire_v1" and replica_count <= 0:
+        raise RwWorkerClientError(
+            "Clustered replication plan selected_replica_count must be positive for clone replication"
         )
     sink_group_count = plan.get("selected_sink_group_count")
     if (

@@ -194,6 +194,68 @@ class ReplicationCertificateValidationTests(unittest.TestCase):
         self.assertEqual(result.reason, EquivalenceReasonCode.RECIPE_CERTIFICATE_INVALID)
         self.assertIn("source_object", result.detail)
 
+    def test_lut_certificate_requires_preserved_boundary_inputs_and_placements(self) -> None:
+        certificate = replication_certificate(
+            self.before,
+            self.after,
+            replication_type="lut_cell_replication_v1",
+        )
+        certificate["preserved_boundary_pins"] = [
+            item
+            for item in certificate["preserved_boundary_pins"]
+            if item["source_pin"] != "top/src_lut/I1"
+        ]
+        refresh_digest(certificate)
+
+        result = self._validate(certificate)
+
+        self.assertFalse(result.ok)
+        self.assertIn("boundary_input_pins are not preserved", result.detail)
+
+        placement_mismatch = replication_certificate(
+            self.before,
+            self.after,
+            replication_type="lut_cell_replication_v1",
+        )
+        placement_mismatch["variant_proof"]["lut_cell_clone"]["replica_placements"] = []
+        refresh_digest(placement_mismatch)
+
+        result = self._validate(placement_mismatch)
+
+        self.assertFalse(result.ok)
+        self.assertIn("replica_placements", result.detail)
+
+    def test_equivalent_driver_certificate_requires_structural_nonstate_proof(self) -> None:
+        certificate = replication_certificate(
+            self.before,
+            self.after,
+            replication_type="equivalent_driver_rewire_v1",
+        )
+        certificate["variant_proof"]["equivalent_driver_rewire"][
+            "structural_equivalence_proof"
+        ]["method"] = "similar_lut_names_heuristic"
+        refresh_digest(certificate)
+
+        result = self._validate(certificate)
+
+        self.assertFalse(result.ok)
+        self.assertIn("same_lut_init_and_inputs_v1", result.detail)
+
+        boundary_mismatch = replication_certificate(
+            self.before,
+            self.after,
+            replication_type="equivalent_driver_rewire_v1",
+        )
+        boundary_mismatch["preserved_boundary_pins"][0][
+            "equivalent_pin"
+        ] = "top/other_equiv/A"
+        refresh_digest(boundary_mismatch)
+
+        result = self._validate(boundary_mismatch)
+
+        self.assertFalse(result.ok)
+        self.assertIn("boundary equivalence", result.detail)
+
     def test_broad_control_source_object_fails_closed(self) -> None:
         certificate = replication_certificate(self.before, self.after)
         certificate["source_object"]["is_broad_control"] = True
