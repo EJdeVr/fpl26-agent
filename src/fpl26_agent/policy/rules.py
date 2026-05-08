@@ -132,11 +132,7 @@ def feature_reason_for_action(
         ActionId.REPLICATE_CLUSTERED_SMALL.value,
         ActionId.REPLICATE_CLUSTERED_MEDIUM.value,
     }:
-        return (
-            "fanout_cluster"
-            if snapshot.fanout_cluster_score_max >= thresholds.fanout_cluster_score_min
-            else "fanout_cluster_below_threshold"
-        )
+        return _replication_feature_reason(snapshot, thresholds)
     if action_id in {
         ActionId.MOVE_DETOUR_GUIDED.value,
         ActionId.MOVE_DETOUR_GUIDED_FENCE_AWARE.value,
@@ -215,6 +211,22 @@ def _feature_gates_implemented_action(action_id: str) -> bool:
 
 def _feature_reason_is_below_threshold(feature_reason: str) -> bool:
     return feature_reason.endswith("_below_threshold")
+
+
+def _replication_feature_reason(
+    snapshot: FeatureSnapshot,
+    thresholds: PolicyThresholds,
+) -> str:
+    if snapshot.fanout_cluster_score_max >= thresholds.fanout_cluster_score_min:
+        return "fanout_cluster"
+    if snapshot.fanout_hot_net_count >= max(1, thresholds.shared_net_count_top20_min):
+        return "hot_fanout"
+    if (
+        snapshot.shared_net_count_top20 >= thresholds.shared_net_count_top20_min
+        and snapshot.max_shared_net_path_count >= 2
+    ):
+        return "shared_fanout"
+    return "fanout_cluster_below_threshold"
 
 
 def _strong_hold_margin(

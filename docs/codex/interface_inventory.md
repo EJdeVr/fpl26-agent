@@ -276,6 +276,14 @@ P3 classifier calibration update:
 - Same-run failed-attempt suppression is keyed by `(action_id, normalized_params, scope_digest)`. For reroute, `scope_digest` includes the planned route scope, so a failed `reroute.hot_branch` on one bounded scope does not block a later distinct scope or parameterization for the same action ID.
 - Planning failure, RW localization/unroute failure, Vivado repair failure, fast-gate failure, no-gain rejection, and equivalence failure all fail closed before selection continues; successful promotion immediately mirrors the saved candidate to `official_output.dcp` through lifecycle/manager primitives.
 
+### P6 seam 2 clustered-replication planning contract
+- `src/fpl26_agent/recipes/clustered_replication.py` is present as the common P6 replication planning contract for `replicate.clustered.small` and `replicate.clustered.medium`. It does not execute a mutation and does not mark either action implemented.
+- The two action presets are cap profiles over the same `clustered_replication_v1` planner. Presets explicitly carry `allowed_replication_types`, candidate/path/sink/group/replica/cone/change caps, placement search radius, `cluster_policy=timing_region_balanced_v1`, `only_use_empty_sites`, `repair_mode=targeted_nets_delay`, and `timeout_sec`.
+- Python normalization sorts/de-duplicates allowed replication types into the supported certificate order, validates only explicit P6 keys, and clamps values to documented hard safety caps by action profile. Medium has wider caps but the same algorithm; it may still choose the same actual edit as small.
+- `ClusteredReplicationPlan` can express selected source object, replication type, sink clusters, selected replica count, placement targets, partition evidence, reason tags, source checkpoint identity, normalized params, selected caps, `replication-plan-sha256:<sha256>`, and `replication-scope-sha256:<sha256>`.
+- `build_clustered_replication_plan_request(...)` requires lifecycle-proven source checkpoint identity and fresh structured `ContestCriticalPath` evidence. The scope digest includes selected object, replication type, partition evidence, placement/cluster data, selected caps, reason tags, and source checkpoint identity. The digest is a same-run no-repeat key component, not legality or equivalence proof.
+- Policy admission now reports replication relevance from existing feature fields: fanout cluster, hot fanout, or shared-fanout evidence. Both replication actions still block with `implementation_not_available` until a later seam provides end-to-end mutation, certificate writing, lifecycle, repair, and promotion-gate integration.
+
 ### Planned core dataclasses
 - `ContestClockMetrics`
 - `FeatureSnapshot`
@@ -517,6 +525,12 @@ P5 selective-reroute edit method:
 - `candidate_scope` records `candidate_count`, `selected_branch_count`, `selected_route_signatures`, and `rejected_counts_by_reason`.
 - A zero-disturbance or no-reroutable-branch route scope returns a stable no-scope reason such as `site_local_reroute_scope` and does not create a candidate DCP when RapidWright can detect zero removed PIPs before writing.
 
+P6 seam 2 clustered-replication worker methods:
+- `clustered_replication_plan` takes `action_id`, normalized `action_params`, `source_checkpoint_identity`, `contest_critical_paths`, and optional compact `feature_snapshot` evidence. Python requires source identity before sending. Java validates the loaded RW design identity through `DcpStore.requireCurrentForIdentity(...)` before returning any planning result.
+- In seam 2 the Java planner endpoint is intentionally fail-before-mutation. With valid identity and non-empty timing evidence it returns `status:error`, `rejection_reason: replication_planning_not_implemented`, and a `planner_contract` object that names the selected-object, replication-type, sink-cluster, placement-target, rejected-count, and plan-digest concepts future seams must populate.
+- `clustered_replication_apply` takes `candidate_dcp_path`, `action_id`, normalized `action_params`, `source_checkpoint_identity`, `plan_digest`, and `replication_plan`. It revalidates source identity and plan digest shape, then returns `replication_apply_not_implemented` without writing a candidate DCP.
+- Python `RWWorkerClient.plan_clustered_replication(...)` and `apply_clustered_replication(...)` validate `status`, stable rejection reasons, plan payload fields, candidate path/identity on future success, and the common apply response fields (`replication_plan`, `replication_certificate`, `repair_scope`, and `changed_objects`).
+
 P3 QA hardening:
 - `features/snapshot.py` is the final Python assembly boundary for Phase 3. It combines authoritative Vivado contest metrics, fast-gate hold margin, validated RW worker support data, and deterministic pathology classification.
 - `critical_path_source` is an enum-like P3 contract value and must be exactly `vivado_contest_paths`; `RWWorkerClient` and `features/snapshot.py` reject missing, empty, or alternate values before a final snapshot is assembled.
@@ -622,6 +636,11 @@ P3 QA hardening:
 - The P6 validator checks source/candidate file identity against supplied before/after checkpoint paths, exact sink coverage with no duplicate sinks, source-object safety flags, selected values within certificate-recorded caps, changed-object counts, replica/source relationships, bounded repair scope, variant proof consistency, worker method/version alignment, and digest recomputation.
 - `CandidateStore.write_replication_certificate(...)` can write append-only schema-valid replication certificate artifacts under the run artifact directory. It does not make replication executable and does not replace promotion-gate validation.
 - Exact logical hash is not the required proof for clustered replication; it remains available only as a separate audit/debug equivalence mode.
+
+### P6 seam 2 replication plan/apply DTO contract
+- Plan success payloads must carry `replication_plan` with `plan_digest`, `scope_digest`, `source_checkpoint_identity`, `selected_object`, `replication_type`, `sink_clusters`, `selected_replica_count`, `selected_sink_group_count`, `placement_targets`, `partition_evidence`, and `reason_tags`.
+- Apply success payloads must carry the requested `candidate_dcp_path`, source and candidate checkpoint identities, the `replication_plan`, a schema-valid `replication_certificate`, bounded `repair_scope`, and `changed_objects`. Seam 2 only validates this shape on the Python side; Java still returns stable unsupported reasons before mutation.
+- `replication-plan-sha256:<sha256>` identifies the full selected plan and `replication-scope-sha256:<sha256>` identifies the no-repeat planning scope. Neither digest is a replacement for the P6 replication certificate or Vivado signoff.
 
 ### P1 seam 4 concrete placeholder API
 - `validation/equivalence.py` preserves placeholder result constructors `not_run()`, `physical_only_required()`, and `certificate_required()` for action declaration plumbing.

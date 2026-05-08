@@ -224,6 +224,73 @@ class PolicyActionTests(unittest.TestCase):
         self.assertEqual(replicate.block_reason, IMPLEMENTATION_NOT_AVAILABLE)
         self.assertEqual(replicate.feature_reason, "fanout_cluster")
 
+    def test_p6_replication_feature_relevance_does_not_make_actions_executable_yet(self) -> None:
+        admissions = admit_actions(
+            snapshot=_snapshot(
+                pathology_guess=Pathology.SHARED_FANOUT,
+                shared_net_count_top20=24,
+                max_shared_net_path_count=12,
+                fanout_cluster_score_max=0.90,
+                fanout_cluster_score=0.80,
+                fanout_hot_net_count=4,
+                max_hot_net_fanout=256,
+            ),
+            thresholds=self.config.policy,
+            catalog=build_action_catalog(),
+            current_phase=6,
+        )
+        by_id = {admission.action_id: admission for admission in admissions}
+
+        for action in {
+            ActionId.REPLICATE_CLUSTERED_SMALL.value,
+            ActionId.REPLICATE_CLUSTERED_MEDIUM.value,
+        }:
+            with self.subTest(action=action):
+                self.assertFalse(by_id[action].executable)
+                self.assertEqual(by_id[action].block_reason, IMPLEMENTATION_NOT_AVAILABLE)
+                self.assertEqual(by_id[action].feature_reason, "fanout_cluster")
+                self.assertEqual(
+                    by_id[action].entry.required_equivalence_mode,
+                    EquivalenceMode.RECIPE_CERTIFICATE,
+                )
+
+    def test_replication_relevance_can_come_from_shared_or_hot_fanout(self) -> None:
+        for overrides, expected_reason in (
+            (
+                {
+                    "fanout_cluster_score_max": 0.0,
+                    "fanout_cluster_score": 0.0,
+                    "fanout_hot_net_count": 24,
+                    "shared_net_count_top20": 0,
+                },
+                "hot_fanout",
+            ),
+            (
+                {
+                    "fanout_cluster_score_max": 0.0,
+                    "fanout_cluster_score": 0.0,
+                    "fanout_hot_net_count": 0,
+                    "shared_net_count_top20": 24,
+                    "max_shared_net_path_count": 3,
+                },
+                "shared_fanout",
+            ),
+        ):
+            with self.subTest(expected_reason=expected_reason):
+                admissions = admit_actions(
+                    snapshot=_snapshot(**overrides),
+                    thresholds=self.config.policy,
+                    catalog=build_action_catalog(),
+                    current_phase=6,
+                )
+                replicate = {admission.action_id: admission for admission in admissions}[
+                    ActionId.REPLICATE_CLUSTERED_SMALL.value
+                ]
+
+                self.assertFalse(replicate.executable)
+                self.assertEqual(replicate.block_reason, IMPLEMENTATION_NOT_AVAILABLE)
+                self.assertEqual(replicate.feature_reason, expected_reason)
+
     def test_ranker_returns_only_p4_scaffold_as_executable_choice(self) -> None:
         snapshot = _snapshot(pathology_guess=Pathology.DETOUR_DOMINATED, max_detour_ratio=4.0)
         admissions = admit_actions(

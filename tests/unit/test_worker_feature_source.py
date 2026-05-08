@@ -91,6 +91,54 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         )
         self.assertLess(zero_disturbance_check, candidate_write)
 
+    def test_clustered_replication_worker_endpoints_fail_before_mutation(self) -> None:
+        server_source = (
+            REPO_ROOT
+            / "java"
+            / "rw_worker"
+            / "src"
+            / "main"
+            / "java"
+            / "com"
+            / "fpl26"
+            / "rw"
+            / "RwWorkerServer.java"
+        ).read_text(encoding="utf-8")
+        edit_source = (
+            REPO_ROOT
+            / "java"
+            / "rw_worker"
+            / "src"
+            / "main"
+            / "java"
+            / "com"
+            / "fpl26"
+            / "rw"
+            / "EditService.java"
+        ).read_text(encoding="utf-8")
+
+        self.assertIn('case "clustered_replication_plan"', server_source)
+        self.assertIn('case "clustered_replication_apply"', server_source)
+        plan_source = function_body(edit_source, "public String clusteredReplicationPlan")
+        apply_source = function_body(edit_source, "public String clusteredReplicationApply")
+
+        self.assertIn("requireCurrentForIdentity", plan_source)
+        self.assertIn("requireCurrentForIdentity", apply_source)
+        self.assertIn("replication_planning_not_implemented", plan_source)
+        self.assertIn("replication_apply_not_implemented", apply_source)
+        self.assertIn("planner_contract", plan_source)
+        self.assertIn("replication_plan_digest_mismatch", apply_source)
+        self.assertLess(
+            plan_source.index("requireCurrentForIdentity"),
+            plan_source.index("replication_planning_not_implemented"),
+        )
+        self.assertLess(
+            apply_source.index("requireCurrentForIdentity"),
+            apply_source.index("replication_apply_not_implemented"),
+        )
+        self.assertNotIn("writeCurrent", plan_source)
+        self.assertNotIn("writeCurrent", apply_source)
+
     def test_detour_source_uses_contest_node_chain_formula(self) -> None:
         timing_source = (
             REPO_ROOT

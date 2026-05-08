@@ -226,6 +226,66 @@ class RwWorkerClient:
         )
         return response
 
+    def plan_clustered_replication(
+        self,
+        *,
+        action_id: str,
+        action_params: Mapping[str, Any],
+        source_checkpoint_identity: Mapping[str, Any] | None,
+        contest_critical_paths: Sequence[ContestCriticalPath],
+        feature_snapshot: Mapping[str, Any] | None = None,
+    ) -> RwWorkerResponse:
+        source_identity = validate_replication_source_checkpoint_identity(
+            source_checkpoint_identity
+        )
+        response = self._request(
+            "clustered_replication_plan",
+            params={
+                "action_id": action_id,
+                "action_params": dict(action_params),
+                "source_checkpoint_identity": source_identity,
+                "contest_critical_paths": [
+                    path.to_dict() for path in contest_critical_paths
+                ],
+                "feature_snapshot": dict(feature_snapshot or {}),
+            },
+            timeout_sec=self.checkpoint_timeout_sec,
+        )
+        validate_clustered_replication_plan_response(response.result)
+        return response
+
+    def apply_clustered_replication(
+        self,
+        *,
+        candidate_dcp_path: str | Path,
+        action_id: str,
+        action_params: Mapping[str, Any],
+        source_checkpoint_identity: Mapping[str, Any] | None,
+        plan_digest: str,
+        replication_plan: Mapping[str, Any],
+    ) -> RwWorkerResponse:
+        source_identity = validate_replication_source_checkpoint_identity(
+            source_checkpoint_identity
+        )
+        normalized_candidate_path = normalize_worker_path(candidate_dcp_path)
+        response = self._request(
+            "clustered_replication_apply",
+            params={
+                "candidate_dcp_path": normalized_candidate_path,
+                "action_id": action_id,
+                "action_params": dict(action_params),
+                "source_checkpoint_identity": source_identity,
+                "plan_digest": plan_digest,
+                "replication_plan": dict(replication_plan),
+            },
+            timeout_sec=self.checkpoint_timeout_sec,
+        )
+        validate_clustered_replication_apply_response(
+            response.result,
+            expected_candidate_path=normalized_candidate_path,
+        )
+        return response
+
     def _request(
         self,
         method: str,
@@ -565,33 +625,266 @@ def validate_selective_reroute_candidate_identity(
         )
 
 
+def validate_clustered_replication_plan_response(result: Mapping[str, Any]) -> None:
+    status = result.get("status")
+    if status not in {"ok", "error"}:
+        raise RwWorkerClientError(
+            "Clustered replication plan response status must be ok or error"
+        )
+    if status == "error":
+        reason = result.get("rejection_reason")
+        if not isinstance(reason, str) or not reason:
+            raise RwWorkerClientError(
+                "Clustered replication plan error response requires rejection_reason"
+            )
+        return
+    plan = result.get("replication_plan")
+    if not isinstance(plan, Mapping):
+        raise RwWorkerClientError(
+            "Clustered replication plan response field 'replication_plan' must be a mapping"
+        )
+    _validate_clustered_replication_plan_payload(plan)
+
+
+def validate_clustered_replication_apply_response(
+    result: Mapping[str, Any],
+    *,
+    expected_candidate_path: str | Path | None = None,
+) -> None:
+    status = result.get("status")
+    if status not in {"ok", "error"}:
+        raise RwWorkerClientError(
+            "Clustered replication apply response status must be ok or error"
+        )
+    if status == "error":
+        reason = result.get("rejection_reason")
+        if not isinstance(reason, str) or not reason:
+            raise RwWorkerClientError(
+                "Clustered replication apply error response requires rejection_reason"
+            )
+        return
+    value = result.get("candidate_dcp_path")
+    if not isinstance(value, str) or not value:
+        raise RwWorkerClientError(
+            "Clustered replication apply response field 'candidate_dcp_path' must be a non-empty string"
+        )
+    for key in (
+        "source_checkpoint_identity",
+        "candidate_checkpoint_identity",
+        "replication_plan",
+        "replication_certificate",
+        "repair_scope",
+        "changed_objects",
+    ):
+        if not isinstance(result.get(key), Mapping):
+            raise RwWorkerClientError(
+                f"Clustered replication apply response field {key!r} must be a mapping"
+            )
+    _validate_clustered_replication_plan_payload(result["replication_plan"])
+    if expected_candidate_path is not None:
+        validate_clustered_replication_candidate_identity(
+            result,
+            expected_candidate_path=expected_candidate_path,
+        )
+
+
+def validate_clustered_replication_candidate_identity(
+    result: Mapping[str, Any],
+    *,
+    expected_candidate_path: str | Path,
+) -> None:
+    expected_path = normalize_worker_path(expected_candidate_path)
+    candidate_path = result.get("candidate_dcp_path")
+    if not isinstance(candidate_path, str) or not candidate_path:
+        raise RwWorkerClientError(
+            "Clustered replication response field 'candidate_dcp_path' must be a non-empty string"
+        )
+    actual_candidate_path = normalize_worker_path(candidate_path)
+    if actual_candidate_path != expected_path:
+        raise RwWorkerClientError(
+            "Clustered replication candidate_dcp_path mismatch: "
+            f"expected {expected_path}, got {actual_candidate_path}"
+        )
+    identity = result.get("candidate_checkpoint_identity")
+    if not isinstance(identity, Mapping):
+        raise RwWorkerClientError(
+            "Clustered replication response field 'candidate_checkpoint_identity' must be a mapping"
+        )
+    for key in ("path", "current_path"):
+        value = identity.get(key)
+        if value is None:
+            continue
+        if not isinstance(value, str) or not value:
+            raise RwWorkerClientError(
+                f"Clustered replication candidate_checkpoint_identity.{key} must be a non-empty string"
+            )
+        normalized_value = normalize_worker_path(value)
+        if normalized_value != expected_path:
+            raise RwWorkerClientError(
+                f"Clustered replication candidate_checkpoint_identity.{key} mismatch: "
+                f"expected {expected_path}, got {normalized_value}"
+            )
+    byte_count = identity.get("byte_count")
+    if not isinstance(byte_count, int) or isinstance(byte_count, bool) or byte_count < 0:
+        raise RwWorkerClientError(
+            "Clustered replication candidate_checkpoint_identity.byte_count must be a non-negative integer"
+        )
+    sha256 = identity.get("sha256")
+    if not isinstance(sha256, str) or not sha256:
+        raise RwWorkerClientError(
+            "Clustered replication candidate_checkpoint_identity.sha256 must be a non-empty string"
+        )
+    try:
+        actual_identity = fingerprint_checkpoint(expected_path)
+    except OSError as exc:
+        raise RwWorkerClientError(
+            "Clustered replication candidate checkpoint could not be fingerprinted: "
+            f"{expected_path}"
+        ) from exc
+    if actual_identity.byte_count != byte_count:
+        raise RwWorkerClientError(
+            "Clustered replication candidate_checkpoint_identity.byte_count mismatch"
+        )
+    if actual_identity.sha256 != sha256:
+        raise RwWorkerClientError(
+            "Clustered replication candidate_checkpoint_identity.sha256 mismatch"
+        )
+
+
+def validate_replication_source_checkpoint_identity(
+    source_checkpoint_identity: Mapping[str, Any] | None,
+) -> dict[str, Any]:
+    return _validate_required_checkpoint_identity(
+        source_checkpoint_identity,
+        context="Clustered replication",
+    )
+
+
 def validate_source_checkpoint_identity(
     source_checkpoint_identity: Mapping[str, Any] | None,
 ) -> dict[str, Any]:
+    return _validate_required_checkpoint_identity(
+        source_checkpoint_identity,
+        context="Selective reroute",
+    )
+
+
+def _validate_required_checkpoint_identity(
+    source_checkpoint_identity: Mapping[str, Any] | None,
+    *,
+    context: str,
+) -> dict[str, Any]:
     if not isinstance(source_checkpoint_identity, Mapping) or not source_checkpoint_identity:
         raise RwWorkerClientError(
-            "Selective reroute request requires source_checkpoint_identity"
+            f"{context} request requires source_checkpoint_identity"
         )
     path_value = source_checkpoint_identity.get("path")
     if not isinstance(path_value, str) or not path_value:
         raise RwWorkerClientError(
-            "Selective reroute source_checkpoint_identity.path must be a non-empty string"
+            f"{context} source_checkpoint_identity.path must be a non-empty string"
         )
     byte_count = source_checkpoint_identity.get("byte_count")
     if not isinstance(byte_count, int) or isinstance(byte_count, bool) or byte_count < 0:
         raise RwWorkerClientError(
-            "Selective reroute source_checkpoint_identity.byte_count must be a non-negative integer"
+            f"{context} source_checkpoint_identity.byte_count must be a non-negative integer"
         )
     sha256 = source_checkpoint_identity.get("sha256")
     if not isinstance(sha256, str) or not sha256:
         raise RwWorkerClientError(
-            "Selective reroute source_checkpoint_identity.sha256 must be a non-empty string"
+            f"{context} source_checkpoint_identity.sha256 must be a non-empty string"
         )
     return {
         "path": normalize_worker_path(path_value),
         "byte_count": byte_count,
         "sha256": sha256,
     }
+
+
+def _validate_clustered_replication_plan_payload(plan: Mapping[str, Any]) -> None:
+    plan_digest = plan.get("plan_digest")
+    if not isinstance(plan_digest, str) or not plan_digest.startswith(
+        "replication-plan-sha256:"
+    ):
+        raise RwWorkerClientError(
+            "Clustered replication plan field 'plan_digest' must use replication-plan-sha256"
+        )
+    scope_digest = plan.get("scope_digest")
+    if not isinstance(scope_digest, str) or not scope_digest.startswith(
+        "replication-scope-sha256:"
+    ):
+        raise RwWorkerClientError(
+            "Clustered replication plan field 'scope_digest' must use replication-scope-sha256"
+        )
+    source_identity = plan.get("source_checkpoint_identity")
+    if not isinstance(source_identity, Mapping):
+        raise RwWorkerClientError(
+            "Clustered replication plan source_checkpoint_identity must be a mapping"
+        )
+    _validate_required_checkpoint_identity(
+        source_identity,
+        context="Clustered replication plan",
+    )
+    selected_object = plan.get("selected_object")
+    if not isinstance(selected_object, Mapping) or not selected_object:
+        raise RwWorkerClientError(
+            "Clustered replication plan selected_object must be a non-empty mapping"
+        )
+    replication_type = plan.get("replication_type")
+    if replication_type not in {
+        "ff_driver_fanout_replication_v1",
+        "lut_cell_replication_v1",
+        "equivalent_driver_rewire_v1",
+        "short_cone_replication_v1",
+    }:
+        raise RwWorkerClientError(
+            "Clustered replication plan replication_type is unsupported"
+        )
+    sink_clusters = plan.get("sink_clusters")
+    if (
+        not isinstance(sink_clusters, list)
+        or not sink_clusters
+        or not all(isinstance(item, Mapping) for item in sink_clusters)
+    ):
+        raise RwWorkerClientError(
+            "Clustered replication plan sink_clusters must be a non-empty list of mappings"
+        )
+    replica_count = plan.get("selected_replica_count")
+    if not isinstance(replica_count, int) or isinstance(replica_count, bool) or replica_count <= 0:
+        raise RwWorkerClientError(
+            "Clustered replication plan selected_replica_count must be a positive integer"
+        )
+    sink_group_count = plan.get("selected_sink_group_count")
+    if (
+        not isinstance(sink_group_count, int)
+        or isinstance(sink_group_count, bool)
+        or sink_group_count != len(sink_clusters)
+    ):
+        raise RwWorkerClientError(
+            "Clustered replication plan selected_sink_group_count must match sink_clusters"
+        )
+    placement_targets = plan.get("placement_targets")
+    if (
+        not isinstance(placement_targets, list)
+        or len(placement_targets) < replica_count
+        or not all(isinstance(item, Mapping) for item in placement_targets)
+    ):
+        raise RwWorkerClientError(
+            "Clustered replication plan placement_targets must cover selected replicas"
+        )
+    partition_evidence = plan.get("partition_evidence")
+    if not isinstance(partition_evidence, Mapping) or not partition_evidence:
+        raise RwWorkerClientError(
+            "Clustered replication plan partition_evidence must be a non-empty mapping"
+        )
+    reason_tags = plan.get("reason_tags")
+    if (
+        not isinstance(reason_tags, list)
+        or not reason_tags
+        or not all(isinstance(item, str) and item for item in reason_tags)
+    ):
+        raise RwWorkerClientError(
+            "Clustered replication plan reason_tags must be non-empty strings"
+        )
 
 
 def _is_finite_number(value: Any) -> bool:

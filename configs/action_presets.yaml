@@ -30,6 +30,54 @@ presets:
     estimated_runtime_sec: 300
     estimated_risk: low
 
+  - action_id: replicate.clustered.small
+    params:
+      allowed_replication_types:
+        - ff_driver_fanout_replication_v1
+        - lut_cell_replication_v1
+        - equivalent_driver_rewire_v1
+        - short_cone_replication_v1
+      max_candidate_objects: 12
+      max_paths_scanned: 12
+      max_candidate_sinks: 48
+      max_sink_groups: 2
+      max_replicas: 1
+      max_cone_cells: 4
+      max_cone_depth: 2
+      max_changed_cells: 6
+      max_changed_nets: 8
+      placement_search_radius_tiles: 12
+      cluster_policy: timing_region_balanced_v1
+      only_use_empty_sites: true
+      repair_mode: targeted_nets_delay
+      timeout_sec: 180
+    estimated_runtime_sec: 180
+    estimated_risk: medium
+
+  - action_id: replicate.clustered.medium
+    params:
+      allowed_replication_types:
+        - ff_driver_fanout_replication_v1
+        - lut_cell_replication_v1
+        - equivalent_driver_rewire_v1
+        - short_cone_replication_v1
+      max_candidate_objects: 24
+      max_paths_scanned: 24
+      max_candidate_sinks: 96
+      max_sink_groups: 5
+      max_replicas: 4
+      max_cone_cells: 12
+      max_cone_depth: 4
+      max_changed_cells: 18
+      max_changed_nets: 24
+      placement_search_radius_tiles: 30
+      cluster_policy: timing_region_balanced_v1
+      only_use_empty_sites: true
+      repair_mode: targeted_nets_delay
+      timeout_sec: 300
+    estimated_runtime_sec: 300
+    estimated_risk: medium
+
   - action_id: move.detour_guided
     params:
       max_cells: 12

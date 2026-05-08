@@ -18,6 +18,8 @@ from fpl26_agent.sessions.rw_worker_client import (
     build_classpath_arg,
     normalize_worker_path,
     parse_worker_response,
+    validate_clustered_replication_apply_response,
+    validate_clustered_replication_plan_response,
     validate_feature_response,
     validate_selective_reroute_response,
 )
@@ -155,6 +157,91 @@ class RwWorkerClientUnitTests(unittest.TestCase):
                 branch_evidence=[{"net_name": "n1", "source_pin": "a/Q", "sink_pin": "b/D"}],
                 source_checkpoint_identity=None,
             )
+
+    def test_clustered_replication_plan_request_uses_structured_boundary(self) -> None:
+        client = RwWorkerClient(checkpoint_timeout_sec=99)
+        with mock.patch.object(client, "_request") as request:
+            request.return_value = type(
+                "Response",
+                (),
+                {
+                    "result": {
+                        "status": "error",
+                        "rejection_reason": "replication_planning_not_implemented",
+                    }
+                },
+            )()
+            response = client.plan_clustered_replication(
+                action_id="replicate.clustered.small",
+                action_params=clustered_replication_params(),
+                source_checkpoint_identity={
+                    "path": "best.dcp",
+                    "byte_count": 12,
+                    "sha256": "a" * 64,
+                },
+                contest_critical_paths=contest_paths(),
+                feature_snapshot={"fanout_cluster_score_max": 0.9},
+            )
+
+        self.assertEqual(response.result["status"], "error")
+        self.assertEqual(request.call_args.args[0], "clustered_replication_plan")
+        self.assertEqual(request.call_args.kwargs["timeout_sec"], 99)
+        params = request.call_args.kwargs["params"]
+        self.assertEqual(params["action_id"], "replicate.clustered.small")
+        self.assertEqual(params["action_params"]["max_replicas"], 1)
+        self.assertEqual(params["contest_critical_paths"][0]["path_index"], 1)
+        self.assertEqual(params["feature_snapshot"]["fanout_cluster_score_max"], 0.9)
+        self.assertEqual(params["source_checkpoint_identity"]["byte_count"], 12)
+        self.assertTrue(params["source_checkpoint_identity"]["path"].endswith("best.dcp"))
+
+    def test_clustered_replication_plan_request_requires_source_identity(self) -> None:
+        client = RwWorkerClient()
+
+        with self.assertRaisesRegex(RwWorkerClientError, "source_checkpoint_identity"):
+            client.plan_clustered_replication(
+                action_id="replicate.clustered.small",
+                action_params=clustered_replication_params(),
+                source_checkpoint_identity=None,
+                contest_critical_paths=contest_paths(),
+            )
+
+    def test_clustered_replication_apply_request_uses_plan_contract(self) -> None:
+        client = RwWorkerClient(checkpoint_timeout_sec=101)
+        with _workspace_tempdir() as tmp:
+            scratch = Path(tmp) / "scratch.dcp"
+            plan = complete_clustered_replication_plan()
+            with mock.patch.object(client, "_request") as request:
+                request.return_value = type(
+                    "Response",
+                    (),
+                    {
+                        "result": {
+                            "status": "error",
+                            "rejection_reason": "replication_apply_not_implemented",
+                        }
+                    },
+                )()
+                response = client.apply_clustered_replication(
+                    candidate_dcp_path=scratch,
+                    action_id="replicate.clustered.small",
+                    action_params=clustered_replication_params(),
+                    source_checkpoint_identity={
+                        "path": "best.dcp",
+                        "byte_count": 12,
+                        "sha256": "a" * 64,
+                    },
+                    plan_digest=plan["plan_digest"],
+                    replication_plan=plan,
+                )
+
+        self.assertEqual(response.result["status"], "error")
+        self.assertEqual(request.call_args.args[0], "clustered_replication_apply")
+        self.assertEqual(request.call_args.kwargs["timeout_sec"], 101)
+        params = request.call_args.kwargs["params"]
+        self.assertEqual(params["action_id"], "replicate.clustered.small")
+        self.assertEqual(params["plan_digest"], plan["plan_digest"])
+        self.assertEqual(params["replication_plan"]["replication_type"], "ff_driver_fanout_replication_v1")
+        self.assertTrue(params["candidate_dcp_path"].endswith("scratch.dcp"))
 
     def test_feature_snapshot_request_sends_config_backed_extractor_thresholds(self) -> None:
         client = RwWorkerClient(feature_timeout_sec=33)
@@ -303,6 +390,37 @@ class RwWorkerClientUnitTests(unittest.TestCase):
                             expected_candidate_path=candidate,
                         )
 
+    def test_clustered_replication_plan_response_validator_checks_plan_shape(self) -> None:
+        validate_clustered_replication_plan_response(
+            {"status": "ok", "replication_plan": complete_clustered_replication_plan()}
+        )
+        validate_clustered_replication_plan_response(
+            {"status": "error", "rejection_reason": "empty_replication_timing_evidence"}
+        )
+
+        with self.assertRaisesRegex(RwWorkerClientError, "rejection_reason"):
+            validate_clustered_replication_plan_response({"status": "error"})
+        with self.assertRaisesRegex(RwWorkerClientError, "selected_object"):
+            bad = complete_clustered_replication_plan()
+            bad["selected_object"] = {}
+            validate_clustered_replication_plan_response(
+                {"status": "ok", "replication_plan": bad}
+            )
+
+    def test_clustered_replication_apply_response_validator_checks_success_contract(self) -> None:
+        with _workspace_tempdir() as tmp:
+            candidate = Path(tmp) / "scratch.dcp"
+            candidate.write_text("candidate", encoding="utf-8")
+            response = complete_clustered_replication_apply_response(candidate)
+            validate_clustered_replication_apply_response(
+                response,
+                expected_candidate_path=candidate,
+            )
+            response.pop("replication_certificate")
+
+            with self.assertRaisesRegex(RwWorkerClientError, "replication_certificate"):
+                validate_clustered_replication_apply_response(response)
+
 
 def complete_feature_response():
     return {
@@ -382,6 +500,110 @@ def complete_selective_reroute_response(candidate_path: str | Path):
             "sha256": "a" * 64,
         },
         "candidate_checkpoint_identity": identity,
+    }
+
+
+def clustered_replication_params():
+    return {
+        "allowed_replication_types": [
+            "ff_driver_fanout_replication_v1",
+            "lut_cell_replication_v1",
+            "equivalent_driver_rewire_v1",
+            "short_cone_replication_v1",
+        ],
+        "max_candidate_objects": 12,
+        "max_paths_scanned": 12,
+        "max_candidate_sinks": 48,
+        "max_sink_groups": 2,
+        "max_replicas": 1,
+        "max_cone_cells": 4,
+        "max_cone_depth": 2,
+        "max_changed_cells": 6,
+        "max_changed_nets": 8,
+        "placement_search_radius_tiles": 12,
+        "cluster_policy": "timing_region_balanced_v1",
+        "only_use_empty_sites": True,
+        "repair_mode": "targeted_nets_delay",
+        "timeout_sec": 180,
+    }
+
+
+def complete_clustered_replication_plan():
+    return {
+        "schema_version": 1,
+        "recipe": "clustered_replication",
+        "recipe_version": "p6-seam2-plan-contract",
+        "planner_algorithm": "clustered_replication_v1",
+        "certificate_kind": "clustered_replication_v1",
+        "action_id": "replicate.clustered.small",
+        "preset_ref": "replicate.clustered.small",
+        "normalized_action_params": clustered_replication_params(),
+        "selected_planner_caps": {
+            "max_candidate_objects": 12,
+            "max_paths_scanned": 12,
+            "max_candidate_sinks": 48,
+            "max_sink_groups": 2,
+            "max_replicas": 1,
+            "max_cone_cells": 4,
+            "max_cone_depth": 2,
+            "max_changed_cells": 6,
+            "max_changed_nets": 8,
+            "placement_search_radius_tiles": 12,
+            "timeout_sec": 180,
+        },
+        "source_checkpoint_identity": {
+            "path": "best.dcp",
+            "byte_count": 12,
+            "sha256": "a" * 64,
+        },
+        "selected_object": {
+            "source_object_kind": "ff",
+            "logical_name": "u_src_reg",
+            "source_net": "hot_net",
+            "driver_pin": "u_src_reg/Q",
+        },
+        "replication_type": "ff_driver_fanout_replication_v1",
+        "sink_clusters": [
+            {"cluster_id": "original", "sink_pins": ["a/D"]},
+            {"cluster_id": "replica_0", "sink_pins": ["b/D"]},
+        ],
+        "selected_replica_count": 1,
+        "selected_sink_group_count": 2,
+        "placement_targets": [
+            {"replica_id": "replica_0", "site": "SLICE_X10Y20", "bel": "AFF"}
+        ],
+        "partition_evidence": {
+            "original_sink_pins": ["a/D", "b/D"],
+            "sink_partition": {"original": ["a/D"], "replica_0": ["b/D"]},
+        },
+        "reason_tags": ["fanout_cluster", "sink_separability"],
+        "plan_digest": "replication-plan-sha256:" + "a" * 64,
+        "scope_digest": "replication-scope-sha256:" + "b" * 64,
+    }
+
+
+def complete_clustered_replication_apply_response(candidate_path: str | Path):
+    candidate = Path(candidate_path)
+    identity = fingerprint_checkpoint(candidate)
+    return {
+        "status": "ok",
+        "candidate_dcp_path": str(candidate),
+        "source_checkpoint_identity": {
+            "path": "best.dcp",
+            "byte_count": 12,
+            "sha256": "a" * 64,
+        },
+        "candidate_checkpoint_identity": identity.to_dict(),
+        "replication_plan": complete_clustered_replication_plan(),
+        "replication_certificate": {
+            "certificate_kind": "clustered_replication_v1",
+            "replication_type": "ff_driver_fanout_replication_v1",
+        },
+        "repair_scope": {"mode": "targeted_nets_delay", "net_names": ["hot_net"]},
+        "changed_objects": {
+            "logical_cells": ["u_src_reg_replica_0"],
+            "logical_nets": ["hot_net_replica_0"],
+        },
     }
 
 

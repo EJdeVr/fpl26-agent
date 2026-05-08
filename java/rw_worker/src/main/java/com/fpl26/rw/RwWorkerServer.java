@@ -99,6 +99,20 @@ public final class RwWorkerServer {
                         editService.selectiveRerouteLocalizeUnroute(request.paramsJson)
                     );
                     return false;
+                case "clustered_replication_plan":
+                    writeOk(
+                        writer,
+                        request.id,
+                        editService.clusteredReplicationPlan(request.paramsJson)
+                    );
+                    return false;
+                case "clustered_replication_apply":
+                    writeOk(
+                        writer,
+                        request.id,
+                        editService.clusteredReplicationApply(request.paramsJson)
+                    );
+                    return false;
                 case "shutdown":
                     writeOk(writer, request.id, "\"status\":\"shutting_down\"");
                     return true;

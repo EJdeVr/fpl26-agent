@@ -205,6 +205,14 @@ Python controller
 - **No-repeat coupling:** same-run suppression uses `(action_id, normalized_params, scope_digest)`, so one failed bounded scope for a reroute action does not block a different scope for the same action ID.
 - **Common failure modes:** reverting to Vivado pin-string unroute as the mutation primitive, broadening a selected branch into global reroute, treating timing evidence as physical route proof without RW localization, classifying unresolved physical scope as `reroute_tool_failed`, treating scope digest as legality/equivalence proof, hiding RW route damage only in free-form logs, suppressing future P6 candidates because P5 reroute failed, or continuing after cleanup/reload failure.
 
+### P6 clustered replication planning and worker DTO boundary
+- **Risk:** High
+- **Current surface:** `recipes/clustered_replication.py`, `RWWorkerClient.plan_clustered_replication(...)`, `RWWorkerClient.apply_clustered_replication(...)`, Java `EditService.clusteredReplicationPlan(...)`, Java `EditService.clusteredReplicationApply(...)`, and `configs/action_presets.yaml` define the seam 2 plan/apply contract without mutation.
+- **Identity gates:** source checkpoint identity is required before Python sends a request, and Java validates the resident RW design path, byte count, and SHA-256 before planning or apply rejection. Identity mismatch returns `rapidwright_checkpoint_identity_mismatch`.
+- **Mutation status:** Java returns `replication_planning_not_implemented` or `replication_apply_not_implemented` before writing any candidate. This is a contract seam only; no controller lifecycle path or executable action status is enabled.
+- **Scope/digest coupling:** normalized params are explicit cap profiles over one planner. `replication-plan-sha256` covers the selected plan; `replication-scope-sha256` covers selected object, replication type, partition evidence, clusters/placement, selected caps, reason tags, and source identity for future no-repeat keys.
+- **Common failure modes:** treating the plan/scope digest as equivalence proof, letting medium become a separate algorithm, sending stale RW current state, accepting worker success without a certificate-shaped response, or adding candidate DCP writes before the primitive/certificate/lifecycle seams are ready.
+
 ### 7. Runtime LLM policy ↔ OpenRouter ↔ policy schemas
 - **Risk:** Critical
 - **Why risky:** must remain bounded, schema-validated, and contest-compliant

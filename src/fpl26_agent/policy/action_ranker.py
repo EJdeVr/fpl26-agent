@@ -133,7 +133,8 @@ def _shared_subpath_score(snapshot: FeatureSnapshot, thresholds: PolicyThreshold
 def _fanout_score(snapshot: FeatureSnapshot, thresholds: PolicyThresholds) -> float:
     cluster = _ratio(snapshot.fanout_cluster_score_max, thresholds.fanout_cluster_score_min)
     hot_count = _ratio(snapshot.fanout_hot_net_count, max(1, thresholds.shared_net_count_top20_min))
-    return (cluster + hot_count) / 2.0
+    shared = _ratio(snapshot.shared_net_count_top20, thresholds.shared_net_count_top20_min)
+    return (cluster + hot_count + shared) / 3.0
 
 
 def _block_endpoint_score(snapshot: FeatureSnapshot) -> float:

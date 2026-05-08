@@ -31,6 +31,125 @@ public final class EditService {
         return new EditResponse(request.editId, false, List.of(), "Use schema-backed edit commands");
     }
 
+    public String clusteredReplicationPlan(String paramsJson) {
+        String actionId = JsonSupport.requiredStringField(paramsJson, "action_id");
+        if (!isClusteredReplicationAction(actionId)) {
+            return error("unsupported_replication_action", "unsupported action_id: " + actionId);
+        }
+        String sourceIdentityJson = JsonSupport.requiredObjectField(
+            paramsJson,
+            "source_checkpoint_identity"
+        );
+        String actionParamsJson = JsonSupport.requiredObjectField(paramsJson, "action_params");
+        String criticalPathArray = JsonSupport.requiredArrayField(paramsJson, "contest_critical_paths");
+        List<String> criticalPathObjects = JsonSupport.objectArrayItems(criticalPathArray);
+        if (criticalPathObjects.isEmpty()) {
+            return error(
+                "empty_replication_timing_evidence",
+                "contest_critical_paths is empty"
+            );
+        }
+        List<String> allowedReplicationTypes;
+        try {
+            allowedReplicationTypes = JsonSupport.stringArrayField(
+                actionParamsJson,
+                "allowed_replication_types"
+            );
+            if (allowedReplicationTypes.isEmpty()) {
+                return error(
+                    "unsupported_replication_type",
+                    "allowed_replication_types is empty"
+                );
+            }
+            validateReplicationActionParams(actionParamsJson);
+        } catch (IllegalArgumentException exc) {
+            return error("invalid_replication_params", exc.getMessage());
+        }
+
+        CheckpointIdentityRequest sourceIdentity;
+        try {
+            sourceIdentity = CheckpointIdentityRequest.fromJson(sourceIdentityJson);
+        } catch (IllegalArgumentException exc) {
+            return error(
+                "rapidwright_checkpoint_identity_mismatch",
+                "invalid source_checkpoint_identity: " + exc.getMessage()
+            );
+        }
+        try {
+            store.requireCurrentForIdentity(
+                sourceIdentity.path,
+                sourceIdentity.byteCount,
+                sourceIdentity.sha256
+            );
+        } catch (IllegalArgumentException exc) {
+            return error("rapidwright_checkpoint_identity_mismatch", exc.getMessage());
+        }
+        return error(
+            "replication_planning_not_implemented",
+            "clustered replication planning contract is present; primitive planning is not implemented in seam 2",
+            "\"planner_contract\":" + replicationPlannerContractJson(
+                actionId,
+                sourceIdentityJson,
+                allowedReplicationTypes,
+                criticalPathObjects.size()
+            )
+        );
+    }
+
+    public String clusteredReplicationApply(String paramsJson) {
+        Path candidateDcp = Path.of(
+            JsonSupport.requiredStringField(paramsJson, "candidate_dcp_path")
+        ).toAbsolutePath().normalize();
+        String actionId = JsonSupport.requiredStringField(paramsJson, "action_id");
+        if (!isClusteredReplicationAction(actionId)) {
+            return error("unsupported_replication_action", "unsupported action_id: " + actionId);
+        }
+        String sourceIdentityJson = JsonSupport.requiredObjectField(
+            paramsJson,
+            "source_checkpoint_identity"
+        );
+        String actionParamsJson = JsonSupport.requiredObjectField(paramsJson, "action_params");
+        String planDigest = JsonSupport.requiredStringField(paramsJson, "plan_digest");
+        String planJson = JsonSupport.requiredObjectField(paramsJson, "replication_plan");
+        try {
+            validateReplicationActionParams(actionParamsJson);
+        } catch (IllegalArgumentException exc) {
+            return error("invalid_replication_params", exc.getMessage());
+        }
+        if (!planDigest.startsWith("replication-plan-sha256:")) {
+            return error("invalid_replication_plan", "plan_digest must use replication-plan-sha256");
+        }
+        String embeddedPlanDigest = JsonSupport.optionalStringField(planJson, "plan_digest");
+        if (!embeddedPlanDigest.isEmpty() && !embeddedPlanDigest.equals(planDigest)) {
+            return error("replication_plan_digest_mismatch", "plan_digest does not match replication_plan.plan_digest");
+        }
+
+        CheckpointIdentityRequest sourceIdentity;
+        try {
+            sourceIdentity = CheckpointIdentityRequest.fromJson(sourceIdentityJson);
+        } catch (IllegalArgumentException exc) {
+            return error(
+                "rapidwright_checkpoint_identity_mismatch",
+                "invalid source_checkpoint_identity: " + exc.getMessage()
+            );
+        }
+        try {
+            store.requireCurrentForIdentity(
+                sourceIdentity.path,
+                sourceIdentity.byteCount,
+                sourceIdentity.sha256
+            );
+        } catch (IllegalArgumentException exc) {
+            return error("rapidwright_checkpoint_identity_mismatch", exc.getMessage());
+        }
+        return error(
+            "replication_apply_not_implemented",
+            "clustered replication apply contract is present; candidate mutation is not implemented in seam 2",
+            "\"candidate_dcp_path\":\"" + JsonSupport.escape(candidateDcp.toString()) + "\""
+                + ",\"plan_digest\":\"" + JsonSupport.escape(planDigest) + "\""
+        );
+    }
+
     public String selectiveRerouteLocalizeUnroute(String paramsJson) throws IOException {
         Path candidateDcp = Path.of(
             JsonSupport.requiredStringField(paramsJson, "candidate_dcp_path")
@@ -578,6 +697,76 @@ public final class EditService {
             return provided;
         }
         return netName + "|" + sourcePinName + "|" + sinkPinName;
+    }
+
+    private static boolean isClusteredReplicationAction(String actionId) {
+        return actionId.equals("replicate.clustered.small")
+            || actionId.equals("replicate.clustered.medium");
+    }
+
+    private static void validateReplicationActionParams(String actionParamsJson) {
+        if (JsonSupport.stringArrayField(actionParamsJson, "allowed_replication_types").isEmpty()) {
+            throw new IllegalArgumentException("allowed_replication_types must be non-empty");
+        }
+        for (String fieldName : List.of(
+            "max_candidate_objects",
+            "max_paths_scanned",
+            "max_candidate_sinks",
+            "max_sink_groups",
+            "max_replicas",
+            "max_cone_cells",
+            "max_cone_depth",
+            "max_changed_cells",
+            "max_changed_nets",
+            "placement_search_radius_tiles",
+            "timeout_sec"
+        )) {
+            int value = JsonSupport.requiredIntField(actionParamsJson, fieldName);
+            if (value <= 0) {
+                throw new IllegalArgumentException(fieldName + " must be positive");
+            }
+        }
+        JsonSupport.requiredStringField(actionParamsJson, "cluster_policy");
+        JsonSupport.requiredStringField(actionParamsJson, "repair_mode");
+    }
+
+    private static String replicationPlannerContractJson(
+        String actionId,
+        String sourceIdentityJson,
+        List<String> allowedReplicationTypes,
+        int timingPathCount
+    ) {
+        return "{"
+            + "\"schema_version\":1"
+            + ",\"planner_algorithm\":\"clustered_replication_v1\""
+            + ",\"certificate_kind\":\"clustered_replication_v1\""
+            + ",\"action_id\":\"" + JsonSupport.escape(actionId) + "\""
+            + ",\"source_checkpoint_identity\":" + sourceIdentityJson
+            + ",\"timing_path_count\":" + timingPathCount
+            + ",\"replication_type_options\":" + stringArrayJson(allowedReplicationTypes)
+            + ",\"selected_object_fields\":" + stringArrayJson(List.of(
+                "source_object_kind",
+                "logical_name",
+                "source_net",
+                "driver_pin"
+            ))
+            + ",\"sink_cluster_fields\":" + stringArrayJson(List.of(
+                "cluster_id",
+                "sink_pins",
+                "centroid",
+                "region",
+                "reason_tags"
+            ))
+            + ",\"placement_target_fields\":" + stringArrayJson(List.of(
+                "replica_id",
+                "site",
+                "bel",
+                "reason_tags"
+            ))
+            + ",\"candidate_object_pool_count\":0"
+            + ",\"rejected_counts_by_reason\":{}"
+            + ",\"requires_plan_digest\":true"
+            + "}";
     }
 
     private static String error(String reason, String message) {

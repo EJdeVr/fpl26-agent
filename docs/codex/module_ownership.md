@@ -86,13 +86,18 @@ This is a pre-implementation ownership map. It defines what each layer is expect
 | `features/pathology_classifier.py` | deterministic pathology classification from `FeatureSnapshot` plus thresholds | tool access, policy/action ranking |
 | `features/snapshot.py` | final P3 `FeatureSnapshot` assembly and schema validation from Vivado metrics plus RW support data | policy/action ranking, recipe execution |
 
+## Python recipe-module ownership
+| Path | Owns | Does not own |
+|---|---|---|
+| `recipes/clustered_replication.py` | P6 clustered-replication params, hard safety cap normalization, plan/request objects, and plan/scope digests | Java primitive mutation, controller lifecycle execution, promotion, certificate validation |
+
 ## Java RapidWright worker ownership
 | Path | Owns | Does not own |
 |---|---|---|
-| `RwWorkerServer.java` | worker process entry point and exposed local service surface; in P2 seam 1 this is the stdio JSON health/shutdown service only | final legality, policy, DCP ownership, feature extraction, or ECO planning |
+| `RwWorkerServer.java` | worker process entry point and exposed local service surface; P6 seam 2 exposes replication plan/apply contract methods that fail before mutation | final legality, policy, DCP ownership, feature extraction, or ECO planning |
 | `DcpStore.java` | current loaded RapidWright `Design` ownership and checkpoint metadata | orchestration, canonical optimizer state |
 | `FeatureService.java` | P3 worker-side feature subset extraction from an explicitly requested checkpoint, config-backed feature-extraction settings, and Vivado contest critical paths with aligned explicit per-net branch pins | final signoff timing, policy, promotion, recipe planning |
-| `EditService.java` | P2 shell surface for future bounded ECO services | promotion, legality truth, recipe planning in P2 |
+| `EditService.java` | bounded ECO service endpoints; P5 selective-reroute local damage and P6 seam 2 replication plan/apply contract rejection | promotion, legality truth, Vivado signoff, controller lifecycle decisions |
 | `GeometryService.java` | analysis-only critical-path geometry, clock-region, hard-block, fabric-density, congestion, and fragility support features | high-level recipe admission, edit planning, site ranking |
 | `TimingGraphService.java` | repeated-object, high-fanout, explicit-branch contest-style node-chain detour, endpoint-only mix, and tile support extraction around Vivado contest paths | signoff, Vivado contest truth, global RapidWright max-delay path selection, global-pin-order branch inference, whole-tree or hop-count detour inflation |
 | `CheckpointService.java` | load/write/reload/clone service facade over `DcpStore` | official-output policy |
