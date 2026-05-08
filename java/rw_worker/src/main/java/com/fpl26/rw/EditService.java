@@ -1018,7 +1018,7 @@ public final class EditService {
         JsonSupport.requiredStringField(actionParamsJson, "repair_mode");
     }
 
-    private static String replicationPlannerContractJson(
+    static String replicationPlannerContractJson(
         String actionId,
         String sourceIdentityJson,
         List<String> allowedReplicationTypes,
@@ -2091,23 +2091,45 @@ public final class EditService {
         if (alternativeNet == null) {
             return "equivalent-driver alternative net is unavailable";
         }
-        if (sourceNet != null && alternativeNet.equals(sourceNet)) {
+        return equivalentAlternativeNetSafetyErrorFromFacts(
+            sourceNet == null ? "" : sourceNet.getName(),
+            alternativeNet.getName(),
+            sourceNet != null && alternativeNet.equals(sourceNet),
+            alternativeNet.isStaticNet(),
+            alternativeNet.isClockNet(),
+            routeFixed(alternativeNet)
+        );
+    }
+
+    static String equivalentAlternativeNetSafetyErrorFromFacts(
+        String sourceNetName,
+        String alternativeNetName,
+        boolean sameAsSource,
+        boolean staticNet,
+        boolean clockNet,
+        boolean fixedRoute
+    ) {
+        String safeAlternativeName = alternativeNetName == null ? "" : alternativeNetName;
+        String safeSourceName = sourceNetName == null ? "" : sourceNetName;
+        if (
+            sameAsSource
+                || (!safeSourceName.isEmpty() && safeSourceName.equals(safeAlternativeName))
+        ) {
             return "equivalent-driver alternative net must differ from source net";
         }
-        String alternativeNetName = alternativeNet.getName();
         if (
-            alternativeNet.isStaticNet()
-                || staticLike(alternativeNetName)
-                || alternativeNet.isClockNet()
-                || clockLike(alternativeNetName)
-                || controlLike(alternativeNetName)
+            staticNet
+                || staticLike(safeAlternativeName)
+                || clockNet
+                || clockLike(safeAlternativeName)
+                || controlLike(safeAlternativeName)
         ) {
             return "equivalent-driver alternative net is clock/static/control-like: "
-                + alternativeNetName;
+                + safeAlternativeName;
         }
-        if (routeFixed(alternativeNet)) {
+        if (fixedRoute) {
             return "equivalent-driver alternative net has fixed routing: "
-                + alternativeNetName;
+                + safeAlternativeName;
         }
         return null;
     }

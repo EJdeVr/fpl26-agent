@@ -291,56 +291,6 @@ class WorkerFeatureSourceTests(unittest.TestCase):
             apply_source.index("moveSinkGroupToNet"),
         )
 
-    def test_equivalent_driver_apply_rejects_unsafe_alternative_nets_before_reconnect(self) -> None:
-        edit_source = (
-            REPO_ROOT
-            / "java"
-            / "rw_worker"
-            / "src"
-            / "main"
-            / "java"
-            / "com"
-            / "fpl26"
-            / "rw"
-            / "EditService.java"
-        ).read_text(encoding="utf-8")
-
-        apply_source = function_body(
-            edit_source,
-            "private static ReplicationChangeSet applyEquivalentDriverRewire",
-        )
-        resolve_source = function_body(
-            edit_source,
-            "private static EquivalentDriverCandidate resolveEquivalentDriverCandidate",
-        )
-        planner_source = function_body(
-            edit_source,
-            "private static EquivalentDriverCandidate findEquivalentDriver",
-        )
-        safety_source = function_body(
-            edit_source,
-            "private static String equivalentAlternativeNetSafetyError",
-        )
-
-        self.assertIn("sourceNet", resolve_source)
-        self.assertIn("equivalentAlternativeNetSafetyError(sourceNet, alternativeNet)", resolve_source)
-        self.assertIn("equivalentAlternativeNetSafetyError(sourceNet, alternativeNet)", planner_source)
-        self.assertLess(
-            resolve_source.index("equivalentAlternativeNetSafetyError(sourceNet, alternativeNet)"),
-            resolve_source.index("equivalentStructuralProof"),
-        )
-        self.assertLess(
-            apply_source.index("resolveEquivalentDriverCandidate"),
-            apply_source.index("moveSinkGroupToNet"),
-        )
-        self.assertIn("alternativeNet.equals(sourceNet)", safety_source)
-        self.assertIn("alternativeNet.isStaticNet()", safety_source)
-        self.assertIn("alternativeNet.isClockNet()", safety_source)
-        self.assertIn("staticLike(alternativeNetName)", safety_source)
-        self.assertIn("clockLike(alternativeNetName)", safety_source)
-        self.assertIn("controlLike(alternativeNetName)", safety_source)
-        self.assertIn("routeFixed(alternativeNet)", safety_source)
-
     def test_ecotools_precondition_guard_runs_before_seam4_mutation(self) -> None:
         edit_source = (
             REPO_ROOT
@@ -520,69 +470,6 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("normalizedActionParams.sameSemantics", contract_source)
         self.assertIn("selectedPlannerCaps.sameSemantics", contract_source)
         self.assertIn("replication_plan.action_id", contract_source)
-
-    def test_equivalent_driver_plan_contract_requires_zero_replicas_before_mutation(self) -> None:
-        edit_source = (
-            REPO_ROOT
-            / "java"
-            / "rw_worker"
-            / "src"
-            / "main"
-            / "java"
-            / "com"
-            / "fpl26"
-            / "rw"
-            / "EditService.java"
-        ).read_text(encoding="utf-8")
-
-        apply_source = function_body(edit_source, "public String clusteredReplicationApply")
-        contract_source = function_body(edit_source, "private String contractError")
-        count_source = function_body(edit_source, "private String selectedReplicaCountError")
-        partition_source = function_body(edit_source, "private String partitionCoverageError")
-
-        self.assertIn("selectedReplicaCountError()", contract_source)
-        self.assertIn("replicationType.equals(EQUIVALENT_DRIVER_REWIRE)", count_source)
-        self.assertIn("selectedReplicaCount != 0", count_source)
-        self.assertIn("selectedReplicaCount <= 0", count_source)
-        self.assertIn("must be zero for equivalent-driver rewire", count_source)
-        self.assertIn("selectedReplicaCountError()", partition_source)
-        self.assertLess(
-            apply_source.index("plan.contractError"),
-            apply_source.index("FanOutOptimization.cutFanOutOfRoutedNet"),
-        )
-        self.assertLess(
-            apply_source.index("plan.contractError"),
-            apply_source.index("applyLutCellReplication"),
-        )
-        self.assertLess(
-            apply_source.index("plan.contractError"),
-            apply_source.index("applyEquivalentDriverRewire"),
-        )
-
-    def test_replication_planner_contract_lists_seam4_selected_object_fields(self) -> None:
-        edit_source = (
-            REPO_ROOT
-            / "java"
-            / "rw_worker"
-            / "src"
-            / "main"
-            / "java"
-            / "com"
-            / "fpl26"
-            / "rw"
-            / "EditService.java"
-        ).read_text(encoding="utf-8")
-
-        contract_source = function_body(
-            edit_source,
-            "private static String replicationPlannerContractJson",
-        )
-
-        self.assertIn("selected_object_fields", contract_source)
-        self.assertIn('"source_cell"', contract_source)
-        self.assertIn('"alternative_driver"', contract_source)
-        self.assertIn('"alternative_net"', contract_source)
-        self.assertIn('"alternative_driver_pin"', contract_source)
 
     def test_java_replication_recovery_verifies_reloaded_checkpoint_identity(self) -> None:
         edit_source = (

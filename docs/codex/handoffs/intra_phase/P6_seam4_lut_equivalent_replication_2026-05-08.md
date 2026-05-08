@@ -10,8 +10,11 @@ Date: 2026-05-08
 - Hardened equivalent-driver Java proof so it requires exact LUT type, exact INIT, identical full connected input-pin net maps, and no extra alternative input before any sink reconnect.
 - Hardened equivalent-driver apply so stale or crafted plans cannot reconnect sinks to the source net or to static/static-like, clock/clock-like, control-like, or fixed-route alternative nets before structural proof.
 - Updated the Java `planner_contract.selected_object_fields` hint with seam-4 fields consumed by plans/apply: `source_cell`, `alternative_driver`, `alternative_net`, and `alternative_driver_pin`.
+- Replaced the highest-risk source-text-only Java guard evidence with executable Java behavior coverage for equivalent-driver positive replica rejection, alternative-net safety rejection, and planner-contract selected-object fields.
+- Added an opt-in RapidWright real-DCP planner-contract smoke gated by `FPL26_REAL_P6_SEAM4_CONTRACT_SMOKE=1`; default test discovery skips it.
 - Added an ECOTools topology precondition guard: seam-4 LUT/equivalent paths prove the EDIF netlist has no shared non-leaf definitions via read-only RapidWright netlist inspection or fail closed with `ecotools_topology_precondition_failed` before mutation.
 - Updated `repo_map.md` phase-brief coverage from P1-P5.5 to P1-P6.
+- Updated `repo_map.md` handoff coverage from P1-P5 to P1-P6.
 - Updated repo memory for the seam-4 worker, certificate, and test surfaces.
 
 ## Files changed
@@ -25,6 +28,7 @@ Date: 2026-05-08
 - `tests/unit/test_rw_worker_client.py`
 - `tests/unit/test_replication_certificates.py`
 - `tests/unit/test_worker_feature_source.py`
+- `tests/integration/test_rw_worker_clustered_replication_contract.py`
 - `docs/codex/repo_map.md`
 - `docs/codex/interface_inventory.md`
 - `docs/codex/dependency_map.md`
@@ -59,6 +63,17 @@ Date: 2026-05-08
   - Final compile: `python -m py_compile src\fpl26_agent\recipes\clustered_replication.py src\fpl26_agent\sessions\rw_worker_client.py src\fpl26_agent\validation\recipe_certificates.py`
   - Final Java compile: `python -c "from tests.integration.test_rw_worker_lifecycle import compile_worker; from pathlib import Path; compile_worker(Path('tests/integration/work/p6_seam4_review_final_compile'))"`
   - Final focused suite: `python -m pytest -p no:cacheprovider tests\unit\test_worker_feature_source.py tests\unit\test_clustered_replication.py tests\unit\test_rw_worker_client.py tests\unit\test_replication_certificates.py tests\golden\test_replication_certificate_schema.py -q` -> `109 passed, 48 subtests passed`
+- Behavior-evidence review pass checks:
+  - Issue 1 behavior harness: `python -m pytest -p no:cacheprovider tests\integration\test_rw_worker_clustered_replication_contract.py -q` -> `3 passed, 1 skipped, 7 subtests passed`
+  - Issue 1 adjacent focused checks: `python -m pytest -p no:cacheprovider tests\unit\test_rw_worker_client.py::RwWorkerClientUnitTests::test_clustered_replication_plan_response_validator_checks_plan_shape tests\unit\test_worker_feature_source.py::WorkerFeatureSourceTests::test_equivalent_driver_proof_requires_exact_lut_type_and_full_input_set tests\unit\test_worker_feature_source.py::WorkerFeatureSourceTests::test_clustered_replication_worker_endpoints_guard_plan_and_seam4_apply -q` -> `3 passed`
+  - Issue 1 Java compile: `python -c "from tests.integration.test_rw_worker_lifecycle import compile_worker; from pathlib import Path; compile_worker(Path('tests/integration/work/p6_seam4_behavior_issue1_compile'))"`
+  - Issue 1 helper cleanup: `python -m pytest -p no:cacheprovider tests\integration\test_rw_worker_clustered_replication_contract.py -q` -> `3 passed, 1 skipped, 7 subtests passed`
+  - Issue 1 helper cleanup Java compile: `python -c "from tests.integration.test_rw_worker_lifecycle import compile_worker; from pathlib import Path; compile_worker(Path('tests/integration/work/p6_seam4_behavior_helper_compile'))"`
+  - Issue 1 opt-in real-DCP smoke, escalated outside sandbox: `$env:FPL26_REAL_P6_SEAM4_CONTRACT_SMOKE='1'; python -m pytest -p no:cacheprovider tests\integration\test_rw_worker_clustered_replication_contract.py::RwWorkerClusteredReplicationContractTests::test_opt_in_real_dcp_plan_failure_returns_seam4_planner_contract_fields -q` -> `1 passed`
+  - Issue 2 repo-map wording: `rg -n "handoffs.*P1-P|FPL26_REAL_P6_SEAM4_CONTRACT_SMOKE|test_opt_in_real_dcp" docs\codex\repo_map.md tests\integration\test_rw_worker_clustered_replication_contract.py`
+  - Final compile: `python -m py_compile src\fpl26_agent\recipes\clustered_replication.py src\fpl26_agent\sessions\rw_worker_client.py src\fpl26_agent\validation\recipe_certificates.py`
+  - Final Java compile: `python -c "from tests.integration.test_rw_worker_lifecycle import compile_worker; from pathlib import Path; compile_worker(Path('tests/integration/work/p6_seam4_behavior_final_compile_rerun'))"`
+  - Final focused suite: `python -m pytest -p no:cacheprovider tests\unit\test_worker_feature_source.py tests\unit\test_clustered_replication.py tests\unit\test_rw_worker_client.py tests\unit\test_replication_certificates.py tests\golden\test_replication_certificate_schema.py tests\integration\test_rw_worker_clustered_replication_contract.py -q` -> `109 passed, 1 skipped, 55 subtests passed`
 
 ## Observed facts
 - Java worker compilation succeeds against the installed RapidWright standalone jar.
@@ -66,13 +81,14 @@ Date: 2026-05-08
 - The seam-4 planner can synthesize simple LUT/equivalent-driver plans from current design and critical-path evidence, or fail before mutation with `replication_planning_no_supported_lut_or_equivalent_driver`.
 - LUT clone applies through ECOTools reconnects only after the precondition passes, preserving INIT, actual copied physical-to-logical pin mapping, boundary inputs, placement evidence, changed-object scope, and net-only Vivado repair scope in the returned certificate.
 - Equivalent-driver rewire rejects unsafe alternative nets before reconnect, proves exact same LUT type, INIT, full connected input-pin net map, structural digest, and no extra alternative inputs before reconnecting selected sinks to the alternative driver net; successful certificates use zero replicas and changed nets only, and positive equivalent-driver replica counts are rejected before mutation.
+- Behavior-level Java evidence now exercises `EditService.clusteredReplicationApply(...)` rejecting positive equivalent-driver replica counts before candidate write, a callable Java safety helper rejecting unsafe alternative-net facts, and planner-contract JSON fields. The opt-in real-DCP smoke exercised the actual worker planner against `tools/phase5/reroute_sandbox/fpl26-benchmarks-copy/Input/fpl26_contest_benchmarks/vexriscv_re-place_2025.1.dcp` and verified the seam-4 planner failure contract fields.
 - Certificate validation recomputes the equivalent-driver structural digest from `method`, `primitive_type`, `init`, and `input_net_by_pin`; this is separate from the overall replication certificate digest.
 - P6 replication actions remain non-executable in the action catalog; controller lifecycle/promotion integration remains a later seam.
 
 ## Rejected or deferred outcomes
 - No short-cone replication was implemented.
 - No controller admission, lifecycle promotion, or action-catalog implementation status changed.
-- No real Vivado/RapidWright smoke DCP was run for seam 4; evidence is unit/golden/integration discovery plus Java compilation.
+- No real Vivado signoff smoke or real topology-changing apply DCP smoke was run for seam 4; real-tool evidence is limited to the opt-in RapidWright planner-contract DCP smoke above, plus unit/golden/integration discovery and Java compilation.
 
 ## Open risks
 - The live planner is intentionally simple and may fail closed on many real designs until seam 5 adds the final region-aware clustering policy.
