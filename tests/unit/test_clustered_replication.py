@@ -266,6 +266,45 @@ class ClusteredReplicationPlanningTests(unittest.TestCase):
         self.assertEqual(plan.selected_replica_count, 1)
         self.assertEqual(plan.to_worker_plan()["replication_type"], SHORT_CONE_REPLICATION)
 
+    def test_multicell_short_cone_plan_passes_within_selected_caps(self) -> None:
+        plan = _plan_for_replication_type(
+            SHORT_CONE_REPLICATION,
+            selected_object={
+                "source_object_kind": "short_cone",
+                "logical_name": "top/cone_root",
+                "source_cell": "top/cone_root",
+                "source_net": "top/cone_root/fanout_net",
+                "driver_pin": "top/cone_root/O",
+                "cone_root": "top/cone_root",
+                "cone_cell_count": 2,
+                "cone_depth": 2,
+                "cone_cells": ["top/cone_mid", "top/cone_root"],
+            },
+            placement_targets=(
+                {
+                    "replica_id": "cone_cell_0",
+                    "source_cell": "top/cone_mid",
+                    "site": "SLICE_X10Y20",
+                    "bel": "A6LUT",
+                },
+                {
+                    "replica_id": "cone_cell_1",
+                    "source_cell": "top/cone_root",
+                    "site": "SLICE_X10Y21",
+                    "bel": "B6LUT",
+                },
+            ),
+        )
+
+        worker_plan = plan.to_worker_plan()
+
+        self.assertEqual(worker_plan["selected_object"]["cone_cell_count"], 2)
+        self.assertEqual(worker_plan["selected_object"]["cone_depth"], 2)
+        self.assertEqual(
+            worker_plan["selected_object"]["cone_cells"],
+            ["top/cone_mid", "top/cone_root"],
+        )
+
     def test_short_cone_plan_requires_bounded_cone_fields(self) -> None:
         with self.assertRaisesRegex(ValueError, EMPTY_REPLICATION_PLAN):
             _plan(

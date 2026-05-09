@@ -612,6 +612,35 @@ class RwWorkerClientUnitTests(unittest.TestCase):
             {"status": "ok", "replication_plan": short_cone}
         )
 
+        multi_cell_short_cone = dict(short_cone)
+        multi_cell_short_cone["selected_object"] = dict(short_cone["selected_object"])
+        multi_cell_short_cone["selected_object"]["cone_cell_count"] = 2
+        multi_cell_short_cone["selected_object"]["cone_depth"] = 2
+        multi_cell_short_cone["selected_object"]["cone_cells"] = [
+            "u_cone_mid",
+            "u_cone_root",
+        ]
+        multi_cell_short_cone["placement_targets"] = [
+            {
+                "replica_id": "cone_cell_0",
+                "source_cell": "u_cone_mid",
+                "site": "SLICE_X10Y20",
+                "bel": "A6LUT",
+            },
+            {
+                "replica_id": "cone_cell_1",
+                "source_cell": "u_cone_root",
+                "site": "SLICE_X10Y21",
+                "bel": "B6LUT",
+            },
+        ]
+        multi_cell_short_cone["plan_digest"] = clustered_replication_plan_payload_digest(
+            multi_cell_short_cone
+        )
+        validate_clustered_replication_plan_response(
+            {"status": "ok", "replication_plan": multi_cell_short_cone}
+        )
+
         missing_cone_root = dict(short_cone)
         missing_cone_root["selected_object"] = dict(short_cone["selected_object"])
         missing_cone_root["selected_object"].pop("cone_root")

@@ -718,19 +718,35 @@ def _validate_replication_variant_proof(payload: Mapping[str, Any]) -> list[str]
         topo_order = _string_list(proof.get("acyclic_topological_order"))
         _expect(proof.get("bounded_cone_root") == source_cell, errors, "short-cone root mismatch")
         _expect(bool(cone_cells), errors, "short-cone proof missing cone_cells")
-        _expect(set(topo_order) == set(cone_cells), errors, "short-cone topological order mismatch")
+        _expect(source_cell in cone_cells, errors, "short-cone root missing from cone_cells")
+        _expect(
+            len(cone_cells) == len(set(cone_cells)),
+            errors,
+            "short-cone cone_cells contains duplicates",
+        )
+        _expect(
+            len(topo_order) == len(set(topo_order)) and set(topo_order) == set(cone_cells),
+            errors,
+            "short-cone topological order mismatch",
+        )
         clone_mapping = proof.get("clone_mapping")
         _expect(
             _non_empty_string_mapping(clone_mapping),
             errors,
             "short-cone proof missing clone_mapping",
         )
+        clone_map: dict[str, str] = {}
         if _non_empty_string_mapping(clone_mapping):
             clone_map = dict(clone_mapping)  # type: ignore[arg-type]
             _expect(
-                set(cone_cells).issubset(set(clone_map)),
+                set(cone_cells) == set(clone_map),
                 errors,
-                "short-cone clone_mapping does not cover cone_cells",
+                "short-cone clone_mapping must cover exactly cone_cells",
+            )
+            _expect(
+                len(set(clone_map.values())) == len(clone_map),
+                errors,
+                "short-cone clone_mapping contains duplicate replica cells",
             )
             replica_driver_cells = set(_replica_driver_cells(payload.get("replica_map")))
             _expect(
@@ -738,18 +754,139 @@ def _validate_replication_variant_proof(payload: Mapping[str, Any]) -> list[str]
                 errors,
                 "short-cone clone_mapping does not include a replica driver cell",
             )
+            if isinstance(payload.get("changed_objects"), Mapping):
+                changed_objects = payload.get("changed_objects")
+                clone_cells = set(clone_map.values())
+                _expect(
+                    clone_cells.issubset(set(_string_list(changed_objects.get("logical_cells")))),
+                    errors,
+                    "short-cone clone_mapping replica cells are missing from changed logical_cells",
+                )
+                _expect(
+                    clone_cells.issubset(set(_string_list(changed_objects.get("physical_cells")))),
+                    errors,
+                    "short-cone clone_mapping replica cells are missing from changed physical_cells",
+                )
+            _expect(
+                _short_cone_clone_placements_match(
+                    proof.get("replica_placements"),
+                    clone_map,
+                ),
+                errors,
+                "short-cone replica_placements must prove every clone_mapping replica cell",
+            )
+        cone_nets = set(_string_list(proof.get("cone_nets")))
+        internal_edges = _short_cone_internal_edges(proof.get("internal_connectivity"))
+        if len(cone_cells) > 1:
+            _expect(
+                bool(internal_edges),
+                errors,
+                "short-cone proof missing internal_connectivity",
+            )
+        topo_positions = {cell: index for index, cell in enumerate(topo_order)}
+        edge_source_cells: set[str] = set()
+        edge_nets: set[str] = set()
+        edge_sink_pins: set[str] = set()
+        for edge in internal_edges:
+            source = edge.get("source_cell")
+            sink = edge.get("sink_cell")
+            net = edge.get("net")
+            source_pin = edge.get("source_pin")
+            sink_pin = edge.get("sink_pin")
+            _expect(source in cone_cells and sink in cone_cells, errors, "short-cone internal edge references non-cone cell")
+            _expect(isinstance(net, str) and net in cone_nets, errors, "short-cone internal edge net missing from cone_nets")
+            if isinstance(source, str):
+                edge_source_cells.add(source)
+            if isinstance(net, str):
+                edge_nets.add(net)
+            if isinstance(sink_pin, str):
+                edge_sink_pins.add(sink_pin)
+            if isinstance(source, str) and isinstance(sink, str):
+                _expect(
+                    topo_positions.get(source, -1) < topo_positions.get(sink, -1),
+                    errors,
+                    "short-cone internal edge violates topological order",
+                )
+            if isinstance(source_pin, str) and isinstance(source, str):
+                _expect(_logical_cell_from_pin(source_pin) == source, errors, "short-cone source_pin does not match source_cell")
+            if isinstance(sink_pin, str) and isinstance(sink, str):
+                _expect(_logical_cell_from_pin(sink_pin) == sink, errors, "short-cone sink_pin does not match sink_cell")
+        if cone_cells:
+            _expect(
+                set(cone_cells) - {source_cell} <= edge_source_cells,
+                errors,
+                "short-cone internal connectivity does not cover every non-root cone cell",
+            )
+        internal_net_mapping = proof.get("internal_net_mapping")
+        _expect(
+            isinstance(internal_net_mapping, Mapping),
+            errors,
+            "short-cone proof missing internal_net_mapping",
+        )
+        internal_replica_nets: set[str] = set()
+        if isinstance(internal_net_mapping, Mapping):
+            internal_map = {
+                str(key): str(value)
+                for key, value in internal_net_mapping.items()
+                if isinstance(key, str) and isinstance(value, str) and value
+            }
+            if edge_nets:
+                _expect(
+                    edge_nets <= set(internal_map),
+                    errors,
+                    "short-cone internal_net_mapping does not cover internal edges",
+                )
+            _expect(
+                len(set(internal_map.values())) == len(internal_map.values()),
+                errors,
+                "short-cone internal_net_mapping contains duplicate replica nets",
+            )
+            internal_replica_nets = set(internal_map.values())
         property_rows = proof.get("cell_property_preservation")
         _expect(
             _short_cone_property_rows_match(property_rows, cone_cells, clone_mapping),
             errors,
             "short-cone cell_property_preservation does not prove cloned LUT properties",
         )
+        required_input_pins = _short_cone_required_input_pins(property_rows, cone_cells)
         _expect(
             bool(_string_list(proof.get("cone_boundary_inputs"))),
             errors,
             "short-cone proof missing cone_boundary_inputs",
         )
         boundary_inputs = set(_string_list(proof.get("cone_boundary_inputs")))
+        boundary_input_nets = proof.get("boundary_input_nets")
+        _expect(
+            _non_empty_string_mapping(boundary_input_nets),
+            errors,
+            "short-cone proof missing boundary_input_nets",
+        )
+        boundary_net_map: dict[str, str] = {}
+        if _non_empty_string_mapping(boundary_input_nets):
+            boundary_net_map = dict(boundary_input_nets)  # type: ignore[arg-type]
+            _expect(
+                set(boundary_net_map) == boundary_inputs,
+                errors,
+                "short-cone boundary_input_nets must cover cone_boundary_inputs",
+            )
+            for source_pin in boundary_inputs:
+                _expect(
+                    _logical_cell_from_pin(source_pin) in set(cone_cells),
+                    errors,
+                    "short-cone boundary input references non-cone cell",
+                )
+                _expect(
+                    source_pin in required_input_pins,
+                    errors,
+                    "short-cone boundary input is absent from logical_pin_mapping",
+                )
+        proven_input_pins = edge_sink_pins | boundary_inputs
+        if required_input_pins:
+            _expect(
+                proven_input_pins == required_input_pins,
+                errors,
+                "short-cone proven input coverage must exactly cover logical_pin_mapping inputs",
+            )
         boundary_source_pins = _source_pins_from_boundary(payload.get("preserved_boundary_pins"))
         _expect(
             boundary_inputs.issubset(boundary_source_pins),
@@ -757,18 +894,72 @@ def _validate_replication_variant_proof(payload: Mapping[str, Any]) -> list[str]
             "short-cone boundary inputs are not preserved",
         )
         _expect(
+            _short_cone_boundary_replica_pins_match(
+                payload.get("preserved_boundary_pins"),
+                boundary_net_map,
+                clone_map,
+            ),
+            errors,
+            "short-cone boundary inputs are not connected to the replica cone",
+        )
+        boundary_net_names = _nets_for_boundary_inputs(
+            payload.get("preserved_boundary_pins"),
+            boundary_inputs,
+        )
+        changed_net_names: set[str] = set()
+        if isinstance(payload.get("changed_objects"), Mapping):
+            changed_objects = payload.get("changed_objects")
+            changed_net_names = set(_string_list(changed_objects.get("logical_nets"))) | set(
+                _string_list(changed_objects.get("physical_nets"))
+            )
+        repair_net_names: set[str] = set()
+        if isinstance(payload.get("vivado_repair_scope"), Mapping):
+            repair_scope = payload.get("vivado_repair_scope")
+            repair_net_names = set(_string_list(repair_scope.get("net_names")))
+        _expect(
+            boundary_net_names.issubset(changed_net_names),
+            errors,
+            "short-cone boundary input nets are missing from changed nets",
+        )
+        _expect(
+            boundary_net_names.issubset(repair_net_names),
+            errors,
+            "short-cone boundary input nets are missing from Vivado repair scope",
+        )
+        _expect(
+            internal_replica_nets.issubset(changed_net_names),
+            errors,
+            "short-cone internal replica nets are missing from changed nets",
+        )
+        _expect(
+            internal_replica_nets.issubset(repair_net_names),
+            errors,
+            "short-cone internal replica nets are missing from Vivado repair scope",
+        )
+        _expect(
             _pins_from_reassignment(proof.get("selected_sink_reassignment"))
             == original_pins,
             errors,
             "short-cone sink reassignment does not cover original sinks",
         )
+        computed_depth = _short_cone_depth_from_edges(cone_cells, topo_order, internal_edges)
+        if computed_depth >= 0:
+            _expect(
+                _int(proof.get("cone_depth")) == computed_depth,
+                errors,
+                "short-cone proof cone_depth does not match topology",
+            )
         if isinstance(actual, Mapping):
             _expect(
                 _int(actual.get("cone_cell_count")) == len(cone_cells),
                 errors,
                 "cone_cell_count does not match cone_cells",
             )
-            _expect(_int(actual.get("cone_depth")) > 0, errors, "short-cone depth must be positive")
+            _expect(
+                _int(actual.get("cone_depth")) == computed_depth,
+                errors,
+                "short-cone depth does not match proven topology",
+            )
     return errors
 
 
@@ -1119,10 +1310,73 @@ def _short_cone_property_rows_match(
             or not isinstance(properties, Mapping)
             or not isinstance(properties.get("INIT"), str)
             or not properties.get("INIT")
+            or not _non_empty_string_mapping(properties.get("logical_pin_mapping"))
+            or not _non_empty_string_mapping(properties.get("replica_logical_pin_mapping"))
+        ):
+            return False
+        if dict(properties.get("logical_pin_mapping")) != dict(  # type: ignore[arg-type]
+            properties.get("replica_logical_pin_mapping")  # type: ignore[arg-type]
         ):
             return False
         rows_by_source[source_cell] = item
-    return set(cone_cells).issubset(rows_by_source)
+    return set(cone_cells) == set(rows_by_source)
+
+
+def _short_cone_required_input_pins(
+    value: object,
+    cone_cells: list[str],
+) -> set[str]:
+    if not isinstance(value, list):
+        return set()
+    cone_cell_set = set(cone_cells)
+    required: set[str] = set()
+    for item in value:
+        if not isinstance(item, Mapping):
+            continue
+        source_cell = item.get("source_cell")
+        properties = item.get("properties")
+        if not isinstance(source_cell, str) or source_cell not in cone_cell_set:
+            continue
+        if not isinstance(properties, Mapping):
+            continue
+        logical_pin_mapping = properties.get("logical_pin_mapping")
+        if not isinstance(logical_pin_mapping, Mapping):
+            continue
+        for logical_pin in logical_pin_mapping.values():
+            if not isinstance(logical_pin, str) or not logical_pin:
+                continue
+            if _is_output_logical_pin(logical_pin):
+                continue
+            required.add(f"{source_cell}/{logical_pin}")
+    return required
+
+
+def _is_output_logical_pin(pin_name: str) -> bool:
+    normalized = pin_name.upper()
+    return normalized in {"O", "O5", "O6", "Q"}
+
+
+def _short_cone_clone_placements_match(
+    value: object,
+    clone_map: Mapping[str, str],
+) -> bool:
+    if not isinstance(value, list) or not clone_map:
+        return False
+    proven: set[tuple[str, str]] = set()
+    for item in value:
+        if not isinstance(item, Mapping):
+            continue
+        source_cell = item.get("source_cell")
+        replica_cell = item.get("replica_cell")
+        site = item.get("site")
+        if (
+            isinstance(source_cell, str)
+            and isinstance(replica_cell, str)
+            and isinstance(site, str)
+            and site
+        ):
+            proven.add((source_cell, replica_cell))
+    return set(clone_map.items()).issubset(proven)
 
 
 def _replica_ids(value: object) -> set[str]:
@@ -1179,6 +1433,108 @@ def _source_pins_from_boundary(value: object) -> set[str]:
         if isinstance(item, Mapping) and isinstance(item.get("source_pin"), str):
             pins.add(item["source_pin"])
     return pins
+
+
+def _nets_for_boundary_inputs(value: object, boundary_inputs: set[str]) -> set[str]:
+    if not isinstance(value, list):
+        return set()
+    nets: set[str] = set()
+    for item in value:
+        if not isinstance(item, Mapping):
+            continue
+        source_pin = item.get("source_pin")
+        net_name = item.get("net")
+        if (
+            isinstance(source_pin, str)
+            and source_pin in boundary_inputs
+            and isinstance(net_name, str)
+            and net_name
+        ):
+            nets.add(net_name)
+    return nets
+
+
+def _short_cone_internal_edges(value: object) -> list[Mapping[str, object]]:
+    if not isinstance(value, list):
+        return []
+    edges: list[Mapping[str, object]] = []
+    for item in value:
+        if not isinstance(item, Mapping):
+            continue
+        if all(
+            isinstance(item.get(key), str) and bool(item.get(key))
+            for key in ("source_cell", "source_pin", "net", "sink_cell", "sink_pin")
+        ):
+            edges.append(item)
+    return edges
+
+
+def _logical_cell_from_pin(pin: object) -> str | None:
+    if not isinstance(pin, str) or "/" not in pin:
+        return None
+    cell, leaf = pin.rsplit("/", 1)
+    if not cell or not leaf:
+        return None
+    return cell
+
+
+def _logical_leaf_from_pin(pin: object) -> str | None:
+    if not isinstance(pin, str) or "/" not in pin:
+        return None
+    cell, leaf = pin.rsplit("/", 1)
+    if not cell or not leaf:
+        return None
+    return leaf
+
+
+def _short_cone_boundary_replica_pins_match(
+    boundary_pins: object,
+    boundary_net_map: Mapping[str, str],
+    clone_map: Mapping[str, str],
+) -> bool:
+    if not isinstance(boundary_pins, list) or not boundary_net_map or not clone_map:
+        return False
+    remaining = set(boundary_net_map)
+    for item in boundary_pins:
+        if not isinstance(item, Mapping):
+            continue
+        source_pin = item.get("source_pin")
+        if source_pin not in remaining:
+            continue
+        source_cell = _logical_cell_from_pin(source_pin)
+        source_leaf = _logical_leaf_from_pin(source_pin)
+        replica_cell = clone_map.get(source_cell or "")
+        expected_replica_pin = (
+            f"{replica_cell}/{source_leaf}" if replica_cell and source_leaf else None
+        )
+        if (
+            item.get("replica_pin") == expected_replica_pin
+            and item.get("net") == boundary_net_map.get(str(source_pin))
+        ):
+            remaining.remove(str(source_pin))
+    return not remaining
+
+
+def _short_cone_depth_from_edges(
+    cone_cells: list[str],
+    topo_order: list[str],
+    internal_edges: list[Mapping[str, object]],
+) -> int:
+    if not cone_cells or len(topo_order) != len(set(topo_order)) or set(topo_order) != set(cone_cells):
+        return -1
+    depths = {cell: 1 for cell in topo_order}
+    positions = {cell: index for index, cell in enumerate(topo_order)}
+    for edge in internal_edges:
+        source = edge.get("source_cell")
+        sink = edge.get("sink_cell")
+        if not isinstance(source, str) or not isinstance(sink, str):
+            return -1
+        if source not in depths or sink not in depths:
+            return -1
+        if positions[source] >= positions[sink]:
+            return -1
+        depths[sink] = max(depths[sink], depths[source] + 1)
+    return max(depths.values())
 
 
 def _non_empty_string_mapping(value: object) -> bool:

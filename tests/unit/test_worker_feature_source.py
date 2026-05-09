@@ -431,26 +431,81 @@ class WorkerFeatureSourceTests(unittest.TestCase):
             edit_source,
             "private static String planClusteredReplicationCandidate",
         )
+        selected_object_source = function_body(
+            edit_source,
+            "private Map<String, Object> selectedObjectExtras",
+        )
 
         self.assertIn("SHORT_CONE_REPLICATION", planner_source)
         self.assertIn("FF_DRIVER_FANOUT_REPLICATION", planner_source)
         self.assertIn("findEmptyFlipFlopPlacementTarget", planner_source)
         self.assertIn("SinkPartitionPlan.timingRegionBalanced", planner_source)
-        self.assertIn('"cone_root"', planner_source)
-        self.assertIn('"cone_cell_count"', planner_source)
-        self.assertIn('"cone_depth"', planner_source)
+        self.assertIn('"cone_root"', selected_object_source)
+        self.assertIn('"cone_cell_count"', selected_object_source)
+        self.assertIn('"cone_depth"', selected_object_source)
+        self.assertIn('"cone_cells"', selected_object_source)
+        self.assertIn("preferShortConeForPlanner", planner_source)
+        self.assertLess(
+            planner_source.index("SHORT_CONE_REPLICATION"),
+            planner_source.index("LUT_CELL_REPLICATION"),
+        )
         self.assertIn("actionParams.maxConeCells >= 1", planner_source)
         self.assertIn("actionParams.maxConeDepth >= 1", planner_source)
-        self.assertIn("boundaryInputPins", apply_source)
-        self.assertIn("sourceCell.getPinMappingsP2L()", apply_source)
+        self.assertIn("discoverShortCone", apply_source)
+        self.assertIn("cloneBySource", apply_source)
+        self.assertIn("cone.boundaryInputNetByPin", apply_source)
+        self.assertIn("internalNetMapping", apply_source)
+        self.assertIn("coneCell.getPinMappingsP2L()", apply_source)
         self.assertIn("moveSinkGroupToNet", apply_source)
         self.assertIn('"short_cone_clone"', apply_source)
         self.assertIn('"bounded_cone_root"', proof_source)
         self.assertIn('"cone_cells"', proof_source)
+        self.assertIn('"cone_depth"', proof_source)
+        self.assertIn('"internal_connectivity"', proof_source)
+        self.assertIn('"internal_net_mapping"', proof_source)
         self.assertIn('"acyclic_topological_order"', proof_source)
         self.assertIn('"cell_property_preservation"', proof_source)
         self.assertIn('"cone_boundary_inputs"', proof_source)
+        self.assertIn('"boundary_input_nets"', proof_source)
         self.assertIn('"clone_mapping"', proof_source)
+
+    def test_short_cone_boundary_nets_fail_closed_before_proof_or_connect(self) -> None:
+        edit_source = (
+            REPO_ROOT
+            / "java"
+            / "rw_worker"
+            / "src"
+            / "main"
+            / "java"
+            / "com"
+            / "fpl26"
+            / "rw"
+            / "EditService.java"
+        ).read_text(encoding="utf-8")
+
+        apply_source = function_body(
+            edit_source,
+            "private static ReplicationChangeSet applyShortConeReplication",
+        )
+        builder_source = class_body(edit_source, "private static final class ShortConeBuilder")
+        helper_source = function_body(
+            edit_source,
+            "static String unsafeShortConeBoundaryNetReasonFromFacts",
+        )
+
+        self.assertIn("String unsafeBoundaryReason = unsafeShortConeBoundaryNetReason", builder_source)
+        self.assertLess(
+            builder_source.index("String unsafeBoundaryReason = unsafeShortConeBoundaryNetReason"),
+            builder_source.index("boundaryInputNetByPin.put"),
+        )
+        self.assertIn("String unsafeBoundaryReason = unsafeShortConeBoundaryNetReason", apply_source)
+        self.assertLess(
+            apply_source.index("String unsafeBoundaryReason = unsafeShortConeBoundaryNetReason"),
+            apply_source.index("ECOTools.connectNet(design, cloneCell"),
+        )
+        for predicate in ("staticLike", "clockLike", "controlLike", "fixedRoute"):
+            self.assertIn(predicate, helper_source)
+        self.assertIn("CONTROL_SCOPE_MAX_PHYSICAL_SINK_PINS", helper_source)
 
     def test_clustered_replication_apply_rejects_broad_control_sources_before_mutation(self) -> None:
         edit_source = (

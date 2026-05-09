@@ -54,6 +54,18 @@ public final class P6Seam5ContractHarness {
                 );
                 System.out.println("{\"result\":\"" + JsonSupport.escape(safety == null ? "OK" : safety) + "\"}");
                 return;
+            case "short-cone-boundary-safety":
+                String boundarySafety = EditService.unsafeShortConeBoundaryNetReasonFromFacts(
+                    args[1],
+                    args[2],
+                    Boolean.parseBoolean(args[3]),
+                    Boolean.parseBoolean(args[4]),
+                    Boolean.parseBoolean(args[5]),
+                    Integer.parseInt(args[6]),
+                    Integer.parseInt(args[7])
+                );
+                System.out.println("{\"result\":\"" + JsonSupport.escape(boundarySafety == null ? "OK" : boundarySafety) + "\"}");
+                return;
             case "planner-contract":
                 String identityJson = "{\"path\":\"best.dcp\",\"byte_count\":12,\"sha256\":\""
                     + "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
@@ -66,8 +78,58 @@ public final class P6Seam5ContractHarness {
                 );
                 System.out.println(contract);
                 return;
+            case "short-cone-planner-behavior":
+                String behaviorIdentityJson = "{\"path\":\"best.dcp\",\"byte_count\":12,\"sha256\":\""
+                    + "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                    + "\"}";
+                String behaviorParamsJson = "{"
+                    + "\"allowed_replication_types\":["
+                    + "\"ff_driver_fanout_replication_v1\","
+                    + "\"lut_cell_replication_v1\","
+                    + "\"equivalent_driver_rewire_v1\","
+                    + "\"short_cone_replication_v1\"],"
+                    + "\"max_candidate_objects\":8,"
+                    + "\"max_paths_scanned\":12,"
+                    + "\"max_candidate_sinks\":4,"
+                    + "\"max_sink_groups\":3,"
+                    + "\"max_replicas\":1,"
+                    + "\"max_cone_cells\":4,"
+                    + "\"max_cone_depth\":3,"
+                    + "\"max_changed_cells\":4,"
+                    + "\"max_changed_nets\":6,"
+                    + "\"placement_search_radius_tiles\":20,"
+                    + "\"cluster_policy\":\"timing_region_balanced_v1\","
+                    + "\"only_use_empty_sites\":true,"
+                    + "\"repair_mode\":\"targeted_nets_delay\","
+                    + "\"timeout_sec\":120"
+                    + "}";
+                String plan = EditService.planClusteredReplicationCandidateFromFactsForTest(
+                    "replicate.clustered.small",
+                    behaviorIdentityJson,
+                    behaviorParamsJson,
+                    List.of(
+                        "ff_driver_fanout_replication_v1",
+                        "lut_cell_replication_v1",
+                        "equivalent_driver_rewire_v1",
+                        "short_cone_replication_v1"
+                    ),
+                    2,
+                    2,
+                    true,
+                    true
+                );
+                System.out.println(plan);
+                return;
             case "partition-policy":
                 System.out.println(EditService.regionAwareSinkPartitionPolicyJsonForTest());
+                return;
+            case "short-cone-preference":
+                boolean prefer = EditService.preferShortConeForPlanner(
+                    Integer.parseInt(args[1]),
+                    Boolean.parseBoolean(args[2]),
+                    Boolean.parseBoolean(args[3])
+                );
+                System.out.println("{\"prefer_short_cone\":" + prefer + "}");
                 return;
             default:
                 throw new IllegalArgumentException("unknown mode: " + args[0]);
@@ -168,6 +230,41 @@ class RwWorkerClusteredReplicationContractTests(unittest.TestCase):
         )
         self.assertEqual(safe["result"], "OK")
 
+    def test_short_cone_boundary_net_safety_rejects_unsafe_facts(self) -> None:
+        cases = {
+            "static-net": ("top/root/I0", "data_a", True, False, False, 1, 1, "static"),
+            "static-like-name": ("top/root/I0", "global_logic1", False, False, False, 1, 1, "static"),
+            "clock-net": ("top/root/I0", "data_a", False, True, False, 1, 1, "clock"),
+            "clock-like-name": ("top/root/I0", "core_CLK", False, False, False, 1, 1, "clock"),
+            "fixed-route": ("top/root/I0", "data_a", False, False, True, 1, 1, "fixed routing"),
+            "control-like-name": ("top/root/I0", "reset_tree", False, False, False, 16, 16, "control-like"),
+        }
+        for name, (source_pin, net_name, static, clock, fixed, fanout, sinks, expected) in cases.items():
+            with self.subTest(name=name):
+                response = self._run_harness(
+                    "short-cone-boundary-safety",
+                    source_pin,
+                    net_name,
+                    str(static).lower(),
+                    str(clock).lower(),
+                    str(fixed).lower(),
+                    str(fanout),
+                    str(sinks),
+                )
+                self.assertIn(expected, response["result"])
+
+        safe = self._run_harness(
+            "short-cone-boundary-safety",
+            "top/root/I0",
+            "data_local_a",
+            "false",
+            "false",
+            "false",
+            "2",
+            "2",
+        )
+        self.assertEqual(safe["result"], "OK")
+
     def test_planner_contract_behavior_lists_seam5_selected_object_fields(self) -> None:
         contract = self._run_harness("planner-contract")
 
@@ -207,6 +304,60 @@ class RwWorkerClusteredReplicationContractTests(unittest.TestCase):
         self.assertIn("region_aware_sink_partition", groups["replica_0"]["reason_tags"])
         self.assertIn("critical_timing_sink", groups["replica_0"]["reason_tags"])
 
+    def test_default_planner_prefers_multicell_short_cone_over_lut_clone(self) -> None:
+        self.assertTrue(
+            self._run_harness("short-cone-preference", "2", "true", "true")[
+                "prefer_short_cone"
+            ]
+        )
+        self.assertFalse(
+            self._run_harness("short-cone-preference", "1", "true", "true")[
+                "prefer_short_cone"
+            ]
+        )
+        self.assertTrue(
+            self._run_harness("short-cone-preference", "1", "false", "true")[
+                "prefer_short_cone"
+            ]
+        )
+        self.assertFalse(
+            self._run_harness("short-cone-preference", "2", "true", "false")[
+                "prefer_short_cone"
+            ]
+        )
+
+    def test_default_planner_behavior_returns_short_cone_plan(self) -> None:
+        plan = self._run_harness("short-cone-planner-behavior")
+
+        self.assertEqual(plan["replication_type"], "short_cone_replication_v1")
+        self.assertIn(
+            "lut_cell_replication_v1",
+            plan["normalized_action_params"]["allowed_replication_types"],
+        )
+        self.assertIn(
+            "short_cone_replication_v1",
+            plan["normalized_action_params"]["allowed_replication_types"],
+        )
+        self.assertEqual(plan["selected_replica_count"], 1)
+        self.assertEqual(plan["selected_sink_group_count"], 2)
+        self.assertEqual(plan["selected_object"]["source_object_kind"], "short_cone")
+        self.assertEqual(plan["selected_object"]["cone_root"], "top/cone_root")
+        self.assertEqual(plan["selected_object"]["cone_cell_count"], 2)
+        self.assertEqual(plan["selected_object"]["cone_depth"], 2)
+        self.assertEqual(
+            plan["selected_object"]["cone_cells"],
+            ["top/cone_mid", "top/cone_root"],
+        )
+        self.assertEqual(
+            {target["source_cell"] for target in plan["placement_targets"]},
+            {"top/cone_mid", "top/cone_root"},
+        )
+        self.assertIn("short_cone_clone_candidate", plan["reason_tags"])
+        self.assertEqual(
+            plan["partition_evidence"]["original_sink_pins"],
+            ["top/sink_a/D", "top/sink_b/D", "top/sink_c/D"],
+        )
+
     def test_short_cone_zero_replica_count_rejects_before_candidate_write(self) -> None:
         request_path = self.data_dir / "zero_short_cone_request.json"
         candidate_path = self.data_dir / "short_cone_candidate.dcp"
@@ -233,6 +384,66 @@ class RwWorkerClusteredReplicationContractTests(unittest.TestCase):
             "replication_plan_contract_mismatch",
         )
         self.assertIn("positive for clone replication", response["message"])
+        self.assertFalse(candidate_path.exists())
+
+    def test_multicell_short_cone_contract_reaches_identity_gate_before_candidate_write(self) -> None:
+        request_path = self.data_dir / "multicell_short_cone_request.json"
+        candidate_path = self.data_dir / "multicell_short_cone_candidate.dcp"
+        request_path.write_text(
+            json.dumps(
+                _apply_request(
+                    source_path=self.data_dir / "best.dcp",
+                    candidate_path=candidate_path,
+                    plan=_short_cone_plan(
+                        source_path=self.data_dir / "best.dcp",
+                        selected_replica_count=1,
+                        cone_cell_count=2,
+                        cone_depth=2,
+                    ),
+                ),
+                sort_keys=True,
+            ),
+            encoding="utf-8",
+        )
+
+        response = self._run_harness("apply", request_path)
+
+        self.assertEqual(response["status"], "error")
+        self.assertEqual(
+            response["rejection_reason"],
+            "rapidwright_checkpoint_identity_mismatch",
+        )
+        self.assertNotIn("one-cell", response["message"])
+        self.assertFalse(candidate_path.exists())
+
+    def test_over_cap_short_cone_contract_rejects_before_candidate_write(self) -> None:
+        request_path = self.data_dir / "overcap_short_cone_request.json"
+        candidate_path = self.data_dir / "overcap_short_cone_candidate.dcp"
+        request_path.write_text(
+            json.dumps(
+                _apply_request(
+                    source_path=self.data_dir / "best.dcp",
+                    candidate_path=candidate_path,
+                    plan=_short_cone_plan(
+                        source_path=self.data_dir / "best.dcp",
+                        selected_replica_count=1,
+                        cone_cell_count=5,
+                        cone_depth=2,
+                    ),
+                ),
+                sort_keys=True,
+            ),
+            encoding="utf-8",
+        )
+
+        response = self._run_harness("apply", request_path)
+
+        self.assertEqual(response["status"], "error")
+        self.assertEqual(
+            response["rejection_reason"],
+            "replication_plan_contract_mismatch",
+        )
+        self.assertIn("max_cone_cells", response["message"])
         self.assertFalse(candidate_path.exists())
 
     def test_opt_in_real_dcp_plan_failure_returns_seam5_planner_contract_fields(self) -> None:
@@ -445,6 +656,8 @@ def _short_cone_plan(
     *,
     source_path: Path,
     selected_replica_count: int,
+    cone_cell_count: int = 1,
+    cone_depth: int = 1,
 ) -> dict:
     params = _clustered_replication_params()
     identity = _identity(source_path)
@@ -466,8 +679,13 @@ def _short_cone_plan(
             "source_net": "top/cone_root/fanout_net",
             "driver_pin": "top/cone_root/O",
             "cone_root": "top/cone_root",
-            "cone_cell_count": 1,
-            "cone_depth": 1,
+            "cone_cell_count": cone_cell_count,
+            "cone_depth": cone_depth,
+            "cone_cells": (
+                ["top/cone_mid", "top/cone_root"]
+                if cone_cell_count == 2
+                else ["top/cone_root"]
+            ),
         },
         "replication_type": "short_cone_replication_v1",
         "sink_clusters": [
@@ -479,11 +697,9 @@ def _short_cone_plan(
         ],
         "selected_replica_count": selected_replica_count,
         "selected_sink_group_count": 2,
-        "placement_targets": (
-            [{"replica_id": "replica_0", "site": "SLICE_X10Y20", "bel": "A6LUT"}]
-            if selected_replica_count > 0
-            else []
-        ),
+        "placement_targets": _short_cone_placement_targets(cone_cell_count)
+        if selected_replica_count > 0
+        else [],
         "partition_evidence": {
             "original_sink_pins": [
                 "top/sink_a/D",
@@ -500,6 +716,25 @@ def _short_cone_plan(
     }
     plan["plan_digest"] = clustered_replication_plan_payload_digest(plan)
     return plan
+
+
+def _short_cone_placement_targets(cone_cell_count: int) -> list[dict]:
+    if cone_cell_count == 2:
+        return [
+            {
+                "replica_id": "cone_cell_0",
+                "source_cell": "top/cone_mid",
+                "site": "SLICE_X10Y20",
+                "bel": "A6LUT",
+            },
+            {
+                "replica_id": "cone_cell_1",
+                "source_cell": "top/cone_root",
+                "site": "SLICE_X10Y21",
+                "bel": "B6LUT",
+            },
+        ]
+    return [{"replica_id": "replica_0", "site": "SLICE_X10Y20", "bel": "A6LUT"}]
 
 
 def _apply_request(

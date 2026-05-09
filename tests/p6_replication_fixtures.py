@@ -74,11 +74,17 @@ def replication_certificate(
             }
         ]
         changed_cells = ["top/cone_root_rep0", "top/cone_mid_rep0"]
-        changed_nets = [source_net, "top/cone_fanout_rep0"]
+        changed_nets = [
+            source_net,
+            "top/cone_fanout_rep0",
+            "top/cone_in_a",
+            "top/cone_mid_b",
+            "top/cone_mid_rep0/cone_internal_0",
+        ]
         boundary_pins = [
             {
-                "source_pin": "top/cone_root/A",
-                "replica_pin": "top/cone_root_rep0/A",
+                "source_pin": "top/cone_root/I1",
+                "replica_pin": "top/cone_root_rep0/I1",
                 "net": "top/cone_in_a",
             },
             {
@@ -147,7 +153,7 @@ def replication_certificate(
             "max_cone_cells": 4,
             "max_cone_depth": 3,
             "max_changed_cells": 4,
-            "max_changed_nets": 4,
+            "max_changed_nets": 6,
             "placement_search_radius_tiles": 20,
             "cluster_policy": "timing_region_balanced_v1",
             "only_use_empty_sites": True,
@@ -317,27 +323,77 @@ def _variant_proof(
             "short_cone_clone": {
                 "bounded_cone_root": source_cell,
                 "cone_cells": [source_cell, "top/cone_mid"],
-                "cone_nets": ["top/cone_in_a", "top/cone_mid_net"],
+                "cone_nets": [
+                    f"{source_cell}/fanout_net",
+                    "top/cone_in_a",
+                    "top/cone_mid_b",
+                    "top/cone_mid_net",
+                ],
                 "acyclic_topological_order": ["top/cone_mid", source_cell],
+                "cone_depth": 2,
+                "internal_connectivity": [
+                    {
+                        "source_cell": "top/cone_mid",
+                        "source_pin": "top/cone_mid/O",
+                        "net": "top/cone_mid_net",
+                        "sink_cell": source_cell,
+                        "sink_pin": f"{source_cell}/I0",
+                    }
+                ],
+                "internal_net_mapping": {
+                    "top/cone_mid_net": "top/cone_mid_rep0/cone_internal_0"
+                },
                 "cell_property_preservation": [
                     {
                         "source_cell": source_cell,
                         "replica_cell": "top/cone_root_rep0",
                         "primitive_type": "LUT6",
-                        "properties": {"INIT": "64'h0123456789abcdef"},
+                        "properties": {
+                            "INIT": "64'h0123456789abcdef",
+                            "logical_pin_mapping": {"A1": "I0", "A2": "I1", "O6": "O"},
+                            "replica_logical_pin_mapping": {
+                                "A1": "I0",
+                                "A2": "I1",
+                                "O6": "O",
+                            },
+                        },
                     },
                     {
                         "source_cell": "top/cone_mid",
                         "replica_cell": "top/cone_mid_rep0",
                         "primitive_type": "LUT5",
-                        "properties": {"INIT": "32'h89abcdef"},
+                        "properties": {
+                            "INIT": "32'h89abcdef",
+                            "logical_pin_mapping": {"B1": "B", "O5": "O"},
+                            "replica_logical_pin_mapping": {"B1": "B", "O5": "O"},
+                        },
                     },
                 ],
-                "cone_boundary_inputs": [f"{source_cell}/A", "top/cone_mid/B"],
+                "cone_boundary_inputs": [f"{source_cell}/I1", "top/cone_mid/B"],
+                "boundary_input_nets": {
+                    f"{source_cell}/I1": "top/cone_in_a",
+                    "top/cone_mid/B": "top/cone_mid_b",
+                },
                 "clone_mapping": {
                     source_cell: "top/cone_root_rep0",
                     "top/cone_mid": "top/cone_mid_rep0",
                 },
+                "replica_placements": [
+                    {
+                        "replica_id": "cone_cell_0",
+                        "source_cell": "top/cone_mid",
+                        "replica_cell": "top/cone_mid_rep0",
+                        "site": "SLICE_X40Y12",
+                        "bel": "A6LUT",
+                    },
+                    {
+                        "replica_id": "cone_cell_1",
+                        "source_cell": source_cell,
+                        "replica_cell": "top/cone_root_rep0",
+                        "site": "SLICE_X41Y12",
+                        "bel": "B6LUT",
+                    },
+                ],
                 "selected_sink_reassignment": reassignment,
             }
         }

@@ -149,7 +149,7 @@ public final class EditService {
                 sourceIdentity.byteCount,
                 sourceIdentity.sha256
             );
-        } catch (IllegalArgumentException exc) {
+        } catch (RuntimeException exc) {
             return error("rapidwright_checkpoint_identity_mismatch", exc.getMessage());
         }
         try {
@@ -282,7 +282,7 @@ public final class EditService {
                 sourceIdentity.byteCount,
                 sourceIdentity.sha256
             );
-        } catch (IllegalArgumentException exc) {
+        } catch (RuntimeException exc) {
             return error("rapidwright_checkpoint_identity_mismatch", exc.getMessage());
         }
 
@@ -970,6 +970,14 @@ public final class EditService {
         return builder.toString();
     }
 
+    private static List<String> optionalStringArrayField(String json, String fieldName) {
+        String arrayJson = JsonSupport.optionalArrayField(json, fieldName);
+        if (arrayJson.isEmpty()) {
+            return List.of();
+        }
+        return uniqueStrings(JsonSupport.stringArrayField(json, fieldName));
+    }
+
     private static String dominantRejectionReason(
         Map<String, Integer> rejectedCounts,
         String fallbackReason
@@ -1054,7 +1062,12 @@ public final class EditService {
                 "alternative_driver_pin",
                 "cone_root",
                 "cone_cell_count",
-                "cone_depth"
+                "cone_depth",
+                "cone_cells",
+                "cone_nets",
+                "cone_boundary_inputs",
+                "cone_boundary_input_nets",
+                "cone_internal_connectivity"
             ))
             + ",\"sink_cluster_fields\":" + stringArrayJson(List.of(
                 "cluster_id",
@@ -1065,6 +1078,7 @@ public final class EditService {
             ))
             + ",\"placement_target_fields\":" + stringArrayJson(List.of(
                 "replica_id",
+                "source_cell",
                 "site",
                 "bel",
                 "reason_tags"
@@ -1103,6 +1117,121 @@ public final class EditService {
         payload.put("sink_clusters", partition.sinkClusters());
         payload.put("partition_evidence", partition.sinkPartitionMap());
         return jsonValue(payload, false);
+    }
+
+    static String planClusteredReplicationCandidateFromFactsForTest(
+        String actionId,
+        String sourceIdentityJson,
+        String actionParamsJson,
+        List<String> allowedReplicationTypes,
+        int coneCellCount,
+        int coneDepth,
+        boolean coneEvidenceOk,
+        boolean placementEvidenceOk
+    ) {
+        ReplicationActionParams actionParams = ReplicationActionParams.fromJson(actionParamsJson);
+        CheckpointIdentityRequest sourceIdentity = CheckpointIdentityRequest.fromJson(sourceIdentityJson);
+        List<String> logicalPins = List.of("top/sink_a/D", "top/sink_b/D", "top/sink_c/D");
+        Map<String, String> physicalPins = new LinkedHashMap<>();
+        physicalPins.put("top/sink_a/D", "A");
+        physicalPins.put("top/sink_b/D", "B");
+        physicalPins.put("top/sink_c/D", "C");
+        Map<String, SinkSiteEvidence> siteEvidence = new LinkedHashMap<>();
+        siteEvidence.put(
+            "top/sink_a/D",
+            SinkSiteEvidence.synthetic("A", "SLICE_X10Y10", "X0Y0", 10, 10)
+        );
+        siteEvidence.put(
+            "top/sink_b/D",
+            SinkSiteEvidence.synthetic("B", "SLICE_X40Y10", "X1Y0", 40, 10)
+        );
+        siteEvidence.put(
+            "top/sink_c/D",
+            SinkSiteEvidence.synthetic("C", "SLICE_X42Y12", "X1Y0", 42, 12)
+        );
+        SinkPartitionPlan partition = SinkPartitionPlan.timingRegionBalanced(
+            RecoveredSinkSet.ok(logicalPins, physicalPins, siteEvidence),
+            "top/sink_b/D",
+            actionParams.clusterPolicy
+        );
+        if (
+            allowedReplicationTypes.contains(SHORT_CONE_REPLICATION)
+                && actionParams.maxReplicas > 0
+                && coneCellCount >= 1
+                && coneDepth >= 1
+                && coneCellCount <= actionParams.maxConeCells
+                && coneDepth <= actionParams.maxConeDepth
+                && preferShortConeForPlanner(
+                    coneCellCount,
+                    allowedReplicationTypes.contains(LUT_CELL_REPLICATION),
+                    coneEvidenceOk
+                )
+                && placementEvidenceOk
+        ) {
+            List<String> coneCells = coneCellCount > 1
+                ? List.of("top/cone_mid", "top/cone_root")
+                : List.of("top/cone_root");
+            List<Map<String, Object>> placementTargets = new ArrayList<>();
+            for (int index = 0; index < coneCells.size(); index++) {
+                Map<String, Object> target = new LinkedHashMap<>();
+                target.put("replica_id", "cone_cell_" + index);
+                target.put("source_cell", coneCells.get(index));
+                target.put("site", "SLICE_X" + (40 + index) + "Y12");
+                target.put("bel", index == 0 ? "A6LUT" : "B6LUT");
+                placementTargets.add(target);
+            }
+            Map<String, Object> selectedObjectExtras = new LinkedHashMap<>();
+            selectedObjectExtras.put("cone_root", "top/cone_root");
+            selectedObjectExtras.put("cone_cell_count", coneCellCount);
+            selectedObjectExtras.put("cone_depth", coneDepth);
+            selectedObjectExtras.put("cone_cells", coneCells);
+            return clusteredReplicationPlanJson(
+                actionId,
+                sourceIdentity,
+                actionParams,
+                SHORT_CONE_REPLICATION,
+                "short_cone",
+                "top/cone_root",
+                "top/cone_root/fanout_net",
+                "top/cone_root/O",
+                1,
+                partition,
+                placementTargets,
+                selectedObjectExtras,
+                List.of(
+                    "short_cone_clone_candidate",
+                    coneCellCount > 1 ? "bounded_multi_cell_lut_cone" : "bounded_single_lut_cone",
+                    "timing_region_balanced_v1",
+                    "rw_source_identity_revalidated"
+                )
+            );
+        }
+        if (
+            allowedReplicationTypes.contains(LUT_CELL_REPLICATION)
+                && actionParams.maxReplicas > 0
+                && placementEvidenceOk
+        ) {
+            Map<String, Object> lutTarget = new LinkedHashMap<>();
+            lutTarget.put("replica_id", "replica_0");
+            lutTarget.put("site", "SLICE_X40Y12");
+            lutTarget.put("bel", "A6LUT");
+            return clusteredReplicationPlanJson(
+                actionId,
+                sourceIdentity,
+                actionParams,
+                LUT_CELL_REPLICATION,
+                "lut",
+                "top/cone_root",
+                "top/cone_root/fanout_net",
+                "top/cone_root/O",
+                1,
+                partition,
+                List.of(lutTarget),
+                Map.of(),
+                List.of("lut_cell_clone_candidate", "rw_source_identity_revalidated")
+            );
+        }
+        return "";
     }
 
     private static String planClusteredReplicationCandidate(
@@ -1214,6 +1343,59 @@ public final class EditService {
                     }
                 }
                 if (
+                    allowedReplicationTypes.contains(SHORT_CONE_REPLICATION)
+                        && isSupportedLutCell(sourceCell)
+                        && actionParams.maxReplicas > 0
+                        && actionParams.maxConeCells >= 1
+                        && actionParams.maxConeDepth >= 1
+                ) {
+                    ShortConeModel cone = discoverShortCone(
+                        design,
+                        sourceCell,
+                        sourceNet,
+                        actionParams
+                    );
+                    if (preferShortConeForPlanner(
+                            cone.cellCount(),
+                            allowedReplicationTypes.contains(LUT_CELL_REPLICATION),
+                            cone.evidenceError == null
+                        )) {
+                        List<PlacementTarget> targets = findEmptyLutPlacementTargetsForCone(
+                            design,
+                            cone.topologicalCells(),
+                            actionParams.placementSearchRadiusTiles,
+                            actionParams.onlyUseEmptySites
+                        );
+                        if (targets.size() == cone.cellCount()) {
+                            return clusteredReplicationPlanJson(
+                                actionId,
+                                sourceIdentity,
+                                actionParams,
+                                SHORT_CONE_REPLICATION,
+                                "short_cone",
+                                sourceCell.getName(),
+                                sourceNet.getName(),
+                                evidence.sourcePinName,
+                                1,
+                                partition,
+                                targets.stream().map(PlacementTarget::toMap).toList(),
+                                cone.selectedObjectExtras(),
+                                List.of(
+                                    "short_cone_clone_candidate",
+                                    cone.cellCount() > 1
+                                        ? "bounded_multi_cell_lut_cone"
+                                        : "bounded_single_lut_cone",
+                                    "timing_region_balanced_v1",
+                                    "rw_source_identity_revalidated"
+                                )
+                            );
+                        }
+                        if (cone.cellCount() > 1) {
+                            continue;
+                        }
+                    }
+                }
+                if (
                     allowedReplicationTypes.contains(LUT_CELL_REPLICATION)
                         && isSupportedLutCell(sourceCell)
                         && actionParams.maxReplicas > 0
@@ -1240,49 +1422,6 @@ public final class EditService {
                         List.of(target.toMap()),
                         Map.of(),
                         List.of("lut_cell_clone_candidate", "rw_source_identity_revalidated")
-                    );
-                }
-                if (
-                    allowedReplicationTypes.contains(SHORT_CONE_REPLICATION)
-                        && isSupportedLutCell(sourceCell)
-                        && actionParams.maxReplicas > 0
-                        && actionParams.maxConeCells >= 1
-                        && actionParams.maxConeDepth >= 1
-                ) {
-                    PlacementTarget target = findEmptyLutPlacementTarget(
-                        design,
-                        sourceCell,
-                        actionParams.placementSearchRadiusTiles
-                    );
-                    if (target == null) {
-                        continue;
-                    }
-                    return clusteredReplicationPlanJson(
-                        actionId,
-                        sourceIdentity,
-                        actionParams,
-                        SHORT_CONE_REPLICATION,
-                        "short_cone",
-                        sourceCell.getName(),
-                        sourceNet.getName(),
-                        evidence.sourcePinName,
-                        1,
-                        partition,
-                        List.of(target.toMap()),
-                        Map.of(
-                            "cone_root",
-                            sourceCell.getName(),
-                            "cone_cell_count",
-                            1,
-                            "cone_depth",
-                            1
-                        ),
-                        List.of(
-                            "short_cone_clone_candidate",
-                            "bounded_single_lut_cone",
-                            "timing_region_balanced_v1",
-                            "rw_source_identity_revalidated"
-                        )
                     );
                 }
             }
@@ -1339,6 +1478,14 @@ public final class EditService {
         plan.put("scope_digest", prefixedSha256("replication-scope-sha256", replicationScopeData(plan)));
         plan.put("plan_digest", replicationPlanDigest(jsonValue(plan, false)));
         return jsonValue(plan, false);
+    }
+
+    static boolean preferShortConeForPlanner(
+        int coneCellCount,
+        boolean lutReplicationAllowed,
+        boolean coneEvidenceOk
+    ) {
+        return coneEvidenceOk && (coneCellCount > 1 || !lutReplicationAllowed);
     }
 
     private static Map<String, Object> replicationScopeData(Map<String, Object> plan) {
@@ -1728,107 +1875,138 @@ public final class EditService {
                 ecotoolsPrecondition
             );
         }
-        String init = lutInit(sourceCell);
-        if (init == null || init.isEmpty()) {
-            return ReplicationChangeSet.incompleteEvidence(
-                design,
-                plan,
-                sourceSafety,
-                "short-cone root LUT INIT property is unavailable"
-            );
-        }
         if (plan.selectedReplicaCount != 1) {
             return ReplicationChangeSet.incompleteEvidence(
                 design,
                 plan,
                 sourceSafety,
-                "short_cone_replication_v1 seam 5 apply supports exactly one replica"
+                "short_cone_replication_v1 apply supports one selected cone replica"
             );
         }
-        if (actionParams.maxConeCells < 1 || actionParams.maxConeDepth < 1) {
+        ShortConeModel cone = discoverShortCone(design, sourceCell, sourceNet, actionParams);
+        if (cone.evidenceError != null) {
             return ReplicationChangeSet.incompleteEvidence(
                 design,
                 plan,
                 sourceSafety,
-                "short-cone plan exceeds selected cone caps"
+                "short-cone discovery failed before mutation: " + cone.evidenceError
             );
         }
-        if (plan.placementTargets.isEmpty()) {
+        String coneContractError = plan.shortConeEvidenceMismatch(cone);
+        if (coneContractError != null) {
             return ReplicationChangeSet.incompleteEvidence(
                 design,
                 plan,
                 sourceSafety,
-                "short-cone replication plan does not provide a placement target"
+                coneContractError
             );
         }
-        Map<String, String> logicalPinMapping = logicalPinMapping(sourceCell);
-        if (logicalPinMapping.isEmpty()) {
+        if (plan.placementTargets.size() < cone.cellCount()) {
             return ReplicationChangeSet.incompleteEvidence(
                 design,
                 plan,
                 sourceSafety,
-                "short-cone root physical-to-logical pin mapping is unavailable"
+                "short-cone replication plan does not provide placement targets for every cone cell"
             );
         }
-        List<String> boundaryInputPins = connectedLutInputPins(design, sourceCell);
-        if (boundaryInputPins.isEmpty()) {
-            return ReplicationChangeSet.incompleteEvidence(
-                design,
-                plan,
-                sourceSafety,
-                "short-cone boundary input proof is unavailable"
-            );
-        }
-        String outputPin = outputPinNameForCell(sourceCell);
-        PlacementTarget target = plan.placementTargets.get(0);
-        if (!target.isUsableFor(design, actionParams.onlyUseEmptySites)) {
-            return ReplicationChangeSet.incompleteEvidence(
-                design,
-                plan,
-                sourceSafety,
-                "short-cone replica placement target is unavailable or occupied: " + target.site
-            );
-        }
-
         String evidenceError = null;
-        Cell replicaCell;
-        try {
-            replicaCell = design.createAndPlaceCell(
-                sourceCell.getParentCell(),
-                sourceCell.getName() + "_cone_rep0",
-                Unisim.valueOf(sourceCell.getType()),
-                target.resolveSite(design),
-                target.resolveBel(design)
+        Map<String, Cell> cloneBySource = new LinkedHashMap<>();
+        Map<String, String> cloneMapping = new LinkedHashMap<>();
+        List<String> changedCells = new ArrayList<>();
+        List<Map<String, Object>> propertyProofs = new ArrayList<>();
+        List<Map<String, Object>> replicaPlacements = new ArrayList<>();
+        for (Cell coneCell : cone.topologicalCells()) {
+            PlacementTarget target = plan.placementTargetForSource(
+                coneCell.getName(),
+                cone.topologicalIndex(coneCell.getName())
             );
-        } catch (RuntimeException exc) {
-            return ReplicationChangeSet.incompleteEvidence(
-                design,
-                plan,
-                sourceSafety,
-                "short-cone replica creation failed: " + exc.getMessage()
+            if (target == null || !target.isUsableFor(design, actionParams.onlyUseEmptySites)) {
+                return ReplicationChangeSet.incompleteEvidence(
+                    design,
+                    plan,
+                    sourceSafety,
+                    "short-cone replica placement target is unavailable or occupied for "
+                        + coneCell.getName()
+                );
+            }
+            String init = lutInit(coneCell);
+            Map<String, String> sourceMapping = logicalPinMapping(coneCell);
+            if (init == null || init.isEmpty() || sourceMapping.isEmpty()) {
+                return ReplicationChangeSet.incompleteEvidence(
+                    design,
+                    plan,
+                    sourceSafety,
+                    "short-cone LUT property or pin-mapping evidence is unavailable for "
+                        + coneCell.getName()
+                );
+            }
+            String cloneName = coneCell.getName() + "_cone_rep0";
+            if (design.getCell(cloneName) != null) {
+                return ReplicationChangeSet.incompleteEvidence(
+                    design,
+                    plan,
+                    sourceSafety,
+                    "short-cone replica cell already exists before mutation: " + cloneName
+                );
+            }
+            Cell cloneCell;
+            try {
+                cloneCell = design.createAndPlaceCell(
+                    coneCell.getParentCell(),
+                    cloneName,
+                    Unisim.valueOf(coneCell.getType()),
+                    target.resolveSite(design),
+                    target.resolveBel(design)
+                );
+            } catch (RuntimeException exc) {
+                return ReplicationChangeSet.incompleteEvidence(
+                    design,
+                    plan,
+                    sourceSafety,
+                    "short-cone replica creation failed for "
+                        + coneCell.getName()
+                        + ": "
+                        + exc.getMessage()
+                );
+            }
+            cloneCell.addProperty("INIT", init);
+            for (Map.Entry<String, String> entry : coneCell.getPinMappingsP2L().entrySet()) {
+                cloneCell.addPinMapping(entry.getKey(), entry.getValue());
+            }
+            Map<String, String> replicaMapping = logicalPinMapping(cloneCell);
+            if (!sourceMapping.equals(replicaMapping)) {
+                evidenceError = firstEvidenceError(
+                    evidenceError,
+                    "short-cone replica physical-to-logical pin mapping does not match source: "
+                        + cloneCell.getName()
+                );
+            }
+            cloneBySource.put(coneCell.getName(), cloneCell);
+            cloneMapping.put(coneCell.getName(), cloneCell.getName());
+            changedCells.add(cloneCell.getName());
+            Map<String, Object> replicaPlacement = target.toMap(
+                "cone_cell_" + cone.topologicalIndex(coneCell.getName())
             );
+            replicaPlacement.put("replica_cell", cloneCell.getName());
+            replicaPlacements.add(replicaPlacement);
+            propertyProofs.add(shortConeCellPropertyProof(
+                coneCell,
+                cloneCell,
+                init,
+                sourceMapping,
+                replicaMapping
+            ));
         }
-        replicaCell.addProperty("INIT", init);
-        for (Map.Entry<String, String> entry : sourceCell.getPinMappingsP2L().entrySet()) {
-            replicaCell.addPinMapping(entry.getKey(), entry.getValue());
-        }
-        if (!logicalPinMapping.equals(logicalPinMapping(replicaCell))) {
-            evidenceError = firstEvidenceError(
-                evidenceError,
-                "short-cone replica physical-to-logical pin mapping does not match source: "
-                    + replicaCell.getName()
-            );
-        }
-
         List<Map<String, Object>> preservedBoundaryPins = new ArrayList<>();
-        List<String> coneNets = new ArrayList<>();
-        coneNets.add(sourceNet.getName());
-        for (String sourcePin : boundaryInputPins) {
+        List<String> changedNets = new ArrayList<>();
+        changedNets.add(sourceNet.getName());
+        for (Map.Entry<String, String> entry : cone.boundaryInputNetByPin.entrySet()) {
+            String sourcePin = entry.getKey();
             LogicalPin pin = LogicalPin.from(sourcePin);
             if (pin == null) {
                 continue;
             }
-            String netName = connectedNetNameStrict(design, sourceCell.getName(), pin.pinName);
+            String netName = entry.getValue();
             Net boundaryNet = netName == null ? null : design.getNet(netName);
             if (boundaryNet == null) {
                 evidenceError = firstEvidenceError(
@@ -1837,22 +2015,83 @@ public final class EditService {
                 );
                 continue;
             }
-            ECOTools.connectNet(design, replicaCell, pin.pinName, boundaryNet);
-            coneNets.add(boundaryNet.getName());
+            String unsafeBoundaryReason = unsafeShortConeBoundaryNetReason(
+                boundaryNet,
+                sourcePin
+            );
+            if (unsafeBoundaryReason != null) {
+                return ReplicationChangeSet.incompleteEvidence(
+                    design,
+                    plan,
+                    sourceSafety,
+                    unsafeBoundaryReason
+                );
+            }
+            Cell cloneCell = cloneBySource.get(pin.cellName);
+            if (cloneCell == null) {
+                evidenceError = firstEvidenceError(
+                    evidenceError,
+                    "short-cone boundary input clone cell is unavailable: " + sourcePin
+                );
+                continue;
+            }
+            ECOTools.connectNet(design, cloneCell, pin.pinName, boundaryNet);
+            changedNets.add(boundaryNet.getName());
             preservedBoundaryPins.add(boundaryPin(
-                sourceCell.getName() + "/" + pin.pinName,
-                replicaCell.getName() + "/" + pin.pinName,
+                pin.cellName + "/" + pin.pinName,
+                cloneCell.getName() + "/" + pin.pinName,
                 null,
                 boundaryNet.getName()
             ));
         }
-        Net replicaNet = design.createNet(replicaCell.getName() + "/fanout_net");
-        ECOTools.connectNet(design, replicaCell, outputPin, replicaNet);
+        Map<String, String> internalNetMapping = new LinkedHashMap<>();
+        for (Map.Entry<String, List<ShortConeEdge>> entry : cone.edgesByNet().entrySet()) {
+            ShortConeEdge firstEdge = entry.getValue().get(0);
+            Cell sourceClone = cloneBySource.get(firstEdge.sourceCellName);
+            if (sourceClone == null) {
+                evidenceError = firstEvidenceError(
+                    evidenceError,
+                    "short-cone internal source clone is unavailable for net " + entry.getKey()
+                );
+                continue;
+            }
+            Net replicaInternalNet = design.createNet(
+                sourceClone.getName() + "/cone_internal_" + internalNetMapping.size()
+            );
+            ECOTools.connectNet(design, sourceClone, firstEdge.sourcePinName, replicaInternalNet);
+            internalNetMapping.put(entry.getKey(), replicaInternalNet.getName());
+            changedNets.add(replicaInternalNet.getName());
+            for (ShortConeEdge edge : entry.getValue()) {
+                Cell sinkClone = cloneBySource.get(edge.sinkCellName);
+                if (sinkClone == null) {
+                    evidenceError = firstEvidenceError(
+                        evidenceError,
+                        "short-cone internal sink clone is unavailable for "
+                            + edge.sinkCellName
+                    );
+                    continue;
+                }
+                ECOTools.connectNet(design, sinkClone, edge.sinkPinName, replicaInternalNet);
+            }
+        }
+        Cell rootClone = cloneBySource.get(sourceCell.getName());
+        if (rootClone == null) {
+            return ReplicationChangeSet.incompleteEvidence(
+                design,
+                plan,
+                sourceSafety,
+                "short-cone root replica cell is unavailable after clone creation"
+            );
+        }
+        String outputPin = outputPinNameForCell(sourceCell);
+        Net replicaNet = design.createNet(rootClone.getName() + "/fanout_net");
+        ECOTools.connectNet(design, rootClone, outputPin, replicaNet);
+        changedNets.add(replicaNet.getName());
 
         moveSinkGroupToNet(design, plan.sinkGroups, "replica_0", replicaNet.getName());
         Map<String, String> driverByGroup = new LinkedHashMap<>();
         driverByGroup.put("original", plan.driverPin);
-        driverByGroup.put("replica_0", replicaCell.getName() + "/" + outputPin);
+        driverByGroup.put("replica_0", rootClone.getName() + "/" + outputPin);
         PostMutationEvidence evidence = postMutationEvidenceForDrivers(
             design,
             plan,
@@ -1863,12 +2102,11 @@ public final class EditService {
         Map<String, Object> proof = Map.of(
             "short_cone_clone",
             shortConeCloneProof(
-                sourceCell,
-                replicaCell,
-                init,
-                logicalPinMapping,
-                boundaryInputPins,
-                uniqueStrings(coneNets),
+                cone,
+                cloneMapping,
+                internalNetMapping,
+                propertyProofs,
+                replicaPlacements,
                 evidence.sinkRepartition
             )
         );
@@ -1880,10 +2118,10 @@ public final class EditService {
             sourceCell.getType(),
             sourcePhysicalDriverPin(sourceNet),
             sourceSafety.isBroadControl,
-            List.of(replicaCell.getName()),
-            List.of(replicaCell.getName()),
+            changedCells,
+            List.of(rootClone.getName()),
             List.of(replicaNet.getName()),
-            uniqueStrings(List.of(sourceNet.getName(), replicaNet.getName())),
+            uniqueStrings(changedNets),
             evidence.originalSinks,
             evidence.sinkPartition,
             evidence.sinkRepartition,
@@ -2144,13 +2382,70 @@ public final class EditService {
             return List.of();
         }
         List<String> pins = new ArrayList<>();
-        for (String pinName : List.of("I0", "I1", "I2", "I3", "I4", "I5", "A", "B", "C", "D", "E", "F")) {
+        for (String pinName : connectedLutInputPinNames(design, sourceCell)) {
+            pins.add(sourceCell.getName() + "/" + pinName);
+        }
+        return uniqueStrings(pins);
+    }
+
+    private static List<String> connectedLutInputPinNames(Design design, Cell sourceCell) {
+        if (design == null || sourceCell == null) {
+            return List.of();
+        }
+        List<String> pins = new ArrayList<>();
+        for (String pinName : lutInputPinNames()) {
             String netName = connectedNetNameStrict(design, sourceCell.getName(), pinName);
             if (netName != null) {
-                pins.add(sourceCell.getName() + "/" + pinName);
+                pins.add(pinName);
             }
         }
         return uniqueStrings(pins);
+    }
+
+    private static List<String> lutInputPinNames() {
+        return List.of("I0", "I1", "I2", "I3", "I4", "I5", "A", "B", "C", "D", "E", "F");
+    }
+
+    private static ShortConeModel discoverShortCone(
+        Design design,
+        Cell rootCell,
+        Net rootOutputNet,
+        ReplicationActionParams actionParams
+    ) {
+        ShortConeBuilder builder = new ShortConeBuilder(
+            design,
+            rootCell,
+            rootOutputNet,
+            actionParams.maxConeCells,
+            actionParams.maxConeDepth
+        );
+        return builder.discover();
+    }
+
+    private static DriverLookup driverForNet(Design design, String netName) {
+        List<Cell> drivers = new ArrayList<>();
+        for (Cell candidate : design.getCells()) {
+            if (candidate == null || candidate.getName() == null) {
+                continue;
+            }
+            for (String outputPin : List.of("O", "Q")) {
+                String drivenNet = connectedNetNameStrict(design, candidate.getName(), outputPin);
+                if (netName.equals(drivenNet) && !drivers.contains(candidate)) {
+                    drivers.add(candidate);
+                }
+            }
+        }
+        if (drivers.size() > 1) {
+            return DriverLookup.ambiguous();
+        }
+        if (drivers.isEmpty()) {
+            return DriverLookup.boundary();
+        }
+        Cell driver = drivers.get(0);
+        if (!isSupportedLutCell(driver)) {
+            return DriverLookup.boundary();
+        }
+        return DriverLookup.supported(driver);
     }
 
     private static Map<String, Object> boundaryPin(
@@ -2395,34 +2690,46 @@ public final class EditService {
         return proof;
     }
 
-    private static Map<String, Object> shortConeCloneProof(
+    private static Map<String, Object> shortConeCellPropertyProof(
         Cell sourceCell,
         Cell replicaCell,
         String init,
         Map<String, String> logicalPinMapping,
-        List<String> boundaryInputPins,
-        List<String> coneNets,
-        Map<String, List<String>> outputSinkReassignment
+        Map<String, String> replicaLogicalPinMapping
     ) {
         Map<String, Object> properties = new LinkedHashMap<>();
         properties.put("INIT", init);
         properties.put("logical_pin_mapping", logicalPinMapping);
+        properties.put("replica_logical_pin_mapping", replicaLogicalPinMapping);
         Map<String, Object> propertyProof = new LinkedHashMap<>();
         propertyProof.put("source_cell", sourceCell.getName());
         propertyProof.put("replica_cell", replicaCell.getName());
         propertyProof.put("primitive_type", sourceCell.getType());
         propertyProof.put("properties", properties);
-        Map<String, Object> cloneMapping = new LinkedHashMap<>();
-        cloneMapping.put(sourceCell.getName(), replicaCell.getName());
+        return propertyProof;
+    }
 
+    private static Map<String, Object> shortConeCloneProof(
+        ShortConeModel cone,
+        Map<String, String> cloneMapping,
+        Map<String, String> internalNetMapping,
+        List<Map<String, Object>> propertyProofs,
+        List<Map<String, Object>> replicaPlacements,
+        Map<String, List<String>> outputSinkReassignment
+    ) {
         Map<String, Object> proof = new LinkedHashMap<>();
-        proof.put("bounded_cone_root", sourceCell.getName());
-        proof.put("cone_cells", List.of(sourceCell.getName()));
-        proof.put("cone_nets", coneNets);
-        proof.put("acyclic_topological_order", List.of(sourceCell.getName()));
-        proof.put("cell_property_preservation", List.of(propertyProof));
-        proof.put("cone_boundary_inputs", boundaryInputPins);
+        proof.put("bounded_cone_root", cone.rootCellName);
+        proof.put("cone_cells", cone.cellNames());
+        proof.put("cone_nets", cone.coneNetNames());
+        proof.put("acyclic_topological_order", cone.topologicalCellNames());
+        proof.put("cone_depth", cone.depth);
+        proof.put("internal_connectivity", cone.internalConnectivity());
+        proof.put("internal_net_mapping", internalNetMapping);
+        proof.put("cell_property_preservation", propertyProofs);
+        proof.put("cone_boundary_inputs", new ArrayList<>(cone.boundaryInputNetByPin.keySet()));
+        proof.put("boundary_input_nets", cone.boundaryInputNetByPin);
         proof.put("clone_mapping", cloneMapping);
+        proof.put("replica_placements", replicaPlacements);
         proof.put("selected_sink_reassignment", outputSinkReassignment);
         return proof;
     }
@@ -2544,6 +2851,85 @@ public final class EditService {
         if (fixedRoute) {
             return "equivalent-driver alternative net has fixed routing: "
                 + safeAlternativeName;
+        }
+        return null;
+    }
+
+    private static String unsafeShortConeBoundaryNetReason(Net boundaryNet, String sourcePin) {
+        if (boundaryNet == null) {
+            return "short-cone boundary input net is unavailable: " + sourcePin;
+        }
+        int fanout = -1;
+        int sinkPinCount = -1;
+        try {
+            fanout = boundaryNet.getFanOut();
+        } catch (RuntimeException ignored) {
+            fanout = -1;
+        }
+        try {
+            sinkPinCount = boundaryNet.getSinkPins().size();
+        } catch (RuntimeException ignored) {
+            sinkPinCount = -1;
+        }
+        return unsafeShortConeBoundaryNetReasonFromFacts(
+            sourcePin,
+            boundaryNet.getName(),
+            boundaryNet.isStaticNet(),
+            boundaryNet.isClockNet(),
+            routeFixed(boundaryNet),
+            fanout,
+            sinkPinCount
+        );
+    }
+
+    static String unsafeShortConeBoundaryNetReasonFromFacts(
+        String sourcePin,
+        String boundaryNetName,
+        boolean staticNet,
+        boolean clockNet,
+        boolean fixedRoute,
+        int fanout,
+        int sinkPinCount
+    ) {
+        String safeSourcePin = sourcePin == null ? "" : sourcePin;
+        String safeNetName = boundaryNetName == null ? "" : boundaryNetName;
+        if (safeNetName.isEmpty()) {
+            return "short-cone boundary input net is unavailable: " + safeSourcePin;
+        }
+        if (staticNet || staticLike(safeNetName)) {
+            return "short-cone boundary input net is static/static-like: "
+                + safeSourcePin
+                + " net="
+                + safeNetName;
+        }
+        if (clockNet || clockLike(safeNetName)) {
+            return "short-cone boundary input net is clock/clock-like: "
+                + safeSourcePin
+                + " net="
+                + safeNetName;
+        }
+        if (fixedRoute) {
+            return "short-cone boundary input net has fixed routing: "
+                + safeSourcePin
+                + " net="
+                + safeNetName;
+        }
+        if (controlLike(safeNetName)) {
+            String broadEvidence = "";
+            if (
+                sinkPinCount > CONTROL_SCOPE_MAX_PHYSICAL_SINK_PINS
+                    || fanout > CONTROL_SCOPE_MAX_PHYSICAL_SINK_PINS
+            ) {
+                broadEvidence = " fanout="
+                    + fanout
+                    + " sink_site_pin_count="
+                    + sinkPinCount;
+            }
+            return "short-cone boundary input net is control-like: "
+                + safeSourcePin
+                + " net="
+                + safeNetName
+                + broadEvidence;
         }
         return null;
     }
@@ -2686,8 +3072,37 @@ public final class EditService {
             sourceCell,
             searchRadius,
             true,
-            "replica_0"
+            "replica_0",
+            Set.of()
         );
+    }
+
+    private static List<PlacementTarget> findEmptyLutPlacementTargetsForCone(
+        Design design,
+        List<Cell> coneCells,
+        int searchRadius,
+        boolean onlyUseEmptySites
+    ) {
+        List<PlacementTarget> targets = new ArrayList<>();
+        Set<String> reserved = new LinkedHashSet<>();
+        for (int index = 0; index < coneCells.size(); index++) {
+            Cell coneCell = coneCells.get(index);
+            PlacementTarget target = findEmptyCompatiblePlacementTarget(
+                design,
+                coneCell,
+                searchRadius,
+                onlyUseEmptySites,
+                "cone_cell_" + index,
+                reserved
+            );
+            if (target == null) {
+                return targets;
+            }
+            target = target.forSourceCell(coneCell.getName());
+            targets.add(target);
+            reserved.add(target.placementKey());
+        }
+        return targets;
     }
 
     private static PlacementTarget findEmptyFlipFlopPlacementTarget(
@@ -2701,7 +3116,8 @@ public final class EditService {
             sourceCell,
             searchRadius,
             onlyUseEmptySites,
-            "replica_0"
+            "replica_0",
+            Set.of()
         );
     }
 
@@ -2710,7 +3126,8 @@ public final class EditService {
         Cell sourceCell,
         int searchRadius,
         boolean onlyUseEmptySites,
-        String replicaId
+        String replicaId,
+        Set<String> reservedPlacements
     ) {
         Site sourceSite = sourceCell.getSite();
         if (sourceSite == null) {
@@ -2735,7 +3152,10 @@ public final class EditService {
                     }
                     for (String belName : compatibleBels) {
                         PlacementTarget target = new PlacementTarget(replicaId, candidateSite.getName(), belName);
-                        if (target.isUsableFor(design, onlyUseEmptySites)) {
+                        if (
+                            !reservedPlacements.contains(target.placementKey())
+                                && target.isUsableFor(design, onlyUseEmptySites)
+                        ) {
                             return target;
                         }
                     }
@@ -3304,6 +3724,7 @@ public final class EditService {
         private final String coneRootName;
         private final int declaredConeCellCount;
         private final int declaredConeDepth;
+        private final List<String> declaredConeCells;
         private final int selectedReplicaCount;
         private final List<SinkGroup> sinkGroups;
         private final List<PlacementTarget> placementTargets;
@@ -3326,6 +3747,7 @@ public final class EditService {
             String coneRootName,
             int declaredConeCellCount,
             int declaredConeDepth,
+            List<String> declaredConeCells,
             int selectedReplicaCount,
             List<SinkGroup> sinkGroups,
             List<PlacementTarget> placementTargets,
@@ -3347,6 +3769,7 @@ public final class EditService {
             this.coneRootName = coneRootName;
             this.declaredConeCellCount = declaredConeCellCount;
             this.declaredConeDepth = declaredConeDepth;
+            this.declaredConeCells = declaredConeCells;
             this.selectedReplicaCount = selectedReplicaCount;
             this.sinkGroups = sinkGroups;
             this.placementTargets = placementTargets;
@@ -3433,6 +3856,7 @@ public final class EditService {
                 JsonSupport.optionalStringField(selectedObjectJson, "cone_root"),
                 JsonSupport.optionalIntField(selectedObjectJson, "cone_cell_count", -1),
                 JsonSupport.optionalIntField(selectedObjectJson, "cone_depth", -1),
+                optionalStringArrayField(selectedObjectJson, "cone_cells"),
                 JsonSupport.requiredIntField(planJson, "selected_replica_count"),
                 groups,
                 placementTargets,
@@ -3495,8 +3919,51 @@ public final class EditService {
             if (coneRootName.isEmpty() || !coneRootName.equals(sourceCellName)) {
                 return "short-cone selected_object.cone_root must match selected source_cell";
             }
-            if (declaredConeCellCount != 1 || declaredConeDepth != 1) {
-                return "short_cone_replication_v1 seam 5 apply supports only one-cell LUT cones";
+            if (declaredConeCellCount <= 0 || declaredConeDepth <= 0) {
+                return "short-cone cone_cell_count and cone_depth must be positive";
+            }
+            if (declaredConeCellCount > selectedPlannerCaps.maxConeCells) {
+                return "short-cone cone_cell_count exceeds max_cone_cells";
+            }
+            if (declaredConeDepth > selectedPlannerCaps.maxConeDepth) {
+                return "short-cone cone_depth exceeds max_cone_depth";
+            }
+            if (!declaredConeCells.isEmpty()) {
+                if (declaredConeCells.size() != declaredConeCellCount) {
+                    return "short-cone cone_cells length must match cone_cell_count";
+                }
+                if (!declaredConeCells.contains(sourceCellName)) {
+                    return "short-cone cone_cells must include cone_root";
+                }
+            }
+            return null;
+        }
+
+        private String shortConeEvidenceMismatch(ShortConeModel cone) {
+            if (!replicationType.equals(SHORT_CONE_REPLICATION)) {
+                return null;
+            }
+            if (cone.cellCount() != declaredConeCellCount) {
+                return "short-cone discovered cone_cell_count does not match plan";
+            }
+            if (cone.depth != declaredConeDepth) {
+                return "short-cone discovered cone_depth does not match plan";
+            }
+            if (!declaredConeCells.isEmpty()
+                && !new LinkedHashSet<>(declaredConeCells).equals(new LinkedHashSet<>(cone.cellNames()))) {
+                return "short-cone discovered cone_cells do not match plan";
+            }
+            return null;
+        }
+
+        private PlacementTarget placementTargetForSource(String sourceCellName, int fallbackIndex) {
+            for (PlacementTarget target : placementTargets) {
+                if (!target.sourceCell.isEmpty() && target.sourceCell.equals(sourceCellName)) {
+                    return target;
+                }
+            }
+            if (fallbackIndex >= 0 && fallbackIndex < placementTargets.size()) {
+                return placementTargets.get(fallbackIndex);
             }
             return null;
         }
@@ -3642,11 +4109,17 @@ public final class EditService {
         private final String replicaId;
         private final String site;
         private final String bel;
+        private final String sourceCell;
 
         private PlacementTarget(String replicaId, String site, String bel) {
+            this(replicaId, site, bel, "");
+        }
+
+        private PlacementTarget(String replicaId, String site, String bel, String sourceCell) {
             this.replicaId = replicaId;
             this.site = site;
             this.bel = bel;
+            this.sourceCell = sourceCell == null ? "" : sourceCell;
         }
 
         private static PlacementTarget fromJson(String json, int index) {
@@ -3657,8 +4130,13 @@ public final class EditService {
             return new PlacementTarget(
                 replicaId,
                 JsonSupport.requiredStringField(json, "site"),
-                JsonSupport.requiredStringField(json, "bel")
+                JsonSupport.requiredStringField(json, "bel"),
+                JsonSupport.optionalStringField(json, "source_cell")
             );
+        }
+
+        private PlacementTarget forSourceCell(String sourceCell) {
+            return new PlacementTarget(replicaId, site, bel, sourceCell);
         }
 
         private Site resolveSite(Design design) {
@@ -3686,6 +4164,10 @@ public final class EditService {
             return siteInst.getCell(resolvedBel) == null;
         }
 
+        private String placementKey() {
+            return site + "/" + bel;
+        }
+
         private Map<String, Object> toMap() {
             return toMap(replicaId);
         }
@@ -3693,6 +4175,9 @@ public final class EditService {
         private Map<String, Object> toMap(String actualReplicaId) {
             Map<String, Object> values = new LinkedHashMap<>();
             values.put("replica_id", actualReplicaId);
+            if (!sourceCell.isEmpty()) {
+                values.put("source_cell", sourceCell);
+            }
             values.put("site", site);
             values.put("bel", bel);
             return values;
@@ -3908,6 +4393,302 @@ public final class EditService {
             this.alternativeCell = alternativeCell;
             this.alternativeNet = alternativeNet;
             this.driverPin = driverPin;
+        }
+    }
+
+    private static final class DriverLookup {
+        private final Cell driverCell;
+        private final boolean ambiguous;
+
+        private DriverLookup(Cell driverCell, boolean ambiguous) {
+            this.driverCell = driverCell;
+            this.ambiguous = ambiguous;
+        }
+
+        private static DriverLookup supported(Cell driverCell) {
+            return new DriverLookup(driverCell, false);
+        }
+
+        private static DriverLookup boundary() {
+            return new DriverLookup(null, false);
+        }
+
+        private static DriverLookup ambiguous() {
+            return new DriverLookup(null, true);
+        }
+    }
+
+    private static final class ShortConeBuilder {
+        private final Design design;
+        private final Cell rootCell;
+        private final Net rootOutputNet;
+        private final int maxConeCells;
+        private final int maxConeDepth;
+        private final Map<String, Cell> coneCells = new LinkedHashMap<>();
+        private final List<String> topologicalOrder = new ArrayList<>();
+        private final List<ShortConeEdge> internalEdges = new ArrayList<>();
+        private final Map<String, String> boundaryInputNetByPin = new LinkedHashMap<>();
+        private final Set<String> coneNetNames = new LinkedHashSet<>();
+        private final Set<String> visiting = new LinkedHashSet<>();
+        private final Map<String, Integer> depthByCell = new LinkedHashMap<>();
+        private String evidenceError;
+
+        private ShortConeBuilder(
+            Design design,
+            Cell rootCell,
+            Net rootOutputNet,
+            int maxConeCells,
+            int maxConeDepth
+        ) {
+            this.design = design;
+            this.rootCell = rootCell;
+            this.rootOutputNet = rootOutputNet;
+            this.maxConeCells = maxConeCells;
+            this.maxConeDepth = maxConeDepth;
+        }
+
+        private ShortConeModel discover() {
+            if (!isSupportedLutCell(rootCell)) {
+                return ShortConeModel.error(rootCell == null ? "" : rootCell.getName(),
+                    "short-cone root is not a supported LUT");
+            }
+            if (rootOutputNet == null || rootOutputNet.getName() == null) {
+                return ShortConeModel.error(rootCell.getName(),
+                    "short-cone root output net is unavailable");
+            }
+            coneNetNames.add(rootOutputNet.getName());
+            int depth = visit(rootCell);
+            if (evidenceError == null && boundaryInputNetByPin.isEmpty()) {
+                evidenceError = "short-cone boundary input proof is unavailable";
+            }
+            if (evidenceError != null) {
+                return ShortConeModel.error(rootCell.getName(), evidenceError);
+            }
+            return new ShortConeModel(
+                rootCell.getName(),
+                coneCells,
+                topologicalOrder,
+                internalEdges,
+                boundaryInputNetByPin,
+                coneNetNames,
+                depth
+            );
+        }
+
+        private int visit(Cell cell) {
+            if (evidenceError != null) {
+                return 0;
+            }
+            String cellName = cell.getName();
+            Integer knownDepth = depthByCell.get(cellName);
+            if (knownDepth != null) {
+                return knownDepth;
+            }
+            if (visiting.contains(cellName)) {
+                evidenceError = "short-cone contains a combinational cycle at " + cellName;
+                return 0;
+            }
+            visiting.add(cellName);
+            if (!coneCells.containsKey(cellName)) {
+                coneCells.put(cellName, cell);
+                if (coneCells.size() > maxConeCells) {
+                    evidenceError = "short-cone exceeds max_cone_cells";
+                    visiting.remove(cellName);
+                    return 0;
+                }
+            }
+            int maxInputDepth = 0;
+            for (String pinName : connectedLutInputPinNames(design, cell)) {
+                String inputNetName = connectedNetNameStrict(design, cellName, pinName);
+                Net inputNet = inputNetName == null ? null : design.getNet(inputNetName);
+                if (inputNet == null) {
+                    evidenceError = "short-cone input net is unavailable for "
+                        + cellName
+                        + "/"
+                        + pinName;
+                    break;
+                }
+                coneNetNames.add(inputNet.getName());
+                DriverLookup driver = driverForNet(design, inputNet.getName());
+                if (driver.ambiguous) {
+                    evidenceError = "short-cone input net has ambiguous drivers: "
+                        + inputNet.getName();
+                    break;
+                }
+                if (driver.driverCell == null) {
+                    String unsafeBoundaryReason = unsafeShortConeBoundaryNetReason(
+                        inputNet,
+                        cellName + "/" + pinName
+                    );
+                    if (unsafeBoundaryReason != null) {
+                        evidenceError = unsafeBoundaryReason;
+                        break;
+                    }
+                    boundaryInputNetByPin.put(cellName + "/" + pinName, inputNet.getName());
+                    continue;
+                }
+                int upstreamDepth = visit(driver.driverCell);
+                if (evidenceError != null) {
+                    break;
+                }
+                maxInputDepth = Math.max(maxInputDepth, upstreamDepth);
+                String sourcePinName = outputPinNameForCell(driver.driverCell);
+                internalEdges.add(new ShortConeEdge(
+                    driver.driverCell.getName(),
+                    sourcePinName,
+                    inputNet.getName(),
+                    cellName,
+                    pinName
+                ));
+            }
+            visiting.remove(cellName);
+            int depth = maxInputDepth + 1;
+            if (evidenceError == null && depth > maxConeDepth) {
+                evidenceError = "short-cone exceeds max_cone_depth";
+            }
+            depthByCell.put(cellName, depth);
+            if (!topologicalOrder.contains(cellName)) {
+                topologicalOrder.add(cellName);
+            }
+            return depth;
+        }
+    }
+
+    private static final class ShortConeModel {
+        private final String rootCellName;
+        private final Map<String, Cell> cellsByName;
+        private final List<String> topologicalOrder;
+        private final List<ShortConeEdge> internalEdges;
+        private final Map<String, String> boundaryInputNetByPin;
+        private final Set<String> coneNetNames;
+        private final int depth;
+        private final String evidenceError;
+
+        private ShortConeModel(
+            String rootCellName,
+            Map<String, Cell> cellsByName,
+            List<String> topologicalOrder,
+            List<ShortConeEdge> internalEdges,
+            Map<String, String> boundaryInputNetByPin,
+            Set<String> coneNetNames,
+            int depth
+        ) {
+            this.rootCellName = rootCellName;
+            this.cellsByName = new LinkedHashMap<>(cellsByName);
+            this.topologicalOrder = new ArrayList<>(topologicalOrder);
+            this.internalEdges = new ArrayList<>(internalEdges);
+            this.boundaryInputNetByPin = new LinkedHashMap<>(boundaryInputNetByPin);
+            this.coneNetNames = new LinkedHashSet<>(coneNetNames);
+            this.depth = depth;
+            this.evidenceError = null;
+        }
+
+        private ShortConeModel(String rootCellName, String evidenceError) {
+            this.rootCellName = rootCellName;
+            this.cellsByName = Map.of();
+            this.topologicalOrder = List.of();
+            this.internalEdges = List.of();
+            this.boundaryInputNetByPin = Map.of();
+            this.coneNetNames = Set.of();
+            this.depth = 0;
+            this.evidenceError = evidenceError;
+        }
+
+        private static ShortConeModel error(String rootCellName, String evidenceError) {
+            return new ShortConeModel(rootCellName, evidenceError);
+        }
+
+        private int cellCount() {
+            return cellsByName.size();
+        }
+
+        private List<String> cellNames() {
+            return new ArrayList<>(cellsByName.keySet());
+        }
+
+        private List<Cell> topologicalCells() {
+            List<Cell> cells = new ArrayList<>();
+            for (String cellName : topologicalOrder) {
+                Cell cell = cellsByName.get(cellName);
+                if (cell != null) {
+                    cells.add(cell);
+                }
+            }
+            return cells;
+        }
+
+        private List<String> topologicalCellNames() {
+            return new ArrayList<>(topologicalOrder);
+        }
+
+        private int topologicalIndex(String cellName) {
+            int index = topologicalOrder.indexOf(cellName);
+            return index < 0 ? 0 : index;
+        }
+
+        private List<String> coneNetNames() {
+            return new ArrayList<>(coneNetNames);
+        }
+
+        private List<Map<String, Object>> internalConnectivity() {
+            List<Map<String, Object>> connectivity = new ArrayList<>();
+            for (ShortConeEdge edge : internalEdges) {
+                connectivity.add(edge.toMap());
+            }
+            return connectivity;
+        }
+
+        private Map<String, List<ShortConeEdge>> edgesByNet() {
+            Map<String, List<ShortConeEdge>> edges = new LinkedHashMap<>();
+            for (ShortConeEdge edge : internalEdges) {
+                edges.computeIfAbsent(edge.netName, ignored -> new ArrayList<>()).add(edge);
+            }
+            return edges;
+        }
+
+        private Map<String, Object> selectedObjectExtras() {
+            Map<String, Object> extras = new LinkedHashMap<>();
+            extras.put("cone_root", rootCellName);
+            extras.put("cone_cell_count", cellCount());
+            extras.put("cone_depth", depth);
+            extras.put("cone_cells", cellNames());
+            extras.put("cone_nets", coneNetNames());
+            extras.put("cone_boundary_inputs", new ArrayList<>(boundaryInputNetByPin.keySet()));
+            extras.put("cone_boundary_input_nets", boundaryInputNetByPin);
+            extras.put("cone_internal_connectivity", internalConnectivity());
+            return extras;
+        }
+    }
+
+    private static final class ShortConeEdge {
+        private final String sourceCellName;
+        private final String sourcePinName;
+        private final String netName;
+        private final String sinkCellName;
+        private final String sinkPinName;
+
+        private ShortConeEdge(
+            String sourceCellName,
+            String sourcePinName,
+            String netName,
+            String sinkCellName,
+            String sinkPinName
+        ) {
+            this.sourceCellName = sourceCellName;
+            this.sourcePinName = sourcePinName;
+            this.netName = netName;
+            this.sinkCellName = sinkCellName;
+            this.sinkPinName = sinkPinName;
+        }
+
+        private Map<String, Object> toMap() {
+            Map<String, Object> value = new LinkedHashMap<>();
+            value.put("source_cell", sourceCellName);
+            value.put("source_pin", sourceCellName + "/" + sourcePinName);
+            value.put("net", netName);
+            value.put("sink_cell", sinkCellName);
+            value.put("sink_pin", sinkCellName + "/" + sinkPinName);
+            return value;
         }
     }
 
@@ -4216,6 +4997,10 @@ public final class EditService {
             if (!(proof instanceof Map<?, ?> proofMap)) {
                 return 0;
             }
+            Object coneDepth = proofMap.get("cone_depth");
+            if (coneDepth instanceof Number number) {
+                return number.intValue();
+            }
             Object topoOrder = proofMap.get("acyclic_topological_order");
             if (topoOrder instanceof Collection<?> cells) {
                 return cells.size();
@@ -4295,7 +5080,7 @@ public final class EditService {
 
         private List<String> replicaSites() {
             List<String> sites = new ArrayList<>();
-            for (String cellName : replicaCells) {
+            for (String cellName : changedCells) {
                 Cell cell = design.getCell(cellName);
                 if (cell != null && cell.getSiteName() != null && !cell.getSiteName().isEmpty()) {
                     sites.add(cell.getSiteName());

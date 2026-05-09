@@ -413,7 +413,7 @@ class ReplicationCertificateValidationTests(unittest.TestCase):
         result = self._validate(missing_mapping)
 
         self.assertFalse(result.ok)
-        self.assertIn("clone_mapping does not cover cone_cells", result.detail)
+        self.assertIn("clone_mapping must cover exactly cone_cells", result.detail)
 
         missing_boundary = replication_certificate(
             self.before,
@@ -432,6 +432,207 @@ class ReplicationCertificateValidationTests(unittest.TestCase):
         self.assertFalse(result.ok)
         self.assertIn("boundary inputs are not preserved", result.detail)
 
+    def test_short_cone_certificate_requires_complete_input_coverage(self) -> None:
+        cases = {
+            "omitted-root-boundary-input": "top/cone_root/I1",
+            "omitted-mid-boundary-input": "top/cone_mid/B",
+        }
+        for name, omitted_pin in cases.items():
+            with self.subTest(name=name):
+                certificate = replication_certificate(
+                    self.before,
+                    self.after,
+                    replication_type="short_cone_replication_v1",
+                )
+                proof = certificate["variant_proof"]["short_cone_clone"]
+                proof["cone_boundary_inputs"] = [
+                    pin for pin in proof["cone_boundary_inputs"] if pin != omitted_pin
+                ]
+                proof["boundary_input_nets"].pop(omitted_pin)
+                certificate["preserved_boundary_pins"] = [
+                    pin
+                    for pin in certificate["preserved_boundary_pins"]
+                    if pin["source_pin"] != omitted_pin
+                ]
+                refresh_digest(certificate)
+
+                result = self._validate(certificate)
+
+                self.assertFalse(result.ok)
+                self.assertIn("proven input coverage", result.detail)
+
+    def test_short_cone_boundary_input_must_exist_in_logical_pin_mapping(self) -> None:
+        certificate = replication_certificate(
+            self.before,
+            self.after,
+            replication_type="short_cone_replication_v1",
+        )
+        proof = certificate["variant_proof"]["short_cone_clone"]
+        proof["cone_boundary_inputs"].append("top/cone_mid/C")
+        proof["boundary_input_nets"]["top/cone_mid/C"] = "top/cone_extra_c"
+        certificate["preserved_boundary_pins"].append(
+            {
+                "source_pin": "top/cone_mid/C",
+                "replica_pin": "top/cone_mid_rep0/C",
+                "net": "top/cone_extra_c",
+            }
+        )
+        for key in ("logical_nets", "physical_nets"):
+            certificate["changed_objects"][key].append("top/cone_extra_c")
+        certificate["vivado_repair_scope"]["net_names"].append("top/cone_extra_c")
+        certificate["selected_actual_values"]["changed_net_count"] = len(
+            certificate["changed_objects"]["logical_nets"]
+        )
+        certificate["selected_planner_caps"]["max_changed_nets"] = len(
+            certificate["changed_objects"]["logical_nets"]
+        )
+        refresh_digest(certificate)
+
+        result = self._validate(certificate)
+
+        self.assertFalse(result.ok)
+        self.assertIn("absent from logical_pin_mapping", result.detail)
+
+    def test_short_cone_clone_mapping_requires_changed_cells_and_placements(self) -> None:
+        missing_logical = replication_certificate(
+            self.before,
+            self.after,
+            replication_type="short_cone_replication_v1",
+        )
+        missing_logical["changed_objects"]["logical_cells"] = [
+            cell
+            for cell in missing_logical["changed_objects"]["logical_cells"]
+            if cell != "top/cone_mid_rep0"
+        ]
+        missing_logical["selected_actual_values"]["changed_cell_count"] = len(
+            missing_logical["changed_objects"]["logical_cells"]
+        )
+        refresh_digest(missing_logical)
+
+        result = self._validate(missing_logical)
+
+        self.assertFalse(result.ok)
+        self.assertIn("changed logical_cells", result.detail)
+
+        missing_physical = replication_certificate(
+            self.before,
+            self.after,
+            replication_type="short_cone_replication_v1",
+        )
+        missing_physical["changed_objects"]["physical_cells"] = [
+            cell
+            for cell in missing_physical["changed_objects"]["physical_cells"]
+            if cell != "top/cone_mid_rep0"
+        ]
+        refresh_digest(missing_physical)
+
+        result = self._validate(missing_physical)
+
+        self.assertFalse(result.ok)
+        self.assertIn("changed physical_cells", result.detail)
+
+        missing_placement = replication_certificate(
+            self.before,
+            self.after,
+            replication_type="short_cone_replication_v1",
+        )
+        missing_placement["variant_proof"]["short_cone_clone"]["replica_placements"] = [
+            placement
+            for placement in missing_placement["variant_proof"]["short_cone_clone"][
+                "replica_placements"
+            ]
+            if placement["replica_cell"] != "top/cone_mid_rep0"
+        ]
+        refresh_digest(missing_placement)
+
+        result = self._validate(missing_placement)
+
+        self.assertFalse(result.ok)
+        self.assertIn("replica_placements", result.detail)
+
+    def test_short_cone_boundary_input_nets_must_be_changed_and_repaired(self) -> None:
+        missing_changed_net = replication_certificate(
+            self.before,
+            self.after,
+            replication_type="short_cone_replication_v1",
+        )
+        for key in ("logical_nets", "physical_nets"):
+            missing_changed_net["changed_objects"][key] = [
+                net
+                for net in missing_changed_net["changed_objects"][key]
+                if net != "top/cone_mid_b"
+            ]
+        missing_changed_net["selected_actual_values"]["changed_net_count"] = len(
+            missing_changed_net["changed_objects"]["logical_nets"]
+        )
+        missing_changed_net["vivado_repair_scope"]["net_names"] = [
+            net
+            for net in missing_changed_net["vivado_repair_scope"]["net_names"]
+            if net != "top/cone_mid_b"
+        ]
+        refresh_digest(missing_changed_net)
+
+        result = self._validate(missing_changed_net)
+
+        self.assertFalse(result.ok)
+        self.assertIn("boundary input nets are missing from changed nets", result.detail)
+
+        missing_repair_net = replication_certificate(
+            self.before,
+            self.after,
+            replication_type="short_cone_replication_v1",
+        )
+        missing_repair_net["vivado_repair_scope"]["net_names"] = [
+            net
+            for net in missing_repair_net["vivado_repair_scope"]["net_names"]
+            if net != "top/cone_mid_b"
+        ]
+        refresh_digest(missing_repair_net)
+
+        result = self._validate(missing_repair_net)
+
+        self.assertFalse(result.ok)
+        self.assertIn("boundary input nets are missing from Vivado repair scope", result.detail)
+
+    def test_short_cone_internal_replica_nets_must_be_changed_and_repaired(self) -> None:
+        internal_net = "top/cone_mid_rep0/cone_internal_0"
+        missing_changed_net = replication_certificate(
+            self.before,
+            self.after,
+            replication_type="short_cone_replication_v1",
+        )
+        for key in ("logical_nets", "physical_nets"):
+            missing_changed_net["changed_objects"][key] = [
+                net for net in missing_changed_net["changed_objects"][key] if net != internal_net
+            ]
+        missing_changed_net["selected_actual_values"]["changed_net_count"] = len(
+            missing_changed_net["changed_objects"]["logical_nets"]
+        )
+        missing_changed_net["vivado_repair_scope"]["net_names"] = [
+            net for net in missing_changed_net["vivado_repair_scope"]["net_names"] if net != internal_net
+        ]
+        refresh_digest(missing_changed_net)
+
+        result = self._validate(missing_changed_net)
+
+        self.assertFalse(result.ok)
+        self.assertIn("internal replica nets are missing from changed nets", result.detail)
+
+        missing_repair_net = replication_certificate(
+            self.before,
+            self.after,
+            replication_type="short_cone_replication_v1",
+        )
+        missing_repair_net["vivado_repair_scope"]["net_names"] = [
+            net for net in missing_repair_net["vivado_repair_scope"]["net_names"] if net != internal_net
+        ]
+        refresh_digest(missing_repair_net)
+
+        result = self._validate(missing_repair_net)
+
+        self.assertFalse(result.ok)
+        self.assertIn("internal replica nets are missing from Vivado repair scope", result.detail)
+
     def test_short_cone_certificate_requires_lut_property_preservation(self) -> None:
         certificate = replication_certificate(
             self.before,
@@ -447,6 +648,101 @@ class ReplicationCertificateValidationTests(unittest.TestCase):
 
         self.assertFalse(result.ok)
         self.assertIn("cell_property_preservation", result.detail)
+
+    def test_short_cone_certificate_rejects_bad_topology_semantics(self) -> None:
+        cases = []
+
+        missing_pin_mapping = replication_certificate(
+            self.before,
+            self.after,
+            replication_type="short_cone_replication_v1",
+        )
+        missing_pin_mapping["variant_proof"]["short_cone_clone"][
+            "cell_property_preservation"
+        ][0]["properties"].pop("logical_pin_mapping")
+        refresh_digest(missing_pin_mapping)
+        cases.append((missing_pin_mapping, "logical_pin_mapping"))
+
+        duplicate_replica = replication_certificate(
+            self.before,
+            self.after,
+            replication_type="short_cone_replication_v1",
+        )
+        duplicate_replica["variant_proof"]["short_cone_clone"]["clone_mapping"][
+            "top/cone_mid"
+        ] = "top/cone_root_rep0"
+        refresh_digest(duplicate_replica)
+        cases.append((duplicate_replica, "duplicate replica cells"))
+
+        duplicate_topo = replication_certificate(
+            self.before,
+            self.after,
+            replication_type="short_cone_replication_v1",
+        )
+        duplicate_topo["variant_proof"]["short_cone_clone"][
+            "acyclic_topological_order"
+        ] = ["top/cone_mid", "top/cone_mid"]
+        refresh_digest(duplicate_topo)
+        cases.append((duplicate_topo, "topological order mismatch"))
+
+        reversed_topo = replication_certificate(
+            self.before,
+            self.after,
+            replication_type="short_cone_replication_v1",
+        )
+        reversed_topo["variant_proof"]["short_cone_clone"][
+            "acyclic_topological_order"
+        ] = ["top/cone_root", "top/cone_mid"]
+        refresh_digest(reversed_topo)
+        cases.append((reversed_topo, "violates topological order"))
+
+        depth_mismatch = replication_certificate(
+            self.before,
+            self.after,
+            replication_type="short_cone_replication_v1",
+        )
+        depth_mismatch["variant_proof"]["short_cone_clone"]["cone_depth"] = 3
+        depth_mismatch["selected_actual_values"]["cone_depth"] = 3
+        refresh_digest(depth_mismatch)
+        cases.append((depth_mismatch, "proof cone_depth does not match topology"))
+
+        missing_internal = replication_certificate(
+            self.before,
+            self.after,
+            replication_type="short_cone_replication_v1",
+        )
+        missing_internal["variant_proof"]["short_cone_clone"]["internal_connectivity"] = []
+        missing_internal["variant_proof"]["short_cone_clone"]["internal_net_mapping"] = {}
+        refresh_digest(missing_internal)
+        cases.append((missing_internal, "missing internal_connectivity"))
+
+        missing_boundary_net = replication_certificate(
+            self.before,
+            self.after,
+            replication_type="short_cone_replication_v1",
+        )
+        missing_boundary_net["variant_proof"]["short_cone_clone"][
+            "boundary_input_nets"
+        ].pop("top/cone_mid/B")
+        refresh_digest(missing_boundary_net)
+        cases.append((missing_boundary_net, "boundary_input_nets must cover"))
+
+        unsupported_primitive = replication_certificate(
+            self.before,
+            self.after,
+            replication_type="short_cone_replication_v1",
+        )
+        unsupported_primitive["variant_proof"]["short_cone_clone"][
+            "cell_property_preservation"
+        ][1]["primitive_type"] = "RAMB36E2"
+        refresh_digest(unsupported_primitive)
+        cases.append((unsupported_primitive, "RAMB36E2"))
+
+        for certificate, expected_detail in cases:
+            with self.subTest(expected_detail=expected_detail):
+                result = self._validate(certificate)
+                self.assertFalse(result.ok)
+                self.assertIn(expected_detail, result.detail)
 
     def test_digest_mismatch_fails_closed(self) -> None:
         certificate = replication_certificate(self.before, self.after)

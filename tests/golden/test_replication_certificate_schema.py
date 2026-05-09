@@ -63,6 +63,19 @@ class ReplicationCertificateSchemaTests(unittest.TestCase):
 
         self.assertTrue(list(validator.iter_errors(invalid)))
 
+    def test_schema_rejects_short_cone_placement_without_replica_cell(self) -> None:
+        validator = _validator()
+        invalid = replication_certificate(
+            self.before,
+            self.after,
+            replication_type="short_cone_replication_v1",
+        )
+        del invalid["variant_proof"]["short_cone_clone"]["replica_placements"][0][
+            "replica_cell"
+        ]
+
+        self.assertTrue(list(validator.iter_errors(invalid)))
+
 
 def _validator() -> Draft202012Validator:
     return Draft202012Validator(
