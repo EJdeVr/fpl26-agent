@@ -341,7 +341,7 @@ def run_control_loop(
     rw_worker_factory: SessionFactory | None = None,
     candidate_store_factory: Callable[..., CandidateStore] | None = None,
     action_catalog: Iterable[ActionCatalogEntry] | None = None,
-    current_phase: int = 6,
+    current_phase: int,
 ) -> Phase4LoopResult:
     """Run implemented lifecycle-backed recipe actions for the requested phase."""
 
@@ -638,14 +638,36 @@ def run_control_loop(
                     )
                     raise
                 if not recipe_result.mutated:
-                    _cleanup_failed_recipe_attempt(
+                    result_checkpoint_path = _recipe_result_checkpoint_path(recipe_result)
+                    rollback_source = _cleanup_failed_recipe_attempt(
                         checkpoint_manager=manager,
                         vivado_session=session,
                         rw_worker=rw_worker,
-                        scratch=_recipe_result_checkpoint_path(recipe_result),
+                        scratch=result_checkpoint_path,
                         checkpoint_lifecycle=lifecycle,
                         candidate_id=candidate_id,
                     )
+                    if is_clustered_replication_action(selected.action_id):
+                        failed_result = _recipe_failure_candidate_result(
+                            candidate_id=candidate_id,
+                            iteration=iteration,
+                            action_id=selected.action_id,
+                            action_params=recipe_result.action_params,
+                            checkpoint_path=result_checkpoint_path,
+                            official_output=manager.official_output,
+                            contest_metrics=current_best_metrics,
+                            fast_gate=current_best_fast_gate,
+                            equivalence_mode=required_equivalence_mode,
+                            rejection_reason=(
+                                str(recipe_result.failure_reason_code)
+                                if recipe_result.failure_reason_code
+                                else "clustered_replication_execution_failed"
+                            ),
+                            rollback_source=rollback_source,
+                        )
+                        store.write_candidate(failed_result)
+                        regression_log.append_candidate(failed_result)
+                        candidate_results.append(failed_result)
                     failed_attempt_keys.add(selected.attempt_key)
                     continue
 
@@ -722,6 +744,45 @@ def _planning_failure_candidate_result(
         promoted=False,
         rejection_reason=rejection_reason,
         rollback_source=None,
+        equivalence_required=equivalence_mode != EquivalenceMode.NOT_RUN,
+        equivalence_mode=equivalence_mode,
+        equivalence_ok=None,
+        equivalence_outcome=EquivalenceOutcome.NOT_RUN,
+        equivalence_artifact_path=None,
+    )
+
+
+def _recipe_failure_candidate_result(
+    *,
+    candidate_id: str,
+    iteration: int,
+    action_id: str,
+    action_params: Mapping[str, Any],
+    checkpoint_path: Path,
+    official_output: Path,
+    contest_metrics: ContestClockMetrics,
+    fast_gate: FastGateResult,
+    equivalence_mode: EquivalenceMode,
+    rejection_reason: str,
+    rollback_source: str | None,
+) -> CandidateResult:
+    return CandidateResult(
+        candidate_id=candidate_id,
+        iteration=iteration,
+        action_id=action_id,
+        action_params=dict(action_params),
+        checkpoint_path=checkpoint_path,
+        scratch_dcp=checkpoint_path,
+        official_output=official_output,
+        contest_before=contest_metrics,
+        contest_after=contest_metrics,
+        delta_fmax_mhz=0.0,
+        delta_wns_ns=0.0,
+        fast_gate=fast_gate,
+        outcome=CandidateOutcome.REJECTED,
+        promoted=False,
+        rejection_reason=rejection_reason,
+        rollback_source=rollback_source,
         equivalence_required=equivalence_mode != EquivalenceMode.NOT_RUN,
         equivalence_mode=equivalence_mode,
         equivalence_ok=None,
@@ -1083,15 +1144,18 @@ def _cleanup_failed_recipe_attempt(
     scratch: Path,
     checkpoint_lifecycle: CheckpointLifecycle | None = None,
     candidate_id: str | None = None,
-) -> None:
+) -> str | None:
     if checkpoint_lifecycle is not None and candidate_id is not None:
         restore_error: Exception | None = None
+        rollback_source: str | None = None
         try:
             checkpoint_lifecycle.mark_candidate_rejected(candidate_id=candidate_id)
-            checkpoint_lifecycle.restore_after_rejection(
+            restore = checkpoint_lifecycle.restore_after_rejection(
                 vivado_session=vivado_session,
                 rw_worker=rw_worker,
             )
+            checkpoint = restore.rapidwright_checkpoint or restore.vivado_checkpoint
+            rollback_source = None if checkpoint is None else str(checkpoint.path)
         except Exception as exc:
             restore_error = exc
         try:
@@ -1105,11 +1169,13 @@ def _cleanup_failed_recipe_attempt(
             raise
         if restore_error is not None:
             raise restore_error
-        return
+        return rollback_source
 
     rollback_error: Exception | None = None
+    rollback_source: str | None = None
     try:
-        checkpoint_manager.rollback(vivado_session, rw_worker)
+        rollback = checkpoint_manager.rollback(vivado_session, rw_worker)
+        rollback_source = str(rollback.source)
     except Exception as exc:
         rollback_error = exc
     try:
@@ -1123,6 +1189,7 @@ def _cleanup_failed_recipe_attempt(
         raise
     if rollback_error is not None:
         raise rollback_error
+    return rollback_source
 
 
 def _candidate_id(iteration: int, action_id: str) -> str:

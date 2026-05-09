@@ -1,7 +1,7 @@
 # P6 seam 6 controller integration
 
 Date: 2026-05-09
-Updated: 2026-05-09 review fixes
+Updated: 2026-05-09 QA follow-up
 
 ## Scope completed
 - Replaced the active P5-specific recipe loop with a general `controller.run_control_loop(...)` that runs implemented lifecycle-backed recipe actions for the requested phase.
@@ -14,6 +14,9 @@ Updated: 2026-05-09 review fixes
 - Review fix: clustered-replication planning failures now create auditable rejected candidate/regression records before scratch creation or lifecycle dirty marking. Worker non-OK planning responses keep their rejection reason, planning exceptions use `clustered_replication_planning_failed`, and clean engines are not reloaded.
 - Review fix: added fake-controller coverage for post-apply/post-repair fast-gate rejection restoring both dirty engines before another action can run.
 - Review fix: strengthened phase-6 policy coverage so P7 movement actions, P10 block-register/pblock/tightened-clock actions, and `clockopt.once` remain blocked at phase 6 with the expected phase or specialist gate reasons.
+- QA follow-up: real `RWWorkerClientError` validation failures from clustered-replication apply are no longer swallowed as generic `rw_replication_apply_failed`. Candidate path/checkpoint identity/byte-count/SHA failures report `candidate_checkpoint_identity_mismatch`; malformed success/certificate responses report `rw_replication_apply_response_invalid`.
+- QA follow-up: post-plan clustered-replication failures that return `mutated=False` now restore lifecycle state first and then write a rejected candidate/regression record with the scratch path, actual failure reason, rollback source, no promotion, and equivalence `NOT_RUN`.
+- QA follow-up: the generic `run_control_loop(...)` now requires explicit `current_phase`; `run_phase5_control_loop(...)` and `run_phase6_control_loop(...)` remain explicit compatibility delegates.
 - Refreshed repo memory for controller, policy, clustered-replication, dependency, ownership, interface, and test surfaces.
 
 ## Files changed
@@ -22,6 +25,7 @@ Updated: 2026-05-09 review fixes
 - `src/fpl26_agent/policy/action_catalog.py`
 - `src/fpl26_agent/policy/rules.py`
 - `tests/integration/test_controller_phase6_replication.py`
+- `tests/unit/test_clustered_replication.py`
 - `tests/unit/test_policy_actions.py`
 - `docs/codex/interface_inventory.md`
 - `docs/codex/dependency_map.md`
@@ -40,13 +44,22 @@ Updated: 2026-05-09 review fixes
 - Review Issue 1 planning slice: `python -m pytest -p no:cacheprovider tests/integration/test_controller_phase6_replication.py -k "planning" -q` -> `3 passed, 6 deselected`
 - Review Issue 2 fast-gate slice: `python -m pytest -p no:cacheprovider tests/integration/test_controller_phase6_replication.py -k "fast_gate" -q` -> `1 passed, 9 deselected`
 - Review Issue 3 policy suite: `python -m pytest -p no:cacheprovider tests/unit/test_policy_actions.py -q` -> `16 passed, 33 subtests passed`
-- Review focused seam-6/P5 regression: `python -m pytest -p no:cacheprovider tests/integration/test_controller_phase6_replication.py tests/integration/test_controller_phase5_physopt.py tests/unit/test_policy_actions.py -q` -> `38 passed, 35 subtests passed`
-- Review broader discovery: `python -m pytest -p no:cacheprovider tests/unit tests/golden tests/integration -q` -> `492 passed, 10 skipped, 156 subtests passed`
 - Review Python compile: `python -m py_compile src\fpl26_agent\controller.py` -> passed
+- QA Issue 1 focused recipe suite: `python -m pytest -p no:cacheprovider tests/unit/test_clustered_replication.py -q` -> `25 passed, 11 subtests passed`
+- QA Issue 2 focused controller suite: `python -m pytest -p no:cacheprovider tests/integration/test_controller_phase6_replication.py -q` -> `10 passed, 2 subtests passed`
+- QA Issue 3 focused controller/P5 wrapper suite: `python -m pytest -p no:cacheprovider tests/integration/test_controller_phase6_replication.py tests/integration/test_controller_phase5_physopt.py -q` -> `24 passed, 2 subtests passed`
+- QA final clustered-replication unit suite: `python -m pytest -p no:cacheprovider tests/unit/test_clustered_replication.py -q` -> `25 passed, 11 subtests passed`
+- QA final P6 controller suite: `python -m pytest -p no:cacheprovider tests/integration/test_controller_phase6_replication.py -q` -> `12 passed, 2 subtests passed`
+- QA final policy suite: `python -m pytest -p no:cacheprovider tests/unit/test_policy_actions.py -q` -> `16 passed, 33 subtests passed`
+- QA focused seam-6/P5 regression: `python -m pytest -p no:cacheprovider tests/integration/test_controller_phase6_replication.py tests/integration/test_controller_phase5_physopt.py tests/unit/test_policy_actions.py -q` -> `40 passed, 35 subtests passed`
+- QA broader discovery: `python -m pytest -p no:cacheprovider tests/unit tests/golden tests/integration -q` -> `497 passed, 10 skipped, 156 subtests passed`
+- QA final Python compile: `python -m py_compile src\fpl26_agent\controller.py src\fpl26_agent\recipes\clustered_replication.py` -> passed
 
 ## Notes for the next seam
 - No real Vivado topology-changing smoke is claimed here; integration discovery still skips the opt-in real-tool smokes unless their environment variables are supplied.
 - The controller deliberately preplans replication before mutation so the no-repeat key is known before any tool state becomes dirty.
 - Planning failure evidence is distinct from genuine `no_executable_action`: it records a rejected candidate and suppresses only the matching planning-failure attempt key.
+- Generic-loop callers must pass `current_phase` explicitly; omitting it raises before session startup or P6 action admission.
+- Post-plan replication apply/validation failures are visible rejected attempts after successful lifecycle cleanup, not silent iteration-bound churn.
 - `ClusteredReplicationRecipe.execute_direct(...)` still owns direct-harness cleanup. `execute_planned(..., cleanup_on_failure=False)` is the controller-facing path, where lifecycle owns restore/promotion.
 - Later controller work should extend `run_control_loop(...)` with new action families instead of adding new active phase-specific loops.

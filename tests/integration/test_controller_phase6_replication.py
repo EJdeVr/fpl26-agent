@@ -12,6 +12,7 @@ from fpl26_agent.controller import (
     CLUSTERED_REPLICATION_PLANNING_FAILED,
     ITERATION_BOUND,
     run_control_loop,
+    run_phase6_control_loop,
 )
 from fpl26_agent.metrics.contest_clock import ContestClockMetrics, ContestCriticalPath
 from fpl26_agent.metrics.hold_pulse import HoldPulseResult
@@ -41,6 +42,58 @@ class Phase6ReplicationControllerTests(unittest.TestCase):
 
     def tearDown(self) -> None:
         shutil.rmtree(WORK, ignore_errors=True)
+
+    def test_general_control_loop_requires_explicit_current_phase(self) -> None:
+        session = Phase6FakeSession(
+            contest_metrics=[_metrics(wns=-0.25, fmax=235.294118)],
+        )
+        rw_worker = Phase6FakeRwWorker()
+
+        with self.assertRaises(TypeError):
+            run_control_loop(
+                input_dcp=self.input_dcp,
+                output_dcp=self.output_dcp,
+                contest_clock="clk_fpl26contest",
+                config=self.config,
+                run_id="run-missing-phase",
+                max_iterations=1,
+                vivado_session_factory=lambda: session,
+                rw_worker_factory=lambda: rw_worker,
+                action_catalog=(_replication_entry(ActionId.REPLICATE_CLUSTERED_SMALL.value),),
+            )
+
+        self.assertEqual(session.opened, [])
+        self.assertEqual(rw_worker.reloaded, [])
+        self.assertEqual(rw_worker.apply_requests, [])
+        self.assertFalse(self.output_dcp.exists())
+
+    def test_phase6_compatibility_wrapper_passes_phase6(self) -> None:
+        session = Phase6FakeSession(
+            contest_metrics=[
+                _metrics(wns=-0.25, fmax=235.294118),
+                _metrics(wns=-0.25, fmax=235.294118),
+            ],
+        )
+        rw_worker = Phase6FakeRwWorker()
+
+        result = run_phase6_control_loop(
+            input_dcp=self.input_dcp,
+            output_dcp=self.output_dcp,
+            contest_clock="clk_fpl26contest",
+            config=self.config,
+            run_id="run-phase6-wrapper",
+            max_iterations=1,
+            vivado_session_factory=lambda: session,
+            rw_worker_factory=lambda: rw_worker,
+            action_catalog=(_replication_entry(ActionId.REPLICATE_CLUSTERED_SMALL.value),),
+        )
+
+        self.assertEqual(
+            result.candidate_results[0].action_id,
+            ActionId.REPLICATE_CLUSTERED_SMALL.value,
+        )
+        self.assertEqual(result.candidate_results[0].outcome, CandidateOutcome.REJECTED)
+        self.assertEqual(len(rw_worker.apply_requests), 1)
 
     def test_small_and_medium_replication_promote_through_certificate_gate(self) -> None:
         for action_id in (
@@ -333,7 +386,7 @@ class Phase6ReplicationControllerTests(unittest.TestCase):
             [ActionId.REPLICATE_CLUSTERED_MEDIUM.value],
         )
 
-    def test_worker_apply_failure_restores_both_engines_without_candidate_record(self) -> None:
+    def test_worker_apply_failure_records_rejected_attempt_and_restores_both_engines(self) -> None:
         session = Phase6FakeSession(
             contest_metrics=[_metrics(wns=-0.25, fmax=235.294118)],
         )
@@ -353,11 +406,36 @@ class Phase6ReplicationControllerTests(unittest.TestCase):
         )
 
         self.assertEqual(result.stop_reason, ITERATION_BOUND)
-        self.assertFalse(result.candidate_results)
         working = (WORK / "scratch" / "working_best_0.dcp").resolve()
+        scratch = (WORK / "scratch" / "scratch_1.dcp").resolve()
+        candidate = result.candidate_results[0]
+        self.assertEqual(candidate.outcome, CandidateOutcome.REJECTED)
+        self.assertEqual(candidate.rejection_reason, "rw_replication_apply_failed")
+        self.assertEqual(candidate.action_id, ActionId.REPLICATE_CLUSTERED_SMALL.value)
+        self.assertEqual(
+            candidate.action_params,
+            normalize_clustered_replication_params(
+                action_id=ActionId.REPLICATE_CLUSTERED_SMALL.value,
+                params=_replication_params(),
+            ).to_action_params(),
+        )
+        self.assertEqual(candidate.checkpoint_path, scratch)
+        self.assertEqual(candidate.scratch_dcp, scratch)
+        self.assertEqual(candidate.rollback_source, str(working))
+        self.assertFalse(candidate.promoted)
+        self.assertTrue(candidate.equivalence_required)
+        self.assertEqual(candidate.equivalence_mode, EquivalenceMode.RECIPE_CERTIFICATE)
+        self.assertIsNone(candidate.equivalence_ok)
+        self.assertEqual(candidate.equivalence_outcome.value, "NOT_RUN")
+        self.assertIsNone(candidate.equivalence_artifact_path)
+        self.assertFalse(result.replication_certificate_artifact_paths)
+        self.assertFalse(list(result.equivalence_artifact_dir.glob("*.equivalence.json")))
         self.assertEqual(session.opened, [working, working])
         self.assertEqual(rw_worker.reloaded, [working, working])
+        self.assertFalse(scratch.exists())
         self.assertEqual(self.output_dcp.read_text(encoding="utf-8"), "input")
+        self.assertEqual(len(list(result.run_artifact_dir.glob("*.candidate.json"))), 1)
+        self.assertTrue((result.run_artifact_dir / "regressions.jsonl").exists())
 
     def test_replication_cleanup_failure_raises_instead_of_returning_rejected_result(self) -> None:
         session = Phase6FakeSession(

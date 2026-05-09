@@ -61,6 +61,7 @@ EMPTY_REPLICATION_PLAN = "empty_replication_plan"
 PLAN_OVER_CAP = "replication_plan_over_cap"
 RW_REPLICATION_PLANNING_FAILED = "rw_replication_planning_failed"
 RW_REPLICATION_APPLY_FAILED = "rw_replication_apply_failed"
+RW_REPLICATION_APPLY_RESPONSE_INVALID = "rw_replication_apply_response_invalid"
 CANDIDATE_CHECKPOINT_IDENTITY_MISMATCH = "candidate_checkpoint_identity_mismatch"
 VIVADO_CANDIDATE_OPEN_FAILED = "vivado_candidate_open_failed"
 VIVADO_REPAIR_FAILED = "vivado_repair_failed"
@@ -706,6 +707,27 @@ class ClusteredReplicationRecipe:
                 iteration=request.iteration,
                 preset_ref=request.catalog_entry.preset_ref,
             )
+        except RwWorkerClientError as exc:
+            failure_reason = _rw_apply_client_error_reason(exc)
+            if cleanup_on_failure:
+                _restore_direct_harness_engines(
+                    request=request,
+                    source_checkpoint_identity=source_identity,
+                    failure_reason_code=failure_reason,
+                    restore_rw=True,
+                    restore_vivado=False,
+                )
+            return ClusteredReplicationExecutionResult.failed(
+                candidate_dcp_path=request.scratch_checkpoint_path,
+                action_params=action_params,
+                failure_reason_code=failure_reason,
+                replication_plan=plan,
+                rw_result={
+                    "status": "error",
+                    "rejection_reason": failure_reason,
+                    "client_error": str(exc),
+                },
+            )
         except Exception:
             if cleanup_on_failure:
                 _restore_direct_harness_engines(
@@ -743,13 +765,13 @@ class ClusteredReplicationRecipe:
                 apply_result,
                 expected_candidate_path=request.scratch_checkpoint_path,
             )
-        except RwWorkerClientError:
+        except RwWorkerClientError as exc:
             return _restore_and_fail_after_rw_apply(
                 request=request,
                 source_checkpoint_identity=source_identity,
                 candidate_dcp_path=request.scratch_checkpoint_path,
                 action_params=action_params,
-                failure_reason_code=CANDIDATE_CHECKPOINT_IDENTITY_MISMATCH,
+                failure_reason_code=_rw_apply_client_error_reason(exc),
                 replication_plan=plan,
                 rw_result=apply_result,
                 restore_vivado=False,
@@ -908,6 +930,18 @@ def _restore_and_fail_after_rw_apply(
         replication_plan=replication_plan,
         rw_result=rw_result,
     )
+
+
+def _rw_apply_client_error_reason(exc: RwWorkerClientError) -> str:
+    message = str(exc).lower()
+    candidate_identity_terms = (
+        "candidate_dcp_path",
+        "candidate_checkpoint_identity",
+        "candidate checkpoint",
+    )
+    if any(term in message for term in candidate_identity_terms):
+        return CANDIDATE_CHECKPOINT_IDENTITY_MISMATCH
+    return RW_REPLICATION_APPLY_RESPONSE_INVALID
 
 
 def _restore_direct_harness_engines(

@@ -20,6 +20,7 @@ from fpl26_agent.recipes.clustered_replication import (
     ClusteredReplicationCleanupError,
     REPLICATION_CERTIFICATE_WRITE_FAILED,
     RW_REPLICATION_APPLY_FAILED,
+    RW_REPLICATION_APPLY_RESPONSE_INVALID,
     SHORT_CONE_REPLICATION,
     SOURCE_CHECKPOINT_IDENTITY_REQUIRED,
     SUPPORTED_REPLICATION_TYPES,
@@ -35,6 +36,7 @@ from fpl26_agent.recipes.clustered_replication import (
     normalize_clustered_replication_params,
 )
 from fpl26_agent.sessions.rw_worker_client import (
+    RwWorkerClientError,
     clustered_replication_plan_payload_digest as client_plan_payload_digest,
 )
 from fpl26_agent.types import ActionId, EquivalenceMode
@@ -595,6 +597,118 @@ class ClusteredReplicationPlanningTests(unittest.TestCase):
         self.assertEqual(result.failure_reason_code, "rapidwright_recovery_failed")
         self.assertEqual(worker.reload_events, [source.resolve()])
 
+    def test_direct_recipe_classifies_client_candidate_identity_error_and_restores_rw(self) -> None:
+        source = self.root / "best.dcp"
+        source.write_text("source checkpoint", encoding="utf-8")
+        candidate = self.root / "scratch.dcp"
+        worker = _FakeReplicationWorker(
+            source=source,
+            candidate=candidate,
+            raise_client_error=RwWorkerClientError(
+                "Clustered replication candidate_checkpoint_identity.sha256 mismatch"
+            ),
+            write_candidate_before_client_error=True,
+        )
+        vivado = _FakeVivadoSession()
+        request = _recipe_request(
+            source=source,
+            candidate=candidate,
+            rw_worker=worker,
+            vivado_session=vivado,
+        )
+
+        result = ClusteredReplicationRecipe().execute_direct(
+            request,
+            certificate_store=CandidateStore(
+                self.root / "artifacts",
+                benchmark_id="bench",
+                run_id="client_identity_error",
+            ),
+        )
+
+        self.assertFalse(result.mutated)
+        self.assertEqual(
+            result.failure_reason_code,
+            CANDIDATE_CHECKPOINT_IDENTITY_MISMATCH,
+        )
+        self.assertTrue(candidate.exists())
+        self.assertEqual(worker.reload_events, [source.resolve()])
+        self.assertEqual(vivado.open_events, [])
+
+    def test_direct_recipe_classifies_client_apply_response_schema_error_and_restores_rw(self) -> None:
+        source = self.root / "best.dcp"
+        source.write_text("source checkpoint", encoding="utf-8")
+        candidate = self.root / "scratch.dcp"
+        worker = _FakeReplicationWorker(
+            source=source,
+            candidate=candidate,
+            raise_client_error=RwWorkerClientError(
+                "Clustered replication apply response replication_certificate failed schema validation"
+            ),
+            write_candidate_before_client_error=True,
+        )
+        request = _recipe_request(
+            source=source,
+            candidate=candidate,
+            rw_worker=worker,
+            vivado_session=_FakeVivadoSession(),
+        )
+
+        result = ClusteredReplicationRecipe().execute_direct(
+            request,
+            certificate_store=CandidateStore(
+                self.root / "artifacts",
+                benchmark_id="bench",
+                run_id="client_schema_error",
+            ),
+        )
+
+        self.assertFalse(result.mutated)
+        self.assertEqual(result.failure_reason_code, RW_REPLICATION_APPLY_RESPONSE_INVALID)
+        self.assertTrue(candidate.exists())
+        self.assertEqual(worker.reload_events, [source.resolve()])
+
+    def test_execute_planned_client_validation_error_leaves_cleanup_to_controller(self) -> None:
+        source = self.root / "best.dcp"
+        source.write_text("source checkpoint", encoding="utf-8")
+        candidate = self.root / "scratch.dcp"
+        worker = _FakeReplicationWorker(
+            source=source,
+            candidate=candidate,
+            raise_client_error=RwWorkerClientError(
+                "Clustered replication apply response status must be ok or error"
+            ),
+            write_candidate_before_client_error=True,
+        )
+        vivado = _FakeVivadoSession()
+        request = _recipe_request(
+            source=source,
+            candidate=candidate,
+            rw_worker=worker,
+            vivado_session=vivado,
+        )
+        plan = _plan_for_replication_type(
+            FF_DRIVER_FANOUT_REPLICATION,
+            source_checkpoint_identity=fingerprint_checkpoint(source).to_dict(),
+        ).to_worker_plan()
+
+        result = ClusteredReplicationRecipe().execute_planned(
+            request,
+            replication_plan=plan,
+            certificate_store=CandidateStore(
+                self.root / "artifacts",
+                benchmark_id="bench",
+                run_id="client_cleanup_deferred",
+            ),
+            cleanup_on_failure=False,
+        )
+
+        self.assertFalse(result.mutated)
+        self.assertEqual(result.failure_reason_code, RW_REPLICATION_APPLY_RESPONSE_INVALID)
+        self.assertTrue(candidate.exists())
+        self.assertEqual(worker.reload_events, [])
+        self.assertEqual(vivado.open_events, [])
+
     def test_direct_recipe_raises_when_structured_apply_error_cleanup_fails(self) -> None:
         source = self.root / "best.dcp"
         source.write_text("source checkpoint", encoding="utf-8")
@@ -1046,6 +1160,8 @@ class _FakeReplicationWorker:
         wrong_candidate_identity: bool = False,
         fail_reload: bool = False,
         raise_after_apply: bool = False,
+        raise_client_error: RwWorkerClientError | None = None,
+        write_candidate_before_client_error: bool = False,
         wrong_reload_identity: bool = False,
         drift_source_on_reload: bool = False,
         replication_type: str = FF_DRIVER_FANOUT_REPLICATION,
@@ -1057,6 +1173,8 @@ class _FakeReplicationWorker:
         self.wrong_candidate_identity = wrong_candidate_identity
         self.fail_reload = fail_reload
         self.raise_after_apply = raise_after_apply
+        self.raise_client_error = raise_client_error
+        self.write_candidate_before_client_error = write_candidate_before_client_error
         self.wrong_reload_identity = wrong_reload_identity
         self.drift_source_on_reload = drift_source_on_reload
         self.replication_type = replication_type
@@ -1074,6 +1192,10 @@ class _FakeReplicationWorker:
     def apply_clustered_replication(self, **kwargs):
         if self.apply_result is not None:
             return _Response(self.apply_result)
+        if self.raise_client_error is not None:
+            if self.write_candidate_before_client_error:
+                self.candidate.write_text("rw candidate", encoding="utf-8")
+            raise self.raise_client_error
         self.candidate.write_text("rw candidate", encoding="utf-8")
         if self.raise_after_apply:
             raise RuntimeError("client validation failed after worker mutation")
