@@ -19,6 +19,8 @@ Updated: 2026-05-09
 - QA follow-up pass: LUT-clone apply now passes `ReplicationChangeSet` fields in the correct order, so replica cells remain cells and replica output nets remain nets in `replica_map`, `changed_objects`, and `repair_scope`; a behavior-level Java harness mode exercises the production response-shaping path.
 - QA follow-up pass: short-cone certificate validation now binds `replica_map` to the cloned bounded-cone root from `clone_mapping[bounded_cone_root]`, requires the replica driver pin to be the cloned root output, requires the root replica net in changed/repair scope, and rejects selected-sink reassignment to unknown or mid-cone clone drivers even when sink union coverage still matches.
 - QA follow-up pass: Python plan construction and worker-client DTO validation now require multi-cell short-cone `placement_targets` to cover `cone_cell_count`, and require each listed `cone_cells` entry to have a matching placement-target `source_cell`.
+- QA certificate hardening pass: short-cone internal connectivity source pins must be output logical pins, so an input or boundary pin cannot appear as the driver of an internal cone edge in the proof.
+- QA certificate hardening pass: short-cone per-cell `logical_pin_mapping` proof now rejects identity-only mappings and requires actual physical-to-logical pin evidence matching the LUT-clone contract. The replication certificate schema remains a shape contract; this non-identity proof is enforced by the semantic validator.
 
 ## Files changed
 - `java/rw_worker/src/main/java/com/fpl26/rw/EditService.java`
@@ -41,6 +43,12 @@ Updated: 2026-05-09
 - `docs/codex/handoffs/intra_phase/P6_seam5_short_cone_region_clustering_2026-05-08.md`
 
 ## Tests and checks run
+- Certificate hardening Issue 1 short-cone slice: `python -m pytest -p no:cacheprovider tests/unit/test_replication_certificates.py -k short_cone -q` -> `10 passed, 18 deselected, 11 subtests passed`
+- Certificate hardening Issue 2 pin-mapping slice: `python -m pytest -p no:cacheprovider tests/unit/test_replication_certificates.py -k "short_cone or lut_certificate_requires_actual_copied_pin_mapping" -q` -> `12 passed, 17 deselected, 11 subtests passed`
+- Certificate hardening focused certificate/schema suite: `python -m pytest -p no:cacheprovider tests/unit/test_replication_certificates.py tests/golden/test_replication_certificate_schema.py -q` -> `34 passed, 26 subtests passed`
+- Certificate hardening focused seam-5 suite: `python -m pytest -p no:cacheprovider tests/unit/test_worker_feature_source.py tests/unit/test_clustered_replication.py tests/unit/test_rw_worker_client.py tests/unit/test_replication_certificates.py tests/golden/test_replication_certificate_schema.py tests/integration/test_rw_worker_clustered_replication_contract.py -q` -> `135 passed, 1 skipped, 72 subtests passed`
+- Certificate hardening broader unit/golden discovery: `python -m pytest -p no:cacheprovider tests/unit tests/golden -q` -> `435 passed, 127 subtests passed`
+- Certificate hardening broader integration discovery: `python -m pytest -p no:cacheprovider tests/integration -q` -> `43 passed, 10 skipped, 15 subtests passed`
 - Follow-up Issue 1 LUT response behavior: `python -m pytest -p no:cacheprovider tests\integration\test_rw_worker_clustered_replication_contract.py::RwWorkerClusteredReplicationContractTests::test_lut_clone_response_shape_keeps_replica_cells_and_nets_distinct -q` -> `1 passed`
 - Follow-up Issue 1 Java seam-5 contract suite: `python -m pytest -p no:cacheprovider tests\integration\test_rw_worker_clustered_replication_contract.py -q` -> `11 passed, 1 skipped, 13 subtests passed`
 - Follow-up Issue 1 certificate/schema regression: `python -m pytest -p no:cacheprovider tests\unit\test_replication_certificates.py tests\golden\test_replication_certificate_schema.py -q` -> `31 passed, 25 subtests passed`
@@ -99,6 +107,7 @@ Earlier seam-5 evidence retained from the initial 2026-05-08 pass:
 
 ## Observed facts
 - The Java worker compiles against the installed RapidWright standalone jar after adding bounded multi-cell short-cone and region-aware planner logic.
+- The short-cone internal source-pin/output role and non-identity physical-to-logical mapping checks are semantic validator rules. `schemas/replication_certificate.schema.json` was checked during the hardening pass and did not need awkward schema-only logic for arbitrary mapping contents.
 - The default integration suite skips real-tool smokes that require explicit environment variables. The seam-5 real-DCP planner smoke is gated by `FPL26_REAL_P6_SEAM5_CONTRACT_SMOKE=1`; skipped real-tool smokes are availability checks, not proof.
 - No real Vivado signoff smoke and no real topology-changing RapidWright apply DCP smoke were run for this fix pass. Current evidence is unit/golden/integration discovery, Java compilation, and Java behavior harness checks that do not mutate a real DCP.
 - P6 replication actions remain non-executable in the action catalog; controller lifecycle/promotion integration remains a later seam.

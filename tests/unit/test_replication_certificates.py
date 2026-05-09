@@ -713,6 +713,31 @@ class ReplicationCertificateValidationTests(unittest.TestCase):
         self.assertFalse(result.ok)
         self.assertIn("cell_property_preservation", result.detail)
 
+    def test_short_cone_certificate_requires_actual_physical_to_logical_pin_mappings(self) -> None:
+        certificate = replication_certificate(
+            self.before,
+            self.after,
+            replication_type="short_cone_replication_v1",
+        )
+        rows = certificate["variant_proof"]["short_cone_clone"][
+            "cell_property_preservation"
+        ]
+        identity_mappings = {
+            "top/cone_root": {"I0": "I0", "I1": "I1", "O": "O"},
+            "top/cone_mid": {"B": "B", "O": "O"},
+        }
+        for row in rows:
+            mapping = identity_mappings[row["source_cell"]]
+            row["properties"]["logical_pin_mapping"] = mapping
+            row["properties"]["replica_logical_pin_mapping"] = dict(mapping)
+        refresh_digest(certificate)
+
+        result = self._validate(certificate)
+
+        self.assertFalse(result.ok)
+        self.assertIn("physical-to-logical", result.detail)
+        self.assertIn("identity-only", result.detail)
+
     def test_short_cone_certificate_rejects_bad_topology_semantics(self) -> None:
         cases = []
 
@@ -779,6 +804,17 @@ class ReplicationCertificateValidationTests(unittest.TestCase):
         missing_internal["variant_proof"]["short_cone_clone"]["internal_net_mapping"] = {}
         refresh_digest(missing_internal)
         cases.append((missing_internal, "missing internal_connectivity"))
+
+        input_source_pin = replication_certificate(
+            self.before,
+            self.after,
+            replication_type="short_cone_replication_v1",
+        )
+        input_source_pin["variant_proof"]["short_cone_clone"]["internal_connectivity"][0][
+            "source_pin"
+        ] = "top/cone_mid/B"
+        refresh_digest(input_source_pin)
+        cases.append((input_source_pin, "internal source_pin must be an output logical pin"))
 
         missing_boundary_net = replication_certificate(
             self.before,

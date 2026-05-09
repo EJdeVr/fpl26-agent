@@ -590,7 +590,7 @@ def _validate_replication_variant_proof(payload: Mapping[str, Any]) -> list[str]
         if _non_empty_string_mapping(logical_pin_mapping):
             mapping = dict(logical_pin_mapping)  # type: ignore[arg-type]
             _expect(
-                any(str(key) != str(value) for key, value in mapping.items()),
+                _pin_mapping_is_physical_to_logical(mapping),
                 errors,
                 "LUT proof logical_pin_mapping must be physical-to-logical, not identity-only",
             )
@@ -858,6 +858,11 @@ def _validate_replication_variant_proof(payload: Mapping[str, Any]) -> list[str]
                 )
             if isinstance(source_pin, str) and isinstance(source, str):
                 _expect(_logical_cell_from_pin(source_pin) == source, errors, "short-cone source_pin does not match source_cell")
+                _expect(
+                    _short_cone_internal_source_pin_is_output(source_pin),
+                    errors,
+                    "short-cone internal source_pin must be an output logical pin",
+                )
             if isinstance(sink_pin, str) and isinstance(sink, str):
                 _expect(_logical_cell_from_pin(sink_pin) == sink, errors, "short-cone sink_pin does not match sink_cell")
         if cone_cells:
@@ -896,6 +901,14 @@ def _validate_replication_variant_proof(payload: Mapping[str, Any]) -> list[str]
             _short_cone_property_rows_match(property_rows, cone_cells, clone_mapping),
             errors,
             "short-cone cell_property_preservation does not prove cloned LUT properties",
+        )
+        _expect(
+            _short_cone_property_rows_use_physical_to_logical_mappings(
+                property_rows,
+                cone_cells,
+            ),
+            errors,
+            "short-cone logical_pin_mapping must be physical-to-logical, not identity-only",
         )
         if isinstance(source_cell, str) and root_clone_cell and root_replica_driver_pin:
             root_output_pin_names = _short_cone_output_pin_names(property_rows, source_cell)
@@ -1382,7 +1395,7 @@ def _short_cone_property_rows_match(
             or not isinstance(properties, Mapping)
             or not isinstance(properties.get("INIT"), str)
             or not properties.get("INIT")
-            or not _non_empty_string_mapping(properties.get("logical_pin_mapping"))
+            or not _pin_mapping_is_physical_to_logical(properties.get("logical_pin_mapping"))
             or not _non_empty_string_mapping(properties.get("replica_logical_pin_mapping"))
         ):
             return False
@@ -1392,6 +1405,29 @@ def _short_cone_property_rows_match(
             return False
         rows_by_source[source_cell] = item
     return set(cone_cells) == set(rows_by_source)
+
+
+def _short_cone_property_rows_use_physical_to_logical_mappings(
+    value: object,
+    cone_cells: list[str],
+) -> bool:
+    if not isinstance(value, list) or not cone_cells:
+        return False
+    required = set(cone_cells)
+    proven: set[str] = set()
+    for item in value:
+        if not isinstance(item, Mapping):
+            continue
+        source_cell = item.get("source_cell")
+        properties = item.get("properties")
+        if not isinstance(source_cell, str) or source_cell not in required:
+            continue
+        if not isinstance(properties, Mapping):
+            return False
+        if not _pin_mapping_is_physical_to_logical(properties.get("logical_pin_mapping")):
+            return False
+        proven.add(source_cell)
+    return proven == required
 
 
 def _short_cone_output_pin_names(value: object, source_cell: str) -> set[str]:
@@ -1579,6 +1615,11 @@ def _logical_leaf_from_pin(pin: object) -> str | None:
     return leaf
 
 
+def _short_cone_internal_source_pin_is_output(pin: object) -> bool:
+    leaf = _logical_leaf_from_pin(pin)
+    return isinstance(leaf, str) and _is_output_logical_pin(leaf)
+
+
 def _short_cone_boundary_replica_pins_match(
     boundary_pins: object,
     boundary_net_map: Mapping[str, str],
@@ -1639,6 +1680,13 @@ def _non_empty_string_mapping(value: object) -> bool:
         and bool(item)
         for key, item in value.items()
     )
+
+
+def _pin_mapping_is_physical_to_logical(value: object) -> bool:
+    if not _non_empty_string_mapping(value):
+        return False
+    mapping = dict(value)  # type: ignore[arg-type]
+    return any(str(key) != str(item) for key, item in mapping.items())
 
 
 def _equivalent_boundary_pins_match(
