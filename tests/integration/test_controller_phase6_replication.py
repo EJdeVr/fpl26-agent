@@ -8,7 +8,11 @@ from pathlib import Path
 from typing import Any
 
 from fpl26_agent.config import PathConfig, load_config, repo_root
-from fpl26_agent.controller import ITERATION_BOUND, run_control_loop
+from fpl26_agent.controller import (
+    CLUSTERED_REPLICATION_PLANNING_FAILED,
+    ITERATION_BOUND,
+    run_control_loop,
+)
 from fpl26_agent.metrics.contest_clock import ContestClockMetrics, ContestCriticalPath
 from fpl26_agent.metrics.hold_pulse import HoldPulseResult
 from fpl26_agent.metrics.route_status import FastGateResult
@@ -121,6 +125,38 @@ class Phase6ReplicationControllerTests(unittest.TestCase):
         self.assertFalse(scratch.exists())
         self.assertEqual(self.output_dcp.read_text(encoding="utf-8"), "input")
 
+    def test_fast_gate_failure_after_replication_rejects_and_restores_both_engines(self) -> None:
+        session = Phase6FakeSession(
+            contest_metrics=[_metrics(wns=-0.25, fmax=235.294118)],
+            fast_gates=[_fast_gate(), _fast_gate(route_ok=False)],
+        )
+        rw_worker = Phase6FakeRwWorker()
+
+        result = run_control_loop(
+            input_dcp=self.input_dcp,
+            output_dcp=self.output_dcp,
+            contest_clock="clk_fpl26contest",
+            config=self.config,
+            run_id="run-fast-gate",
+            max_iterations=1,
+            vivado_session_factory=lambda: session,
+            rw_worker_factory=lambda: rw_worker,
+            action_catalog=(_replication_entry(ActionId.REPLICATE_CLUSTERED_SMALL.value),),
+            current_phase=6,
+        )
+
+        candidate = result.candidate_results[0]
+        working = (WORK / "scratch" / "working_best_0.dcp").resolve()
+        scratch = (WORK / "scratch" / "scratch_1.dcp").resolve()
+        self.assertEqual(candidate.outcome, CandidateOutcome.REJECTED)
+        self.assertEqual(candidate.rejection_reason, "route_not_clean")
+        self.assertFalse(list(result.equivalence_artifact_dir.glob("*.equivalence.json")))
+        self.assertEqual(session.opened, [working, scratch, working])
+        self.assertEqual(rw_worker.reloaded, [working, working])
+        self.assertFalse(scratch.exists())
+        self.assertFalse(candidate.promoted)
+        self.assertEqual(self.output_dcp.read_text(encoding="utf-8"), "input")
+
     def test_invalid_replication_certificate_blocks_timing_gain(self) -> None:
         session = Phase6FakeSession(
             contest_metrics=[
@@ -156,6 +192,146 @@ class Phase6ReplicationControllerTests(unittest.TestCase):
             "p6_clustered_replication_invalid",
         )
         self.assertEqual(self.output_dcp.read_text(encoding="utf-8"), "input")
+
+    def test_planning_error_response_records_rejected_result_without_dirty_cleanup(self) -> None:
+        session = Phase6FakeSession(
+            contest_metrics=[_metrics(wns=-0.25, fmax=235.294118)],
+        )
+        rw_worker = Phase6FakeRwWorker(
+            plan_behaviors=[
+                {
+                    "status": "error",
+                    "rejection_reason": "rapidwright_checkpoint_identity_mismatch",
+                }
+            ],
+        )
+
+        result = run_control_loop(
+            input_dcp=self.input_dcp,
+            output_dcp=self.output_dcp,
+            contest_clock="clk_fpl26contest",
+            config=self.config,
+            run_id="run-planning-error",
+            max_iterations=1,
+            vivado_session_factory=lambda: session,
+            rw_worker_factory=lambda: rw_worker,
+            action_catalog=(_replication_entry(ActionId.REPLICATE_CLUSTERED_SMALL.value),),
+            current_phase=6,
+        )
+
+        candidate = result.candidate_results[0]
+        working = (WORK / "scratch" / "working_best_0.dcp").resolve()
+        scratch = (WORK / "scratch" / "scratch_1.dcp").resolve()
+        self.assertEqual(candidate.outcome, CandidateOutcome.REJECTED)
+        self.assertEqual(
+            candidate.rejection_reason,
+            "rapidwright_checkpoint_identity_mismatch",
+        )
+        self.assertIsNone(candidate.scratch_dcp)
+        self.assertIsNone(candidate.rollback_source)
+        self.assertFalse(result.replication_certificate_artifact_paths)
+        self.assertFalse(list(result.equivalence_artifact_dir.glob("*.equivalence.json")))
+        self.assertEqual(session.opened, [working])
+        self.assertEqual(session.route_runs, [])
+        self.assertEqual(rw_worker.reloaded, [working])
+        self.assertEqual(len(rw_worker.plan_requests), 1)
+        self.assertEqual(rw_worker.apply_requests, [])
+        self.assertFalse(scratch.exists())
+        self.assertEqual(self.output_dcp.read_text(encoding="utf-8"), "input")
+        self.assertEqual(len(list(result.run_artifact_dir.glob("*.candidate.json"))), 1)
+        self.assertTrue((result.run_artifact_dir / "regressions.jsonl").exists())
+
+    def test_planning_exception_records_stable_rejected_result_without_dirty_cleanup(self) -> None:
+        session = Phase6FakeSession(
+            contest_metrics=[_metrics(wns=-0.25, fmax=235.294118)],
+        )
+        rw_worker = Phase6FakeRwWorker(
+            plan_behaviors=[RuntimeError("worker planning exploded")],
+        )
+
+        result = run_control_loop(
+            input_dcp=self.input_dcp,
+            output_dcp=self.output_dcp,
+            contest_clock="clk_fpl26contest",
+            config=self.config,
+            run_id="run-planning-exception",
+            max_iterations=1,
+            vivado_session_factory=lambda: session,
+            rw_worker_factory=lambda: rw_worker,
+            action_catalog=(_replication_entry(ActionId.REPLICATE_CLUSTERED_SMALL.value),),
+            current_phase=6,
+        )
+
+        candidate = result.candidate_results[0]
+        working = (WORK / "scratch" / "working_best_0.dcp").resolve()
+        scratch = (WORK / "scratch" / "scratch_1.dcp").resolve()
+        self.assertEqual(candidate.outcome, CandidateOutcome.REJECTED)
+        self.assertEqual(
+            candidate.rejection_reason,
+            CLUSTERED_REPLICATION_PLANNING_FAILED,
+        )
+        self.assertIsNone(candidate.scratch_dcp)
+        self.assertIsNone(candidate.rollback_source)
+        self.assertEqual(session.opened, [working])
+        self.assertEqual(rw_worker.reloaded, [working])
+        self.assertEqual(rw_worker.apply_requests, [])
+        self.assertFalse(scratch.exists())
+
+    def test_failed_planning_key_does_not_block_different_replication_action(self) -> None:
+        session = Phase6FakeSession(
+            contest_metrics=[
+                _metrics(wns=-0.25, fmax=235.294118),
+                _metrics(wns=-0.25, fmax=235.294118),
+            ],
+        )
+        rw_worker = Phase6FakeRwWorker(
+            plan_behaviors=[
+                {
+                    "status": "error",
+                    "rejection_reason": "rapidwright_checkpoint_identity_mismatch",
+                }
+            ],
+        )
+
+        result = run_control_loop(
+            input_dcp=self.input_dcp,
+            output_dcp=self.output_dcp,
+            contest_clock="clk_fpl26contest",
+            config=self.config,
+            run_id="run-planning-then-medium",
+            max_iterations=2,
+            vivado_session_factory=lambda: session,
+            rw_worker_factory=lambda: rw_worker,
+            action_catalog=(
+                _replication_entry(ActionId.REPLICATE_CLUSTERED_SMALL.value),
+                _replication_entry(ActionId.REPLICATE_CLUSTERED_MEDIUM.value),
+            ),
+            current_phase=6,
+        )
+
+        self.assertEqual(
+            [candidate.action_id for candidate in result.candidate_results],
+            [
+                ActionId.REPLICATE_CLUSTERED_SMALL.value,
+                ActionId.REPLICATE_CLUSTERED_MEDIUM.value,
+            ],
+        )
+        self.assertEqual(
+            result.candidate_results[0].rejection_reason,
+            "rapidwright_checkpoint_identity_mismatch",
+        )
+        self.assertEqual(result.candidate_results[1].rejection_reason, "no_contest_fmax_gain")
+        self.assertEqual(
+            [request["action_id"] for request in rw_worker.plan_requests],
+            [
+                ActionId.REPLICATE_CLUSTERED_SMALL.value,
+                ActionId.REPLICATE_CLUSTERED_MEDIUM.value,
+            ],
+        )
+        self.assertEqual(
+            [request["action_id"] for request in rw_worker.apply_requests],
+            [ActionId.REPLICATE_CLUSTERED_MEDIUM.value],
+        )
 
     def test_worker_apply_failure_restores_both_engines_without_candidate_record(self) -> None:
         session = Phase6FakeSession(
@@ -302,11 +478,13 @@ class Phase6FakeRwWorker:
         invalid_certificate: bool = False,
         fail_reload_after: int | None = None,
         plan_object_names: list[str] | None = None,
+        plan_behaviors: list[object] | None = None,
     ) -> None:
         self.apply_error = apply_error
         self.invalid_certificate = invalid_certificate
         self.fail_reload_after = fail_reload_after
         self.plan_object_names = list(plan_object_names or ["top/src_ff"])
+        self.plan_behaviors = list(plan_behaviors or [])
         self.plan_index = 0
         self.reloaded: list[Path] = []
         self.reload_attempts = 0
@@ -342,6 +520,13 @@ class Phase6FakeRwWorker:
 
     def plan_clustered_replication(self, **kwargs):
         self.plan_requests.append(kwargs)
+        if self.plan_behaviors:
+            behavior = self.plan_behaviors.pop(0)
+            if isinstance(behavior, Exception):
+                raise behavior
+            if isinstance(behavior, dict):
+                return _Response(behavior)
+            raise TypeError(f"Unsupported plan behavior: {behavior!r}")
         object_name = self.plan_object_names[min(self.plan_index, len(self.plan_object_names) - 1)]
         self.plan_index += 1
         plan = _replication_plan(

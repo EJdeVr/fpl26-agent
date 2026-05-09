@@ -17,6 +17,7 @@ from fpl26_agent.policy.rules import (
     FEATURE_NOT_RELEVANT,
     IMPLEMENTATION_NOT_AVAILABLE,
     P4_SCAFFOLD_RESERVED,
+    PHASE_NOT_AVAILABLE,
     PLACEHOLDER_ALREADY_FAILED,
     admit_actions,
 )
@@ -222,6 +223,39 @@ class PolicyActionTests(unittest.TestCase):
 
         self.assertFalse(future_action.executable)
         self.assertEqual(future_action.block_reason, IMPLEMENTATION_NOT_AVAILABLE)
+
+    def test_all_non_p6_future_actions_remain_blocked_at_phase6(self) -> None:
+        admissions = admit_actions(
+            snapshot=_snapshot(
+                pathology_guess=Pathology.BLOCK_ENDPOINT,
+                max_detour_ratio=4.0,
+                mean_detour_ratio_top10=3.0,
+                path_spread_tiles_mean=250.0,
+                block_endpoint_mix={"dsp": 0.8, "bram": 0.7, "uram": 0.6},
+                wns=-0.01,
+                hold_margin_min_ns=0.2,
+            ),
+            thresholds=self.config.policy,
+            catalog=build_action_catalog(),
+            current_phase=6,
+        )
+        by_id = {admission.action_id: admission for admission in admissions}
+        expected_block_reasons = {
+            ActionId.MOVE_DETOUR_GUIDED.value: f"{PHASE_NOT_AVAILABLE}:P7",
+            ActionId.MOVE_DETOUR_GUIDED_FENCE_AWARE.value: f"{PHASE_NOT_AVAILABLE}:P7",
+            ActionId.BLOCKREG_DSP.value: f"{PHASE_NOT_AVAILABLE}:P10",
+            ActionId.BLOCKREG_BRAM.value: f"{PHASE_NOT_AVAILABLE}:P10",
+            ActionId.BLOCKREG_URAM.value: f"{PHASE_NOT_AVAILABLE}:P10",
+            ActionId.PBLOCK_LOCAL_REPACK.value: f"{PHASE_NOT_AVAILABLE}:P10",
+            ActionId.TIGHTEN_CLOCK_BOOTSTRAP.value: f"{PHASE_NOT_AVAILABLE}:P10",
+            ActionId.CLOCKOPT_ONCE.value: CLOCKOPT_BLOCKED_UNTIL_P10,
+        }
+
+        for action, expected_reason in expected_block_reasons.items():
+            with self.subTest(action=action):
+                self.assertFalse(by_id[action].executable)
+                self.assertEqual(by_id[action].block_reason, expected_reason)
+                self.assertNotIn("feature_not_relevant", by_id[action].block_reason)
 
     def test_p6_replication_actions_are_executable_when_feature_relevant(self) -> None:
         admissions = admit_actions(

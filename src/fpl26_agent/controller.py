@@ -42,7 +42,13 @@ from fpl26_agent.recipes.selective_reroute import (
 from fpl26_agent.resources import ResourcePlan, resolve_resource_plan
 from fpl26_agent.sessions.rw_worker_client import RwWorkerClient
 from fpl26_agent.sessions.vivado_session import VivadoSession
-from fpl26_agent.types import CandidateResult, EquivalenceMode, FeatureSnapshot
+from fpl26_agent.types import (
+    CandidateOutcome,
+    CandidateResult,
+    EquivalenceMode,
+    EquivalenceOutcome,
+    FeatureSnapshot,
+)
 from fpl26_agent.validation.checkpoint_lifecycle import (
     CandidateOutputSource,
     CheckpointLifecycle,
@@ -66,6 +72,7 @@ from fpl26_agent.validation.promotion_gate import (
 NO_EXECUTABLE_ACTION = "no_executable_action"
 ITERATION_BOUND = "iteration_bound"
 UNSUPPORTED_EXECUTABLE_ACTION = "unsupported_executable_action"
+CLUSTERED_REPLICATION_PLANNING_FAILED = "clustered_replication_planning_failed"
 
 
 @dataclass(frozen=True)
@@ -119,6 +126,8 @@ class PlannedControlAction:
     attempt_key: str
     critical_paths: tuple[object, ...] = ()
     replication_plan: Mapping[str, Any] | None = None
+    planning_failure_reason: str | None = None
+    planning_failure_action_params: Mapping[str, Any] | None = None
 
     @property
     def action_id(self) -> str:
@@ -391,6 +400,7 @@ def run_control_loop(
             )
             current_snapshot = baseline.feature_snapshot
             current_best_metrics = baseline.contest_metrics
+            current_best_fast_gate = baseline.fast_gate
             official_fingerprint_cache = OfficialLogicalFingerprintCache()
             physopt_recipe = PhysoptPortfolioRecipe()
             selective_reroute_recipe = SelectiveRerouteRecipe()
@@ -439,6 +449,28 @@ def run_control_loop(
                     )
 
                 candidate_id = _candidate_id(iteration, selected.action_id)
+                if selected.planning_failure_reason is not None:
+                    planning_failure = _planning_failure_candidate_result(
+                        candidate_id=candidate_id,
+                        iteration=iteration,
+                        action_id=selected.action_id,
+                        action_params=selected.planning_failure_action_params
+                        or ranked_action.admission.entry.params,
+                        checkpoint_path=Path(
+                            lifecycle.feature_checkpoint_identity().path
+                        ),
+                        official_output=manager.official_output,
+                        contest_metrics=current_best_metrics,
+                        fast_gate=current_best_fast_gate,
+                        equivalence_mode=ranked_action.admission.entry.required_equivalence_mode,
+                        rejection_reason=selected.planning_failure_reason,
+                    )
+                    store.write_candidate(planning_failure)
+                    regression_log.append_candidate(planning_failure)
+                    candidate_results.append(planning_failure)
+                    failed_attempt_keys.add(selected.attempt_key)
+                    continue
+
                 scratch_path = manager.scratch_path(iteration).resolve()
                 scratch_path.parent.mkdir(parents=True, exist_ok=True)
                 recipe = (
@@ -631,7 +663,7 @@ def run_control_loop(
                 candidate_results.append(result)
                 if result.promoted:
                     current_best_metrics = result.contest_after
-                    current_snapshot = _measure_loaded_best(
+                    measured_best = _measure_loaded_best(
                         manager=manager,
                         initialization=initialization,
                         input_dcp=input_dcp,
@@ -640,7 +672,9 @@ def run_control_loop(
                         session=session,
                         rw_worker=rw_worker,
                         checkpoint_identity=lifecycle.feature_checkpoint_identity(),
-                    ).feature_snapshot
+                    )
+                    current_snapshot = measured_best.feature_snapshot
+                    current_best_fast_gate = measured_best.fast_gate
                 else:
                     failed_attempt_keys.add(selected.attempt_key)
 
@@ -655,6 +689,44 @@ def run_control_loop(
         stop_reason=stop_reason,
         recipe_provenance_artifact_paths=tuple(recipe_provenance_paths),
         replication_certificate_artifact_paths=tuple(replication_certificate_paths),
+    )
+
+
+def _planning_failure_candidate_result(
+    *,
+    candidate_id: str,
+    iteration: int,
+    action_id: str,
+    action_params: Mapping[str, Any],
+    checkpoint_path: Path,
+    official_output: Path,
+    contest_metrics: ContestClockMetrics,
+    fast_gate: FastGateResult,
+    equivalence_mode: EquivalenceMode,
+    rejection_reason: str,
+) -> CandidateResult:
+    return CandidateResult(
+        candidate_id=candidate_id,
+        iteration=iteration,
+        action_id=action_id,
+        action_params=dict(action_params),
+        checkpoint_path=checkpoint_path,
+        scratch_dcp=None,
+        official_output=official_output,
+        contest_before=contest_metrics,
+        contest_after=contest_metrics,
+        delta_fmax_mhz=0.0,
+        delta_wns_ns=0.0,
+        fast_gate=fast_gate,
+        outcome=CandidateOutcome.REJECTED,
+        promoted=False,
+        rejection_reason=rejection_reason,
+        rollback_source=None,
+        equivalence_required=equivalence_mode != EquivalenceMode.NOT_RUN,
+        equivalence_mode=equivalence_mode,
+        equivalence_ok=None,
+        equivalence_outcome=EquivalenceOutcome.NOT_RUN,
+        equivalence_artifact_path=None,
     )
 
 
@@ -881,17 +953,33 @@ def _select_next_untried_action(
             plan_result = _worker_response_result(plan_response)
             plan = plan_result.get("replication_plan")
             if plan_result.get("status") != "ok" or not isinstance(plan, Mapping):
-                raise RuntimeError(
-                    str(
-                        plan_result.get("rejection_reason")
-                        or plan_result.get("failure_reason_code")
-                        or "clustered_replication_planning_failed"
-                    )
+                return PlannedControlAction(
+                    ranked_action=action,
+                    attempt_key=planning_failure_attempt_key,
+                    critical_paths=critical_paths,
+                    planning_failure_reason=_clustered_replication_planning_failure_reason(
+                        plan_result
+                    ),
+                    planning_failure_action_params=action_params,
                 )
-            scope_digest = str(plan["scope_digest"])
+            scope_digest_value = plan.get("scope_digest")
+            if not scope_digest_value:
+                return PlannedControlAction(
+                    ranked_action=action,
+                    attempt_key=planning_failure_attempt_key,
+                    critical_paths=critical_paths,
+                    planning_failure_reason=CLUSTERED_REPLICATION_PLANNING_FAILED,
+                    planning_failure_action_params=action_params,
+                )
+            scope_digest = str(scope_digest_value)
         except Exception:
-            failed_attempt_keys.add(planning_failure_attempt_key)
-            continue
+            return PlannedControlAction(
+                ranked_action=action,
+                attempt_key=planning_failure_attempt_key,
+                critical_paths=critical_paths,
+                planning_failure_reason=CLUSTERED_REPLICATION_PLANNING_FAILED,
+                planning_failure_action_params=action_params,
+            )
         attempt_key = _recipe_attempt_key(
             action_id=action.action_id,
             action_params=action_params,
@@ -924,6 +1012,17 @@ def _worker_response_result(response: object) -> Mapping[str, Any]:
         return response
     result = getattr(response, "result", None)
     return result if isinstance(result, Mapping) else {}
+
+
+def _clustered_replication_planning_failure_reason(
+    plan_result: Mapping[str, Any],
+) -> str:
+    reason = (
+        plan_result.get("rejection_reason")
+        or plan_result.get("failure_reason_code")
+        or CLUSTERED_REPLICATION_PLANNING_FAILED
+    )
+    return str(reason)
 
 
 def _replication_planning_failure_scope_digest(

@@ -1,6 +1,7 @@
 # P6 seam 6 controller integration
 
 Date: 2026-05-09
+Updated: 2026-05-09 review fixes
 
 ## Scope completed
 - Replaced the active P5-specific recipe loop with a general `controller.run_control_loop(...)` that runs implemented lifecycle-backed recipe actions for the requested phase.
@@ -10,6 +11,9 @@ Date: 2026-05-09
 - Preserved the P5.5 lifecycle contract for P6: replication uses the hybrid dirty/stale lifecycle path, records the repaired Vivado-current candidate, restores both engines after rejection or failed mutation, and promotes only through lifecycle/manager primitives.
 - For P6 certificate validation, the promotion gate receives the lifecycle source checkpoint path as the current-best checkpoint because the certificate proves the worker-mutated `working_best_*.dcp` source identity; durable official output is still updated only by lifecycle promotion.
 - Added controller integration coverage proving promotion, no-gain rejection, invalid-certificate rejection, worker apply failure restore, cleanup-failure raising, and same-run failed-scope suppression without blocking a different replication scope.
+- Review fix: clustered-replication planning failures now create auditable rejected candidate/regression records before scratch creation or lifecycle dirty marking. Worker non-OK planning responses keep their rejection reason, planning exceptions use `clustered_replication_planning_failed`, and clean engines are not reloaded.
+- Review fix: added fake-controller coverage for post-apply/post-repair fast-gate rejection restoring both dirty engines before another action can run.
+- Review fix: strengthened phase-6 policy coverage so P7 movement actions, P10 block-register/pblock/tightened-clock actions, and `clockopt.once` remain blocked at phase 6 with the expected phase or specialist gate reasons.
 - Refreshed repo memory for controller, policy, clustered-replication, dependency, ownership, interface, and test surfaces.
 
 ## Files changed
@@ -33,9 +37,16 @@ Date: 2026-05-09
 - `python -m pytest -p no:cacheprovider tests\integration -q` -> `49 passed, 10 skipped, 17 subtests passed`
 - Post-review focused rerun: `python -m pytest -p no:cacheprovider tests\integration\test_controller_phase6_replication.py tests\integration\test_controller_phase5_physopt.py -q` -> `18 passed, 2 subtests passed`
 - Post-review focused policy rerun: `python -m pytest -p no:cacheprovider tests\unit\test_policy_actions.py -q` -> `15 passed, 25 subtests passed`
+- Review Issue 1 planning slice: `python -m pytest -p no:cacheprovider tests/integration/test_controller_phase6_replication.py -k "planning" -q` -> `3 passed, 6 deselected`
+- Review Issue 2 fast-gate slice: `python -m pytest -p no:cacheprovider tests/integration/test_controller_phase6_replication.py -k "fast_gate" -q` -> `1 passed, 9 deselected`
+- Review Issue 3 policy suite: `python -m pytest -p no:cacheprovider tests/unit/test_policy_actions.py -q` -> `16 passed, 33 subtests passed`
+- Review focused seam-6/P5 regression: `python -m pytest -p no:cacheprovider tests/integration/test_controller_phase6_replication.py tests/integration/test_controller_phase5_physopt.py tests/unit/test_policy_actions.py -q` -> `38 passed, 35 subtests passed`
+- Review broader discovery: `python -m pytest -p no:cacheprovider tests/unit tests/golden tests/integration -q` -> `492 passed, 10 skipped, 156 subtests passed`
+- Review Python compile: `python -m py_compile src\fpl26_agent\controller.py` -> passed
 
 ## Notes for the next seam
 - No real Vivado topology-changing smoke is claimed here; integration discovery still skips the opt-in real-tool smokes unless their environment variables are supplied.
 - The controller deliberately preplans replication before mutation so the no-repeat key is known before any tool state becomes dirty.
+- Planning failure evidence is distinct from genuine `no_executable_action`: it records a rejected candidate and suppresses only the matching planning-failure attempt key.
 - `ClusteredReplicationRecipe.execute_direct(...)` still owns direct-harness cleanup. `execute_planned(..., cleanup_on_failure=False)` is the controller-facing path, where lifecycle owns restore/promotion.
 - Later controller work should extend `run_control_loop(...)` with new action families instead of adding new active phase-specific loops.
