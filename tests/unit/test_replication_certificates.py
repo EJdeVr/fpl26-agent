@@ -467,6 +467,7 @@ class ReplicationCertificateValidationTests(unittest.TestCase):
             self.after,
             replication_type="short_cone_replication_v1",
         )
+        self._detach_changed_object_lists(certificate)
         proof = certificate["variant_proof"]["short_cone_clone"]
         proof["cone_boundary_inputs"].append("top/cone_mid/C")
         proof["boundary_input_nets"]["top/cone_mid/C"] = "top/cone_extra_c"
@@ -529,7 +530,7 @@ class ReplicationCertificateValidationTests(unittest.TestCase):
         result = self._validate(missing_physical)
 
         self.assertFalse(result.ok)
-        self.assertIn("changed physical_cells", result.detail)
+        self.assertIn("logical_cells and physical_cells must match", result.detail)
 
         missing_placement = replication_certificate(
             self.before,
@@ -658,6 +659,91 @@ class ReplicationCertificateValidationTests(unittest.TestCase):
         self.assertFalse(result.ok)
         self.assertIn("boundary input nets are missing from Vivado repair scope", result.detail)
 
+    def test_changed_logical_and_physical_objects_must_match_for_p6_counts(self) -> None:
+        missing_logical_boundary_net = replication_certificate(
+            self.before,
+            self.after,
+            replication_type="short_cone_replication_v1",
+        )
+        self._detach_changed_object_lists(missing_logical_boundary_net)
+        missing_logical_boundary_net["changed_objects"]["logical_nets"] = [
+            net
+            for net in missing_logical_boundary_net["changed_objects"]["logical_nets"]
+            if net != "top/cone_mid_b"
+        ]
+        missing_logical_boundary_net["selected_actual_values"]["changed_net_count"] = len(
+            missing_logical_boundary_net["changed_objects"]["logical_nets"]
+        )
+        refresh_digest(missing_logical_boundary_net)
+
+        result = self._validate(missing_logical_boundary_net)
+
+        self.assertFalse(result.ok)
+        self.assertIn("logical_nets and physical_nets must match", result.detail)
+
+        missing_logical_internal_net = replication_certificate(
+            self.before,
+            self.after,
+            replication_type="short_cone_replication_v1",
+        )
+        self._detach_changed_object_lists(missing_logical_internal_net)
+        missing_logical_internal_net["changed_objects"]["logical_nets"] = [
+            net
+            for net in missing_logical_internal_net["changed_objects"]["logical_nets"]
+            if net != "top/cone_mid_rep0/cone_internal_0"
+        ]
+        missing_logical_internal_net["selected_actual_values"]["changed_net_count"] = len(
+            missing_logical_internal_net["changed_objects"]["logical_nets"]
+        )
+        refresh_digest(missing_logical_internal_net)
+
+        result = self._validate(missing_logical_internal_net)
+
+        self.assertFalse(result.ok)
+        self.assertIn("logical_nets and physical_nets must match", result.detail)
+
+        hidden_physical_net = replication_certificate(
+            self.before,
+            self.after,
+            replication_type="short_cone_replication_v1",
+        )
+        self._detach_changed_object_lists(hidden_physical_net)
+        hidden_physical_net["changed_objects"]["physical_nets"].append("top/hidden_extra_net")
+        hidden_physical_net["vivado_repair_scope"]["net_names"].append("top/hidden_extra_net")
+        hidden_physical_net["selected_actual_values"]["changed_net_count"] = len(
+            hidden_physical_net["changed_objects"]["logical_nets"]
+        )
+        hidden_physical_net["selected_planner_caps"]["max_changed_nets"] = len(
+            hidden_physical_net["changed_objects"]["logical_nets"]
+        )
+        refresh_digest(hidden_physical_net)
+
+        result = self._validate(hidden_physical_net)
+
+        self.assertFalse(result.ok)
+        self.assertIn("logical_nets and physical_nets must match", result.detail)
+
+        hidden_physical_cell = replication_certificate(
+            self.before,
+            self.after,
+            replication_type="short_cone_replication_v1",
+        )
+        self._detach_changed_object_lists(hidden_physical_cell)
+        hidden_physical_cell["changed_objects"]["physical_cells"].append("top/hidden_extra_cell")
+        hidden_physical_cell["vivado_repair_scope"]["cell_names"].append("top/hidden_extra_cell")
+        hidden_physical_cell["selected_actual_values"]["changed_cell_count"] = len(
+            hidden_physical_cell["changed_objects"]["logical_cells"]
+        )
+        hidden_physical_cell["selected_planner_caps"]["max_changed_cells"] = len(
+            hidden_physical_cell["changed_objects"]["logical_cells"]
+        )
+        refresh_digest(hidden_physical_cell)
+
+        result = self._validate(hidden_physical_cell)
+
+        self.assertFalse(result.ok)
+        self.assertIn("logical_cells and physical_cells must match", result.detail)
+
     def test_short_cone_internal_replica_nets_must_be_changed_and_repaired(self) -> None:
         internal_net = "top/cone_mid_rep0/cone_internal_0"
         missing_changed_net = replication_certificate(
@@ -711,6 +797,31 @@ class ReplicationCertificateValidationTests(unittest.TestCase):
 
         self.assertFalse(result.ok)
         self.assertIn("internal replica nets must be distinct", result.detail)
+
+    def test_short_cone_internal_replica_nets_must_not_alias_original_source_or_boundary_nets(self) -> None:
+        cases = {
+            "boundary-net": "top/cone_mid_b",
+            "source-fanout-net": "top/cone_root/fanout_net",
+            "original-internal-net": "top/cone_mid_net",
+        }
+        for name, alias_net in cases.items():
+            with self.subTest(name=name):
+                certificate = replication_certificate(
+                    self.before,
+                    self.after,
+                    replication_type="short_cone_replication_v1",
+                )
+                certificate["variant_proof"]["short_cone_clone"]["internal_net_mapping"][
+                    "top/cone_mid_net"
+                ] = alias_net
+                if alias_net == "top/cone_mid_net":
+                    self._add_changed_net_to_evidence(certificate, alias_net)
+                refresh_digest(certificate)
+
+                result = self._validate(certificate)
+
+                self.assertFalse(result.ok)
+                self.assertIn("original cone/source/boundary nets", result.detail)
 
     def test_short_cone_certificate_requires_lut_property_preservation(self) -> None:
         certificate = replication_certificate(
@@ -906,3 +1017,25 @@ class ReplicationCertificateValidationTests(unittest.TestCase):
         path = self.root / "certificate.json"
         path.write_text(json.dumps(certificate), encoding="utf-8")
         return path
+
+    def _detach_changed_object_lists(self, certificate: dict) -> None:
+        changed_objects = certificate["changed_objects"]
+        for key in ("logical_cells", "physical_cells", "logical_nets", "physical_nets"):
+            changed_objects[key] = list(changed_objects[key])
+        repair_scope = certificate["vivado_repair_scope"]
+        for key in ("net_names", "cell_names", "pin_names"):
+            repair_scope[key] = list(repair_scope[key])
+
+    def _add_changed_net_to_evidence(self, certificate: dict, net_name: str) -> None:
+        self._detach_changed_object_lists(certificate)
+        for key in ("logical_nets", "physical_nets"):
+            if net_name not in certificate["changed_objects"][key]:
+                certificate["changed_objects"][key].append(net_name)
+        if net_name not in certificate["vivado_repair_scope"]["net_names"]:
+            certificate["vivado_repair_scope"]["net_names"].append(net_name)
+        changed_net_count = len(set(certificate["changed_objects"]["logical_nets"]))
+        certificate["selected_actual_values"]["changed_net_count"] = changed_net_count
+        certificate["selected_planner_caps"]["max_changed_nets"] = max(
+            int(certificate["selected_planner_caps"]["max_changed_nets"]),
+            changed_net_count,
+        )

@@ -430,17 +430,55 @@ def _validate_common_p6_certificate(
             "changed_net_count exceeds max_changed_nets",
         )
     if isinstance(actual, Mapping) and isinstance(changed_objects, Mapping):
+        logical_cells = _string_list(changed_objects.get("logical_cells"))
+        physical_cells = _string_list(changed_objects.get("physical_cells"))
+        logical_nets = _string_list(changed_objects.get("logical_nets"))
+        physical_nets = _string_list(changed_objects.get("physical_nets"))
+        logical_cell_set = set(logical_cells)
+        physical_cell_set = set(physical_cells)
+        logical_net_set = set(logical_nets)
+        physical_net_set = set(physical_nets)
+        _expect(
+            len(logical_cells) == len(logical_cell_set),
+            errors,
+            "changed logical_cells contains duplicate entries",
+        )
+        _expect(
+            len(physical_cells) == len(physical_cell_set),
+            errors,
+            "changed physical_cells contains duplicate entries",
+        )
+        _expect(
+            len(logical_nets) == len(logical_net_set),
+            errors,
+            "changed logical_nets contains duplicate entries",
+        )
+        _expect(
+            len(physical_nets) == len(physical_net_set),
+            errors,
+            "changed physical_nets contains duplicate entries",
+        )
+        _expect(
+            logical_cell_set == physical_cell_set,
+            errors,
+            "changed logical_cells and physical_cells must match",
+        )
+        _expect(
+            logical_net_set == physical_net_set,
+            errors,
+            "changed logical_nets and physical_nets must match",
+        )
         _expect(
             _int(actual.get("changed_cell_count"))
-            == len(_string_list(changed_objects.get("logical_cells"))),
+            == len(logical_cell_set),
             errors,
-            "changed_cell_count does not match changed logical cells",
+            "changed_cell_count does not match changed cells",
         )
         _expect(
             _int(actual.get("changed_net_count"))
-            == len(_string_list(changed_objects.get("logical_nets"))),
+            == len(logical_net_set),
             errors,
-            "changed_net_count does not match changed logical nets",
+            "changed_net_count does not match changed nets",
         )
 
     selected_replica_count = _int(actual.get("selected_replica_count")) if isinstance(actual, Mapping) else -1
@@ -897,12 +935,11 @@ def _validate_replication_variant_proof(payload: Mapping[str, Any]) -> list[str]
                 for key, value in internal_net_mapping.items()
                 if isinstance(key, str) and isinstance(value, str) and value
             }
-            if edge_nets:
-                _expect(
-                    edge_nets <= set(internal_map),
-                    errors,
-                    "short-cone internal_net_mapping does not cover internal edges",
-                )
+            _expect(
+                set(internal_map) == edge_nets,
+                errors,
+                "short-cone internal_net_mapping must exactly cover internal edges",
+            )
             _expect(
                 len(set(internal_map.values())) == len(internal_map.values()),
                 errors,
@@ -991,6 +1028,18 @@ def _validate_replication_variant_proof(payload: Mapping[str, Any]) -> list[str]
         boundary_net_names = _nets_for_boundary_inputs(
             payload.get("preserved_boundary_pins"),
             boundary_inputs,
+        )
+        source_net_name = (
+            source_object.get("source_net") if isinstance(source_object, Mapping) else None
+        )
+        forbidden_internal_alias_nets = set(cone_nets) | set(boundary_net_map.values())
+        forbidden_internal_alias_nets |= boundary_net_names
+        if isinstance(source_net_name, str) and source_net_name:
+            forbidden_internal_alias_nets.add(source_net_name)
+        _expect(
+            not (internal_replica_nets & forbidden_internal_alias_nets),
+            errors,
+            "short-cone internal replica nets must be distinct from original cone/source/boundary nets",
         )
         _expect(
             boundary_net_names.issubset(changed_net_names),
