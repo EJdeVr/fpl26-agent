@@ -651,6 +651,49 @@ class ClusteredReplicationRecipe:
                 rw_result=plan_result,
             )
 
+        return self.execute_planned(
+            request,
+            replication_plan=plan,
+            certificate_store=certificate_store,
+            cleanup_on_failure=True,
+        )
+
+    def execute_planned(
+        self,
+        request: RecipeExecutionRequest,
+        *,
+        replication_plan: Mapping[str, Any],
+        certificate_store: object | None = None,
+        cleanup_on_failure: bool = True,
+    ) -> ClusteredReplicationExecutionResult:
+        try:
+            normalized = normalize_clustered_replication_params(
+                action_id=request.action_id,
+                params=request.action_params,
+            )
+            source_identity = _required_checkpoint_identity_dict(
+                request.source_checkpoint_identity
+            )
+        except ValueError as exc:
+            return ClusteredReplicationExecutionResult.failed(
+                candidate_dcp_path=request.scratch_checkpoint_path,
+                action_params=clustered_replication_attempt_action_params(
+                    action_id=request.action_id,
+                    params=request.action_params,
+                ),
+                failure_reason_code=str(exc),
+            )
+
+        action_params = normalized.to_action_params()
+        if request.rw_worker is None:
+            return ClusteredReplicationExecutionResult.failed(
+                candidate_dcp_path=request.scratch_checkpoint_path,
+                action_params=action_params,
+                failure_reason_code=RW_REPLICATION_APPLY_FAILED,
+                replication_plan=replication_plan,
+            )
+        plan = dict(replication_plan)
+
         try:
             apply_response = request.rw_worker.apply_clustered_replication(
                 candidate_dcp_path=request.scratch_checkpoint_path,
@@ -664,13 +707,14 @@ class ClusteredReplicationRecipe:
                 preset_ref=request.catalog_entry.preset_ref,
             )
         except Exception:
-            _restore_direct_harness_engines(
-                request=request,
-                source_checkpoint_identity=source_identity,
-                failure_reason_code=RW_REPLICATION_APPLY_FAILED,
-                restore_rw=True,
-                restore_vivado=False,
-            )
+            if cleanup_on_failure:
+                _restore_direct_harness_engines(
+                    request=request,
+                    source_checkpoint_identity=source_identity,
+                    failure_reason_code=RW_REPLICATION_APPLY_FAILED,
+                    restore_rw=True,
+                    restore_vivado=False,
+                )
             return ClusteredReplicationExecutionResult.failed(
                 candidate_dcp_path=request.scratch_checkpoint_path,
                 action_params=action_params,
@@ -692,6 +736,7 @@ class ClusteredReplicationRecipe:
                 replication_plan=plan,
                 rw_result=apply_result,
                 restore_vivado=False,
+                cleanup_on_failure=cleanup_on_failure,
             )
         try:
             validate_clustered_replication_apply_response(
@@ -708,6 +753,7 @@ class ClusteredReplicationRecipe:
                 replication_plan=plan,
                 rw_result=apply_result,
                 restore_vivado=False,
+                cleanup_on_failure=cleanup_on_failure,
             )
 
         repair_scope = apply_result.get("repair_scope")
@@ -721,6 +767,7 @@ class ClusteredReplicationRecipe:
                 replication_plan=plan,
                 rw_result=apply_result,
                 restore_vivado=False,
+                cleanup_on_failure=cleanup_on_failure,
             )
         repair_mode = str(repair_scope.get("mode") or normalized.repair_mode)
         repair_nets = tuple(str(value) for value in repair_scope.get("net_names", ()))
@@ -735,6 +782,7 @@ class ClusteredReplicationRecipe:
                 replication_plan=plan,
                 rw_result=apply_result,
                 restore_vivado=False,
+                cleanup_on_failure=cleanup_on_failure,
             )
 
         candidate_path = Path(str(apply_result["candidate_dcp_path"]))
@@ -750,6 +798,7 @@ class ClusteredReplicationRecipe:
                 replication_plan=plan,
                 rw_result=apply_result,
                 restore_vivado=True,
+                cleanup_on_failure=cleanup_on_failure,
             )
         try:
             request.vivado_session.run_route_repair(
@@ -768,6 +817,7 @@ class ClusteredReplicationRecipe:
                 replication_plan=plan,
                 rw_result=apply_result,
                 restore_vivado=True,
+                cleanup_on_failure=cleanup_on_failure,
             )
         try:
             request.vivado_session.save_checkpoint(candidate_path)
@@ -781,6 +831,7 @@ class ClusteredReplicationRecipe:
                 replication_plan=plan,
                 rw_result=apply_result,
                 restore_vivado=True,
+                cleanup_on_failure=cleanup_on_failure,
             )
 
         try:
@@ -813,6 +864,7 @@ class ClusteredReplicationRecipe:
                 replication_plan=plan,
                 rw_result=apply_result,
                 restore_vivado=True,
+                cleanup_on_failure=cleanup_on_failure,
             )
 
         return ClusteredReplicationExecutionResult.mutated_scratch(
@@ -839,14 +891,16 @@ def _restore_and_fail_after_rw_apply(
     replication_plan: Mapping[str, Any],
     rw_result: Mapping[str, Any],
     restore_vivado: bool,
+    cleanup_on_failure: bool = True,
 ) -> ClusteredReplicationExecutionResult:
-    _restore_direct_harness_engines(
-        request=request,
-        source_checkpoint_identity=source_checkpoint_identity,
-        failure_reason_code=failure_reason_code,
-        restore_rw=True,
-        restore_vivado=restore_vivado,
-    )
+    if cleanup_on_failure:
+        _restore_direct_harness_engines(
+            request=request,
+            source_checkpoint_identity=source_checkpoint_identity,
+            failure_reason_code=failure_reason_code,
+            restore_rw=True,
+            restore_vivado=restore_vivado,
+        )
     return ClusteredReplicationExecutionResult.failed(
         candidate_dcp_path=candidate_dcp_path,
         action_params=action_params,

@@ -166,11 +166,18 @@ def _metadata_for(action: ActionId) -> dict[str, Any]:
     if action in {
         ActionId.REPLICATE_CLUSTERED_SMALL,
         ActionId.REPLICATE_CLUSTERED_MEDIUM,
+    }:
+        return _metadata(
+            phase=6,
+            mode=EquivalenceMode.RECIPE_CERTIFICATE,
+            status=ImplementationStatus.IMPLEMENTED,
+        )
+    if action in {
         ActionId.BLOCKREG_DSP,
         ActionId.BLOCKREG_BRAM,
         ActionId.BLOCKREG_URAM,
     }:
-        return _metadata(phase=6 if action.name.startswith("REPLICATE") else 10, mode=EquivalenceMode.RECIPE_CERTIFICATE)
+        return _metadata(phase=10, mode=EquivalenceMode.RECIPE_CERTIFICATE)
     if action in {
         ActionId.MOVE_DETOUR_GUIDED,
         ActionId.MOVE_DETOUR_GUIDED_FENCE_AWARE,

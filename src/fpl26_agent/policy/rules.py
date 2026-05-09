@@ -206,6 +206,8 @@ def _feature_gates_implemented_action(action_id: str) -> bool:
         ActionId.PHYSOPT_EXPLORE.value,
         ActionId.REROUTE_HOT_BRANCH.value,
         ActionId.REROUTE_SHARED_SUBPATH.value,
+        ActionId.REPLICATE_CLUSTERED_SMALL.value,
+        ActionId.REPLICATE_CLUSTERED_MEDIUM.value,
     }
 
 

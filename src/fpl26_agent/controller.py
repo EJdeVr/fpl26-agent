@@ -2,8 +2,10 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass, replace
+import hashlib
+import json
 from pathlib import Path
-from typing import Iterable
+from typing import Any, Iterable, Mapping
 
 from fpl26_agent.config import AgentConfig
 from fpl26_agent.features.snapshot import build_feature_snapshot
@@ -19,6 +21,11 @@ from fpl26_agent.policy.action_catalog import (
 from fpl26_agent.policy.action_ranker import RankedAction, rank_actions, select_best_action
 from fpl26_agent.policy.rules import ActionAdmission, admit_actions
 from fpl26_agent.recipes.base import RecipeExecutionRequest
+from fpl26_agent.recipes.clustered_replication import (
+    ClusteredReplicationRecipe,
+    clustered_replication_attempt_action_params,
+    is_clustered_replication_action,
+)
 from fpl26_agent.recipes.physopt_portfolio import (
     PhysoptPortfolioRecipe,
     is_physopt_action,
@@ -88,6 +95,7 @@ class Phase4LoopResult:
     candidate_results: tuple[CandidateResult, ...]
     stop_reason: str
     recipe_provenance_artifact_paths: tuple[Path, ...] = ()
+    replication_certificate_artifact_paths: tuple[Path, ...] = ()
 
     @property
     def official_output(self) -> Path:
@@ -106,10 +114,11 @@ class Phase4LoopResult:
 
 
 @dataclass(frozen=True)
-class PlannedP5Action:
+class PlannedControlAction:
     ranked_action: RankedAction
     attempt_key: str
     critical_paths: tuple[object, ...] = ()
+    replication_plan: Mapping[str, Any] | None = None
 
     @property
     def action_id(self) -> str:
@@ -311,7 +320,7 @@ def run_phase4_control_loop(
     )
 
 
-def run_phase5_control_loop(
+def run_control_loop(
     *,
     input_dcp: str | Path,
     output_dcp: str | Path,
@@ -323,8 +332,9 @@ def run_phase5_control_loop(
     rw_worker_factory: SessionFactory | None = None,
     candidate_store_factory: Callable[..., CandidateStore] | None = None,
     action_catalog: Iterable[ActionCatalogEntry] | None = None,
+    current_phase: int = 6,
 ) -> Phase4LoopResult:
-    """Run the P5 physopt recipe loop through the P4 promotion stack."""
+    """Run implemented lifecycle-backed recipe actions for the requested phase."""
 
     if max_iterations < 0:
         raise ValueError("max_iterations must be non-negative")
@@ -342,6 +352,7 @@ def run_phase5_control_loop(
 
     candidate_results: list[CandidateResult] = []
     recipe_provenance_paths: list[Path] = []
+    replication_certificate_paths: list[Path] = []
     failed_attempt_keys: set[str] = set()
     last_admissions: tuple[ActionAdmission, ...] = ()
     last_ranked: tuple[RankedAction, ...] = ()
@@ -383,6 +394,7 @@ def run_phase5_control_loop(
             official_fingerprint_cache = OfficialLogicalFingerprintCache()
             physopt_recipe = PhysoptPortfolioRecipe()
             selective_reroute_recipe = SelectiveRerouteRecipe()
+            clustered_replication_recipe = ClusteredReplicationRecipe()
 
             for iteration in range(1, max_iterations + 1):
                 lifecycle.assert_ready_for_action(
@@ -395,30 +407,32 @@ def run_phase5_control_loop(
                     snapshot=current_snapshot,
                     thresholds=config.policy,
                     catalog=catalog,
-                    current_phase=5,
+                    current_phase=current_phase,
                 )
                 last_ranked = rank_actions(
                     admissions=last_admissions,
                     snapshot=current_snapshot,
                     thresholds=config.policy,
                 )
-                selected = _select_next_untried_p5_action(
+                selected = _select_next_untried_action(
                     ranked=last_ranked,
                     failed_attempt_keys=failed_attempt_keys,
                     session=session,
+                    rw_worker=rw_worker,
                     contest_clock=contest_clock,
                     critical_path_count=config.feature_extraction.critical_path_count,
                     snapshot=current_snapshot,
                     policy_thresholds=config.policy,
                     source_checkpoint_identity=lifecycle.feature_checkpoint_identity(),
+                    current_phase=current_phase,
                 )
                 if selected is None:
                     stop_reason = NO_EXECUTABLE_ACTION
                     break
                 ranked_action = selected.ranked_action
-                if not (
-                    is_physopt_action(selected.action_id)
-                    or is_selective_reroute_action(selected.action_id)
+                if not _control_loop_supports_action(
+                    selected.action_id,
+                    current_phase=current_phase,
                 ):
                     raise RuntimeError(
                         f"{UNSUPPORTED_EXECUTABLE_ACTION}: {selected.action_id}"
@@ -430,7 +444,11 @@ def run_phase5_control_loop(
                 recipe = (
                     physopt_recipe
                     if is_physopt_action(selected.action_id)
-                    else selective_reroute_recipe
+                    else (
+                        clustered_replication_recipe
+                        if is_clustered_replication_action(selected.action_id)
+                        else selective_reroute_recipe
+                    )
                 )
                 source_checkpoint_identity = lifecycle.feature_checkpoint_identity()
                 if is_selective_reroute_action(selected.action_id):
@@ -490,54 +508,88 @@ def run_phase5_control_loop(
                     contract=contract,
                     reason=selected.action_id,
                 )
-                recipe_result = recipe.execute(
-                    RecipeExecutionRequest(
-                        candidate_id=candidate_id,
-                        iteration=iteration,
-                        catalog_entry=ranked_action.admission.entry,
-                        snapshot=current_snapshot,
-                        scratch_checkpoint_path=scratch_path,
-                        contest_clock=contest_clock,
-                        vivado_session=session,
-                        rw_worker=rw_worker,
-                        critical_paths=selected.critical_paths,
-                        open_checkpoint_before_execution=False,
-                        policy_thresholds=config.policy,
-                        source_checkpoint_identity=source_checkpoint_identity,
-                    )
+                recipe_request = RecipeExecutionRequest(
+                    candidate_id=candidate_id,
+                    iteration=iteration,
+                    catalog_entry=ranked_action.admission.entry,
+                    snapshot=current_snapshot,
+                    scratch_checkpoint_path=scratch_path,
+                    contest_clock=contest_clock,
+                    vivado_session=session,
+                    rw_worker=rw_worker,
+                    critical_paths=selected.critical_paths,
+                    open_checkpoint_before_execution=False,
+                    policy_thresholds=config.policy,
+                    source_checkpoint_identity=source_checkpoint_identity,
                 )
+                if is_clustered_replication_action(selected.action_id):
+                    if selected.replication_plan is None:
+                        raise RuntimeError(
+                            f"{UNSUPPORTED_EXECUTABLE_ACTION}: missing replication plan"
+                        )
+                    recipe_result = clustered_replication_recipe.execute_planned(
+                        recipe_request,
+                        replication_plan=selected.replication_plan,
+                        certificate_store=store,
+                        cleanup_on_failure=False,
+                    )
+                else:
+                    recipe_result = recipe.execute(recipe_request)
                 try:
+                    result_checkpoint_path = _recipe_result_checkpoint_path(recipe_result)
                     if recipe_result.mutated:
                         lifecycle.record_saved_candidate(
                             candidate_id=candidate_id,
-                            candidate_path=recipe_result.scratch_checkpoint_path,
+                            candidate_path=result_checkpoint_path,
                             source_engine=EngineName.VIVADO,
                             output_source=CandidateOutputSource.VIVADO_CURRENT,
                         )
-                    provenance_path = store.write_recipe_provenance(
-                        recipe_result.provenance
-                    )
-                    recipe_result = replace(
-                        recipe_result,
-                        provenance_artifact_path=provenance_path,
-                    )
-                    recipe_provenance_paths.append(provenance_path)
+                    certificate_path = None
+                    if is_clustered_replication_action(selected.action_id):
+                        if recipe_result.mutated:
+                            certificate_path = (
+                                recipe_result.replication_certificate_artifact_path
+                            )
+                            if certificate_path is None:
+                                raise RuntimeError(
+                                    "Clustered replication mutated without "
+                                    "certificate artifact"
+                                )
+                            replication_certificate_paths.append(certificate_path)
+                    else:
+                        provenance_path = store.write_recipe_provenance(
+                            recipe_result.provenance
+                        )
+                        recipe_result = replace(
+                            recipe_result,
+                            provenance_artifact_path=provenance_path,
+                        )
+                        recipe_provenance_paths.append(provenance_path)
+                        certificate_path = provenance_path
                     promotion_request = None
                     if recipe_result.mutated:
                         promotion_request = PromotionGateRequest(
-                            candidate_id=recipe_result.provenance.candidate_id,
+                            candidate_id=candidate_id,
                             iteration=iteration,
                             action_id=ranked_action.action_id,
                             action_params=recipe_result.action_params,
                             equivalence_mode=required_equivalence_mode,
                             contest_clock=contest_clock,
-                            current_best_checkpoint=manager.official_output,
+                            current_best_checkpoint=(
+                                Path(source_checkpoint_identity.path)
+                                if is_clustered_replication_action(selected.action_id)
+                                else manager.official_output
+                            ),
                             current_best_metrics=current_best_metrics,
-                            scratch_checkpoint=recipe_result.scratch_checkpoint_path,
+                            scratch_checkpoint=result_checkpoint_path,
                             equivalence_artifact_dir=store.equivalence_dir,
-                            fast_gate_evidence=recipe_result.fast_gate_evidence,
+                            fast_gate_evidence=getattr(
+                                recipe_result,
+                                "fast_gate_evidence",
+                                None,
+                            ),
                             certificate_path=(
-                                provenance_path
+                                certificate_path
                                 if required_equivalence_mode
                                 == EquivalenceMode.RECIPE_CERTIFICATE
                                 else None
@@ -548,7 +600,7 @@ def run_phase5_control_loop(
                         checkpoint_manager=manager,
                         vivado_session=session,
                         rw_worker=rw_worker,
-                        scratch=recipe_result.scratch_checkpoint_path,
+                        scratch=_recipe_result_checkpoint_path(recipe_result),
                         checkpoint_lifecycle=lifecycle,
                         candidate_id=candidate_id,
                     )
@@ -558,7 +610,7 @@ def run_phase5_control_loop(
                         checkpoint_manager=manager,
                         vivado_session=session,
                         rw_worker=rw_worker,
-                        scratch=recipe_result.scratch_checkpoint_path,
+                        scratch=_recipe_result_checkpoint_path(recipe_result),
                         checkpoint_lifecycle=lifecycle,
                         candidate_id=candidate_id,
                     )
@@ -602,6 +654,7 @@ def run_phase5_control_loop(
         candidate_results=tuple(candidate_results),
         stop_reason=stop_reason,
         recipe_provenance_artifact_paths=tuple(recipe_provenance_paths),
+        replication_certificate_artifact_paths=tuple(replication_certificate_paths),
     )
 
 
@@ -698,17 +751,31 @@ def _ensure_current_best_logical_fingerprint_cache(
     official_fingerprint_cache.store(identity=lookup.identity, fingerprint=fingerprint)
 
 
-def _select_next_untried_p5_action(
+def _control_loop_supports_action(action_id: str, *, current_phase: int) -> bool:
+    if is_physopt_action(action_id) or is_selective_reroute_action(action_id):
+        return current_phase >= 5
+    if is_clustered_replication_action(action_id):
+        return _control_loop_supports_clustered_replication(current_phase)
+    return False
+
+
+def _control_loop_supports_clustered_replication(current_phase: int) -> bool:
+    return current_phase >= 6
+
+
+def _select_next_untried_action(
     *,
     ranked: Iterable[RankedAction],
     failed_attempt_keys: set[str],
     session,
+    rw_worker,
     contest_clock: str,
     critical_path_count: int,
     snapshot: FeatureSnapshot,
     policy_thresholds,
     source_checkpoint_identity,
-) -> PlannedP5Action | None:
+    current_phase: int,
+) -> PlannedControlAction | None:
     critical_paths: tuple[object, ...] | None = None
     for action in ranked:
         if not action.admission.executable:
@@ -733,39 +800,109 @@ def _select_next_untried_p5_action(
                 scope_digest=scope_digest,
             )
             if attempt_key not in failed_attempt_keys:
-                return PlannedP5Action(ranked_action=action, attempt_key=attempt_key)
+                return PlannedControlAction(ranked_action=action, attempt_key=attempt_key)
             continue
-        if not is_selective_reroute_action(action.action_id):
+        if is_selective_reroute_action(action.action_id):
+            if critical_paths is None:
+                critical_paths = tuple(
+                    session.query_contest_critical_paths(
+                        contest_clock,
+                        critical_path_count,
+                    )
+                )
+            scope_digest = selective_reroute_attempt_scope_digest(
+                action_id=action.action_id,
+                params=action.admission.entry.params,
+                estimated_runtime_sec=action.admission.entry.estimated_runtime_sec,
+                preset_ref=action.admission.entry.preset_ref,
+                critical_paths=critical_paths,
+                snapshot=snapshot,
+                policy_thresholds=policy_thresholds,
+                source_checkpoint_identity=source_checkpoint_identity,
+            )
+            action_params = selective_reroute_attempt_action_params(
+                action_id=action.action_id,
+                params=action.admission.entry.params,
+                estimated_runtime_sec=action.admission.entry.estimated_runtime_sec,
+            )
+            attempt_key = _recipe_attempt_key(
+                action_id=action.action_id,
+                action_params=action_params,
+                scope_digest=scope_digest,
+            )
+            if attempt_key not in failed_attempt_keys:
+                return PlannedControlAction(
+                    ranked_action=action,
+                    attempt_key=attempt_key,
+                    critical_paths=critical_paths,
+                )
+            continue
+        if not (
+            _control_loop_supports_clustered_replication(current_phase)
+            and is_clustered_replication_action(action.action_id)
+        ):
             continue
         if critical_paths is None:
             critical_paths = tuple(
                 session.query_contest_critical_paths(contest_clock, critical_path_count)
             )
-        scope_digest = selective_reroute_attempt_scope_digest(
+        action_params = clustered_replication_attempt_action_params(
             action_id=action.action_id,
             params=action.admission.entry.params,
-            estimated_runtime_sec=action.admission.entry.estimated_runtime_sec,
-            preset_ref=action.admission.entry.preset_ref,
-            critical_paths=critical_paths,
-            snapshot=snapshot,
-            policy_thresholds=policy_thresholds,
+        )
+        planning_failure_scope_digest = _replication_planning_failure_scope_digest(
+            action_id=action.action_id,
+            action_params=action_params,
             source_checkpoint_identity=source_checkpoint_identity,
         )
-        action_params = selective_reroute_attempt_action_params(
+        planning_failure_attempt_key = _recipe_attempt_key(
             action_id=action.action_id,
-            params=action.admission.entry.params,
-            estimated_runtime_sec=action.admission.entry.estimated_runtime_sec,
+            action_params=action_params,
+            scope_digest=planning_failure_scope_digest,
         )
+        if planning_failure_attempt_key in failed_attempt_keys:
+            continue
+        try:
+            plan_response = rw_worker.plan_clustered_replication(
+                action_id=action.action_id,
+                action_params=action_params,
+                source_checkpoint_identity=(
+                    source_checkpoint_identity.to_dict()
+                    if hasattr(source_checkpoint_identity, "to_dict")
+                    else source_checkpoint_identity
+                ),
+                contest_critical_paths=tuple(
+                    path
+                    for path in critical_paths
+                    if hasattr(path, "to_dict")
+                ),
+                feature_snapshot=snapshot.to_dict(),
+            )
+            plan_result = _worker_response_result(plan_response)
+            plan = plan_result.get("replication_plan")
+            if plan_result.get("status") != "ok" or not isinstance(plan, Mapping):
+                raise RuntimeError(
+                    str(
+                        plan_result.get("rejection_reason")
+                        or plan_result.get("failure_reason_code")
+                        or "clustered_replication_planning_failed"
+                    )
+                )
+            scope_digest = str(plan["scope_digest"])
+        except Exception:
+            failed_attempt_keys.add(planning_failure_attempt_key)
+            continue
         attempt_key = _recipe_attempt_key(
             action_id=action.action_id,
             action_params=action_params,
             scope_digest=scope_digest,
         )
         if attempt_key not in failed_attempt_keys:
-            return PlannedP5Action(
+            return PlannedControlAction(
                 ranked_action=action,
                 attempt_key=attempt_key,
                 critical_paths=critical_paths,
+                replication_plan=plan,
             )
     return None
 
@@ -780,6 +917,63 @@ def _recipe_attempt_key(
         sorted((str(key), repr(value)) for key, value in dict(action_params).items())
     )
     return repr((action_id, params_items, scope_digest))
+
+
+def _worker_response_result(response: object) -> Mapping[str, Any]:
+    if isinstance(response, Mapping):
+        return response
+    result = getattr(response, "result", None)
+    return result if isinstance(result, Mapping) else {}
+
+
+def _replication_planning_failure_scope_digest(
+    *,
+    action_id: str,
+    action_params: Mapping[str, Any],
+    source_checkpoint_identity: object,
+) -> str:
+    identity = (
+        source_checkpoint_identity.to_dict()
+        if hasattr(source_checkpoint_identity, "to_dict")
+        else source_checkpoint_identity
+    )
+    payload = {
+        "recipe": "clustered_replication",
+        "scope": "planning_failure",
+        "action_id": action_id,
+        "action_params": _json_ready(action_params),
+        "source_checkpoint_identity": _json_ready(identity),
+    }
+    encoded = json.dumps(
+        payload,
+        sort_keys=True,
+        separators=(",", ":"),
+        allow_nan=False,
+    ).encode("utf-8")
+    return "replication-scope-sha256:" + hashlib.sha256(encoded).hexdigest()
+
+
+def _recipe_result_checkpoint_path(recipe_result: object) -> Path:
+    value = getattr(recipe_result, "scratch_checkpoint_path", None)
+    if value is None:
+        value = getattr(recipe_result, "candidate_dcp_path", None)
+    if value is None:
+        raise RuntimeError("Recipe result does not carry a candidate checkpoint path")
+    return Path(value)
+
+
+def _json_ready(value: object) -> object:
+    if isinstance(value, Mapping):
+        return {str(key): _json_ready(item) for key, item in value.items()}
+    if isinstance(value, tuple):
+        return [_json_ready(item) for item in value]
+    if isinstance(value, list):
+        return [_json_ready(item) for item in value]
+    if isinstance(value, Path):
+        return str(value)
+    if hasattr(value, "value"):
+        return value.value
+    return value
 
 
 def _cleanup_failed_recipe_attempt(
@@ -834,3 +1028,59 @@ def _cleanup_failed_recipe_attempt(
 
 def _candidate_id(iteration: int, action_id: str) -> str:
     return f"{iteration:04d}_{action_id.replace('.', '-')}"
+
+
+def run_phase5_control_loop(
+    *,
+    input_dcp: str | Path,
+    output_dcp: str | Path,
+    contest_clock: str,
+    config: AgentConfig,
+    run_id: str = "run-001",
+    max_iterations: int = 1,
+    vivado_session_factory: SessionFactory | None = None,
+    rw_worker_factory: SessionFactory | None = None,
+    candidate_store_factory: Callable[..., CandidateStore] | None = None,
+    action_catalog: Iterable[ActionCatalogEntry] | None = None,
+) -> Phase4LoopResult:
+    return run_control_loop(
+        input_dcp=input_dcp,
+        output_dcp=output_dcp,
+        contest_clock=contest_clock,
+        config=config,
+        run_id=run_id,
+        max_iterations=max_iterations,
+        vivado_session_factory=vivado_session_factory,
+        rw_worker_factory=rw_worker_factory,
+        candidate_store_factory=candidate_store_factory,
+        action_catalog=action_catalog,
+        current_phase=5,
+    )
+
+
+def run_phase6_control_loop(
+    *,
+    input_dcp: str | Path,
+    output_dcp: str | Path,
+    contest_clock: str,
+    config: AgentConfig,
+    run_id: str = "run-001",
+    max_iterations: int = 1,
+    vivado_session_factory: SessionFactory | None = None,
+    rw_worker_factory: SessionFactory | None = None,
+    candidate_store_factory: Callable[..., CandidateStore] | None = None,
+    action_catalog: Iterable[ActionCatalogEntry] | None = None,
+) -> Phase4LoopResult:
+    return run_control_loop(
+        input_dcp=input_dcp,
+        output_dcp=output_dcp,
+        contest_clock=contest_clock,
+        config=config,
+        run_id=run_id,
+        max_iterations=max_iterations,
+        vivado_session_factory=vivado_session_factory,
+        rw_worker_factory=rw_worker_factory,
+        candidate_store_factory=candidate_store_factory,
+        action_catalog=action_catalog,
+        current_phase=6,
+    )

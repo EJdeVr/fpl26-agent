@@ -216,15 +216,14 @@ class PolicyActionTests(unittest.TestCase):
             catalog=build_action_catalog(),
             current_phase=10,
         )
-        replicate = {admission.action_id: admission for admission in admissions}[
-            ActionId.REPLICATE_CLUSTERED_SMALL.value
+        future_action = {admission.action_id: admission for admission in admissions}[
+            ActionId.MOVE_DETOUR_GUIDED.value
         ]
 
-        self.assertFalse(replicate.executable)
-        self.assertEqual(replicate.block_reason, IMPLEMENTATION_NOT_AVAILABLE)
-        self.assertEqual(replicate.feature_reason, "fanout_cluster")
+        self.assertFalse(future_action.executable)
+        self.assertEqual(future_action.block_reason, IMPLEMENTATION_NOT_AVAILABLE)
 
-    def test_p6_replication_feature_relevance_does_not_make_actions_executable_yet(self) -> None:
+    def test_p6_replication_actions_are_executable_when_feature_relevant(self) -> None:
         admissions = admit_actions(
             snapshot=_snapshot(
                 pathology_guess=Pathology.SHARED_FANOUT,
@@ -246,13 +245,41 @@ class PolicyActionTests(unittest.TestCase):
             ActionId.REPLICATE_CLUSTERED_MEDIUM.value,
         }:
             with self.subTest(action=action):
-                self.assertFalse(by_id[action].executable)
-                self.assertEqual(by_id[action].block_reason, IMPLEMENTATION_NOT_AVAILABLE)
+                self.assertTrue(by_id[action].executable)
+                self.assertIsNone(by_id[action].block_reason)
                 self.assertEqual(by_id[action].feature_reason, "fanout_cluster")
                 self.assertEqual(
                     by_id[action].entry.required_equivalence_mode,
                     EquivalenceMode.RECIPE_CERTIFICATE,
                 )
+                self.assertEqual(
+                    by_id[action].entry.implementation_status,
+                    ImplementationStatus.IMPLEMENTED,
+                )
+
+    def test_p6_replication_actions_are_feature_gated_when_implemented(self) -> None:
+        admissions = admit_actions(
+            snapshot=_snapshot(
+                fanout_cluster_score_max=0.0,
+                fanout_cluster_score=0.0,
+                fanout_hot_net_count=0,
+                shared_net_count_top20=0,
+                max_shared_net_path_count=0,
+            ),
+            thresholds=self.config.policy,
+            catalog=build_action_catalog(),
+            current_phase=6,
+        )
+        replicate = {admission.action_id: admission for admission in admissions}[
+            ActionId.REPLICATE_CLUSTERED_SMALL.value
+        ]
+
+        self.assertFalse(replicate.executable)
+        self.assertTrue(
+            replicate.block_reason.startswith(
+                f"{FEATURE_NOT_RELEVANT}:fanout_cluster_below_threshold"
+            )
+        )
 
     def test_replication_relevance_can_come_from_shared_or_hot_fanout(self) -> None:
         for overrides, expected_reason in (
@@ -287,8 +314,8 @@ class PolicyActionTests(unittest.TestCase):
                     ActionId.REPLICATE_CLUSTERED_SMALL.value
                 ]
 
-                self.assertFalse(replicate.executable)
-                self.assertEqual(replicate.block_reason, IMPLEMENTATION_NOT_AVAILABLE)
+                self.assertTrue(replicate.executable)
+                self.assertIsNone(replicate.block_reason)
                 self.assertEqual(replicate.feature_reason, expected_reason)
 
     def test_ranker_returns_only_p4_scaffold_as_executable_choice(self) -> None:
