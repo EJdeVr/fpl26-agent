@@ -1119,6 +1119,87 @@ public final class EditService {
         return jsonValue(payload, false);
     }
 
+    static String lutCloneResponseShapeJsonForTest() {
+        String identityJson = "{\"path\":\"best.dcp\",\"byte_count\":12,\"sha256\":\""
+            + "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            + "\"}";
+        String paramsJson = "{"
+            + "\"allowed_replication_types\":[\"lut_cell_replication_v1\"],"
+            + "\"max_candidate_objects\":8,"
+            + "\"max_paths_scanned\":12,"
+            + "\"max_candidate_sinks\":4,"
+            + "\"max_sink_groups\":3,"
+            + "\"max_replicas\":1,"
+            + "\"max_cone_cells\":4,"
+            + "\"max_cone_depth\":3,"
+            + "\"max_changed_cells\":4,"
+            + "\"max_changed_nets\":6,"
+            + "\"placement_search_radius_tiles\":20,"
+            + "\"cluster_policy\":\"timing_region_balanced_v1\","
+            + "\"only_use_empty_sites\":true,"
+            + "\"repair_mode\":\"targeted_nets_delay\","
+            + "\"timeout_sec\":120"
+            + "}";
+        ReplicationActionParams actionParams = ReplicationActionParams.fromJson(paramsJson);
+        CheckpointIdentityRequest sourceIdentity = CheckpointIdentityRequest.fromJson(identityJson);
+        List<String> logicalPins = List.of("top/sink_a/D", "top/sink_b/D", "top/sink_c/D");
+        Map<String, String> physicalPins = new LinkedHashMap<>();
+        physicalPins.put("top/sink_a/D", "A");
+        physicalPins.put("top/sink_b/D", "B");
+        physicalPins.put("top/sink_c/D", "C");
+        SinkPartitionPlan partition = SinkPartitionPlan.timingRegionBalanced(
+            RecoveredSinkSet.ok(logicalPins, physicalPins, Map.of()),
+            "top/sink_b/D",
+            actionParams.clusterPolicy
+        );
+        Map<String, Object> target = new LinkedHashMap<>();
+        target.put("replica_id", "replica_0");
+        target.put("source_cell", "top/src_lut");
+        target.put("site", "SLICE_X40Y12");
+        target.put("bel", "A6LUT");
+        String planJson = clusteredReplicationPlanJson(
+            "replicate.clustered.small",
+            sourceIdentity,
+            actionParams,
+            LUT_CELL_REPLICATION,
+            "lut",
+            "top/src_lut",
+            "top/src_lut/fanout_net",
+            "top/src_lut/O",
+            1,
+            partition,
+            List.of(target),
+            Map.of(),
+            List.of("lut_cell_clone_candidate", "rw_source_identity_revalidated")
+        );
+        ReplicationApplyPlan plan = ReplicationApplyPlan.fromJson(planJson);
+        ReplicationChangeSet changes = new ReplicationChangeSet(
+            null,
+            LUT_CELL_REPLICATION,
+            "lut_cell_clone_v1",
+            "top/src_lut/fanout_net",
+            "LUT6",
+            "SLICE_X10Y10/A_O",
+            false,
+            List.of("top/src_lut_rep0"),
+            List.of("top/src_lut_rep0"),
+            List.of("top/src_lut_rep0/fanout_net"),
+            List.of("top/src_lut/fanout_net", "top/src_lut_rep0/fanout_net"),
+            List.of(),
+            List.of(),
+            Map.of(),
+            List.of(),
+            Map.of(),
+            "lut_clone",
+            null
+        );
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("replica_map", changes.replicaMap(plan));
+        payload.put("changed_objects", changes.changedObjects());
+        payload.put("repair_scope", changes.repairScope(actionParams.repairMode));
+        return jsonValue(payload, false);
+    }
+
     static String planClusteredReplicationCandidateFromFactsForTest(
         String actionId,
         String sourceIdentityJson,
@@ -1842,8 +1923,8 @@ public final class EditService {
             sourcePhysicalDriverPin(sourceNet),
             sourceSafety.isBroadControl,
             replicaCells,
-            replicaNets,
             replicaCells,
+            replicaNets,
             uniqueStrings(changedNets),
             evidence.originalSinks,
             evidence.sinkPartition,
@@ -5031,7 +5112,7 @@ public final class EditService {
             List<Map<String, Object>> replicas = new ArrayList<>();
             for (int index = 0; index < replicaCells.size(); index++) {
                 String cellName = replicaCells.get(index);
-                Cell cell = design.getCell(cellName);
+                Cell cell = design == null ? null : design.getCell(cellName);
                 Map<String, Object> item = new LinkedHashMap<>();
                 item.put("replica_id", "replica_" + index);
                 item.put("original_driver", plan.sourceCellName);
@@ -5079,6 +5160,9 @@ public final class EditService {
         }
 
         private List<String> replicaSites() {
+            if (design == null) {
+                return List.of();
+            }
             List<String> sites = new ArrayList<>();
             for (String cellName : changedCells) {
                 Cell cell = design.getCell(cellName);

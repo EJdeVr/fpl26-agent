@@ -123,6 +123,9 @@ public final class P6Seam5ContractHarness {
             case "partition-policy":
                 System.out.println(EditService.regionAwareSinkPartitionPolicyJsonForTest());
                 return;
+            case "lut-clone-response-shape":
+                System.out.println(EditService.lutCloneResponseShapeJsonForTest());
+                return;
             case "short-cone-preference":
                 boolean prefer = EditService.preferShortConeForPlanner(
                     Integer.parseInt(args[1]),
@@ -303,6 +306,30 @@ class RwWorkerClusteredReplicationContractTests(unittest.TestCase):
         self.assertEqual(groups["replica_0"]["centroid"]["tile_x"], 41.0)
         self.assertIn("region_aware_sink_partition", groups["replica_0"]["reason_tags"])
         self.assertIn("critical_timing_sink", groups["replica_0"]["reason_tags"])
+
+    def test_lut_clone_response_shape_keeps_replica_cells_and_nets_distinct(self) -> None:
+        response = self._run_harness("lut-clone-response-shape")
+
+        replica = response["replica_map"][0]
+        self.assertEqual(replica["replica_driver_cell"], "top/src_lut_rep0")
+        self.assertEqual(replica["replica_driver_pin"], "top/src_lut_rep0/O")
+        self.assertEqual(replica["replica_net"], "top/src_lut_rep0/fanout_net")
+        self.assertNotEqual(replica["replica_driver_cell"], replica["replica_net"])
+
+        changed = response["changed_objects"]
+        self.assertIn("top/src_lut_rep0", changed["logical_cells"])
+        self.assertIn("top/src_lut_rep0", changed["physical_cells"])
+        self.assertNotIn("top/src_lut_rep0/fanout_net", changed["logical_cells"])
+        self.assertIn("top/src_lut_rep0/fanout_net", changed["logical_nets"])
+        self.assertIn("top/src_lut/fanout_net", changed["logical_nets"])
+        self.assertNotIn("top/src_lut_rep0", changed["logical_nets"])
+
+        repair_scope = response["repair_scope"]
+        self.assertEqual(repair_scope["cell_names"], ["top/src_lut_rep0"])
+        self.assertEqual(
+            repair_scope["net_names"],
+            ["top/src_lut/fanout_net", "top/src_lut_rep0/fanout_net"],
+        )
 
     def test_default_planner_prefers_multicell_short_cone_over_lut_clone(self) -> None:
         self.assertTrue(

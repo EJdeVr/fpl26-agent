@@ -550,6 +550,70 @@ class ReplicationCertificateValidationTests(unittest.TestCase):
         self.assertFalse(result.ok)
         self.assertIn("replica_placements", result.detail)
 
+    def test_short_cone_replica_map_must_drive_from_cloned_root(self) -> None:
+        mid_driver = replication_certificate(
+            self.before,
+            self.after,
+            replication_type="short_cone_replication_v1",
+        )
+        mid_driver["replica_map"][0]["replica_driver_cell"] = "top/cone_mid_rep0"
+        mid_driver["replica_map"][0]["replica_driver_pin"] = "top/cone_mid_rep0/O"
+        refresh_digest(mid_driver)
+
+        result = self._validate(mid_driver)
+
+        self.assertFalse(result.ok)
+        self.assertIn("replica_map driver cell must be cloned cone root", result.detail)
+
+        input_pin_driver = replication_certificate(
+            self.before,
+            self.after,
+            replication_type="short_cone_replication_v1",
+        )
+        input_pin_driver["replica_map"][0]["replica_driver_pin"] = "top/cone_root_rep0/I1"
+        input_pin_driver["variant_proof"]["short_cone_clone"][
+            "selected_sink_reassignment"
+        ] = {
+            "top/cone_root/O": ["top/sink_a/D"],
+            "top/cone_root_rep0/I1": ["top/sink_b/D", "top/sink_c/D"],
+        }
+        refresh_digest(input_pin_driver)
+
+        result = self._validate(input_pin_driver)
+
+        self.assertFalse(result.ok)
+        self.assertIn("replica_driver_pin must use cloned cone root output", result.detail)
+
+        unknown_replica_net = replication_certificate(
+            self.before,
+            self.after,
+            replication_type="short_cone_replication_v1",
+        )
+        unknown_replica_net["replica_map"][0]["replica_net"] = "top/cone_mid_rep0/O_net"
+        refresh_digest(unknown_replica_net)
+
+        result = self._validate(unknown_replica_net)
+
+        self.assertFalse(result.ok)
+        self.assertIn("root replica net is missing from changed nets", result.detail)
+
+    def test_short_cone_sink_reassignment_must_use_root_clone_driver(self) -> None:
+        certificate = replication_certificate(
+            self.before,
+            self.after,
+            replication_type="short_cone_replication_v1",
+        )
+        certificate["variant_proof"]["short_cone_clone"]["selected_sink_reassignment"] = {
+            "top/cone_root/O": ["top/sink_a/D"],
+            "top/cone_mid_rep0/O": ["top/sink_b/D", "top/sink_c/D"],
+        }
+        refresh_digest(certificate)
+
+        result = self._validate(certificate)
+
+        self.assertFalse(result.ok)
+        self.assertIn("selected_sink_reassignment must use", result.detail)
+
     def test_short_cone_boundary_input_nets_must_be_changed_and_repaired(self) -> None:
         missing_changed_net = replication_certificate(
             self.before,

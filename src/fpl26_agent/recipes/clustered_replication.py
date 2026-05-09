@@ -278,11 +278,28 @@ class ClusteredReplicationPlan:
                 raise ValueError(PLAN_OVER_CAP)
             if self.selected_object["cone_depth"] > self.normalized_params.max_cone_depth:
                 raise ValueError(PLAN_OVER_CAP)
+            cone_cells = self.selected_object.get("cone_cells")
+            if isinstance(cone_cells, list) and cone_cells:
+                cone_cell_names = {cell for cell in cone_cells if isinstance(cell, str) and cell}
+                target_source_cells = {
+                    target.get("source_cell")
+                    for target in self.placement_targets
+                    if isinstance(target, Mapping)
+                }
+                if cone_cell_names != set(cone_cells) or not cone_cell_names.issubset(
+                    target_source_cells
+                ):
+                    raise ValueError(EMPTY_REPLICATION_PLAN)
         if self.selected_replica_count > self.normalized_params.max_replicas:
             raise ValueError(PLAN_OVER_CAP)
         if len(self.sink_clusters) > self.normalized_params.max_sink_groups:
             raise ValueError(PLAN_OVER_CAP)
-        if len(self.placement_targets) < self.selected_replica_count:
+        required_placement_targets = (
+            self.selected_object["cone_cell_count"]
+            if self.replication_type == SHORT_CONE_REPLICATION
+            else self.selected_replica_count
+        )
+        if len(self.placement_targets) < required_placement_targets:
             raise ValueError(EMPTY_REPLICATION_PLAN)
 
     @property

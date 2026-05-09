@@ -641,6 +641,45 @@ class RwWorkerClientUnitTests(unittest.TestCase):
             {"status": "ok", "replication_plan": multi_cell_short_cone}
         )
 
+        one_target_short_cone = dict(multi_cell_short_cone)
+        one_target_short_cone["selected_object"] = dict(
+            multi_cell_short_cone["selected_object"]
+        )
+        one_target_short_cone["placement_targets"] = [
+            dict(multi_cell_short_cone["placement_targets"][0])
+        ]
+        one_target_short_cone["plan_digest"] = clustered_replication_plan_payload_digest(
+            one_target_short_cone
+        )
+        with self.assertRaisesRegex(
+            RwWorkerClientError,
+            "placement_targets.*cone_cell_count",
+        ):
+            validate_clustered_replication_plan_response(
+                {"status": "ok", "replication_plan": one_target_short_cone}
+            )
+
+        missing_source_cell_short_cone = dict(multi_cell_short_cone)
+        missing_source_cell_short_cone["selected_object"] = dict(
+            multi_cell_short_cone["selected_object"]
+        )
+        missing_source_cell_short_cone["placement_targets"] = [
+            dict(item) for item in multi_cell_short_cone["placement_targets"]
+        ]
+        missing_source_cell_short_cone["placement_targets"][1][
+            "source_cell"
+        ] = "u_unrelated"
+        missing_source_cell_short_cone[
+            "plan_digest"
+        ] = clustered_replication_plan_payload_digest(missing_source_cell_short_cone)
+        with self.assertRaisesRegex(
+            RwWorkerClientError,
+            "placement_targets.*cone_cells.*source_cell",
+        ):
+            validate_clustered_replication_plan_response(
+                {"status": "ok", "replication_plan": missing_source_cell_short_cone}
+            )
+
         missing_cone_root = dict(short_cone)
         missing_cone_root["selected_object"] = dict(short_cone["selected_object"])
         missing_cone_root["selected_object"].pop("cone_root")

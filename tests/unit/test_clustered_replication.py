@@ -305,6 +305,52 @@ class ClusteredReplicationPlanningTests(unittest.TestCase):
             ["top/cone_mid", "top/cone_root"],
         )
 
+    def test_multicell_short_cone_plan_requires_target_per_cone_cell(self) -> None:
+        selected_object = {
+            "source_object_kind": "short_cone",
+            "logical_name": "top/cone_root",
+            "source_cell": "top/cone_root",
+            "source_net": "top/cone_root/fanout_net",
+            "driver_pin": "top/cone_root/O",
+            "cone_root": "top/cone_root",
+            "cone_cell_count": 2,
+            "cone_depth": 2,
+            "cone_cells": ["top/cone_mid", "top/cone_root"],
+        }
+        with self.assertRaisesRegex(ValueError, EMPTY_REPLICATION_PLAN):
+            _plan_for_replication_type(
+                SHORT_CONE_REPLICATION,
+                selected_object=selected_object,
+                placement_targets=(
+                    {
+                        "replica_id": "cone_cell_0",
+                        "source_cell": "top/cone_mid",
+                        "site": "SLICE_X10Y20",
+                        "bel": "A6LUT",
+                    },
+                ),
+            )
+
+        with self.assertRaisesRegex(ValueError, EMPTY_REPLICATION_PLAN):
+            _plan_for_replication_type(
+                SHORT_CONE_REPLICATION,
+                selected_object=selected_object,
+                placement_targets=(
+                    {
+                        "replica_id": "cone_cell_0",
+                        "source_cell": "top/cone_mid",
+                        "site": "SLICE_X10Y20",
+                        "bel": "A6LUT",
+                    },
+                    {
+                        "replica_id": "cone_cell_1",
+                        "source_cell": "top/unrelated",
+                        "site": "SLICE_X10Y21",
+                        "bel": "B6LUT",
+                    },
+                ),
+            )
+
     def test_short_cone_plan_requires_bounded_cone_fields(self) -> None:
         with self.assertRaisesRegex(ValueError, EMPTY_REPLICATION_PLAN):
             _plan(

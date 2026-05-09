@@ -16,6 +16,9 @@ Updated: 2026-05-09
 - QA improvement pass: short-cone discovery now rejects unsafe static/static-like, clock/clock-like, fixed-route, and control-like boundary input nets before they enter cone proof evidence. Apply repeats the same check before boundary `ECOTools.connectNet(...)` so stale or tampered plans cannot widen the repair surface through boundary nets.
 - QA improvement pass: short-cone certificate validation now requires complete LUT input coverage from each cell's logical pin mapping, requires boundary inputs to be present in that mapping, requires every clone-mapping replica cell in changed logical and physical cells, requires per-clone placement proof with `replica_cell`, and keeps internal replica nets in changed objects and Vivado repair scope.
 - QA improvement pass: planner reachability evidence now includes a behavior-level deterministic Java planner seam that returns the same production plan JSON shape for a multi-cell short-cone under the default allowed types including LUT and short-cone. The older helper-level `preferShortConeForPlanner(...)` coverage remains as supplementary evidence, not the only planner evidence.
+- QA follow-up pass: LUT-clone apply now passes `ReplicationChangeSet` fields in the correct order, so replica cells remain cells and replica output nets remain nets in `replica_map`, `changed_objects`, and `repair_scope`; a behavior-level Java harness mode exercises the production response-shaping path.
+- QA follow-up pass: short-cone certificate validation now binds `replica_map` to the cloned bounded-cone root from `clone_mapping[bounded_cone_root]`, requires the replica driver pin to be the cloned root output, requires the root replica net in changed/repair scope, and rejects selected-sink reassignment to unknown or mid-cone clone drivers even when sink union coverage still matches.
+- QA follow-up pass: Python plan construction and worker-client DTO validation now require multi-cell short-cone `placement_targets` to cover `cone_cell_count`, and require each listed `cone_cells` entry to have a matching placement-target `source_cell`.
 
 ## Files changed
 - `java/rw_worker/src/main/java/com/fpl26/rw/EditService.java`
@@ -38,6 +41,20 @@ Updated: 2026-05-09
 - `docs/codex/handoffs/intra_phase/P6_seam5_short_cone_region_clustering_2026-05-08.md`
 
 ## Tests and checks run
+- Follow-up Issue 1 LUT response behavior: `python -m pytest -p no:cacheprovider tests\integration\test_rw_worker_clustered_replication_contract.py::RwWorkerClusteredReplicationContractTests::test_lut_clone_response_shape_keeps_replica_cells_and_nets_distinct -q` -> `1 passed`
+- Follow-up Issue 1 Java seam-5 contract suite: `python -m pytest -p no:cacheprovider tests\integration\test_rw_worker_clustered_replication_contract.py -q` -> `11 passed, 1 skipped, 13 subtests passed`
+- Follow-up Issue 1 certificate/schema regression: `python -m pytest -p no:cacheprovider tests\unit\test_replication_certificates.py tests\golden\test_replication_certificate_schema.py -q` -> `31 passed, 25 subtests passed`
+- Follow-up Issue 2 short-cone certificate slice: `python -m pytest -p no:cacheprovider tests\unit\test_replication_certificates.py -k short_cone -q` -> `10 passed, 18 deselected, 10 subtests passed`
+- Follow-up Issue 2 certificate/schema suite: `python -m pytest -p no:cacheprovider tests\unit\test_replication_certificates.py tests\golden\test_replication_certificate_schema.py -q` -> `33 passed, 25 subtests passed`
+- Follow-up Issue 2 equivalence dispatch slice: `python -m pytest -p no:cacheprovider tests\unit\test_equivalence.py::LogicalFingerprintTests::test_p6_replication_recipe_certificate_passes tests\unit\test_equivalence.py::LogicalFingerprintTests::test_p6_replication_recipe_certificate_rejects_invalid_proof -q` -> `2 passed`
+- Follow-up Issue 3 Python plan slice: `python -m pytest -p no:cacheprovider tests\unit\test_clustered_replication.py -k "short_cone_plan or multicell_short_cone" -q` -> `3 passed, 19 deselected`
+- Follow-up Issue 3 worker-client plan validator slice: `python -m pytest -p no:cacheprovider tests\unit\test_rw_worker_client.py -k "clustered_replication_plan_response_validator" -q` -> `1 passed, 29 deselected`
+- Follow-up focused seam-5 suite: `python -m pytest -p no:cacheprovider tests\unit\test_worker_feature_source.py tests\unit\test_clustered_replication.py tests\unit\test_rw_worker_client.py tests\unit\test_replication_certificates.py tests\golden\test_replication_certificate_schema.py tests\integration\test_rw_worker_clustered_replication_contract.py -q` -> `134 passed, 1 skipped, 71 subtests passed`
+- Follow-up Python compile: `python -m py_compile src\fpl26_agent\recipes\clustered_replication.py src\fpl26_agent\sessions\rw_worker_client.py src\fpl26_agent\validation\recipe_certificates.py`
+- Follow-up Java worker compile: `python -c "from tests.integration.test_rw_worker_lifecycle import compile_worker; from pathlib import Path; compile_worker(Path('tests/integration/work/p6_seam5_qa_followup_compile'))"`
+- Follow-up broader unit discovery: `python -m pytest -p no:cacheprovider tests\unit -q` -> `391 passed, 110 subtests passed`
+- Follow-up broader golden discovery: `python -m pytest -p no:cacheprovider tests\golden -q` -> `43 passed, 16 subtests passed`
+- Follow-up broader integration discovery: `python -m pytest -p no:cacheprovider tests\integration -q` -> `43 passed, 10 skipped, 15 subtests passed`
 - QA Issue 1 source guard: `python -m pytest -p no:cacheprovider tests\unit\test_worker_feature_source.py::WorkerFeatureSourceTests::test_short_cone_boundary_nets_fail_closed_before_proof_or_connect -q` -> `1 passed`
 - QA Issue 1 Java seam-5 contract suite: `python -m pytest -p no:cacheprovider tests\integration\test_rw_worker_clustered_replication_contract.py -q` -> `9 passed, 1 skipped, 13 subtests passed`
 - QA Issue 2 certificate/schema suite: `python -m pytest -p no:cacheprovider tests\unit\test_replication_certificates.py tests\golden\test_replication_certificate_schema.py -q` -> `31 passed, 25 subtests passed`

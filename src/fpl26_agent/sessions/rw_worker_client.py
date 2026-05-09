@@ -942,14 +942,38 @@ def _validate_clustered_replication_plan_payload(plan: Mapping[str, Any]) -> Non
             "Clustered replication plan selected_sink_group_count must match sink_clusters"
         )
     placement_targets = plan.get("placement_targets")
+    required_placement_target_count = replica_count
+    if replication_type == "short_cone_replication_v1":
+        required_placement_target_count = selected_object.get("cone_cell_count", 0)
     if (
         not isinstance(placement_targets, list)
-        or len(placement_targets) < replica_count
+        or len(placement_targets) < required_placement_target_count
         or not all(isinstance(item, Mapping) for item in placement_targets)
     ):
-        raise RwWorkerClientError(
-            "Clustered replication plan placement_targets must cover selected replicas"
+        requirement = (
+            "short-cone cone_cell_count"
+            if replication_type == "short_cone_replication_v1"
+            else "selected replicas"
         )
+        raise RwWorkerClientError(
+            f"Clustered replication plan placement_targets must cover {requirement}"
+        )
+    if replication_type == "short_cone_replication_v1":
+        cone_cells = selected_object.get("cone_cells")
+        if isinstance(cone_cells, list) and cone_cells:
+            cone_cell_names = {cell for cell in cone_cells if isinstance(cell, str) and cell}
+            target_source_cells = {
+                item.get("source_cell")
+                for item in placement_targets
+                if isinstance(item, Mapping)
+            }
+            if cone_cell_names != set(cone_cells) or not cone_cell_names.issubset(
+                target_source_cells
+            ):
+                raise RwWorkerClientError(
+                    "Clustered replication plan placement_targets must include each "
+                    "short-cone cone_cells source_cell"
+                )
     partition_evidence = plan.get("partition_evidence")
     if not isinstance(partition_evidence, Mapping) or not partition_evidence:
         raise RwWorkerClientError(
