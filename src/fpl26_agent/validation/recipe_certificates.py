@@ -730,6 +730,12 @@ def _validate_replication_variant_proof(payload: Mapping[str, Any]) -> list[str]
         root_clone_cell: str | None = None
         root_replica_driver_pin: str | None = None
         root_replica_net: str | None = None
+        replica_output_nets = _replica_output_nets(payload.get("replica_map"))
+        property_rows = proof.get("cell_property_preservation")
+        mapped_output_pins_by_cell = _short_cone_mapped_output_pin_names_by_cell(
+            property_rows,
+            cone_cells,
+        )
         _expect(proof.get("bounded_cone_root") == source_cell, errors, "short-cone root mismatch")
         _expect(bool(cone_cells), errors, "short-cone proof missing cone_cells")
         _expect(source_cell in cone_cells, errors, "short-cone root missing from cone_cells")
@@ -863,6 +869,13 @@ def _validate_replication_variant_proof(payload: Mapping[str, Any]) -> list[str]
                     errors,
                     "short-cone internal source_pin must be an output logical pin",
                 )
+                source_leaf = _logical_leaf_from_pin(source_pin)
+                _expect(
+                    isinstance(source_leaf, str)
+                    and source_leaf in mapped_output_pins_by_cell.get(source, set()),
+                    errors,
+                    "short-cone internal source_pin output mapping is not proven",
+                )
             if isinstance(sink_pin, str) and isinstance(sink, str):
                 _expect(_logical_cell_from_pin(sink_pin) == sink, errors, "short-cone sink_pin does not match sink_cell")
         if cone_cells:
@@ -896,7 +909,11 @@ def _validate_replication_variant_proof(payload: Mapping[str, Any]) -> list[str]
                 "short-cone internal_net_mapping contains duplicate replica nets",
             )
             internal_replica_nets = set(internal_map.values())
-        property_rows = proof.get("cell_property_preservation")
+            _expect(
+                not (internal_replica_nets & replica_output_nets),
+                errors,
+                "short-cone internal replica nets must be distinct from replica output nets",
+            )
         _expect(
             _short_cone_property_rows_match(property_rows, cone_cells, clone_mapping),
             errors,
@@ -1354,6 +1371,16 @@ def _replica_driver_cells(value: object) -> list[str]:
     return cells
 
 
+def _replica_output_nets(value: object) -> set[str]:
+    if not isinstance(value, list):
+        return set()
+    nets: set[str] = set()
+    for item in value:
+        if isinstance(item, Mapping) and isinstance(item.get("replica_net"), str):
+            nets.add(item["replica_net"])
+    return nets
+
+
 def _replica_map_entries_for_driver_cell(
     value: object,
     driver_cell: str,
@@ -1428,6 +1455,42 @@ def _short_cone_property_rows_use_physical_to_logical_mappings(
             return False
         proven.add(source_cell)
     return proven == required
+
+
+def _short_cone_mapped_output_pin_names_by_cell(
+    value: object,
+    cone_cells: list[str],
+) -> dict[str, set[str]]:
+    if not isinstance(value, list):
+        return {}
+    cone_cell_set = set(cone_cells)
+    output_pins_by_cell: dict[str, set[str]] = {}
+    for item in value:
+        if not isinstance(item, Mapping):
+            continue
+        source_cell = item.get("source_cell")
+        properties = item.get("properties")
+        if not isinstance(source_cell, str) or source_cell not in cone_cell_set:
+            continue
+        if not isinstance(properties, Mapping):
+            continue
+        logical_pin_mapping = properties.get("logical_pin_mapping")
+        replica_logical_pin_mapping = properties.get("replica_logical_pin_mapping")
+        if not (
+            _non_empty_string_mapping(logical_pin_mapping)
+            and _non_empty_string_mapping(replica_logical_pin_mapping)
+        ):
+            continue
+        logical_mapping = dict(logical_pin_mapping)  # type: ignore[arg-type]
+        replica_mapping = dict(replica_logical_pin_mapping)  # type: ignore[arg-type]
+        if logical_mapping != replica_mapping:
+            continue
+        output_pins_by_cell[source_cell] = {
+            pin
+            for pin in logical_mapping.values()
+            if isinstance(pin, str) and _is_output_logical_pin(pin)
+        }
+    return output_pins_by_cell
 
 
 def _short_cone_output_pin_names(value: object, source_cell: str) -> set[str]:

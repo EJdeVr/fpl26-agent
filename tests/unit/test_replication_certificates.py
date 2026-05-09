@@ -697,6 +697,21 @@ class ReplicationCertificateValidationTests(unittest.TestCase):
         self.assertFalse(result.ok)
         self.assertIn("internal replica nets are missing from Vivado repair scope", result.detail)
 
+        alias_root_replica_net = replication_certificate(
+            self.before,
+            self.after,
+            replication_type="short_cone_replication_v1",
+        )
+        alias_root_replica_net["variant_proof"]["short_cone_clone"][
+            "internal_net_mapping"
+        ]["top/cone_mid_net"] = "top/cone_fanout_rep0"
+        refresh_digest(alias_root_replica_net)
+
+        result = self._validate(alias_root_replica_net)
+
+        self.assertFalse(result.ok)
+        self.assertIn("internal replica nets must be distinct", result.detail)
+
     def test_short_cone_certificate_requires_lut_property_preservation(self) -> None:
         certificate = replication_certificate(
             self.before,
@@ -815,6 +830,25 @@ class ReplicationCertificateValidationTests(unittest.TestCase):
         ] = "top/cone_mid/B"
         refresh_digest(input_source_pin)
         cases.append((input_source_pin, "internal source_pin must be an output logical pin"))
+
+        missing_internal_output_mapping = replication_certificate(
+            self.before,
+            self.after,
+            replication_type="short_cone_replication_v1",
+        )
+        missing_internal_output_mapping["variant_proof"]["short_cone_clone"][
+            "cell_property_preservation"
+        ][1]["properties"]["logical_pin_mapping"] = {"B1": "B"}
+        missing_internal_output_mapping["variant_proof"]["short_cone_clone"][
+            "cell_property_preservation"
+        ][1]["properties"]["replica_logical_pin_mapping"] = {"B1": "B"}
+        refresh_digest(missing_internal_output_mapping)
+        cases.append(
+            (
+                missing_internal_output_mapping,
+                "internal source_pin output mapping is not proven",
+            )
+        )
 
         missing_boundary_net = replication_certificate(
             self.before,
