@@ -69,6 +69,42 @@ class ReplicationCertificateValidationTests(unittest.TestCase):
         self.assertTrue(result.ok, result.detail)
         self.assertEqual(result.status, P6_CERTIFICATE_VALID)
 
+    def test_certificate_requires_post_apply_topology_proof(self) -> None:
+        certificate = replication_certificate(self.before, self.after)
+        del certificate["worker_evidence"]["proof_stages"]["post_apply_topology"]
+        refresh_digest(certificate)
+
+        result = self._validate(certificate)
+
+        self.assertFalse(result.ok)
+        self.assertIn("post_apply_topology", result.detail)
+
+    def test_certificate_rejects_unproven_post_apply_topology(self) -> None:
+        certificate = replication_certificate(self.before, self.after)
+        certificate["worker_evidence"]["proof_stages"]["post_apply_topology"][
+            "status"
+        ] = "post_apply_boundary_net_mismatch"
+        refresh_digest(certificate)
+
+        result = self._validate(certificate)
+
+        self.assertFalse(result.ok)
+        self.assertIn("post_apply_topology proof must be proven", result.detail)
+
+    def test_certificate_accepts_speculative_pre_apply_with_proven_post_apply(self) -> None:
+        certificate = replication_certificate(self.before, self.after)
+        certificate["worker_evidence"]["proof_stages"]["pre_apply_admission"][
+            "status"
+        ] = "admitted_speculative"
+        certificate["worker_evidence"]["proof_stages"]["pre_apply_admission"][
+            "admission"
+        ] = "site_local_d_try_then_prove"
+        refresh_digest(certificate)
+
+        result = self._validate(certificate)
+
+        self.assertTrue(result.ok, result.detail)
+
     def test_mismatched_identity_fails_closed(self) -> None:
         certificate = replication_certificate(self.before, self.after)
         certificate["source_checkpoint_identity"]["sha256"] = "f" * 64

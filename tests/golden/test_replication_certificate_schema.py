@@ -70,6 +70,13 @@ class ReplicationCertificateSchemaTests(unittest.TestCase):
 
         self.assertTrue(list(validator.iter_errors(invalid)))
 
+    def test_schema_rejects_missing_worker_proof_stages(self) -> None:
+        validator = _validator()
+        invalid = replication_certificate(self.before, self.after)
+        del invalid["worker_evidence"]["proof_stages"]
+
+        self.assertTrue(list(validator.iter_errors(invalid)))
+
     def test_schema_rejects_short_cone_placement_without_replica_cell(self) -> None:
         validator = _validator()
         invalid = replication_certificate(

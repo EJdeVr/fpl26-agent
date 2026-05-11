@@ -529,6 +529,7 @@ def _validate_common_p6_certificate(
         else:
             method_ok = actual_method == expected_method
         _expect(method_ok, errors, "worker method does not match replication_type")
+        errors.extend(_validate_replication_proof_stages(worker_evidence))
     if isinstance(changed_objects, Mapping) and isinstance(repair_scope, Mapping):
         changed_nets = set(_string_list(changed_objects.get("logical_nets"))) | set(
             _string_list(changed_objects.get("physical_nets"))
@@ -557,6 +558,54 @@ def _validate_common_p6_certificate(
         errors,
         "certificate_digest mismatch",
     )
+    return errors
+
+
+def _validate_replication_proof_stages(worker_evidence: Mapping[str, Any]) -> list[str]:
+    errors: list[str] = []
+    stages = worker_evidence.get("proof_stages")
+    _expect(isinstance(stages, Mapping), errors, "worker proof_stages missing")
+    if not isinstance(stages, Mapping):
+        return errors
+    pre_apply = stages.get("pre_apply_admission")
+    post_apply = stages.get("post_apply_topology")
+    physical_repair = stages.get("physical_repair")
+    _expect(isinstance(pre_apply, Mapping), errors, "pre_apply_admission proof missing")
+    _expect(isinstance(post_apply, Mapping), errors, "post_apply_topology proof missing")
+    _expect(isinstance(physical_repair, Mapping), errors, "physical_repair proof missing")
+    if isinstance(pre_apply, Mapping):
+        _expect(
+            pre_apply.get("stage") == "pre_apply_admission",
+            errors,
+            "pre_apply_admission stage mismatch",
+        )
+        _expect(
+            pre_apply.get("status") in {"proven", "admitted_speculative", "planned"},
+            errors,
+            "pre_apply_admission status is not allowed",
+        )
+    if isinstance(post_apply, Mapping):
+        _expect(
+            post_apply.get("stage") == "post_apply_topology",
+            errors,
+            "post_apply_topology stage mismatch",
+        )
+        _expect(
+            post_apply.get("status") == "proven",
+            errors,
+            "post_apply_topology proof must be proven",
+        )
+    if isinstance(physical_repair, Mapping):
+        _expect(
+            physical_repair.get("stage") == "physical_repair",
+            errors,
+            "physical_repair stage mismatch",
+        )
+        _expect(
+            bool(physical_repair.get("status")),
+            errors,
+            "physical_repair proof missing status",
+        )
     return errors
 
 

@@ -409,6 +409,9 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn('"rejected_for_sink_ambiguity"', summary_source)
         self.assertIn('"rejected_for_d_boundary_topology"', summary_source)
         self.assertIn('"compound_ff_clone_required_count"', summary_source)
+        self.assertIn('"accepted_controlled_lone_ff_clone_count"', summary_source)
+        self.assertIn('"accepted_site_local_d_try_then_prove_count"', summary_source)
+        self.assertIn('"accepted_speculative_controlled_ff_clone_count"', summary_source)
         self.assertIn('"bounded_search_cap_exceeded_count"', summary_source)
         self.assertIn('"fanout_optimization_fallback_not_tried_reason"', summary_source)
 
@@ -778,6 +781,68 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("unsupportedReplicationPrimitiveReason(plan, sourceCell)", apply_source)
         self.assertIn("unsafeReplicationSourceNet(sourceNet)", apply_source)
         self.assertIn("siteEvidenceError", precondition_source)
+
+    def test_ff_driver_try_then_prove_admits_only_local_lut_d_source(self) -> None:
+        edit_source = (
+            REPO_ROOT
+            / "java"
+            / "rw_worker"
+            / "src"
+            / "main"
+            / "java"
+            / "com"
+            / "fpl26"
+            / "rw"
+            / "EditService.java"
+        ).read_text(encoding="utf-8")
+
+        assessment_source = function_body(
+            edit_source,
+            "private static ControlledFfPlanAssessment controlledFfPlanAssessment",
+        )
+        admission_source = edit_source[
+            edit_source.index("private static boolean controlledFfSpeculativeLocalDAllowed")
+            : edit_source.index("private static List<String> controlledFfBoundaryPins")
+        ]
+        precondition_source = function_body(
+            edit_source,
+            "private static String controlledFfClonePreconditionError",
+        )
+
+        self.assertIn("site_local_d_try_then_prove", assessment_source)
+        self.assertIn("admitted_speculative", assessment_source)
+        self.assertIn("plannerDecisionFromComponents", edit_source)
+        self.assertIn('"local_lut_source".equals(classification)', admission_source)
+        self.assertIn('"compound_ff_clone_required".equals(decision)', admission_source)
+        self.assertNotIn('"local_mux_source".equals(classification)', admission_source)
+        self.assertIn("controlledFfSpeculativeLocalDAllowed(plan, boundaryError)", precondition_source)
+
+    def test_replication_certificate_records_two_stage_proof(self) -> None:
+        edit_source = (
+            REPO_ROOT
+            / "java"
+            / "rw_worker"
+            / "src"
+            / "main"
+            / "java"
+            / "com"
+            / "fpl26"
+            / "rw"
+            / "EditService.java"
+        ).read_text(encoding="utf-8")
+
+        certificate_source = function_body(
+            edit_source,
+            "private static Map<String, Object> replicationCertificate",
+        )
+        change_set_source = class_body(edit_source, "private static final class ReplicationChangeSet")
+
+        self.assertIn('"proof_stages"', certificate_source)
+        self.assertIn("preApplyAdmissionProof", change_set_source)
+        self.assertIn("postApplyTopologyProof", change_set_source)
+        self.assertIn("physicalRepairProof", change_set_source)
+        self.assertIn("post_apply_boundary_net_mismatch", change_set_source)
+        self.assertIn("post_apply_sink_partition_mismatch", change_set_source)
 
     def test_clustered_replication_apply_proves_source_driver_pin_before_mutation(self) -> None:
         edit_source = (

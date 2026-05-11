@@ -234,6 +234,7 @@ def replication_certificate(
             }[replication_type],
             "worker_version": "p6-seam1-fixture",
             "plan_digest": "replication-plan-sha256:" + "0" * 64,
+            "proof_stages": _proof_stages(replication_type, replica_count, changed_cells, changed_nets),
         },
         "variant_proof": _variant_proof(replication_type, source_cell, replica_map),
     }
@@ -398,3 +399,37 @@ def _variant_proof(
             }
         }
     raise ValueError(f"Unsupported fixture replication type: {replication_type}")
+
+
+def _proof_stages(
+    replication_type: str,
+    replica_count: int,
+    changed_cells: list[str],
+    changed_nets: list[str],
+) -> dict[str, Any]:
+    return {
+        "pre_apply_admission": {
+            "stage": "pre_apply_admission",
+            "status": "proven",
+            "replication_type": replication_type,
+            "selected_replica_count": replica_count,
+            "planned_replica_count": replica_count,
+            "original_sink_count": 3,
+            "planned_moved_sink_count": 2,
+        },
+        "post_apply_topology": {
+            "stage": "post_apply_topology",
+            "status": "proven",
+            "replica_count_expected": replica_count,
+            "replica_count_actual": replica_count,
+            "changed_cells": changed_cells,
+            "changed_nets": changed_nets,
+            "unexpected_changed_cells": [],
+            "unexpected_changed_nets": [],
+        },
+        "physical_repair": {
+            "stage": "physical_repair",
+            "status": "ok",
+            "final_signoff_authority": "fixture",
+        },
+    }

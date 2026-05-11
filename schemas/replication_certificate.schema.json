@@ -351,7 +351,7 @@
     "workerEvidence": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["method", "worker_version", "plan_digest"],
+      "required": ["method", "worker_version", "plan_digest", "proof_stages"],
       "properties": {
         "method": {
           "enum": [
@@ -366,7 +366,31 @@
         "plan_digest": {
           "type": "string",
           "pattern": "^replication-plan-sha256:[0-9a-f]{64}$"
-        }
+        },
+        "proof_stages": { "$ref": "#/$defs/proofStages" }
+      }
+    },
+    "proofStages": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "pre_apply_admission",
+        "post_apply_topology",
+        "physical_repair"
+      ],
+      "properties": {
+        "pre_apply_admission": { "$ref": "#/$defs/proofStage" },
+        "post_apply_topology": { "$ref": "#/$defs/proofStage" },
+        "physical_repair": { "$ref": "#/$defs/proofStage" }
+      }
+    },
+    "proofStage": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": ["stage", "status"],
+      "properties": {
+        "stage": { "type": "string", "minLength": 1 },
+        "status": { "type": "string", "minLength": 1 }
       }
     },
     "variantProof": {

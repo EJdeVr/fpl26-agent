@@ -511,6 +511,11 @@ public final class EditService {
                 return error(changeFailure.reason, changeFailure.message);
             }
             DcpStore.CheckpointState candidateState = store.writeCurrent(candidateDcp);
+            Map<String, Object> proofStages = changes.proofStages(
+                plan,
+                actionParams,
+                rwRouteRepair
+            );
             Map<String, Object> certificate = replicationCertificate(
                 candidateId,
                 iteration,
@@ -521,7 +526,8 @@ public final class EditService {
                 candidateState,
                 plan,
                 changes,
-                planDigest
+                planDigest,
+                rwRouteRepair
             );
             return "\"status\":\"ok\""
                 + ",\"candidate_dcp_path\":\"" + JsonSupport.escape(candidateDcp.toString()) + "\""
@@ -533,6 +539,7 @@ public final class EditService {
                 + ",\"changed_objects\":" + jsonValue(changes.changedObjects(), false)
                 + ",\"placement_intent_evidence\":" + jsonValue(changes.placementIntentEvidence(plan), false)
                 + ",\"ff_clone_method_evidence\":" + jsonValue(ffCloneMethodEvidence, false)
+                + ",\"proof_stage_evidence\":" + jsonValue(proofStages, false)
                 + ",\"rapidwright_route_repair\":" + jsonValue(rwRouteRepair.toMap(), false);
         } catch (RuntimeException | IOException exc) {
             String recovery = mutationStarted ? recoverSourceAfterReplicationFailure(sourceIdentity) : "";
@@ -1793,7 +1800,9 @@ public final class EditService {
                                     score,
                                     false
                                 ));
-                                diagnostics.recordControlledFfCandidateAccepted();
+                                diagnostics.recordControlledFfCandidateAccepted(
+                                    assessment.components
+                                );
                             }
                         }
                         if (
@@ -2697,6 +2706,15 @@ public final class EditService {
             target
         );
         if (boundaryError != null) {
+            if (controlledFfSpeculativeLocalDAllowed(components, boundaryError)) {
+                components.put("controlled_clone_precondition", "speculative");
+                components.put("boundary_proof_status", "classified_site_local_try_then_prove");
+                components.put("ff_driver_planner_decision", "site_local_d_try_then_prove");
+                components.put("pre_apply_admission", "site_local_d_try_then_prove");
+                components.put("pre_apply_admission_status", "admitted_speculative");
+                components.put("speculative_boundary_reason", boundaryError);
+                return ControlledFfPlanAssessment.accepted(components);
+            }
             components.put("controlled_clone_precondition", "failed");
             components.put("boundary_proof_status", "failed");
             components.put(
@@ -2715,6 +2733,8 @@ public final class EditService {
         components.put("controlled_clone_precondition", "ok");
         components.put("boundary_proof_status", "proven");
         components.put("ff_driver_planner_decision", "controlled_lone_ff_clone_allowed");
+        components.put("pre_apply_admission", "controlled_lone_ff_clone_allowed");
+        components.put("pre_apply_admission_status", "proven");
         return ControlledFfPlanAssessment.accepted(components);
     }
 
@@ -3384,6 +3404,32 @@ public final class EditService {
         return assessment.rejectionReason.equals("unproven_d_boundary_physical_evidence");
     }
 
+    private static boolean controlledFfSpeculativeLocalDAllowed(
+        ReplicationApplyPlan plan,
+        String boundaryError
+    ) {
+        if (plan == null) {
+            return false;
+        }
+        return controlledFfSpeculativeLocalDAllowed(plan.plannerScoreComponents, boundaryError);
+    }
+
+    private static boolean controlledFfSpeculativeLocalDAllowed(
+        Map<String, Object> components,
+        String boundaryError
+    ) {
+        if (components == null || boundaryError == null || boundaryError.isEmpty()) {
+            return false;
+        }
+        if (!controlledFfPlanRejectionReason(boundaryError).equals("site_local_or_unrouted_d_boundary")) {
+            return false;
+        }
+        Object classification = components.get("data_source_classification");
+        Object decision = components.get("data_source_planner_decision");
+        return "local_lut_source".equals(classification)
+            && "compound_ff_clone_required".equals(decision);
+    }
+
     private static List<String> controlledFfBoundaryPins(Cell sourceCell) {
         List<String> pins = new ArrayList<>();
         pins.add("D");
@@ -3773,6 +3819,9 @@ public final class EditService {
             target
         );
         if (boundaryError != null) {
+            if (controlledFfSpeculativeLocalDAllowed(plan, boundaryError)) {
+                return null;
+            }
             return boundaryError;
         }
         return null;
@@ -5934,7 +5983,8 @@ public final class EditService {
         DcpStore.CheckpointState candidateState,
         ReplicationApplyPlan plan,
         ReplicationChangeSet changes,
-        String planDigest
+        String planDigest,
+        RwRouteRepairEvidence rwRouteRepair
     ) {
         Map<String, Object> certificate = new LinkedHashMap<>();
         certificate.put("schema_version", 1);
@@ -5958,14 +6008,12 @@ public final class EditService {
         certificate.put("preserved_boundary_pins", changes.preservedBoundaryPins(plan));
         certificate.put("changed_objects", changes.changedObjects());
         certificate.put("vivado_repair_scope", changes.repairScope(actionParams.repairMode));
-        certificate.put("worker_evidence", Map.of(
-            "method",
-            changes.workerMethod,
-            "worker_version",
-            "p6-seam5-rw-worker",
-            "plan_digest",
-            planDigest
-        ));
+        Map<String, Object> workerEvidence = new LinkedHashMap<>();
+        workerEvidence.put("method", changes.workerMethod);
+        workerEvidence.put("worker_version", "p6-seam5-rw-worker");
+        workerEvidence.put("plan_digest", planDigest);
+        workerEvidence.put("proof_stages", changes.proofStages(plan, actionParams, rwRouteRepair));
+        certificate.put("worker_evidence", workerEvidence);
         certificate.put("variant_proof", changes.variantProof());
         certificate.put("certificate_digest", replicationCertificateDigest(certificate));
         return certificate;
@@ -6095,6 +6143,24 @@ public final class EditService {
             return builder.toString();
         }
         throw new IllegalArgumentException("Unsupported JSON value: " + value.getClass().getName());
+    }
+
+    private static Map<String, Object> optionalObjectMapField(String json, String key) {
+        String objectJson = JsonSupport.optionalObjectField(json, key);
+        if (objectJson.isEmpty()) {
+            return Map.of();
+        }
+        Object parsed = SimpleJsonParser.parse(objectJson);
+        if (!(parsed instanceof Map<?, ?> parsedMap)) {
+            return Map.of();
+        }
+        Map<String, Object> values = new LinkedHashMap<>();
+        for (Map.Entry<?, ?> entry : parsedMap.entrySet()) {
+            if (entry.getKey() instanceof String name) {
+                values.put(name, entry.getValue());
+            }
+        }
+        return values;
     }
 
     private static final class SimpleJsonParser {
@@ -6477,6 +6543,7 @@ public final class EditService {
         private final List<PlacementTarget> placementTargets;
         private final List<String> originalSinkPins;
         private final List<String> reasonTags;
+        private final Map<String, Object> plannerScoreComponents;
 
         private ReplicationApplyPlan(
             String actionId,
@@ -6499,7 +6566,8 @@ public final class EditService {
             List<SinkGroup> sinkGroups,
             List<PlacementTarget> placementTargets,
             List<String> originalSinkPins,
-            List<String> reasonTags
+            List<String> reasonTags,
+            Map<String, Object> plannerScoreComponents
         ) {
             this.actionId = actionId;
             this.sourceCheckpointIdentity = sourceCheckpointIdentity;
@@ -6522,6 +6590,7 @@ public final class EditService {
             this.placementTargets = placementTargets;
             this.originalSinkPins = originalSinkPins;
             this.reasonTags = reasonTags;
+            this.plannerScoreComponents = new LinkedHashMap<>(plannerScoreComponents);
         }
 
         private static ReplicationApplyPlan fromJson(String planJson) {
@@ -6608,7 +6677,8 @@ public final class EditService {
                 groups,
                 placementTargets,
                 uniqueStrings(originalPins),
-                JsonSupport.stringArrayField(planJson, "reason_tags")
+                JsonSupport.stringArrayField(planJson, "reason_tags"),
+                optionalObjectMapField(planJson, "planner_score_components")
             );
         }
 
@@ -7325,6 +7395,10 @@ public final class EditService {
             if (fallbackBaselineOnly) {
                 reasonTags.add("fanout_optimization_fallback_baseline_candidate");
             }
+            Object admission = score.components.get("pre_apply_admission");
+            if ("site_local_d_try_then_prove".equals(admission)) {
+                reasonTags.add("site_local_d_try_then_prove");
+            }
             return clusteredReplicationPlanJson(
                 actionId,
                 sourceIdentity,
@@ -7964,6 +8038,8 @@ public final class EditService {
         private final List<Map<String, Object>> rejectedCandidateSummaries = new ArrayList<>();
         private int controlledFfCandidatesEvaluated = 0;
         private int controlledFfCandidatesAccepted = 0;
+        private int controlledFfLoneCandidatesAccepted = 0;
+        private int controlledFfSpeculativeCandidatesAccepted = 0;
         private int controlledFfCandidatesRejected = 0;
         private int controlledFfSinkPartitionsEvaluated = 0;
         private int controlledFfPlacementTargetsEvaluated = 0;
@@ -8029,9 +8105,15 @@ public final class EditService {
             controlledFfCandidatesEvaluated++;
         }
 
-        private void recordControlledFfCandidateAccepted() {
+        private void recordControlledFfCandidateAccepted(Map<String, Object> scoreComponents) {
             controlledFfCandidatesAccepted++;
-            recordPlannerDecision("controlled_lone_ff_clone_allowed");
+            String decision = plannerDecisionFromComponents(scoreComponents);
+            recordPlannerDecision(decision);
+            if ("site_local_d_try_then_prove".equals(decision)) {
+                controlledFfSpeculativeCandidatesAccepted++;
+            } else if ("controlled_lone_ff_clone_allowed".equals(decision)) {
+                controlledFfLoneCandidatesAccepted++;
+            }
         }
 
         private void recordFanoutOptimizationFallbackCandidateAccepted() {
@@ -8143,6 +8225,18 @@ public final class EditService {
             summary.put("controlled_candidates_rejected", controlledFfCandidatesRejected);
             summary.put("controlled_candidates_accepted", controlledFfCandidatesAccepted);
             summary.put(
+                "accepted_controlled_lone_ff_clone_count",
+                controlledFfLoneCandidatesAccepted
+            );
+            summary.put(
+                "accepted_site_local_d_try_then_prove_count",
+                controlledFfSpeculativeCandidatesAccepted
+            );
+            summary.put(
+                "accepted_speculative_controlled_ff_clone_count",
+                controlledFfSpeculativeCandidatesAccepted
+            );
+            summary.put(
                 "fanout_optimization_fallback_candidates",
                 fanoutOptimizationFallbackCandidatesAccepted
             );
@@ -8179,7 +8273,7 @@ public final class EditService {
             );
             summary.put(
                 "applied_controlled_lone_ff_clone_count",
-                controlledFfCandidatesAccepted
+                controlledFfLoneCandidatesAccepted
             );
             summary.put(
                 "fanout_optimization_fallback_status",
@@ -8196,6 +8290,20 @@ public final class EditService {
                 sampleMaps(rejectedCandidateSummaries, 8)
             );
             return summary;
+        }
+
+        private static String plannerDecisionFromComponents(Map<String, Object> scoreComponents) {
+            if (scoreComponents != null) {
+                Object decision = scoreComponents.get("ff_driver_planner_decision");
+                if (decision instanceof String decisionText && !decisionText.isEmpty()) {
+                    return decisionText;
+                }
+                Object admission = scoreComponents.get("pre_apply_admission");
+                if (admission instanceof String admissionText && !admissionText.isEmpty()) {
+                    return admissionText;
+                }
+            }
+            return "controlled_lone_ff_clone_allowed";
         }
 
         private void recordPlannerDecision(String decision) {
@@ -8648,6 +8756,39 @@ public final class EditService {
                 message
             );
         }
+
+        private static ReplicationValidationFailure proofFailure(String message) {
+            return new ReplicationValidationFailure(replicationProofFailureReason(message), message);
+        }
+    }
+
+    private static String replicationProofFailureReason(String message) {
+        if (message == null || message.isEmpty()) {
+            return "replication_certificate_evidence_incomplete";
+        }
+        for (String reason : List.of(
+            "pre_apply_sink_ownership_unproven",
+            "pre_apply_control_like_source",
+            "pre_apply_boundary_unknown",
+            "post_apply_replica_count_mismatch",
+            "post_apply_replica_primitive_mismatch",
+            "post_apply_replica_property_mismatch",
+            "post_apply_replica_q_net_mismatch",
+            "post_apply_boundary_net_mismatch",
+            "post_apply_sink_partition_mismatch",
+            "post_apply_surprise_changed_cell",
+            "post_apply_surprise_changed_net",
+            "post_route_unrouted_changed_net",
+            "signoff_hold_failed",
+            "signoff_pulse_failed",
+            "equivalence_certificate_failed",
+            "no_fmax_gain_after_clean_topology"
+        )) {
+            if (message.startsWith(reason)) {
+                return reason;
+            }
+        }
+        return "replication_certificate_evidence_incomplete";
     }
 
     private static final class ReplicationChangeSet {
@@ -8786,7 +8927,7 @@ public final class EditService {
             if (!unexpectedNewNets.isEmpty()) {
                 evidenceError = firstEvidenceError(
                     evidenceError,
-                    "FanOutOptimization created unexpected nets outside replica map: "
+                    "post_apply_surprise_changed_net: FanOutOptimization created unexpected nets outside replica map: "
                         + String.join(",", unexpectedNewNets)
                 );
             }
@@ -8856,7 +8997,7 @@ public final class EditService {
             ReplicationActionParams actionParams
         ) {
             if (evidenceError != null) {
-                return ReplicationValidationFailure.incompleteEvidence(evidenceError);
+                return ReplicationValidationFailure.proofFailure(evidenceError);
             }
             if (
                 !plan.replicationType.equals(EQUIVALENT_DRIVER_REWIRE)
@@ -8902,6 +9043,160 @@ public final class EditService {
                 );
             }
             return null;
+        }
+
+        private Map<String, Object> proofStages(
+            ReplicationApplyPlan plan,
+            ReplicationActionParams actionParams,
+            RwRouteRepairEvidence rwRouteRepair
+        ) {
+            Map<String, Object> stages = new LinkedHashMap<>();
+            stages.put("pre_apply_admission", preApplyAdmissionProof(plan));
+            stages.put("post_apply_topology", postApplyTopologyProof(plan));
+            stages.put("physical_repair", physicalRepairProof(actionParams, rwRouteRepair));
+            return stages;
+        }
+
+        private Map<String, Object> preApplyAdmissionProof(ReplicationApplyPlan plan) {
+            Map<String, Object> proof = new LinkedHashMap<>();
+            proof.put("stage", "pre_apply_admission");
+            Object status = plan.plannerScoreComponents.get("pre_apply_admission_status");
+            proof.put("status", status instanceof String value && !value.isEmpty()
+                ? value
+                : "proven");
+            proof.put("replication_type", plan.replicationType);
+            proof.put("source_object_kind", plan.sourceObjectKind);
+            proof.put("selected_replica_count", plan.selectedReplicaCount);
+            proof.put("planned_replica_count", plan.placementTargets.size());
+            proof.put("original_sink_count", plan.originalSinkPins.size());
+            proof.put("planned_moved_sink_count", plannedMovedSinkCount(plan));
+            proof.put("source_filter_status", sourceIsBroadControl ? "failed" : "passed");
+            proof.put("admission", plan.plannerScoreComponents.getOrDefault(
+                "pre_apply_admission",
+                plan.replicationType.equals(FF_DRIVER_FANOUT_REPLICATION)
+                    ? "controlled_lone_ff_clone_allowed"
+                    : "planned"
+            ));
+            proof.put("ff_driver_planner_decision", plan.plannerScoreComponents.getOrDefault(
+                "ff_driver_planner_decision",
+                ""
+            ));
+            proof.put("boundary_proof_status", plan.plannerScoreComponents.getOrDefault(
+                "boundary_proof_status",
+                ""
+            ));
+            proof.put("data_boundary_net", plan.plannerScoreComponents.getOrDefault(
+                "data_boundary_net",
+                ""
+            ));
+            proof.put("data_boundary_classification", plan.plannerScoreComponents.getOrDefault(
+                "data_boundary_classification",
+                ""
+            ));
+            proof.put("data_source_classification", plan.plannerScoreComponents.getOrDefault(
+                "data_source_classification",
+                ""
+            ));
+            proof.put("speculative_boundary_reason", plan.plannerScoreComponents.getOrDefault(
+                "speculative_boundary_reason",
+                ""
+            ));
+            return proof;
+        }
+
+        private int plannedMovedSinkCount(ReplicationApplyPlan plan) {
+            int count = 0;
+            for (SinkGroup group : plan.sinkGroups) {
+                if (!"original".equals(group.groupId)) {
+                    count += group.sinkPins.size();
+                }
+            }
+            return count;
+        }
+
+        private Map<String, Object> postApplyTopologyProof(ReplicationApplyPlan plan) {
+            Map<String, Object> proof = new LinkedHashMap<>();
+            proof.put("stage", "post_apply_topology");
+            proof.put("status", evidenceError == null ? "proven" : replicationProofFailureReason(evidenceError));
+            proof.put("failure_reason", evidenceError == null ? "" : evidenceError);
+            proof.put("replica_count_expected", plan.selectedReplicaCount);
+            proof.put("replica_count_actual", replicaCells.size());
+            proof.put("replica_cells", replicaCells);
+            proof.put("replica_nets", replicaNets);
+            proof.put("expected_primitive_type", sourcePrimitiveType);
+            proof.put("replica_primitive_types", replicaPrimitiveTypes());
+            proof.put("replica_init_values", replicaInitValues());
+            proof.put("sink_partition_status", evidenceError == null
+                || !replicationProofFailureReason(evidenceError).equals("post_apply_sink_partition_mismatch")
+                    ? "proven"
+                    : "failed");
+            proof.put("boundary_connectivity_status", evidenceError == null
+                || !replicationProofFailureReason(evidenceError).equals("post_apply_boundary_net_mismatch")
+                    ? "proven"
+                    : "failed");
+            proof.put("sink_repartition", sinkRepartition);
+            proof.put("changed_cells", changedCells);
+            proof.put("changed_nets", changedNets);
+            proof.put("unexpected_changed_cells", unexpectedChangedCells());
+            proof.put("unexpected_changed_nets", List.of());
+            proof.put("changed_sites", replicaSites());
+            return proof;
+        }
+
+        private Map<String, Object> physicalRepairProof(
+            ReplicationActionParams actionParams,
+            RwRouteRepairEvidence rwRouteRepair
+        ) {
+            Map<String, Object> proof = new LinkedHashMap<>();
+            proof.put("stage", "physical_repair");
+            proof.put("status", rwRouteRepair == null ? "not_run" : rwRouteRepair.status);
+            proof.put("rapidwright_route_repair", rwRouteRepair == null
+                ? RwRouteRepairEvidence.notRun().toMap()
+                : rwRouteRepair.toMap());
+            proof.put("vivado_repair_scope", repairScope(actionParams.repairMode));
+            proof.put(
+                "final_signoff_authority",
+                "vivado_fast_gate_promotion_gate_and_equivalence_artifacts"
+            );
+            return proof;
+        }
+
+        private Map<String, Object> replicaPrimitiveTypes() {
+            Map<String, Object> types = new LinkedHashMap<>();
+            if (design == null) {
+                return types;
+            }
+            for (String cellName : replicaCells) {
+                Cell cell = design.getCell(cellName);
+                types.put(cellName, cell == null ? null : cell.getType());
+            }
+            return types;
+        }
+
+        private Map<String, Object> replicaInitValues() {
+            Map<String, Object> values = new LinkedHashMap<>();
+            if (design == null) {
+                return values;
+            }
+            for (String cellName : replicaCells) {
+                Cell cell = design.getCell(cellName);
+                values.put(cellName, cell == null ? null : ffInitValue(cell));
+            }
+            return values;
+        }
+
+        private List<String> unexpectedChangedCells() {
+            if (!replicationType.equals(FF_DRIVER_FANOUT_REPLICATION)) {
+                return List.of();
+            }
+            Set<String> expected = new LinkedHashSet<>(replicaCells);
+            List<String> unexpected = new ArrayList<>();
+            for (String cell : changedCells) {
+                if (!expected.contains(cell)) {
+                    unexpected.add(cell);
+                }
+            }
+            return unexpected;
         }
 
         private Map<String, Object> selectedActualValues(ReplicationApplyPlan plan) {
@@ -9134,11 +9429,73 @@ public final class EditService {
         pinsByDriver.put(plan.driverPin, new ArrayList<>());
         Map<String, String> driverByNet = new LinkedHashMap<>();
         driverByNet.put(plan.sourceNetName, plan.driverPin);
+        if (replicaCells.size() != plan.selectedReplicaCount) {
+            evidenceError = firstEvidenceError(
+                evidenceError,
+                "post_apply_replica_count_mismatch: expected "
+                    + plan.selectedReplicaCount
+                    + " replica cells but found "
+                    + replicaCells.size()
+            );
+        }
+        Cell sourceCell = design.getCell(plan.sourceCellName);
+        String expectedInit = sourceCell == null ? "" : ffInitValue(sourceCell);
         for (int index = 0; index < replicaCells.size(); index++) {
-            String driverPin = replicaCells.get(index) + "/Q";
+            String replicaCellName = replicaCells.get(index);
+            Cell replicaCell = design.getCell(replicaCellName);
+            if (replicaCell == null) {
+                evidenceError = firstEvidenceError(
+                    evidenceError,
+                    "post_apply_replica_count_mismatch: replica cell missing after mutation: "
+                        + replicaCellName
+                );
+                continue;
+            }
+            if (primitiveType != null
+                && !primitiveType.isEmpty()
+                && !primitiveType.equals(replicaCell.getType())) {
+                evidenceError = firstEvidenceError(
+                    evidenceError,
+                    "post_apply_replica_primitive_mismatch: replica primitive differs from source: "
+                        + replicaCellName
+                );
+            }
+            if (plan.replicationType.equals(FF_DRIVER_FANOUT_REPLICATION)
+                && expectedInit != null
+                && !expectedInit.isEmpty()
+                && !expectedInit.equals(ffInitValue(replicaCell))) {
+                evidenceError = firstEvidenceError(
+                    evidenceError,
+                    "post_apply_replica_property_mismatch: replica INIT differs from source: "
+                        + replicaCellName
+                );
+            }
+            String driverPin = replicaCellName + "/Q";
             pinsByDriver.put(driverPin, new ArrayList<>());
             if (index < replicaNets.size()) {
                 driverByNet.put(replicaNets.get(index), driverPin);
+            } else {
+                evidenceError = firstEvidenceError(
+                    evidenceError,
+                    "post_apply_replica_q_net_mismatch: missing replica Q net for "
+                        + replicaCellName
+                );
+            }
+            if (plan.replicationType.equals(FF_DRIVER_FANOUT_REPLICATION)) {
+                String qNet = connectedNetNameStrict(design, replicaCellName, "Q");
+                if (qNet == null || qNet.isEmpty()) {
+                    evidenceError = firstEvidenceError(
+                        evidenceError,
+                        "post_apply_replica_q_net_mismatch: replica Q net is not proven for "
+                            + replicaCellName
+                    );
+                } else if (index < replicaNets.size() && !qNet.equals(replicaNets.get(index))) {
+                    evidenceError = firstEvidenceError(
+                        evidenceError,
+                        "post_apply_replica_q_net_mismatch: replica Q net does not match replica map for "
+                            + replicaCellName
+                    );
+                }
             }
         }
         Set<String> assignedSinks = new LinkedHashSet<>();
@@ -9167,14 +9524,16 @@ public final class EditService {
             if (driver == null) {
                 evidenceError = firstEvidenceError(
                     evidenceError,
-                    "original sink moved outside original/replica driver nets: " + logicalPin
+                    "post_apply_sink_partition_mismatch: original sink moved outside original/replica driver nets: "
+                        + logicalPin
                 );
                 continue;
             }
             if (!assignedSinks.add(logicalPin)) {
                 evidenceError = firstEvidenceError(
                     evidenceError,
-                    "duplicate original sink evidence after mutation: " + logicalPin
+                    "post_apply_sink_partition_mismatch: duplicate original sink evidence after mutation: "
+                        + logicalPin
                 );
                 continue;
             }
@@ -9189,7 +9548,7 @@ public final class EditService {
         if (!assignedSinks.equals(expectedSinks)) {
             evidenceError = firstEvidenceError(
                 evidenceError,
-                "post-mutation sink evidence does not cover every original sink exactly once"
+                "post_apply_sink_partition_mismatch: post-mutation sink evidence does not cover every original sink exactly once"
             );
         }
         List<Map<String, Object>> sinkPartition = new ArrayList<>();
@@ -9236,7 +9595,7 @@ public final class EditService {
                 if (!sourceNet.sameNet(replicaNet)) {
                     evidenceError = firstEvidenceError(
                         evidenceError,
-                        "replica boundary pin is not proven on the source net: "
+                        "post_apply_boundary_net_mismatch: replica boundary pin is not proven on the source net: "
                             + replicaCell
                             + "/"
                             + pinName
@@ -9253,7 +9612,7 @@ public final class EditService {
         if (boundaryPins.isEmpty()) {
             evidenceError = firstEvidenceError(
                 evidenceError,
-                "no preserved FF boundary-pin evidence after mutation"
+                "post_apply_boundary_net_mismatch: no preserved FF boundary-pin evidence after mutation"
             );
         }
         return new PostMutationEvidence(
