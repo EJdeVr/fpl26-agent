@@ -10,6 +10,7 @@ import com.xilinx.rapidwright.design.SitePinInst;
 import com.xilinx.rapidwright.design.Unisim;
 import com.xilinx.rapidwright.device.BEL;
 import com.xilinx.rapidwright.device.Site;
+import com.xilinx.rapidwright.device.SiteTypeEnum;
 import com.xilinx.rapidwright.eco.ECOTools;
 import com.xilinx.rapidwright.eco.FanOutOptimization;
 import com.xilinx.rapidwright.edif.EDIFCell;
@@ -120,6 +121,10 @@ public final class EditService {
                 "contest_critical_paths is empty"
             );
         }
+        List<String> suppressedScopeDigests = optionalStringArrayField(
+            paramsJson,
+            "suppressed_scope_digests"
+        );
         List<String> allowedReplicationTypes;
         try {
             allowedReplicationTypes = JsonSupport.stringArrayField(
@@ -165,6 +170,7 @@ public final class EditService {
                 actionParamsJson,
                 allowedReplicationTypes,
                 criticalPathObjects,
+                suppressedScopeDigests,
                 plannerDiagnostics
             );
             if (!plan.isEmpty()) {
@@ -465,6 +471,7 @@ public final class EditService {
                 + ",\"replication_certificate\":" + jsonValue(certificate, false)
                 + ",\"repair_scope\":" + jsonValue(changes.repairScope(actionParams.repairMode), false)
                 + ",\"changed_objects\":" + jsonValue(changes.changedObjects(), false)
+                + ",\"placement_intent_evidence\":" + jsonValue(changes.placementIntentEvidence(plan), false)
                 + ",\"rapidwright_route_repair\":" + jsonValue(rwRouteRepair.toMap(), false);
         } catch (RuntimeException | IOException exc) {
             String recovery = mutationStarted ? recoverSourceAfterReplicationFailure(sourceIdentity) : "";
@@ -1465,9 +1472,13 @@ public final class EditService {
         String actionParamsJson,
         List<String> allowedReplicationTypes,
         List<String> criticalPathObjects,
+        List<String> suppressedScopeDigests,
         PlannerDiagnostics diagnostics
     ) {
         ReplicationActionParams actionParams = ReplicationActionParams.fromJson(actionParamsJson);
+        Set<String> suppressedScopes = new LinkedHashSet<>(suppressedScopeDigests);
+        List<FfReplicationPlanCandidate> ffCandidates = new ArrayList<>();
+        String firstNonFfPlan = "";
         for (String pathJson : criticalPathObjects) {
             for (CriticalNetEvidence evidence : CriticalNetEvidence.fromPathJson(pathJson)) {
                 Net sourceNet = design.getNet(evidence.netName);
@@ -1484,6 +1495,18 @@ public final class EditService {
                     continue;
                 }
                 diagnostics.recordCandidate(evidence, sourceNet, sourceCell, null);
+                if (unsafeReplicationSourceNet(sourceNet)) {
+                    diagnostics.reject(
+                        "unsafe_replication_source_net",
+                        "source net is clock/static/control-like/fixed-route and unsafe for FF fanout replication: "
+                            + sourceNet.getName(),
+                        evidence,
+                        sourceNet,
+                        sourceCell,
+                        null
+                    );
+                    continue;
+                }
                 RecoveredSinkSet recovered = recoverSourceNetSinks(
                     design,
                     sourceNet,
@@ -1508,18 +1531,6 @@ public final class EditService {
                     diagnostics.reject(
                         "broad_control_replication_scope",
                         safety.message,
-                        evidence,
-                        sourceNet,
-                        sourceCell,
-                        recovered
-                    );
-                    continue;
-                }
-                if (unsafeReplicationSourceNet(sourceNet)) {
-                    diagnostics.reject(
-                        "unsafe_replication_source_net",
-                        "source net is clock/static/control-like/fixed-route and unsafe for FF fanout replication: "
-                            + sourceNet.getName(),
                         evidence,
                         sourceNet,
                         sourceCell,
@@ -1582,12 +1593,22 @@ public final class EditService {
                         );
                         continue;
                     }
-                    PlacementTarget target = findEmptyFlipFlopPlacementTarget(
+                    PlacementTarget target = findEmptyFlipFlopPlacementTargetNearSinkCluster(
                         design,
                         sourceCell,
                         actionParams.placementSearchRadiusTiles,
-                        actionParams.onlyUseEmptySites
+                        actionParams.onlyUseEmptySites,
+                        partition.replicaGroupPins,
+                        recovered.sinkSiteEvidence
                     );
+                    if (target == null) {
+                        target = findEmptyFlipFlopPlacementTarget(
+                            design,
+                            sourceCell,
+                            actionParams.placementSearchRadiusTiles,
+                            actionParams.onlyUseEmptySites
+                        );
+                    }
                     if (target == null) {
                         diagnostics.reject(
                             "empty_ff_placement_target_unavailable",
@@ -1599,25 +1620,25 @@ public final class EditService {
                         );
                         continue;
                     }
-                    return clusteredReplicationPlanJson(
-                        actionId,
-                        sourceIdentity,
+                    FfCandidateScore score = scoreFfDriverCandidate(
+                        design,
+                        sourceCell,
+                        sourceNet,
                         actionParams,
-                        FF_DRIVER_FANOUT_REPLICATION,
-                        "ff",
+                        evidence,
+                        recovered,
+                        partition,
+                        target
+                    );
+                    ffCandidates.add(new FfReplicationPlanCandidate(
                         sourceCell.getName(),
                         sourceNet.getName(),
                         evidence.sourcePinName,
-                        1,
                         partition,
-                        List.of(target.toMap()),
-                        Map.of(),
-                        List.of(
-                            "ff_driver_fanout_candidate",
-                            "timing_region_balanced_v1",
-                            "rw_source_identity_revalidated"
-                        )
-                    );
+                        target,
+                        score
+                    ));
+                    continue;
                     }
                 }
                 if (
@@ -1630,8 +1651,8 @@ public final class EditService {
                         sourceCell,
                         sourceNet
                     );
-                    if (equivalent != null) {
-                        return clusteredReplicationPlanJson(
+                    if (equivalent != null && firstNonFfPlan.isEmpty()) {
+                        firstNonFfPlan = clusteredReplicationPlanJson(
                             actionId,
                             sourceIdentity,
                             actionParams,
@@ -1656,6 +1677,7 @@ public final class EditService {
                                 "rw_source_identity_revalidated"
                             )
                         );
+                        continue;
                     }
                 }
                 if (
@@ -1682,8 +1704,8 @@ public final class EditService {
                             actionParams.placementSearchRadiusTiles,
                             actionParams.onlyUseEmptySites
                         );
-                        if (targets.size() == cone.cellCount()) {
-                            return clusteredReplicationPlanJson(
+                        if (targets.size() == cone.cellCount() && firstNonFfPlan.isEmpty()) {
+                            firstNonFfPlan = clusteredReplicationPlanJson(
                                 actionId,
                                 sourceIdentity,
                                 actionParams,
@@ -1705,6 +1727,7 @@ public final class EditService {
                                     "rw_source_identity_revalidated"
                                 )
                             );
+                            continue;
                         }
                         if (cone.cellCount() > 1) {
                             continue;
@@ -1724,7 +1747,8 @@ public final class EditService {
                     if (target == null) {
                         continue;
                     }
-                    return clusteredReplicationPlanJson(
+                    if (firstNonFfPlan.isEmpty()) {
+                        firstNonFfPlan = clusteredReplicationPlanJson(
                         actionId,
                         sourceIdentity,
                         actionParams,
@@ -1738,9 +1762,36 @@ public final class EditService {
                         List.of(target.toMap()),
                         Map.of(),
                         List.of("lut_cell_clone_candidate", "rw_source_identity_revalidated")
-                    );
+                        );
+                    }
                 }
             }
+        }
+        if (!ffCandidates.isEmpty()) {
+            List<FfReplicationPlanCandidate> ranked = FfReplicationPlanCandidate.ranked(ffCandidates);
+            for (int index = 0; index < ranked.size(); index++) {
+                String planJson = ranked.get(index).toPlanJson(
+                    actionId,
+                    sourceIdentity,
+                    actionParams,
+                    index + 1,
+                    diagnostics.candidateObjectPoolCount
+                );
+                String scopeDigest = JsonSupport.optionalStringField(planJson, "scope_digest");
+                if (suppressedScopes.contains(scopeDigest)) {
+                    diagnostics.rejectSynthetic(
+                        "suppressed_replication_scope",
+                        "ranked FF-driver scope was already attempted in this run: " + scopeDigest,
+                        ranked.get(index).sourceCellName,
+                        ranked.get(index).sourceNetName
+                    );
+                    continue;
+                }
+                return planJson;
+            }
+        }
+        if (!firstNonFfPlan.isEmpty()) {
+            return firstNonFfPlan;
         }
         return "";
     }
@@ -1759,6 +1810,40 @@ public final class EditService {
         List<Map<String, Object>> placementTargets,
         Map<String, Object> selectedObjectExtras,
         List<String> reasonTags
+    ) {
+        return clusteredReplicationPlanJson(
+            actionId,
+            sourceIdentity,
+            actionParams,
+            replicationType,
+            sourceObjectKind,
+            sourceCellName,
+            sourceNetName,
+            driverPin,
+            selectedReplicaCount,
+            partition,
+            placementTargets,
+            selectedObjectExtras,
+            reasonTags,
+            Map.of()
+        );
+    }
+
+    private static String clusteredReplicationPlanJson(
+        String actionId,
+        CheckpointIdentityRequest sourceIdentity,
+        ReplicationActionParams actionParams,
+        String replicationType,
+        String sourceObjectKind,
+        String sourceCellName,
+        String sourceNetName,
+        String driverPin,
+        int selectedReplicaCount,
+        SinkPartitionPlan partition,
+        List<Map<String, Object>> placementTargets,
+        Map<String, Object> selectedObjectExtras,
+        List<String> reasonTags,
+        Map<String, Object> plannerMetadata
     ) {
         Map<String, Object> selectedObject = new LinkedHashMap<>();
         selectedObject.put("source_object_kind", sourceObjectKind);
@@ -1791,6 +1876,9 @@ public final class EditService {
         plan.put("placement_targets", placementTargets);
         plan.put("partition_evidence", partitionEvidence);
         plan.put("reason_tags", reasonTags);
+        for (Map.Entry<String, Object> entry : plannerMetadata.entrySet()) {
+            plan.put(entry.getKey(), entry.getValue());
+        }
         plan.put("scope_digest", prefixedSha256("replication-scope-sha256", replicationScopeData(plan)));
         plan.put("plan_digest", replicationPlanDigest(jsonValue(plan, false)));
         return jsonValue(plan, false);
@@ -3510,6 +3598,381 @@ public final class EditService {
         return proof;
     }
 
+    private static PlacementTarget findEmptyFlipFlopPlacementTargetNearSinkCluster(
+        Design design,
+        Cell sourceCell,
+        int searchRadius,
+        boolean onlyUseEmptySites,
+        List<String> sinkPins,
+        Map<String, SinkSiteEvidence> sinkSiteEvidence
+    ) {
+        String targetRegion = dominantClockRegion(sinkPins, sinkSiteEvidence);
+        SiteCentroid centroid = centroidPoint(sinkPins, sinkSiteEvidence);
+        PlacementTarget regionTarget = findCompatiblePlacementTargetByRegion(
+            design,
+            sourceCell,
+            targetRegion,
+            centroid,
+            onlyUseEmptySites,
+            "replica_0"
+        );
+        if (regionTarget != null) {
+            return regionTarget;
+        }
+        return findEmptyCompatiblePlacementTarget(
+            design,
+            sourceCell,
+            searchRadius,
+            onlyUseEmptySites,
+            "replica_0",
+            Set.of()
+        );
+    }
+
+    private static PlacementTarget findCompatiblePlacementTargetByRegion(
+        Design design,
+        Cell sourceCell,
+        String targetRegion,
+        SiteCentroid centroid,
+        boolean onlyUseEmptySites,
+        String replicaId
+    ) {
+        if (targetRegion == null || targetRegion.isEmpty()) {
+            return null;
+        }
+        PlacementTarget best = null;
+        double bestDistance = Double.POSITIVE_INFINITY;
+        Map<SiteTypeEnum, Set<String>> placements = compatiblePlacementsForPhysicalFamily(
+            design,
+            sourceCell
+        );
+        for (Site candidateSite : design.getDevice().getAllSites()) {
+            if (candidateSite == null || candidateSite.equals(sourceCell.getSite())) {
+                continue;
+            }
+            Set<String> belNames = placements.get(candidateSite.getSiteTypeEnum());
+            if (belNames == null || belNames.isEmpty()) {
+                continue;
+            }
+            String candidateRegion = siteClockRegion(candidateSite);
+            if (!targetRegion.equals(candidateRegion)) {
+                continue;
+            }
+            for (String belName : belNames) {
+                PlacementTarget target = new PlacementTarget(replicaId, candidateSite.getName(), belName);
+                if (!target.isUsableFor(design, onlyUseEmptySites)) {
+                    continue;
+                }
+                double distance = centroid.hasValue()
+                    ? centroid.distanceTo(candidateSite.getInstanceX(), candidateSite.getInstanceY())
+                    : 0.0;
+                if (distance < bestDistance) {
+                    best = target;
+                    bestDistance = distance;
+                }
+            }
+        }
+        return best;
+    }
+
+    private static Map<SiteTypeEnum, Set<String>> compatiblePlacementsForPhysicalFamily(
+        Design design,
+        Cell sourceCell
+    ) {
+        Map<SiteTypeEnum, Set<String>> placements =
+            sourceCell.getCompatiblePlacements(design.getDevice());
+        Site sourceSite = sourceCell.getSite();
+        if (!isFabricSliceSite(sourceSite)) {
+            return placements;
+        }
+        Map<SiteTypeEnum, Set<String>> fabricPlacements = new LinkedHashMap<>();
+        for (Map.Entry<SiteTypeEnum, Set<String>> entry : placements.entrySet()) {
+            if (isFabricSliceSiteType(entry.getKey())) {
+                fabricPlacements.put(entry.getKey(), entry.getValue());
+            }
+        }
+        return fabricPlacements.isEmpty() ? placements : fabricPlacements;
+    }
+
+    private static boolean isFabricSliceSite(Site site) {
+        if (site == null) {
+            return false;
+        }
+        return site.getName().startsWith("SLICE_")
+            || isFabricSliceSiteType(site.getSiteTypeEnum());
+    }
+
+    private static boolean isFabricSliceSiteType(SiteTypeEnum siteType) {
+        if (siteType == null) {
+            return false;
+        }
+        return siteType.name().contains("SLICE");
+    }
+
+    private static FfCandidateScore scoreFfDriverCandidate(
+        Design design,
+        Cell sourceCell,
+        Net sourceNet,
+        ReplicationActionParams actionParams,
+        CriticalNetEvidence evidence,
+        RecoveredSinkSet recovered,
+        SinkPartitionPlan partition,
+        PlacementTarget target
+    ) {
+        SitePoint sourcePoint = SitePoint.fromCell(sourceCell);
+        SitePoint targetPoint = SitePoint.fromTarget(design, target);
+        SitePoint criticalSinkPoint = SitePoint.fromEvidence(
+            recovered.sinkSiteEvidence.get(partition.criticalSinkPin)
+        );
+        SiteCentroid originalCentroid = centroidPoint(
+            partition.originalGroupPins,
+            recovered.sinkSiteEvidence
+        );
+        SiteCentroid replicaCentroid = centroidPoint(
+            partition.replicaGroupPins,
+            recovered.sinkSiteEvidence
+        );
+        double span = Math.max(1.0, sinkBoundingSpan(recovered.sinkSiteEvidence.values()));
+        double separability = originalCentroid.hasValue() && replicaCentroid.hasValue()
+            ? bounded(originalCentroid.distanceTo(replicaCentroid) / span)
+            : 0.0;
+        int totalSinks = Math.max(1, recovered.logicalPins.size());
+        int smallerGroup = Math.min(partition.originalGroupPins.size(), partition.replicaGroupPins.size());
+        double balance = bounded((2.0 * smallerGroup) / (double) totalSinks);
+        double fanoutScore = bounded(
+            Math.log1p((double) Math.max(sourceNet.getFanOut(), recovered.logicalPins.size()))
+                / Math.log1p((double) Math.max(2, actionParams.maxCandidateSinks))
+        );
+        double routeReduction = predictedRouteReduction(
+            sourcePoint,
+            targetPoint,
+            partition,
+            recovered.sinkSiteEvidence
+        );
+        double criticalSinkBenefit = predictedCriticalSinkBenefit(
+            sourcePoint,
+            targetPoint,
+            criticalSinkPoint
+        );
+        double placementQuality = placementTargetQuality(
+            design,
+            target,
+            partition.replicaGroupPins,
+            recovered.sinkSiteEvidence,
+            replicaCentroid,
+            span
+        );
+        double controlSafety = 1.0
+            - bounded(
+                countControlLogicalSinkPins(recovered.logicalPins)
+                    / (double) totalSinks
+            );
+        Map<String, Object> components = new LinkedHashMap<>();
+        components.put("fanout_score", roundedScore(fanoutScore));
+        components.put("sink_group_balance", roundedScore(balance));
+        components.put("critical_sink_separability", roundedScore(separability));
+        components.put("predicted_route_span_reduction", roundedScore(routeReduction));
+        components.put("critical_sink_driver_distance_reduction", roundedScore(criticalSinkBenefit));
+        components.put("placement_target_quality", roundedScore(placementQuality));
+        components.put("control_sink_safety", roundedScore(controlSafety));
+        components.put("source_fanout", sourceNet.getFanOut());
+        components.put("logical_sink_count", recovered.logicalPins.size());
+        components.put("original_group_sink_count", partition.originalGroupPins.size());
+        components.put("replica_group_sink_count", partition.replicaGroupPins.size());
+        components.put("critical_sink_pin", evidence.sinkPinName);
+        components.put("target_clock_region", targetClockRegion(design, target));
+        components.put(
+            "replica_sink_clock_region",
+            dominantClockRegion(partition.replicaGroupPins, recovered.sinkSiteEvidence)
+        );
+        double score = bounded(
+            (0.24 * routeReduction)
+                + (0.22 * separability)
+                + (0.18 * criticalSinkBenefit)
+                + (0.14 * balance)
+                + (0.10 * placementQuality)
+                + (0.08 * fanoutScore)
+                + (0.04 * controlSafety)
+        );
+        return new FfCandidateScore(roundedScore(score), components);
+    }
+
+    private static double predictedRouteReduction(
+        SitePoint sourcePoint,
+        SitePoint targetPoint,
+        SinkPartitionPlan partition,
+        Map<String, SinkSiteEvidence> sinkSiteEvidence
+    ) {
+        if (!sourcePoint.hasValue() || !targetPoint.hasValue()) {
+            return 0.0;
+        }
+        double before = meanDistance(sourcePoint, partition.originalSinkPins, sinkSiteEvidence);
+        double afterOriginal = totalDistance(sourcePoint, partition.originalGroupPins, sinkSiteEvidence);
+        double afterReplica = totalDistance(targetPoint, partition.replicaGroupPins, sinkSiteEvidence);
+        double after = (afterOriginal + afterReplica)
+            / (double) Math.max(1, partition.originalSinkPins.size());
+        if (before <= 0.0) {
+            return 0.0;
+        }
+        return bounded((before - after) / before);
+    }
+
+    private static double predictedCriticalSinkBenefit(
+        SitePoint sourcePoint,
+        SitePoint targetPoint,
+        SitePoint criticalSinkPoint
+    ) {
+        if (!sourcePoint.hasValue() || !targetPoint.hasValue() || !criticalSinkPoint.hasValue()) {
+            return 0.0;
+        }
+        double before = sourcePoint.distanceTo(criticalSinkPoint);
+        if (before <= 0.0) {
+            return 0.0;
+        }
+        return bounded((before - targetPoint.distanceTo(criticalSinkPoint)) / before);
+    }
+
+    private static double placementTargetQuality(
+        Design design,
+        PlacementTarget target,
+        List<String> replicaPins,
+        Map<String, SinkSiteEvidence> sinkSiteEvidence,
+        SiteCentroid replicaCentroid,
+        double span
+    ) {
+        String targetRegion = targetClockRegion(design, target);
+        String replicaRegion = dominantClockRegion(replicaPins, sinkSiteEvidence);
+        double regionScore = !targetRegion.isEmpty() && targetRegion.equals(replicaRegion) ? 1.0 : 0.0;
+        SitePoint targetPoint = SitePoint.fromTarget(design, target);
+        double distanceScore = 0.0;
+        if (targetPoint.hasValue() && replicaCentroid.hasValue()) {
+            distanceScore = 1.0 - bounded(replicaCentroid.distanceTo(targetPoint) / Math.max(1.0, span));
+        }
+        return bounded((0.65 * regionScore) + (0.35 * distanceScore));
+    }
+
+    private static double meanDistance(
+        SitePoint point,
+        List<String> pins,
+        Map<String, SinkSiteEvidence> sinkSiteEvidence
+    ) {
+        if (pins.isEmpty()) {
+            return 0.0;
+        }
+        return totalDistance(point, pins, sinkSiteEvidence) / (double) pins.size();
+    }
+
+    private static double totalDistance(
+        SitePoint point,
+        List<String> pins,
+        Map<String, SinkSiteEvidence> sinkSiteEvidence
+    ) {
+        if (!point.hasValue()) {
+            return 0.0;
+        }
+        double total = 0.0;
+        int count = 0;
+        for (String pin : pins) {
+            SinkSiteEvidence evidence = sinkSiteEvidence.get(pin);
+            if (evidence == null || !evidence.hasCoordinates()) {
+                continue;
+            }
+            total += point.distanceTo(evidence.siteX, evidence.siteY);
+            count++;
+        }
+        return count == 0 ? 0.0 : total;
+    }
+
+    private static String dominantClockRegion(
+        List<String> pins,
+        Map<String, SinkSiteEvidence> sinkSiteEvidence
+    ) {
+        Map<String, Integer> counts = new LinkedHashMap<>();
+        for (String pin : pins) {
+            SinkSiteEvidence evidence = sinkSiteEvidence.get(pin);
+            if (evidence == null
+                || evidence.clockRegion == null
+                || evidence.clockRegion.isEmpty()) {
+                continue;
+            }
+            counts.put(evidence.clockRegion, counts.getOrDefault(evidence.clockRegion, 0) + 1);
+        }
+        String best = "";
+        int bestCount = 0;
+        for (Map.Entry<String, Integer> entry : counts.entrySet()) {
+            if (entry.getValue() > bestCount) {
+                best = entry.getKey();
+                bestCount = entry.getValue();
+            }
+        }
+        return best;
+    }
+
+    private static SiteCentroid centroidPoint(
+        List<String> pins,
+        Map<String, SinkSiteEvidence> sinkSiteEvidence
+    ) {
+        double xSum = 0.0;
+        double ySum = 0.0;
+        int count = 0;
+        for (String pin : pins) {
+            SinkSiteEvidence evidence = sinkSiteEvidence.get(pin);
+            if (evidence == null || !evidence.hasCoordinates()) {
+                continue;
+            }
+            xSum += evidence.siteX;
+            ySum += evidence.siteY;
+            count++;
+        }
+        return count == 0
+            ? SiteCentroid.empty()
+            : new SiteCentroid(xSum / count, ySum / count);
+    }
+
+    private static double sinkBoundingSpan(Collection<SinkSiteEvidence> sinkSiteEvidence) {
+        int minX = Integer.MAX_VALUE;
+        int minY = Integer.MAX_VALUE;
+        int maxX = Integer.MIN_VALUE;
+        int maxY = Integer.MIN_VALUE;
+        int count = 0;
+        for (SinkSiteEvidence evidence : sinkSiteEvidence) {
+            if (evidence == null || !evidence.hasCoordinates()) {
+                continue;
+            }
+            minX = Math.min(minX, evidence.siteX);
+            minY = Math.min(minY, evidence.siteY);
+            maxX = Math.max(maxX, evidence.siteX);
+            maxY = Math.max(maxY, evidence.siteY);
+            count++;
+        }
+        if (count < 2) {
+            return 1.0;
+        }
+        return Math.max(1.0, (double) ((maxX - minX) + (maxY - minY)));
+    }
+
+    private static String targetClockRegion(Design design, PlacementTarget target) {
+        Site site = target == null ? null : target.resolveSite(design);
+        return siteClockRegion(site);
+    }
+
+    private static String siteClockRegion(Site site) {
+        return site == null || site.getClockRegion() == null
+            ? ""
+            : String.valueOf(site.getClockRegion());
+    }
+
+    private static double bounded(double value) {
+        if (!Double.isFinite(value)) {
+            return 0.0;
+        }
+        return Math.max(0.0, Math.min(1.0, value));
+    }
+
+    private static double roundedScore(double value) {
+        return Math.round(bounded(value) * 1000000.0) / 1000000.0;
+    }
+
     private static PlacementTarget findEmptyLutPlacementTarget(
         Design design,
         Cell sourceCell,
@@ -3581,13 +4044,8 @@ public final class EditService {
         if (sourceSite == null) {
             return null;
         }
-        Set<String> compatibleBels = new LinkedHashSet<>();
-        for (Set<String> belNames : sourceCell.getCompatiblePlacements(design.getDevice()).values()) {
-            compatibleBels.addAll(belNames);
-        }
-        if (compatibleBels.isEmpty() && sourceCell.getBELName() != null) {
-            compatibleBels.add(sourceCell.getBELName());
-        }
+        Map<SiteTypeEnum, Set<String>> compatiblePlacements =
+            compatiblePlacementsForPhysicalFamily(design, sourceCell);
         for (int radius = 0; radius <= searchRadius; radius++) {
             for (int dx = -radius; dx <= radius; dx++) {
                 for (int dy = -radius; dy <= radius; dy++) {
@@ -3596,6 +4054,19 @@ public final class EditService {
                     }
                     Site candidateSite = sourceSite.getNeighborSite(dx, dy);
                     if (candidateSite == null || candidateSite.equals(sourceSite)) {
+                        continue;
+                    }
+                    Set<String> compatibleBels = compatiblePlacements.get(
+                        candidateSite.getSiteTypeEnum()
+                    );
+                    if (
+                        (compatibleBels == null || compatibleBels.isEmpty())
+                            && sourceCell.getBELName() != null
+                            && samePlacementFamily(sourceSite, candidateSite)
+                    ) {
+                        compatibleBels = Set.of(sourceCell.getBELName());
+                    }
+                    if (compatibleBels == null || compatibleBels.isEmpty()) {
                         continue;
                     }
                     for (String belName : compatibleBels) {
@@ -3611,6 +4082,16 @@ public final class EditService {
             }
         }
         return null;
+    }
+
+    private static boolean samePlacementFamily(Site sourceSite, Site candidateSite) {
+        if (sourceSite == null || candidateSite == null) {
+            return false;
+        }
+        if (sourceSite.getSiteTypeEnum() == candidateSite.getSiteTypeEnum()) {
+            return true;
+        }
+        return isFabricSliceSite(sourceSite) && isFabricSliceSite(candidateSite);
     }
 
     private String recoverSourceAfterReplicationFailure(CheckpointIdentityRequest sourceIdentity) {
@@ -4832,6 +5313,207 @@ public final class EditService {
         }
     }
 
+    private static final class FfReplicationPlanCandidate {
+        private final String sourceCellName;
+        private final String sourceNetName;
+        private final String driverPin;
+        private final SinkPartitionPlan partition;
+        private final PlacementTarget placementTarget;
+        private final FfCandidateScore score;
+
+        private FfReplicationPlanCandidate(
+            String sourceCellName,
+            String sourceNetName,
+            String driverPin,
+            SinkPartitionPlan partition,
+            PlacementTarget placementTarget,
+            FfCandidateScore score
+        ) {
+            this.sourceCellName = sourceCellName;
+            this.sourceNetName = sourceNetName;
+            this.driverPin = driverPin;
+            this.partition = partition;
+            this.placementTarget = placementTarget;
+            this.score = score;
+        }
+
+        private static List<FfReplicationPlanCandidate> ranked(
+            List<FfReplicationPlanCandidate> candidates
+        ) {
+            List<FfReplicationPlanCandidate> ranked = new ArrayList<>(candidates);
+            ranked.sort((left, right) -> {
+                int scoreCompare = Double.compare(right.score.score, left.score.score);
+                if (scoreCompare != 0) {
+                    return scoreCompare;
+                }
+                int replicaLoadCompare = Integer.compare(
+                    right.partition.replicaGroupPins.size(),
+                    left.partition.replicaGroupPins.size()
+                );
+                if (replicaLoadCompare != 0) {
+                    return replicaLoadCompare;
+                }
+                int fanoutCompare = Integer.compare(
+                    right.partition.originalSinkPins.size(),
+                    left.partition.originalSinkPins.size()
+                );
+                if (fanoutCompare != 0) {
+                    return fanoutCompare;
+                }
+                int cellCompare = left.sourceCellName.compareTo(right.sourceCellName);
+                return cellCompare != 0
+                    ? cellCompare
+                    : left.sourceNetName.compareTo(right.sourceNetName);
+            });
+            return ranked;
+        }
+
+        private String toPlanJson(
+            String actionId,
+            CheckpointIdentityRequest sourceIdentity,
+            ReplicationActionParams actionParams,
+            int candidateRank,
+            int candidateObjectPoolCount
+        ) {
+            Map<String, Object> metadata = new LinkedHashMap<>();
+            metadata.put("planner_score", score.score);
+            metadata.put("candidate_rank", candidateRank);
+            metadata.put("candidate_object_pool_count", candidateObjectPoolCount);
+            metadata.put("planner_score_components", score.components);
+            return clusteredReplicationPlanJson(
+                actionId,
+                sourceIdentity,
+                actionParams,
+                FF_DRIVER_FANOUT_REPLICATION,
+                "ff",
+                sourceCellName,
+                sourceNetName,
+                driverPin,
+                1,
+                partition,
+                List.of(placementTarget.toMap()),
+                Map.of(),
+                List.of(
+                    "ff_driver_fanout_candidate",
+                    "ranked_physical_benefit_candidate",
+                    "timing_region_balanced_v1",
+                    "rw_source_identity_revalidated"
+                ),
+                metadata
+            );
+        }
+    }
+
+    private static final class FfCandidateScore {
+        private final double score;
+        private final Map<String, Object> components;
+
+        private FfCandidateScore(double score, Map<String, Object> components) {
+            this.score = score;
+            this.components = components;
+        }
+    }
+
+    private static final class SitePoint {
+        private final double x;
+        private final double y;
+        private final boolean valid;
+
+        private SitePoint(double x, double y, boolean valid) {
+            this.x = x;
+            this.y = y;
+            this.valid = valid;
+        }
+
+        private static SitePoint empty() {
+            return new SitePoint(0.0, 0.0, false);
+        }
+
+        private static SitePoint fromCell(Cell cell) {
+            Site site = cell == null ? null : cell.getSite();
+            return fromSite(site);
+        }
+
+        private static SitePoint fromTarget(Design design, PlacementTarget target) {
+            Site site = target == null ? null : target.resolveSite(design);
+            return fromSite(site);
+        }
+
+        private static SitePoint fromEvidence(SinkSiteEvidence evidence) {
+            return evidence == null || !evidence.hasCoordinates()
+                ? empty()
+                : new SitePoint(evidence.siteX, evidence.siteY, true);
+        }
+
+        private static SitePoint fromSite(Site site) {
+            return site == null
+                ? empty()
+                : new SitePoint(site.getInstanceX(), site.getInstanceY(), true);
+        }
+
+        private boolean hasValue() {
+            return valid;
+        }
+
+        private double distanceTo(SitePoint other) {
+            return other == null || !other.hasValue()
+                ? 0.0
+                : distanceTo(other.x, other.y);
+        }
+
+        private double distanceTo(double otherX, double otherY) {
+            if (!valid) {
+                return 0.0;
+            }
+            return Math.abs(x - otherX) + Math.abs(y - otherY);
+        }
+    }
+
+    private static final class SiteCentroid {
+        private final double x;
+        private final double y;
+        private final boolean valid;
+
+        private SiteCentroid(double x, double y) {
+            this.x = x;
+            this.y = y;
+            this.valid = true;
+        }
+
+        private SiteCentroid(double x, double y, boolean valid) {
+            this.x = x;
+            this.y = y;
+            this.valid = valid;
+        }
+
+        private static SiteCentroid empty() {
+            return new SiteCentroid(0.0, 0.0, false);
+        }
+
+        private boolean hasValue() {
+            return valid;
+        }
+
+        private double distanceTo(SiteCentroid other) {
+            return other == null || !other.hasValue()
+                ? 0.0
+                : distanceTo(other.x, other.y);
+        }
+
+        private double distanceTo(SitePoint other) {
+            return other == null || !other.hasValue()
+                ? 0.0
+                : distanceTo(other.x, other.y);
+        }
+
+        private double distanceTo(double otherX, double otherY) {
+            if (!valid) {
+                return 0.0;
+            }
+            return Math.abs(x - otherX) + Math.abs(y - otherY);
+        }
+    }
+
     private static final class PlannerDiagnostics {
         private static final int MAX_SUMMARIES = 16;
 
@@ -4882,6 +5564,28 @@ public final class EditService {
                 sourceCell,
                 recovered
             );
+            summary.put("rejection_reason", reason);
+            summary.put("message", message);
+            rejectedCandidateSummaries.add(summary);
+        }
+
+        private void rejectSynthetic(
+            String reason,
+            String message,
+            String sourceCellName,
+            String sourceNetName
+        ) {
+            rejectedCounts.put(reason, rejectedCounts.getOrDefault(reason, 0) + 1);
+            if (rejectedCandidateSummaries.size() >= MAX_SUMMARIES) {
+                return;
+            }
+            String key = sourceCellName + "|" + sourceNetName + "|" + reason;
+            if (!rejectedSummaryKeys.add(key)) {
+                return;
+            }
+            Map<String, Object> summary = new LinkedHashMap<>();
+            summary.put("source_cell", sourceCellName);
+            summary.put("source_net", sourceNetName);
             summary.put("rejection_reason", reason);
             summary.put("message", message);
             rejectedCandidateSummaries.add(summary);
@@ -5613,6 +6317,51 @@ public final class EditService {
             changed.put("physical_nets", changedNets);
             changed.put("site_instances", replicaSites());
             return changed;
+        }
+
+        private Map<String, Object> placementIntentEvidence(ReplicationApplyPlan plan) {
+            Map<String, Object> evidence = new LinkedHashMap<>();
+            List<Map<String, Object>> replicas = new ArrayList<>();
+            for (int index = 0; index < replicaCells.size(); index++) {
+                PlacementTarget planned = index < plan.placementTargets.size()
+                    ? plan.placementTargets.get(index)
+                    : null;
+                Cell actualCell = design == null ? null : design.getCell(replicaCells.get(index));
+                Site plannedSite = planned == null || design == null ? null : planned.resolveSite(design);
+                Site actualSite = actualCell == null ? null : actualCell.getSite();
+                Map<String, Object> item = new LinkedHashMap<>();
+                item.put("replica_id", "replica_" + index);
+                item.put("replica_cell", replicaCells.get(index));
+                item.put("planned_site", planned == null ? null : planned.site);
+                item.put("planned_bel", planned == null ? null : planned.bel);
+                item.put("actual_site", actualCell == null ? null : actualCell.getSiteName());
+                item.put("actual_bel", actualCell == null ? null : actualCell.getBELName());
+                item.put("planned_clock_region", siteClockRegion(plannedSite));
+                item.put("actual_clock_region", siteClockRegion(actualSite));
+                item.put(
+                    "site_matched",
+                    planned != null
+                        && actualCell != null
+                        && planned.site.equals(actualCell.getSiteName())
+                );
+                item.put(
+                    "bel_matched",
+                    planned != null
+                        && actualCell != null
+                        && planned.bel.equals(actualCell.getBELName())
+                );
+                if (plannedSite != null && actualSite != null) {
+                    int distance = Math.abs(plannedSite.getInstanceX() - actualSite.getInstanceX())
+                        + Math.abs(plannedSite.getInstanceY() - actualSite.getInstanceY());
+                    item.put("planned_to_actual_site_distance", distance);
+                } else {
+                    item.put("planned_to_actual_site_distance", null);
+                }
+                replicas.add(item);
+            }
+            evidence.put("method", "planned_vs_fanout_optimization_actual_placement_v1");
+            evidence.put("replicas", replicas);
+            return evidence;
         }
 
         private Map<String, Object> repairScope(String repairMode) {

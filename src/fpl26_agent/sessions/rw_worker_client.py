@@ -235,10 +235,16 @@ class RwWorkerClient:
         source_checkpoint_identity: Mapping[str, Any] | None,
         contest_critical_paths: Sequence[ContestCriticalPath],
         feature_snapshot: Mapping[str, Any] | None = None,
+        suppressed_scope_digests: Sequence[str] | None = None,
     ) -> RwWorkerResponse:
         source_identity = validate_replication_source_checkpoint_identity(
             source_checkpoint_identity
         )
+        suppressed = [
+            str(value)
+            for value in (suppressed_scope_digests or ())
+            if isinstance(value, str) and value
+        ]
         response = self._request(
             "clustered_replication_plan",
             params={
@@ -249,6 +255,7 @@ class RwWorkerClient:
                     path.to_dict() for path in contest_critical_paths
                 ],
                 "feature_snapshot": dict(feature_snapshot or {}),
+                "suppressed_scope_digests": suppressed,
             },
             timeout_sec=self.checkpoint_timeout_sec,
         )
@@ -987,6 +994,25 @@ def _validate_clustered_replication_plan_payload(plan: Mapping[str, Any]) -> Non
     ):
         raise RwWorkerClientError(
             "Clustered replication plan reason_tags must be non-empty strings"
+        )
+    planner_score = plan.get("planner_score")
+    if planner_score is not None and not _is_finite_number(planner_score):
+        raise RwWorkerClientError(
+            "Clustered replication plan planner_score must be a finite number when present"
+        )
+    candidate_rank = plan.get("candidate_rank")
+    if candidate_rank is not None and (
+        not isinstance(candidate_rank, int)
+        or isinstance(candidate_rank, bool)
+        or candidate_rank <= 0
+    ):
+        raise RwWorkerClientError(
+            "Clustered replication plan candidate_rank must be a positive integer when present"
+        )
+    score_components = plan.get("planner_score_components")
+    if score_components is not None and not isinstance(score_components, Mapping):
+        raise RwWorkerClientError(
+            "Clustered replication plan planner_score_components must be a mapping when present"
         )
     recomputed_plan_digest = clustered_replication_plan_payload_digest(plan)
     if plan_digest != recomputed_plan_digest:

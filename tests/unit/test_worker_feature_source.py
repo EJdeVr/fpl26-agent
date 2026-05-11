@@ -144,6 +144,11 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("applyLutCellReplication", apply_source)
         self.assertIn("applyEquivalentDriverRewire", apply_source)
         self.assertIn("applyShortConeReplication", apply_source)
+        self.assertIn("suppressed_scope_digests", plan_source)
+        self.assertIn("FfReplicationPlanCandidate.ranked", edit_source)
+        self.assertIn("planner_score", edit_source)
+        self.assertIn("candidate_rank", edit_source)
+        self.assertIn("placement_intent_evidence", apply_source)
         self.assertIn("ECOTools.connectNet", edit_source)
         self.assertIn("ECOTools.disconnectNetPath", edit_source)
         self.assertIn("recoverSourceAfterReplicationFailure", apply_source)
@@ -219,6 +224,16 @@ class WorkerFeatureSourceTests(unittest.TestCase):
             ),
         )
         self.assertNotIn("writeCurrent", plan_source)
+
+    def test_controller_passes_failed_replication_scopes_back_to_planner(self) -> None:
+        controller_source = (
+            REPO_ROOT / "src" / "fpl26_agent" / "controller.py"
+        ).read_text(encoding="utf-8")
+
+        self.assertIn("failed_replication_scope_digests_by_action", controller_source)
+        self.assertIn("suppressed_scope_digests=tuple", controller_source)
+        self.assertIn("_record_failed_replication_scope", controller_source)
+        self.assertIn('replication_plan.get("scope_digest")', controller_source)
 
     def test_replication_certificate_uses_post_mutation_evidence_not_requested_partition(self) -> None:
         edit_source = (

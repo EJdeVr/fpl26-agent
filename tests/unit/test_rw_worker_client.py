@@ -183,6 +183,7 @@ class RwWorkerClientUnitTests(unittest.TestCase):
                 },
                 contest_critical_paths=contest_paths(),
                 feature_snapshot={"fanout_cluster_score_max": 0.9},
+                suppressed_scope_digests=("replication-scope-sha256:" + "c" * 64,),
             )
 
         self.assertEqual(response.result["status"], "error")
@@ -193,6 +194,10 @@ class RwWorkerClientUnitTests(unittest.TestCase):
         self.assertEqual(params["action_params"]["max_replicas"], 1)
         self.assertEqual(params["contest_critical_paths"][0]["path_index"], 1)
         self.assertEqual(params["feature_snapshot"]["fanout_cluster_score_max"], 0.9)
+        self.assertEqual(
+            params["suppressed_scope_digests"],
+            ["replication-scope-sha256:" + "c" * 64],
+        )
         self.assertEqual(params["source_checkpoint_identity"]["byte_count"], 12)
         self.assertTrue(params["source_checkpoint_identity"]["path"].endswith("best.dcp"))
 
@@ -545,6 +550,10 @@ class RwWorkerClientUnitTests(unittest.TestCase):
 
     def test_clustered_replication_plan_response_validator_checks_plan_shape(self) -> None:
         plan = complete_clustered_replication_plan()
+        plan["planner_score"] = 0.75
+        plan["candidate_rank"] = 2
+        plan["planner_score_components"] = {"predicted_route_span_reduction": 0.5}
+        plan["plan_digest"] = clustered_replication_plan_payload_digest(plan)
         self.assertEqual(
             plan["plan_digest"],
             clustered_replication_plan_payload_digest(plan),
@@ -561,6 +570,20 @@ class RwWorkerClientUnitTests(unittest.TestCase):
         with self.assertRaisesRegex(RwWorkerClientError, "selected_object"):
             bad = complete_clustered_replication_plan()
             bad["selected_object"] = {}
+            validate_clustered_replication_plan_response(
+                {"status": "ok", "replication_plan": bad}
+            )
+
+        with self.assertRaisesRegex(RwWorkerClientError, "planner_score"):
+            bad = complete_clustered_replication_plan()
+            bad["planner_score"] = float("nan")
+            validate_clustered_replication_plan_response(
+                {"status": "ok", "replication_plan": bad}
+            )
+        with self.assertRaisesRegex(RwWorkerClientError, "candidate_rank"):
+            bad = complete_clustered_replication_plan()
+            bad["candidate_rank"] = 0
+            bad["plan_digest"] = clustered_replication_plan_payload_digest(bad)
             validate_clustered_replication_plan_response(
                 {"status": "ok", "replication_plan": bad}
             )

@@ -363,6 +363,7 @@ def run_control_loop(
     recipe_provenance_paths: list[Path] = []
     replication_certificate_paths: list[Path] = []
     failed_attempt_keys: set[str] = set()
+    failed_replication_scope_digests_by_action: dict[str, set[str]] = {}
     last_admissions: tuple[ActionAdmission, ...] = ()
     last_ranked: tuple[RankedAction, ...] = ()
     stop_reason = ITERATION_BOUND
@@ -435,6 +436,7 @@ def run_control_loop(
                     policy_thresholds=config.policy,
                     source_checkpoint_identity=lifecycle.feature_checkpoint_identity(),
                     current_phase=current_phase,
+                    failed_replication_scope_digests_by_action=failed_replication_scope_digests_by_action,
                 )
                 if selected is None:
                     stop_reason = NO_EXECUTABLE_ACTION
@@ -668,6 +670,11 @@ def run_control_loop(
                         store.write_candidate(failed_result)
                         regression_log.append_candidate(failed_result)
                         candidate_results.append(failed_result)
+                        _record_failed_replication_scope(
+                            failed_replication_scope_digests_by_action,
+                            action_id=selected.action_id,
+                            replication_plan=selected.replication_plan,
+                        )
                     failed_attempt_keys.add(selected.attempt_key)
                     continue
 
@@ -698,6 +705,12 @@ def run_control_loop(
                     current_snapshot = measured_best.feature_snapshot
                     current_best_fast_gate = measured_best.fast_gate
                 else:
+                    if is_clustered_replication_action(selected.action_id):
+                        _record_failed_replication_scope(
+                            failed_replication_scope_digests_by_action,
+                            action_id=selected.action_id,
+                            replication_plan=selected.replication_plan,
+                        )
                     failed_attempt_keys.add(selected.attempt_key)
 
     return Phase4LoopResult(
@@ -908,6 +921,7 @@ def _select_next_untried_action(
     policy_thresholds,
     source_checkpoint_identity,
     current_phase: int,
+    failed_replication_scope_digests_by_action: Mapping[str, Iterable[str]] | None = None,
 ) -> PlannedControlAction | None:
     critical_paths: tuple[object, ...] | None = None
     for action in ranked:
@@ -1010,6 +1024,14 @@ def _select_next_untried_action(
                     if hasattr(path, "to_dict")
                 ),
                 feature_snapshot=snapshot.to_dict(),
+                suppressed_scope_digests=tuple(
+                    sorted(
+                        (
+                            failed_replication_scope_digests_by_action
+                            or {}
+                        ).get(action.action_id, ())
+                    )
+                ),
             )
             plan_result = _worker_response_result(plan_response)
             plan = plan_result.get("replication_plan")
@@ -1066,6 +1088,22 @@ def _recipe_attempt_key(
         sorted((str(key), repr(value)) for key, value in dict(action_params).items())
     )
     return repr((action_id, params_items, scope_digest))
+
+
+def _record_failed_replication_scope(
+    failed_scope_digests_by_action: dict[str, set[str]],
+    *,
+    action_id: str,
+    replication_plan: Mapping[str, Any] | None,
+) -> None:
+    if not is_clustered_replication_action(action_id) or not isinstance(
+        replication_plan,
+        Mapping,
+    ):
+        return
+    scope_digest = replication_plan.get("scope_digest")
+    if isinstance(scope_digest, str) and scope_digest:
+        failed_scope_digests_by_action.setdefault(action_id, set()).add(scope_digest)
 
 
 def _worker_response_result(response: object) -> Mapping[str, Any]:
