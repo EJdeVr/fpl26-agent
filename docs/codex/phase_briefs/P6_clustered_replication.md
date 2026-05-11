@@ -61,7 +61,7 @@ Timing gain is desired, but Phase 6 is not complete merely because a replicated 
 - P5 selective reroute already records `p6_replication_candidate` for repeated distinct-sink evidence that looks like high-fanout separable fanout. P6 may use that as optional evidence, but must not require a P5 reroute attempt to have failed first.
 - `CheckpointLifecycle` already supports the hybrid pattern needed by P6: both engines can be marked dirty, Vivado can open/sign off a worker-written candidate, and rejection restores dirty/stale engines. Pure RapidWright-current candidate promotion remains fail-closed and out of scope unless a seam explicitly implements the missing lifecycle proof.
 - Java `EditService` currently implements selective-reroute route localization/damage only. No replication endpoint exists.
-- Local RapidWright API refs verify `FanOutOptimization.cutFanOutOfRoutedNet(...)` for routed FF-driven nets. Broader LUT, equivalent-driver, and short-cone replication require explicit worker implementation, evidence, and certificate validation.
+- Local RapidWright API refs verify `FanOutOptimization.cutFanOutOfRoutedNet(...)` for routed FF-driven nets, but RapidWright BEL-placement guidance makes exact FF clone placement/control-set proof a first-class P6 concern. The current FF-driver path therefore prefers a controlled `FDRE`/`FDSE`/`FDCE`/`FDPE` clone when site/BEL, boundary nets, and exact sink ownership can be proven, and keeps `FanOutOptimization` only as a tagged conservative fallback. Broader LUT, equivalent-driver, and short-cone replication require explicit worker implementation, evidence, and certificate validation.
 
 ---
 
@@ -83,7 +83,7 @@ P6 may extend these contracts where necessary, for example to pass a dedicated r
 ## Complete Replication Scope Resolution
 P6 implements all replication forms needed by the final optimizer:
 
-- `ff_driver_fanout_replication_v1`: replicate a routed high-fanout FF driver and repartition sinks. This variant may use RapidWright `FanOutOptimization.cutFanOutOfRoutedNet(...)` when its assumptions match.
+- `ff_driver_fanout_replication_v1`: replicate a routed high-fanout FF driver and repartition sinks. This variant prefers controlled FF clone placement/reconnect when exact target site/BEL, boundary D/C/CE/SR nets, and sink partition proof are available; it may use RapidWright `FanOutOptimization.cutFanOutOfRoutedNet(...)` only as a tagged fallback/baseline when its assumptions match.
 - `lut_cell_replication_v1`: duplicate a LUT or similarly bounded critical combinational primitive, preserve functional properties such as INIT and pin mapping, place the replica legally, and reconnect selected sinks.
 - `equivalent_driver_rewire_v1`: use an already equivalent driver and reconnect selected sinks when equivalence can be proven structurally and recorded in the certificate.
 - `short_cone_replication_v1`: duplicate a bounded acyclic combinational cone, preserve all boundary inputs and primitive parameters, place replicas legally, and reconnect a selected sink group.
@@ -569,17 +569,23 @@ Stop conditions:
 - planning needs a `FeatureSnapshot` schema expansion just to carry raw route reports
 - planner depends on a previous P5 reroute failure rather than current best evidence
 
-### Seam 3 - FF-driver fanout primitive using `cutFanOutOfRoutedNet`
+### Seam 3 - FF-driver fanout primitive with controlled clone preferred
 Inputs:
 
 - certificate validator from Seam 1
 - common plan/apply contract from Seam 2
-- RapidWright fanout-replication API ref
+- RapidWright controlled ECO and fanout-replication API refs
 - existing Vivado net-scoped route repair wrapper
 
 Outputs:
 
 - worker apply support for `ff_driver_fanout_replication_v1`
+- bounded FF-driver planning across multiple source/partition/site candidates before mutation
+- planning-stage controlled-clone boundary proof and cost evidence so a D/C/CE/SR failure rejects the specific topology instead of terminating the whole medium search; D-boundary evidence distinguishes unproven physical source/sink structure from proven site-local/unrouted nets and now classifies the D source topology as local LUT, local mux, arithmetic/carry, hard-block/memory, static, ordinary inter-site, RapidWright evidence gap, or unknown site-local
+- strict sink recovery cross-checks physical site pin, exact site wire, BEL pin occupancy, RapidWright logical/physical pin mapping, site-wire net, and EDIF net membership; unresolved multi-pin cases remain fail-closed as `sink_ownership_unproven`
+- FF search summaries report source/partition/site counts, planner-decision counts, cap exceedance, D-boundary topology, sink-ambiguity, and fallback/baseline status on both planned and no-plan outcomes
+- controlled `FDRE`/`FDSE`/`FDCE`/`FDPE` clone apply path when strict site/BEL, control-set, boundary-net, and sink-partition preconditions are proven
+- tagged `FanOutOptimization.cutFanOutOfRoutedNet(...)` fallback/baseline when no controlled topology survives and the helper can still provide useful legal/physical evidence under full signoff; suppress fallback when exact boundary evidence proves the D input topology is not physically meaningful for a controlled FF clone
 - candidate DCP written to the explicit path
 - replication certificate payload with source/candidate identity
 - Python recipe direct execution path for this primitive
@@ -607,6 +613,7 @@ Acceptance checks:
 
 - worker revalidates source identity before mutation
 - worker rejects unsupported non-FF drivers for this primitive
+- worker records candidate-level FF controlled-clone rejection evidence such as unproven D-boundary physical evidence, site-local/unrouted D-boundary evidence, and ambiguous sink-ownership evidence, then continues through bounded alternatives
 - worker either writes a candidate DCP plus certificate or returns a stable failure before promotion
 - certificate sink partition covers every original sink exactly once
 - changed net scope is bounded to original/replica nets
@@ -615,7 +622,7 @@ Acceptance checks:
 Tests:
 
 - client request/response validation for apply endpoint
-- Java worker/source-regression tests around `FanOutOptimization` use and unsupported-driver rejection
+- Java worker/source-regression tests around controlled FF clone evidence, `FanOutOptimization` fallback retention, and unsupported-driver rejection
 - recipe unit/fake tests for success, worker failure, Vivado open failure, route repair failure, save failure, and certificate write failure
 - schema validation for emitted certificate
 

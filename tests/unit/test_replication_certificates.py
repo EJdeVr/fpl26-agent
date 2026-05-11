@@ -59,6 +59,16 @@ class ReplicationCertificateValidationTests(unittest.TestCase):
                 self.assertEqual(result.reason, EquivalenceReasonCode.RECIPE_CERTIFICATE_MATCH)
                 self.assertEqual(result.status, P6_CERTIFICATE_VALID)
 
+    def test_ff_certificate_accepts_controlled_clone_worker_method(self) -> None:
+        certificate = replication_certificate(self.before, self.after)
+        certificate["worker_evidence"]["method"] = "controlled_ff_clone_v1"
+        refresh_digest(certificate)
+
+        result = self._validate(certificate)
+
+        self.assertTrue(result.ok, result.detail)
+        self.assertEqual(result.status, P6_CERTIFICATE_VALID)
+
     def test_mismatched_identity_fails_closed(self) -> None:
         certificate = replication_certificate(self.before, self.after)
         certificate["source_checkpoint_identity"]["sha256"] = "f" * 64

@@ -553,6 +553,16 @@ class RwWorkerClientUnitTests(unittest.TestCase):
         plan["planner_score"] = 0.75
         plan["candidate_rank"] = 2
         plan["planner_score_components"] = {"predicted_route_span_reduction": 0.5}
+        plan["ff_search_summary"] = {
+            "controlled_candidates_evaluated": 4,
+            "controlled_candidates_rejected": 3,
+            "controlled_candidates_accepted": 1,
+            "fanout_optimization_fallback_candidates": 1,
+            "rejected_counts_by_reason": {
+                "unproven_d_boundary_physical_evidence": 2
+            },
+        }
+        plan["fallback_baseline_only"] = False
         plan["plan_digest"] = clustered_replication_plan_payload_digest(plan)
         self.assertEqual(
             plan["plan_digest"],

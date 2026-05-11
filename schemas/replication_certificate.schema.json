@@ -355,6 +355,7 @@
       "properties": {
         "method": {
           "enum": [
+            "controlled_ff_clone_v1",
             "fanout_optimization_cut_fanout_v1",
             "lut_cell_clone_v1",
             "equivalent_driver_rewire_v1",

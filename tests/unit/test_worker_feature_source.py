@@ -148,6 +148,8 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("replication_source_driver_mismatch", apply_source)
         self.assertIn("recoverSourceNetSinks", apply_source)
         self.assertIn("sourceSafetyEvidence", apply_source)
+        self.assertIn("controlledFfClonePreconditionError", apply_source)
+        self.assertIn("applyControlledFfCloneReplication", apply_source)
         self.assertIn("FanOutOptimization.cutFanOutOfRoutedNet", apply_source)
         self.assertIn("applyLutCellReplication", apply_source)
         self.assertIn("applyEquivalentDriverRewire", apply_source)
@@ -163,6 +165,8 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("ECOTools.connectNet", edit_source)
         self.assertIn("ECOTools.disconnectNetPath", edit_source)
         self.assertIn("recoverSourceAfterReplicationFailure", apply_source)
+        self.assertIn("controlled_ff_clone_v1", edit_source)
+        self.assertIn("ff_clone_method_evidence", apply_source)
         self.assertIn("ReplicationChangeSet.fromFanoutDesignDiff", apply_source)
         self.assertIn("replication_certificate_evidence_incomplete", edit_source)
         self.assertIn("source recovery loaded different checkpoint identity", edit_source)
@@ -193,6 +197,18 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertLess(
             apply_source.index("recoverSourceNetSinks"),
             apply_source.index("FanOutOptimization.cutFanOutOfRoutedNet"),
+        )
+        self.assertLess(
+            apply_source.index("sourceSafetyEvidence"),
+            apply_source.index("controlledFfClonePreconditionError"),
+        )
+        self.assertLess(
+            apply_source.index("controlledFfClonePreconditionError"),
+            apply_source.index("FanOutOptimization.cutFanOutOfRoutedNet"),
+        )
+        self.assertLess(
+            apply_source.index("controlledFfClonePreconditionError"),
+            apply_source.index("applyControlledFfCloneReplication"),
         )
         self.assertLess(
             apply_source.index("sourceSafetyEvidence"),
@@ -245,6 +261,156 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("suppressed_scope_digests=tuple", controller_source)
         self.assertIn("_record_failed_replication_scope", controller_source)
         self.assertIn('replication_plan.get("scope_digest")', controller_source)
+
+    def test_ff_driver_planner_searches_candidate_topologies_before_apply(self) -> None:
+        edit_source = (
+            REPO_ROOT
+            / "java"
+            / "rw_worker"
+            / "src"
+            / "main"
+            / "java"
+            / "com"
+            / "fpl26"
+            / "rw"
+            / "EditService.java"
+        ).read_text(encoding="utf-8")
+
+        planner_source = function_body(
+            edit_source,
+            "private static String planClusteredReplicationCandidate",
+        )
+        score_source = function_body(
+            edit_source,
+            "private static FfCandidateScore scoreFfDriverCandidate",
+        )
+        apply_source = function_body(edit_source, "public String clusteredReplicationApply")
+        fallback_plan_source = function_body(
+            edit_source,
+            "private static boolean controlledFfPlanFallbackBaselineAllowed",
+        )
+        fallback_apply_source = function_body(
+            edit_source,
+            "private static boolean controlledFfCloneFallbackAllowed",
+        )
+
+        self.assertIn("SinkPartitionPlan.ffCandidatePartitions", planner_source)
+        self.assertIn("findFlipFlopPlacementTargetsNearSinkCluster", planner_source)
+        self.assertIn("controlledFfPlanAssessment", planner_source)
+        self.assertIn("rejectControlledFfCandidate", planner_source)
+        self.assertIn("controlledFfPlanFallbackBaselineAllowed", planner_source)
+        self.assertIn("fanout_optimization_fallback_baseline_candidate", edit_source)
+        self.assertIn("unproven_d_boundary_physical_evidence", edit_source)
+        self.assertIn("site_local_or_unrouted_d_boundary", edit_source)
+        self.assertIn("boundaryNetEvidence", edit_source)
+        self.assertIn("BoundaryNetEvidence", edit_source)
+        self.assertIn('"boundary_pin_evidence"', edit_source)
+        self.assertIn('"data_boundary_classification"', edit_source)
+        self.assertIn('"data_boundary_failure_reason"', edit_source)
+        self.assertIn('"data_source_classification"', edit_source)
+        self.assertIn('"data_source_planner_decision"', edit_source)
+        self.assertIn('"data_source_topology_evidence"', edit_source)
+        self.assertIn("classifyDataSource", edit_source)
+        self.assertIn("possibleOutputDriverLogicalPins", edit_source)
+        self.assertIn("pinLooksLikeOutputDriver", edit_source)
+        self.assertIn("compound_ff_clone_required", edit_source)
+        self.assertIn("lone_ff_clone_physically_invalid", edit_source)
+        self.assertIn("physical_route_without_source_sink_structure", edit_source)
+        self.assertIn("site_local_or_unrouted_boundary", edit_source)
+        self.assertIn("data_boundary_route_cost", score_source)
+        self.assertIn("control_boundary_route_cost", score_source)
+        self.assertIn("full_topology_score", score_source)
+        self.assertIn("ff_search_summary", edit_source)
+        self.assertLess(
+            planner_source.index("controlledFfPlanAssessment"),
+            planner_source.index("scoreFfDriverCandidate"),
+        )
+        self.assertLess(
+            planner_source.index("rejectControlledFfCandidate"),
+            planner_source.index("ffCandidates.add"),
+        )
+        self.assertIn("controlledFfCloneFallbackAllowed", apply_source)
+        self.assertIn("FanOutOptimization.cutFanOutOfRoutedNet", apply_source)
+        self.assertIn(
+            "controlled FF clone D boundary net lacks physical source/sink evidence",
+            edit_source,
+        )
+        self.assertIn(
+            "controlled FF clone D boundary net has route resources but lacks source/sink structure",
+            edit_source,
+        )
+        self.assertIn(
+            "controlled FF clone D boundary net appears site-local or unrouted",
+            edit_source,
+        )
+        self.assertNotIn("site_local_or_unrouted_d_boundary", fallback_plan_source)
+        self.assertNotIn("appears site-local or unrouted", fallback_apply_source)
+
+    def test_ff_driver_sink_recovery_reports_ambiguity_evidence(self) -> None:
+        edit_source = (
+            REPO_ROOT
+            / "java"
+            / "rw_worker"
+            / "src"
+            / "main"
+            / "java"
+            / "com"
+            / "fpl26"
+            / "rw"
+            / "EditService.java"
+        ).read_text(encoding="utf-8")
+
+        recover_source = function_body(
+            edit_source,
+            "private static SinkRecoveryResult recoverLogicalSinkPinsAtSiteDetailed",
+        )
+        summary_source = function_body(
+            edit_source,
+            "private static void enrichRecoveredSummary",
+        )
+
+        self.assertIn("SinkRecoveryResult", edit_source)
+        self.assertIn("SinkLogicalPinEvidence", edit_source)
+        self.assertIn('"checked_evidence_sources"', recover_source)
+        self.assertIn('"candidate_logical_pins"', recover_source)
+        self.assertIn('"candidate_pin_evidence"', recover_source)
+        self.assertIn('"exact_site_pin_candidates"', recover_source)
+        self.assertIn("multiple_logical_pins_remain_possible", recover_source)
+        self.assertIn("site_bel_occupancy", recover_source)
+        self.assertIn("bel_pin_site_wire_crosscheck", recover_source)
+        self.assertIn('"site_wire_edif_candidates"', recover_source)
+        self.assertIn("strictSiteWireMatches", recover_source)
+        self.assertIn("ambiguous_sink_ownership_after_site_wire_bel_edif_crosscheck", recover_source)
+        self.assertIn('"sink_recovery_ambiguity"', summary_source)
+
+    def test_ff_driver_search_summary_reports_decision_counters(self) -> None:
+        edit_source = (
+            REPO_ROOT
+            / "java"
+            / "rw_worker"
+            / "src"
+            / "main"
+            / "java"
+            / "com"
+            / "fpl26"
+            / "rw"
+            / "EditService.java"
+        ).read_text(encoding="utf-8")
+
+        summary_source = function_body(
+            edit_source,
+            "private Map<String, Object> ffSearchSummary",
+        )
+
+        self.assertIn('"ff_sources_searched"', summary_source)
+        self.assertIn('"sink_partitions_evaluated"', summary_source)
+        self.assertIn('"legal_site_bel_choices_evaluated"', summary_source)
+        self.assertIn('"planner_decision_counts"', summary_source)
+        self.assertIn('"rejected_for_sink_ambiguity"', summary_source)
+        self.assertIn('"rejected_for_d_boundary_topology"', summary_source)
+        self.assertIn('"compound_ff_clone_required_count"', summary_source)
+        self.assertIn('"bounded_search_cap_exceeded_count"', summary_source)
+        self.assertIn('"fanout_optimization_fallback_not_tried_reason"', summary_source)
 
     def test_replication_certificate_uses_post_mutation_evidence_not_requested_partition(self) -> None:
         edit_source = (
@@ -464,7 +630,7 @@ class WorkerFeatureSourceTests(unittest.TestCase):
 
         self.assertIn("SHORT_CONE_REPLICATION", planner_source)
         self.assertIn("FF_DRIVER_FANOUT_REPLICATION", planner_source)
-        self.assertIn("findEmptyFlipFlopPlacementTarget", planner_source)
+        self.assertIn("findFlipFlopPlacementTargetsNearSinkCluster", planner_source)
         self.assertIn("SinkPartitionPlan.timingRegionBalanced", planner_source)
         self.assertIn('"cone_root"', selected_object_source)
         self.assertIn('"cone_cell_count"', selected_object_source)
@@ -594,9 +760,15 @@ class WorkerFeatureSourceTests(unittest.TestCase):
 
         self.assertIn("Math.max(2, plan.selectedReplicaCount + 1)", apply_source)
         self.assertIn("actionParams.onlyUseEmptySites", apply_source)
+        self.assertIn("controlledFfClonePreconditionError", apply_source)
+        self.assertIn("applyControlledFfCloneReplication", apply_source)
+        self.assertIn("fallback_reason", apply_source)
+        fallback_source = apply_source[
+            apply_source.index("FanOutOptimization.cutFanOutOfRoutedNet") :
+        ]
         self.assertLess(
-            apply_source.index("FanOutOptimization.cutFanOutOfRoutedNet"),
-            apply_source.index("repairFanoutUnroutedPinsWithRwRoute"),
+            fallback_source.index("FanOutOptimization.cutFanOutOfRoutedNet"),
+            fallback_source.index("repairFanoutUnroutedPinsWithRwRoute"),
         )
         self.assertIn("rapidwright_route_repair", apply_source)
         self.assertIn("PartialRouter.preprocess(design)", route_repair_source)

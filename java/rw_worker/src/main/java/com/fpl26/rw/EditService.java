@@ -9,7 +9,9 @@ import com.xilinx.rapidwright.design.SiteInst;
 import com.xilinx.rapidwright.design.SitePinInst;
 import com.xilinx.rapidwright.design.Unisim;
 import com.xilinx.rapidwright.device.BEL;
+import com.xilinx.rapidwright.device.BELPin;
 import com.xilinx.rapidwright.device.Site;
+import com.xilinx.rapidwright.device.SitePIP;
 import com.xilinx.rapidwright.device.SiteTypeEnum;
 import com.xilinx.rapidwright.eco.ECOTools;
 import com.xilinx.rapidwright.eco.FanOutOptimization;
@@ -48,6 +50,8 @@ public final class EditService {
 
     private static final int CONTROL_SCOPE_MAX_PHYSICAL_SINK_PINS = 4;
     private static final int MIN_FF_DRIVER_FANOUT_FOR_REPLICATION = 4;
+    private static final int FF_DRIVER_MAX_PARTITION_CANDIDATES = 4;
+    private static final int FF_DRIVER_MAX_PLACEMENT_CANDIDATES_PER_PARTITION = 4;
     private static final List<String> COMMON_REPLICATION_SINK_LOGICAL_PINS = List.of(
         "D",
         "C",
@@ -195,6 +199,8 @@ public final class EditService {
                 + jsonValue(plannerDiagnostics.candidateSummaries(), false)
                 + ",\"rejected_counts_by_reason\":"
                 + intMapJson(plannerDiagnostics.rejectedCounts)
+                + ",\"ff_search_summary\":"
+                + jsonValue(plannerDiagnostics.ffSearchSummary(0, 0), false)
                 + ",\"rejected_candidate_summaries\":"
                 + jsonValue(plannerDiagnostics.rejectedCandidateSummaries, false)
         );
@@ -381,26 +387,80 @@ public final class EditService {
         Set<String> beforeNets = netNameSet(design);
         boolean mutationStarted = false;
         RwRouteRepairEvidence rwRouteRepair = RwRouteRepairEvidence.notRun();
+        Map<String, Object> ffCloneMethodEvidence = Map.of(
+            "method",
+            "not_applicable",
+            "fallback_reason",
+            "non_ff_replication_type"
+        );
         try {
             mutationStarted = true;
             ReplicationChangeSet changes;
             if (plan.replicationType.equals(FF_DRIVER_FANOUT_REPLICATION)) {
-                int splitDriverCount = Math.max(2, plan.selectedReplicaCount + 1);
-                FanOutOptimization.cutFanOutOfRoutedNet(
+                String controlledClonePrecondition = controlledFfClonePreconditionError(
                     design,
                     sourceNet,
-                    splitDriverCount,
-                    actionParams.onlyUseEmptySites
-                );
-                rwRouteRepair = repairFanoutUnroutedPinsWithRwRoute(design);
-                changes = ReplicationChangeSet.fromFanoutDesignDiff(
-                    design,
-                    beforeCells,
-                    beforeNets,
+                    sourceCell,
                     plan,
-                    recoveredOriginalSinks,
-                    sourceSafety
+                    actionParams,
+                    recoveredOriginalSinks
                 );
+                if (controlledClonePrecondition == null) {
+                    changes = applyControlledFfCloneReplication(
+                        design,
+                        sourceNet,
+                        sourceCell,
+                        plan,
+                        actionParams,
+                        recoveredOriginalSinks,
+                        sourceSafety
+                    );
+                    rwRouteRepair = repairFanoutUnroutedPinsWithRwRoute(design);
+                    ffCloneMethodEvidence = Map.of(
+                        "method",
+                        "controlled_ff_clone_v1",
+                        "fallback_reason",
+                        ""
+                    );
+                } else if (!controlledFfCloneFallbackAllowed(controlledClonePrecondition)) {
+                    changes = ReplicationChangeSet.incompleteEvidence(
+                        design,
+                        plan,
+                        sourceSafety,
+                        controlledClonePrecondition
+                    );
+                    ffCloneMethodEvidence = Map.of(
+                        "method",
+                        "controlled_ff_clone_v1",
+                        "fallback_reason",
+                        controlledClonePrecondition,
+                        "fallback_suppressed",
+                        true
+                    );
+                } else {
+                    int splitDriverCount = Math.max(2, plan.selectedReplicaCount + 1);
+                    FanOutOptimization.cutFanOutOfRoutedNet(
+                        design,
+                        sourceNet,
+                        splitDriverCount,
+                        actionParams.onlyUseEmptySites
+                    );
+                    rwRouteRepair = repairFanoutUnroutedPinsWithRwRoute(design);
+                    changes = ReplicationChangeSet.fromFanoutDesignDiff(
+                        design,
+                        beforeCells,
+                        beforeNets,
+                        plan,
+                        recoveredOriginalSinks,
+                        sourceSafety
+                    );
+                    ffCloneMethodEvidence = Map.of(
+                        "method",
+                        "fanout_optimization_cut_fanout_v1",
+                        "fallback_reason",
+                        controlledClonePrecondition
+                    );
+                }
             } else if (plan.replicationType.equals(LUT_CELL_REPLICATION)) {
                 changes = applyLutCellReplication(
                     design,
@@ -472,6 +532,7 @@ public final class EditService {
                 + ",\"repair_scope\":" + jsonValue(changes.repairScope(actionParams.repairMode), false)
                 + ",\"changed_objects\":" + jsonValue(changes.changedObjects(), false)
                 + ",\"placement_intent_evidence\":" + jsonValue(changes.placementIntentEvidence(plan), false)
+                + ",\"ff_clone_method_evidence\":" + jsonValue(ffCloneMethodEvidence, false)
                 + ",\"rapidwright_route_repair\":" + jsonValue(rwRouteRepair.toMap(), false);
         } catch (RuntimeException | IOException exc) {
             String recovery = mutationStarted ? recoverSourceAfterReplicationFailure(sourceIdentity) : "";
@@ -773,15 +834,23 @@ public final class EditService {
             physicalPinName = null;
         }
         if (physicalPinName != null) {
+            String physicalSiteWire = safeSiteWireNameFromPhysicalPin(cell, physicalPinName);
             SitePinInst pin = cell.getSiteInst().getSitePinInst(physicalPinName);
+            if (
+                pin != null
+                    && (
+                        physicalSiteWire == null
+                            || physicalSiteWire.isEmpty()
+                            || sameSiteWire(safeSiteWireName(pin), physicalSiteWire)
+                    )
+            ) {
+                return pin;
+            }
+            pin = sitePinFromSiteWireName(cell, physicalSiteWire);
             if (pin != null) {
                 return pin;
             }
-            pin = sitePinFromSiteWireName(cell, safeSiteWireNameFromPhysicalPin(cell, physicalPinName));
-            if (pin != null) {
-                return pin;
-            }
-            pin = sitePinFromSiteWireNet(cell, safeSiteWireNameFromPhysicalPin(cell, physicalPinName));
+            pin = sitePinFromSiteWireNet(cell, physicalSiteWire);
             if (pin != null) {
                 return pin;
             }
@@ -902,6 +971,9 @@ public final class EditService {
     }
 
     private static boolean staticLike(String netName) {
+        if (netName == null) {
+            return false;
+        }
         String normalized = netName.toLowerCase(Locale.ROOT).trim();
         return normalized.equals("<const0>")
             || normalized.equals("<const1>")
@@ -914,6 +986,9 @@ public final class EditService {
     }
 
     private static boolean clockLike(String netName) {
+        if (netName == null) {
+            return false;
+        }
         String upper = netName.toUpperCase(Locale.ROOT);
         return upper.contains("CLOCK")
             || upper.contains("BUFG")
@@ -923,6 +998,9 @@ public final class EditService {
     }
 
     private static boolean controlLike(String netName) {
+        if (netName == null) {
+            return false;
+        }
         String upper = netName.toUpperCase(Locale.ROOT);
         String tokenized = upper
             .replace('/', '_')
@@ -1576,69 +1654,156 @@ public final class EditService {
                             recovered
                         );
                     } else {
-                    String ffPrecondition = ffDriverFanoutPlanPreconditionError(
-                        design,
-                        sourceNet,
-                        sourceCell,
-                        recovered
-                    );
-                    if (ffPrecondition != null) {
-                        diagnostics.reject(
-                            ffPreconditionReason(ffPrecondition),
-                            ffPrecondition,
-                            evidence,
-                            sourceNet,
-                            sourceCell,
-                            recovered
-                        );
-                        continue;
-                    }
-                    PlacementTarget target = findEmptyFlipFlopPlacementTargetNearSinkCluster(
-                        design,
-                        sourceCell,
-                        actionParams.placementSearchRadiusTiles,
-                        actionParams.onlyUseEmptySites,
-                        partition.replicaGroupPins,
-                        recovered.sinkSiteEvidence
-                    );
-                    if (target == null) {
-                        target = findEmptyFlipFlopPlacementTarget(
+                        String ffPrecondition = ffDriverFanoutPlanPreconditionError(
                             design,
-                            sourceCell,
-                            actionParams.placementSearchRadiusTiles,
-                            actionParams.onlyUseEmptySites
-                        );
-                    }
-                    if (target == null) {
-                        diagnostics.reject(
-                            "empty_ff_placement_target_unavailable",
-                            "no legal nearby FF placement target found for replica",
-                            evidence,
                             sourceNet,
                             sourceCell,
                             recovered
                         );
+                        if (ffPrecondition != null) {
+                            diagnostics.reject(
+                                ffPreconditionReason(ffPrecondition),
+                                ffPrecondition,
+                                evidence,
+                                sourceNet,
+                                sourceCell,
+                                recovered
+                            );
+                            continue;
+                        }
+                        if (recovered.logicalPins.size() > actionParams.maxCandidateSinks) {
+                            diagnostics.reject(
+                                "ff_candidate_sink_count_exceeds_cap",
+                                "FF-driver source net sink count exceeds max_candidate_sinks: logical_sinks="
+                                    + recovered.logicalPins.size()
+                                    + " max_candidate_sinks="
+                                    + actionParams.maxCandidateSinks,
+                                evidence,
+                                sourceNet,
+                                sourceCell,
+                                recovered
+                            );
+                            continue;
+                        }
+                        List<SinkPartitionPlan> ffPartitions = SinkPartitionPlan.ffCandidatePartitions(
+                            recovered,
+                            evidence.sinkPinName,
+                            actionParams.clusterPolicy,
+                            Math.min(
+                                FF_DRIVER_MAX_PARTITION_CANDIDATES,
+                                Math.max(1, actionParams.maxSinkGroups)
+                            )
+                        );
+                        int acceptedControlledBeforeSource = ffCandidates.size();
+                        FfReplicationPlanCandidate fallbackBaselineCandidate = null;
+                        for (SinkPartitionPlan ffPartition : ffPartitions) {
+                            List<PlacementTarget> targets =
+                                findFlipFlopPlacementTargetsNearSinkCluster(
+                                    design,
+                                    sourceCell,
+                                    actionParams.placementSearchRadiusTiles,
+                                    actionParams.onlyUseEmptySites,
+                                    ffPartition.replicaGroupPins,
+                                    recovered.sinkSiteEvidence,
+                                    FF_DRIVER_MAX_PLACEMENT_CANDIDATES_PER_PARTITION
+                                );
+                            diagnostics.recordControlledFfSinkPartitionEvaluated(targets.size());
+                            if (targets.isEmpty()) {
+                                diagnostics.rejectControlledFfCandidate(
+                                    "empty_ff_placement_target_unavailable",
+                                    "no legal nearby FF placement target found for replica",
+                                    evidence,
+                                    sourceNet,
+                                    sourceCell,
+                                    recovered,
+                                    ffPartition,
+                                    null,
+                                    Map.of()
+                                );
+                                continue;
+                            }
+                            for (PlacementTarget target : targets) {
+                                diagnostics.recordControlledFfCandidateEvaluated();
+                                ControlledFfPlanAssessment assessment =
+                                    controlledFfPlanAssessment(
+                                        design,
+                                        sourceCell,
+                                        sourceNet,
+                                        actionParams,
+                                        recovered,
+                                        ffPartition,
+                                        target
+                                    );
+                                if (!assessment.accepted) {
+                                    diagnostics.rejectControlledFfCandidate(
+                                        assessment.rejectionReason,
+                                        assessment.message,
+                                        evidence,
+                                        sourceNet,
+                                        sourceCell,
+                                        recovered,
+                                        ffPartition,
+                                        target,
+                                        assessment.components
+                                    );
+                                    if (
+                                        fallbackBaselineCandidate == null
+                                            && controlledFfPlanFallbackBaselineAllowed(assessment)
+                                    ) {
+                                        FfCandidateScore fallbackScore = scoreFfDriverCandidate(
+                                            design,
+                                            sourceCell,
+                                            sourceNet,
+                                            actionParams,
+                                            evidence,
+                                            recovered,
+                                            ffPartition,
+                                            target,
+                                            assessment
+                                        );
+                                        fallbackBaselineCandidate = new FfReplicationPlanCandidate(
+                                            sourceCell.getName(),
+                                            sourceNet.getName(),
+                                            evidence.sourcePinName,
+                                            ffPartition,
+                                            target,
+                                            fallbackScore,
+                                            true
+                                        );
+                                    }
+                                    continue;
+                                }
+                                FfCandidateScore score = scoreFfDriverCandidate(
+                                    design,
+                                    sourceCell,
+                                    sourceNet,
+                                    actionParams,
+                                    evidence,
+                                    recovered,
+                                    ffPartition,
+                                    target,
+                                    assessment
+                                );
+                                ffCandidates.add(new FfReplicationPlanCandidate(
+                                    sourceCell.getName(),
+                                    sourceNet.getName(),
+                                    evidence.sourcePinName,
+                                    ffPartition,
+                                    target,
+                                    score,
+                                    false
+                                ));
+                                diagnostics.recordControlledFfCandidateAccepted();
+                            }
+                        }
+                        if (
+                            ffCandidates.size() == acceptedControlledBeforeSource
+                                && fallbackBaselineCandidate != null
+                        ) {
+                            ffCandidates.add(fallbackBaselineCandidate);
+                            diagnostics.recordFanoutOptimizationFallbackCandidateAccepted();
+                        }
                         continue;
-                    }
-                    FfCandidateScore score = scoreFfDriverCandidate(
-                        design,
-                        sourceCell,
-                        sourceNet,
-                        actionParams,
-                        evidence,
-                        recovered,
-                        partition,
-                        target
-                    );
-                    ffCandidates.add(new FfReplicationPlanCandidate(
-                        sourceCell.getName(),
-                        sourceNet.getName(),
-                        evidence.sourcePinName,
-                        partition,
-                        target,
-                        score
-                    ));
-                    continue;
                     }
                 }
                 if (
@@ -1775,7 +1940,8 @@ public final class EditService {
                     sourceIdentity,
                     actionParams,
                     index + 1,
-                    diagnostics.candidateObjectPoolCount
+                    diagnostics.candidateObjectPoolCount,
+                    diagnostics.ffSearchSummary(ffCandidates.size(), ranked.size())
                 );
                 String scopeDigest = JsonSupport.optionalStringField(planJson, "scope_digest");
                 if (suppressedScopes.contains(scopeDigest)) {
@@ -1965,21 +2131,28 @@ public final class EditService {
                     "pre-mutation source net has a sink without site evidence"
                 );
             }
-            List<String> matches = recoverLogicalSinkPinsAtSite(
+            SinkRecoveryResult recovery = recoverLogicalSinkPinsAtSiteDetailed(
                 design,
                 sourceNetName,
                 sinkPin
             );
+            List<String> matches = recovery.logicalPins;
             if (matches.isEmpty()) {
                 return RecoveredSinkSet.error(
                     "cannot recover logical sink identity for source-net site pin: "
-                        + sinkPin.getName()
+                        + sinkPin.getName(),
+                    recovery.ambiguityReport
                 );
             }
             if (matches.size() > 1) {
                 return RecoveredSinkSet.error(
                     "ambiguous logical sink identity for source-net site pin: "
                         + sinkPin.getName()
+                        + "; candidate_logical_pins="
+                        + matches
+                        + "; checked_evidence_sources="
+                        + recovery.checkedEvidenceSources,
+                    recovery.ambiguityReport
                 );
             }
             String logicalPin = matches.get(0);
@@ -2000,7 +2173,32 @@ public final class EditService {
         String sourceNetName,
         SitePinInst sinkPin
     ) {
+        return recoverLogicalSinkPinsAtSiteDetailed(
+            design,
+            sourceNetName,
+            sinkPin
+        ).logicalPins;
+    }
+
+    private static SinkRecoveryResult recoverLogicalSinkPinsAtSiteDetailed(
+        Design design,
+        String sourceNetName,
+        SitePinInst sinkPin
+    ) {
+        List<String> checkedEvidenceSources = List.of(
+            "physical_site_pin",
+            "site_wire",
+            "bel_pin_site_wire_crosscheck",
+            "edif_net_membership",
+            "cell_logical_physical_pin_mapping",
+            "corresponding_site_pin",
+            "site_wire_net",
+            "site_bel_occupancy"
+        );
         List<String> matches = new ArrayList<>();
+        List<String> exactSitePinMatches = new ArrayList<>();
+        List<String> strictSiteWireMatches = new ArrayList<>();
+        List<Map<String, Object>> candidateReports = new ArrayList<>();
         for (Cell cell : design.getCells()) {
             if (cell == null
                 || cell.getSiteInst() == null
@@ -2008,16 +2206,151 @@ public final class EditService {
                 continue;
             }
             for (String pinName : replicationSinkLogicalPins(cell)) {
-                String connectedNet = connectedNetNameStrict(design, cell.getName(), pinName);
-                if (sourceNetName.equals(connectedNet)) {
-                    if (!logicalPinReachesSitePin(cell, pinName, sinkPin)) {
-                        continue;
-                    }
-                    matches.add(cell.getName() + "/" + pinName);
+                SinkLogicalPinEvidence evidence = sinkLogicalPinEvidence(
+                    design,
+                    sourceNetName,
+                    sinkPin,
+                    cell,
+                    pinName
+                );
+                if (!evidence.sourceNetMatches) {
+                    continue;
+                }
+                candidateReports.add(evidence.toMap());
+                if (!evidence.reachesSitePin) {
+                    continue;
+                }
+                String logicalPin = cell.getName() + "/" + pinName;
+                matches.add(logicalPin);
+                if (evidence.exactSitePinProof) {
+                    exactSitePinMatches.add(logicalPin);
+                }
+                if (evidence.strictSiteWireEdifProof) {
+                    strictSiteWireMatches.add(logicalPin);
                 }
             }
         }
-        return uniqueStrings(matches);
+        List<String> uniqueMatches = uniqueStrings(matches);
+        List<String> uniqueExactSitePinMatches = uniqueStrings(exactSitePinMatches);
+        List<String> uniqueStrictSiteWireMatches = uniqueStrings(strictSiteWireMatches);
+        if (uniqueStrictSiteWireMatches.size() == 1) {
+            return SinkRecoveryResult.ok(uniqueStrictSiteWireMatches, checkedEvidenceSources);
+        }
+        if (
+            uniqueMatches.size() > 1
+                && uniqueExactSitePinMatches.size() == 1
+                && uniqueStrictSiteWireMatches.isEmpty()
+        ) {
+            return SinkRecoveryResult.ok(uniqueExactSitePinMatches, checkedEvidenceSources);
+        }
+        Map<String, Object> ambiguity = new LinkedHashMap<>();
+        if (uniqueMatches.isEmpty() || uniqueMatches.size() > 1) {
+            ambiguity.put("physical_site_pin", sinkPin == null ? null : sinkPin.getName());
+            ambiguity.put("site_inst", sinkPin == null ? null : sinkPin.getSiteInstName());
+            ambiguity.put("site_wire", safeSiteWireName(sinkPin));
+            ambiguity.put("source_net", sourceNetName);
+            ambiguity.put("candidate_logical_pins", uniqueMatches);
+            ambiguity.put("exact_site_pin_candidates", uniqueExactSitePinMatches);
+            ambiguity.put("site_wire_edif_candidates", uniqueStrictSiteWireMatches);
+            ambiguity.put("checked_evidence_sources", checkedEvidenceSources);
+            ambiguity.put("candidate_pin_evidence", sampleMaps(candidateReports, 12));
+            ambiguity.put(
+                "ambiguity_reason",
+                uniqueMatches.isEmpty()
+                    ? "no_logical_pin_reaches_physical_site_pin"
+                    : uniqueStrictSiteWireMatches.size() > 1
+                        ? "ambiguous_sink_ownership_after_site_wire_bel_edif_crosscheck"
+                        : "multiple_logical_pins_remain_possible"
+            );
+        }
+        return new SinkRecoveryResult(uniqueMatches, checkedEvidenceSources, ambiguity);
+    }
+
+    private static SinkLogicalPinEvidence sinkLogicalPinEvidence(
+        Design design,
+        String sourceNetName,
+        SitePinInst sinkPin,
+        Cell cell,
+        String logicalPinName
+    ) {
+        PinNetEvidence netEvidence = pinNetEvidence(design, cell.getName(), logicalPinName);
+        String connectedNet = connectedNetNameStrict(design, cell.getName(), logicalPinName);
+        boolean physicalNetMatches = sourceNetName != null && sourceNetName.equals(connectedNet);
+        boolean logicalNetMatches = sourceNetName != null
+            && sourceNetName.equals(netEvidence.logicalNetName);
+        String physicalPinName = physicalPinMapping(cell, logicalPinName);
+        String logicalSiteWire = safeSiteWireNameFromLogicalPin(cell, logicalPinName);
+        String physicalSiteWire = safeSiteWireNameFromPhysicalPin(cell, physicalPinName);
+        String sinkWireName = safeSiteWireName(sinkPin);
+        SitePinInst logicalSitePin = safeSitePinFromLogicalPin(cell, logicalPinName);
+        SitePinInst physicalSitePin = sitePinFromPhysicalMapping(cell, logicalPinName);
+        List<String> correspondingSitePins = correspondingSitePinNames(cell, logicalPinName);
+        boolean exactCorrespondingPin = sinkPin != null
+            && correspondingSitePins.contains(sinkPin.getName());
+        boolean exactLogicalSitePin = sameSitePin(logicalSitePin, sinkPin);
+        boolean exactPhysicalSitePin = sameSitePin(physicalSitePin, sinkPin);
+        boolean siteWireMatches = sameSiteWire(logicalSiteWire, sinkWireName)
+            || sameSiteWire(physicalSiteWire, sinkWireName);
+        boolean exactPhysicalPin = sinkPin != null
+            && physicalPinName != null
+            && physicalPinName.equals(sinkPin.getName())
+            && siteWireMatches;
+        boolean reachesSitePin = logicalPinReachesSitePin(cell, logicalPinName, sinkPin);
+        boolean exactSitePinProof = exactCorrespondingPin
+            || exactPhysicalPin
+            || exactLogicalSitePin
+            || exactPhysicalSitePin;
+        boolean strictSiteWireEdifProof = (physicalNetMatches || logicalNetMatches)
+            && siteWireMatches
+            && (
+                exactCorrespondingPin
+                    || exactPhysicalPin
+                    || exactLogicalSitePin
+                    || exactPhysicalSitePin
+            );
+        return new SinkLogicalPinEvidence(
+            cell.getName(),
+            logicalPinName,
+            cell.getType(),
+            cell.getSiteName(),
+            cell.getBELName(),
+            physicalNetMatches || logicalNetMatches,
+            physicalNetMatches,
+            logicalNetMatches,
+            reachesSitePin,
+            exactSitePinProof,
+            strictSiteWireEdifProof,
+            siteWireMatches,
+            connectedNet,
+            netEvidence.logicalNetName,
+            physicalPinName,
+            logicalSiteWire,
+            physicalSiteWire,
+            sitePinIdentity(logicalSitePin),
+            sitePinIdentity(physicalSitePin),
+            correspondingSitePins
+        );
+    }
+
+    private static List<String> correspondingSitePinNames(Cell cell, String logicalPinName) {
+        List<String> names = new ArrayList<>();
+        if (cell == null || logicalPinName == null) {
+            return names;
+        }
+        try {
+            names.addAll(cell.getAllCorrespondingSitePinNames(logicalPinName));
+        } catch (RuntimeException ignored) {
+            // Some RapidWright primitive mappings do not expose all corresponding pins.
+        }
+        try {
+            String sitePin = cell.getCorrespondingSitePinName(logicalPinName);
+            if (sitePin != null && !sitePin.isEmpty()) {
+                names.add(sitePin);
+            }
+        } catch (RuntimeException ignored) {
+            // Keep any all-corresponding evidence already recovered.
+        }
+        return uniqueStrings(names);
     }
 
     private static List<String> replicationSinkLogicalPins(Cell cell) {
@@ -2160,6 +2493,1177 @@ public final class EditService {
         return null;
     }
 
+    private static String controlledFfPlacementTargetError(
+        Design design,
+        Cell sourceCell,
+        PlacementTarget target,
+        ReplicationActionParams actionParams,
+        RecoveredSinkSet recoveredOriginalSinks,
+        ReplicationApplyPlan plan
+    ) {
+        List<String> replicaSinkPins = plan.sinkGroups.size() > 1
+            ? plan.sinkGroups.get(1).sinkPins
+            : List.of();
+        return controlledFfPlacementTargetError(
+            design,
+            sourceCell,
+            target,
+            actionParams,
+            recoveredOriginalSinks,
+            replicaSinkPins
+        );
+    }
+
+    private static String controlledFfPlacementTargetError(
+        Design design,
+        Cell sourceCell,
+        PlacementTarget target,
+        ReplicationActionParams actionParams,
+        RecoveredSinkSet recoveredOriginalSinks,
+        SinkPartitionPlan partition
+    ) {
+        return controlledFfPlacementTargetError(
+            design,
+            sourceCell,
+            target,
+            actionParams,
+            recoveredOriginalSinks,
+            partition == null ? List.of() : partition.replicaGroupPins
+        );
+    }
+
+    private static String controlledFfPlacementTargetError(
+        Design design,
+        Cell sourceCell,
+        PlacementTarget target,
+        ReplicationActionParams actionParams,
+        RecoveredSinkSet recoveredOriginalSinks,
+        List<String> replicaSinkPins
+    ) {
+        if (target == null) {
+            return "controlled FF clone placement target is missing";
+        }
+        Site targetSite = target.resolveSite(design);
+        BEL targetBel = target.resolveBel(design);
+        if (targetSite == null || targetBel == null) {
+            return "controlled FF clone placement target cannot be resolved: "
+                + target.site
+                + "/"
+                + target.bel;
+        }
+        if (!isFabricSliceSite(targetSite)) {
+            return "controlled FF clone target is not a fabric SLICE site: " + target.site;
+        }
+        if (!targetBel.isFF()) {
+            return "controlled FF clone target BEL is not a flip-flop BEL: " + target.bel;
+        }
+        if (!target.isUsableFor(design, actionParams.onlyUseEmptySites)) {
+            return "controlled FF clone target BEL/site is not available: "
+                + target.site
+                + "/"
+                + target.bel;
+        }
+        Map<SiteTypeEnum, Set<String>> compatiblePlacements =
+            compatiblePlacementsForPhysicalFamily(design, sourceCell);
+        Set<String> compatibleBels = compatiblePlacements.get(targetSite.getSiteTypeEnum());
+        if (compatibleBels == null || !compatibleBels.contains(target.bel)) {
+            return "controlled FF clone target site/BEL is not compatible with source primitive";
+        }
+        String targetRegion = siteClockRegion(targetSite);
+        String sinkRegion = dominantClockRegion(
+            replicaSinkPins,
+            recoveredOriginalSinks.sinkSiteEvidence
+        );
+        if (!sinkRegion.isEmpty() && !targetRegion.equals(sinkRegion)) {
+            return "controlled FF clone target clock region does not match replica sink cluster";
+        }
+        return null;
+    }
+
+    private static String controlledFfBoundaryPreconditionError(
+        Design design,
+        Cell sourceCell,
+        Net sourceNet
+    ) {
+        return controlledFfBoundaryPreconditionError(design, sourceCell, sourceNet, null);
+    }
+
+    private static String controlledFfBoundaryPreconditionError(
+        Design design,
+        Cell sourceCell,
+        Net sourceNet,
+        PlacementTarget target
+    ) {
+        for (String pinName : controlledFfBoundaryPins(sourceCell)) {
+            BoundaryNetEvidence evidence = boundaryNetEvidence(
+                design,
+                sourceCell,
+                pinName,
+                target,
+                1.0
+            );
+            String netName = evidence.netName;
+            if (netName.isEmpty()) {
+                return "controlled FF clone boundary net evidence is unavailable for "
+                    + sourceCell.getName()
+                    + "/"
+                    + pinName;
+            }
+            if (!evidence.resolvedNet) {
+                return "controlled FF clone boundary net cannot be resolved: " + netName;
+            }
+            if (evidence.fixedRoute) {
+                return "controlled FF clone boundary net has fixed routing: " + netName;
+            }
+            if (pinName.equals("D")) {
+                if (evidence.staticNet || evidence.staticLikeNet) {
+                    return "controlled FF clone D boundary net is static/static-like: "
+                        + netName;
+                }
+                if (!evidence.hasPhysicalSource && !evidence.hasPhysicalSinks && !evidence.hasPips) {
+                    return "controlled FF clone D boundary net appears site-local or unrouted with no physical source/sink/PIP evidence: "
+                        + netName;
+                }
+                if (evidence.siteLocalOnly && !evidence.interSiteRouteEvidence) {
+                    return "controlled FF clone D boundary net appears site-local or unrouted with no inter-site route evidence: "
+                        + netName;
+                }
+                if (evidence.hasPips && (!evidence.hasPhysicalSource || !evidence.hasPhysicalSinks)) {
+                    return "controlled FF clone D boundary net has route resources but lacks source/sink structure: "
+                        + netName;
+                }
+                if (!evidence.hasPhysicalSource) {
+                    return "controlled FF clone D boundary net lacks physical source evidence: "
+                        + netName;
+                }
+                if (!evidence.hasPhysicalSinks) {
+                    return "controlled FF clone D boundary net lacks physical sink evidence: "
+                        + netName;
+                }
+                if (!evidence.safeVivadoRepair) {
+                    return "controlled FF clone D boundary net is unsafe for targeted repair: "
+                        + netName;
+                }
+            } else if (pinName.equals("C")) {
+                if (!evidence.clockNet && !evidence.clockLikeNet) {
+                    return "controlled FF clone clock boundary net is not clock-like: " + netName;
+                }
+            }
+        }
+        if (sourceNet == null || unsafeReplicationSourceNet(sourceNet)) {
+            return "controlled FF clone source Q net is unsafe";
+        }
+        return null;
+    }
+
+    private static ControlledFfPlanAssessment controlledFfPlanAssessment(
+        Design design,
+        Cell sourceCell,
+        Net sourceNet,
+        ReplicationActionParams actionParams,
+        RecoveredSinkSet recoveredOriginalSinks,
+        SinkPartitionPlan partition,
+        PlacementTarget target
+    ) {
+        Map<String, Object> components = controlledFfBoundaryCostComponents(
+            design,
+            sourceCell,
+            recoveredOriginalSinks,
+            partition,
+            target
+        );
+        String placementError = controlledFfPlacementTargetError(
+            design,
+            sourceCell,
+            target,
+            actionParams,
+            recoveredOriginalSinks,
+            partition
+        );
+        if (placementError != null) {
+            components.put("controlled_clone_precondition", "failed");
+            components.put("boundary_proof_status", "not_evaluated");
+            components.put("ff_driver_planner_decision", "lone_ff_clone_physically_invalid");
+            return ControlledFfPlanAssessment.rejected(
+                controlledFfPlanRejectionReason(placementError),
+                placementError,
+                components
+            );
+        }
+        String boundaryError = controlledFfBoundaryPreconditionError(
+            design,
+            sourceCell,
+            sourceNet,
+            target
+        );
+        if (boundaryError != null) {
+            components.put("controlled_clone_precondition", "failed");
+            components.put("boundary_proof_status", "failed");
+            components.put(
+                "ff_driver_planner_decision",
+                components.getOrDefault(
+                    "data_source_planner_decision",
+                    controlledFfDecisionFromReason(controlledFfPlanRejectionReason(boundaryError))
+                )
+            );
+            return ControlledFfPlanAssessment.rejected(
+                controlledFfPlanRejectionReason(boundaryError),
+                boundaryError,
+                components
+            );
+        }
+        components.put("controlled_clone_precondition", "ok");
+        components.put("boundary_proof_status", "proven");
+        components.put("ff_driver_planner_decision", "controlled_lone_ff_clone_allowed");
+        return ControlledFfPlanAssessment.accepted(components);
+    }
+
+    private static String controlledFfDecisionFromReason(String reason) {
+        if (reason == null || reason.isEmpty()) {
+            return "lone_ff_clone_evidence_gap";
+        }
+        if (reason.equals("unsafe_replication_source_net")) {
+            return "control_or_valid_source_out_of_scope";
+        }
+        if (reason.equals("unrecoverable_source_net_sinks")) {
+            return "sink_ownership_unproven";
+        }
+        if (reason.equals("unsupported_replication_driver")) {
+            return "non_ff_or_arithmetic_dominated_out_of_scope";
+        }
+        if (reason.equals("ff_candidate_sink_count_exceeds_cap")) {
+            return "bounded_search_cap_exceeded";
+        }
+        if (reason.equals("site_local_or_unrouted_d_boundary")
+            || reason.equals("unsafe_ff_data_boundary")
+            || reason.equals("fixed_ff_boundary_route")) {
+            return "lone_ff_clone_physically_invalid";
+        }
+        if (reason.equals("incompatible_ff_clock_boundary")
+            || reason.equals("missing_ff_boundary_net_evidence")
+            || reason.equals("unresolved_ff_boundary_net")
+            || reason.equals("unproven_d_boundary_physical_evidence")) {
+            return "lone_ff_clone_evidence_gap";
+        }
+        return "lone_ff_clone_evidence_gap";
+    }
+
+    private static String controlledFfPlanRejectionReason(String message) {
+        if (message == null || message.isEmpty()) {
+            return "controlled_ff_clone_precondition_failed";
+        }
+        if (message.startsWith("controlled FF clone D boundary net lacks physical source/sink evidence")
+            || message.startsWith("controlled FF clone D boundary net lacks physical source evidence")
+            || message.startsWith("controlled FF clone D boundary net lacks physical sink evidence")
+            || message.startsWith("controlled FF clone D boundary net has route resources but lacks source/sink structure")) {
+            return "unproven_d_boundary_physical_evidence";
+        }
+        if (message.startsWith("controlled FF clone D boundary net appears site-local or unrouted")) {
+            return "site_local_or_unrouted_d_boundary";
+        }
+        if (message.startsWith("controlled FF clone D boundary net is static")) {
+            return "unsafe_ff_data_boundary";
+        }
+        if (message.startsWith("controlled FF clone D boundary net is unsafe")) {
+            return "unsafe_ff_data_boundary";
+        }
+        if (message.startsWith("controlled FF clone clock boundary net is not clock-like")) {
+            return "incompatible_ff_clock_boundary";
+        }
+        if (message.startsWith("controlled FF clone boundary net has fixed routing")) {
+            return "fixed_ff_boundary_route";
+        }
+        if (message.startsWith("controlled FF clone boundary net evidence is unavailable")) {
+            return "missing_ff_boundary_net_evidence";
+        }
+        if (message.startsWith("controlled FF clone boundary net cannot be resolved")) {
+            return "unresolved_ff_boundary_net";
+        }
+        if (message.startsWith("controlled FF clone target")) {
+            return "controlled_ff_placement_target_rejected";
+        }
+        if (message.startsWith("controlled FF clone placement target")) {
+            return "controlled_ff_placement_target_rejected";
+        }
+        if (message.startsWith("controlled FF clone source Q net is unsafe")) {
+            return "unsafe_replication_source_net";
+        }
+        return "controlled_ff_clone_precondition_failed";
+    }
+
+    private static Map<String, Object> controlledFfBoundaryCostComponents(
+        Design design,
+        Cell sourceCell,
+        RecoveredSinkSet recovered,
+        SinkPartitionPlan partition,
+        PlacementTarget target
+    ) {
+        Map<String, Object> components = new LinkedHashMap<>();
+        double span = Math.max(1.0, sinkBoundingSpan(recovered.sinkSiteEvidence.values()));
+        BoundaryNetEvidence dataEvidence = boundaryNetEvidence(
+            design,
+            sourceCell,
+            "D",
+            target,
+            span
+        );
+        Net dataNet = boundaryNetForFfPin(design, sourceCell, "D");
+        Map<String, Object> dataSourceEvidence =
+            dataSourceTopologyEvidence(design, sourceCell, dataNet, dataEvidence);
+        BoundaryNetCost dataCost = dataEvidence.cost();
+        BoundaryNetCost controlCost = controlBoundaryNetCost(design, sourceCell, target, span);
+        components.put("data_boundary_route_cost", roundedScore(dataCost.cost));
+        components.put("control_boundary_route_cost", roundedScore(controlCost.cost));
+        components.put("data_boundary_net", dataCost.netName);
+        components.put("data_boundary_classification", dataEvidence.classification);
+        components.put("data_boundary_failure_reason", dataEvidence.failureReason);
+        components.put("data_boundary_pip_count", dataEvidence.pipCount);
+        components.put("data_boundary_physical_sink_count", dataEvidence.physicalSinkCount);
+        components.put("data_boundary_has_physical_source", dataEvidence.hasPhysicalSource);
+        components.put("data_boundary_inter_site_route_evidence", dataEvidence.interSiteRouteEvidence);
+        components.put("data_boundary_site_local_only", dataEvidence.siteLocalOnly);
+        components.put("data_boundary_distance_to_target", roundedScore(dataEvidence.distanceToTarget));
+        components.put("data_source_classification", dataSourceEvidence.get("classification"));
+        components.put("data_source_planner_decision", dataSourceEvidence.get("planner_decision"));
+        components.put("data_source_topology_evidence", dataSourceEvidence);
+        components.put("boundary_pin_evidence", controlledFfBoundaryEvidence(
+            design,
+            sourceCell,
+            target,
+            span
+        ));
+        components.put("control_boundary_net_count", controlCost.netCount);
+        components.put("target_site", target == null ? null : target.site);
+        components.put("target_bel", target == null ? null : target.bel);
+        components.put("replica_sink_count", partition == null ? 0 : partition.replicaGroupPins.size());
+        components.put("original_sink_count", partition == null ? 0 : partition.originalGroupPins.size());
+        return components;
+    }
+
+    private static BoundaryNetCost controlBoundaryNetCost(
+        Design design,
+        Cell sourceCell,
+        PlacementTarget target,
+        double span
+    ) {
+        double total = 0.0;
+        int count = 0;
+        for (String pinName : controlledFfBoundaryPins(sourceCell)) {
+            if (pinName.equals("D")) {
+                continue;
+            }
+            BoundaryNetCost cost = boundaryNetEvidence(
+                design,
+                sourceCell,
+                pinName,
+                target,
+                span
+            ).cost();
+            if (cost.hasPhysicalEvidence) {
+                total += cost.cost;
+                count++;
+            }
+        }
+        if (count == 0) {
+            return new BoundaryNetCost("", 0.0, true, 0);
+        }
+        return new BoundaryNetCost("", bounded(total / (double) count), true, count);
+    }
+
+    private static BoundaryNetCost boundaryNetCost(
+        Design design,
+        Cell sourceCell,
+        String pinName,
+        PlacementTarget target,
+        double span
+    ) {
+        return boundaryNetEvidence(design, sourceCell, pinName, target, span).cost();
+    }
+
+    private static List<Map<String, Object>> controlledFfBoundaryEvidence(
+        Design design,
+        Cell sourceCell,
+        PlacementTarget target,
+        double span
+    ) {
+        List<Map<String, Object>> evidence = new ArrayList<>();
+        for (String pinName : controlledFfBoundaryPins(sourceCell)) {
+            BoundaryNetEvidence pinEvidence = boundaryNetEvidence(
+                design,
+                sourceCell,
+                pinName,
+                target,
+                span
+            );
+            Map<String, Object> item = pinEvidence.toMap();
+            if ("D".equals(pinName)) {
+                item.put(
+                    "data_source_topology_evidence",
+                    dataSourceTopologyEvidence(
+                        design,
+                        sourceCell,
+                        boundaryNetForFfPin(design, sourceCell, pinName),
+                        pinEvidence
+                    )
+                );
+            }
+            evidence.add(item);
+        }
+        return evidence;
+    }
+
+    private static BoundaryNetEvidence boundaryNetEvidence(
+        Design design,
+        Cell sourceCell,
+        String pinName,
+        PlacementTarget target,
+        double span
+    ) {
+        if (design == null || sourceCell == null || target == null || pinName == null) {
+            return BoundaryNetEvidence.unavailable(pinName, "missing_source_or_target_context");
+        }
+        PinNetEvidence pinEvidence = pinNetEvidence(design, sourceCell.getName(), pinName);
+        Net net = boundaryNetForFfPin(design, sourceCell, pinName);
+        String netName = net == null ? pinEvidence.certificateNetName() : net.getName();
+        if (net == null) {
+            return BoundaryNetEvidence.unresolved(
+                pinName,
+                pinEvidence,
+                netName,
+                "boundary_net_not_resolved_in_design"
+            );
+        }
+        SitePoint targetPoint = SitePoint.fromTarget(design, target);
+        SitePoint sourcePoint = SitePoint.fromSitePin(net.getSource());
+        double distance = targetPoint.hasValue() && sourcePoint.hasValue()
+            ? sourcePoint.distanceTo(targetPoint)
+            : 0.0;
+        Cell driverCell = physicalDriverCellForNet(design, net);
+        return BoundaryNetEvidence.fromNet(
+            design,
+            sourceCell,
+            pinName,
+            pinEvidence,
+            net,
+            target,
+            distance,
+            targetPoint.hasValue() && sourcePoint.hasValue()
+                ? bounded(distance / Math.max(1.0, span))
+                : 1.0,
+            driverCell
+        );
+    }
+
+    private static Cell physicalDriverCellForNet(Design design, Net net) {
+        if (design == null || net == null || net.getSource() == null || net.getSource().getSiteInst() == null) {
+            return null;
+        }
+        SiteInst sourceSite = net.getSource().getSiteInst();
+        for (Cell cell : design.getCells()) {
+            if (cell == null || cell.getSiteInst() == null || !cell.getSiteInst().equals(sourceSite)) {
+                continue;
+            }
+            for (String pinName : possibleOutputDriverLogicalPins(cell)) {
+                if (!net.getName().equals(connectedNetNameStrict(design, cell.getName(), pinName))) {
+                    continue;
+                }
+                SitePinInst pin = safeSitePinFromLogicalPin(cell, pinName);
+                if (pin == null) {
+                    pin = sitePinFromPhysicalMapping(cell, pinName);
+                }
+                if (pin == null || pin.isOutPin()) {
+                    return cell;
+                }
+            }
+        }
+        return null;
+    }
+
+    private static List<String> possibleDriverLogicalPins(Cell cell) {
+        List<String> pins = new ArrayList<>(List.of(
+            "Q",
+            "O",
+            "O5",
+            "O6",
+            "CO[0]",
+            "CO[1]",
+            "CO[2]",
+            "CO[3]",
+            "CO[4]",
+            "CO[5]",
+            "CO[6]",
+            "CO[7]",
+            "DOADO[0]",
+            "DOADO[1]",
+            "DOBDO[0]",
+            "DOBDO[1]"
+        ));
+        if (cell != null) {
+            try {
+                pins.addAll(cell.getPinMappingsP2L().values());
+            } catch (RuntimeException ignored) {
+                // Keep common driver pins.
+            }
+            try {
+                pins.addAll(cell.getPinMappingsL2P().keySet());
+            } catch (RuntimeException ignored) {
+                // Keep common driver pins.
+            }
+        }
+        return uniqueStrings(pins);
+    }
+
+    private static List<String> possibleOutputDriverLogicalPins(Cell cell) {
+        List<String> pins = new ArrayList<>();
+        for (String pinName : possibleDriverLogicalPins(cell)) {
+            if (pinLooksLikeOutputDriver(pinName)) {
+                pins.add(pinName);
+            }
+        }
+        return uniqueStrings(pins);
+    }
+
+    private static boolean pinLooksLikeOutputDriver(String pinName) {
+        if (pinName == null || pinName.isEmpty()) {
+            return false;
+        }
+        String upper = pinName.toUpperCase(Locale.ROOT);
+        return upper.equals("Q")
+            || upper.equals("O")
+            || upper.equals("O5")
+            || upper.equals("O6")
+            || upper.startsWith("CO[")
+            || upper.startsWith("O[")
+            || upper.startsWith("DOADO[")
+            || upper.startsWith("DOBDO[");
+    }
+
+    private static Map<String, Object> dataSourceTopologyEvidence(
+        Design design,
+        Cell sourceCell,
+        Net dataNet,
+        BoundaryNetEvidence boundaryEvidence
+    ) {
+        Map<String, Object> evidence = new LinkedHashMap<>();
+        String dWire = firstNonEmpty(
+            boundaryEvidence.sourceLogicalSiteWire,
+            boundaryEvidence.sourcePhysicalSiteWire
+        );
+        SiteInst siteInst = sourceCell == null ? null : sourceCell.getSiteInst();
+        List<Cell> logicalDrivers = logicalDriverCellsForNet(
+            design,
+            dataNet,
+            sourceCell,
+            boundaryEvidence
+        );
+        List<Map<String, Object>> belPinEvidence = siteWireBelPinEvidence(siteInst, dWire);
+        List<Map<String, Object>> sitePipEvidence = siteLocalPipEvidence(siteInst, dWire);
+        String classification = classifyDataSource(
+            sourceCell,
+            dataNet,
+            boundaryEvidence,
+            logicalDrivers,
+            belPinEvidence,
+            sitePipEvidence,
+            dWire
+        );
+        evidence.put("classification", classification);
+        evidence.put(
+            "planner_decision",
+            plannerDecisionForDataSource(classification, boundaryEvidence)
+        );
+        evidence.put("original_ff_cell", sourceCell == null ? "" : sourceCell.getName());
+        evidence.put("original_ff_site", sourceCell == null ? "" : sourceCell.getSiteName());
+        evidence.put("original_ff_bel", sourceCell == null ? "" : sourceCell.getBELName());
+        evidence.put("d_pin_logical_net", dataNet == null ? boundaryEvidence.netName : dataNet.getName());
+        evidence.put("d_site_wire", safeString(dWire));
+        evidence.put("pip_count", boundaryEvidence.pipCount);
+        evidence.put("physical_source_pin_count", boundaryEvidence.hasPhysicalSource ? 1 : 0);
+        evidence.put("physical_sink_pin_count", boundaryEvidence.physicalSinkCount);
+        evidence.put("physical_driver_cell", boundaryEvidence.physicalDriverCell);
+        evidence.put("physical_driver_site", boundaryEvidence.physicalDriverSite);
+        evidence.put("physical_driver_bel", boundaryEvidence.physicalDriverBel);
+        evidence.put("logical_driver_cells", logicalDrivers.stream().map(Cell::getName).toList());
+        evidence.put(
+            "logical_driver_types",
+            logicalDrivers.stream().map(Cell::getType).toList()
+        );
+        evidence.put(
+            "same_site_logical_driver",
+            logicalDrivers.stream().anyMatch(driver -> sameSiteInst(driver, sourceCell))
+        );
+        evidence.put("site_wire_bel_pins", sampleMaps(belPinEvidence, 16));
+        evidence.put("site_local_pips", sampleMaps(sitePipEvidence, 16));
+        evidence.put(
+            "appears_cloneable_small_source",
+            classification.equals("local_lut_source")
+                || classification.equals("local_mux_source")
+        );
+        evidence.put(
+            "appears_hard_or_unextendable",
+            classification.equals("carry_or_arithmetic_source")
+                || classification.equals("hard_block_or_memory_source")
+                || classification.equals("constant_or_static_source")
+                || classification.equals("unknown_uncloneable_site_local_source")
+        );
+        return evidence;
+    }
+
+    private static List<Cell> logicalDriverCellsForNet(
+        Design design,
+        Net net,
+        Cell sourceCell,
+        BoundaryNetEvidence boundaryEvidence
+    ) {
+        if (design == null || net == null || net.getName() == null) {
+            return List.of();
+        }
+        if (boundaryEvidence != null && !boundaryEvidence.physicalDriverCell.isEmpty()) {
+            Cell physicalDriver = design.getCell(boundaryEvidence.physicalDriverCell);
+            if (physicalDriver != null) {
+                return List.of(physicalDriver);
+            }
+        }
+        Set<SiteInst> sitesToInspect = new LinkedHashSet<>();
+        if (sourceCell != null && sourceCell.getSiteInst() != null) {
+            sitesToInspect.add(sourceCell.getSiteInst());
+        }
+        SitePinInst sourcePin = net.getSource();
+        if (sourcePin != null && sourcePin.getSiteInst() != null) {
+            sitesToInspect.add(sourcePin.getSiteInst());
+        }
+        if (sitesToInspect.isEmpty()) {
+            return List.of();
+        }
+        List<Cell> drivers = new ArrayList<>();
+        for (SiteInst siteInst : sitesToInspect) {
+            Collection<Cell> siteCells;
+            try {
+                siteCells = siteInst.getCells();
+            } catch (RuntimeException exc) {
+                siteCells = List.of();
+            }
+            for (Cell candidate : siteCells) {
+                if (candidate == null || candidate.getName() == null) {
+                    continue;
+                }
+                for (String pinName : possibleOutputDriverLogicalPins(candidate)) {
+                    String drivenNet = connectedNetNameStrict(design, candidate.getName(), pinName);
+                    if (net.getName().equals(drivenNet) && !drivers.contains(candidate)) {
+                        drivers.add(candidate);
+                    }
+                }
+            }
+        }
+        return drivers;
+    }
+
+    private static boolean sameSiteInst(Cell left, Cell right) {
+        return left != null
+            && right != null
+            && left.getSiteInst() != null
+            && left.getSiteInst().equals(right.getSiteInst());
+    }
+
+    private static List<Map<String, Object>> siteWireBelPinEvidence(
+        SiteInst siteInst,
+        String siteWireName
+    ) {
+        if (siteInst == null || siteWireName == null || siteWireName.isEmpty()) {
+            return List.of();
+        }
+        BELPin[] pins;
+        try {
+            pins = siteInst.getSiteWirePins(siteWireName);
+        } catch (RuntimeException exc) {
+            pins = null;
+        }
+        if (pins == null || pins.length == 0) {
+            try {
+                pins = siteInst.getSite().getBELPins(siteWireName);
+            } catch (RuntimeException exc) {
+                pins = null;
+            }
+        }
+        if (pins == null) {
+            return List.of();
+        }
+        List<Map<String, Object>> evidence = new ArrayList<>();
+        for (BELPin pin : pins) {
+            evidence.add(belPinEvidence(siteInst, pin));
+        }
+        return evidence;
+    }
+
+    private static Map<String, Object> belPinEvidence(SiteInst siteInst, BELPin pin) {
+        Map<String, Object> evidence = new LinkedHashMap<>();
+        BEL bel = pin == null ? null : pin.getBEL();
+        Cell occupied = siteInst == null || bel == null ? null : siteInst.getCell(bel);
+        evidence.put("bel", bel == null ? "" : bel.getName());
+        evidence.put("bel_pin", pin == null ? "" : pin.getName());
+        evidence.put("site_wire", pin == null ? "" : safeString(pin.getSiteWireName()));
+        evidence.put("direction", pin == null || pin.getDir() == null ? "" : String.valueOf(pin.getDir()));
+        evidence.put("is_input", pin != null && pin.isInput());
+        evidence.put("is_output", pin != null && pin.isOutput());
+        evidence.put("connected_site_pin", pin == null ? "" : safeString(pin.getConnectedSitePinName()));
+        evidence.put("occupied_cell", occupied == null ? "" : occupied.getName());
+        evidence.put("occupied_cell_type", occupied == null ? "" : occupied.getType());
+        evidence.put("occupied_cell_bel", occupied == null ? "" : occupied.getBELName());
+        return evidence;
+    }
+
+    private static List<Map<String, Object>> siteLocalPipEvidence(
+        SiteInst siteInst,
+        String siteWireName
+    ) {
+        if (siteInst == null || siteWireName == null || siteWireName.isEmpty()) {
+            return List.of();
+        }
+        Collection<SitePIP> sitePips;
+        try {
+            sitePips = siteInst.getUsedSitePIPs();
+        } catch (RuntimeException exc) {
+            sitePips = List.of();
+        }
+        List<Map<String, Object>> evidence = new ArrayList<>();
+        for (SitePIP sitePip : sitePips) {
+            BELPin input = sitePip == null ? null : sitePip.getInputPin();
+            BELPin output = sitePip == null ? null : sitePip.getOutputPin();
+            boolean touchesWire = sameSiteWire(siteWireName, input == null ? null : input.getSiteWireName())
+                || sameSiteWire(siteWireName, output == null ? null : output.getSiteWireName());
+            if (!touchesWire) {
+                continue;
+            }
+            Map<String, Object> item = new LinkedHashMap<>();
+            item.put("site_pip", sitePipName(siteInst, sitePip));
+            item.put("bel", sitePip == null ? "" : sitePip.getBELName());
+            item.put("input_pin", sitePip == null ? "" : sitePip.getInputPinName());
+            item.put("output_pin", sitePip == null ? "" : sitePip.getOutputPinName());
+            item.put("input_site_wire", input == null ? "" : safeString(input.getSiteWireName()));
+            item.put("output_site_wire", output == null ? "" : safeString(output.getSiteWireName()));
+            evidence.add(item);
+        }
+        return evidence;
+    }
+
+    private static String sitePipName(SiteInst siteInst, SitePIP sitePip) {
+        if (sitePip == null || siteInst == null || siteInst.getSite() == null) {
+            return "";
+        }
+        try {
+            return sitePip.getName(siteInst.getSite());
+        } catch (RuntimeException exc) {
+            return sitePip.toString();
+        }
+    }
+
+    private static String classifyDataSource(
+        Cell sourceCell,
+        Net dataNet,
+        BoundaryNetEvidence boundaryEvidence,
+        List<Cell> logicalDrivers,
+        List<Map<String, Object>> belPinEvidence,
+        List<Map<String, Object>> sitePipEvidence,
+        String dWire
+    ) {
+        if (dataNet != null && (dataNet.isStaticNet() || staticLike(dataNet.getName()))) {
+            return "constant_or_static_source";
+        }
+        if (boundaryEvidence.interSiteRouteEvidence) {
+            return "ordinary_inter_site_net";
+        }
+        for (Cell driver : logicalDrivers) {
+            String kind = primitiveSourceClass(driver == null ? null : driver.getType());
+            if (!kind.isEmpty()) {
+                if (sameSiteInst(driver, sourceCell)) {
+                    return kind;
+                }
+                return boundaryEvidence.siteLocalOnly ? "rapidwright_evidence_gap" : "ordinary_inter_site_net";
+            }
+        }
+        String combined = (
+            safeString(dWire)
+                + " "
+                + jsonValue(belPinEvidence, false)
+                + " "
+                + jsonValue(sitePipEvidence, false)
+        ).toUpperCase(Locale.ROOT);
+        if (combined.contains("LUT")) {
+            return "local_lut_source";
+        }
+        if (combined.contains("CARRY")) {
+            return "carry_or_arithmetic_source";
+        }
+        if (combined.contains("RAM")
+            || combined.contains("URAM")
+            || combined.contains("BRAM")
+            || combined.contains("DSP")) {
+            return "hard_block_or_memory_source";
+        }
+        if (combined.contains("MUX") || combined.contains("FFMUX")) {
+            return "local_mux_source";
+        }
+        if (boundaryEvidence.siteLocalOnly) {
+            return boundaryEvidence.hasPhysicalSource || boundaryEvidence.hasPhysicalSinks
+                ? "rapidwright_evidence_gap"
+                : "unknown_uncloneable_site_local_source";
+        }
+        return "rapidwright_evidence_gap";
+    }
+
+    private static String primitiveSourceClass(String primitiveType) {
+        if (primitiveType == null) {
+            return "";
+        }
+        String type = primitiveType.toUpperCase(Locale.ROOT);
+        if (type.matches("LUT[1-6]")) {
+            return "local_lut_source";
+        }
+        if (type.contains("CARRY")) {
+            return "carry_or_arithmetic_source";
+        }
+        if (type.contains("RAM")
+            || type.contains("URAM")
+            || type.contains("BRAM")
+            || type.contains("DSP")) {
+            return "hard_block_or_memory_source";
+        }
+        if (type.contains("MUX")) {
+            return "local_mux_source";
+        }
+        return "";
+    }
+
+    private static String plannerDecisionForDataSource(
+        String classification,
+        BoundaryNetEvidence boundaryEvidence
+    ) {
+        if ("ordinary_inter_site_net".equals(classification)
+            && boundaryEvidence.interSiteRouteEvidence) {
+            return "controlled_lone_ff_clone_allowed";
+        }
+        if ("local_lut_source".equals(classification) || "local_mux_source".equals(classification)) {
+            return "compound_ff_clone_required";
+        }
+        if ("rapidwright_evidence_gap".equals(classification)) {
+            return "lone_ff_clone_evidence_gap";
+        }
+        return "lone_ff_clone_physically_invalid";
+    }
+
+    private static String firstNonEmpty(String left, String right) {
+        if (left != null && !left.isEmpty()) {
+            return left;
+        }
+        return right == null ? "" : right;
+    }
+
+    private static boolean controlledFfCloneFallbackAllowed(String precondition) {
+        if (precondition == null || precondition.isEmpty()) {
+            return false;
+        }
+        if (precondition.startsWith("controlled FF clone D boundary net lacks physical source/sink evidence")) {
+            return true;
+        }
+        if (precondition.startsWith("controlled FF clone D boundary net lacks physical source evidence")
+            || precondition.startsWith("controlled FF clone D boundary net lacks physical sink evidence")
+            || precondition.startsWith("controlled FF clone D boundary net has route resources but lacks source/sink structure")) {
+            return true;
+        }
+        return !(precondition.startsWith("controlled FF clone boundary net")
+            || precondition.startsWith("controlled FF clone D boundary net")
+            || precondition.startsWith("controlled FF clone clock boundary net"));
+    }
+
+    private static boolean controlledFfPlanFallbackBaselineAllowed(
+        ControlledFfPlanAssessment assessment
+    ) {
+        if (assessment == null || assessment.accepted) {
+            return false;
+        }
+        return assessment.rejectionReason.equals("unproven_d_boundary_physical_evidence");
+    }
+
+    private static List<String> controlledFfBoundaryPins(Cell sourceCell) {
+        List<String> pins = new ArrayList<>();
+        pins.add("D");
+        pins.add("C");
+        pins.add("CE");
+        String resetPin = resetPinForPrimitive(sourceCell == null ? null : sourceCell.getType());
+        if (resetPin != null) {
+            pins.add(resetPin);
+        }
+        return uniqueStrings(pins);
+    }
+
+    private static String controlledFfPinMappingProofError(Cell replicaCell, Cell sourceCell) {
+        for (String pinName : controlledFfBoundaryPins(sourceCell)) {
+            String physical = physicalPinMapping(replicaCell, pinName);
+            String wire = safeSiteWireNameFromLogicalPin(replicaCell, pinName);
+            if (physical == null || physical.isEmpty() || wire == null || wire.isEmpty()) {
+                return "controlled FF replica logical-to-physical pin mapping is unavailable for "
+                    + replicaCell.getName()
+                    + "/"
+                    + pinName;
+            }
+        }
+        String qPhysical = physicalPinMapping(replicaCell, "Q");
+        String qWire = safeSiteWireNameFromLogicalPin(replicaCell, "Q");
+        if (qPhysical == null || qPhysical.isEmpty() || qWire == null || qWire.isEmpty()) {
+            return "controlled FF replica logical-to-physical pin mapping is unavailable for "
+                + replicaCell.getName()
+                + "/Q";
+        }
+        return null;
+    }
+
+    private static String physicalPinMapping(Cell cell, String logicalPinName) {
+        if (cell == null || logicalPinName == null || logicalPinName.isEmpty()) {
+            return null;
+        }
+        try {
+            return cell.getPhysicalPinMapping(logicalPinName);
+        } catch (RuntimeException ignored) {
+            return null;
+        }
+    }
+
+    private static String ffInitValue(Cell cell) {
+        String init = cell == null ? null : cell.getPropertyValueString("INIT");
+        if (init != null && !init.isEmpty()) {
+            return init;
+        }
+        String primitiveType = cell == null ? null : cell.getType();
+        if ("FDSE".equals(primitiveType) || "FDPE".equals(primitiveType)) {
+            return "1'b1";
+        }
+        return "1'b0";
+    }
+
+    private static EDIFCell sourceEdifParentCell(Cell cell) {
+        if (cell != null && cell.getEDIFCellInst() != null) {
+            EDIFCell parent = cell.getEDIFCellInst().getParentCell();
+            if (parent != null) {
+                return parent;
+            }
+        }
+        return cell == null ? null : cell.getParentCell();
+    }
+
+    private static String replicaQNetName(Design design, Cell sourceCell) {
+        String localName = "controlled_q";
+        if (sourceCell != null && sourceCell.getEDIFCellInst() != null) {
+            localName = sourceCell.getEDIFCellInst().getName() + "_controlled_q";
+        }
+        String parentPrefix = "";
+        if (
+            sourceCell != null
+                && sourceCell.getEDIFHierCellInst() != null
+                && sourceCell.getEDIFHierCellInst().getParent() != null
+        ) {
+            parentPrefix = sourceCell
+                .getEDIFHierCellInst()
+                .getParent()
+                .getFullHierarchicalInstName();
+        }
+        String baseName = parentPrefix == null || parentPrefix.isEmpty()
+            ? localName
+            : parentPrefix + "/" + localName;
+        return uniqueNetName(design, baseName);
+    }
+
+    private static String uniqueCellName(Design design, String baseName) {
+        String candidate = baseName;
+        int suffix = 0;
+        while (design.getCell(candidate) != null) {
+            suffix++;
+            candidate = baseName + "_" + suffix;
+        }
+        return candidate;
+    }
+
+    private static String uniqueNetName(Design design, String baseName) {
+        String candidate = baseName;
+        int suffix = 0;
+        while (design.getNet(candidate) != null) {
+            suffix++;
+            candidate = baseName + "_" + suffix;
+        }
+        return candidate;
+    }
+
+    private static String safeString(String value) {
+        return value == null ? "" : value;
+    }
+
+    private static Net boundaryNetForFfPin(
+        Design design,
+        Cell sourceCell,
+        String logicalPinName
+    ) {
+        if (design == null || sourceCell == null || logicalPinName == null) {
+            return null;
+        }
+        PinNetEvidence evidence = pinNetEvidence(design, sourceCell.getName(), logicalPinName);
+        for (String netName : List.of(
+            safeString(evidence.physicalNetName),
+            safeString(evidence.logicalNetName),
+            safeString(evidence.certificateNetName())
+        )) {
+            if (netName.isEmpty()) {
+                continue;
+            }
+            Net net = design.getNet(netName);
+            if (net != null) {
+                return net;
+            }
+            Net staticNet = staticNetForName(design, netName);
+            if (staticNet != null) {
+                return staticNet;
+            }
+        }
+        return null;
+    }
+
+    private static void connectControlledFfBoundaryPin(
+        Design design,
+        Cell sourceCell,
+        Cell replicaCell,
+        String logicalPinName,
+        Net boundaryNet
+    ) {
+        PinNetEvidence sourceEvidence = pinNetEvidence(
+            design,
+            sourceCell.getName(),
+            logicalPinName
+        );
+        EDIFNet logicalNet = sourceEvidence.logicalNet;
+        if (logicalNet == null) {
+            throw new IllegalStateException(
+                "source logical net is unavailable for " + sourceCell.getName() + "/" + logicalPinName
+            );
+        }
+        EDIFCellInst replicaInst = replicaCell.getEDIFCellInst();
+        EDIFPortInst replicaPort = replicaInst.getPortInst(logicalPinName);
+        if (replicaPort == null) {
+            logicalNet.createPortInst(logicalPinName, replicaInst);
+        } else {
+            EDIFNet replicaLogicalNet = replicaPort.getNet();
+            if (replicaLogicalNet == null) {
+                replicaLogicalNet = replicaPort.getInternalNet();
+            }
+            if (replicaLogicalNet == null) {
+                logicalNet.addPortInst(replicaPort);
+            } else if (
+                replicaLogicalNet != logicalNet && !replicaLogicalNet.equals(logicalNet)
+            ) {
+                throw new IllegalStateException(
+                    "replica pin is already connected to a different logical net: "
+                        + replicaCell.getName()
+                        + "/"
+                        + logicalPinName
+                );
+            }
+        }
+        boundaryNet.connect(replicaCell, logicalPinName);
+    }
+
+    private static void connectControlledFfOutputPin(Cell replicaCell, Net replicaNet) {
+        EDIFNet logicalNet = replicaNet.getLogicalNet();
+        if (logicalNet == null && replicaNet.getLogicalHierNet() != null) {
+            logicalNet = replicaNet.getLogicalHierNet().getNet();
+        }
+        if (logicalNet == null) {
+            throw new IllegalStateException(
+                "replica Q net has no logical net: " + replicaNet.getName()
+            );
+        }
+        EDIFCellInst replicaInst = replicaCell.getEDIFCellInst();
+        EDIFPortInst qPort = replicaInst.getPortInst("Q");
+        if (qPort == null) {
+            logicalNet.createPortInst("Q", replicaInst);
+        } else {
+            EDIFNet qLogicalNet = qPort.getNet();
+            if (qLogicalNet == null) {
+                qLogicalNet = qPort.getInternalNet();
+            }
+            if (qLogicalNet == null) {
+                logicalNet.addPortInst(qPort);
+            } else if (qLogicalNet != logicalNet && !qLogicalNet.equals(logicalNet)) {
+                throw new IllegalStateException(
+                    "replica Q pin is already connected to a different logical net"
+                );
+            }
+        }
+        String sitePinName = replicaCell.getCorrespondingSitePinName("Q");
+        if (sitePinName == null || sitePinName.isEmpty()) {
+            throw new IllegalStateException(
+                "replica Q has no corresponding site pin: " + replicaCell.getName()
+            );
+        }
+        SiteInst siteInst = replicaCell.getSiteInst();
+        if (siteInst == null) {
+            throw new IllegalStateException(
+                "replica Q cell has no SiteInst: " + replicaCell.getName()
+            );
+        }
+        SitePinInst sitePin = siteInst.getSitePinInst(sitePinName);
+        if (sitePin == null) {
+            sitePin = replicaNet.createPin(sitePinName, siteInst);
+        } else if (sitePin.getNet() == null) {
+            replicaNet.addPin(sitePin);
+        } else if (!sitePin.getNet().equals(replicaNet)) {
+            throw new IllegalStateException(
+                "replica Q site pin is already connected to net: " + sitePin.getNet().getName()
+            );
+        }
+        if (sitePin == null || !replicaNet.equals(sitePin.getNet())) {
+            throw new IllegalStateException(
+                "replica Q site pin could not be attached to net: " + replicaNet.getName()
+            );
+        }
+    }
+
+    private static Net staticNetForName(Design design, String netName) {
+        int value = staticNetValue(netName);
+        if (design == null || value < 0) {
+            return null;
+        }
+        try {
+            return value == 1 ? design.getVccNet() : design.getGndNet();
+        } catch (RuntimeException ignored) {
+            return null;
+        }
+    }
+
+    private static int staticNetValue(String netName) {
+        if (netName == null) {
+            return -1;
+        }
+        String normalized = netName.toLowerCase(Locale.ROOT).trim();
+        if (
+            normalized.equals("<const1>")
+                || normalized.equals("const1")
+                || normalized.equals("global_logic1")
+                || normalized.equals("vcc")
+                || normalized.equals("1'b1")
+                || normalized.equals("1")
+        ) {
+            return 1;
+        }
+        if (
+            normalized.equals("<const0>")
+                || normalized.equals("const0")
+                || normalized.equals("global_logic0")
+                || normalized.equals("gnd")
+                || normalized.equals("1'b0")
+                || normalized.equals("0")
+        ) {
+            return 0;
+        }
+        return -1;
+    }
+
     private static String ffPreconditionReason(String message) {
         if (message.startsWith("FF-driver fanout below replication threshold")) {
             return "ff_driver_fanout_below_threshold";
@@ -2221,6 +3725,224 @@ public final class EditService {
             return "selected source_cell is not the physical driver site for source_net";
         }
         return null;
+    }
+
+    private static String controlledFfClonePreconditionError(
+        Design design,
+        Net sourceNet,
+        Cell sourceCell,
+        ReplicationApplyPlan plan,
+        ReplicationActionParams actionParams,
+        RecoveredSinkSet recoveredOriginalSinks
+    ) {
+        if (!isSupportedFlipFlop(sourceCell)) {
+            return "controlled FF clone requires a source FDRE/FDSE/FDCE/FDPE cell";
+        }
+        if (plan.selectedReplicaCount != 1) {
+            return "controlled FF clone v1 supports exactly one replica";
+        }
+        if (plan.placementTargets.size() != 1) {
+            return "controlled FF clone requires exactly one planned placement target";
+        }
+        if (plan.sinkGroups.size() != 2) {
+            return "controlled FF clone requires an original/replica two-way sink partition";
+        }
+        if (!actionParams.onlyUseEmptySites) {
+            return "controlled FF clone v1 requires empty target sites";
+        }
+        String ecotoolsPrecondition = ecotoolsTopologyEditPrecondition(design);
+        if (ecotoolsPrecondition != null) {
+            return ecotoolsPrecondition;
+        }
+        PlacementTarget target = plan.placementTargets.get(0);
+        String targetError = controlledFfPlacementTargetError(
+            design,
+            sourceCell,
+            target,
+            actionParams,
+            recoveredOriginalSinks,
+            plan
+        );
+        if (targetError != null) {
+            return targetError;
+        }
+        String boundaryError = controlledFfBoundaryPreconditionError(
+            design,
+            sourceCell,
+            sourceNet,
+            target
+        );
+        if (boundaryError != null) {
+            return boundaryError;
+        }
+        return null;
+    }
+
+    private static ReplicationChangeSet applyControlledFfCloneReplication(
+        Design design,
+        Net sourceNet,
+        Cell sourceCell,
+        ReplicationApplyPlan plan,
+        ReplicationActionParams actionParams,
+        RecoveredSinkSet recoveredOriginalSinks,
+        SourceSafetyEvidence sourceSafety
+    ) {
+        PlacementTarget target = plan.placementTargets.get(0);
+        String evidenceError = null;
+        Cell replicaCell = null;
+        Net replicaNet = null;
+        List<String> replicaCells = new ArrayList<>();
+        List<String> replicaNets = new ArrayList<>();
+        try {
+            replicaCell = design.createAndPlaceCell(
+                sourceEdifParentCell(sourceCell),
+                uniqueCellName(design, sourceCell.getName() + "_controlled_clone"),
+                Unisim.valueOf(sourceCell.getType()),
+                target.resolveSite(design),
+                target.resolveBel(design)
+            );
+            replicaCell.addProperty("INIT", ffInitValue(sourceCell));
+            replicaCells.add(replicaCell.getName());
+        } catch (RuntimeException exc) {
+            evidenceError = firstEvidenceError(
+                evidenceError,
+                "controlled FF replica creation failed: " + exc.getMessage()
+            );
+        }
+        if (replicaCell != null) {
+            for (String pinName : controlledFfBoundaryPins(sourceCell)) {
+                Net boundaryNet = boundaryNetForFfPin(design, sourceCell, pinName);
+                if (boundaryNet == null) {
+                    evidenceError = firstEvidenceError(
+                        evidenceError,
+                        "controlled FF boundary net is unavailable: "
+                            + sourceCell.getName()
+                            + "/"
+                            + pinName
+                    );
+                    continue;
+                }
+                try {
+                    connectControlledFfBoundaryPin(
+                        design,
+                        sourceCell,
+                        replicaCell,
+                        pinName,
+                        boundaryNet
+                    );
+                } catch (RuntimeException exc) {
+                    evidenceError = firstEvidenceError(
+                        evidenceError,
+                        "controlled FF boundary connect failed for "
+                            + replicaCell.getName()
+                            + "/"
+                            + pinName
+                            + ": "
+                            + exc.getMessage()
+                    );
+                    continue;
+                }
+                PinNetEvidence sourcePinNet = pinNetEvidence(
+                    design,
+                    sourceCell.getName(),
+                    pinName
+                );
+                PinNetEvidence replicaPinNet = pinNetEvidence(
+                    design,
+                    replicaCell.getName(),
+                    pinName
+                );
+                if (!sourcePinNet.sameNet(replicaPinNet)) {
+                    evidenceError = firstEvidenceError(
+                        evidenceError,
+                        "controlled FF boundary pin did not preserve source net: "
+                            + replicaCell.getName()
+                            + "/"
+                            + pinName
+                    );
+                }
+            }
+            try {
+                replicaNet = design.createNet(replicaQNetName(design, sourceCell));
+                connectControlledFfOutputPin(replicaCell, replicaNet);
+                replicaNets.add(replicaNet.getName());
+            } catch (RuntimeException exc) {
+                evidenceError = firstEvidenceError(
+                    evidenceError,
+                    "controlled FF Q net creation/connect failed: " + exc.getMessage()
+                );
+            }
+        }
+        if (replicaCell != null && replicaNet != null) {
+            try {
+                moveSinkGroupToNet(design, plan.sinkGroups, "replica_0", replicaNet.getName());
+            } catch (RuntimeException exc) {
+                evidenceError = firstEvidenceError(
+                    evidenceError,
+                    "controlled FF selected-sink reassignment failed: " + exc.getMessage()
+                );
+            }
+        }
+        if (replicaCell != null) {
+            String pinProofError = controlledFfPinMappingProofError(replicaCell, sourceCell);
+            if (pinProofError != null) {
+                evidenceError = firstEvidenceError(evidenceError, pinProofError);
+            }
+            if (replicaNet != null) {
+                String replicaQNet = connectedNetNameStrict(design, replicaCell.getName(), "Q");
+                if (!replicaNet.getName().equals(replicaQNet)) {
+                    evidenceError = firstEvidenceError(
+                        evidenceError,
+                        "controlled FF replica Q site-wire evidence does not match replica Q net"
+                    );
+                }
+            }
+            if (!target.site.equals(replicaCell.getSiteName())
+                || !target.bel.equals(replicaCell.getBELName())) {
+                evidenceError = firstEvidenceError(
+                    evidenceError,
+                    "controlled FF replica placement does not match planned site/BEL"
+                );
+            }
+        }
+        PostMutationEvidence evidence = postMutationEvidence(
+            design,
+            plan,
+            recoveredOriginalSinks,
+            replicaCells,
+            replicaNets,
+            sourceCell.getType(),
+            evidenceError
+        );
+        List<String> changedNets = new ArrayList<>();
+        changedNets.add(sourceNet.getName());
+        changedNets.addAll(replicaNets);
+        changedNets.addAll(boundaryNetNames(evidence.preservedBoundaryPins));
+        return new ReplicationChangeSet(
+            design,
+            plan.replicationType,
+            "controlled_ff_clone_v1",
+            sourceNet.getName(),
+            sourceCell.getType(),
+            sourcePhysicalDriverPin(sourceNet),
+            sourceSafety.isBroadControl,
+            replicaCells,
+            replicaCells,
+            replicaNets,
+            uniqueStrings(changedNets),
+            evidence.originalSinks,
+            evidence.sinkPartition,
+            evidence.sinkRepartition,
+            evidence.preservedBoundaryPins,
+            Map.of("ff_driver_fanout", ffDriverFanoutProofData(
+                plan,
+                sourceCell.getType(),
+                replicaCells,
+                evidence.sinkRepartition
+            )),
+            "ff_clone",
+            evidence.evidenceError
+        );
     }
 
     private static ReplicationChangeSet applyLutCellReplication(
@@ -3606,27 +5328,56 @@ public final class EditService {
         List<String> sinkPins,
         Map<String, SinkSiteEvidence> sinkSiteEvidence
     ) {
+        List<PlacementTarget> targets = findFlipFlopPlacementTargetsNearSinkCluster(
+            design,
+            sourceCell,
+            searchRadius,
+            onlyUseEmptySites,
+            sinkPins,
+            sinkSiteEvidence,
+            1
+        );
+        return targets.isEmpty() ? null : targets.get(0);
+    }
+
+    private static List<PlacementTarget> findFlipFlopPlacementTargetsNearSinkCluster(
+        Design design,
+        Cell sourceCell,
+        int searchRadius,
+        boolean onlyUseEmptySites,
+        List<String> sinkPins,
+        Map<String, SinkSiteEvidence> sinkSiteEvidence,
+        int maxTargets
+    ) {
+        if (maxTargets <= 0) {
+            return List.of();
+        }
+        List<PlacementTarget> targets = new ArrayList<>();
         String targetRegion = dominantClockRegion(sinkPins, sinkSiteEvidence);
         SiteCentroid centroid = centroidPoint(sinkPins, sinkSiteEvidence);
-        PlacementTarget regionTarget = findCompatiblePlacementTargetByRegion(
+        for (PlacementTarget target : findCompatiblePlacementTargetsByRegion(
             design,
             sourceCell,
             targetRegion,
             centroid,
             onlyUseEmptySites,
-            "replica_0"
-        );
-        if (regionTarget != null) {
-            return regionTarget;
-        }
-        return findEmptyCompatiblePlacementTarget(
-            design,
-            sourceCell,
-            searchRadius,
-            onlyUseEmptySites,
             "replica_0",
-            Set.of()
-        );
+            maxTargets
+        )) {
+            addUniquePlacementTarget(targets, target, maxTargets);
+        }
+        if (targets.size() < maxTargets) {
+            PlacementTarget fallback = findEmptyCompatiblePlacementTarget(
+                design,
+                sourceCell,
+                searchRadius,
+                onlyUseEmptySites,
+                "replica_0",
+                Set.of()
+            );
+            addUniquePlacementTarget(targets, fallback, maxTargets);
+        }
+        return targets;
     }
 
     private static PlacementTarget findCompatiblePlacementTargetByRegion(
@@ -3637,11 +5388,31 @@ public final class EditService {
         boolean onlyUseEmptySites,
         String replicaId
     ) {
+        List<PlacementTarget> targets = findCompatiblePlacementTargetsByRegion(
+            design,
+            sourceCell,
+            targetRegion,
+            centroid,
+            onlyUseEmptySites,
+            replicaId,
+            1
+        );
+        return targets.isEmpty() ? null : targets.get(0);
+    }
+
+    private static List<PlacementTarget> findCompatiblePlacementTargetsByRegion(
+        Design design,
+        Cell sourceCell,
+        String targetRegion,
+        SiteCentroid centroid,
+        boolean onlyUseEmptySites,
+        String replicaId,
+        int maxTargets
+    ) {
         if (targetRegion == null || targetRegion.isEmpty()) {
-            return null;
+            return List.of();
         }
-        PlacementTarget best = null;
-        double bestDistance = Double.POSITIVE_INFINITY;
+        List<PlacementTargetDistance> scoredTargets = new ArrayList<>();
         Map<SiteTypeEnum, Set<String>> placements = compatiblePlacementsForPhysicalFamily(
             design,
             sourceCell
@@ -3666,13 +5437,40 @@ public final class EditService {
                 double distance = centroid.hasValue()
                     ? centroid.distanceTo(candidateSite.getInstanceX(), candidateSite.getInstanceY())
                     : 0.0;
-                if (distance < bestDistance) {
-                    best = target;
-                    bestDistance = distance;
-                }
+                scoredTargets.add(new PlacementTargetDistance(target, distance));
             }
         }
-        return best;
+        scoredTargets.sort((left, right) -> {
+            int distanceCompare = Double.compare(left.distance, right.distance);
+            if (distanceCompare != 0) {
+                return distanceCompare;
+            }
+            return left.target.placementKey().compareTo(right.target.placementKey());
+        });
+        List<PlacementTarget> targets = new ArrayList<>();
+        for (PlacementTargetDistance scoredTarget : scoredTargets) {
+            addUniquePlacementTarget(targets, scoredTarget.target, maxTargets);
+            if (targets.size() >= maxTargets) {
+                break;
+            }
+        }
+        return targets;
+    }
+
+    private static void addUniquePlacementTarget(
+        List<PlacementTarget> targets,
+        PlacementTarget candidate,
+        int maxTargets
+    ) {
+        if (candidate == null || targets.size() >= maxTargets) {
+            return;
+        }
+        for (PlacementTarget existing : targets) {
+            if (existing.placementKey().equals(candidate.placementKey())) {
+                return;
+            }
+        }
+        targets.add(candidate);
     }
 
     private static Map<SiteTypeEnum, Set<String>> compatiblePlacementsForPhysicalFamily(
@@ -3717,7 +5515,8 @@ public final class EditService {
         CriticalNetEvidence evidence,
         RecoveredSinkSet recovered,
         SinkPartitionPlan partition,
-        PlacementTarget target
+        PlacementTarget target,
+        ControlledFfPlanAssessment assessment
     ) {
         SitePoint sourcePoint = SitePoint.fromCell(sourceCell);
         SitePoint targetPoint = SitePoint.fromTarget(design, target);
@@ -3785,6 +5584,12 @@ public final class EditService {
             "replica_sink_clock_region",
             dominantClockRegion(partition.replicaGroupPins, recovered.sinkSiteEvidence)
         );
+        if (assessment != null) {
+            components.putAll(assessment.components);
+        }
+        double dataBoundaryCost = numericComponent(components, "data_boundary_route_cost");
+        double controlBoundaryCost = numericComponent(components, "control_boundary_route_cost");
+        double tinyReplicaPenalty = partition.replicaGroupPins.size() < 2 ? 0.08 : 0.0;
         double score = bounded(
             (0.24 * routeReduction)
                 + (0.22 * separability)
@@ -3793,8 +5598,21 @@ public final class EditService {
                 + (0.10 * placementQuality)
                 + (0.08 * fanoutScore)
                 + (0.04 * controlSafety)
+                - (0.18 * dataBoundaryCost)
+                - (0.08 * controlBoundaryCost)
+                - tinyReplicaPenalty
         );
+        components.put("tiny_replica_group_penalty", roundedScore(tinyReplicaPenalty));
+        components.put("full_topology_score", roundedScore(score));
         return new FfCandidateScore(roundedScore(score), components);
+    }
+
+    private static double numericComponent(Map<String, Object> components, String key) {
+        Object value = components.get(key);
+        if (value instanceof Number number) {
+            return number.doubleValue();
+        }
+        return 0.0;
     }
 
     private static double predictedRouteReduction(
@@ -5186,6 +7004,118 @@ public final class EditService {
             );
         }
 
+        private static List<SinkPartitionPlan> ffCandidatePartitions(
+            RecoveredSinkSet recovered,
+            String requestedCriticalSinkPin,
+            String clusterPolicy,
+            int maxPartitions
+        ) {
+            if (maxPartitions <= 0) {
+                return List.of();
+            }
+            List<SinkPartitionPlan> candidates = new ArrayList<>();
+            addUniquePartition(
+                candidates,
+                timingRegionBalanced(recovered, requestedCriticalSinkPin, clusterPolicy),
+                maxPartitions
+            );
+            List<String> all = uniqueStrings(recovered.logicalPins);
+            if (all.size() < 2 || candidates.size() >= maxPartitions) {
+                return candidates;
+            }
+            String selected = all.contains(requestedCriticalSinkPin)
+                ? requestedCriticalSinkPin
+                : all.get(all.size() - 1);
+            SinkSiteEvidence selectedEvidence = recovered.sinkSiteEvidence.get(selected);
+            List<String> byDistance = new ArrayList<>();
+            for (String pin : all) {
+                if (!pin.equals(selected)) {
+                    byDistance.add(pin);
+                }
+            }
+            byDistance.sort((left, right) -> {
+                double leftDistance = sinkDistanceFrom(selectedEvidence, recovered.sinkSiteEvidence.get(left));
+                double rightDistance = sinkDistanceFrom(selectedEvidence, recovered.sinkSiteEvidence.get(right));
+                int distanceCompare = Double.compare(leftDistance, rightDistance);
+                return distanceCompare != 0 ? distanceCompare : left.compareTo(right);
+            });
+            int[] desiredReplicaSizes = new int[] {1, 2, 4, 8};
+            for (int desiredSize : desiredReplicaSizes) {
+                if (candidates.size() >= maxPartitions) {
+                    break;
+                }
+                int replicaSize = Math.min(desiredSize, all.size() - 1);
+                if (replicaSize < 1) {
+                    continue;
+                }
+                List<String> replica = new ArrayList<>();
+                replica.add(selected);
+                for (String pin : byDistance) {
+                    if (replica.size() >= replicaSize) {
+                        break;
+                    }
+                    replica.add(pin);
+                }
+                List<String> original = new ArrayList<>();
+                for (String pin : all) {
+                    if (!replica.contains(pin)) {
+                        original.add(pin);
+                    }
+                }
+                if (original.isEmpty() || replica.isEmpty()) {
+                    continue;
+                }
+                addUniquePartition(
+                    candidates,
+                    new SinkPartitionPlan(
+                        all,
+                        original,
+                        replica,
+                        recovered.sinkSiteEvidence,
+                        selected,
+                        clusterPolicy
+                    ),
+                    maxPartitions
+                );
+            }
+            return candidates;
+        }
+
+        private static double sinkDistanceFrom(
+            SinkSiteEvidence selected,
+            SinkSiteEvidence candidate
+        ) {
+            if (selected == null || candidate == null
+                || !selected.hasCoordinates() || !candidate.hasCoordinates()) {
+                return Double.POSITIVE_INFINITY;
+            }
+            return Math.abs(selected.siteX - candidate.siteX)
+                + Math.abs(selected.siteY - candidate.siteY);
+        }
+
+        private static void addUniquePartition(
+            List<SinkPartitionPlan> candidates,
+            SinkPartitionPlan candidate,
+            int maxPartitions
+        ) {
+            if (candidate == null || candidates.size() >= maxPartitions) {
+                return;
+            }
+            String candidateKey = candidate.partitionKey();
+            for (SinkPartitionPlan existing : candidates) {
+                if (existing.partitionKey().equals(candidateKey)) {
+                    return;
+                }
+            }
+            candidates.add(candidate);
+        }
+
+        private String partitionKey() {
+            return String.join("|", originalGroupPins)
+                + ";"
+                + String.join("|", replicaGroupPins);
+        }
+
         private List<Map<String, Object>> sinkClusters() {
             List<Map<String, Object>> clusters = new ArrayList<>();
             clusters.add(sinkCluster("original", originalGroupPins));
@@ -5320,6 +7250,7 @@ public final class EditService {
         private final SinkPartitionPlan partition;
         private final PlacementTarget placementTarget;
         private final FfCandidateScore score;
+        private final boolean fallbackBaselineOnly;
 
         private FfReplicationPlanCandidate(
             String sourceCellName,
@@ -5327,7 +7258,8 @@ public final class EditService {
             String driverPin,
             SinkPartitionPlan partition,
             PlacementTarget placementTarget,
-            FfCandidateScore score
+            FfCandidateScore score,
+            boolean fallbackBaselineOnly
         ) {
             this.sourceCellName = sourceCellName;
             this.sourceNetName = sourceNetName;
@@ -5335,6 +7267,7 @@ public final class EditService {
             this.partition = partition;
             this.placementTarget = placementTarget;
             this.score = score;
+            this.fallbackBaselineOnly = fallbackBaselineOnly;
         }
 
         private static List<FfReplicationPlanCandidate> ranked(
@@ -5373,13 +7306,25 @@ public final class EditService {
             CheckpointIdentityRequest sourceIdentity,
             ReplicationActionParams actionParams,
             int candidateRank,
-            int candidateObjectPoolCount
+            int candidateObjectPoolCount,
+            Map<String, Object> ffSearchSummary
         ) {
             Map<String, Object> metadata = new LinkedHashMap<>();
             metadata.put("planner_score", score.score);
             metadata.put("candidate_rank", candidateRank);
             metadata.put("candidate_object_pool_count", candidateObjectPoolCount);
             metadata.put("planner_score_components", score.components);
+            metadata.put("ff_search_summary", ffSearchSummary);
+            metadata.put("fallback_baseline_only", fallbackBaselineOnly);
+            List<String> reasonTags = new ArrayList<>(List.of(
+                "ff_driver_fanout_candidate",
+                "ranked_physical_benefit_candidate",
+                "timing_region_balanced_v1",
+                "rw_source_identity_revalidated"
+            ));
+            if (fallbackBaselineOnly) {
+                reasonTags.add("fanout_optimization_fallback_baseline_candidate");
+            }
             return clusteredReplicationPlanJson(
                 actionId,
                 sourceIdentity,
@@ -5393,12 +7338,7 @@ public final class EditService {
                 partition,
                 List.of(placementTarget.toMap()),
                 Map.of(),
-                List.of(
-                    "ff_driver_fanout_candidate",
-                    "ranked_physical_benefit_candidate",
-                    "timing_region_balanced_v1",
-                    "rw_source_identity_revalidated"
-                ),
+                reasonTags,
                 metadata
             );
         }
@@ -5411,6 +7351,496 @@ public final class EditService {
         private FfCandidateScore(double score, Map<String, Object> components) {
             this.score = score;
             this.components = components;
+        }
+    }
+
+    private static final class ControlledFfPlanAssessment {
+        private final boolean accepted;
+        private final String rejectionReason;
+        private final String message;
+        private final Map<String, Object> components;
+
+        private ControlledFfPlanAssessment(
+            boolean accepted,
+            String rejectionReason,
+            String message,
+            Map<String, Object> components
+        ) {
+            this.accepted = accepted;
+            this.rejectionReason = rejectionReason;
+            this.message = message;
+            this.components = new LinkedHashMap<>(components);
+        }
+
+        private static ControlledFfPlanAssessment accepted(
+            Map<String, Object> components
+        ) {
+            return new ControlledFfPlanAssessment(true, "", "", components);
+        }
+
+        private static ControlledFfPlanAssessment rejected(
+            String rejectionReason,
+            String message,
+            Map<String, Object> components
+        ) {
+            return new ControlledFfPlanAssessment(
+                false,
+                rejectionReason,
+                message,
+                components
+            );
+        }
+    }
+
+    private static final class BoundaryNetCost {
+        private final String netName;
+        private final double cost;
+        private final boolean hasPhysicalEvidence;
+        private final int netCount;
+
+        private BoundaryNetCost(
+            String netName,
+            double cost,
+            boolean hasPhysicalEvidence,
+            int netCount
+        ) {
+            this.netName = netName;
+            this.cost = cost;
+            this.hasPhysicalEvidence = hasPhysicalEvidence;
+            this.netCount = netCount;
+        }
+    }
+
+    private static final class BoundaryNetEvidence {
+        private final String pinName;
+        private final String netName;
+        private final String physicalNetName;
+        private final String logicalNetName;
+        private final boolean resolvedNet;
+        private final boolean staticNet;
+        private final boolean staticLikeNet;
+        private final boolean clockNet;
+        private final boolean clockLikeNet;
+        private final boolean controlLikeNet;
+        private final boolean fixedRoute;
+        private final boolean safeVivadoRepair;
+        private final boolean hasPhysicalSource;
+        private final boolean hasPhysicalSinks;
+        private final boolean hasPips;
+        private final int pipCount;
+        private final int physicalSinkCount;
+        private final String physicalSourcePin;
+        private final String physicalSourceSite;
+        private final List<String> samplePhysicalSinkPins;
+        private final List<String> samplePhysicalSinkSites;
+        private final String physicalDriverCell;
+        private final String physicalDriverType;
+        private final String physicalDriverSite;
+        private final String physicalDriverBel;
+        private final String sourcePhysicalPinMapping;
+        private final String sourceLogicalSiteWire;
+        private final String sourcePhysicalSiteWire;
+        private final String targetSite;
+        private final String targetBel;
+        private final double distanceToTarget;
+        private final double cost;
+        private final boolean siteLocalOnly;
+        private final boolean interSiteRouteEvidence;
+        private final String classification;
+        private final String failureReason;
+
+        private BoundaryNetEvidence(
+            String pinName,
+            String netName,
+            String physicalNetName,
+            String logicalNetName,
+            boolean resolvedNet,
+            boolean staticNet,
+            boolean staticLikeNet,
+            boolean clockNet,
+            boolean clockLikeNet,
+            boolean controlLikeNet,
+            boolean fixedRoute,
+            boolean safeVivadoRepair,
+            boolean hasPhysicalSource,
+            boolean hasPhysicalSinks,
+            boolean hasPips,
+            int pipCount,
+            int physicalSinkCount,
+            String physicalSourcePin,
+            String physicalSourceSite,
+            List<String> samplePhysicalSinkPins,
+            List<String> samplePhysicalSinkSites,
+            String physicalDriverCell,
+            String physicalDriverType,
+            String physicalDriverSite,
+            String physicalDriverBel,
+            String sourcePhysicalPinMapping,
+            String sourceLogicalSiteWire,
+            String sourcePhysicalSiteWire,
+            String targetSite,
+            String targetBel,
+            double distanceToTarget,
+            double cost,
+            boolean siteLocalOnly,
+            boolean interSiteRouteEvidence,
+            String classification,
+            String failureReason
+        ) {
+            this.pinName = pinName;
+            this.netName = netName;
+            this.physicalNetName = physicalNetName;
+            this.logicalNetName = logicalNetName;
+            this.resolvedNet = resolvedNet;
+            this.staticNet = staticNet;
+            this.staticLikeNet = staticLikeNet;
+            this.clockNet = clockNet;
+            this.clockLikeNet = clockLikeNet;
+            this.controlLikeNet = controlLikeNet;
+            this.fixedRoute = fixedRoute;
+            this.safeVivadoRepair = safeVivadoRepair;
+            this.hasPhysicalSource = hasPhysicalSource;
+            this.hasPhysicalSinks = hasPhysicalSinks;
+            this.hasPips = hasPips;
+            this.pipCount = pipCount;
+            this.physicalSinkCount = physicalSinkCount;
+            this.physicalSourcePin = physicalSourcePin;
+            this.physicalSourceSite = physicalSourceSite;
+            this.samplePhysicalSinkPins = List.copyOf(samplePhysicalSinkPins);
+            this.samplePhysicalSinkSites = List.copyOf(samplePhysicalSinkSites);
+            this.physicalDriverCell = physicalDriverCell;
+            this.physicalDriverType = physicalDriverType;
+            this.physicalDriverSite = physicalDriverSite;
+            this.physicalDriverBel = physicalDriverBel;
+            this.sourcePhysicalPinMapping = sourcePhysicalPinMapping;
+            this.sourceLogicalSiteWire = sourceLogicalSiteWire;
+            this.sourcePhysicalSiteWire = sourcePhysicalSiteWire;
+            this.targetSite = targetSite;
+            this.targetBel = targetBel;
+            this.distanceToTarget = distanceToTarget;
+            this.cost = cost;
+            this.siteLocalOnly = siteLocalOnly;
+            this.interSiteRouteEvidence = interSiteRouteEvidence;
+            this.classification = classification;
+            this.failureReason = failureReason;
+        }
+
+        private static BoundaryNetEvidence unavailable(String pinName, String reason) {
+            return new BoundaryNetEvidence(
+                pinName,
+                "",
+                "",
+                "",
+                false,
+                false,
+                false,
+                false,
+                false,
+                false,
+                false,
+                false,
+                false,
+                false,
+                false,
+                0,
+                0,
+                "",
+                "",
+                List.of(),
+                List.of(),
+                "",
+                "",
+                "",
+                "",
+                "",
+                "",
+                "",
+                "",
+                "",
+                0.0,
+                1.0,
+                false,
+                false,
+                "boundary_evidence_unavailable",
+                reason
+            );
+        }
+
+        private static BoundaryNetEvidence unresolved(
+            String pinName,
+            PinNetEvidence pinEvidence,
+            String netName,
+            String reason
+        ) {
+            return new BoundaryNetEvidence(
+                pinName,
+                safeString(netName),
+                safeString(pinEvidence.physicalNetName),
+                safeString(pinEvidence.logicalNetName),
+                false,
+                false,
+                staticLike(netName),
+                false,
+                clockLike(netName),
+                controlLike(netName),
+                false,
+                false,
+                false,
+                false,
+                false,
+                0,
+                0,
+                "",
+                "",
+                List.of(),
+                List.of(),
+                "",
+                "",
+                "",
+                "",
+                "",
+                "",
+                "",
+                "",
+                "",
+                0.0,
+                1.0,
+                false,
+                false,
+                "unresolved_boundary_net",
+                reason
+            );
+        }
+
+        private static BoundaryNetEvidence fromNet(
+            Design design,
+            Cell sourceCell,
+            String pinName,
+            PinNetEvidence pinEvidence,
+            Net net,
+            PlacementTarget target,
+            double distanceToTarget,
+            double cost,
+            Cell driverCell
+        ) {
+            List<SitePinInst> sinkPins = net.getSinkPins() == null
+                ? List.of()
+                : net.getSinkPins();
+            int pipCount = 0;
+            try {
+                pipCount = net.getPIPs().size();
+            } catch (RuntimeException ignored) {
+                pipCount = 0;
+            }
+            SitePinInst source = net.getSource();
+            List<SitePinInst> pinsForSpan = new ArrayList<>();
+            if (source != null) {
+                pinsForSpan.add(source);
+            }
+            pinsForSpan.addAll(sinkPins);
+            boolean spansMultipleSites = spansMultipleSites(pinsForSpan);
+            boolean hasPhysicalSource = source != null;
+            boolean hasPhysicalSinks = !sinkPins.isEmpty();
+            boolean hasPips = pipCount > 0;
+            boolean siteLocalOnly = !hasPips && !spansMultipleSites;
+            boolean interSiteRouteEvidence = hasPhysicalSource
+                && hasPhysicalSinks
+                && (hasPips || spansMultipleSites);
+            String netName = net.getName();
+            boolean staticNet = net.isStaticNet();
+            boolean staticLikeNet = staticLike(netName);
+            boolean clockNet = net.isClockNet();
+            boolean clockLikeNet = clockLike(netName);
+            boolean controlLikeNet = controlLike(netName);
+            boolean fixedRoute = routeFixed(net);
+            boolean safeRepair = safeVivadoRepairNet(net);
+            String classification = boundaryClassification(
+                pinName,
+                staticNet,
+                staticLikeNet,
+                clockNet,
+                clockLikeNet,
+                controlLikeNet,
+                fixedRoute,
+                hasPhysicalSource,
+                hasPhysicalSinks,
+                hasPips,
+                siteLocalOnly,
+                interSiteRouteEvidence
+            );
+            String failureReason = boundaryFailureReason(
+                pinName,
+                classification,
+                safeRepair,
+                netName
+            );
+            String physicalPinMapping = physicalPinMapping(sourceCell, pinName);
+            return new BoundaryNetEvidence(
+                pinName,
+                netName,
+                safeString(pinEvidence.physicalNetName),
+                safeString(pinEvidence.logicalNetName),
+                true,
+                staticNet,
+                staticLikeNet,
+                clockNet,
+                clockLikeNet,
+                controlLikeNet,
+                fixedRoute,
+                safeRepair,
+                hasPhysicalSource,
+                hasPhysicalSinks,
+                hasPips,
+                pipCount,
+                sinkPins.size(),
+                sitePinIdentity(source),
+                source == null ? "" : source.getSiteInstName(),
+                sampleStrings(sitePinEvidenceNames(sinkPins), 8),
+                sampleStrings(siteNamesFromPins(sinkPins), 8),
+                driverCell == null ? "" : driverCell.getName(),
+                driverCell == null ? "" : driverCell.getType(),
+                driverCell == null ? "" : driverCell.getSiteName(),
+                driverCell == null ? "" : driverCell.getBELName(),
+                safeString(physicalPinMapping),
+                safeString(safeSiteWireNameFromLogicalPin(sourceCell, pinName)),
+                safeString(safeSiteWireNameFromPhysicalPin(sourceCell, physicalPinMapping)),
+                target == null ? "" : target.site,
+                target == null ? "" : target.bel,
+                distanceToTarget,
+                cost,
+                siteLocalOnly,
+                interSiteRouteEvidence,
+                classification,
+                failureReason
+            );
+        }
+
+        private BoundaryNetCost cost() {
+            boolean hasEvidence = staticNet
+                || staticLikeNet
+                || (hasPhysicalSource && !physicalSourcePin.isEmpty());
+            return new BoundaryNetCost(netName, cost, hasEvidence, netName.isEmpty() ? 0 : 1);
+        }
+
+        private Map<String, Object> toMap() {
+            Map<String, Object> result = new LinkedHashMap<>();
+            result.put("pin", pinName);
+            result.put("net", netName);
+            result.put("physical_net", physicalNetName);
+            result.put("logical_net", logicalNetName);
+            result.put("classification", classification);
+            result.put("failure_reason", failureReason);
+            result.put("resolved_net", resolvedNet);
+            result.put("static_net", staticNet);
+            result.put("clock_net", clockNet);
+            result.put("control_like_net", controlLikeNet);
+            result.put("fixed_route", fixedRoute);
+            result.put("safe_vivado_repair", safeVivadoRepair);
+            result.put("has_physical_source", hasPhysicalSource);
+            result.put("has_physical_sinks", hasPhysicalSinks);
+            result.put("has_pips", hasPips);
+            result.put("pip_count", pipCount);
+            result.put("physical_sink_count", physicalSinkCount);
+            result.put("physical_source_pin", physicalSourcePin);
+            result.put("physical_source_site", physicalSourceSite);
+            result.put("sample_physical_sink_pins", samplePhysicalSinkPins);
+            result.put("sample_physical_sink_sites", samplePhysicalSinkSites);
+            result.put("physical_driver_cell", physicalDriverCell);
+            result.put("physical_driver_type", physicalDriverType);
+            result.put("physical_driver_site", physicalDriverSite);
+            result.put("physical_driver_bel", physicalDriverBel);
+            result.put("source_physical_pin_mapping", sourcePhysicalPinMapping);
+            result.put("source_logical_site_wire", sourceLogicalSiteWire);
+            result.put("source_physical_site_wire", sourcePhysicalSiteWire);
+            result.put("target_site", targetSite);
+            result.put("target_bel", targetBel);
+            result.put("distance_to_target", roundedScore(distanceToTarget));
+            result.put("route_cost", roundedScore(cost));
+            result.put("site_local_only", siteLocalOnly);
+            result.put("inter_site_route_evidence", interSiteRouteEvidence);
+            return result;
+        }
+
+        private static String boundaryClassification(
+            String pinName,
+            boolean staticNet,
+            boolean staticLikeNet,
+            boolean clockNet,
+            boolean clockLikeNet,
+            boolean controlLikeNet,
+            boolean fixedRoute,
+            boolean hasPhysicalSource,
+            boolean hasPhysicalSinks,
+            boolean hasPips,
+            boolean siteLocalOnly,
+            boolean interSiteRouteEvidence
+        ) {
+            if (staticNet || staticLikeNet) {
+                return "static_boundary_net";
+            }
+            if (fixedRoute) {
+                return "fixed_boundary_route";
+            }
+            if ("C".equals(pinName) && (clockNet || clockLikeNet)) {
+                return "clock_boundary_net";
+            }
+            if ("D".equals(pinName) && (clockNet || clockLikeNet || controlLikeNet)) {
+                return "unsafe_data_boundary_net";
+            }
+            if (!hasPhysicalSource && !hasPhysicalSinks && !hasPips) {
+                return "site_local_or_unrouted_boundary";
+            }
+            if (hasPips && (!hasPhysicalSource || !hasPhysicalSinks)) {
+                return "physical_route_without_source_sink_structure";
+            }
+            if (!hasPhysicalSource) {
+                return "missing_physical_source";
+            }
+            if (!hasPhysicalSinks) {
+                return "missing_physical_sinks";
+            }
+            if (siteLocalOnly) {
+                return "site_local_boundary_net";
+            }
+            if (interSiteRouteEvidence) {
+                return "ordinary_routed_inter_site_net";
+            }
+            return "boundary_route_evidence_incomplete";
+        }
+
+        private static String boundaryFailureReason(
+            String pinName,
+            String classification,
+            boolean safeRepair,
+            String netName
+        ) {
+            if ("D".equals(pinName)) {
+                if (!safeRepair) {
+                    return "data_boundary_unsafe_for_targeted_repair";
+                }
+                if (!List.of(
+                    "ordinary_routed_inter_site_net"
+                ).contains(classification)) {
+                    return classification;
+                }
+            }
+            if ("C".equals(pinName) && !"clock_boundary_net".equals(classification)) {
+                return "clock_boundary_not_clock_like";
+            }
+            if (netName == null || netName.isEmpty()) {
+                return "boundary_net_name_unavailable";
+            }
+            return "";
+        }
+    }
+
+    private static final class PlacementTargetDistance {
+        private final PlacementTarget target;
+        private final double distance;
+
+        private PlacementTargetDistance(PlacementTarget target, double distance) {
+            this.target = target;
+            this.distance = distance;
         }
     }
 
@@ -5443,6 +7873,13 @@ public final class EditService {
             return evidence == null || !evidence.hasCoordinates()
                 ? empty()
                 : new SitePoint(evidence.siteX, evidence.siteY, true);
+        }
+
+        private static SitePoint fromSitePin(SitePinInst pin) {
+            if (pin == null || pin.getSiteInst() == null) {
+                return empty();
+            }
+            return fromSite(pin.getSiteInst().getSite());
         }
 
         private static SitePoint fromSite(Site site) {
@@ -5519,10 +7956,18 @@ public final class EditService {
 
         private int candidateObjectPoolCount = 0;
         private final Map<String, Integer> rejectedCounts = new LinkedHashMap<>();
+        private final Map<String, Integer> plannerDecisionCounts = new LinkedHashMap<>();
         private final Map<String, Map<String, Object>> candidateSummariesByKey =
             new LinkedHashMap<>();
         private final Set<String> rejectedSummaryKeys = new LinkedHashSet<>();
+        private final Set<String> ffSourceCandidateKeys = new LinkedHashSet<>();
         private final List<Map<String, Object>> rejectedCandidateSummaries = new ArrayList<>();
+        private int controlledFfCandidatesEvaluated = 0;
+        private int controlledFfCandidatesAccepted = 0;
+        private int controlledFfCandidatesRejected = 0;
+        private int controlledFfSinkPartitionsEvaluated = 0;
+        private int controlledFfPlacementTargetsEvaluated = 0;
+        private int fanoutOptimizationFallbackCandidatesAccepted = 0;
 
         private void recordCandidate(
             CriticalNetEvidence evidence,
@@ -5539,6 +7984,9 @@ public final class EditService {
             } else {
                 enrichRecoveredSummary(summary, recovered);
             }
+            if (isSupportedFlipFlop(sourceCell)) {
+                ffSourceCandidateKeys.add(key);
+            }
         }
 
         private void reject(
@@ -5550,6 +7998,8 @@ public final class EditService {
             RecoveredSinkSet recovered
         ) {
             rejectedCounts.put(reason, rejectedCounts.getOrDefault(reason, 0) + 1);
+            String decision = plannerDecisionForRejection(reason, message, Map.of());
+            recordPlannerDecision(decision);
             recordCandidate(evidence, sourceNet, sourceCell, recovered);
             String key = candidateKey(evidence, sourceNet, sourceCell) + "|" + reason;
             if (
@@ -5566,6 +8016,80 @@ public final class EditService {
             );
             summary.put("rejection_reason", reason);
             summary.put("message", message);
+            summary.put("ff_driver_planner_decision", decision);
+            rejectedCandidateSummaries.add(summary);
+        }
+
+        private void recordControlledFfSinkPartitionEvaluated(int targetCount) {
+            controlledFfSinkPartitionsEvaluated++;
+            controlledFfPlacementTargetsEvaluated += Math.max(0, targetCount);
+        }
+
+        private void recordControlledFfCandidateEvaluated() {
+            controlledFfCandidatesEvaluated++;
+        }
+
+        private void recordControlledFfCandidateAccepted() {
+            controlledFfCandidatesAccepted++;
+            recordPlannerDecision("controlled_lone_ff_clone_allowed");
+        }
+
+        private void recordFanoutOptimizationFallbackCandidateAccepted() {
+            fanoutOptimizationFallbackCandidatesAccepted++;
+        }
+
+        private void rejectControlledFfCandidate(
+            String reason,
+            String message,
+            CriticalNetEvidence evidence,
+            Net sourceNet,
+            Cell sourceCell,
+            RecoveredSinkSet recovered,
+            SinkPartitionPlan partition,
+            PlacementTarget target,
+            Map<String, Object> scoreComponents
+        ) {
+            controlledFfCandidatesRejected++;
+            rejectedCounts.put(reason, rejectedCounts.getOrDefault(reason, 0) + 1);
+            String decision = plannerDecisionForRejection(reason, message, scoreComponents);
+            recordPlannerDecision(decision);
+            recordCandidate(evidence, sourceNet, sourceCell, recovered);
+            String key = candidateKey(evidence, sourceNet, sourceCell)
+                + "|"
+                + reason
+                + "|"
+                + (partition == null ? "" : partition.partitionKey())
+                + "|"
+                + (target == null ? "" : target.placementKey());
+            if (
+                rejectedCandidateSummaries.size() >= MAX_SUMMARIES
+                    || !rejectedSummaryKeys.add(key)
+            ) {
+                return;
+            }
+            Map<String, Object> summary = candidateSummary(
+                evidence,
+                sourceNet,
+                sourceCell,
+                recovered
+            );
+            summary.put("rejection_reason", reason);
+            summary.put("message", message);
+            summary.put("ff_driver_planner_decision", decision);
+            summary.put("candidate_scope", "controlled_ff_clone");
+            if (partition != null) {
+                summary.put("selected_replica_sink_pins", partition.replicaGroupPins);
+                summary.put("remaining_original_sink_pins", partition.originalGroupPins);
+                summary.put("replica_sink_count", partition.replicaGroupPins.size());
+                summary.put("original_sink_count", partition.originalGroupPins.size());
+            }
+            if (target != null) {
+                summary.put("placement_site", target.site);
+                summary.put("placement_bel", target.bel);
+            }
+            if (scoreComponents != null && !scoreComponents.isEmpty()) {
+                summary.put("planner_score_components", scoreComponents);
+            }
             rejectedCandidateSummaries.add(summary);
         }
 
@@ -5576,6 +8100,7 @@ public final class EditService {
             String sourceNetName
         ) {
             rejectedCounts.put(reason, rejectedCounts.getOrDefault(reason, 0) + 1);
+            recordPlannerDecision(plannerDecisionForRejection(reason, message, Map.of()));
             if (rejectedCandidateSummaries.size() >= MAX_SUMMARIES) {
                 return;
             }
@@ -5588,6 +8113,10 @@ public final class EditService {
             summary.put("source_net", sourceNetName);
             summary.put("rejection_reason", reason);
             summary.put("message", message);
+            summary.put(
+                "ff_driver_planner_decision",
+                plannerDecisionForRejection(reason, message, Map.of())
+            );
             rejectedCandidateSummaries.add(summary);
         }
 
@@ -5602,6 +8131,115 @@ public final class EditService {
                 index++;
             }
             return summaries;
+        }
+
+        private Map<String, Object> ffSearchSummary(int acceptedPlanCandidates, int rankedPlanCandidates) {
+            Map<String, Object> summary = new LinkedHashMap<>();
+            summary.put("candidate_object_pool_count", candidateObjectPoolCount);
+            summary.put("ff_sources_searched", ffSourceCandidateKeys.size());
+            summary.put("sink_partitions_evaluated", controlledFfSinkPartitionsEvaluated);
+            summary.put("legal_site_bel_choices_evaluated", controlledFfPlacementTargetsEvaluated);
+            summary.put("controlled_candidates_evaluated", controlledFfCandidatesEvaluated);
+            summary.put("controlled_candidates_rejected", controlledFfCandidatesRejected);
+            summary.put("controlled_candidates_accepted", controlledFfCandidatesAccepted);
+            summary.put(
+                "fanout_optimization_fallback_candidates",
+                fanoutOptimizationFallbackCandidatesAccepted
+            );
+            summary.put("accepted_plan_candidate_count", acceptedPlanCandidates);
+            summary.put("ranked_plan_candidate_count", rankedPlanCandidates);
+            summary.put("rejected_counts_by_reason", rejectedCounts);
+            summary.put("planner_decision_counts", plannerDecisionCounts);
+            summary.put(
+                "rejected_for_sink_ambiguity",
+                plannerDecisionCounts.getOrDefault("sink_ownership_unproven", 0)
+            );
+            summary.put(
+                "rejected_for_d_boundary_topology",
+                rejectedCounts.getOrDefault("site_local_or_unrouted_d_boundary", 0)
+                    + rejectedCounts.getOrDefault("unproven_d_boundary_physical_evidence", 0)
+                    + rejectedCounts.getOrDefault("unsafe_ff_data_boundary", 0)
+            );
+            summary.put(
+                "rejected_for_control_compatibility",
+                rejectedCounts.getOrDefault("incompatible_ff_clock_boundary", 0)
+                    + rejectedCounts.getOrDefault("fixed_ff_boundary_route", 0)
+            );
+            summary.put(
+                "compound_ff_clone_required_count",
+                plannerDecisionCounts.getOrDefault("compound_ff_clone_required", 0)
+            );
+            summary.put(
+                "lone_ff_clone_physically_invalid_count",
+                plannerDecisionCounts.getOrDefault("lone_ff_clone_physically_invalid", 0)
+            );
+            summary.put(
+                "bounded_search_cap_exceeded_count",
+                plannerDecisionCounts.getOrDefault("bounded_search_cap_exceeded", 0)
+            );
+            summary.put(
+                "applied_controlled_lone_ff_clone_count",
+                controlledFfCandidatesAccepted
+            );
+            summary.put(
+                "fanout_optimization_fallback_status",
+                fanoutOptimizationFallbackCandidatesAccepted > 0 ? "planned_as_baseline" : "not_planned"
+            );
+            summary.put(
+                "fanout_optimization_fallback_not_tried_reason",
+                fanoutOptimizationFallbackCandidatesAccepted > 0
+                    ? ""
+                    : fallbackNotPlannedReason()
+            );
+            summary.put(
+                "sample_rejected_controlled_candidates",
+                sampleMaps(rejectedCandidateSummaries, 8)
+            );
+            return summary;
+        }
+
+        private void recordPlannerDecision(String decision) {
+            if (decision == null || decision.isEmpty()) {
+                return;
+            }
+            plannerDecisionCounts.put(
+                decision,
+                plannerDecisionCounts.getOrDefault(decision, 0) + 1
+            );
+        }
+
+        private String fallbackNotPlannedReason() {
+            if (rejectedCounts.getOrDefault("site_local_or_unrouted_d_boundary", 0) > 0) {
+                return "fallback_suppressed_for_proven_site_local_or_unrouted_d_boundary";
+            }
+            if (rejectedCounts.getOrDefault("unsafe_replication_source_net", 0) > 0) {
+                return "fallback_not_safe_for_control_or_valid_source";
+            }
+            if (rejectedCounts.getOrDefault("unrecoverable_source_net_sinks", 0) > 0) {
+                return "fallback_not_safe_without_exact_sink_ownership";
+            }
+            return "no_safe_fanout_optimization_baseline_candidate";
+        }
+
+        private static String plannerDecisionForRejection(
+            String reason,
+            String message,
+            Map<String, Object> scoreComponents
+        ) {
+            if (scoreComponents != null) {
+                Object decision = scoreComponents.get("ff_driver_planner_decision");
+                if (decision instanceof String decisionText && !decisionText.isEmpty()) {
+                    return decisionText;
+                }
+                Object sourceDecision = scoreComponents.get("data_source_planner_decision");
+                if (sourceDecision instanceof String decisionText && !decisionText.isEmpty()) {
+                    return decisionText;
+                }
+            }
+            if ("unrecoverable_source_net_sinks".equals(reason)) {
+                return "sink_ownership_unproven";
+            }
+            return controlledFfDecisionFromReason(reason);
         }
 
         private static String candidateKey(
@@ -5661,6 +8299,9 @@ public final class EditService {
                 countControlLogicalSinkPins(recovered.logicalPins)
             );
             summary.put("site_evidence_error", recovered.siteEvidenceError());
+            if (!recovered.sinkRecoveryAmbiguity.isEmpty()) {
+                summary.put("sink_recovery_ambiguity", recovered.sinkRecoveryAmbiguity);
+            }
         }
 
         private static String replicationNameClass(String netName) {
@@ -6741,6 +9382,33 @@ public final class EditService {
         return uniqueStrings(names);
     }
 
+    private static List<String> siteNamesFromPins(Collection<SitePinInst> pins) {
+        List<String> names = new ArrayList<>();
+        for (SitePinInst pin : pins) {
+            if (pin == null) {
+                continue;
+            }
+            String site = pin.getSiteInstName();
+            if (site != null && !site.isEmpty()) {
+                names.add(site);
+            }
+        }
+        return uniqueStrings(names);
+    }
+
+    private static String sitePinIdentity(SitePinInst pin) {
+        if (pin == null) {
+            return "";
+        }
+        String site = pin.getSiteInstName();
+        String sitePin = pin.getSitePinName();
+        if (site != null && !site.isEmpty() && sitePin != null && !sitePin.isEmpty()) {
+            return site + "/" + sitePin;
+        }
+        String name = pin.getName();
+        return name == null ? "" : name;
+    }
+
     private static final class RwRouteRepairEvidence {
         private final String status;
         private final String method;
@@ -6816,6 +9484,11 @@ public final class EditService {
             ) {
                 return true;
             }
+            int leftStatic = staticNetValue(certificateNetName());
+            int rightStatic = staticNetValue(other.certificateNetName());
+            if (leftStatic >= 0 && leftStatic == rightStatic) {
+                return true;
+            }
             return logicalNetName != null
                 && other.logicalNetName != null
                 && logicalNetName.equals(other.logicalNetName)
@@ -6855,22 +9528,138 @@ public final class EditService {
         }
     }
 
+    private static final class SinkRecoveryResult {
+        private final List<String> logicalPins;
+        private final List<String> checkedEvidenceSources;
+        private final Map<String, Object> ambiguityReport;
+
+        private SinkRecoveryResult(
+            List<String> logicalPins,
+            List<String> checkedEvidenceSources,
+            Map<String, Object> ambiguityReport
+        ) {
+            this.logicalPins = List.copyOf(logicalPins);
+            this.checkedEvidenceSources = List.copyOf(checkedEvidenceSources);
+            this.ambiguityReport = new LinkedHashMap<>(ambiguityReport);
+        }
+
+        private static SinkRecoveryResult ok(
+            List<String> logicalPins,
+            List<String> checkedEvidenceSources
+        ) {
+            return new SinkRecoveryResult(logicalPins, checkedEvidenceSources, Map.of());
+        }
+    }
+
+    private static final class SinkLogicalPinEvidence {
+        private final String cellName;
+        private final String logicalPinName;
+        private final String cellType;
+        private final String siteName;
+        private final String belName;
+        private final boolean sourceNetMatches;
+        private final boolean physicalNetMatches;
+        private final boolean logicalNetMatches;
+        private final boolean reachesSitePin;
+        private final boolean exactSitePinProof;
+        private final boolean strictSiteWireEdifProof;
+        private final boolean siteWireMatches;
+        private final String physicalNetName;
+        private final String logicalNetName;
+        private final String physicalPinMapping;
+        private final String logicalSiteWire;
+        private final String physicalSiteWire;
+        private final String logicalSitePin;
+        private final String physicalSitePin;
+        private final List<String> correspondingSitePins;
+
+        private SinkLogicalPinEvidence(
+            String cellName,
+            String logicalPinName,
+            String cellType,
+            String siteName,
+            String belName,
+            boolean sourceNetMatches,
+            boolean physicalNetMatches,
+            boolean logicalNetMatches,
+            boolean reachesSitePin,
+            boolean exactSitePinProof,
+            boolean strictSiteWireEdifProof,
+            boolean siteWireMatches,
+            String physicalNetName,
+            String logicalNetName,
+            String physicalPinMapping,
+            String logicalSiteWire,
+            String physicalSiteWire,
+            String logicalSitePin,
+            String physicalSitePin,
+            List<String> correspondingSitePins
+        ) {
+            this.cellName = cellName;
+            this.logicalPinName = logicalPinName;
+            this.cellType = cellType;
+            this.siteName = siteName;
+            this.belName = belName;
+            this.sourceNetMatches = sourceNetMatches;
+            this.physicalNetMatches = physicalNetMatches;
+            this.logicalNetMatches = logicalNetMatches;
+            this.reachesSitePin = reachesSitePin;
+            this.exactSitePinProof = exactSitePinProof;
+            this.strictSiteWireEdifProof = strictSiteWireEdifProof;
+            this.siteWireMatches = siteWireMatches;
+            this.physicalNetName = physicalNetName;
+            this.logicalNetName = logicalNetName;
+            this.physicalPinMapping = physicalPinMapping;
+            this.logicalSiteWire = logicalSiteWire;
+            this.physicalSiteWire = physicalSiteWire;
+            this.logicalSitePin = logicalSitePin;
+            this.physicalSitePin = physicalSitePin;
+            this.correspondingSitePins = List.copyOf(correspondingSitePins);
+        }
+
+        private Map<String, Object> toMap() {
+            Map<String, Object> result = new LinkedHashMap<>();
+            result.put("logical_pin", cellName + "/" + logicalPinName);
+            result.put("cell_type", cellType);
+            result.put("site", siteName);
+            result.put("bel", belName);
+            result.put("physical_net_matches", physicalNetMatches);
+            result.put("logical_net_matches", logicalNetMatches);
+            result.put("reaches_site_pin", reachesSitePin);
+            result.put("exact_site_pin_proof", exactSitePinProof);
+            result.put("strict_site_wire_edif_proof", strictSiteWireEdifProof);
+            result.put("site_wire_matches", siteWireMatches);
+            result.put("physical_net", physicalNetName);
+            result.put("logical_net", logicalNetName);
+            result.put("physical_pin_mapping", physicalPinMapping);
+            result.put("logical_site_wire", logicalSiteWire);
+            result.put("physical_site_wire", physicalSiteWire);
+            result.put("logical_site_pin", logicalSitePin);
+            result.put("physical_site_pin", physicalSitePin);
+            result.put("corresponding_site_pins", correspondingSitePins);
+            return result;
+        }
+    }
+
     private static final class RecoveredSinkSet {
         private final List<String> logicalPins;
         private final Map<String, String> physicalSitePins;
         private final Map<String, SinkSiteEvidence> sinkSiteEvidence;
         private final String evidenceError;
+        private final Map<String, Object> sinkRecoveryAmbiguity;
 
         private RecoveredSinkSet(
             List<String> logicalPins,
             Map<String, String> physicalSitePins,
             Map<String, SinkSiteEvidence> sinkSiteEvidence,
-            String evidenceError
+            String evidenceError,
+            Map<String, Object> sinkRecoveryAmbiguity
         ) {
             this.logicalPins = logicalPins;
             this.physicalSitePins = physicalSitePins;
             this.sinkSiteEvidence = sinkSiteEvidence;
             this.evidenceError = evidenceError;
+            this.sinkRecoveryAmbiguity = new LinkedHashMap<>(sinkRecoveryAmbiguity);
         }
 
         private static RecoveredSinkSet ok(
@@ -6882,12 +9671,26 @@ public final class EditService {
                 List.copyOf(logicalPins),
                 new LinkedHashMap<>(physicalSitePins),
                 new LinkedHashMap<>(sinkSiteEvidence),
-                null
+                null,
+                Map.of()
             );
         }
 
         private static RecoveredSinkSet error(String message) {
-            return new RecoveredSinkSet(List.of(), Map.of(), Map.of(), message);
+            return error(message, Map.of());
+        }
+
+        private static RecoveredSinkSet error(
+            String message,
+            Map<String, Object> sinkRecoveryAmbiguity
+        ) {
+            return new RecoveredSinkSet(
+                List.of(),
+                Map.of(),
+                Map.of(),
+                message,
+                sinkRecoveryAmbiguity
+            );
         }
 
         private String siteEvidenceError() {
@@ -7016,6 +9819,23 @@ public final class EditService {
                 continue;
             }
             sample.add(value);
+            if (sample.size() >= maxItems) {
+                break;
+            }
+        }
+        return sample;
+    }
+
+    private static List<Map<String, Object>> sampleMaps(
+        Collection<Map<String, Object>> values,
+        int maxItems
+    ) {
+        List<Map<String, Object>> sample = new ArrayList<>();
+        for (Map<String, Object> value : values) {
+            if (value == null || value.isEmpty()) {
+                continue;
+            }
+            sample.add(new LinkedHashMap<>(value));
             if (sample.size() >= maxItems) {
                 break;
             }

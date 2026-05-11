@@ -42,6 +42,13 @@ class ReplicationCertificateSchemaTests(unittest.TestCase):
                     )
                 )
 
+    def test_controlled_ff_clone_method_validates_against_schema(self) -> None:
+        validator = _validator()
+        certificate = replication_certificate(self.before, self.after)
+        certificate["worker_evidence"]["method"] = "controlled_ff_clone_v1"
+
+        validator.validate(certificate)
+
     def test_schema_rejects_missing_certificate_digest(self) -> None:
         validator = _validator()
         invalid = replication_certificate(self.before, self.after)

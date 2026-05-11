@@ -60,7 +60,10 @@ _P6_SUPPORTED_SOURCE_KINDS = {
     "short_cone",
 }
 _P6_METHOD_BY_REPLICATION_TYPE = {
-    "ff_driver_fanout_replication_v1": "fanout_optimization_cut_fanout_v1",
+    "ff_driver_fanout_replication_v1": {
+        "controlled_ff_clone_v1",
+        "fanout_optimization_cut_fanout_v1",
+    },
     "lut_cell_replication_v1": "lut_cell_clone_v1",
     "equivalent_driver_rewire_v1": "equivalent_driver_rewire_v1",
     "short_cone_replication_v1": "short_cone_clone_v1",
@@ -519,12 +522,13 @@ def _validate_common_p6_certificate(
                 )
 
     if isinstance(worker_evidence, Mapping):
-        _expect(
-            worker_evidence.get("method")
-            == _P6_METHOD_BY_REPLICATION_TYPE.get(str(replication_type)),
-            errors,
-            "worker method does not match replication_type",
-        )
+        expected_method = _P6_METHOD_BY_REPLICATION_TYPE.get(str(replication_type))
+        actual_method = worker_evidence.get("method")
+        if isinstance(expected_method, set):
+            method_ok = actual_method in expected_method
+        else:
+            method_ok = actual_method == expected_method
+        _expect(method_ok, errors, "worker method does not match replication_type")
     if isinstance(changed_objects, Mapping) and isinstance(repair_scope, Mapping):
         changed_nets = set(_string_list(changed_objects.get("logical_nets"))) | set(
             _string_list(changed_objects.get("physical_nets"))
