@@ -350,6 +350,58 @@ class VivadoSessionTests(unittest.TestCase):
                     timeout_sec=240,
                 )
 
+    def test_sync_replica_placements_sets_loc_bel_and_uses_checked_records(self) -> None:
+        session = VivadoSession()
+        sample = "\n".join(
+            [
+                "FPL26_REPLICA_PLACEMENT schema_version=1 status=ok "
+                "cell=top/u_clone site=SLICE_X1Y2 bel=AFF "
+                "before_status=UNPLACED before_loc= before_bel= "
+                "after_status=FIXED after_loc=SLICE_X1Y2 after_bel=SLICEL.AFF",
+                "FPL26_REPLICA_PLACEMENTS schema_version=1 status=ok count=1",
+            ]
+        )
+        with mock.patch.object(session, "run_tcl", return_value=TclRunResult(sample)) as run:
+            evidence = session.sync_replica_placements(
+                (
+                    {
+                        "replica_cell": "top/u_clone",
+                        "actual_site": "SLICE_X1Y2",
+                        "actual_bel": "AFF",
+                    },
+                ),
+                timeout_sec=120,
+            )
+
+        script = run.call_args.args[0]
+        self.assertIn("set_property LOC $site_name $cell", script)
+        self.assertIn("set_property BEL $bel_name $cell", script)
+        self.assertIn("fpl26_exact_cell_matches", script)
+        self.assertIn("fpl26_put_record FPL26_REPLICA_PLACEMENT", script)
+        self.assertNotIn('puts "FPL26_REPLICA_PLACEMENT', script)
+        self.assertEqual(run.call_args.kwargs["timeout_sec"], 120)
+        self.assertEqual(evidence["status"], "ok")
+        self.assertEqual(evidence["replicas"][0]["after_loc"], "SLICE_X1Y2")
+
+    def test_sync_replica_placements_raises_on_error_record(self) -> None:
+        session = VivadoSession()
+        sample = (
+            "FPL26_REPLICA_PLACEMENT_ERROR schema_version=1 status=error "
+            "reason=placement_mismatch cell=top/u_clone"
+        )
+        with mock.patch.object(session, "run_tcl", return_value=TclRunResult(sample)):
+            with self.assertRaisesRegex(VivadoSessionError, "placement_mismatch"):
+                session.sync_replica_placements(
+                    (
+                        {
+                            "replica_cell": "top/u_clone",
+                            "actual_site": "SLICE_X1Y2",
+                            "actual_bel": "AFF",
+                        },
+                    ),
+                    timeout_sec=120,
+                )
+
     def test_write_logical_edif_uses_bounded_checked_export_script(self) -> None:
         session = VivadoSession()
         sample = (

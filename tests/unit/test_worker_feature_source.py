@@ -962,6 +962,46 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("physicalRepairProof", change_set_source)
         self.assertIn("post_apply_boundary_net_mismatch", change_set_source)
         self.assertIn("post_apply_sink_partition_mismatch", change_set_source)
+        self.assertIn("copyPlannerScoreEvidence", change_set_source)
+        self.assertIn('"full_topology_score"', change_set_source)
+        self.assertIn('"large_fanout_moved_sink_count"', change_set_source)
+
+    def test_large_fanout_boundary_cost_rejects_tiny_low_benefit_partition(self) -> None:
+        edit_source = (
+            REPO_ROOT
+            / "java"
+            / "rw_worker"
+            / "src"
+            / "main"
+            / "java"
+            / "com"
+            / "fpl26"
+            / "rw"
+            / "EditService.java"
+        ).read_text(encoding="utf-8")
+
+        planner_start = edit_source.index("String physicalBenefitRejection")
+        planner_source = edit_source[
+            planner_start
+            : edit_source.index("ffCandidates.add(new FfReplicationPlanCandidate", planner_start)
+        ]
+        rejection_source = function_body(
+            edit_source,
+            "private static String controlledFfPhysicalBenefitRejectionReason",
+        )
+        message_source = function_body(
+            edit_source,
+            "private static String controlledFfPhysicalBenefitRejectionMessage",
+        )
+
+        self.assertIn("controlledFfPhysicalBenefitRejectionReason(score)", planner_source)
+        self.assertIn("large_fanout_boundary_cost_dominates_q_savings", rejection_source)
+        self.assertIn('"bounded_full_partition_proof"', rejection_source)
+        self.assertIn("movedFraction <= 0.05", rejection_source)
+        self.assertIn("routeReduction < 0.02", rejection_source)
+        self.assertIn("fullScore < 0.08", rejection_source)
+        self.assertIn("boundaryCost >= 1.25", rejection_source)
+        self.assertIn("large_fanout_full_sink_count", message_source)
 
     def test_clustered_replication_apply_proves_source_driver_pin_before_mutation(self) -> None:
         edit_source = (

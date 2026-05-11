@@ -416,6 +416,56 @@ class ClusteredReplicationPlanningTests(unittest.TestCase):
             "immediate_report_route_status",
         )
 
+    def test_direct_ff_driver_recipe_syncs_vivado_replica_placement_before_repair(self) -> None:
+        source = self.root / "best.dcp"
+        source.write_text("source checkpoint", encoding="utf-8")
+        candidate = self.root / "scratch.dcp"
+        placement = {
+            "method": "planned_vs_fanout_optimization_actual_placement_v1",
+            "replicas": [
+                {
+                    "replica_cell": "top/u_clone",
+                    "planned_site": "SLICE_X1Y2",
+                    "planned_bel": "AFF",
+                    "actual_site": "SLICE_X1Y2",
+                    "actual_bel": "AFF",
+                }
+            ],
+        }
+        worker = _FakeReplicationWorker(
+            source=source,
+            candidate=candidate,
+            placement_intent_evidence=placement,
+        )
+        vivado = _FakeVivadoSession()
+        request = _recipe_request(
+            source=source,
+            candidate=candidate,
+            rw_worker=worker,
+            vivado_session=vivado,
+        )
+
+        result = ClusteredReplicationRecipe().execute_direct(
+            request,
+            certificate_store=CandidateStore(
+                self.root / "artifacts",
+                benchmark_id="bench",
+                run_id="placement_sync",
+            ),
+        )
+
+        self.assertTrue(result.mutated)
+        self.assertEqual(vivado.events[:3], ["open", "sync_placements", "repair"])
+        self.assertEqual(vivado.synced_placements[0][0]["replica_cell"], "top/u_clone")
+        sync = result.replication_certificate["worker_evidence"]["proof_stages"][
+            "physical_repair"
+        ]["vivado_replica_placement_sync"]
+        self.assertEqual(sync["status"], "ok")
+        self.assertEqual(
+            result.vivado_repair["replica_placement_sync"]["replicas"][0]["actual_site"],
+            "SLICE_X1Y2",
+        )
+
     def test_direct_lut_and_equivalent_driver_recipe_preserve_variant_certificate_method(self) -> None:
         for replication_type, expected_method in (
             (LUT_CELL_REPLICATION, "lut_cell_clone_v1"),
@@ -1165,6 +1215,7 @@ class _FakeReplicationWorker:
         wrong_reload_identity: bool = False,
         drift_source_on_reload: bool = False,
         replication_type: str = FF_DRIVER_FANOUT_REPLICATION,
+        placement_intent_evidence: dict | None = None,
     ) -> None:
         self.source = source
         self.candidate = candidate
@@ -1178,6 +1229,7 @@ class _FakeReplicationWorker:
         self.wrong_reload_identity = wrong_reload_identity
         self.drift_source_on_reload = drift_source_on_reload
         self.replication_type = replication_type
+        self.placement_intent_evidence = placement_intent_evidence
         self.reload_events: list[Path] = []
 
     def plan_clustered_replication(self, **kwargs):
@@ -1213,8 +1265,7 @@ class _FakeReplicationWorker:
         identity = fingerprint_checkpoint(self.candidate).to_dict()
         if self.wrong_candidate_identity:
             identity["sha256"] = "b" * 64
-        return _Response(
-            {
+        response = {
                 "status": "ok",
                 "candidate_dcp_path": str(self.candidate),
                 "source_checkpoint_identity": fingerprint_checkpoint(self.source).to_dict(),
@@ -1223,8 +1274,10 @@ class _FakeReplicationWorker:
                 "replication_certificate": certificate,
                 "repair_scope": certificate["vivado_repair_scope"],
                 "changed_objects": certificate["changed_objects"],
-            }
-        )
+        }
+        if self.placement_intent_evidence is not None:
+            response["placement_intent_evidence"] = self.placement_intent_evidence
+        return _Response(response)
 
     def reload_from(self, path):
         self.reload_events.append(Path(path))
@@ -1256,6 +1309,7 @@ class _FakeVivadoSession:
         self.fail_cleanup_open = fail_cleanup_open
         self.events: list[str] = []
         self.open_events: list[Path] = []
+        self.synced_placements: list[list[dict[str, object]]] = []
 
     def open_checkpoint(self, path):
         self.events.append("open")
@@ -1269,6 +1323,18 @@ class _FakeVivadoSession:
         self.events.append("repair")
         if self.fail_at == "repair":
             raise RuntimeError("repair failed")
+
+    def sync_replica_placements(self, replica_placements, *, timeout_sec):
+        self.events.append("sync_placements")
+        if self.fail_at == "sync_placements":
+            raise RuntimeError("sync failed")
+        placements = [dict(item) for item in replica_placements]
+        self.synced_placements.append(placements)
+        return {
+            "method": "vivado_set_property_loc_bel_v1",
+            "status": "ok",
+            "replicas": placements,
+        }
 
     def save_checkpoint(self, path):
         self.events.append("save")

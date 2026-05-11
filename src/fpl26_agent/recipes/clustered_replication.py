@@ -5,7 +5,7 @@ from dataclasses import dataclass
 import hashlib
 import json
 from pathlib import Path
-from typing import Any, Iterable, Mapping
+from typing import Any, Iterable, Mapping, Sequence
 
 from fpl26_agent.metrics.contest_clock import ContestCriticalPath
 from fpl26_agent.recipes.base import RecipeExecutionRequest
@@ -64,6 +64,7 @@ RW_REPLICATION_APPLY_FAILED = "rw_replication_apply_failed"
 RW_REPLICATION_APPLY_RESPONSE_INVALID = "rw_replication_apply_response_invalid"
 CANDIDATE_CHECKPOINT_IDENTITY_MISMATCH = "candidate_checkpoint_identity_mismatch"
 VIVADO_CANDIDATE_OPEN_FAILED = "vivado_candidate_open_failed"
+VIVADO_REPLICA_PLACEMENT_SYNC_FAILED = "vivado_replica_placement_sync_failed"
 VIVADO_REPAIR_FAILED = "vivado_repair_failed"
 VIVADO_SAVE_FAILED = "vivado_save_failed"
 REPLICATION_CERTIFICATE_WRITE_FAILED = "replication_certificate_write_failed"
@@ -822,6 +823,23 @@ class ClusteredReplicationRecipe:
                 restore_vivado=True,
                 cleanup_on_failure=cleanup_on_failure,
             )
+        vivado_placement_sync = _sync_vivado_replica_placements(
+            request.vivado_session,
+            apply_result,
+            timeout_sec=normalized.timeout_sec,
+        )
+        if vivado_placement_sync.get("status") == "error":
+            return _restore_and_fail_after_rw_apply(
+                request=request,
+                source_checkpoint_identity=source_identity,
+                candidate_dcp_path=candidate_path,
+                action_params=action_params,
+                failure_reason_code=VIVADO_REPLICA_PLACEMENT_SYNC_FAILED,
+                replication_plan=plan,
+                rw_result=apply_result,
+                restore_vivado=True,
+                cleanup_on_failure=cleanup_on_failure,
+            )
         try:
             request.vivado_session.run_route_repair(
                 repair_mode=repair_mode,
@@ -866,6 +884,7 @@ class ClusteredReplicationRecipe:
                 repair_scope=repair_scope,
                 changed_objects=apply_result.get("changed_objects"),
                 plan=plan,
+                vivado_placement_sync=vivado_placement_sync,
             )
             writer = (
                 certificate_store
@@ -899,6 +918,7 @@ class ClusteredReplicationRecipe:
             vivado_repair=_vivado_repair_evidence(
                 repair_mode=repair_mode,
                 net_names=repair_nets,
+                placement_sync=vivado_placement_sync,
             ),
         )
 
@@ -1044,6 +1064,7 @@ def _finalize_replication_certificate(
     repair_scope: Mapping[str, Any],
     changed_objects: object,
     plan: Mapping[str, Any],
+    vivado_placement_sync: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     if not isinstance(worker_certificate, Mapping):
         raise ValueError("worker replication certificate must be a mapping")
@@ -1074,6 +1095,12 @@ def _finalize_replication_certificate(
     worker_evidence["plan_digest"] = str(
         worker_evidence.get("plan_digest") or plan.get("plan_digest") or ""
     )
+    if vivado_placement_sync and vivado_placement_sync.get("status") != "skipped":
+        proof_stages = dict(worker_evidence.get("proof_stages") or {})
+        physical_repair = dict(proof_stages.get("physical_repair") or {})
+        physical_repair["vivado_replica_placement_sync"] = dict(vivado_placement_sync)
+        proof_stages["physical_repair"] = physical_repair
+        worker_evidence["proof_stages"] = proof_stages
     payload["worker_evidence"] = worker_evidence
     payload["certificate_digest"] = replication_certificate_digest(payload)
     validate_replication_certificate_schema(payload)
@@ -1119,8 +1146,9 @@ def _vivado_repair_evidence(
     *,
     repair_mode: str,
     net_names: tuple[str, ...],
+    placement_sync: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
-    return {
+    evidence: dict[str, Any] = {
         "command_family": "route_design",
         "repair_mode": repair_mode,
         "net_names": list(net_names),
@@ -1128,6 +1156,75 @@ def _vivado_repair_evidence(
         "options": ["-nets", "-delay"],
         "route_clean_validation": "immediate_report_route_status",
     }
+    if placement_sync and placement_sync.get("status") != "skipped":
+        evidence["replica_placement_sync"] = dict(placement_sync)
+    return evidence
+
+
+def _sync_vivado_replica_placements(
+    vivado_session: object,
+    apply_result: Mapping[str, Any],
+    *,
+    timeout_sec: int | float,
+) -> dict[str, Any]:
+    placements = _replica_placements_from_apply_result(apply_result)
+    if not placements:
+        return {
+            "method": "vivado_set_property_loc_bel_v1",
+            "status": "skipped",
+            "replicas": [],
+        }
+    sync = getattr(vivado_session, "sync_replica_placements", None)
+    if not callable(sync):
+        return {
+            "method": "vivado_set_property_loc_bel_v1",
+            "status": "error",
+            "reason": "vivado_session_does_not_support_replica_placement_sync",
+            "replicas": placements,
+        }
+    try:
+        result = sync(placements, timeout_sec=timeout_sec)
+    except Exception as exc:
+        return {
+            "method": "vivado_set_property_loc_bel_v1",
+            "status": "error",
+            "reason": "vivado_replica_placement_sync_failed",
+            "message": str(exc),
+            "replicas": placements,
+        }
+    if not isinstance(result, Mapping):
+        return {
+            "method": "vivado_set_property_loc_bel_v1",
+            "status": "error",
+            "reason": "vivado_replica_placement_sync_response_invalid",
+            "replicas": placements,
+        }
+    return dict(result)
+
+
+def _replica_placements_from_apply_result(
+    apply_result: Mapping[str, Any],
+) -> list[dict[str, str]]:
+    evidence = apply_result.get("placement_intent_evidence")
+    replicas = evidence.get("replicas") if isinstance(evidence, Mapping) else None
+    if not isinstance(replicas, Sequence) or isinstance(replicas, (str, bytes)):
+        return []
+    placements: list[dict[str, str]] = []
+    for replica in replicas:
+        if not isinstance(replica, Mapping):
+            continue
+        cell = str(replica.get("replica_cell") or "")
+        site = str(replica.get("actual_site") or replica.get("planned_site") or "")
+        bel = str(replica.get("actual_bel") or replica.get("planned_bel") or "")
+        if cell and site and bel:
+            placements.append(
+                {
+                    "replica_cell": cell,
+                    "actual_site": site,
+                    "actual_bel": bel,
+                }
+            )
+    return placements
 
 
 def _worker_method_for_replication_type(replication_type: object) -> str:

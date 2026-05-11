@@ -183,8 +183,9 @@ public final class EditService {
         } catch (IllegalArgumentException exc) {
             return error("replication_planning_failed", exc.getMessage());
         }
+        String finalRejectionReason = plannerDiagnostics.finalPlanningRejectionReason();
         return error(
-            "replication_planning_no_supported_replication_candidate",
+            finalRejectionReason,
             "no supported seam 5 FF/LUT/equivalent-driver/short-cone replication plan was found",
             "\"planner_contract\":" + replicationPlannerContractJson(
                 actionId,
@@ -195,6 +196,7 @@ public final class EditService {
             )
                 + ",\"candidate_object_pool_count\":"
                 + plannerDiagnostics.candidateObjectPoolCount
+                + ",\"generic_rejection_reason\":\"replication_planning_no_supported_replication_candidate\""
                 + ",\"candidate_summaries\":"
                 + jsonValue(plannerDiagnostics.candidateSummaries(), false)
                 + ",\"rejected_counts_by_reason\":"
@@ -1730,26 +1732,6 @@ public final class EditService {
                             );
                             continue;
                         }
-                        if (recovered.logicalPins.size() > actionParams.maxCandidateSinks) {
-                            Map<String, Object> largeFanoutEvidence = largeFanoutEvidence(
-                                recovered,
-                                evidence.sinkPinName,
-                                actionParams
-                            );
-                            diagnostics.reject(
-                                "large_fanout_sink_proof_exceeds_runtime_cap",
-                                "FF-driver source net sink count exceeds max_candidate_sinks: logical_sinks="
-                                    + recovered.logicalPins.size()
-                                    + " max_candidate_sinks="
-                                    + actionParams.maxCandidateSinks,
-                                evidence,
-                                sourceNet,
-                                sourceCell,
-                                recovered,
-                                largeFanoutEvidence
-                            );
-                            continue;
-                        }
                         List<SinkPartitionPlan> ffPartitions = SinkPartitionPlan.ffCandidatePartitions(
                             recovered,
                             evidence.sinkPinName,
@@ -1759,6 +1741,55 @@ public final class EditService {
                                 Math.max(1, actionParams.maxSinkGroups)
                             )
                         );
+                        boolean largeFanout =
+                            recovered.logicalPins.size() > actionParams.maxCandidateSinks;
+                        if (largeFanout) {
+                            Map<String, Object> largeFanoutEvidence = largeFanoutEvidence(
+                                recovered,
+                                evidence.sinkPinName,
+                                actionParams
+                            );
+                            int fullProofCap = largeFanoutFullSinkProofCap(actionParams);
+                            if (recovered.logicalPins.size() > fullProofCap) {
+                                diagnostics.reject(
+                                    "large_fanout_sink_proof_exceeds_runtime_cap",
+                                    "FF-driver source net sink count exceeds bounded full-sink proof cap: logical_sinks="
+                                        + recovered.logicalPins.size()
+                                        + " full_sink_proof_cap="
+                                        + fullProofCap,
+                                    evidence,
+                                    sourceNet,
+                                    sourceCell,
+                                    recovered,
+                                    largeFanoutEvidence
+                                );
+                                continue;
+                            }
+                            List<SinkPartitionPlan> boundedPartitions = new ArrayList<>();
+                            for (SinkPartitionPlan ffPartition : ffPartitions) {
+                                if (
+                                    !ffPartition.originalGroupPins.isEmpty()
+                                        && !ffPartition.replicaGroupPins.isEmpty()
+                                        && ffPartition.replicaGroupPins.size()
+                                            <= actionParams.maxCandidateSinks
+                                ) {
+                                    boundedPartitions.add(ffPartition);
+                                }
+                            }
+                            if (boundedPartitions.isEmpty()) {
+                                diagnostics.reject(
+                                    "large_fanout_no_beneficial_partition",
+                                    "large FF-driver fanout has no bounded moved-sink partition within max_candidate_sinks",
+                                    evidence,
+                                    sourceNet,
+                                    sourceCell,
+                                    recovered,
+                                    largeFanoutEvidence
+                                );
+                                continue;
+                            }
+                            ffPartitions = boundedPartitions;
+                        }
                         int acceptedControlledBeforeSource = ffCandidates.size();
                         FfReplicationPlanCandidate fallbackBaselineCandidate = null;
                         for (SinkPartitionPlan ffPartition : ffPartitions) {
@@ -1850,6 +1881,27 @@ public final class EditService {
                                     target,
                                     assessment
                                 );
+                                String physicalBenefitRejection =
+                                    controlledFfPhysicalBenefitRejectionReason(score);
+                                if (physicalBenefitRejection != null) {
+                                    String message =
+                                        controlledFfPhysicalBenefitRejectionMessage(
+                                            physicalBenefitRejection,
+                                            score
+                                        );
+                                    diagnostics.rejectControlledFfCandidate(
+                                        physicalBenefitRejection,
+                                        message,
+                                        evidence,
+                                        sourceNet,
+                                        sourceCell,
+                                        recovered,
+                                        ffPartition,
+                                        target,
+                                        score.components
+                                    );
+                                    continue;
+                                }
                                 ffCandidates.add(new FfReplicationPlanCandidate(
                                     sourceCell.getName(),
                                     sourceNet.getName(),
@@ -3089,9 +3141,78 @@ public final class EditService {
         return ControlledFfPlanAssessment.accepted(components);
     }
 
+    private static String controlledFfPhysicalBenefitRejectionReason(
+        FfCandidateScore score
+    ) {
+        if (score == null || score.components == null) {
+            return null;
+        }
+        Map<String, Object> components = score.components;
+        boolean largeFanout = "bounded_full_partition_proof".equals(
+            String.valueOf(components.getOrDefault("large_fanout_mode", ""))
+        );
+        if (!largeFanout) {
+            return null;
+        }
+        double totalSinks = Math.max(
+            1.0,
+            numericComponent(components, "large_fanout_full_sink_count")
+        );
+        double movedSinks = numericComponent(components, "large_fanout_moved_sink_count");
+        double movedFraction = movedSinks / totalSinks;
+        double routeReduction = numericComponent(components, "predicted_route_span_reduction");
+        double fullScore = numericComponent(components, "full_topology_score");
+        double boundaryCost =
+            numericComponent(components, "data_boundary_route_cost")
+                + numericComponent(components, "control_boundary_route_cost");
+        if (
+            movedFraction <= 0.05
+                && routeReduction < 0.02
+                && fullScore < 0.08
+                && boundaryCost >= 1.25
+        ) {
+            components.put(
+                "ff_driver_planner_decision",
+                "large_fanout_boundary_cost_dominates_q_savings"
+            );
+            components.put("pre_apply_admission", "rejected_physical_cost");
+            components.put("pre_apply_admission_status", "rejected");
+            components.put("physical_benefit_rejection_reason",
+                "large_fanout_boundary_cost_dominates_q_savings");
+            return "large_fanout_boundary_cost_dominates_q_savings";
+        }
+        return null;
+    }
+
+    private static String controlledFfPhysicalBenefitRejectionMessage(
+        String reason,
+        FfCandidateScore score
+    ) {
+        if ("large_fanout_boundary_cost_dominates_q_savings".equals(reason)) {
+            Map<String, Object> components = score.components;
+            return "large fanout FF clone moves too small a bounded sink group "
+                + "to offset D/control boundary route cost: moved="
+                + components.getOrDefault("large_fanout_moved_sink_count", "")
+                + " total="
+                + components.getOrDefault("large_fanout_full_sink_count", "")
+                + " route_reduction="
+                + components.getOrDefault("predicted_route_span_reduction", "")
+                + " data_boundary_cost="
+                + components.getOrDefault("data_boundary_route_cost", "")
+                + " control_boundary_cost="
+                + components.getOrDefault("control_boundary_route_cost", "")
+                + " full_topology_score="
+                + components.getOrDefault("full_topology_score", "");
+        }
+        return reason;
+    }
+
     private static String controlledFfDecisionFromReason(String reason) {
         if (reason == null || reason.isEmpty()) {
             return "lone_ff_clone_evidence_gap";
+        }
+        if (reason.equals("large_fanout_boundary_cost_dominates_q_savings")) {
+            return "large_fanout_boundary_cost_dominates_q_savings";
         }
         if (reason.equals("pre_apply_state_or_fsm_source")) {
             return "state_or_fsm_driver";
@@ -3194,17 +3315,29 @@ public final class EditService {
         evidence.put("full_sink_count", sinkCount);
         evidence.put("max_candidate_sinks", actionParams.maxCandidateSinks);
         evidence.put("max_sink_groups", actionParams.maxSinkGroups);
+        evidence.put("full_sink_proof_cap", largeFanoutFullSinkProofCap(actionParams));
         evidence.put("large_fanout_cluster_policy", actionParams.clusterPolicy);
         if (recovered == null || recovered.logicalPins.isEmpty()) {
             evidence.put("large_fanout_outcome", "large_fanout_no_beneficial_partition");
             evidence.put("ff_driver_planner_decision", "large_fanout_no_beneficial_partition");
             return evidence;
         }
-        SinkPartitionPlan partition = SinkPartitionPlan.timingRegionBalanced(
+        List<SinkPartitionPlan> partitions = SinkPartitionPlan.ffCandidatePartitions(
             recovered,
             criticalSinkPin,
-            actionParams.clusterPolicy
+            actionParams.clusterPolicy,
+            Math.min(
+                FF_DRIVER_MAX_PARTITION_CANDIDATES,
+                Math.max(1, actionParams.maxSinkGroups)
+            )
         );
+        SinkPartitionPlan partition = partitions.isEmpty()
+            ? SinkPartitionPlan.timingRegionBalanced(
+                recovered,
+                criticalSinkPin,
+                actionParams.clusterPolicy
+            )
+            : partitions.get(0);
         int movedSinkCount = partition.replicaGroupPins.size();
         evidence.put("sampled_partition_count", 1);
         evidence.put("sampled_original_group_sink_count", partition.originalGroupPins.size());
@@ -3214,28 +3347,57 @@ public final class EditService {
             "sampled_replica_clock_region",
             dominantClockRegion(partition.replicaGroupPins, recovered.sinkSiteEvidence)
         );
-        boolean boundedPartitionFound = movedSinkCount > 0
-            && movedSinkCount <= actionParams.maxCandidateSinks
-            && partition.originalGroupPins.size() > 0;
+        List<Integer> boundedReplicaCounts = new ArrayList<>();
+        for (SinkPartitionPlan candidate : partitions) {
+            if (
+                !candidate.originalGroupPins.isEmpty()
+                    && !candidate.replicaGroupPins.isEmpty()
+                    && candidate.replicaGroupPins.size() <= actionParams.maxCandidateSinks
+            ) {
+                boundedReplicaCounts.add(candidate.replicaGroupPins.size());
+            }
+        }
+        evidence.put("bounded_partition_count", boundedReplicaCounts.size());
+        evidence.put("bounded_replica_sink_counts", boundedReplicaCounts);
+        boolean fullProofWithinCap = sinkCount <= largeFanoutFullSinkProofCap(actionParams);
+        boolean boundedPartitionFound = !boundedReplicaCounts.isEmpty() && fullProofWithinCap;
         evidence.put(
             "large_fanout_outcome",
             boundedPartitionFound
                 ? "large_fanout_cluster_partition_found"
-                : "large_fanout_no_beneficial_partition"
+                : (
+                    fullProofWithinCap
+                        ? "large_fanout_no_beneficial_partition"
+                        : "large_fanout_sink_proof_exceeds_runtime_cap"
+                )
         );
         evidence.put(
             "ff_driver_planner_decision",
             boundedPartitionFound
-                ? "large_fanout_sink_proof_exceeds_runtime_cap"
-                : "large_fanout_no_beneficial_partition"
+                ? "large_fanout_cluster_partition_found"
+                : (
+                    fullProofWithinCap
+                        ? "large_fanout_no_beneficial_partition"
+                        : "large_fanout_sink_proof_exceeds_runtime_cap"
+                )
         );
         evidence.put(
             "large_fanout_rejection_detail",
             boundedPartitionFound
-                ? "bounded cluster exists, but full exact partition proof currently exceeds max_candidate_sinks"
-                : "no bounded timing/region partition survived the large-fanout analysis"
+                ? "bounded moved-sink cluster exists and full exact sink partition is within the bounded full-sink proof cap"
+                : (
+                    fullProofWithinCap
+                        ? "no bounded timing/region partition survived the large-fanout analysis"
+                        : "full exact sink partition exceeds bounded large-fanout proof cap"
+                )
         );
         return evidence;
+    }
+
+    private static int largeFanoutFullSinkProofCap(ReplicationActionParams actionParams) {
+        int maxCandidateSinks = Math.max(1, actionParams.maxCandidateSinks);
+        int maxSinkGroups = Math.max(2, actionParams.maxSinkGroups);
+        return maxCandidateSinks * maxSinkGroups;
     }
 
     private static Map<String, Object> controlledFfBoundaryCostComponents(
@@ -6052,6 +6214,12 @@ public final class EditService {
         components.put("control_sink_safety", roundedScore(controlSafety));
         components.put("source_fanout", sourceNet.getFanOut());
         components.put("logical_sink_count", recovered.logicalPins.size());
+        if (recovered.logicalPins.size() > actionParams.maxCandidateSinks) {
+            components.put("large_fanout_mode", "bounded_full_partition_proof");
+            components.put("large_fanout_full_sink_count", recovered.logicalPins.size());
+            components.put("large_fanout_full_sink_proof_cap", largeFanoutFullSinkProofCap(actionParams));
+            components.put("large_fanout_moved_sink_count", partition.replicaGroupPins.size());
+        }
         components.put("grouped_sink_proof_count", recovered.groupedSinkProofs.size());
         if (!recovered.groupedSinkProofs.isEmpty()) {
             components.put("grouped_sink_proofs", sampleMaps(recovered.groupedSinkProofs, 4));
@@ -8796,6 +8964,9 @@ public final class EditService {
             if (rejectedCounts.getOrDefault("large_fanout_sink_proof_exceeds_runtime_cap", 0) > 0) {
                 return "fallback_not_safe_without_bounded_large_fanout_sink_proof";
             }
+            if (rejectedCounts.getOrDefault("large_fanout_boundary_cost_dominates_q_savings", 0) > 0) {
+                return "fallback_suppressed_for_non_beneficial_large_fanout_partition";
+            }
             if (rejectedCounts.getOrDefault("unsafe_replication_source_net", 0) > 0) {
                 return "fallback_not_safe_for_control_or_valid_source";
             }
@@ -8803,6 +8974,37 @@ public final class EditService {
                 return "fallback_not_safe_without_exact_sink_ownership";
             }
             return "no_safe_fanout_optimization_baseline_candidate";
+        }
+
+        private String finalPlanningRejectionReason() {
+            if (rejectedCounts.getOrDefault("pre_apply_state_or_fsm_source", 0) > 0) {
+                return "pre_apply_state_or_fsm_source";
+            }
+            if (rejectedCounts.getOrDefault("pre_apply_valid_protocol_source", 0) > 0) {
+                return "pre_apply_valid_protocol_source";
+            }
+            if (rejectedCounts.getOrDefault("pre_apply_control_enable_source", 0) > 0) {
+                return "pre_apply_control_enable_source";
+            }
+            if (rejectedCounts.getOrDefault("pre_apply_reset_or_clock_like_source", 0) > 0) {
+                return "pre_apply_reset_or_clock_like_source";
+            }
+            if (rejectedCounts.getOrDefault("pre_apply_unknown_control_risk", 0) > 0) {
+                return "pre_apply_unknown_control_risk";
+            }
+            if (
+                rejectedCounts.getOrDefault("large_fanout_boundary_cost_dominates_q_savings", 0) > 0
+                    && controlledFfCandidatesAccepted == 0
+            ) {
+                return "large_fanout_boundary_cost_dominates_q_savings";
+            }
+            if (
+                rejectedCounts.getOrDefault("large_fanout_sink_proof_exceeds_runtime_cap", 0) > 0
+                    && controlledFfCandidatesAccepted == 0
+            ) {
+                return "large_fanout_sink_proof_exceeds_runtime_cap";
+            }
+            return "replication_planning_no_supported_replication_candidate";
         }
 
         private static String plannerDecisionForRejection(
@@ -9507,7 +9709,10 @@ public final class EditService {
                     }
                 }
             }
-            if (originalSinks.size() > actionParams.maxCandidateSinks) {
+            if (
+                originalSinks.size() > actionParams.maxCandidateSinks
+                    && !largeFanoutPartitionWithinCap(plan, actionParams)
+            ) {
                 return ReplicationValidationFailure.invalidScope(
                     "candidate sink count exceeds max_candidate_sinks"
                 );
@@ -9601,7 +9806,33 @@ public final class EditService {
                 "speculative_boundary_reason",
                 ""
             ));
+            copyPlannerScoreEvidence(proof, plan, "full_topology_score");
+            copyPlannerScoreEvidence(proof, plan, "predicted_route_span_reduction");
+            copyPlannerScoreEvidence(proof, plan, "critical_sink_driver_distance_reduction");
+            copyPlannerScoreEvidence(proof, plan, "sink_group_balance");
+            copyPlannerScoreEvidence(proof, plan, "data_boundary_route_cost");
+            copyPlannerScoreEvidence(proof, plan, "control_boundary_route_cost");
+            copyPlannerScoreEvidence(proof, plan, "control_boundary_net_count");
+            copyPlannerScoreEvidence(proof, plan, "replica_group_sink_count");
+            copyPlannerScoreEvidence(proof, plan, "original_group_sink_count");
+            copyPlannerScoreEvidence(proof, plan, "logical_sink_count");
+            copyPlannerScoreEvidence(proof, plan, "large_fanout_mode");
+            copyPlannerScoreEvidence(proof, plan, "large_fanout_full_sink_count");
+            copyPlannerScoreEvidence(proof, plan, "large_fanout_moved_sink_count");
+            copyPlannerScoreEvidence(proof, plan, "large_fanout_full_sink_proof_cap");
+            copyPlannerScoreEvidence(proof, plan, "physical_benefit_rejection_reason");
             return proof;
+        }
+
+        private void copyPlannerScoreEvidence(
+            Map<String, Object> proof,
+            ReplicationApplyPlan plan,
+            String key
+        ) {
+            Object value = plan.plannerScoreComponents.get(key);
+            if (value != null) {
+                proof.put(key, value);
+            }
         }
 
         private int plannedMovedSinkCount(ReplicationApplyPlan plan) {
@@ -9612,6 +9843,25 @@ public final class EditService {
                 }
             }
             return count;
+        }
+
+        private boolean largeFanoutPartitionWithinCap(
+            ReplicationApplyPlan plan,
+            ReplicationActionParams actionParams
+        ) {
+            if (!FF_DRIVER_FANOUT_REPLICATION.equals(replicationType)) {
+                return false;
+            }
+            Object mode = plan.plannerScoreComponents.get("large_fanout_mode");
+            if (!(mode instanceof String modeText) || modeText.isEmpty()) {
+                return false;
+            }
+            int movedSinkCount = plannedMovedSinkCount(plan);
+            return !originalSinks.isEmpty()
+                && originalSinks.size() <= largeFanoutFullSinkProofCap(actionParams)
+                && movedSinkCount > 0
+                && movedSinkCount <= actionParams.maxCandidateSinks
+                && originalSinks.size() > movedSinkCount;
         }
 
         private Map<String, Object> postApplyTopologyProof(ReplicationApplyPlan plan) {

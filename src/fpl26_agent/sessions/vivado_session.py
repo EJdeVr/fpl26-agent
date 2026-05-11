@@ -6,7 +6,7 @@ import subprocess
 import threading
 import time
 import uuid
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -495,6 +495,167 @@ class VivadoSession:
         if not success:
             raise VivadoSessionError("Vivado route repair did not emit a success record")
         return result
+
+    def sync_replica_placements(
+        self,
+        replica_placements: Sequence[Mapping[str, object]],
+        *,
+        timeout_sec: int | float,
+    ) -> dict[str, object]:
+        normalized: list[dict[str, str]] = []
+        for placement in replica_placements:
+            cell = str(placement.get("replica_cell") or placement.get("cell") or "")
+            site = str(placement.get("actual_site") or placement.get("site") or "")
+            bel = str(placement.get("actual_bel") or placement.get("bel") or "")
+            if cell and site and bel:
+                normalized.append({"replica_cell": cell, "site": site, "bel": bel})
+        if not normalized:
+            return {
+                "method": "vivado_set_property_loc_bel_v1",
+                "status": "skipped",
+                "replicas": [],
+            }
+
+        placement_list = "[list " + " ".join(
+            tcl_list_word((item["replica_cell"], item["site"], item["bel"]))
+            for item in normalized
+        ) + "]"
+        script = "\n".join(
+            [
+                _TCL_STATUS_HELPERS,
+                f"set fpl26_replica_placements {placement_list}",
+                r"""
+proc fpl26_exact_cell_matches {cell_name} {
+    set matches {}
+    foreach cell [get_cells -hier -quiet *] {
+        if {[get_property NAME $cell] eq $cell_name} {
+            lappend matches $cell
+        }
+    }
+    return $matches
+}
+
+proc fpl26_safe_property {object prop_name} {
+    if {[catch {get_property $prop_name $object} value]} {
+        return {}
+    }
+    return $value
+}
+
+proc fpl26_bel_matches {actual_bel expected_bel} {
+    return [expr {$actual_bel eq $expected_bel || [string match "*.$expected_bel" $actual_bel]}]
+}
+
+set fpl26_sync_status ok
+set fpl26_sync_message {}
+set fpl26_sync_count 0
+foreach placement $fpl26_replica_placements {
+    lassign $placement cell_name site_name bel_name
+    set matches [fpl26_exact_cell_matches $cell_name]
+    if {[llength $matches] != 1} {
+        set fpl26_sync_status error
+        set fpl26_sync_message "replica cell exact match count was [llength $matches]"
+        fpl26_put_record FPL26_REPLICA_PLACEMENT_ERROR [list \
+            schema_version 1 status error reason replica_cell_match_count \
+            cell $cell_name site $site_name bel $bel_name message $fpl26_sync_message]
+        break
+    }
+    set cell [lindex $matches 0]
+    set before_status [fpl26_safe_property $cell STATUS]
+    set before_loc [fpl26_safe_property $cell LOC]
+    set before_bel [fpl26_safe_property $cell BEL]
+    if {$before_loc ne $site_name || ![fpl26_bel_matches $before_bel $bel_name]} {
+        if {[catch {set_property LOC $site_name $cell} fpl26_sync_message]} {
+            set fpl26_sync_status error
+            fpl26_put_record FPL26_REPLICA_PLACEMENT_ERROR [list \
+                schema_version 1 status error reason set_loc_failed \
+                cell $cell_name site $site_name bel $bel_name message $fpl26_sync_message]
+            break
+        }
+        if {[catch {set_property BEL $bel_name $cell} fpl26_sync_message]} {
+            set fpl26_sync_status error
+            fpl26_put_record FPL26_REPLICA_PLACEMENT_ERROR [list \
+                schema_version 1 status error reason set_bel_failed \
+                cell $cell_name site $site_name bel $bel_name message $fpl26_sync_message]
+            break
+        }
+    }
+    set after_status [fpl26_safe_property $cell STATUS]
+    set after_loc [fpl26_safe_property $cell LOC]
+    set after_bel [fpl26_safe_property $cell BEL]
+    if {$after_loc ne $site_name || ![fpl26_bel_matches $after_bel $bel_name]} {
+        set fpl26_sync_status error
+        set fpl26_sync_message "replica placement did not match requested LOC/BEL"
+        fpl26_put_record FPL26_REPLICA_PLACEMENT_ERROR [list \
+            schema_version 1 status error reason placement_mismatch \
+            cell $cell_name site $site_name bel $bel_name \
+            after_loc $after_loc after_bel $after_bel message $fpl26_sync_message]
+        break
+    }
+    incr fpl26_sync_count
+    fpl26_put_record FPL26_REPLICA_PLACEMENT [list \
+        schema_version 1 status ok cell $cell_name site $site_name bel $bel_name \
+        before_status $before_status before_loc $before_loc before_bel $before_bel \
+        after_status $after_status after_loc $after_loc after_bel $after_bel]
+}
+if {$fpl26_sync_status eq "ok"} {
+    fpl26_put_record FPL26_REPLICA_PLACEMENTS [list \
+        schema_version 1 status ok count $fpl26_sync_count]
+}
+""".strip(),
+            ]
+        )
+        result = self.run_tcl(script, timeout_sec=timeout_sec)
+        output_lines = result.stdout.splitlines()
+        error_line = next(
+            (
+                line
+                for line in output_lines
+                if line.startswith("FPL26_REPLICA_PLACEMENT_ERROR")
+            ),
+            None,
+        )
+        if error_line is not None:
+            raise VivadoSessionError(f"Vivado replica placement sync failed: {error_line}")
+        success_line = next(
+            (
+                line
+                for line in output_lines
+                if line.startswith("FPL26_REPLICA_PLACEMENTS ")
+            ),
+            None,
+        )
+        if success_line is None:
+            raise VivadoSessionError("Vivado replica placement sync did not emit a success record")
+        success = _parse_status_fields(success_line)
+        if success.get("schema_version") != "1" or success.get("status") != "ok":
+            raise VivadoSessionError(
+                f"Malformed Vivado replica placement sync record: {success_line}"
+            )
+        placement_records = [
+            _parse_status_fields(line)
+            for line in output_lines
+            if line.startswith("FPL26_REPLICA_PLACEMENT ")
+        ]
+        replicas: list[dict[str, object]] = []
+        for index, item in enumerate(normalized):
+            record = placement_records[index] if index < len(placement_records) else {}
+            replicas.append(
+                {
+                    **item,
+                    "before_status": record.get("before_status", ""),
+                    "before_loc": record.get("before_loc", ""),
+                    "before_bel": record.get("before_bel", ""),
+                    "after_status": record.get("after_status", ""),
+                    "after_loc": record.get("after_loc", item["site"]),
+                    "after_bel": record.get("after_bel", item["bel"]),
+                }
+            )
+        return {
+            "method": "vivado_set_property_loc_bel_v1",
+            "status": "ok",
+            "replicas": replicas,
+        }
 
     def _run_checked_checkpoint_script(
         self,

@@ -546,7 +546,45 @@ def _diagnose_no_gain_rejection_reason(
     decision = str(pre_apply.get("ff_driver_planner_decision") or "")
     if decision == "site_local_d_try_then_prove":
         return "boundary_cost_dominates_q_savings"
+    if _large_fanout_boundary_cost_dominates(pre_apply):
+        return "large_fanout_boundary_cost_dominates_q_savings"
     return "clean_topology_no_fmax_gain"
+
+
+def _large_fanout_boundary_cost_dominates(pre_apply: Mapping[str, Any]) -> bool:
+    if str(pre_apply.get("large_fanout_mode") or "") != "bounded_full_partition_proof":
+        return False
+    total_sinks = _numeric_evidence(pre_apply, "large_fanout_full_sink_count")
+    moved_sinks = _numeric_evidence(pre_apply, "large_fanout_moved_sink_count")
+    if total_sinks <= 0.0 or moved_sinks <= 0.0:
+        return False
+    moved_fraction = moved_sinks / total_sinks
+    route_reduction = _numeric_evidence(pre_apply, "predicted_route_span_reduction")
+    full_score = _numeric_evidence(pre_apply, "full_topology_score")
+    boundary_cost = _numeric_evidence(
+        pre_apply,
+        "data_boundary_route_cost",
+    ) + _numeric_evidence(pre_apply, "control_boundary_route_cost")
+    return (
+        moved_fraction <= 0.05
+        and route_reduction < 0.02
+        and full_score < 0.08
+        and boundary_cost >= 1.25
+    )
+
+
+def _numeric_evidence(mapping: Mapping[str, Any], key: str) -> float:
+    value = mapping.get(key)
+    if isinstance(value, bool):
+        return 1.0 if value else 0.0
+    if isinstance(value, (int, float)):
+        return float(value)
+    if isinstance(value, str):
+        try:
+            return float(value)
+        except ValueError:
+            return 0.0
+    return 0.0
 
 
 def _cleanup_rejected_scratch(
