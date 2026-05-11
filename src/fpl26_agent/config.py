@@ -42,6 +42,7 @@ class VivadoConfig:
 class RwWorkerConfig:
     java_executable: str
     classpath: tuple[Path, ...]
+    jvm_args: tuple[str, ...]
     main_class: str
     startup_timeout_sec: int
     request_timeout_sec: int
@@ -219,6 +220,7 @@ def load_config(
         rw_worker=RwWorkerConfig(
             java_executable=_require_nonempty_str(rw_worker_raw, "java_executable"),
             classpath=_resolve_classpath(rw_worker_raw, root),
+            jvm_args=_optional_string_tuple(rw_worker_raw, "jvm_args"),
             main_class=_require_nonempty_str(rw_worker_raw, "main_class"),
             startup_timeout_sec=_require_positive_int(rw_worker_raw, "startup_timeout_sec"),
             request_timeout_sec=_require_positive_int(rw_worker_raw, "request_timeout_sec"),
@@ -462,6 +464,24 @@ def _require_nonempty_str(mapping: Mapping[str, Any], key: str) -> str:
     if not isinstance(value, str) or not value.strip():
         raise ValueError(f"Config key '{key}' must be a non-empty string")
     return value
+
+
+def _optional_string_tuple(mapping: Mapping[str, Any], key: str) -> tuple[str, ...]:
+    value = mapping.get(key, ())
+    if value is None:
+        return ()
+    if isinstance(value, str):
+        return (value,)
+    if isinstance(value, Sequence) and not isinstance(value, (bytes, bytearray)):
+        items: list[str] = []
+        for index, item in enumerate(value):
+            if not isinstance(item, str) or not item.strip():
+                raise ValueError(
+                    f"Config key '{key}[{index}]' must be a non-empty string"
+                )
+            items.append(item)
+        return tuple(items)
+    raise ValueError(f"Config key '{key}' must be a string or list of strings")
 
 
 def _require_int(mapping: Mapping[str, Any], key: str) -> int:

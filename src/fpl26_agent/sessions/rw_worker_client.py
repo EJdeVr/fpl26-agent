@@ -70,6 +70,8 @@ class RwWorkerClient:
     def start(self) -> None:
         if self._process is not None and self._process.poll() is None:
             return
+        self._stdout_queue = queue.Queue()
+        self._stderr_queue = queue.Queue()
         try:
             self._process = subprocess.Popen(
                 self.command(),
@@ -371,8 +373,11 @@ class RwWorkerClient:
             return response
 
     def _ensure_started(self) -> None:
-        if self._process is None or self._process.poll() is not None:
+        if self._process is None:
             raise RwWorkerClientError("RapidWright worker is not running; call start() first")
+        if self._process.poll() is not None:
+            self.close()
+            self.start()
 
     def _stderr_tail(self) -> str:
         lines: list[str] = []

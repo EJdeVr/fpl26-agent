@@ -21,6 +21,8 @@ vivado:
 
 rw_worker:
   java_executable: java
+  jvm_args:
+    - -Xmx8g
   classpath:
     - java/rw_worker/build/classes/java/main
     - rapidwright

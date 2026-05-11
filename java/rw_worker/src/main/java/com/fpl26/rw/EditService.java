@@ -5515,7 +5515,7 @@ public final class EditService {
     }
 
     private static final class PlannerDiagnostics {
-        private static final int MAX_SUMMARIES = 16;
+        private static final int MAX_SUMMARIES = 96;
 
         private int candidateObjectPoolCount = 0;
         private final Map<String, Integer> rejectedCounts = new LinkedHashMap<>();

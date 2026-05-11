@@ -155,6 +155,7 @@ def build_rw_worker_client(config: AgentConfig) -> RwWorkerClient:
     return RwWorkerClient(
         java_executable=config.rw_worker.java_executable,
         classpath=config.rw_worker.classpath,
+        jvm_args=config.rw_worker.jvm_args,
         main_class=config.rw_worker.main_class,
         startup_timeout_sec=config.rw_worker.startup_timeout_sec,
         request_timeout_sec=config.rw_worker.request_timeout_sec,

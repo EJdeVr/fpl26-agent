@@ -121,6 +121,14 @@ class WorkerFeatureSourceTests(unittest.TestCase):
             / "EditService.java"
         ).read_text(encoding="utf-8")
 
+        worker_client_source = (
+            REPO_ROOT
+            / "src"
+            / "fpl26_agent"
+            / "sessions"
+            / "rw_worker_client.py"
+        ).read_text(encoding="utf-8")
+
         self.assertIn('case "clustered_replication_plan"', server_source)
         self.assertIn('case "clustered_replication_apply"', server_source)
         plan_source = function_body(edit_source, "public String clusteredReplicationPlan")
@@ -149,6 +157,9 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("planner_score", edit_source)
         self.assertIn("candidate_rank", edit_source)
         self.assertIn("placement_intent_evidence", apply_source)
+        self.assertIn("MAX_SUMMARIES = 96", edit_source)
+        self.assertIn("self.start()", worker_client_source)
+        self.assertIn("self._process.poll() is not None", worker_client_source)
         self.assertIn("ECOTools.connectNet", edit_source)
         self.assertIn("ECOTools.disconnectNetPath", edit_source)
         self.assertIn("recoverSourceAfterReplicationFailure", apply_source)

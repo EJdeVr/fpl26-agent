@@ -1801,6 +1801,7 @@ def run_one_scenario(
                 },
                 "rw_worker": {
                     "java_executable": active_config.rw_worker.java_executable,
+                    "jvm_args": list(active_config.rw_worker.jvm_args),
                     "main_class": active_config.rw_worker.main_class,
                     "startup_timeout_sec": active_config.rw_worker.startup_timeout_sec,
                     "request_timeout_sec": active_config.rw_worker.request_timeout_sec,
@@ -1849,6 +1850,7 @@ def run_one_scenario(
             inner = RwWorkerClient(
                 java_executable=active_config.rw_worker.java_executable,
                 classpath=tuple(worker_classpath) if worker_classpath is not None else active_config.rw_worker.classpath,
+                jvm_args=active_config.rw_worker.jvm_args,
                 main_class=active_config.rw_worker.main_class,
                 startup_timeout_sec=active_config.rw_worker.startup_timeout_sec,
                 request_timeout_sec=active_config.rw_worker.request_timeout_sec,
