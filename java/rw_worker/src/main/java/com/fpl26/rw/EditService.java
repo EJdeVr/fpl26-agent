@@ -1594,6 +1594,23 @@ public final class EditService {
                     continue;
                 }
                 diagnostics.recordCandidate(evidence, sourceNet, sourceCell, null);
+                if (!sourcePrimitiveCanFeedAllowedReplication(
+                        sourceCell,
+                        allowedReplicationTypes
+                    )) {
+                    diagnostics.reject(
+                        "unsupported_replication_driver",
+                        unsupportedReplicationDriverMessage(
+                            sourceCell,
+                            allowedReplicationTypes
+                        ),
+                        evidence,
+                        sourceNet,
+                        sourceCell,
+                        null
+                    );
+                    continue;
+                }
                 if (
                     allowedReplicationTypes.contains(FF_DRIVER_FANOUT_REPLICATION)
                         && isSupportedFlipFlop(sourceCell)
@@ -1791,8 +1808,16 @@ public final class EditService {
                             }
                             ffPartitions = boundedPartitions;
                         }
+                        FfPlacementTargetIndex ffPlacementIndex =
+                            FfPlacementTargetIndex.forSource(
+                                design,
+                                sourceCell,
+                                actionParams.onlyUseEmptySites
+                            );
                         int acceptedControlledBeforeSource = ffCandidates.size();
                         FfReplicationPlanCandidate fallbackBaselineCandidate = null;
+                        int placementAlternativesPerPartition =
+                            placementAlternativesPerPartition(actionParams, ffPartitions.size());
                         for (SinkPartitionPlan ffPartition : ffPartitions) {
                             List<List<PlacementTarget>> targetAlternatives =
                                 findFlipFlopPlacementTargetAlternatives(
@@ -1800,7 +1825,9 @@ public final class EditService {
                                     sourceCell,
                                     actionParams,
                                     ffPartition,
-                                    recovered.sinkSiteEvidence
+                                    recovered.sinkSiteEvidence,
+                                    ffPlacementIndex,
+                                    placementAlternativesPerPartition
                                 );
                             diagnostics.recordControlledFfSinkPartitionEvaluated(
                                 targetAlternatives.size()
@@ -2216,6 +2243,39 @@ public final class EditService {
                 || type.equals("FDSE")
                 || type.equals("FDCE")
                 || type.equals("FDPE"));
+    }
+
+    private static boolean sourcePrimitiveCanFeedAllowedReplication(
+        Cell sourceCell,
+        List<String> allowedReplicationTypes
+    ) {
+        if (sourceCell == null || allowedReplicationTypes == null) {
+            return false;
+        }
+        if (allowedReplicationTypes.contains(FF_DRIVER_FANOUT_REPLICATION)
+            && isSupportedFlipFlop(sourceCell)) {
+            return true;
+        }
+        boolean lutFamilyAllowed =
+            allowedReplicationTypes.contains(LUT_CELL_REPLICATION)
+                || allowedReplicationTypes.contains(EQUIVALENT_DRIVER_REWIRE)
+                || allowedReplicationTypes.contains(SHORT_CONE_REPLICATION);
+        return lutFamilyAllowed && isSupportedLutCell(sourceCell);
+    }
+
+    private static String unsupportedReplicationDriverMessage(
+        Cell sourceCell,
+        List<String> allowedReplicationTypes
+    ) {
+        String primitive = sourceCell == null ? "" : sourceCell.getType();
+        if (allowedReplicationTypes != null
+            && allowedReplicationTypes.size() == 1
+            && allowedReplicationTypes.contains(FF_DRIVER_FANOUT_REPLICATION)) {
+            return "ff_driver_fanout_replication_v1 requires a source FDRE/FDSE/FDCE/FDPE cell; skipping sink recovery for unsupported primitive "
+                + primitive;
+        }
+        return "no enabled clustered-replication tactic supports source primitive "
+            + primitive;
     }
 
     private static Set<String> cellNameSet(Design design) {
@@ -6130,21 +6190,48 @@ public final class EditService {
         String replicaId,
         int maxTargets
     ) {
+        return findFlipFlopPlacementTargetsNearSinkCluster(
+            design,
+            sourceCell,
+            searchRadius,
+            onlyUseEmptySites,
+            sinkPins,
+            sinkSiteEvidence,
+            replicaId,
+            maxTargets,
+            FfPlacementTargetIndex.forSource(design, sourceCell, onlyUseEmptySites)
+        );
+    }
+
+    private static List<PlacementTarget> findFlipFlopPlacementTargetsNearSinkCluster(
+        Design design,
+        Cell sourceCell,
+        int searchRadius,
+        boolean onlyUseEmptySites,
+        List<String> sinkPins,
+        Map<String, SinkSiteEvidence> sinkSiteEvidence,
+        String replicaId,
+        int maxTargets,
+        FfPlacementTargetIndex placementIndex
+    ) {
         if (maxTargets <= 0) {
             return List.of();
         }
         List<PlacementTarget> targets = new ArrayList<>();
         String targetRegion = dominantClockRegion(sinkPins, sinkSiteEvidence);
         SiteCentroid centroid = centroidPoint(sinkPins, sinkSiteEvidence);
-        for (PlacementTarget target : findCompatiblePlacementTargetsByRegion(
-            design,
-            sourceCell,
-            targetRegion,
-            centroid,
-            onlyUseEmptySites,
-            replicaId,
-            maxTargets
-        )) {
+        List<PlacementTarget> regionTargets = placementIndex == null
+            ? findCompatiblePlacementTargetsByRegion(
+                design,
+                sourceCell,
+                targetRegion,
+                centroid,
+                onlyUseEmptySites,
+                replicaId,
+                maxTargets
+            )
+            : placementIndex.nearestTargets(targetRegion, centroid, replicaId, maxTargets);
+        for (PlacementTarget target : regionTargets) {
             addUniquePlacementTarget(targets, target, maxTargets);
         }
         if (targets.size() < maxTargets) {
@@ -6168,13 +6255,56 @@ public final class EditService {
         SinkPartitionPlan partition,
         Map<String, SinkSiteEvidence> sinkSiteEvidence
     ) {
+        return findFlipFlopPlacementTargetAlternatives(
+            design,
+            sourceCell,
+            actionParams,
+            partition,
+            sinkSiteEvidence,
+            FfPlacementTargetIndex.forSource(
+                design,
+                sourceCell,
+                actionParams.onlyUseEmptySites
+            ),
+            defaultPlacementAlternatives(actionParams)
+        );
+    }
+
+    private static List<List<PlacementTarget>> findFlipFlopPlacementTargetAlternatives(
+        Design design,
+        Cell sourceCell,
+        ReplicationActionParams actionParams,
+        SinkPartitionPlan partition,
+        Map<String, SinkSiteEvidence> sinkSiteEvidence,
+        FfPlacementTargetIndex placementIndex
+    ) {
+        return findFlipFlopPlacementTargetAlternatives(
+            design,
+            sourceCell,
+            actionParams,
+            partition,
+            sinkSiteEvidence,
+            placementIndex,
+            defaultPlacementAlternatives(actionParams)
+        );
+    }
+
+    private static List<List<PlacementTarget>> findFlipFlopPlacementTargetAlternatives(
+        Design design,
+        Cell sourceCell,
+        ReplicationActionParams actionParams,
+        SinkPartitionPlan partition,
+        Map<String, SinkSiteEvidence> sinkSiteEvidence,
+        FfPlacementTargetIndex placementIndex,
+        int requestedMaxAlternatives
+    ) {
         int replicaCount = partition.replicaGroupPinSets.size();
         if (replicaCount <= 0) {
             return List.of();
         }
-        int maxAlternatives = Math.max(
-            1,
-            Math.min(actionParams.maxCandidateObjects, actionParams.maxSinkGroups)
+        int maxAlternatives = Math.min(
+            defaultPlacementAlternatives(actionParams),
+            Math.max(1, requestedMaxAlternatives)
         );
         List<List<PlacementTarget>> targetsByReplica = new ArrayList<>();
         for (int index = 0; index < replicaCount; index++) {
@@ -6186,7 +6316,8 @@ public final class EditService {
                 partition.replicaGroupPinSets.get(index),
                 sinkSiteEvidence,
                 "replica_" + index,
-                maxAlternatives
+                maxAlternatives,
+                placementIndex
             );
             if (targets.isEmpty()) {
                 return List.of();
@@ -6216,6 +6347,24 @@ public final class EditService {
             }
         }
         return alternatives;
+    }
+
+    private static int defaultPlacementAlternatives(ReplicationActionParams actionParams) {
+        return Math.max(
+            1,
+            Math.min(actionParams.maxCandidateObjects, actionParams.maxSinkGroups)
+        );
+    }
+
+    private static int placementAlternativesPerPartition(
+        ReplicationActionParams actionParams,
+        int partitionCount
+    ) {
+        int defaultAlternatives = defaultPlacementAlternatives(actionParams);
+        int partitions = Math.max(1, partitionCount);
+        int budgetedAlternatives =
+            (int) Math.ceil(actionParams.maxCandidateObjects / (double) partitions);
+        return Math.max(1, Math.min(defaultAlternatives, budgetedAlternatives));
     }
 
     private static PlacementTarget chooseUnusedPlacementTarget(
@@ -9044,6 +9193,155 @@ public final class EditService {
         private PlacementTargetDistance(PlacementTarget target, double distance) {
             this.target = target;
             this.distance = distance;
+        }
+    }
+
+    private static final class FfPlacementTargetIndex {
+        private final Map<String, List<IndexedPlacementTarget>> targetsByRegion;
+
+        private FfPlacementTargetIndex(
+            Map<String, List<IndexedPlacementTarget>> targetsByRegion
+        ) {
+            this.targetsByRegion = targetsByRegion;
+        }
+
+        private static FfPlacementTargetIndex forSource(
+            Design design,
+            Cell sourceCell,
+            boolean onlyUseEmptySites
+        ) {
+            Map<String, List<IndexedPlacementTarget>> byRegion = new LinkedHashMap<>();
+            if (design == null || sourceCell == null) {
+                return new FfPlacementTargetIndex(byRegion);
+            }
+            Site sourceSite = sourceCell.getSite();
+            Map<SiteTypeEnum, Set<String>> placements =
+                compatiblePlacementsForPhysicalFamily(design, sourceCell);
+            for (Site candidateSite : design.getDevice().getAllSites()) {
+                if (candidateSite == null || candidateSite.equals(sourceSite)) {
+                    continue;
+                }
+                Set<String> belNames = placements.get(candidateSite.getSiteTypeEnum());
+                if (belNames == null || belNames.isEmpty()) {
+                    continue;
+                }
+                String region = siteClockRegion(candidateSite);
+                if (region.isEmpty()) {
+                    continue;
+                }
+                for (String belName : belNames) {
+                    PlacementTarget target = new PlacementTarget(
+                        "replica_0",
+                        candidateSite.getName(),
+                        belName
+                    );
+                    if (!target.isUsableFor(design, onlyUseEmptySites)) {
+                        continue;
+                    }
+                    byRegion.computeIfAbsent(region, ignored -> new ArrayList<>()).add(
+                        new IndexedPlacementTarget(
+                            candidateSite.getName(),
+                            belName,
+                            candidateSite.getInstanceX(),
+                            candidateSite.getInstanceY()
+                        )
+                    );
+                }
+            }
+            return new FfPlacementTargetIndex(byRegion);
+        }
+
+        private List<PlacementTarget> nearestTargets(
+            String targetRegion,
+            SiteCentroid centroid,
+            String replicaId,
+            int maxTargets
+        ) {
+            if (targetRegion == null || targetRegion.isEmpty() || maxTargets <= 0) {
+                return List.of();
+            }
+            List<IndexedPlacementTarget> indexedTargets = targetsByRegion.get(targetRegion);
+            if (indexedTargets == null || indexedTargets.isEmpty()) {
+                return List.of();
+            }
+            List<IndexedPlacementTargetDistance> best = new ArrayList<>();
+            for (IndexedPlacementTarget indexedTarget : indexedTargets) {
+                double distance = centroid.hasValue()
+                    ? centroid.distanceTo(indexedTarget.x, indexedTarget.y)
+                    : 0.0;
+                addIndexedPlacementCandidate(best, indexedTarget, distance, maxTargets);
+            }
+            List<PlacementTarget> targets = new ArrayList<>();
+            for (IndexedPlacementTargetDistance item : best) {
+                targets.add(item.target.toPlacementTarget(replicaId));
+            }
+            return targets;
+        }
+
+        private static void addIndexedPlacementCandidate(
+            List<IndexedPlacementTargetDistance> best,
+            IndexedPlacementTarget target,
+            double distance,
+            int maxTargets
+        ) {
+            IndexedPlacementTargetDistance item =
+                new IndexedPlacementTargetDistance(target, distance);
+            int insertAt = 0;
+            while (insertAt < best.size() && best.get(insertAt).compareTo(item) <= 0) {
+                insertAt++;
+            }
+            if (insertAt >= maxTargets) {
+                return;
+            }
+            best.add(insertAt, item);
+            if (best.size() > maxTargets) {
+                best.remove(best.size() - 1);
+            }
+        }
+    }
+
+    private static final class IndexedPlacementTarget {
+        private final String site;
+        private final String bel;
+        private final int x;
+        private final int y;
+
+        private IndexedPlacementTarget(String site, String bel, int x, int y) {
+            this.site = site;
+            this.bel = bel;
+            this.x = x;
+            this.y = y;
+        }
+
+        private PlacementTarget toPlacementTarget(String replicaId) {
+            return new PlacementTarget(replicaId, site, bel);
+        }
+
+        private String placementKey() {
+            return site + "/" + bel;
+        }
+    }
+
+    private static final class IndexedPlacementTargetDistance
+        implements Comparable<IndexedPlacementTargetDistance> {
+        private final IndexedPlacementTarget target;
+        private final double distance;
+
+        private IndexedPlacementTargetDistance(
+            IndexedPlacementTarget target,
+            double distance
+        ) {
+            this.target = target;
+            this.distance = distance;
+        }
+
+        @Override
+        public int compareTo(IndexedPlacementTargetDistance other) {
+            int distanceCompare = Double.compare(distance, other.distance);
+            if (distanceCompare != 0) {
+                return distanceCompare;
+            }
+            return target.placementKey().compareTo(other.target.placementKey());
         }
     }
 

@@ -295,7 +295,14 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         )
 
         self.assertIn("SinkPartitionPlan.ffCandidatePartitions", planner_source)
+        self.assertIn("sourcePrimitiveCanFeedAllowedReplication", planner_source)
+        self.assertLess(
+            planner_source.index("sourcePrimitiveCanFeedAllowedReplication"),
+            planner_source.index("recoverSourceNetSinks"),
+        )
+        self.assertIn("FfPlacementTargetIndex.forSource", planner_source)
         self.assertIn("findFlipFlopPlacementTargetAlternatives", planner_source)
+        self.assertIn("placementAlternativesPerPartition", planner_source)
         self.assertIn("controlledFfPlanAssessment", planner_source)
         self.assertIn("rejectControlledFfCandidate", planner_source)
         self.assertIn("controlledFfPlanFallbackBaselineAllowed", planner_source)
@@ -304,6 +311,9 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("site_local_or_unrouted_d_boundary", edit_source)
         self.assertIn("boundaryNetEvidence", edit_source)
         self.assertIn("BoundaryNetEvidence", edit_source)
+        self.assertIn("FfPlacementTargetIndex", edit_source)
+        self.assertIn("defaultPlacementAlternatives", edit_source)
+        self.assertIn("Math.ceil(actionParams.maxCandidateObjects", edit_source)
         self.assertIn('"boundary_pin_evidence"', edit_source)
         self.assertIn('"data_boundary_classification"', edit_source)
         self.assertIn('"data_boundary_failure_reason"', edit_source)
