@@ -121,6 +121,43 @@ class PromotionGateTests(unittest.TestCase):
         self.assertEqual(session.opened[-1], self.official.resolve())
         self.assertFalse(scratch.path.exists())
 
+    def test_no_gain_uses_replication_certificate_physical_diagnosis(self) -> None:
+        scratch = self.manager.create_scratch(22)
+        certificate = WORK / "ff_replication_certificate.json"
+        certificate.write_text(
+            json.dumps(
+                {
+                    "replication_type": "ff_driver_fanout_replication_v1",
+                    "worker_evidence": {
+                        "proof_stages": {
+                            "pre_apply_admission": {
+                                "ff_source_classification": "state_or_fsm_driver",
+                                "data_boundary_classification": "ordinary_routed_inter_site_net",
+                            }
+                        }
+                    },
+                }
+            ),
+            encoding="utf-8",
+        )
+        session = FakePromotionSession(
+            fast_gate=_fast_gate(),
+            contest_after=_metrics(wns=-0.25, fmax=235.294118),
+        )
+
+        gate_result = run_promotion_gate(
+            request=self._request(scratch.path, certificate_path=certificate),
+            vivado_session=session,
+            checkpoint_manager=self.manager,
+            rw_worker=FakeRwWorker(),
+        )
+
+        self.assertEqual(
+            gate_result.candidate_result.rejection_reason,
+            "wrong_source_class_after_apply",
+        )
+        self.assertIsNone(gate_result.equivalence_result)
+
     def test_logical_hash_mismatch_blocks_promotion_even_with_gain(self) -> None:
         scratch = self.manager.create_scratch(3)
         scratch.path.write_text("candidate", encoding="utf-8")
@@ -1026,6 +1063,7 @@ class PromotionGateTests(unittest.TestCase):
         candidate_id: str | None = None,
         current_best_metrics: ContestClockMetrics | None = None,
         fast_gate_evidence: FastGateResult | None = None,
+        certificate_path: Path | None = None,
     ) -> PromotionGateRequest:
         return PromotionGateRequest(
             candidate_id=candidate_id or f"candidate-{scratch.stem}",
@@ -1040,6 +1078,7 @@ class PromotionGateTests(unittest.TestCase):
             scratch_checkpoint=scratch,
             equivalence_artifact_dir=self.artifact_root / "equivalence" / "bench" / "run-001",
             fast_gate_evidence=fast_gate_evidence,
+            certificate_path=certificate_path,
         )
 
 

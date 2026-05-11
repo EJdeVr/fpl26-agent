@@ -366,6 +366,20 @@ public final class EditService {
             return error("unsupported_replication_driver", sourceSafety.message);
         }
         if (plan.replicationType.equals(FF_DRIVER_FANOUT_REPLICATION)) {
+            FfSourceClassEvidence sourceClass = ffSourceClassEvidence(
+                sourceNet,
+                sourceCell,
+                recoveredOriginalSinks
+            );
+            if (!sourceClass.isDataDriver()) {
+                return error(
+                    "unsupported_replication_driver",
+                    sourceClass.message
+                );
+            }
+            mergeFfSourceClassEvidence(plan.plannerScoreComponents, sourceClass);
+        }
+        if (plan.replicationType.equals(FF_DRIVER_FANOUT_REPLICATION)) {
             String ffPrecondition = ffDriverFanoutPlanPreconditionError(
                 design,
                 sourceNet,
@@ -1580,6 +1594,25 @@ public final class EditService {
                     continue;
                 }
                 diagnostics.recordCandidate(evidence, sourceNet, sourceCell, null);
+                if (
+                    allowedReplicationTypes.contains(FF_DRIVER_FANOUT_REPLICATION)
+                        && isSupportedFlipFlop(sourceCell)
+                ) {
+                    FfSourceClassEvidence nameOnlySourceClass =
+                        ffSourceClassEvidence(sourceNet, sourceCell, null);
+                    if (!nameOnlySourceClass.isDataDriver()) {
+                        diagnostics.reject(
+                            nameOnlySourceClass.rejectionReason,
+                            nameOnlySourceClass.message,
+                            evidence,
+                            sourceNet,
+                            sourceCell,
+                            null,
+                            nameOnlySourceClass.toMap()
+                        );
+                        continue;
+                    }
+                }
                 if (unsafeReplicationSourceNet(sourceNet)) {
                     diagnostics.reject(
                         "unsafe_replication_source_net",
@@ -1611,6 +1644,25 @@ public final class EditService {
                     continue;
                 }
                 diagnostics.recordCandidate(evidence, sourceNet, sourceCell, recovered);
+                FfSourceClassEvidence ffSourceClass = null;
+                if (
+                    allowedReplicationTypes.contains(FF_DRIVER_FANOUT_REPLICATION)
+                        && isSupportedFlipFlop(sourceCell)
+                ) {
+                    ffSourceClass = ffSourceClassEvidence(sourceNet, sourceCell, recovered);
+                    if (!ffSourceClass.isDataDriver()) {
+                        diagnostics.reject(
+                            ffSourceClass.rejectionReason,
+                            ffSourceClass.message,
+                            evidence,
+                            sourceNet,
+                            sourceCell,
+                            recovered,
+                            ffSourceClass.toMap()
+                        );
+                        continue;
+                    }
+                }
                 SourceSafetyEvidence safety = sourceSafetyEvidence(sourceNet, recovered);
                 if (safety.isBroadControl) {
                     diagnostics.reject(
@@ -1679,8 +1731,13 @@ public final class EditService {
                             continue;
                         }
                         if (recovered.logicalPins.size() > actionParams.maxCandidateSinks) {
+                            Map<String, Object> largeFanoutEvidence = largeFanoutEvidence(
+                                recovered,
+                                evidence.sinkPinName,
+                                actionParams
+                            );
                             diagnostics.reject(
-                                "ff_candidate_sink_count_exceeds_cap",
+                                "large_fanout_sink_proof_exceeds_runtime_cap",
                                 "FF-driver source net sink count exceeds max_candidate_sinks: logical_sinks="
                                     + recovered.logicalPins.size()
                                     + " max_candidate_sinks="
@@ -1688,7 +1745,8 @@ public final class EditService {
                                 evidence,
                                 sourceNet,
                                 sourceCell,
-                                recovered
+                                recovered,
+                                largeFanoutEvidence
                             );
                             continue;
                         }
@@ -1741,6 +1799,7 @@ public final class EditService {
                                         ffPartition,
                                         target
                                     );
+                                mergeFfSourceClassEvidence(assessment.components, ffSourceClass);
                                 if (!assessment.accepted) {
                                     diagnostics.rejectControlledFfCandidate(
                                         assessment.rejectionReason,
@@ -2134,6 +2193,7 @@ public final class EditService {
         List<String> logicalPins = new ArrayList<>();
         Map<String, String> physicalSitePins = new LinkedHashMap<>();
         Map<String, SinkSiteEvidence> sinkSiteEvidence = new LinkedHashMap<>();
+        List<Map<String, Object>> groupedSinkProofs = new ArrayList<>();
         for (SitePinInst sinkPin : sinkPins) {
             if (sinkPin == null || sinkPin.getSiteInst() == null) {
                 return RecoveredSinkSet.error(
@@ -2153,7 +2213,7 @@ public final class EditService {
                     recovery.ambiguityReport
                 );
             }
-            if (matches.size() > 1) {
+            if (matches.size() > 1 && recovery.groupedSinkProof.isEmpty()) {
                 return RecoveredSinkSet.error(
                     "ambiguous logical sink identity for source-net site pin: "
                         + sinkPin.getName()
@@ -2164,17 +2224,26 @@ public final class EditService {
                     recovery.ambiguityReport
                 );
             }
-            String logicalPin = matches.get(0);
-            logicalPins.add(logicalPin);
-            physicalSitePins.put(logicalPin, sinkPin.getName());
-            sinkSiteEvidence.put(logicalPin, SinkSiteEvidence.fromSitePin(sinkPin));
+            if (!recovery.groupedSinkProof.isEmpty()) {
+                groupedSinkProofs.add(recovery.groupedSinkProof);
+            }
+            for (String logicalPin : matches) {
+                logicalPins.add(logicalPin);
+                physicalSitePins.put(logicalPin, sinkPin.getName());
+                sinkSiteEvidence.put(logicalPin, SinkSiteEvidence.fromSitePin(sinkPin));
+            }
         }
         if (new LinkedHashSet<>(logicalPins).size() != logicalPins.size()) {
             return RecoveredSinkSet.error(
                 "pre-mutation source net maps multiple physical sinks to one logical pin"
             );
         }
-        return RecoveredSinkSet.ok(logicalPins, physicalSitePins, sinkSiteEvidence);
+        return RecoveredSinkSet.ok(
+            logicalPins,
+            physicalSitePins,
+            sinkSiteEvidence,
+            groupedSinkProofs
+        );
     }
 
     private static List<String> recoverLogicalSinkPinsAtSite(
@@ -2245,6 +2314,22 @@ public final class EditService {
         if (uniqueStrictSiteWireMatches.size() == 1) {
             return SinkRecoveryResult.ok(uniqueStrictSiteWireMatches, checkedEvidenceSources);
         }
+        if (uniqueStrictSiteWireMatches.size() > 1) {
+            Map<String, Object> groupedProof = groupedSinkProof(
+                sourceNetName,
+                sinkPin,
+                uniqueStrictSiteWireMatches,
+                candidateReports,
+                checkedEvidenceSources
+            );
+            if (!groupedProof.isEmpty()) {
+                return SinkRecoveryResult.okGrouped(
+                    uniqueStrictSiteWireMatches,
+                    checkedEvidenceSources,
+                    groupedProof
+                );
+            }
+        }
         if (
             uniqueMatches.size() > 1
                 && uniqueExactSitePinMatches.size() == 1
@@ -2268,11 +2353,63 @@ public final class EditService {
                 uniqueMatches.isEmpty()
                     ? "no_logical_pin_reaches_physical_site_pin"
                     : uniqueStrictSiteWireMatches.size() > 1
-                        ? "ambiguous_sink_ownership_after_site_wire_bel_edif_crosscheck"
+                        ? "multi_logical_sink_behind_site_pin_unresolved"
                         : "multiple_logical_pins_remain_possible"
             );
+            if (uniqueStrictSiteWireMatches.size() > 1) {
+                ambiguity.put(
+                    "legacy_ambiguity_reason",
+                    "ambiguous_sink_ownership_after_site_wire_bel_edif_crosscheck"
+                );
+            }
         }
-        return new SinkRecoveryResult(uniqueMatches, checkedEvidenceSources, ambiguity);
+        return new SinkRecoveryResult(uniqueMatches, checkedEvidenceSources, ambiguity, Map.of());
+    }
+
+    private static Map<String, Object> groupedSinkProof(
+        String sourceNetName,
+        SitePinInst sinkPin,
+        List<String> groupedPins,
+        List<Map<String, Object>> candidateReports,
+        List<String> checkedEvidenceSources
+    ) {
+        if (groupedPins == null || groupedPins.size() < 2) {
+            return Map.of();
+        }
+        List<Map<String, Object>> groupedReports = new ArrayList<>();
+        Set<String> unresolved = new LinkedHashSet<>(groupedPins);
+        for (Map<String, Object> report : candidateReports) {
+            Object pin = report.get("logical_pin");
+            if (!(pin instanceof String logicalPin) || !unresolved.contains(logicalPin)) {
+                continue;
+            }
+            boolean strictSiteWire = Boolean.TRUE.equals(report.get("strict_site_wire_edif_proof"));
+            boolean reachesSitePin = Boolean.TRUE.equals(report.get("reaches_site_pin"));
+            boolean sourceNetMatches = Boolean.TRUE.equals(report.get("physical_net_matches"))
+                || Boolean.TRUE.equals(report.get("logical_net_matches"));
+            if (!strictSiteWire || !reachesSitePin || !sourceNetMatches) {
+                return Map.of();
+            }
+            groupedReports.add(new LinkedHashMap<>(report));
+            unresolved.remove(logicalPin);
+        }
+        if (!unresolved.isEmpty()) {
+            return Map.of();
+        }
+        Map<String, Object> proof = new LinkedHashMap<>();
+        proof.put("proof_kind", "multi_logical_sink_behind_site_pin_grouped");
+        proof.put("physical_site_pin", sinkPin == null ? null : sinkPin.getName());
+        proof.put("site_inst", sinkPin == null ? null : sinkPin.getSiteInstName());
+        proof.put("site_wire", safeSiteWireName(sinkPin));
+        proof.put("source_net", sourceNetName);
+        proof.put("grouped_logical_pins", groupedPins);
+        proof.put("checked_evidence_sources", checkedEvidenceSources);
+        proof.put("candidate_pin_evidence", sampleMaps(groupedReports, 12));
+        proof.put(
+            "acceptance_rule",
+            "all surviving logical pins have strict site-wire plus source-net proof on the same physical site pin"
+        );
+        return proof;
     }
 
     private static SinkLogicalPinEvidence sinkLogicalPinEvidence(
@@ -2458,6 +2595,220 @@ public final class EditService {
             );
         }
         return SourceSafetyEvidence.safe();
+    }
+
+    private static FfSourceClassEvidence ffSourceClassEvidence(
+        Net sourceNet,
+        Cell sourceCell,
+        RecoveredSinkSet recoveredOriginalSinks
+    ) {
+        Map<String, Object> evidence = new LinkedHashMap<>();
+        String sourceNetName = sourceNet == null ? "" : safeString(sourceNet.getName());
+        String sourceCellName = sourceCell == null ? "" : safeString(sourceCell.getName());
+        String combinedName = sourceCellName + " " + sourceNetName;
+        Set<String> tokens = nameTokens(combinedName);
+        List<String> sourceNameHits = sourceClassNameHits(combinedName, tokens);
+        int totalSinks = recoveredOriginalSinks == null ? 0 : recoveredOriginalSinks.logicalPins.size();
+        int dataSinkCount = 0;
+        int controlSinkCount = 0;
+        int stateSinkNameCount = 0;
+        int protocolSinkNameCount = 0;
+        int enableSinkNameCount = 0;
+        int resetClockSinkNameCount = 0;
+        if (recoveredOriginalSinks != null) {
+            for (String logicalPin : recoveredOriginalSinks.logicalPins) {
+                String pinName = logicalPinName(logicalPin);
+                if (pinName != null && pinName.equalsIgnoreCase("D")) {
+                    dataSinkCount++;
+                }
+                if (isControlLogicalSinkPin(logicalPin)) {
+                    controlSinkCount++;
+                }
+                String sinkName = logicalPin == null ? "" : logicalPin;
+                Set<String> sinkTokens = nameTokens(sinkName);
+                if (stateOrFsmName(sinkName, sinkTokens)) {
+                    stateSinkNameCount++;
+                }
+                if (validReadyProtocolName(sinkName, sinkTokens)) {
+                    protocolSinkNameCount++;
+                }
+                if (enableControlName(sinkName, sinkTokens)) {
+                    enableSinkNameCount++;
+                }
+                if (resetOrClockName(sinkName, sinkTokens)) {
+                    resetClockSinkNameCount++;
+                }
+            }
+        }
+        String classification = "data_ff_driver";
+        String rejectionReason = "";
+        String message = "";
+        if (sourceNet != null && (sourceNet.isClockNet() || sourceNet.isStaticNet())) {
+            classification = "reset_or_clock_like_driver";
+            rejectionReason = "pre_apply_reset_or_clock_like_source";
+            message = "FF-driver source net is clock/static-like and outside data fanout replication: "
+                + sourceNetName;
+        } else if (resetOrClockName(combinedName, tokens)) {
+            classification = "reset_or_clock_like_driver";
+            rejectionReason = "pre_apply_reset_or_clock_like_source";
+            message = "FF-driver source name is reset/clock-like and outside data fanout replication: "
+                + sourceNetName;
+        } else if (stateOrFsmName(combinedName, tokens)
+            || dominantNamedSinkClass(stateSinkNameCount, totalSinks)) {
+            classification = "state_or_fsm_driver";
+            rejectionReason = "pre_apply_state_or_fsm_source";
+            message = "FF-driver source appears to drive FSM/state fanout, not payload data: "
+                + sourceNetName;
+        } else if (validReadyProtocolName(combinedName, tokens)
+            || dominantNamedSinkClass(protocolSinkNameCount, totalSinks)) {
+            classification = "valid_ready_protocol_driver";
+            rejectionReason = "pre_apply_valid_protocol_source";
+            message = "FF-driver source appears to drive valid/ready/protocol fanout, not payload data: "
+                + sourceNetName;
+        } else if (enableControlName(combinedName, tokens)
+            || dominantNamedSinkClass(enableSinkNameCount, totalSinks)
+            || dominantControlSinkMix(controlSinkCount, totalSinks)) {
+            classification = "enable_or_control_driver";
+            rejectionReason = "pre_apply_control_enable_source";
+            message = "FF-driver source appears to drive enable/control fanout, not payload data: "
+                + sourceNetName;
+        } else if (totalSinks > 0 && dataSinkCount == 0 && controlSinkCount > 0) {
+            classification = "unknown_control_risk";
+            rejectionReason = "pre_apply_unknown_control_risk";
+            message = "FF-driver source has no recovered payload D sinks and has control-pin sink risk: "
+                + sourceNetName;
+        }
+        evidence.put("ff_source_classification", classification);
+        evidence.put("source_classification", classification);
+        evidence.put("ff_source_rejection_reason", rejectionReason);
+        evidence.put("source_classification_name_hits", sourceNameHits);
+        evidence.put("source_cell_name", sourceCellName);
+        evidence.put("source_net_name", sourceNetName);
+        evidence.put("sink_count", totalSinks);
+        evidence.put("data_sink_count", dataSinkCount);
+        evidence.put("control_sink_count", controlSinkCount);
+        evidence.put("state_sink_name_count", stateSinkNameCount);
+        evidence.put("protocol_sink_name_count", protocolSinkNameCount);
+        evidence.put("enable_sink_name_count", enableSinkNameCount);
+        evidence.put("reset_clock_sink_name_count", resetClockSinkNameCount);
+        evidence.put(
+            "ff_driver_planner_decision",
+            classification.equals("data_ff_driver")
+                ? "data_ff_driver"
+                : classification
+        );
+        return new FfSourceClassEvidence(
+            classification,
+            rejectionReason,
+            message,
+            evidence
+        );
+    }
+
+    private static boolean dominantNamedSinkClass(int classCount, int totalSinks) {
+        return totalSinks > 0 && classCount > 0 && classCount * 2 >= totalSinks;
+    }
+
+    private static boolean dominantControlSinkMix(int controlSinkCount, int totalSinks) {
+        return totalSinks > 0 && controlSinkCount > 0 && controlSinkCount * 2 >= totalSinks;
+    }
+
+    private static List<String> sourceClassNameHits(String text, Set<String> tokens) {
+        List<String> hits = new ArrayList<>();
+        if (stateOrFsmName(text, tokens)) {
+            hits.add("state_or_fsm_name");
+        }
+        if (validReadyProtocolName(text, tokens)) {
+            hits.add("valid_ready_protocol_name");
+        }
+        if (enableControlName(text, tokens)) {
+            hits.add("enable_control_name");
+        }
+        if (resetOrClockName(text, tokens)) {
+            hits.add("reset_clock_name");
+        }
+        return hits;
+    }
+
+    private static boolean stateOrFsmName(String text, Set<String> tokens) {
+        String upper = safeString(text).toUpperCase(Locale.ROOT);
+        return upper.contains("AP_CS_FSM")
+            || upper.contains("AP_NS_FSM")
+            || upper.contains("FSM")
+            || tokenOrPrefix(tokens, "STATE")
+            || tokenOrPrefix(tokens, "NSTATE")
+            || tokenOrPrefix(tokens, "NEXTSTATE");
+    }
+
+    private static boolean validReadyProtocolName(String text, Set<String> tokens) {
+        String upper = safeString(text).toUpperCase(Locale.ROOT);
+        return upper.contains("TVALID")
+            || upper.contains("TREADY")
+            || upper.contains("TLAST")
+            || upper.contains("TUSER")
+            || upper.contains("TKEEP")
+            || upper.contains("TSTRB")
+            || tokenOrPrefix(tokens, "VALID")
+            || tokenOrPrefix(tokens, "READY");
+    }
+
+    private static boolean enableControlName(String text, Set<String> tokens) {
+        String upper = safeString(text).toUpperCase(Locale.ROOT);
+        return upper.contains("AP_ENABLE")
+            || tokenOrPrefix(tokens, "ENABLE")
+            || tokens.contains("EN")
+            || tokens.contains("CE")
+            || tokenOrPrefix(tokens, "CTRL")
+            || tokenOrPrefix(tokens, "CONTROL")
+            || tokens.contains("WE")
+            || tokenOrPrefix(tokens, "WEN")
+            || tokenOrPrefix(tokens, "REN")
+            || tokenOrPrefix(tokens, "START")
+            || tokenOrPrefix(tokens, "DONE")
+            || tokenOrPrefix(tokens, "IDLE");
+    }
+
+    private static boolean resetOrClockName(String text, Set<String> tokens) {
+        String upper = safeString(text).toUpperCase(Locale.ROOT);
+        return upper.contains("CLOCK")
+            || tokenOrPrefix(tokens, "CLK")
+            || tokenOrPrefix(tokens, "RESET")
+            || tokenOrPrefix(tokens, "RST");
+    }
+
+    private static Set<String> nameTokens(String text) {
+        Set<String> tokens = new LinkedHashSet<>();
+        String upper = safeString(text).toUpperCase(Locale.ROOT);
+        for (String token : upper.split("[^A-Z0-9]+")) {
+            if (!token.isEmpty()) {
+                tokens.add(token);
+            }
+        }
+        return tokens;
+    }
+
+    private static boolean tokenOrPrefix(Set<String> tokens, String tokenPrefix) {
+        if (tokens == null || tokenPrefix == null || tokenPrefix.isEmpty()) {
+            return false;
+        }
+        for (String token : tokens) {
+            if (token.equals(tokenPrefix) || token.startsWith(tokenPrefix)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static void mergeFfSourceClassEvidence(
+        Map<String, Object> target,
+        FfSourceClassEvidence sourceClass
+    ) {
+        if (target == null || sourceClass == null) {
+            return;
+        }
+        Map<String, Object> evidence = sourceClass.toMap();
+        evidence.remove("ff_driver_planner_decision");
+        target.putAll(evidence);
     }
 
     private static String ffDriverFanoutPlanPreconditionError(
@@ -2742,6 +3093,21 @@ public final class EditService {
         if (reason == null || reason.isEmpty()) {
             return "lone_ff_clone_evidence_gap";
         }
+        if (reason.equals("pre_apply_state_or_fsm_source")) {
+            return "state_or_fsm_driver";
+        }
+        if (reason.equals("pre_apply_valid_protocol_source")) {
+            return "valid_ready_protocol_driver";
+        }
+        if (reason.equals("pre_apply_control_enable_source")) {
+            return "enable_or_control_driver";
+        }
+        if (reason.equals("pre_apply_reset_or_clock_like_source")) {
+            return "reset_or_clock_like_driver";
+        }
+        if (reason.equals("pre_apply_unknown_control_risk")) {
+            return "unknown_control_risk";
+        }
         if (reason.equals("unsafe_replication_source_net")) {
             return "control_or_valid_source_out_of_scope";
         }
@@ -2753,6 +3119,12 @@ public final class EditService {
         }
         if (reason.equals("ff_candidate_sink_count_exceeds_cap")) {
             return "bounded_search_cap_exceeded";
+        }
+        if (reason.equals("large_fanout_sink_proof_exceeds_runtime_cap")) {
+            return "large_fanout_sink_proof_exceeds_runtime_cap";
+        }
+        if (reason.equals("large_fanout_no_beneficial_partition")) {
+            return "large_fanout_no_beneficial_partition";
         }
         if (reason.equals("site_local_or_unrouted_d_boundary")
             || reason.equals("unsafe_ff_data_boundary")
@@ -2809,6 +3181,61 @@ public final class EditService {
             return "unsafe_replication_source_net";
         }
         return "controlled_ff_clone_precondition_failed";
+    }
+
+    private static Map<String, Object> largeFanoutEvidence(
+        RecoveredSinkSet recovered,
+        String criticalSinkPin,
+        ReplicationActionParams actionParams
+    ) {
+        Map<String, Object> evidence = new LinkedHashMap<>();
+        int sinkCount = recovered == null ? 0 : recovered.logicalPins.size();
+        evidence.put("large_fanout_mode", "bounded_sample_and_cluster");
+        evidence.put("full_sink_count", sinkCount);
+        evidence.put("max_candidate_sinks", actionParams.maxCandidateSinks);
+        evidence.put("max_sink_groups", actionParams.maxSinkGroups);
+        evidence.put("large_fanout_cluster_policy", actionParams.clusterPolicy);
+        if (recovered == null || recovered.logicalPins.isEmpty()) {
+            evidence.put("large_fanout_outcome", "large_fanout_no_beneficial_partition");
+            evidence.put("ff_driver_planner_decision", "large_fanout_no_beneficial_partition");
+            return evidence;
+        }
+        SinkPartitionPlan partition = SinkPartitionPlan.timingRegionBalanced(
+            recovered,
+            criticalSinkPin,
+            actionParams.clusterPolicy
+        );
+        int movedSinkCount = partition.replicaGroupPins.size();
+        evidence.put("sampled_partition_count", 1);
+        evidence.put("sampled_original_group_sink_count", partition.originalGroupPins.size());
+        evidence.put("sampled_replica_group_sink_count", movedSinkCount);
+        evidence.put("sampled_replica_sink_sample", sampleStrings(partition.replicaGroupPins, 8));
+        evidence.put(
+            "sampled_replica_clock_region",
+            dominantClockRegion(partition.replicaGroupPins, recovered.sinkSiteEvidence)
+        );
+        boolean boundedPartitionFound = movedSinkCount > 0
+            && movedSinkCount <= actionParams.maxCandidateSinks
+            && partition.originalGroupPins.size() > 0;
+        evidence.put(
+            "large_fanout_outcome",
+            boundedPartitionFound
+                ? "large_fanout_cluster_partition_found"
+                : "large_fanout_no_beneficial_partition"
+        );
+        evidence.put(
+            "ff_driver_planner_decision",
+            boundedPartitionFound
+                ? "large_fanout_sink_proof_exceeds_runtime_cap"
+                : "large_fanout_no_beneficial_partition"
+        );
+        evidence.put(
+            "large_fanout_rejection_detail",
+            boundedPartitionFound
+                ? "bounded cluster exists, but full exact partition proof currently exceeds max_candidate_sinks"
+                : "no bounded timing/region partition survived the large-fanout analysis"
+        );
+        return evidence;
     }
 
     private static Map<String, Object> controlledFfBoundaryCostComponents(
@@ -5625,6 +6052,10 @@ public final class EditService {
         components.put("control_sink_safety", roundedScore(controlSafety));
         components.put("source_fanout", sourceNet.getFanOut());
         components.put("logical_sink_count", recovered.logicalPins.size());
+        components.put("grouped_sink_proof_count", recovered.groupedSinkProofs.size());
+        if (!recovered.groupedSinkProofs.isEmpty()) {
+            components.put("grouped_sink_proofs", sampleMaps(recovered.groupedSinkProofs, 4));
+        }
         components.put("original_group_sink_count", partition.originalGroupPins.size());
         components.put("replica_group_sink_count", partition.replicaGroupPins.size());
         components.put("critical_sink_pin", evidence.sinkPinName);
@@ -8073,8 +8504,20 @@ public final class EditService {
             Cell sourceCell,
             RecoveredSinkSet recovered
         ) {
+            reject(reason, message, evidence, sourceNet, sourceCell, recovered, Map.of());
+        }
+
+        private void reject(
+            String reason,
+            String message,
+            CriticalNetEvidence evidence,
+            Net sourceNet,
+            Cell sourceCell,
+            RecoveredSinkSet recovered,
+            Map<String, Object> extraEvidence
+        ) {
             rejectedCounts.put(reason, rejectedCounts.getOrDefault(reason, 0) + 1);
-            String decision = plannerDecisionForRejection(reason, message, Map.of());
+            String decision = plannerDecisionForRejection(reason, message, extraEvidence);
             recordPlannerDecision(decision);
             recordCandidate(evidence, sourceNet, sourceCell, recovered);
             String key = candidateKey(evidence, sourceNet, sourceCell) + "|" + reason;
@@ -8093,6 +8536,9 @@ public final class EditService {
             summary.put("rejection_reason", reason);
             summary.put("message", message);
             summary.put("ff_driver_planner_decision", decision);
+            if (extraEvidence != null && !extraEvidence.isEmpty()) {
+                summary.putAll(extraEvidence);
+            }
             rejectedCandidateSummaries.add(summary);
         }
 
@@ -8272,6 +8718,26 @@ public final class EditService {
                 plannerDecisionCounts.getOrDefault("bounded_search_cap_exceeded", 0)
             );
             summary.put(
+                "state_or_fsm_source_rejected_count",
+                plannerDecisionCounts.getOrDefault("state_or_fsm_driver", 0)
+            );
+            summary.put(
+                "valid_protocol_source_rejected_count",
+                plannerDecisionCounts.getOrDefault("valid_ready_protocol_driver", 0)
+            );
+            summary.put(
+                "control_enable_source_rejected_count",
+                plannerDecisionCounts.getOrDefault("enable_or_control_driver", 0)
+            );
+            summary.put(
+                "unknown_control_risk_rejected_count",
+                plannerDecisionCounts.getOrDefault("unknown_control_risk", 0)
+            );
+            summary.put(
+                "large_fanout_cluster_partition_found_count",
+                rejectedCounts.getOrDefault("large_fanout_sink_proof_exceeds_runtime_cap", 0)
+            );
+            summary.put(
                 "applied_controlled_lone_ff_clone_count",
                 controlledFfLoneCandidatesAccepted
             );
@@ -8317,8 +8783,18 @@ public final class EditService {
         }
 
         private String fallbackNotPlannedReason() {
+            if (rejectedCounts.getOrDefault("pre_apply_state_or_fsm_source", 0) > 0
+                || rejectedCounts.getOrDefault("pre_apply_valid_protocol_source", 0) > 0
+                || rejectedCounts.getOrDefault("pre_apply_control_enable_source", 0) > 0
+                || rejectedCounts.getOrDefault("pre_apply_reset_or_clock_like_source", 0) > 0
+                || rejectedCounts.getOrDefault("pre_apply_unknown_control_risk", 0) > 0) {
+                return "fallback_not_safe_for_non_data_ff_source";
+            }
             if (rejectedCounts.getOrDefault("site_local_or_unrouted_d_boundary", 0) > 0) {
                 return "fallback_suppressed_for_proven_site_local_or_unrouted_d_boundary";
+            }
+            if (rejectedCounts.getOrDefault("large_fanout_sink_proof_exceeds_runtime_cap", 0) > 0) {
+                return "fallback_not_safe_without_bounded_large_fanout_sink_proof";
             }
             if (rejectedCounts.getOrDefault("unsafe_replication_source_net", 0) > 0) {
                 return "fallback_not_safe_for_control_or_valid_source";
@@ -8409,6 +8885,10 @@ public final class EditService {
             summary.put("site_evidence_error", recovered.siteEvidenceError());
             if (!recovered.sinkRecoveryAmbiguity.isEmpty()) {
                 summary.put("sink_recovery_ambiguity", recovered.sinkRecoveryAmbiguity);
+            }
+            summary.put("grouped_sink_proof_count", recovered.groupedSinkProofs.size());
+            if (!recovered.groupedSinkProofs.isEmpty()) {
+                summary.put("grouped_sink_proofs", sampleMaps(recovered.groupedSinkProofs, 4));
             }
         }
 
@@ -9096,6 +9576,26 @@ public final class EditService {
             proof.put("data_source_classification", plan.plannerScoreComponents.getOrDefault(
                 "data_source_classification",
                 ""
+            ));
+            proof.put("ff_source_classification", plan.plannerScoreComponents.getOrDefault(
+                "ff_source_classification",
+                ""
+            ));
+            proof.put("source_classification", plan.plannerScoreComponents.getOrDefault(
+                "source_classification",
+                ""
+            ));
+            proof.put("source_classification_name_hits", plan.plannerScoreComponents.getOrDefault(
+                "source_classification_name_hits",
+                List.of()
+            ));
+            proof.put("grouped_sink_proof_count", plan.plannerScoreComponents.getOrDefault(
+                "grouped_sink_proof_count",
+                0
+            ));
+            proof.put("grouped_sink_proofs", plan.plannerScoreComponents.getOrDefault(
+                "grouped_sink_proofs",
+                List.of()
             ));
             proof.put("speculative_boundary_reason", plan.plannerScoreComponents.getOrDefault(
                 "speculative_boundary_reason",
@@ -9891,22 +10391,43 @@ public final class EditService {
         private final List<String> logicalPins;
         private final List<String> checkedEvidenceSources;
         private final Map<String, Object> ambiguityReport;
+        private final Map<String, Object> groupedSinkProof;
 
         private SinkRecoveryResult(
             List<String> logicalPins,
             List<String> checkedEvidenceSources,
-            Map<String, Object> ambiguityReport
+            Map<String, Object> ambiguityReport,
+            Map<String, Object> groupedSinkProof
         ) {
             this.logicalPins = List.copyOf(logicalPins);
             this.checkedEvidenceSources = List.copyOf(checkedEvidenceSources);
             this.ambiguityReport = new LinkedHashMap<>(ambiguityReport);
+            this.groupedSinkProof = new LinkedHashMap<>(groupedSinkProof);
         }
 
         private static SinkRecoveryResult ok(
             List<String> logicalPins,
             List<String> checkedEvidenceSources
         ) {
-            return new SinkRecoveryResult(logicalPins, checkedEvidenceSources, Map.of());
+            return new SinkRecoveryResult(
+                logicalPins,
+                checkedEvidenceSources,
+                Map.of(),
+                Map.of()
+            );
+        }
+
+        private static SinkRecoveryResult okGrouped(
+            List<String> logicalPins,
+            List<String> checkedEvidenceSources,
+            Map<String, Object> groupedSinkProof
+        ) {
+            return new SinkRecoveryResult(
+                logicalPins,
+                checkedEvidenceSources,
+                Map.of(),
+                groupedSinkProof
+            );
         }
     }
 
@@ -10006,19 +10527,22 @@ public final class EditService {
         private final Map<String, SinkSiteEvidence> sinkSiteEvidence;
         private final String evidenceError;
         private final Map<String, Object> sinkRecoveryAmbiguity;
+        private final List<Map<String, Object>> groupedSinkProofs;
 
         private RecoveredSinkSet(
             List<String> logicalPins,
             Map<String, String> physicalSitePins,
             Map<String, SinkSiteEvidence> sinkSiteEvidence,
             String evidenceError,
-            Map<String, Object> sinkRecoveryAmbiguity
+            Map<String, Object> sinkRecoveryAmbiguity,
+            List<Map<String, Object>> groupedSinkProofs
         ) {
             this.logicalPins = logicalPins;
             this.physicalSitePins = physicalSitePins;
             this.sinkSiteEvidence = sinkSiteEvidence;
             this.evidenceError = evidenceError;
             this.sinkRecoveryAmbiguity = new LinkedHashMap<>(sinkRecoveryAmbiguity);
+            this.groupedSinkProofs = copyMapList(groupedSinkProofs);
         }
 
         private static RecoveredSinkSet ok(
@@ -10026,12 +10550,22 @@ public final class EditService {
             Map<String, String> physicalSitePins,
             Map<String, SinkSiteEvidence> sinkSiteEvidence
         ) {
+            return ok(logicalPins, physicalSitePins, sinkSiteEvidence, List.of());
+        }
+
+        private static RecoveredSinkSet ok(
+            List<String> logicalPins,
+            Map<String, String> physicalSitePins,
+            Map<String, SinkSiteEvidence> sinkSiteEvidence,
+            List<Map<String, Object>> groupedSinkProofs
+        ) {
             return new RecoveredSinkSet(
                 List.copyOf(logicalPins),
                 new LinkedHashMap<>(physicalSitePins),
                 new LinkedHashMap<>(sinkSiteEvidence),
                 null,
-                Map.of()
+                Map.of(),
+                groupedSinkProofs
             );
         }
 
@@ -10048,7 +10582,8 @@ public final class EditService {
                 Map.of(),
                 Map.of(),
                 message,
-                sinkRecoveryAmbiguity
+                sinkRecoveryAmbiguity,
+                List.of()
             );
         }
 
@@ -10136,6 +10671,33 @@ public final class EditService {
         }
     }
 
+    private static final class FfSourceClassEvidence {
+        private final String classification;
+        private final String rejectionReason;
+        private final String message;
+        private final Map<String, Object> evidence;
+
+        private FfSourceClassEvidence(
+            String classification,
+            String rejectionReason,
+            String message,
+            Map<String, Object> evidence
+        ) {
+            this.classification = classification;
+            this.rejectionReason = rejectionReason;
+            this.message = message;
+            this.evidence = new LinkedHashMap<>(evidence);
+        }
+
+        private boolean isDataDriver() {
+            return "data_ff_driver".equals(classification);
+        }
+
+        private Map<String, Object> toMap() {
+            return new LinkedHashMap<>(evidence);
+        }
+    }
+
     private static final class PostMutationEvidence {
         private final List<Map<String, Object>> originalSinks;
         private final List<Map<String, Object>> sinkPartition;
@@ -10200,6 +10762,21 @@ public final class EditService {
             }
         }
         return sample;
+    }
+
+    private static List<Map<String, Object>> copyMapList(
+        Collection<Map<String, Object>> values
+    ) {
+        List<Map<String, Object>> copy = new ArrayList<>();
+        if (values == null) {
+            return copy;
+        }
+        for (Map<String, Object> value : values) {
+            if (value != null) {
+                copy.add(new LinkedHashMap<>(value));
+            }
+        }
+        return copy;
     }
 
     private static int countControlLogicalSinkPins(Collection<String> logicalPins) {

@@ -737,6 +737,125 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertNotIn('source.put("is_broad_control", false)', source_object_source)
         self.assertIn('source.put("is_broad_control", changes.sourceIsBroadControl)', source_object_source)
 
+    def test_ff_driver_source_classifier_rejects_control_classes_before_mutation(self) -> None:
+        edit_source = (
+            REPO_ROOT
+            / "java"
+            / "rw_worker"
+            / "src"
+            / "main"
+            / "java"
+            / "com"
+            / "fpl26"
+            / "rw"
+            / "EditService.java"
+        ).read_text(encoding="utf-8")
+
+        plan_source = function_body(
+            edit_source,
+            "private static String planClusteredReplicationCandidate",
+        )
+        apply_source = function_body(edit_source, "public String clusteredReplicationApply")
+        classifier_source = function_body(
+            edit_source,
+            "private static FfSourceClassEvidence ffSourceClassEvidence",
+        )
+        proof_source = function_body(
+            edit_source,
+            "private Map<String, Object> preApplyAdmissionProof",
+        )
+
+        for classification in (
+            "state_or_fsm_driver",
+            "valid_ready_protocol_driver",
+            "enable_or_control_driver",
+            "reset_or_clock_like_driver",
+            "unknown_control_risk",
+        ):
+            self.assertIn(classification, classifier_source)
+        for reason in (
+            "pre_apply_state_or_fsm_source",
+            "pre_apply_valid_protocol_source",
+            "pre_apply_control_enable_source",
+            "pre_apply_reset_or_clock_like_source",
+            "pre_apply_unknown_control_risk",
+        ):
+            self.assertIn(reason, classifier_source)
+        self.assertIn("ffSourceClassEvidence(sourceNet, sourceCell, null)", plan_source)
+        self.assertIn("ffSourceClassEvidence(sourceNet, sourceCell, recovered)", plan_source)
+        self.assertIn("ffSourceClassEvidence(", apply_source)
+        self.assertIn('"ff_source_classification"', proof_source)
+        self.assertIn('"source_classification_name_hits"', proof_source)
+
+    def test_sink_recovery_can_group_multiple_logical_sinks_behind_one_site_pin(self) -> None:
+        edit_source = (
+            REPO_ROOT
+            / "java"
+            / "rw_worker"
+            / "src"
+            / "main"
+            / "java"
+            / "com"
+            / "fpl26"
+            / "rw"
+            / "EditService.java"
+        ).read_text(encoding="utf-8")
+
+        recovery_source = function_body(
+            edit_source,
+            "private static SinkRecoveryResult recoverLogicalSinkPinsAtSiteDetailed",
+        )
+        grouped_proof_source = function_body(
+            edit_source,
+            "private static Map<String, Object> groupedSinkProof",
+        )
+        recovered_source = class_body(edit_source, "private static final class RecoveredSinkSet")
+        certificate_source = function_body(
+            edit_source,
+            "private Map<String, Object> preApplyAdmissionProof",
+        )
+
+        self.assertIn("okGrouped", recovery_source)
+        self.assertIn("multi_logical_sink_behind_site_pin_grouped", grouped_proof_source)
+        self.assertIn("strict_site_wire_edif_proof", grouped_proof_source)
+        self.assertIn("physical_net_matches", grouped_proof_source)
+        self.assertIn("logical_net_matches", grouped_proof_source)
+        self.assertIn("groupedSinkProofs", recovered_source)
+        self.assertIn('"grouped_sink_proofs"', certificate_source)
+
+    def test_large_fanout_records_bounded_cluster_evidence_instead_of_blunt_cap(self) -> None:
+        edit_source = (
+            REPO_ROOT
+            / "java"
+            / "rw_worker"
+            / "src"
+            / "main"
+            / "java"
+            / "com"
+            / "fpl26"
+            / "rw"
+            / "EditService.java"
+        ).read_text(encoding="utf-8")
+
+        plan_source = function_body(
+            edit_source,
+            "private static String planClusteredReplicationCandidate",
+        )
+        large_source = function_body(
+            edit_source,
+            "private static Map<String, Object> largeFanoutEvidence",
+        )
+        summary_source = function_body(
+            edit_source,
+            "private Map<String, Object> ffSearchSummary",
+        )
+
+        self.assertIn("largeFanoutEvidence", plan_source)
+        self.assertIn("large_fanout_sink_proof_exceeds_runtime_cap", plan_source)
+        self.assertIn("large_fanout_cluster_partition_found", large_source)
+        self.assertIn("bounded_sample_and_cluster", large_source)
+        self.assertIn("large_fanout_cluster_partition_found_count", summary_source)
+
     def test_ff_driver_fanout_uses_split_count_and_partial_router_repair(self) -> None:
         edit_source = (
             REPO_ROOT

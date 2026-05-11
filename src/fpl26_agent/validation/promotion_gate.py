@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Mapping, Protocol
@@ -201,6 +202,10 @@ def run_promotion_gate(
         return result
 
     if not metric_delta.improved:
+        rejection_reason = _diagnose_no_gain_rejection_reason(
+            default_reason=metric_delta.rejection_reason,
+            certificate_path=request.certificate_path,
+        )
         result = _reject_after_scratch(
             request=request,
             checkpoint_manager=checkpoint_manager,
@@ -212,7 +217,7 @@ def run_promotion_gate(
             delta_fmax_mhz=metric_delta.delta_fmax_mhz,
             delta_wns_ns=metric_delta.delta_wns_ns,
             fast_gate=fast_decision.fast_gate,
-            rejection_reason=metric_delta.rejection_reason,
+            rejection_reason=rejection_reason,
             equivalence_result=None,
             checkpoint_lifecycle=checkpoint_lifecycle,
             use_lifecycle_cleanup=lifecycle_candidate_loaded,
@@ -505,6 +510,43 @@ def _equivalence_rejection_reason(result: EquivalenceResult) -> str | None:
     if result.ok is not True:
         return EQUIVALENCE_FAILED
     return None
+
+
+def _diagnose_no_gain_rejection_reason(
+    *,
+    default_reason: str | None,
+    certificate_path: Path | None,
+) -> str | None:
+    if default_reason != "no_contest_fmax_gain" or certificate_path is None:
+        return default_reason
+    try:
+        certificate = json.loads(Path(certificate_path).read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return default_reason
+    if certificate.get("replication_type") != "ff_driver_fanout_replication_v1":
+        return default_reason
+    worker_evidence = certificate.get("worker_evidence")
+    if not isinstance(worker_evidence, Mapping):
+        return default_reason
+    proof_stages = worker_evidence.get("proof_stages")
+    if not isinstance(proof_stages, Mapping):
+        return default_reason
+    pre_apply = proof_stages.get("pre_apply_admission")
+    if not isinstance(pre_apply, Mapping):
+        return default_reason
+    source_class = str(pre_apply.get("ff_source_classification") or "")
+    if source_class and source_class != "data_ff_driver":
+        return "wrong_source_class_after_apply"
+    data_boundary = str(pre_apply.get("data_boundary_classification") or "")
+    data_source = str(pre_apply.get("data_source_classification") or "")
+    if data_boundary == "site_local_or_unrouted_boundary":
+        if data_source in {"local_lut_source", "local_mux_source"}:
+            return "boundary_cost_dominates_q_savings"
+        return "source_side_topology_not_lone_ff_friendly"
+    decision = str(pre_apply.get("ff_driver_planner_decision") or "")
+    if decision == "site_local_d_try_then_prove":
+        return "boundary_cost_dominates_q_savings"
+    return "clean_topology_no_fmax_gain"
 
 
 def _cleanup_rejected_scratch(
