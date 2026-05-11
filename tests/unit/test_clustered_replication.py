@@ -103,8 +103,8 @@ class ClusteredReplicationPlanningTests(unittest.TestCase):
         self.assertEqual(small.max_replicas, 1)
         self.assertEqual(small.max_sink_groups, 2)
         self.assertEqual(small.timeout_sec, 240)
-        self.assertEqual(medium.max_replicas, 4)
-        self.assertEqual(medium.max_sink_groups, 5)
+        self.assertEqual(medium.max_replicas, 32)
+        self.assertEqual(medium.max_sink_groups, 33)
         self.assertEqual(medium.timeout_sec, 420)
         self.assertIn("max_replicas_capped", small.cap_reason_tags())
         self.assertIn("timeout_sec_capped", medium.cap_reason_tags())
@@ -264,7 +264,8 @@ class ClusteredReplicationPlanningTests(unittest.TestCase):
             reason_tags=("short_cone_clone_candidate", "timing_region_balanced_v1"),
         )
 
-        self.assertEqual(params.max_replicas, 4)
+        self.assertEqual(params.max_replicas, 18)
+        self.assertEqual(params.max_sink_groups, 19)
         self.assertEqual(plan.selected_replica_count, 1)
         self.assertEqual(plan.to_worker_plan()["replication_type"], SHORT_CONE_REPLICATION)
 
@@ -977,8 +978,8 @@ def _medium_params() -> dict:
         "max_candidate_objects": 24,
         "max_paths_scanned": 24,
         "max_candidate_sinks": 96,
-        "max_sink_groups": 5,
-        "max_replicas": 4,
+        "max_sink_groups": 19,
+        "max_replicas": 18,
         "max_cone_cells": 12,
         "max_cone_depth": 4,
         "max_changed_cells": 18,

@@ -546,9 +546,27 @@ def _diagnose_no_gain_rejection_reason(
     decision = str(pre_apply.get("ff_driver_planner_decision") or "")
     if decision == "site_local_d_try_then_prove":
         return "boundary_cost_dominates_q_savings"
+    if _large_fanout_selected_sinks_not_timing_relevant(pre_apply):
+        return "selected_sinks_not_timing_relevant_after_repair"
     if _large_fanout_boundary_cost_dominates(pre_apply):
         return "large_fanout_boundary_cost_dominates_q_savings"
     return "clean_topology_no_fmax_gain"
+
+
+def _large_fanout_selected_sinks_not_timing_relevant(
+    pre_apply: Mapping[str, Any],
+) -> bool:
+    if str(pre_apply.get("large_fanout_mode") or "") != "bounded_full_partition_proof":
+        return False
+    moved_sinks = _numeric_evidence(pre_apply, "large_fanout_moved_sink_count")
+    total_sinks = _numeric_evidence(pre_apply, "large_fanout_full_sink_count")
+    if "critical_sink_driver_distance_reduction" not in pre_apply:
+        return False
+    critical_distance_reduction = _numeric_evidence(
+        pre_apply,
+        "critical_sink_driver_distance_reduction",
+    )
+    return moved_sinks > 0.0 and total_sinks > moved_sinks and critical_distance_reduction <= 0.0
 
 
 def _large_fanout_boundary_cost_dominates(pre_apply: Mapping[str, Any]) -> bool:

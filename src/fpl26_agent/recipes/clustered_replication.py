@@ -119,8 +119,8 @@ P6_REPLICATION_HARD_CAPS_BY_ACTION = {
         max_candidate_objects=48,
         max_paths_scanned=32,
         max_candidate_sinks=160,
-        max_sink_groups=5,
-        max_replicas=4,
+        max_sink_groups=33,
+        max_replicas=32,
         max_cone_cells=16,
         max_cone_depth=5,
         max_changed_cells=32,
@@ -403,10 +403,19 @@ def normalize_clustered_replication_params(
     }
     if normalized_caps["max_sink_groups"] < 2:
         raise ValueError(INVALID_REPLICATION_LIMIT)
+    # Replica count is not an independent medium/small magic number.  It is a
+    # topology capacity derived from the number of sink groups and from the
+    # broad changed-object budget: a controlled FF clone consumes at least one
+    # new cell and one new Q net, and certificates must keep every group exact.
     replica_group_cap = normalized_caps["max_sink_groups"] - 1
+    replica_topology_cap = min(
+        replica_group_cap,
+        normalized_caps["max_changed_cells"],
+        max(1, normalized_caps["max_changed_nets"] - 1),
+    )
     normalized_caps["max_replicas"] = min(
         normalized_caps["max_replicas"],
-        replica_group_cap,
+        replica_topology_cap,
     )
     cluster_policy = str(params.get("cluster_policy") or "")
     if cluster_policy not in SUPPORTED_CLUSTER_POLICIES:

@@ -64,8 +64,8 @@ presets:
       max_candidate_objects: 24
       max_paths_scanned: 24
       max_candidate_sinks: 96
-      max_sink_groups: 5
-      max_replicas: 4
+      max_sink_groups: 19
+      max_replicas: 18
       max_cone_cells: 12
       max_cone_depth: 4
       max_changed_cells: 18

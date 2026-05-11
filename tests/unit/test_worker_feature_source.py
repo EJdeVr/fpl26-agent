@@ -295,7 +295,7 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         )
 
         self.assertIn("SinkPartitionPlan.ffCandidatePartitions", planner_source)
-        self.assertIn("findFlipFlopPlacementTargetsNearSinkCluster", planner_source)
+        self.assertIn("findFlipFlopPlacementTargetAlternatives", planner_source)
         self.assertIn("controlledFfPlanAssessment", planner_source)
         self.assertIn("rejectControlledFfCandidate", planner_source)
         self.assertIn("controlledFfPlanFallbackBaselineAllowed", planner_source)
@@ -410,8 +410,10 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn('"rejected_for_d_boundary_topology"', summary_source)
         self.assertIn('"compound_ff_clone_required_count"', summary_source)
         self.assertIn('"accepted_controlled_lone_ff_clone_count"', summary_source)
+        self.assertIn('"accepted_controlled_multi_ff_clone_count"', summary_source)
         self.assertIn('"accepted_site_local_d_try_then_prove_count"', summary_source)
         self.assertIn('"accepted_speculative_controlled_ff_clone_count"', summary_source)
+        self.assertIn('"applied_controlled_multi_ff_clone_count"', summary_source)
         self.assertIn('"bounded_search_cap_exceeded_count"', summary_source)
         self.assertIn('"fanout_optimization_fallback_not_tried_reason"', summary_source)
 
@@ -633,7 +635,7 @@ class WorkerFeatureSourceTests(unittest.TestCase):
 
         self.assertIn("SHORT_CONE_REPLICATION", planner_source)
         self.assertIn("FF_DRIVER_FANOUT_REPLICATION", planner_source)
-        self.assertIn("findFlipFlopPlacementTargetsNearSinkCluster", planner_source)
+        self.assertIn("findFlipFlopPlacementTargetAlternatives", planner_source)
         self.assertIn("SinkPartitionPlan.timingRegionBalanced", planner_source)
         self.assertIn('"cone_root"', selected_object_source)
         self.assertIn('"cone_cell_count"', selected_object_source)

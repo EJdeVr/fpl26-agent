@@ -50,8 +50,6 @@ public final class EditService {
 
     private static final int CONTROL_SCOPE_MAX_PHYSICAL_SINK_PINS = 4;
     private static final int MIN_FF_DRIVER_FANOUT_FOR_REPLICATION = 4;
-    private static final int FF_DRIVER_MAX_PARTITION_CANDIDATES = 4;
-    private static final int FF_DRIVER_MAX_PLACEMENT_CANDIDATES_PER_PARTITION = 4;
     private static final List<String> COMMON_REPLICATION_SINK_LOGICAL_PINS = List.of(
         "D",
         "C",
@@ -1732,14 +1730,17 @@ public final class EditService {
                             );
                             continue;
                         }
+                        int ffReplicaLimit = Math.min(
+                            Math.max(1, actionParams.maxReplicas),
+                            Math.max(1, actionParams.maxSinkGroups - 1)
+                        );
                         List<SinkPartitionPlan> ffPartitions = SinkPartitionPlan.ffCandidatePartitions(
                             recovered,
                             evidence.sinkPinName,
                             actionParams.clusterPolicy,
-                            Math.min(
-                                FF_DRIVER_MAX_PARTITION_CANDIDATES,
-                                Math.max(1, actionParams.maxSinkGroups)
-                            )
+                            ffReplicaLimit,
+                            Math.max(1, actionParams.maxSinkGroups),
+                            sourceCell
                         );
                         boolean largeFanout =
                             recovered.logicalPins.size() > actionParams.maxCandidateSinks;
@@ -1770,7 +1771,7 @@ public final class EditService {
                                 if (
                                     !ffPartition.originalGroupPins.isEmpty()
                                         && !ffPartition.replicaGroupPins.isEmpty()
-                                        && ffPartition.replicaGroupPins.size()
+                                        && ffPartition.maxReplicaGroupSize()
                                             <= actionParams.maxCandidateSinks
                                 ) {
                                     boundedPartitions.add(ffPartition);
@@ -1793,18 +1794,18 @@ public final class EditService {
                         int acceptedControlledBeforeSource = ffCandidates.size();
                         FfReplicationPlanCandidate fallbackBaselineCandidate = null;
                         for (SinkPartitionPlan ffPartition : ffPartitions) {
-                            List<PlacementTarget> targets =
-                                findFlipFlopPlacementTargetsNearSinkCluster(
+                            List<List<PlacementTarget>> targetAlternatives =
+                                findFlipFlopPlacementTargetAlternatives(
                                     design,
                                     sourceCell,
-                                    actionParams.placementSearchRadiusTiles,
-                                    actionParams.onlyUseEmptySites,
-                                    ffPartition.replicaGroupPins,
-                                    recovered.sinkSiteEvidence,
-                                    FF_DRIVER_MAX_PLACEMENT_CANDIDATES_PER_PARTITION
+                                    actionParams,
+                                    ffPartition,
+                                    recovered.sinkSiteEvidence
                                 );
-                            diagnostics.recordControlledFfSinkPartitionEvaluated(targets.size());
-                            if (targets.isEmpty()) {
+                            diagnostics.recordControlledFfSinkPartitionEvaluated(
+                                targetAlternatives.size()
+                            );
+                            if (targetAlternatives.isEmpty()) {
                                 diagnostics.rejectControlledFfCandidate(
                                     "empty_ff_placement_target_unavailable",
                                     "no legal nearby FF placement target found for replica",
@@ -1818,7 +1819,7 @@ public final class EditService {
                                 );
                                 continue;
                             }
-                            for (PlacementTarget target : targets) {
+                            for (List<PlacementTarget> targets : targetAlternatives) {
                                 diagnostics.recordControlledFfCandidateEvaluated();
                                 ControlledFfPlanAssessment assessment =
                                     controlledFfPlanAssessment(
@@ -1828,7 +1829,7 @@ public final class EditService {
                                         actionParams,
                                         recovered,
                                         ffPartition,
-                                        target
+                                        targets
                                     );
                                 mergeFfSourceClassEvidence(assessment.components, ffSourceClass);
                                 if (!assessment.accepted) {
@@ -1840,7 +1841,7 @@ public final class EditService {
                                         sourceCell,
                                         recovered,
                                         ffPartition,
-                                        target,
+                                        targets.isEmpty() ? null : targets.get(0),
                                         assessment.components
                                     );
                                     if (
@@ -1855,7 +1856,7 @@ public final class EditService {
                                             evidence,
                                             recovered,
                                             ffPartition,
-                                            target,
+                                            targets,
                                             assessment
                                         );
                                         fallbackBaselineCandidate = new FfReplicationPlanCandidate(
@@ -1863,7 +1864,7 @@ public final class EditService {
                                             sourceNet.getName(),
                                             evidence.sourcePinName,
                                             ffPartition,
-                                            target,
+                                            targets,
                                             fallbackScore,
                                             true
                                         );
@@ -1878,7 +1879,7 @@ public final class EditService {
                                     evidence,
                                     recovered,
                                     ffPartition,
-                                    target,
+                                    targets,
                                     assessment
                                 );
                                 String physicalBenefitRejection =
@@ -1897,7 +1898,7 @@ public final class EditService {
                                         sourceCell,
                                         recovered,
                                         ffPartition,
-                                        target,
+                                        targets.isEmpty() ? null : targets.get(0),
                                         score.components
                                     );
                                     continue;
@@ -1907,7 +1908,7 @@ public final class EditService {
                                     sourceNet.getName(),
                                     evidence.sourcePinName,
                                     ffPartition,
-                                    target,
+                                    targets,
                                     score,
                                     false
                                 ));
@@ -3141,6 +3142,108 @@ public final class EditService {
         return ControlledFfPlanAssessment.accepted(components);
     }
 
+    private static ControlledFfPlanAssessment controlledFfPlanAssessment(
+        Design design,
+        Cell sourceCell,
+        Net sourceNet,
+        ReplicationActionParams actionParams,
+        RecoveredSinkSet recoveredOriginalSinks,
+        SinkPartitionPlan partition,
+        List<PlacementTarget> targets
+    ) {
+        if (targets == null || targets.isEmpty()) {
+            return ControlledFfPlanAssessment.rejected(
+                "empty_ff_placement_target_unavailable",
+                "controlled FF clone requires at least one planned placement target",
+                Map.of(
+                    "controlled_clone_precondition",
+                    "failed",
+                    "ff_driver_planner_decision",
+                    "lone_ff_clone_physically_invalid"
+                )
+            );
+        }
+        if (targets.size() != partition.replicaGroupPinSets.size()) {
+            return ControlledFfPlanAssessment.rejected(
+                "controlled_ff_clone_precondition_failed",
+                "controlled FF clone placement target count does not match replica sink groups",
+                Map.of(
+                    "controlled_clone_precondition",
+                    "failed",
+                    "ff_driver_planner_decision",
+                    "lone_ff_clone_physically_invalid"
+                )
+            );
+        }
+        List<Map<String, Object>> perReplica = new ArrayList<>();
+        Map<String, Object> merged = new LinkedHashMap<>();
+        double maxDataCost = 0.0;
+        double maxControlCost = 0.0;
+        for (int index = 0; index < targets.size(); index++) {
+            SinkPartitionPlan singleReplicaPartition = partition.singleReplicaView(index);
+            ControlledFfPlanAssessment assessment = controlledFfPlanAssessment(
+                design,
+                sourceCell,
+                sourceNet,
+                actionParams,
+                recoveredOriginalSinks,
+                singleReplicaPartition,
+                targets.get(index)
+            );
+            Map<String, Object> item = new LinkedHashMap<>();
+            item.put("replica_id", "replica_" + index);
+            item.put("target_site", targets.get(index).site);
+            item.put("target_bel", targets.get(index).bel);
+            item.put("accepted", assessment.accepted);
+            item.put("rejection_reason", assessment.rejectionReason);
+            item.put("message", assessment.message);
+            item.put("data_boundary_route_cost",
+                numericComponent(assessment.components, "data_boundary_route_cost"));
+            item.put("control_boundary_route_cost",
+                numericComponent(assessment.components, "control_boundary_route_cost"));
+            perReplica.add(item);
+            if (!assessment.accepted) {
+                Map<String, Object> rejected = new LinkedHashMap<>(assessment.components);
+                rejected.put("replica_index", index);
+                rejected.put("replica_boundary_assessments", perReplica);
+                return ControlledFfPlanAssessment.rejected(
+                    assessment.rejectionReason,
+                    "replica_" + index + ": " + assessment.message,
+                    rejected
+                );
+            }
+            if (merged.isEmpty()) {
+                merged.putAll(assessment.components);
+            }
+            maxDataCost = Math.max(
+                maxDataCost,
+                numericComponent(assessment.components, "data_boundary_route_cost")
+            );
+            maxControlCost = Math.max(
+                maxControlCost,
+                numericComponent(assessment.components, "control_boundary_route_cost")
+            );
+        }
+        merged.put("selected_replica_count", targets.size());
+        merged.put("replica_group_count", partition.replicaGroupPinSets.size());
+        merged.put("replica_boundary_assessments", perReplica);
+        merged.put("data_boundary_route_cost", roundedScore(maxDataCost));
+        merged.put("control_boundary_route_cost", roundedScore(maxControlCost));
+        merged.put(
+            "total_boundary_route_cost",
+            roundedScore((maxDataCost + maxControlCost) * targets.size())
+        );
+        merged.put("controlled_clone_precondition", "ok");
+        merged.put("boundary_proof_status", "proven");
+        String acceptedDecision = targets.size() > 1
+            ? "controlled_multi_ff_clone_allowed"
+            : "controlled_lone_ff_clone_allowed";
+        merged.put("ff_driver_planner_decision", acceptedDecision);
+        merged.put("pre_apply_admission", acceptedDecision);
+        merged.put("pre_apply_admission_status", "proven");
+        return ControlledFfPlanAssessment.accepted(merged);
+    }
+
     private static String controlledFfPhysicalBenefitRejectionReason(
         FfCandidateScore score
     ) {
@@ -3162,9 +3265,12 @@ public final class EditService {
         double movedFraction = movedSinks / totalSinks;
         double routeReduction = numericComponent(components, "predicted_route_span_reduction");
         double fullScore = numericComponent(components, "full_topology_score");
-        double boundaryCost =
-            numericComponent(components, "data_boundary_route_cost")
-                + numericComponent(components, "control_boundary_route_cost");
+        double boundaryCost = numericComponent(components, "total_boundary_route_cost");
+        if (boundaryCost <= 0.0) {
+            boundaryCost =
+                numericComponent(components, "data_boundary_route_cost")
+                    + numericComponent(components, "control_boundary_route_cost");
+        }
         if (
             movedFraction <= 0.05
                 && routeReduction < 0.02
@@ -3327,9 +3433,14 @@ public final class EditService {
             criticalSinkPin,
             actionParams.clusterPolicy,
             Math.min(
-                FF_DRIVER_MAX_PARTITION_CANDIDATES,
-                Math.max(1, actionParams.maxSinkGroups)
-            )
+                Math.max(1, actionParams.maxReplicas),
+                Math.max(1, actionParams.maxSinkGroups - 1)
+            ),
+            Math.min(
+                Math.max(1, actionParams.maxSinkGroups),
+                Math.max(1, actionParams.maxCandidateObjects)
+            ),
+            null
         );
         SinkPartitionPlan partition = partitions.isEmpty()
             ? SinkPartitionPlan.timingRegionBalanced(
@@ -3352,7 +3463,7 @@ public final class EditService {
             if (
                 !candidate.originalGroupPins.isEmpty()
                     && !candidate.replicaGroupPins.isEmpty()
-                    && candidate.replicaGroupPins.size() <= actionParams.maxCandidateSinks
+                    && candidate.maxReplicaGroupSize() <= actionParams.maxCandidateSinks
             ) {
                 boundedReplicaCounts.add(candidate.replicaGroupPins.size());
             }
@@ -4373,14 +4484,14 @@ public final class EditService {
         if (!isSupportedFlipFlop(sourceCell)) {
             return "controlled FF clone requires a source FDRE/FDSE/FDCE/FDPE cell";
         }
-        if (plan.selectedReplicaCount != 1) {
-            return "controlled FF clone v1 supports exactly one replica";
+        if (plan.selectedReplicaCount <= 0) {
+            return "controlled FF clone requires at least one replica";
         }
-        if (plan.placementTargets.size() != 1) {
-            return "controlled FF clone requires exactly one planned placement target";
+        if (plan.placementTargets.size() < plan.selectedReplicaCount) {
+            return "controlled FF clone requires a planned placement target for every replica";
         }
-        if (plan.sinkGroups.size() != 2) {
-            return "controlled FF clone requires an original/replica two-way sink partition";
+        if (plan.sinkGroups.size() != plan.selectedReplicaCount + 1) {
+            return "controlled FF clone requires original plus one sink group per replica";
         }
         if (!actionParams.onlyUseEmptySites) {
             return "controlled FF clone v1 requires empty target sites";
@@ -4389,29 +4500,33 @@ public final class EditService {
         if (ecotoolsPrecondition != null) {
             return ecotoolsPrecondition;
         }
-        PlacementTarget target = plan.placementTargets.get(0);
-        String targetError = controlledFfPlacementTargetError(
-            design,
-            sourceCell,
-            target,
-            actionParams,
-            recoveredOriginalSinks,
-            plan
-        );
-        if (targetError != null) {
-            return targetError;
-        }
-        String boundaryError = controlledFfBoundaryPreconditionError(
-            design,
-            sourceCell,
-            sourceNet,
-            target
-        );
-        if (boundaryError != null) {
-            if (controlledFfSpeculativeLocalDAllowed(plan, boundaryError)) {
-                return null;
+        for (int index = 0; index < plan.selectedReplicaCount; index++) {
+            PlacementTarget target = plan.placementTargets.get(index);
+            String groupId = "replica_" + index;
+            List<String> replicaSinkPins = plan.sinkPinsForGroup(groupId);
+            String targetError = controlledFfPlacementTargetError(
+                design,
+                sourceCell,
+                target,
+                actionParams,
+                recoveredOriginalSinks,
+                replicaSinkPins
+            );
+            if (targetError != null) {
+                return targetError;
             }
-            return boundaryError;
+            String boundaryError = controlledFfBoundaryPreconditionError(
+                design,
+                sourceCell,
+                sourceNet,
+                target
+            );
+            if (boundaryError != null) {
+                if (controlledFfSpeculativeLocalDAllowed(plan, boundaryError)) {
+                    continue;
+                }
+                return boundaryError;
+            }
         }
         return null;
     }
@@ -4425,29 +4540,32 @@ public final class EditService {
         RecoveredSinkSet recoveredOriginalSinks,
         SourceSafetyEvidence sourceSafety
     ) {
-        PlacementTarget target = plan.placementTargets.get(0);
         String evidenceError = null;
-        Cell replicaCell = null;
-        Net replicaNet = null;
         List<String> replicaCells = new ArrayList<>();
         List<String> replicaNets = new ArrayList<>();
-        try {
-            replicaCell = design.createAndPlaceCell(
-                sourceEdifParentCell(sourceCell),
-                uniqueCellName(design, sourceCell.getName() + "_controlled_clone"),
-                Unisim.valueOf(sourceCell.getType()),
-                target.resolveSite(design),
-                target.resolveBel(design)
-            );
-            replicaCell.addProperty("INIT", ffInitValue(sourceCell));
-            replicaCells.add(replicaCell.getName());
-        } catch (RuntimeException exc) {
-            evidenceError = firstEvidenceError(
-                evidenceError,
-                "controlled FF replica creation failed: " + exc.getMessage()
-            );
-        }
-        if (replicaCell != null) {
+        for (int index = 0; index < plan.selectedReplicaCount; index++) {
+            PlacementTarget target = plan.placementTargets.get(index);
+            Cell replicaCell = null;
+            Net replicaNet = null;
+            try {
+                replicaCell = design.createAndPlaceCell(
+                    sourceEdifParentCell(sourceCell),
+                    uniqueCellName(design, sourceCell.getName() + "_controlled_clone_" + index),
+                    Unisim.valueOf(sourceCell.getType()),
+                    target.resolveSite(design),
+                    target.resolveBel(design)
+                );
+                replicaCell.addProperty("INIT", ffInitValue(sourceCell));
+                replicaCells.add(replicaCell.getName());
+            } catch (RuntimeException exc) {
+                evidenceError = firstEvidenceError(
+                    evidenceError,
+                    "controlled FF replica creation failed: " + exc.getMessage()
+                );
+            }
+            if (replicaCell == null) {
+                continue;
+            }
             for (String pinName : controlledFfBoundaryPins(sourceCell)) {
                 Net boundaryNet = boundaryNetForFfPin(design, sourceCell, pinName);
                 if (boundaryNet == null) {
@@ -4510,18 +4628,21 @@ public final class EditService {
                     "controlled FF Q net creation/connect failed: " + exc.getMessage()
                 );
             }
-        }
-        if (replicaCell != null && replicaNet != null) {
-            try {
-                moveSinkGroupToNet(design, plan.sinkGroups, "replica_0", replicaNet.getName());
-            } catch (RuntimeException exc) {
-                evidenceError = firstEvidenceError(
-                    evidenceError,
-                    "controlled FF selected-sink reassignment failed: " + exc.getMessage()
-                );
+            if (replicaNet != null) {
+                try {
+                    moveSinkGroupToNet(
+                        design,
+                        plan.sinkGroups,
+                        "replica_" + index,
+                        replicaNet.getName()
+                    );
+                } catch (RuntimeException exc) {
+                    evidenceError = firstEvidenceError(
+                        evidenceError,
+                        "controlled FF selected-sink reassignment failed: " + exc.getMessage()
+                    );
+                }
             }
-        }
-        if (replicaCell != null) {
             String pinProofError = controlledFfPinMappingProofError(replicaCell, sourceCell);
             if (pinProofError != null) {
                 evidenceError = firstEvidenceError(evidenceError, pinProofError);
@@ -5987,6 +6108,28 @@ public final class EditService {
         Map<String, SinkSiteEvidence> sinkSiteEvidence,
         int maxTargets
     ) {
+        return findFlipFlopPlacementTargetsNearSinkCluster(
+            design,
+            sourceCell,
+            searchRadius,
+            onlyUseEmptySites,
+            sinkPins,
+            sinkSiteEvidence,
+            "replica_0",
+            maxTargets
+        );
+    }
+
+    private static List<PlacementTarget> findFlipFlopPlacementTargetsNearSinkCluster(
+        Design design,
+        Cell sourceCell,
+        int searchRadius,
+        boolean onlyUseEmptySites,
+        List<String> sinkPins,
+        Map<String, SinkSiteEvidence> sinkSiteEvidence,
+        String replicaId,
+        int maxTargets
+    ) {
         if (maxTargets <= 0) {
             return List.of();
         }
@@ -5999,7 +6142,7 @@ public final class EditService {
             targetRegion,
             centroid,
             onlyUseEmptySites,
-            "replica_0",
+            replicaId,
             maxTargets
         )) {
             addUniquePlacementTarget(targets, target, maxTargets);
@@ -6010,12 +6153,94 @@ public final class EditService {
                 sourceCell,
                 searchRadius,
                 onlyUseEmptySites,
-                "replica_0",
+                replicaId,
                 Set.of()
             );
             addUniquePlacementTarget(targets, fallback, maxTargets);
         }
         return targets;
+    }
+
+    private static List<List<PlacementTarget>> findFlipFlopPlacementTargetAlternatives(
+        Design design,
+        Cell sourceCell,
+        ReplicationActionParams actionParams,
+        SinkPartitionPlan partition,
+        Map<String, SinkSiteEvidence> sinkSiteEvidence
+    ) {
+        int replicaCount = partition.replicaGroupPinSets.size();
+        if (replicaCount <= 0) {
+            return List.of();
+        }
+        int maxAlternatives = Math.max(
+            1,
+            Math.min(actionParams.maxCandidateObjects, actionParams.maxSinkGroups)
+        );
+        List<List<PlacementTarget>> targetsByReplica = new ArrayList<>();
+        for (int index = 0; index < replicaCount; index++) {
+            List<PlacementTarget> targets = findFlipFlopPlacementTargetsNearSinkCluster(
+                design,
+                sourceCell,
+                actionParams.placementSearchRadiusTiles,
+                actionParams.onlyUseEmptySites,
+                partition.replicaGroupPinSets.get(index),
+                sinkSiteEvidence,
+                "replica_" + index,
+                maxAlternatives
+            );
+            if (targets.isEmpty()) {
+                return List.of();
+            }
+            targetsByReplica.add(targets);
+        }
+        List<List<PlacementTarget>> alternatives = new ArrayList<>();
+        for (int option = 0; option < maxAlternatives; option++) {
+            List<PlacementTarget> selected = new ArrayList<>();
+            Set<String> usedPlacements = new LinkedHashSet<>();
+            boolean complete = true;
+            for (List<PlacementTarget> replicaTargets : targetsByReplica) {
+                PlacementTarget chosen = chooseUnusedPlacementTarget(
+                    replicaTargets,
+                    usedPlacements,
+                    option
+                );
+                if (chosen == null) {
+                    complete = false;
+                    break;
+                }
+                selected.add(chosen);
+                usedPlacements.add(chosen.placementKey());
+            }
+            if (complete && selected.size() == replicaCount) {
+                alternatives.add(selected);
+            }
+        }
+        return alternatives;
+    }
+
+    private static PlacementTarget chooseUnusedPlacementTarget(
+        List<PlacementTarget> targets,
+        Set<String> usedPlacements,
+        int preferredIndex
+    ) {
+        if (targets.isEmpty()) {
+            return null;
+        }
+        for (int offset = 0; offset < targets.size(); offset++) {
+            PlacementTarget candidate = targets.get((preferredIndex + offset) % targets.size());
+            if (!usedPlacements.contains(candidate.placementKey())) {
+                return candidate;
+            }
+        }
+        return null;
+    }
+
+    private static List<Map<String, Object>> placementTargetMaps(List<PlacementTarget> targets) {
+        List<Map<String, Object>> values = new ArrayList<>();
+        for (PlacementTarget target : targets) {
+            values.add(target.toMap());
+        }
+        return values;
     }
 
     private static PlacementTarget findCompatiblePlacementTargetByRegion(
@@ -6153,11 +6378,14 @@ public final class EditService {
         CriticalNetEvidence evidence,
         RecoveredSinkSet recovered,
         SinkPartitionPlan partition,
-        PlacementTarget target,
+        List<PlacementTarget> targets,
         ControlledFfPlanAssessment assessment
     ) {
         SitePoint sourcePoint = SitePoint.fromCell(sourceCell);
-        SitePoint targetPoint = SitePoint.fromTarget(design, target);
+        List<SitePoint> targetPoints = new ArrayList<>();
+        for (PlacementTarget target : targets) {
+            targetPoints.add(SitePoint.fromTarget(design, target));
+        }
         SitePoint criticalSinkPoint = SitePoint.fromEvidence(
             recovered.sinkSiteEvidence.get(partition.criticalSinkPin)
         );
@@ -6182,19 +6410,20 @@ public final class EditService {
         );
         double routeReduction = predictedRouteReduction(
             sourcePoint,
-            targetPoint,
+            targetPoints,
             partition,
             recovered.sinkSiteEvidence
         );
         double criticalSinkBenefit = predictedCriticalSinkBenefit(
             sourcePoint,
-            targetPoint,
+            targetPoints,
+            partition,
             criticalSinkPoint
         );
         double placementQuality = placementTargetQuality(
             design,
-            target,
-            partition.replicaGroupPins,
+            targets,
+            partition,
             recovered.sinkSiteEvidence,
             replicaCentroid,
             span
@@ -6214,11 +6443,13 @@ public final class EditService {
         components.put("control_sink_safety", roundedScore(controlSafety));
         components.put("source_fanout", sourceNet.getFanOut());
         components.put("logical_sink_count", recovered.logicalPins.size());
+        components.put("selected_replica_count", targets.size());
         if (recovered.logicalPins.size() > actionParams.maxCandidateSinks) {
             components.put("large_fanout_mode", "bounded_full_partition_proof");
             components.put("large_fanout_full_sink_count", recovered.logicalPins.size());
             components.put("large_fanout_full_sink_proof_cap", largeFanoutFullSinkProofCap(actionParams));
             components.put("large_fanout_moved_sink_count", partition.replicaGroupPins.size());
+            components.put("large_fanout_max_replica_group_sink_count", partition.maxReplicaGroupSize());
         }
         components.put("grouped_sink_proof_count", recovered.groupedSinkProofs.size());
         if (!recovered.groupedSinkProofs.isEmpty()) {
@@ -6227,7 +6458,12 @@ public final class EditService {
         components.put("original_group_sink_count", partition.originalGroupPins.size());
         components.put("replica_group_sink_count", partition.replicaGroupPins.size());
         components.put("critical_sink_pin", evidence.sinkPinName);
-        components.put("target_clock_region", targetClockRegion(design, target));
+        if (!targets.isEmpty()) {
+            components.put("target_site", targets.get(0).site);
+            components.put("target_bel", targets.get(0).bel);
+            components.put("target_clock_region", targetClockRegion(design, targets.get(0)));
+        }
+        components.put("placement_targets", placementTargetMaps(targets));
         components.put(
             "replica_sink_clock_region",
             dominantClockRegion(partition.replicaGroupPins, recovered.sinkSiteEvidence)
@@ -6265,16 +6501,30 @@ public final class EditService {
 
     private static double predictedRouteReduction(
         SitePoint sourcePoint,
-        SitePoint targetPoint,
+        List<SitePoint> targetPoints,
         SinkPartitionPlan partition,
         Map<String, SinkSiteEvidence> sinkSiteEvidence
     ) {
-        if (!sourcePoint.hasValue() || !targetPoint.hasValue()) {
+        if (!sourcePoint.hasValue() || targetPoints.isEmpty()) {
             return 0.0;
         }
         double before = meanDistance(sourcePoint, partition.originalSinkPins, sinkSiteEvidence);
         double afterOriginal = totalDistance(sourcePoint, partition.originalGroupPins, sinkSiteEvidence);
-        double afterReplica = totalDistance(targetPoint, partition.replicaGroupPins, sinkSiteEvidence);
+        double afterReplica = 0.0;
+        for (int index = 0; index < partition.replicaGroupPinSets.size(); index++) {
+            if (index >= targetPoints.size()) {
+                return 0.0;
+            }
+            SitePoint targetPoint = targetPoints.get(index);
+            if (!targetPoint.hasValue()) {
+                return 0.0;
+            }
+            afterReplica += totalDistance(
+                targetPoint,
+                partition.replicaGroupPinSets.get(index),
+                sinkSiteEvidence
+            );
+        }
         double after = (afterOriginal + afterReplica)
             / (double) Math.max(1, partition.originalSinkPins.size());
         if (before <= 0.0) {
@@ -6285,10 +6535,22 @@ public final class EditService {
 
     private static double predictedCriticalSinkBenefit(
         SitePoint sourcePoint,
-        SitePoint targetPoint,
+        List<SitePoint> targetPoints,
+        SinkPartitionPlan partition,
         SitePoint criticalSinkPoint
     ) {
-        if (!sourcePoint.hasValue() || !targetPoint.hasValue() || !criticalSinkPoint.hasValue()) {
+        if (!sourcePoint.hasValue() || targetPoints.isEmpty() || !criticalSinkPoint.hasValue()) {
+            return 0.0;
+        }
+        SitePoint targetPoint = null;
+        for (int index = 0; index < partition.replicaGroupPinSets.size(); index++) {
+            if (partition.replicaGroupPinSets.get(index).contains(partition.criticalSinkPin)
+                && index < targetPoints.size()) {
+                targetPoint = targetPoints.get(index);
+                break;
+            }
+        }
+        if (targetPoint == null || !targetPoint.hasValue()) {
             return 0.0;
         }
         double before = sourcePoint.distanceTo(criticalSinkPoint);
@@ -6299,6 +6561,41 @@ public final class EditService {
     }
 
     private static double placementTargetQuality(
+        Design design,
+        List<PlacementTarget> targets,
+        SinkPartitionPlan partition,
+        Map<String, SinkSiteEvidence> sinkSiteEvidence,
+        SiteCentroid replicaCentroid,
+        double span
+    ) {
+        if (targets == null || targets.isEmpty()) {
+            return 0.0;
+        }
+        double weightedScore = 0.0;
+        int weightedCount = 0;
+        for (int index = 0; index < targets.size(); index++) {
+            List<String> pins = index < partition.replicaGroupPinSets.size()
+                ? partition.replicaGroupPinSets.get(index)
+                : partition.replicaGroupPins;
+            SiteCentroid centroid = centroidPoint(pins, sinkSiteEvidence);
+            int pinCount = Math.max(1, pins.size());
+            if (index < targets.size()) {
+                double score = singlePlacementTargetQuality(
+                    design,
+                    targets.get(index),
+                    pins,
+                    sinkSiteEvidence,
+                    centroid,
+                    span
+                );
+                weightedScore += score * pinCount;
+                weightedCount += pinCount;
+            }
+        }
+        return weightedCount <= 0 ? 0.0 : bounded(weightedScore / (double) weightedCount);
+    }
+
+    private static double singlePlacementTargetQuality(
         Design design,
         PlacementTarget target,
         List<String> replicaPins,
@@ -7425,6 +7722,15 @@ public final class EditService {
             return null;
         }
 
+        private List<String> sinkPinsForGroup(String groupId) {
+            for (SinkGroup group : sinkGroups) {
+                if (group.groupId.equals(groupId)) {
+                    return group.sinkPins;
+                }
+            }
+            return List.of();
+        }
+
         private List<String> reasonTags() {
             return reasonTags.isEmpty()
                 ? List.of("rw_source_identity_revalidated")
@@ -7604,6 +7910,7 @@ public final class EditService {
         private final List<String> originalSinkPins;
         private final List<String> originalGroupPins;
         private final List<String> replicaGroupPins;
+        private final List<List<String>> replicaGroupPinSets;
         private final Map<String, SinkSiteEvidence> sinkSiteEvidence;
         private final String criticalSinkPin;
         private final String clusterPolicy;
@@ -7611,14 +7918,15 @@ public final class EditService {
         private SinkPartitionPlan(
             List<String> originalSinkPins,
             List<String> originalGroupPins,
-            List<String> replicaGroupPins,
+            List<List<String>> replicaGroupPinSets,
             Map<String, SinkSiteEvidence> sinkSiteEvidence,
             String criticalSinkPin,
             String clusterPolicy
         ) {
             this.originalSinkPins = originalSinkPins;
             this.originalGroupPins = originalGroupPins;
-            this.replicaGroupPins = replicaGroupPins;
+            this.replicaGroupPinSets = copyReplicaGroupPinSets(replicaGroupPinSets);
+            this.replicaGroupPins = flattenReplicaGroupPinSets(this.replicaGroupPinSets);
             this.sinkSiteEvidence = new LinkedHashMap<>(sinkSiteEvidence);
             this.criticalSinkPin = criticalSinkPin;
             this.clusterPolicy = clusterPolicy;
@@ -7666,7 +7974,7 @@ public final class EditService {
             return new SinkPartitionPlan(
                 all,
                 original,
-                replica,
+                List.of(replica),
                 recovered.sinkSiteEvidence,
                 selected,
                 clusterPolicy
@@ -7677,17 +7985,49 @@ public final class EditService {
             RecoveredSinkSet recovered,
             String requestedCriticalSinkPin,
             String clusterPolicy,
+            int maxReplicaCount,
             int maxPartitions
+        ) {
+            return ffCandidatePartitions(
+                recovered,
+                requestedCriticalSinkPin,
+                clusterPolicy,
+                maxReplicaCount,
+                maxPartitions,
+                null
+            );
+        }
+
+        private static List<SinkPartitionPlan> ffCandidatePartitions(
+            RecoveredSinkSet recovered,
+            String requestedCriticalSinkPin,
+            String clusterPolicy,
+            int maxReplicaCount,
+            int maxPartitions,
+            Cell sourceCell
         ) {
             if (maxPartitions <= 0) {
                 return List.of();
             }
+            int replicaLimit = Math.max(1, maxReplicaCount);
             List<SinkPartitionPlan> candidates = new ArrayList<>();
             addUniquePartition(
                 candidates,
                 timingRegionBalanced(recovered, requestedCriticalSinkPin, clusterPolicy),
                 maxPartitions
             );
+            for (SinkPartitionPlan regionPartition : clockRegionReplicaPartitions(
+                recovered,
+                requestedCriticalSinkPin,
+                clusterPolicy,
+                replicaLimit,
+                sourceCell
+            )) {
+                addUniquePartition(candidates, regionPartition, maxPartitions);
+                if (candidates.size() >= maxPartitions) {
+                    return candidates;
+                }
+            }
             List<String> all = uniqueStrings(recovered.logicalPins);
             if (all.size() < 2 || candidates.size() >= maxPartitions) {
                 return candidates;
@@ -7708,12 +8048,15 @@ public final class EditService {
                 int distanceCompare = Double.compare(leftDistance, rightDistance);
                 return distanceCompare != 0 ? distanceCompare : left.compareTo(right);
             });
-            int[] desiredReplicaSizes = new int[] {1, 2, 4, 8};
-            for (int desiredSize : desiredReplicaSizes) {
+            int maxNearestReplicaSize = Math.min(
+                all.size() - 1,
+                Math.max(1, recovered.logicalPins.size() / Math.max(1, replicaLimit))
+            );
+            for (int desiredSize = 1; desiredSize <= maxNearestReplicaSize; desiredSize++) {
                 if (candidates.size() >= maxPartitions) {
                     break;
                 }
-                int replicaSize = Math.min(desiredSize, all.size() - 1);
+                int replicaSize = desiredSize;
                 if (replicaSize < 1) {
                     continue;
                 }
@@ -7739,7 +8082,7 @@ public final class EditService {
                     new SinkPartitionPlan(
                         all,
                         original,
-                        replica,
+                        List.of(replica),
                         recovered.sinkSiteEvidence,
                         selected,
                         clusterPolicy
@@ -7748,6 +8091,132 @@ public final class EditService {
                 );
             }
             return candidates;
+        }
+
+        private static List<SinkPartitionPlan> clockRegionReplicaPartitions(
+            RecoveredSinkSet recovered,
+            String requestedCriticalSinkPin,
+            String clusterPolicy,
+            int maxReplicaCount,
+            Cell sourceCell
+        ) {
+            List<String> all = uniqueStrings(recovered.logicalPins);
+            if (all.size() < 2 || maxReplicaCount <= 0) {
+                return List.of();
+            }
+            Map<String, List<String>> pinsByRegion = new LinkedHashMap<>();
+            for (String pin : all) {
+                SinkSiteEvidence evidence = recovered.sinkSiteEvidence.get(pin);
+                String key = sinkClusterKey(evidence);
+                pinsByRegion.computeIfAbsent(key, ignored -> new ArrayList<>()).add(pin);
+            }
+            if (pinsByRegion.size() < 2) {
+                return List.of();
+            }
+            SitePoint sourcePoint = SitePoint.fromCell(sourceCell);
+            String originalKey = closestClusterKeyToSource(pinsByRegion, recovered, sourcePoint);
+            String selected = all.contains(requestedCriticalSinkPin)
+                ? requestedCriticalSinkPin
+                : all.get(all.size() - 1);
+            List<Map.Entry<String, List<String>>> replicaEntries = new ArrayList<>();
+            for (Map.Entry<String, List<String>> entry : pinsByRegion.entrySet()) {
+                if (!entry.getKey().equals(originalKey)) {
+                    replicaEntries.add(entry);
+                }
+            }
+            replicaEntries.sort((left, right) -> {
+                boolean leftCritical = left.getValue().contains(selected);
+                boolean rightCritical = right.getValue().contains(selected);
+                if (leftCritical != rightCritical) {
+                    return leftCritical ? -1 : 1;
+                }
+                double leftDistance = clusterDistanceFromSource(left.getValue(), recovered, sourcePoint);
+                double rightDistance = clusterDistanceFromSource(right.getValue(), recovered, sourcePoint);
+                int distanceCompare = Double.compare(rightDistance, leftDistance);
+                if (distanceCompare != 0) {
+                    return distanceCompare;
+                }
+                int sizeCompare = Integer.compare(right.getValue().size(), left.getValue().size());
+                return sizeCompare != 0 ? sizeCompare : left.getKey().compareTo(right.getKey());
+            });
+            List<SinkPartitionPlan> partitions = new ArrayList<>();
+            int replicaLimit = Math.min(maxReplicaCount, replicaEntries.size());
+            for (int replicaCount = 1; replicaCount <= replicaLimit; replicaCount++) {
+                List<List<String>> replicaGroups = new ArrayList<>();
+                Set<String> moved = new LinkedHashSet<>();
+                for (int index = 0; index < replicaCount; index++) {
+                    List<String> group = uniqueStrings(replicaEntries.get(index).getValue());
+                    replicaGroups.add(group);
+                    moved.addAll(group);
+                }
+                List<String> original = new ArrayList<>();
+                for (String pin : all) {
+                    if (!moved.contains(pin)) {
+                        original.add(pin);
+                    }
+                }
+                if (original.isEmpty() || replicaGroups.isEmpty()) {
+                    continue;
+                }
+                partitions.add(new SinkPartitionPlan(
+                    all,
+                    original,
+                    replicaGroups,
+                    recovered.sinkSiteEvidence,
+                    selected,
+                    clusterPolicy
+                ));
+            }
+            return partitions;
+        }
+
+        private static String sinkClusterKey(SinkSiteEvidence evidence) {
+            if (evidence == null) {
+                return "unknown";
+            }
+            if (evidence.clockRegion != null && !evidence.clockRegion.isEmpty()) {
+                return "clock_region:" + evidence.clockRegion;
+            }
+            if (evidence.siteName != null && !evidence.siteName.isEmpty()) {
+                return "site:" + evidence.siteName;
+            }
+            return "unknown";
+        }
+
+        private static String closestClusterKeyToSource(
+            Map<String, List<String>> pinsByRegion,
+            RecoveredSinkSet recovered,
+            SitePoint sourcePoint
+        ) {
+            String bestKey = "";
+            double bestDistance = Double.POSITIVE_INFINITY;
+            int bestSize = -1;
+            for (Map.Entry<String, List<String>> entry : pinsByRegion.entrySet()) {
+                double distance = clusterDistanceFromSource(entry.getValue(), recovered, sourcePoint);
+                int size = entry.getValue().size();
+                if (distance < bestDistance
+                    || (distance == bestDistance && size > bestSize)
+                    || bestKey.isEmpty()) {
+                    bestKey = entry.getKey();
+                    bestDistance = distance;
+                    bestSize = size;
+                }
+            }
+            return bestKey;
+        }
+
+        private static double clusterDistanceFromSource(
+            List<String> pins,
+            RecoveredSinkSet recovered,
+            SitePoint sourcePoint
+        ) {
+            if (!sourcePoint.hasValue()) {
+                return 0.0;
+            }
+            SiteCentroid centroid = centroidPoint(pins, recovered.sinkSiteEvidence);
+            return centroid.hasValue()
+                ? sourcePoint.distanceTo(centroid.x, centroid.y)
+                : 0.0;
         }
 
         private static double sinkDistanceFrom(
@@ -7780,23 +8249,84 @@ public final class EditService {
         }
 
         private String partitionKey() {
-            return String.join("|", originalGroupPins)
-                + ";"
-                + String.join("|", replicaGroupPins);
+            List<String> groups = new ArrayList<>();
+            groups.add("original=" + String.join("|", originalGroupPins));
+            for (int index = 0; index < replicaGroupPinSets.size(); index++) {
+                groups.add("replica_" + index + "=" + String.join("|", replicaGroupPinSets.get(index)));
+            }
+            return String.join(";", groups);
         }
 
         private List<Map<String, Object>> sinkClusters() {
             List<Map<String, Object>> clusters = new ArrayList<>();
             clusters.add(sinkCluster("original", originalGroupPins));
-            clusters.add(sinkCluster("replica_0", replicaGroupPins));
+            for (int index = 0; index < replicaGroupPinSets.size(); index++) {
+                clusters.add(sinkCluster("replica_" + index, replicaGroupPinSets.get(index)));
+            }
             return clusters;
         }
 
         private Map<String, List<String>> sinkPartitionMap() {
             Map<String, List<String>> partition = new LinkedHashMap<>();
             partition.put("original", originalGroupPins);
-            partition.put("replica_0", replicaGroupPins);
+            for (int index = 0; index < replicaGroupPinSets.size(); index++) {
+                partition.put("replica_" + index, replicaGroupPinSets.get(index));
+            }
             return partition;
+        }
+
+        private SinkPartitionPlan singleReplicaView(int replicaIndex) {
+            List<String> group = replicaIndex >= 0 && replicaIndex < replicaGroupPinSets.size()
+                ? replicaGroupPinSets.get(replicaIndex)
+                : List.of();
+            List<String> original = new ArrayList<>();
+            for (String pin : originalSinkPins) {
+                if (!group.contains(pin)) {
+                    original.add(pin);
+                }
+            }
+            return new SinkPartitionPlan(
+                originalSinkPins,
+                original,
+                List.of(group),
+                sinkSiteEvidence,
+                criticalSinkPin,
+                clusterPolicy
+            );
+        }
+
+        private int maxReplicaGroupSize() {
+            int max = 0;
+            for (List<String> group : replicaGroupPinSets) {
+                max = Math.max(max, group.size());
+            }
+            return max;
+        }
+
+        private static List<List<String>> copyReplicaGroupPinSets(
+            List<List<String>> groups
+        ) {
+            List<List<String>> copy = new ArrayList<>();
+            if (groups == null) {
+                return copy;
+            }
+            for (List<String> group : groups) {
+                List<String> unique = uniqueStrings(group);
+                if (!unique.isEmpty()) {
+                    copy.add(unique);
+                }
+            }
+            return copy;
+        }
+
+        private static List<String> flattenReplicaGroupPinSets(
+            List<List<String>> groups
+        ) {
+            List<String> pins = new ArrayList<>();
+            for (List<String> group : groups) {
+                pins.addAll(group);
+            }
+            return uniqueStrings(pins);
         }
 
         private Map<String, Object> sinkCluster(String groupId, List<String> pins) {
@@ -7917,7 +8447,7 @@ public final class EditService {
         private final String sourceNetName;
         private final String driverPin;
         private final SinkPartitionPlan partition;
-        private final PlacementTarget placementTarget;
+        private final List<PlacementTarget> placementTargets;
         private final FfCandidateScore score;
         private final boolean fallbackBaselineOnly;
 
@@ -7926,7 +8456,7 @@ public final class EditService {
             String sourceNetName,
             String driverPin,
             SinkPartitionPlan partition,
-            PlacementTarget placementTarget,
+            List<PlacementTarget> placementTargets,
             FfCandidateScore score,
             boolean fallbackBaselineOnly
         ) {
@@ -7934,7 +8464,7 @@ public final class EditService {
             this.sourceNetName = sourceNetName;
             this.driverPin = driverPin;
             this.partition = partition;
-            this.placementTarget = placementTarget;
+            this.placementTargets = new ArrayList<>(placementTargets);
             this.score = score;
             this.fallbackBaselineOnly = fallbackBaselineOnly;
         }
@@ -8007,9 +8537,9 @@ public final class EditService {
                 sourceCellName,
                 sourceNetName,
                 driverPin,
-                1,
+                placementTargets.size(),
                 partition,
-                List.of(placementTarget.toMap()),
+                placementTargetMaps(placementTargets),
                 Map.of(),
                 reasonTags,
                 metadata
@@ -8638,6 +9168,7 @@ public final class EditService {
         private int controlledFfCandidatesEvaluated = 0;
         private int controlledFfCandidatesAccepted = 0;
         private int controlledFfLoneCandidatesAccepted = 0;
+        private int controlledFfMultiCandidatesAccepted = 0;
         private int controlledFfSpeculativeCandidatesAccepted = 0;
         private int controlledFfCandidatesRejected = 0;
         private int controlledFfSinkPartitionsEvaluated = 0;
@@ -8727,6 +9258,8 @@ public final class EditService {
                 controlledFfSpeculativeCandidatesAccepted++;
             } else if ("controlled_lone_ff_clone_allowed".equals(decision)) {
                 controlledFfLoneCandidatesAccepted++;
+            } else if ("controlled_multi_ff_clone_allowed".equals(decision)) {
+                controlledFfMultiCandidatesAccepted++;
             }
         }
 
@@ -8843,6 +9376,10 @@ public final class EditService {
                 controlledFfLoneCandidatesAccepted
             );
             summary.put(
+                "accepted_controlled_multi_ff_clone_count",
+                controlledFfMultiCandidatesAccepted
+            );
+            summary.put(
                 "accepted_site_local_d_try_then_prove_count",
                 controlledFfSpeculativeCandidatesAccepted
             );
@@ -8910,6 +9447,10 @@ public final class EditService {
                 controlledFfLoneCandidatesAccepted
             );
             summary.put(
+                "applied_controlled_multi_ff_clone_count",
+                controlledFfMultiCandidatesAccepted
+            );
+            summary.put(
                 "fanout_optimization_fallback_status",
                 fanoutOptimizationFallbackCandidatesAccepted > 0 ? "planned_as_baseline" : "not_planned"
             );
@@ -8937,7 +9478,7 @@ public final class EditService {
                     return admissionText;
                 }
             }
-            return "controlled_lone_ff_clone_allowed";
+            return "controlled_ff_clone_allowed";
         }
 
         private void recordPlannerDecision(String decision) {
@@ -9812,7 +10353,9 @@ public final class EditService {
             copyPlannerScoreEvidence(proof, plan, "sink_group_balance");
             copyPlannerScoreEvidence(proof, plan, "data_boundary_route_cost");
             copyPlannerScoreEvidence(proof, plan, "control_boundary_route_cost");
+            copyPlannerScoreEvidence(proof, plan, "total_boundary_route_cost");
             copyPlannerScoreEvidence(proof, plan, "control_boundary_net_count");
+            copyPlannerScoreEvidence(proof, plan, "selected_replica_count");
             copyPlannerScoreEvidence(proof, plan, "replica_group_sink_count");
             copyPlannerScoreEvidence(proof, plan, "original_group_sink_count");
             copyPlannerScoreEvidence(proof, plan, "logical_sink_count");
@@ -9857,11 +10400,22 @@ public final class EditService {
                 return false;
             }
             int movedSinkCount = plannedMovedSinkCount(plan);
+            int maxMovedGroupSinkCount = maxPlannedMovedSinkGroupCount(plan);
             return !originalSinks.isEmpty()
                 && originalSinks.size() <= largeFanoutFullSinkProofCap(actionParams)
                 && movedSinkCount > 0
-                && movedSinkCount <= actionParams.maxCandidateSinks
+                && maxMovedGroupSinkCount <= actionParams.maxCandidateSinks
                 && originalSinks.size() > movedSinkCount;
+        }
+
+        private int maxPlannedMovedSinkGroupCount(ReplicationApplyPlan plan) {
+            int max = 0;
+            for (SinkGroup group : plan.sinkGroups) {
+                if (!"original".equals(group.groupId)) {
+                    max = Math.max(max, group.sinkPins.size());
+                }
+            }
+            return max;
         }
 
         private Map<String, Object> postApplyTopologyProof(ReplicationApplyPlan plan) {

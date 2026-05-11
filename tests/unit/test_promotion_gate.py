@@ -202,6 +202,50 @@ class PromotionGateTests(unittest.TestCase):
         )
         self.assertIsNone(gate_result.equivalence_result)
 
+    def test_no_gain_diagnoses_large_fanout_noncritical_split(self) -> None:
+        scratch = self.manager.create_scratch(33)
+        certificate = WORK / "ff_replication_large_fanout_noncritical_certificate.json"
+        certificate.write_text(
+            json.dumps(
+                {
+                    "replication_type": "ff_driver_fanout_replication_v1",
+                    "worker_evidence": {
+                        "proof_stages": {
+                            "pre_apply_admission": {
+                                "ff_source_classification": "data_ff_driver",
+                                "data_boundary_classification": "ordinary_routed_inter_site_net",
+                                "large_fanout_mode": "bounded_full_partition_proof",
+                                "large_fanout_full_sink_count": 174,
+                                "large_fanout_moved_sink_count": 18,
+                                "critical_sink_driver_distance_reduction": 0.0,
+                                "full_topology_score": 0.17,
+                                "data_boundary_route_cost": 1.0,
+                                "control_boundary_route_cost": 0.99,
+                            }
+                        }
+                    },
+                }
+            ),
+            encoding="utf-8",
+        )
+        session = FakePromotionSession(
+            fast_gate=_fast_gate(),
+            contest_after=_metrics(wns=-0.25, fmax=235.294118),
+        )
+
+        gate_result = run_promotion_gate(
+            request=self._request(scratch.path, certificate_path=certificate),
+            vivado_session=session,
+            checkpoint_manager=self.manager,
+            rw_worker=FakeRwWorker(),
+        )
+
+        self.assertEqual(
+            gate_result.candidate_result.rejection_reason,
+            "selected_sinks_not_timing_relevant_after_repair",
+        )
+        self.assertIsNone(gate_result.equivalence_result)
+
     def test_logical_hash_mismatch_blocks_promotion_even_with_gain(self) -> None:
         scratch = self.manager.create_scratch(3)
         scratch.path.write_text("candidate", encoding="utf-8")
