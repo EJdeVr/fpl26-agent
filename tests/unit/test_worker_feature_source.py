@@ -542,6 +542,45 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertNotIn('source.put("is_broad_control", false)', source_object_source)
         self.assertIn('source.put("is_broad_control", changes.sourceIsBroadControl)', source_object_source)
 
+    def test_ff_driver_fanout_uses_split_count_and_partial_router_repair(self) -> None:
+        edit_source = (
+            REPO_ROOT
+            / "java"
+            / "rw_worker"
+            / "src"
+            / "main"
+            / "java"
+            / "com"
+            / "fpl26"
+            / "rw"
+            / "EditService.java"
+        ).read_text(encoding="utf-8")
+
+        apply_source = function_body(edit_source, "public String clusteredReplicationApply")
+        precondition_source = function_body(
+            edit_source,
+            "private static String ffDriverFanoutPlanPreconditionError",
+        )
+        route_repair_source = function_body(
+            edit_source,
+            "private static RwRouteRepairEvidence repairFanoutUnroutedPinsWithRwRoute",
+        )
+
+        self.assertIn("Math.max(2, plan.selectedReplicaCount + 1)", apply_source)
+        self.assertIn("actionParams.onlyUseEmptySites", apply_source)
+        self.assertLess(
+            apply_source.index("FanOutOptimization.cutFanOutOfRoutedNet"),
+            apply_source.index("repairFanoutUnroutedPinsWithRwRoute"),
+        )
+        self.assertIn("rapidwright_route_repair", apply_source)
+        self.assertIn("PartialRouter.preprocess(design)", route_repair_source)
+        self.assertIn("PartialRouter.getUnroutedPins(design)", route_repair_source)
+        self.assertIn("PartialRouter.routeDesignPartialNonTimingDriven", route_repair_source)
+        self.assertIn("MIN_FF_DRIVER_FANOUT_FOR_REPLICATION", precondition_source)
+        self.assertIn("unsupportedReplicationPrimitiveReason(plan, sourceCell)", apply_source)
+        self.assertIn("unsafeReplicationSourceNet(sourceNet)", apply_source)
+        self.assertIn("siteEvidenceError", precondition_source)
+
     def test_clustered_replication_apply_proves_source_driver_pin_before_mutation(self) -> None:
         edit_source = (
             REPO_ROOT
