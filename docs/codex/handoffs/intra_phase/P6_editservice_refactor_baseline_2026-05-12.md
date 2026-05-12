@@ -1132,3 +1132,107 @@ Result: pass, `61 passed, 37 subtests passed`.
 Next extraction seam:
 
 - Move remaining clustered-replication dispatch/apply ownership into `ClusteredReplicationService` and route-localization ownership into `RouteLocalizationService`.
+
+## Seam 11 Update - EditService Facade Split
+
+Date: 2026-05-12.
+
+Scope completed:
+
+- Created `java/rw_worker/src/main/java/com/fpl26/rw/edit/ClusteredReplicationService.java`.
+- Created `java/rw_worker/src/main/java/com/fpl26/rw/edit/RouteLocalizationService.java`.
+- Replaced `EditService.java` with a thin facade that owns:
+  - `DcpStore store`
+  - `ClusteredReplicationService clusteredReplication`
+  - `RouteLocalizationService routeLocalization`
+  - `describeShell(...)`
+  - `clusteredReplicationPlan(...)`
+  - `clusteredReplicationApply(...)`
+  - `selectiveRerouteLocalizeUnroute(...)`
+- Moved clustered replication plan/apply orchestration into `ClusteredReplicationService`, including:
+  - action parameter validation
+  - candidate planning and plan JSON assembly
+  - common apply orchestration
+  - source safety and ECOTools topology preconditions
+  - FF/LUT/equivalent/short-cone tactic dispatch
+  - certificate and post-mutation evidence wiring
+  - fallback `FanOutOptimization` apply handling
+  - service-owned `ReplicationApplyPlan`, `ReplicationChangeSet`, `PlannerDiagnostics`, and related internal evidence carriers
+- Moved route-localization/selective-unroute ownership into `RouteLocalizationService`, including:
+  - `localizeUnroute(...)`
+  - branch resolution
+  - Vivado logical-pin to RapidWright `SitePinInst` mapping
+  - route signatures and selected-branch evidence
+  - broad control-scope checks used by route localization
+- Kept package-private compatibility wrappers in `EditService.java` for existing Java contract probes that still call `EditService.*ForTest(...)` helpers.
+
+Behavior intent:
+
+- Pure movement plus delegation/access/import adaptation only.
+- Public worker-facing `EditService` method names and signatures are unchanged.
+- JSON response shape is intended to remain unchanged.
+- `DcpStore` ownership and checkpoint loading/saving semantics are unchanged.
+- Top-level error handling remains in the delegated service methods with the facade preserving the public entrypoints.
+
+Verification:
+
+```powershell
+python -c "from pathlib import Path; from tests.integration.test_rw_worker_lifecycle import compile_worker; p=Path('tests/integration/work/editservice_facade_split/classes'); p.mkdir(parents=True, exist_ok=True); compile_worker(p); print('javac_compile_ok', p.resolve())"
+```
+
+Result: pass. The worker sources compile through the existing integration `javac` path with the installed RapidWright standalone jar.
+
+Requested Java command:
+
+```powershell
+.\gradlew -p java\rw_worker compileJava
+```
+
+Result: failed locally because this checkout still has no repo-root `gradlew`.
+
+Requested Python command:
+
+```powershell
+python -m pytest tests/unit/test_clustered_replication.py tests/unit/test_rw_worker_client.py tests/unit/test_recipe_certificates.py -q
+```
+
+Result: failed immediately because `tests/unit/test_recipe_certificates.py` does not exist in this checkout.
+
+Equivalent existing certificate test command:
+
+```powershell
+python -m pytest tests/unit/test_clustered_replication.py tests/unit/test_rw_worker_client.py tests/unit/test_replication_certificates.py -q
+```
+
+Result: pass, `91 passed, 53 subtests passed`.
+
+Benchmark verification:
+
+```powershell
+python tools/phase6/run_recipe_portfolio_benchmark.py --scenarios replicate.clustered.medium --clustered-replication-algorithm ff_driver_fanout_replication_v1 --filter ispd16_example2 --max-dcps 1
+```
+
+First attempt result: failed before opening a DCP because Vivado exited during startup with `ERROR: [Common 17-356] Failed to install all user apps` and `load_features` failure.
+
+Same command rerun outside the sandbox after escalation:
+
+- Run ID: `20260512T175909742541Z`.
+- Status: succeeded.
+- Candidate count: 1.
+- Promoted: 1.
+- Contest-clock Fmax delta: `+0.383732 MHz`.
+- Equivalence: PASS.
+- Route/hold/pulse fast gate: clean.
+- Elapsed: `703.304s`.
+
+Cleanup:
+
+- Removed failed in-sandbox startup run copy:
+  - `tools/phase6/outputs/20260512T175848239624Z/.../official_output.dcp`
+- Removed successful run scratch work directory:
+  - `tools/phase6/_work/20260512T175909742541Z`
+- Kept promoted ispd16 `official_output.dcp`/`.edf` under `tools/phase6/outputs/20260512T175909742541Z/...` as the positive benchmark evidence artifact.
+
+Next extraction seam:
+
+- Consider moving service-owned `ReplicationApplyPlan`/`ReplicationChangeSet` out of `ClusteredReplicationService` only if future tactic modules need direct shared access. The public facade split is complete.

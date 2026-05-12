@@ -1,0 +1,3548 @@
+package com.fpl26.rw.edit;
+
+import com.fpl26.rw.DcpStore;
+import com.fpl26.rw.JsonSupport;
+
+import com.fpl26.rw.edit.ReplicationModels.LogicalPin;
+import com.fpl26.rw.edit.ReplicationModels.PlacementTarget;
+import com.fpl26.rw.edit.ReplicationModels.RecoveredSinkSet;
+import com.fpl26.rw.edit.ReplicationModels.ReplicationActionParams;
+import com.fpl26.rw.edit.ReplicationModels.ReplicationValidationFailure;
+import com.fpl26.rw.edit.ReplicationModels.RwRouteRepairEvidence;
+import com.fpl26.rw.edit.ReplicationModels.SinkGroup;
+import com.fpl26.rw.edit.ReplicationModels.SinkSiteEvidence;
+import com.fpl26.rw.edit.ReplicationModels.TacticMutationResult;
+import com.fpl26.rw.edit.PostMutationEvidence;
+import com.fpl26.rw.edit.ReplicationCertificateBuilder;
+import com.fpl26.rw.edit.ReplicationContracts;
+import com.fpl26.rw.edit.equivalent.EquivalentDriverRewire;
+import com.fpl26.rw.edit.equivalent.EquivalentDriverRewire.EquivalentDriverCandidate;
+import com.fpl26.rw.edit.ff.FfControlledCloneApplier;
+import com.fpl26.rw.edit.ff.FfControlledCloneApplier.ControlledFfCloneResult;
+import com.fpl26.rw.edit.ff.FfDriverFanoutReplication;
+import com.fpl26.rw.edit.ff.FfDriverFanoutReplication.CriticalNetEvidenceView;
+import com.fpl26.rw.edit.ff.FfDriverFanoutReplication.FfReplicationPlanCandidate;
+import com.fpl26.rw.edit.ff.FfSinkPartitioner.SinkPartitionPlan;
+import com.fpl26.rw.edit.ff.FfSourceClassifier.FfSourceClassEvidence;
+import com.fpl26.rw.edit.shortcone.ShortConeModel;
+import com.fpl26.rw.edit.shortcone.ShortConeReplication;
+import com.xilinx.rapidwright.design.Cell;
+import com.xilinx.rapidwright.design.Design;
+import com.xilinx.rapidwright.design.Net;
+import com.xilinx.rapidwright.design.SiteInst;
+import com.xilinx.rapidwright.design.SitePinInst;
+import com.xilinx.rapidwright.device.Site;
+import com.xilinx.rapidwright.eco.ECOTools;
+import com.xilinx.rapidwright.eco.FanOutOptimization;
+import com.xilinx.rapidwright.edif.EDIFCell;
+import com.xilinx.rapidwright.edif.EDIFCellInst;
+import com.xilinx.rapidwright.edif.EDIFLibrary;
+
+import java.io.IOException;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+
+import static com.fpl26.rw.edit.EditErrors.error;
+import static com.fpl26.rw.edit.EditJson.intMapJson;
+import static com.fpl26.rw.edit.EditJson.jsonValue;
+import static com.fpl26.rw.edit.EditJson.optionalObjectMapField;
+import static com.fpl26.rw.edit.EditJson.optionalStringArrayField;
+import static com.fpl26.rw.edit.EditJson.stringArrayJson;
+import static com.fpl26.rw.edit.ReplicationContracts.expectedSourceObjectKind;
+import static com.fpl26.rw.edit.ReplicationContracts.replicationProofFailureReason;
+import static com.fpl26.rw.edit.ReplicationContracts.sourceToReplicaForReplicationType;
+import static com.fpl26.rw.edit.ReplicationContracts.usesEcotoolsTopologyEdit;
+import static com.fpl26.rw.edit.ReplicationContracts.workerMethodForReplicationType;
+import static com.fpl26.rw.edit.SinkRecovery.recoverSourceNetSinks;
+import static com.fpl26.rw.edit.SinkRecovery.safeSitePinFromLogicalPin;
+import static com.fpl26.rw.edit.SinkRecovery.sitePinFromPhysicalMapping;
+import static com.fpl26.rw.edit.PlacementSearch.centroidPoint;
+import static com.fpl26.rw.edit.PlacementSearch.findEmptyCompatiblePlacementTarget;
+import static com.fpl26.rw.edit.PlacementSearch.findEmptyFlipFlopPlacementTarget;
+import static com.fpl26.rw.edit.PlacementSearch.findEmptyLutPlacementTarget;
+import static com.fpl26.rw.edit.PlacementSearch.findEmptyLutPlacementTargetsForCone;
+import static com.fpl26.rw.edit.PlacementSearch.siteClockRegion;
+import static com.fpl26.rw.edit.NetSafety.clockLike;
+import static com.fpl26.rw.edit.NetSafety.controlLike;
+import static com.fpl26.rw.edit.NetSafety.routeFixed;
+import static com.fpl26.rw.edit.NetSafety.safeVivadoRepairNet;
+import static com.fpl26.rw.edit.NetSafety.staticLike;
+import static com.fpl26.rw.edit.NetSafety.unsafeReplicationSourceNet;
+import static com.fpl26.rw.edit.BoundaryEvidence.boundaryPin;
+import static com.fpl26.rw.edit.PostMutationEvidence.connectedNetNameStrict;
+import static com.fpl26.rw.edit.PostMutationEvidence.firstEvidenceError;
+import static com.fpl26.rw.edit.PostMutationEvidence.pinNetEvidence;
+import static com.fpl26.rw.edit.PostMutationEvidence.postMutationEvidence;
+import static com.fpl26.rw.edit.PostMutationEvidence.postMutationEvidenceForDrivers;
+import static com.fpl26.rw.edit.ReplicationCertificateBuilder.candidateIdentityMap;
+import static com.fpl26.rw.edit.ReplicationCertificateBuilder.prefixedSha256;
+import static com.fpl26.rw.edit.ReplicationCertificateBuilder.replicationCertificate;
+import static com.fpl26.rw.edit.ReplicationCertificateBuilder.replicationPlanDigest;
+import static com.fpl26.rw.edit.RouteRepair.repairFanoutUnroutedPinsWithRwRoute;
+import static com.fpl26.rw.edit.ff.FfBoundaryPlanner.controlledFfBoundaryPins;
+import static com.fpl26.rw.edit.ff.FfControlledCloneApplier.ffInitValue;
+import static com.fpl26.rw.edit.ff.FfDriverFanoutReplication.controlledFfCloneFallbackAllowed;
+import static com.fpl26.rw.edit.ff.FfDriverFanoutReplication.controlledFfPlacementTargetError;
+import static com.fpl26.rw.edit.ff.FfDriverFanoutReplication.ffDriverFanoutProofData;
+import static com.fpl26.rw.edit.ff.FfDriverFanoutReplication.isSupportedFlipFlop;
+import static com.fpl26.rw.edit.ff.FfReplicationScoring.controlledFfDecisionFromReason;
+import static com.fpl26.rw.edit.ff.FfReplicationScoring.largeFanoutFullSinkProofCap;
+import static com.fpl26.rw.edit.ff.FfSourceClassifier.ffSourceClassEvidence;
+import static com.fpl26.rw.edit.ff.FfSourceClassifier.isControlLogicalSinkPin;
+import static com.fpl26.rw.edit.ff.FfSourceClassifier.mergeFfSourceClassEvidence;
+import static com.fpl26.rw.edit.lut.LutCellReplication.isSupportedLutCell;
+
+public final class ClusteredReplicationService {
+    private static final String FF_DRIVER_FANOUT_REPLICATION = "ff_driver_fanout_replication_v1";
+    private static final String LUT_CELL_REPLICATION = "lut_cell_replication_v1";
+    private static final String EQUIVALENT_DRIVER_REWIRE = "equivalent_driver_rewire_v1";
+    private static final String SHORT_CONE_REPLICATION = "short_cone_replication_v1";
+    private static final String ECOTOOLS_TOPOLOGY_PRECONDITION_FAILED =
+        "ecotools_topology_precondition_failed";
+
+    private final DcpStore store;
+
+    public ClusteredReplicationService(DcpStore store) {
+        this.store = store;
+    }
+
+    public String plan(String paramsJson) {
+        String actionId = JsonSupport.requiredStringField(paramsJson, "action_id");
+        if (!isClusteredReplicationAction(actionId)) {
+            return error("unsupported_replication_action", "unsupported action_id: " + actionId);
+        }
+        String sourceIdentityJson = JsonSupport.requiredObjectField(
+            paramsJson,
+            "source_checkpoint_identity"
+        );
+        String actionParamsJson = JsonSupport.requiredObjectField(paramsJson, "action_params");
+        String criticalPathArray = JsonSupport.requiredArrayField(paramsJson, "contest_critical_paths");
+        List<String> criticalPathObjects = JsonSupport.objectArrayItems(criticalPathArray);
+        if (criticalPathObjects.isEmpty()) {
+            return error(
+                "empty_replication_timing_evidence",
+                "contest_critical_paths is empty"
+            );
+        }
+        List<String> suppressedScopeDigests = optionalStringArrayField(
+            paramsJson,
+            "suppressed_scope_digests"
+        );
+        List<String> allowedReplicationTypes;
+        try {
+            allowedReplicationTypes = JsonSupport.stringArrayField(
+                actionParamsJson,
+                "allowed_replication_types"
+            );
+            if (allowedReplicationTypes.isEmpty()) {
+                return error(
+                    "unsupported_replication_type",
+                    "allowed_replication_types is empty"
+                );
+            }
+            validateReplicationActionParams(actionParamsJson);
+        } catch (IllegalArgumentException exc) {
+            return error("invalid_replication_params", exc.getMessage());
+        }
+
+        CheckpointIdentityRequest sourceIdentity;
+        try {
+            sourceIdentity = CheckpointIdentityRequest.fromJson(sourceIdentityJson);
+        } catch (IllegalArgumentException exc) {
+            return error(
+                "rapidwright_checkpoint_identity_mismatch",
+                "invalid source_checkpoint_identity: " + exc.getMessage()
+            );
+        }
+        Design design;
+        try {
+            design = store.requireCurrentForIdentity(
+                sourceIdentity.path,
+                sourceIdentity.byteCount,
+                sourceIdentity.sha256
+            );
+        } catch (RuntimeException exc) {
+            return error("rapidwright_checkpoint_identity_mismatch", exc.getMessage());
+        }
+        PlannerDiagnostics plannerDiagnostics = new PlannerDiagnostics();
+        try {
+            String plan = planClusteredReplicationCandidate(
+                design,
+                actionId,
+                sourceIdentity,
+                actionParamsJson,
+                allowedReplicationTypes,
+                criticalPathObjects,
+                suppressedScopeDigests,
+                plannerDiagnostics
+            );
+            if (!plan.isEmpty()) {
+                return "\"status\":\"ok\",\"replication_plan\":" + plan;
+            }
+        } catch (IllegalArgumentException exc) {
+            return error("replication_planning_failed", exc.getMessage());
+        }
+        String finalRejectionReason = plannerDiagnostics.finalPlanningRejectionReason();
+        return error(
+            finalRejectionReason,
+            "no supported seam 5 FF/LUT/equivalent-driver/short-cone replication plan was found",
+            "\"planner_contract\":" + replicationPlannerContractJson(
+                actionId,
+                sourceIdentityJson,
+                allowedReplicationTypes,
+                criticalPathObjects.size(),
+                plannerDiagnostics
+            )
+                + ",\"candidate_object_pool_count\":"
+                + plannerDiagnostics.candidateObjectPoolCount
+                + ",\"generic_rejection_reason\":\"replication_planning_no_supported_replication_candidate\""
+                + ",\"candidate_summaries\":"
+                + jsonValue(plannerDiagnostics.candidateSummaries(), false)
+                + ",\"rejected_counts_by_reason\":"
+                + intMapJson(plannerDiagnostics.rejectedCounts)
+                + ",\"ff_search_summary\":"
+                + jsonValue(plannerDiagnostics.ffSearchSummary(0, 0), false)
+                + ",\"rejected_candidate_summaries\":"
+                + jsonValue(plannerDiagnostics.rejectedCandidateSummaries, false)
+        );
+    }
+
+    public String apply(String paramsJson) {
+        Path candidateDcp = Path.of(
+            JsonSupport.requiredStringField(paramsJson, "candidate_dcp_path")
+        ).toAbsolutePath().normalize();
+        String actionId = JsonSupport.requiredStringField(paramsJson, "action_id");
+        if (!isClusteredReplicationAction(actionId)) {
+            return error("unsupported_replication_action", "unsupported action_id: " + actionId);
+        }
+        String sourceIdentityJson = JsonSupport.requiredObjectField(
+            paramsJson,
+            "source_checkpoint_identity"
+        );
+        String actionParamsJson = JsonSupport.requiredObjectField(paramsJson, "action_params");
+        String planDigest = JsonSupport.requiredStringField(paramsJson, "plan_digest");
+        String planJson = JsonSupport.requiredObjectField(paramsJson, "replication_plan");
+        String candidateId = JsonSupport.optionalStringField(paramsJson, "candidate_id");
+        int iteration = JsonSupport.optionalIntField(paramsJson, "iteration", 0);
+        String presetRef = JsonSupport.optionalStringField(paramsJson, "preset_ref");
+        if (presetRef.isEmpty()) {
+            presetRef = actionId;
+        }
+        if (candidateId.isEmpty() || iteration <= 0) {
+            return error(
+                "replication_certificate_identity_required",
+                "clustered replication apply requires candidate_id and positive iteration"
+            );
+        }
+        ReplicationActionParams actionParams;
+        try {
+            validateReplicationActionParams(actionParamsJson);
+            actionParams = ReplicationActionParams.fromJson(actionParamsJson);
+        } catch (IllegalArgumentException exc) {
+            return error("invalid_replication_params", exc.getMessage());
+        }
+        if (!planDigest.startsWith("replication-plan-sha256:")) {
+            return error("invalid_replication_plan", "plan_digest must use replication-plan-sha256");
+        }
+        String embeddedPlanDigest = JsonSupport.optionalStringField(planJson, "plan_digest");
+        String recomputedPlanDigest;
+        try {
+            recomputedPlanDigest = replicationPlanDigest(planJson);
+        } catch (IllegalArgumentException exc) {
+            return error("invalid_replication_plan", exc.getMessage());
+        }
+        if (
+            !planDigest.equals(recomputedPlanDigest)
+                || (!embeddedPlanDigest.isEmpty()
+                    && !embeddedPlanDigest.equals(recomputedPlanDigest))
+        ) {
+            return error(
+                "replication_plan_digest_mismatch",
+                "plan_digest does not match the supplied replication_plan payload"
+            );
+        }
+        ReplicationApplyPlan plan;
+        try {
+            plan = ReplicationApplyPlan.fromJson(planJson);
+        } catch (IllegalArgumentException exc) {
+            return error("invalid_replication_plan", exc.getMessage());
+        }
+        if (
+            !plan.replicationType.equals(FF_DRIVER_FANOUT_REPLICATION)
+                && !plan.replicationType.equals(LUT_CELL_REPLICATION)
+                && !plan.replicationType.equals(EQUIVALENT_DRIVER_REWIRE)
+                && !plan.replicationType.equals(SHORT_CONE_REPLICATION)
+        ) {
+            return error(
+                "unsupported_replication_type",
+                "seam 5 apply supports FF-driver fanout, LUT clone, equivalent-driver rewire, and bounded short-cone clone only"
+            );
+        }
+        if (!actionParams.allowedReplicationTypes.contains(plan.replicationType)) {
+            return error(
+                "unsupported_replication_type",
+                "replication_type is not allowed by action_params"
+            );
+        }
+        if (plan.selectedReplicaCount > actionParams.maxReplicas) {
+            return error("replication_plan_over_cap", "selected_replica_count exceeds max_replicas");
+        }
+        if (plan.sinkGroups.size() > actionParams.maxSinkGroups) {
+            return error("replication_plan_over_cap", "selected sink groups exceed max_sink_groups");
+        }
+        CheckpointIdentityRequest sourceIdentity;
+        try {
+            sourceIdentity = CheckpointIdentityRequest.fromJson(sourceIdentityJson);
+        } catch (IllegalArgumentException exc) {
+            return error(
+                "rapidwright_checkpoint_identity_mismatch",
+                "invalid source_checkpoint_identity: " + exc.getMessage()
+            );
+        }
+        String contractError = plan.contractError(actionId, sourceIdentity, actionParams);
+        if (contractError != null) {
+            return error("replication_plan_contract_mismatch", contractError);
+        }
+        Design design;
+        try {
+            design = store.requireCurrentForIdentity(
+                sourceIdentity.path,
+                sourceIdentity.byteCount,
+                sourceIdentity.sha256
+            );
+        } catch (RuntimeException exc) {
+            return error("rapidwright_checkpoint_identity_mismatch", exc.getMessage());
+        }
+
+        Net sourceNet = design.getNet(plan.sourceNetName);
+        if (sourceNet == null) {
+            return error("unresolved_replication_source", "source net not found: " + plan.sourceNetName);
+        }
+        Cell sourceCell = design.getCell(plan.sourceCellName);
+        if (sourceCell == null) {
+            return error("unresolved_replication_source", "source cell not found: " + plan.sourceCellName);
+        }
+        if (!plan.sourceObjectKind.equals(expectedSourceObjectKind(plan.replicationType))) {
+            return error(
+                "unsupported_replication_driver",
+                "replication source_object_kind does not match replication_type"
+            );
+        }
+        String primitiveRejection = unsupportedReplicationPrimitiveReason(plan, sourceCell);
+        if (primitiveRejection != null) {
+            return error("unsupported_replication_driver", primitiveRejection);
+        }
+        String sourceDriverError = validateReplicationSourceDriver(
+            design,
+            sourceNet,
+            sourceCell,
+            plan
+        );
+        if (sourceDriverError != null) {
+            return error("replication_source_driver_mismatch", sourceDriverError);
+        }
+        if (unsafeReplicationSourceNet(sourceNet)) {
+            return error("unsupported_replication_driver", "unsafe source net rejected: " + sourceNet.getName());
+        }
+        RecoveredSinkSet recoveredOriginalSinks = recoverSourceNetSinks(
+            design,
+            sourceNet,
+            plan.sourceNetName
+        );
+        if (recoveredOriginalSinks.evidenceError != null) {
+            return error(
+                "replication_certificate_evidence_incomplete",
+                recoveredOriginalSinks.evidenceError
+            );
+        }
+        String partitionError = plan.partitionCoverageError(recoveredOriginalSinks.logicalPins);
+        if (partitionError != null) {
+            return error("invalid_replication_plan", partitionError);
+        }
+        SourceSafetyEvidence sourceSafety = sourceSafetyEvidence(
+            sourceNet,
+            recoveredOriginalSinks
+        );
+        if (sourceSafety.isBroadControl) {
+            return error("unsupported_replication_driver", sourceSafety.message);
+        }
+        if (plan.replicationType.equals(FF_DRIVER_FANOUT_REPLICATION)) {
+            FfSourceClassEvidence sourceClass = ffSourceClassEvidence(
+                sourceNet,
+                sourceCell,
+                recoveredOriginalSinks
+            );
+            if (!sourceClass.isDataDriver()) {
+                return error(
+                    "unsupported_replication_driver",
+                    sourceClass.message
+                );
+            }
+            mergeFfSourceClassEvidence(plan.plannerScoreComponents, sourceClass);
+        }
+        if (plan.replicationType.equals(FF_DRIVER_FANOUT_REPLICATION)) {
+            String ffPrecondition = FfDriverFanoutReplication.ffDriverFanoutPlanPreconditionError(
+                design,
+                sourceNet,
+                sourceCell,
+                recoveredOriginalSinks
+            );
+            if (ffPrecondition != null) {
+                return error("unsupported_replication_driver", ffPrecondition);
+            }
+        }
+        if (usesEcotoolsTopologyEdit(plan.replicationType)) {
+            String ecotoolsPrecondition = ecotoolsTopologyEditPrecondition(design);
+            if (ecotoolsPrecondition != null) {
+                return error(ECOTOOLS_TOPOLOGY_PRECONDITION_FAILED, ecotoolsPrecondition);
+            }
+        }
+
+        boolean mutationStarted = false;
+        RwRouteRepairEvidence rwRouteRepair = RwRouteRepairEvidence.notRun();
+        Map<String, Object> ffCloneMethodEvidence = Map.of(
+            "method",
+            "not_applicable",
+            "fallback_reason",
+            "non_ff_replication_type"
+        );
+        try {
+            mutationStarted = true;
+            ReplicationChangeSet changes;
+            if (plan.replicationType.equals(FF_DRIVER_FANOUT_REPLICATION)) {
+                String controlledClonePrecondition = controlledFfClonePreconditionError(
+                    design,
+                    sourceNet,
+                    sourceCell,
+                    plan,
+                    actionParams,
+                    recoveredOriginalSinks
+                );
+                if (controlledClonePrecondition == null) {
+                    changes = applyControlledFfCloneReplication(
+                        design,
+                        sourceNet,
+                        sourceCell,
+                        plan,
+                        actionParams,
+                        recoveredOriginalSinks,
+                        sourceSafety
+                    );
+                    rwRouteRepair = repairFanoutUnroutedPinsWithRwRoute(design);
+                    ffCloneMethodEvidence = Map.of(
+                        "method",
+                        "controlled_ff_clone_v1",
+                        "fallback_reason",
+                        ""
+                    );
+                } else if (!controlledFfCloneFallbackAllowed(controlledClonePrecondition)) {
+                    changes = ReplicationChangeSet.incompleteEvidence(
+                        design,
+                        plan,
+                        sourceSafety,
+                        controlledClonePrecondition
+                    );
+                    ffCloneMethodEvidence = Map.of(
+                        "method",
+                        "controlled_ff_clone_v1",
+                        "fallback_reason",
+                        controlledClonePrecondition,
+                        "fallback_suppressed",
+                        true
+                    );
+                } else {
+                    Set<String> beforeCells = cellNameSet(design);
+                    Set<String> beforeNets = netNameSet(design);
+                    int splitDriverCount = Math.max(2, plan.selectedReplicaCount + 1);
+                    FanOutOptimization.cutFanOutOfRoutedNet(
+                        design,
+                        sourceNet,
+                        splitDriverCount,
+                        actionParams.onlyUseEmptySites
+                    );
+                    rwRouteRepair = repairFanoutUnroutedPinsWithRwRoute(design);
+                    changes = ReplicationChangeSet.fromFanoutDesignDiff(
+                        design,
+                        beforeCells,
+                        beforeNets,
+                        plan,
+                        recoveredOriginalSinks,
+                        sourceSafety
+                    );
+                    ffCloneMethodEvidence = Map.of(
+                        "method",
+                        "fanout_optimization_cut_fanout_v1",
+                        "fallback_reason",
+                        controlledClonePrecondition
+                    );
+                }
+            } else if (plan.replicationType.equals(LUT_CELL_REPLICATION)) {
+                changes = applyLutCellReplication(
+                    design,
+                    sourceNet,
+                    sourceCell,
+                    plan,
+                    actionParams,
+                    recoveredOriginalSinks,
+                    sourceSafety
+                );
+            } else if (plan.replicationType.equals(EQUIVALENT_DRIVER_REWIRE)) {
+                changes = applyEquivalentDriverRewire(
+                    design,
+                    sourceNet,
+                    sourceCell,
+                    plan,
+                    recoveredOriginalSinks,
+                    sourceSafety
+                );
+            } else if (plan.replicationType.equals(SHORT_CONE_REPLICATION)) {
+                changes = applyShortConeReplication(
+                    design,
+                    sourceNet,
+                    sourceCell,
+                    plan,
+                    actionParams,
+                    recoveredOriginalSinks,
+                    sourceSafety
+                );
+            } else {
+                return error(
+                    "unsupported_replication_type",
+                    "replication primitive is not implemented in seam 5: " + plan.replicationType
+                );
+            }
+            ReplicationValidationFailure changeFailure = changes.validationFailure(
+                plan,
+                actionParams
+            );
+            if (changeFailure != null) {
+                String recovery = recoverSourceAfterReplicationFailure(sourceIdentity);
+                if (!recovery.isEmpty()) {
+                    return error(
+                        "rapidwright_recovery_failed",
+                        changeFailure.message + recovery
+                    );
+                }
+                return error(changeFailure.reason, changeFailure.message);
+            }
+            DcpStore.CheckpointState candidateState = store.writeCurrent(candidateDcp);
+            Map<String, Object> proofStages = changes.proofStages(
+                plan,
+                actionParams,
+                rwRouteRepair
+            );
+            Map<String, Object> certificate = replicationCertificate(
+                candidateId,
+                iteration,
+                actionId,
+                presetRef,
+                actionParams,
+                sourceIdentity.toMap(),
+                candidateState,
+                plan.replicationType,
+                plan.reasonTags(),
+                changes.selectedActualValues(plan),
+                plan.sourceObject(changes),
+                changes.originalSinks(),
+                changes.sinkPartition(),
+                changes.replicaMap(plan),
+                changes.preservedBoundaryPins(plan),
+                changes.changedObjects(),
+                changes.repairScope(actionParams.repairMode),
+                changes.workerMethod,
+                planDigest,
+                proofStages,
+                changes.variantProof()
+            );
+            return "\"status\":\"ok\""
+                + ",\"candidate_dcp_path\":\"" + JsonSupport.escape(candidateDcp.toString()) + "\""
+                + ",\"source_checkpoint_identity\":" + jsonValue(sourceIdentity.toMap(), false)
+                + ",\"candidate_checkpoint_identity\":" + jsonValue(candidateIdentityMap(candidateState), false)
+                + ",\"replication_plan\":" + planJson
+                + ",\"replication_certificate\":" + jsonValue(certificate, false)
+                + ",\"repair_scope\":" + jsonValue(changes.repairScope(actionParams.repairMode), false)
+                + ",\"changed_objects\":" + jsonValue(changes.changedObjects(), false)
+                + ",\"placement_intent_evidence\":" + jsonValue(changes.placementIntentEvidence(plan), false)
+                + ",\"ff_clone_method_evidence\":" + jsonValue(ffCloneMethodEvidence, false)
+                + ",\"proof_stage_evidence\":" + jsonValue(proofStages, false)
+                + ",\"rapidwright_route_repair\":" + jsonValue(rwRouteRepair.toMap(), false);
+        } catch (RuntimeException | IOException exc) {
+            String recovery = mutationStarted ? recoverSourceAfterReplicationFailure(sourceIdentity) : "";
+            String reason = recovery.isEmpty() ? "replication_apply_failed" : "rapidwright_recovery_failed";
+            return error(
+                reason,
+                "clustered replication apply failed: " + exc.getMessage() + recovery
+            );
+        }
+    }
+
+    private static boolean isClusteredReplicationAction(String actionId) {
+        return actionId.equals("replicate.clustered.small")
+            || actionId.equals("replicate.clustered.medium");
+    }
+
+    private static void validateReplicationActionParams(String actionParamsJson) {
+        if (JsonSupport.stringArrayField(actionParamsJson, "allowed_replication_types").isEmpty()) {
+            throw new IllegalArgumentException("allowed_replication_types must be non-empty");
+        }
+        for (String fieldName : List.of(
+            "max_candidate_objects",
+            "max_paths_scanned",
+            "max_candidate_sinks",
+            "max_sink_groups",
+            "max_replicas",
+            "max_cone_cells",
+            "max_cone_depth",
+            "max_changed_cells",
+            "max_changed_nets",
+            "placement_search_radius_tiles",
+            "timeout_sec"
+        )) {
+            int value = JsonSupport.requiredIntField(actionParamsJson, fieldName);
+            if (value <= 0) {
+                throw new IllegalArgumentException(fieldName + " must be positive");
+            }
+        }
+        JsonSupport.requiredStringField(actionParamsJson, "cluster_policy");
+        JsonSupport.requiredStringField(actionParamsJson, "repair_mode");
+    }
+
+    public static String replicationPlannerContractJson(
+        String actionId,
+        String sourceIdentityJson,
+        List<String> allowedReplicationTypes,
+        int timingPathCount
+    ) {
+        return replicationPlannerContractJson(
+            actionId,
+            sourceIdentityJson,
+            allowedReplicationTypes,
+            timingPathCount,
+            new PlannerDiagnostics()
+        );
+    }
+
+    static String replicationPlannerContractJson(
+        String actionId,
+        String sourceIdentityJson,
+        List<String> allowedReplicationTypes,
+        int timingPathCount,
+        PlannerDiagnostics diagnostics
+    ) {
+        return "{"
+            + "\"schema_version\":1"
+            + ",\"planner_algorithm\":\"clustered_replication_v1\""
+            + ",\"certificate_kind\":\"clustered_replication_v1\""
+            + ",\"action_id\":\"" + JsonSupport.escape(actionId) + "\""
+            + ",\"source_checkpoint_identity\":" + sourceIdentityJson
+            + ",\"timing_path_count\":" + timingPathCount
+            + ",\"replication_type_options\":" + stringArrayJson(allowedReplicationTypes)
+            + ",\"selected_object_fields\":" + stringArrayJson(List.of(
+                "source_object_kind",
+                "logical_name",
+                "source_cell",
+                "source_net",
+                "driver_pin",
+                "alternative_driver",
+                "alternative_net",
+                "alternative_driver_pin",
+                "cone_root",
+                "cone_cell_count",
+                "cone_depth",
+                "cone_cells",
+                "cone_nets",
+                "cone_boundary_inputs",
+                "cone_boundary_input_nets",
+                "cone_internal_connectivity"
+            ))
+            + ",\"sink_cluster_fields\":" + stringArrayJson(List.of(
+                "cluster_id",
+                "sink_pins",
+                "centroid",
+                "region",
+                "reason_tags"
+            ))
+            + ",\"placement_target_fields\":" + stringArrayJson(List.of(
+                "replica_id",
+                "source_cell",
+                "site",
+                "bel",
+                "reason_tags"
+            ))
+            + ",\"candidate_object_pool_count\":" + diagnostics.candidateObjectPoolCount
+            + ",\"rejected_counts_by_reason\":" + intMapJson(diagnostics.rejectedCounts)
+            + ",\"requires_plan_digest\":true"
+            + "}";
+    }
+
+    public static String regionAwareSinkPartitionPolicyJsonForTest() {
+        List<String> logicalPins = List.of("top/sink_a/D", "top/sink_b/D", "top/sink_c/D");
+        Map<String, String> physicalPins = new LinkedHashMap<>();
+        physicalPins.put("top/sink_a/D", "A");
+        physicalPins.put("top/sink_b/D", "B");
+        physicalPins.put("top/sink_c/D", "C");
+        Map<String, SinkSiteEvidence> siteEvidence = new LinkedHashMap<>();
+        siteEvidence.put(
+            "top/sink_a/D",
+            SinkSiteEvidence.synthetic("A", "SLICE_X10Y10", "X0Y0", 10, 10)
+        );
+        siteEvidence.put(
+            "top/sink_b/D",
+            SinkSiteEvidence.synthetic("B", "SLICE_X40Y10", "X1Y0", 40, 10)
+        );
+        siteEvidence.put(
+            "top/sink_c/D",
+            SinkSiteEvidence.synthetic("C", "SLICE_X42Y12", "X1Y0", 42, 12)
+        );
+        SinkPartitionPlan partition = SinkPartitionPlan.timingRegionBalanced(
+            RecoveredSinkSet.ok(logicalPins, physicalPins, siteEvidence),
+            "top/sink_b/D",
+            "timing_region_balanced_v1"
+        );
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("sink_clusters", partition.sinkClusters());
+        payload.put("partition_evidence", partition.sinkPartitionMap());
+        return jsonValue(payload, false);
+    }
+
+    public static String lutCloneResponseShapeJsonForTest() {
+        String identityJson = "{\"path\":\"best.dcp\",\"byte_count\":12,\"sha256\":\""
+            + "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            + "\"}";
+        String paramsJson = "{"
+            + "\"allowed_replication_types\":[\"lut_cell_replication_v1\"],"
+            + "\"max_candidate_objects\":8,"
+            + "\"max_paths_scanned\":12,"
+            + "\"max_candidate_sinks\":4,"
+            + "\"max_sink_groups\":3,"
+            + "\"max_replicas\":1,"
+            + "\"max_cone_cells\":4,"
+            + "\"max_cone_depth\":3,"
+            + "\"max_changed_cells\":4,"
+            + "\"max_changed_nets\":6,"
+            + "\"placement_search_radius_tiles\":20,"
+            + "\"cluster_policy\":\"timing_region_balanced_v1\","
+            + "\"only_use_empty_sites\":true,"
+            + "\"repair_mode\":\"targeted_nets_delay\","
+            + "\"timeout_sec\":120"
+            + "}";
+        ReplicationActionParams actionParams = ReplicationActionParams.fromJson(paramsJson);
+        CheckpointIdentityRequest sourceIdentity = CheckpointIdentityRequest.fromJson(identityJson);
+        List<String> logicalPins = List.of("top/sink_a/D", "top/sink_b/D", "top/sink_c/D");
+        Map<String, String> physicalPins = new LinkedHashMap<>();
+        physicalPins.put("top/sink_a/D", "A");
+        physicalPins.put("top/sink_b/D", "B");
+        physicalPins.put("top/sink_c/D", "C");
+        SinkPartitionPlan partition = SinkPartitionPlan.timingRegionBalanced(
+            RecoveredSinkSet.ok(logicalPins, physicalPins, Map.of()),
+            "top/sink_b/D",
+            actionParams.clusterPolicy
+        );
+        Map<String, Object> target = new LinkedHashMap<>();
+        target.put("replica_id", "replica_0");
+        target.put("source_cell", "top/src_lut");
+        target.put("site", "SLICE_X40Y12");
+        target.put("bel", "A6LUT");
+        String planJson = clusteredReplicationPlanJson(
+            "replicate.clustered.small",
+            sourceIdentity,
+            actionParams,
+            LUT_CELL_REPLICATION,
+            "lut",
+            "top/src_lut",
+            "top/src_lut/fanout_net",
+            "top/src_lut/O",
+            1,
+            partition,
+            List.of(target),
+            Map.of(),
+            List.of("lut_cell_clone_candidate", "rw_source_identity_revalidated")
+        );
+        ReplicationApplyPlan plan = ReplicationApplyPlan.fromJson(planJson);
+        ReplicationChangeSet changes = new ReplicationChangeSet(
+            null,
+            LUT_CELL_REPLICATION,
+            "lut_cell_clone_v1",
+            "top/src_lut/fanout_net",
+            "LUT6",
+            "SLICE_X10Y10/A_O",
+            false,
+            List.of("top/src_lut_rep0"),
+            List.of("top/src_lut_rep0"),
+            List.of("top/src_lut_rep0/fanout_net"),
+            List.of("top/src_lut/fanout_net", "top/src_lut_rep0/fanout_net"),
+            List.of(),
+            List.of(),
+            Map.of(),
+            List.of(),
+            Map.of(),
+            "lut_clone",
+            null
+        );
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("replica_map", changes.replicaMap(plan));
+        payload.put("changed_objects", changes.changedObjects());
+        payload.put("repair_scope", changes.repairScope(actionParams.repairMode));
+        return jsonValue(payload, false);
+    }
+
+    public static String planClusteredReplicationCandidateFromFactsForTest(
+        String actionId,
+        String sourceIdentityJson,
+        String actionParamsJson,
+        List<String> allowedReplicationTypes,
+        int coneCellCount,
+        int coneDepth,
+        boolean coneEvidenceOk,
+        boolean placementEvidenceOk
+    ) {
+        ReplicationActionParams actionParams = ReplicationActionParams.fromJson(actionParamsJson);
+        CheckpointIdentityRequest sourceIdentity = CheckpointIdentityRequest.fromJson(sourceIdentityJson);
+        List<String> logicalPins = List.of("top/sink_a/D", "top/sink_b/D", "top/sink_c/D");
+        Map<String, String> physicalPins = new LinkedHashMap<>();
+        physicalPins.put("top/sink_a/D", "A");
+        physicalPins.put("top/sink_b/D", "B");
+        physicalPins.put("top/sink_c/D", "C");
+        Map<String, SinkSiteEvidence> siteEvidence = new LinkedHashMap<>();
+        siteEvidence.put(
+            "top/sink_a/D",
+            SinkSiteEvidence.synthetic("A", "SLICE_X10Y10", "X0Y0", 10, 10)
+        );
+        siteEvidence.put(
+            "top/sink_b/D",
+            SinkSiteEvidence.synthetic("B", "SLICE_X40Y10", "X1Y0", 40, 10)
+        );
+        siteEvidence.put(
+            "top/sink_c/D",
+            SinkSiteEvidence.synthetic("C", "SLICE_X42Y12", "X1Y0", 42, 12)
+        );
+        SinkPartitionPlan partition = SinkPartitionPlan.timingRegionBalanced(
+            RecoveredSinkSet.ok(logicalPins, physicalPins, siteEvidence),
+            "top/sink_b/D",
+            actionParams.clusterPolicy
+        );
+        if (
+            allowedReplicationTypes.contains(SHORT_CONE_REPLICATION)
+                && actionParams.maxReplicas > 0
+                && coneCellCount >= 1
+                && coneDepth >= 1
+                && coneCellCount <= actionParams.maxConeCells
+                && coneDepth <= actionParams.maxConeDepth
+                && preferShortConeForPlanner(
+                    coneCellCount,
+                    allowedReplicationTypes.contains(LUT_CELL_REPLICATION),
+                    coneEvidenceOk
+                )
+                && placementEvidenceOk
+        ) {
+            List<String> coneCells = coneCellCount > 1
+                ? List.of("top/cone_mid", "top/cone_root")
+                : List.of("top/cone_root");
+            List<Map<String, Object>> placementTargets = new ArrayList<>();
+            for (int index = 0; index < coneCells.size(); index++) {
+                Map<String, Object> target = new LinkedHashMap<>();
+                target.put("replica_id", "cone_cell_" + index);
+                target.put("source_cell", coneCells.get(index));
+                target.put("site", "SLICE_X" + (40 + index) + "Y12");
+                target.put("bel", index == 0 ? "A6LUT" : "B6LUT");
+                placementTargets.add(target);
+            }
+            Map<String, Object> selectedObjectExtras = new LinkedHashMap<>();
+            selectedObjectExtras.put("cone_root", "top/cone_root");
+            selectedObjectExtras.put("cone_cell_count", coneCellCount);
+            selectedObjectExtras.put("cone_depth", coneDepth);
+            selectedObjectExtras.put("cone_cells", coneCells);
+            return clusteredReplicationPlanJson(
+                actionId,
+                sourceIdentity,
+                actionParams,
+                SHORT_CONE_REPLICATION,
+                "short_cone",
+                "top/cone_root",
+                "top/cone_root/fanout_net",
+                "top/cone_root/O",
+                1,
+                partition,
+                placementTargets,
+                selectedObjectExtras,
+                List.of(
+                    "short_cone_clone_candidate",
+                    coneCellCount > 1 ? "bounded_multi_cell_lut_cone" : "bounded_single_lut_cone",
+                    "timing_region_balanced_v1",
+                    "rw_source_identity_revalidated"
+                )
+            );
+        }
+        if (
+            allowedReplicationTypes.contains(LUT_CELL_REPLICATION)
+                && actionParams.maxReplicas > 0
+                && placementEvidenceOk
+        ) {
+            Map<String, Object> lutTarget = new LinkedHashMap<>();
+            lutTarget.put("replica_id", "replica_0");
+            lutTarget.put("site", "SLICE_X40Y12");
+            lutTarget.put("bel", "A6LUT");
+            return clusteredReplicationPlanJson(
+                actionId,
+                sourceIdentity,
+                actionParams,
+                LUT_CELL_REPLICATION,
+                "lut",
+                "top/cone_root",
+                "top/cone_root/fanout_net",
+                "top/cone_root/O",
+                1,
+                partition,
+                List.of(lutTarget),
+                Map.of(),
+                List.of("lut_cell_clone_candidate", "rw_source_identity_revalidated")
+            );
+        }
+        return "";
+    }
+
+    private static String planClusteredReplicationCandidate(
+        Design design,
+        String actionId,
+        CheckpointIdentityRequest sourceIdentity,
+        String actionParamsJson,
+        List<String> allowedReplicationTypes,
+        List<String> criticalPathObjects,
+        List<String> suppressedScopeDigests,
+        PlannerDiagnostics diagnostics
+    ) {
+        ReplicationActionParams actionParams = ReplicationActionParams.fromJson(actionParamsJson);
+        Set<String> suppressedScopes = new LinkedHashSet<>(suppressedScopeDigests);
+        List<FfReplicationPlanCandidate> ffCandidates = new ArrayList<>();
+        String firstNonFfPlan = "";
+        for (String pathJson : criticalPathObjects) {
+            for (CriticalNetEvidence evidence : CriticalNetEvidence.fromPathJson(pathJson)) {
+                Net sourceNet = design.getNet(evidence.netName);
+                Cell sourceCell = design.getCell(evidence.sourceCellName);
+                if (sourceNet == null || sourceCell == null) {
+                    diagnostics.reject(
+                        "unresolved_critical_path_source",
+                        "critical-path net/source cell could not be resolved in RapidWright design",
+                        evidence,
+                        sourceNet,
+                        sourceCell,
+                        null
+                    );
+                    continue;
+                }
+                diagnostics.recordCandidate(evidence, sourceNet, sourceCell, null);
+                if (!FfDriverFanoutReplication.sourcePrimitiveCanFeedAllowedReplication(
+                        sourceCell,
+                        allowedReplicationTypes,
+                        isSupportedLutCell(sourceCell)
+                    )) {
+                    diagnostics.reject(
+                        "unsupported_replication_driver",
+                        FfDriverFanoutReplication.unsupportedReplicationDriverMessage(
+                            sourceCell,
+                            allowedReplicationTypes
+                        ),
+                        evidence,
+                        sourceNet,
+                        sourceCell,
+                        null
+                    );
+                    continue;
+                }
+                if (
+                    allowedReplicationTypes.contains(FF_DRIVER_FANOUT_REPLICATION)
+                        && isSupportedFlipFlop(sourceCell)
+                ) {
+                    FfSourceClassEvidence nameOnlySourceClass =
+                        ffSourceClassEvidence(sourceNet, sourceCell, null);
+                    if (!nameOnlySourceClass.isDataDriver()) {
+                        diagnostics.reject(
+                            nameOnlySourceClass.rejectionReason,
+                            nameOnlySourceClass.message,
+                            evidence,
+                            sourceNet,
+                            sourceCell,
+                            null,
+                            nameOnlySourceClass.toMap()
+                        );
+                        continue;
+                    }
+                }
+                if (unsafeReplicationSourceNet(sourceNet)) {
+                    diagnostics.reject(
+                        "unsafe_replication_source_net",
+                        "source net is clock/static/control-like/fixed-route and unsafe for FF fanout replication: "
+                            + sourceNet.getName(),
+                        evidence,
+                        sourceNet,
+                        sourceCell,
+                        null
+                    );
+                    continue;
+                }
+                long sinkRecoveryStarted = System.nanoTime();
+                RecoveredSinkSet recovered = recoverSourceNetSinks(
+                    design,
+                    sourceNet,
+                    evidence.netName
+                );
+                diagnostics.recordSinkRecovery(sinkRecoveryStarted);
+                if (recovered.evidenceError != null || recovered.logicalPins.size() < 2) {
+                    diagnostics.reject(
+                        "unrecoverable_source_net_sinks",
+                        recovered.evidenceError == null
+                            ? "pre-mutation source net has fewer than two recoverable logical sinks"
+                            : recovered.evidenceError,
+                        evidence,
+                        sourceNet,
+                        sourceCell,
+                        recovered
+                    );
+                    continue;
+                }
+                diagnostics.recordCandidate(evidence, sourceNet, sourceCell, recovered);
+                FfSourceClassEvidence ffSourceClass = null;
+                if (
+                    allowedReplicationTypes.contains(FF_DRIVER_FANOUT_REPLICATION)
+                        && isSupportedFlipFlop(sourceCell)
+                ) {
+                    ffSourceClass = ffSourceClassEvidence(sourceNet, sourceCell, recovered);
+                    if (!ffSourceClass.isDataDriver()) {
+                        diagnostics.reject(
+                            ffSourceClass.rejectionReason,
+                            ffSourceClass.message,
+                            evidence,
+                            sourceNet,
+                            sourceCell,
+                            recovered,
+                            ffSourceClass.toMap()
+                        );
+                        continue;
+                    }
+                }
+                SourceSafetyEvidence safety = sourceSafetyEvidence(sourceNet, recovered);
+                if (safety.isBroadControl) {
+                    diagnostics.reject(
+                        "broad_control_replication_scope",
+                        safety.message,
+                        evidence,
+                        sourceNet,
+                        sourceCell,
+                        recovered
+                    );
+                    continue;
+                }
+                if (actionParams.maxSinkGroups < 2) {
+                    diagnostics.reject(
+                        "max_sink_groups_below_two",
+                        "clustered replication requires at least two sink groups",
+                        evidence,
+                        sourceNet,
+                        sourceCell,
+                        recovered
+                    );
+                    continue;
+                }
+                SinkPartitionPlan partition = SinkPartitionPlan.timingRegionBalanced(
+                    recovered,
+                    evidence.sinkPinName,
+                    actionParams.clusterPolicy
+                );
+                if (
+                    allowedReplicationTypes.contains(FF_DRIVER_FANOUT_REPLICATION)
+                ) {
+                    boolean ffHandled = FfDriverFanoutReplication.collectPlanCandidatesForRecoveredSource(
+                        design,
+                        allowedReplicationTypes,
+                        actionParams,
+                        evidence,
+                        sourceNet,
+                        sourceCell,
+                        recovered,
+                        ffSourceClass,
+                        diagnostics,
+                        ffCandidates
+                    );
+                    if (ffHandled) {
+                        continue;
+                    }
+                }
+                if (
+                    allowedReplicationTypes.contains(EQUIVALENT_DRIVER_REWIRE)
+                        && actionParams.maxReplicas >= 0
+                        && isSupportedLutCell(sourceCell)
+                ) {
+                    EquivalentDriverCandidate equivalent = EquivalentDriverRewire.findEquivalentDriver(
+                        design,
+                        sourceCell,
+                        sourceNet
+                    );
+                    if (equivalent != null && firstNonFfPlan.isEmpty()) {
+                        firstNonFfPlan = clusteredReplicationPlanJson(
+                            actionId,
+                            sourceIdentity,
+                            actionParams,
+                            EQUIVALENT_DRIVER_REWIRE,
+                            "equivalent_driver",
+                            sourceCell.getName(),
+                            sourceNet.getName(),
+                            evidence.sourcePinName,
+                            0,
+                            partition,
+                            List.of(),
+                            Map.of(
+                                "alternative_driver",
+                                equivalent.alternativeCell.getName(),
+                                "alternative_net",
+                                equivalent.alternativeNet.getName(),
+                                "alternative_driver_pin",
+                                equivalent.driverPin
+                            ),
+                            List.of(
+                                "equivalent_driver_structural_match",
+                                "rw_source_identity_revalidated"
+                            )
+                        );
+                        continue;
+                    }
+                }
+                if (
+                    allowedReplicationTypes.contains(SHORT_CONE_REPLICATION)
+                        && isSupportedLutCell(sourceCell)
+                        && actionParams.maxReplicas > 0
+                        && actionParams.maxConeCells >= 1
+                        && actionParams.maxConeDepth >= 1
+                ) {
+                    ShortConeModel cone = ShortConeReplication.discoverShortCone(
+                        design,
+                        sourceCell,
+                        sourceNet,
+                        actionParams.maxConeCells,
+                        actionParams.maxConeDepth
+                    );
+                    if (preferShortConeForPlanner(
+                            cone.cellCount(),
+                            allowedReplicationTypes.contains(LUT_CELL_REPLICATION),
+                            cone.evidenceError == null
+                        )) {
+                        List<PlacementTarget> targets = findEmptyLutPlacementTargetsForCone(
+                            design,
+                            cone.topologicalCells(),
+                            actionParams.placementSearchRadiusTiles,
+                            actionParams.onlyUseEmptySites
+                        );
+                        if (targets.size() == cone.cellCount() && firstNonFfPlan.isEmpty()) {
+                            firstNonFfPlan = clusteredReplicationPlanJson(
+                                actionId,
+                                sourceIdentity,
+                                actionParams,
+                                SHORT_CONE_REPLICATION,
+                                "short_cone",
+                                sourceCell.getName(),
+                                sourceNet.getName(),
+                                evidence.sourcePinName,
+                                1,
+                                partition,
+                                targets.stream().map(PlacementTarget::toMap).toList(),
+                                cone.selectedObjectExtras(),
+                                List.of(
+                                    "short_cone_clone_candidate",
+                                    cone.cellCount() > 1
+                                        ? "bounded_multi_cell_lut_cone"
+                                        : "bounded_single_lut_cone",
+                                    "timing_region_balanced_v1",
+                                    "rw_source_identity_revalidated"
+                                )
+                            );
+                            continue;
+                        }
+                        if (cone.cellCount() > 1) {
+                            continue;
+                        }
+                    }
+                }
+                if (
+                    allowedReplicationTypes.contains(LUT_CELL_REPLICATION)
+                        && isSupportedLutCell(sourceCell)
+                        && actionParams.maxReplicas > 0
+                ) {
+                    PlacementTarget target = findEmptyLutPlacementTarget(
+                        design,
+                        sourceCell,
+                        actionParams.placementSearchRadiusTiles
+                    );
+                    if (target == null) {
+                        continue;
+                    }
+                    if (firstNonFfPlan.isEmpty()) {
+                        firstNonFfPlan = clusteredReplicationPlanJson(
+                        actionId,
+                        sourceIdentity,
+                        actionParams,
+                        LUT_CELL_REPLICATION,
+                        "lut",
+                        sourceCell.getName(),
+                        sourceNet.getName(),
+                        evidence.sourcePinName,
+                        1,
+                        partition,
+                        List.of(target.toMap()),
+                        Map.of(),
+                        List.of("lut_cell_clone_candidate", "rw_source_identity_revalidated")
+                        );
+                    }
+                }
+            }
+        }
+        String ffPlan = FfDriverFanoutReplication.selectPlanJson(
+            ffCandidates,
+            suppressedScopes,
+            diagnostics,
+            (
+                sourceCellName,
+                sourceNetName,
+                driverPin,
+                selectedReplicaCount,
+                ffPartition,
+                placementTargets,
+                selectedObjectExtras,
+                reasonTags,
+                plannerMetadata
+            ) -> clusteredReplicationPlanJson(
+                actionId,
+                sourceIdentity,
+                actionParams,
+                FF_DRIVER_FANOUT_REPLICATION,
+                "ff",
+                sourceCellName,
+                sourceNetName,
+                driverPin,
+                selectedReplicaCount,
+                ffPartition,
+                placementTargets,
+                selectedObjectExtras,
+                reasonTags,
+                plannerMetadata
+            )
+        );
+        if (!ffPlan.isEmpty()) {
+            return ffPlan;
+        }
+        if (!firstNonFfPlan.isEmpty()) {
+            return firstNonFfPlan;
+        }
+        return "";
+    }
+
+    private static String clusteredReplicationPlanJson(
+        String actionId,
+        CheckpointIdentityRequest sourceIdentity,
+        ReplicationActionParams actionParams,
+        String replicationType,
+        String sourceObjectKind,
+        String sourceCellName,
+        String sourceNetName,
+        String driverPin,
+        int selectedReplicaCount,
+        SinkPartitionPlan partition,
+        List<Map<String, Object>> placementTargets,
+        Map<String, Object> selectedObjectExtras,
+        List<String> reasonTags
+    ) {
+        return clusteredReplicationPlanJson(
+            actionId,
+            sourceIdentity,
+            actionParams,
+            replicationType,
+            sourceObjectKind,
+            sourceCellName,
+            sourceNetName,
+            driverPin,
+            selectedReplicaCount,
+            partition,
+            placementTargets,
+            selectedObjectExtras,
+            reasonTags,
+            Map.of()
+        );
+    }
+
+    private static String clusteredReplicationPlanJson(
+        String actionId,
+        CheckpointIdentityRequest sourceIdentity,
+        ReplicationActionParams actionParams,
+        String replicationType,
+        String sourceObjectKind,
+        String sourceCellName,
+        String sourceNetName,
+        String driverPin,
+        int selectedReplicaCount,
+        SinkPartitionPlan partition,
+        List<Map<String, Object>> placementTargets,
+        Map<String, Object> selectedObjectExtras,
+        List<String> reasonTags,
+        Map<String, Object> plannerMetadata
+    ) {
+        Map<String, Object> selectedObject = new LinkedHashMap<>();
+        selectedObject.put("source_object_kind", sourceObjectKind);
+        selectedObject.put("logical_name", sourceCellName);
+        selectedObject.put("source_cell", sourceCellName);
+        selectedObject.put("source_net", sourceNetName);
+        selectedObject.put("driver_pin", driverPin);
+        selectedObject.putAll(selectedObjectExtras);
+
+        Map<String, Object> partitionEvidence = new LinkedHashMap<>();
+        partitionEvidence.put("original_sink_pins", partition.originalSinkPins);
+        partitionEvidence.put("sink_partition", partition.sinkPartitionMap());
+
+        Map<String, Object> plan = new LinkedHashMap<>();
+        plan.put("schema_version", 1);
+        plan.put("recipe", "clustered_replication");
+        plan.put("recipe_version", "p6-seam5-short-cone-region-clustering");
+        plan.put("planner_algorithm", "clustered_replication_v1");
+        plan.put("certificate_kind", "clustered_replication_v1");
+        plan.put("action_id", actionId);
+        plan.put("preset_ref", actionId);
+        plan.put("normalized_action_params", actionParams.toMap());
+        plan.put("selected_planner_caps", actionParams.toMap());
+        plan.put("source_checkpoint_identity", sourceIdentity.toMap());
+        plan.put("selected_object", selectedObject);
+        plan.put("replication_type", replicationType);
+        plan.put("sink_clusters", partition.sinkClusters());
+        plan.put("selected_replica_count", selectedReplicaCount);
+        plan.put("selected_sink_group_count", partition.sinkClusters().size());
+        plan.put("placement_targets", placementTargets);
+        plan.put("partition_evidence", partitionEvidence);
+        plan.put("reason_tags", reasonTags);
+        for (Map.Entry<String, Object> entry : plannerMetadata.entrySet()) {
+            plan.put(entry.getKey(), entry.getValue());
+        }
+        plan.put("scope_digest", prefixedSha256("replication-scope-sha256", replicationScopeData(plan)));
+        plan.put("plan_digest", replicationPlanDigest(jsonValue(plan, false)));
+        return jsonValue(plan, false);
+    }
+
+    public static boolean preferShortConeForPlanner(
+        int coneCellCount,
+        boolean lutReplicationAllowed,
+        boolean coneEvidenceOk
+    ) {
+        return coneEvidenceOk && (coneCellCount > 1 || !lutReplicationAllowed);
+    }
+
+    private static Map<String, Object> replicationScopeData(Map<String, Object> plan) {
+        Map<String, Object> scope = new LinkedHashMap<>();
+        for (String key : List.of(
+            "recipe",
+            "recipe_version",
+            "action_id",
+            "preset_ref",
+            "replication_type",
+            "selected_object",
+            "sink_clusters",
+            "selected_replica_count",
+            "selected_sink_group_count",
+            "placement_targets",
+            "partition_evidence",
+            "source_checkpoint_identity",
+            "selected_planner_caps",
+            "reason_tags"
+        )) {
+            scope.put(key, plan.get(key));
+        }
+        Object caps = plan.get("selected_planner_caps");
+        if (caps instanceof Map<?, ?> capMap) {
+            scope.put("cluster_policy", capMap.get("cluster_policy"));
+        }
+        return scope;
+    }
+
+    private static Set<String> cellNameSet(Design design) {
+        Set<String> names = new LinkedHashSet<>();
+        for (Cell cell : design.getCells()) {
+            names.add(cell.getName());
+        }
+        return names;
+    }
+
+    private static Set<String> netNameSet(Design design) {
+        Set<String> names = new LinkedHashSet<>();
+        for (Net net : design.getNets()) {
+            names.add(net.getName());
+        }
+        return names;
+    }
+
+    private static SourceSafetyEvidence sourceSafetyEvidence(
+        Net sourceNet,
+        RecoveredSinkSet recoveredOriginalSinks
+    ) {
+        if (controlLike(sourceNet.getName())) {
+            return SourceSafetyEvidence.broadControl(
+                "control-like FF-driver source net rejected before replication: "
+                    + sourceNet.getName()
+            );
+        }
+        int controlSinkCount = 0;
+        for (String logicalPin : recoveredOriginalSinks.logicalPins) {
+            if (isControlLogicalSinkPin(logicalPin)) {
+                controlSinkCount++;
+            }
+        }
+        if (
+            controlSinkCount > 0
+                && controlSinkCount * 2 >= recoveredOriginalSinks.logicalPins.size()
+        ) {
+            return SourceSafetyEvidence.broadControl(
+                "FF-driver source net drives a dominant control-pin sink set: control_sinks="
+                    + controlSinkCount
+                    + " total_sinks="
+                    + recoveredOriginalSinks.logicalPins.size()
+            );
+        }
+        return SourceSafetyEvidence.safe();
+    }
+
+    private static String validateReplicationSourceDriver(
+        Design design,
+        Net sourceNet,
+        Cell sourceCell,
+        ReplicationApplyPlan plan
+    ) {
+        LogicalPin driverPin = LogicalPin.from(plan.driverPin);
+        if (driverPin == null) {
+            return "replication driver_pin is not a logical cell/pin: " + plan.driverPin;
+        }
+        if (!driverPin.cellName.equals(plan.sourceCellName)) {
+            return "replication driver_pin cell does not match selected source_cell";
+        }
+        String expectedOutputPin = outputPinNameForCell(sourceCell);
+        if (!driverPin.pinName.equals(expectedOutputPin)) {
+            return plan.replicationType + " requires driver_pin on " + expectedOutputPin;
+        }
+        String drivenNet = connectedNetNameStrict(
+            design,
+            driverPin.cellName,
+            driverPin.pinName
+        );
+        if (!plan.sourceNetName.equals(drivenNet)) {
+            return "replication driver_pin does not drive selected source_net";
+        }
+        SitePinInst physicalSource = sourceNet.getSource();
+        if (physicalSource == null || !physicalSource.isOutPin()) {
+            return "selected source_net has no physical output source pin";
+        }
+        if (sourceCell.getSiteInst() == null
+            || !sourceCell.getSiteInst().equals(physicalSource.getSiteInst())) {
+            return "selected source_cell is not the physical driver site for source_net";
+        }
+        return null;
+    }
+
+    private static String controlledFfClonePreconditionError(
+        Design design,
+        Net sourceNet,
+        Cell sourceCell,
+        ReplicationApplyPlan plan,
+        ReplicationActionParams actionParams,
+        RecoveredSinkSet recoveredOriginalSinks
+    ) {
+        return FfControlledCloneApplier.controlledFfClonePreconditionError(
+            design,
+            sourceNet,
+            sourceCell,
+            plan.replicationType,
+            plan.selectedReplicaCount,
+            plan.placementTargets,
+            plan.sinkGroups,
+            actionParams.onlyUseEmptySites,
+            isSupportedFlipFlop(sourceCell),
+            ecotoolsTopologyEditPrecondition(design),
+            plan.plannerScoreComponents,
+            (target, replicaSinkPins) -> controlledFfPlacementTargetError(
+                design,
+                sourceCell,
+                target,
+                actionParams,
+                recoveredOriginalSinks,
+                replicaSinkPins
+            )
+        );
+    }
+
+    private static ReplicationChangeSet applyControlledFfCloneReplication(
+        Design design,
+        Net sourceNet,
+        Cell sourceCell,
+        ReplicationApplyPlan plan,
+        ReplicationActionParams actionParams,
+        RecoveredSinkSet recoveredOriginalSinks,
+        SourceSafetyEvidence sourceSafety
+    ) {
+        ControlledFfCloneResult result = FfControlledCloneApplier.applyControlledFfCloneReplication(
+            design,
+            sourceNet,
+            sourceCell,
+            plan.replicationType,
+            plan.sourceCellName,
+            plan.sourceNetName,
+            plan.driverPin,
+            plan.selectedReplicaCount,
+            plan.selectedPlannerCaps.clusterPolicy,
+            plan.placementTargets,
+            plan.sinkGroups,
+            recoveredOriginalSinks,
+            plan.replicationType.equals(FF_DRIVER_FANOUT_REPLICATION),
+            ClusteredReplicationService::moveSinkGroupToNet
+        );
+        return new ReplicationChangeSet(
+            design,
+            plan.replicationType,
+            "controlled_ff_clone_v1",
+            sourceNet.getName(),
+            result.sourcePrimitiveType,
+            sourcePhysicalDriverPin(sourceNet),
+            sourceSafety.isBroadControl,
+            result.replicaCells,
+            result.replicaCells,
+            result.replicaNets,
+            result.changedNets,
+            result.originalSinks,
+            result.sinkPartition,
+            result.sinkRepartition,
+            result.preservedBoundaryPins,
+            result.variantProof,
+            "ff_clone",
+            result.evidenceError
+        );
+    }
+
+    private static ReplicationChangeSet applyLutCellReplication(
+        Design design,
+        Net sourceNet,
+        Cell sourceCell,
+        ReplicationApplyPlan plan,
+        ReplicationActionParams actionParams,
+        RecoveredSinkSet recoveredOriginalSinks,
+        SourceSafetyEvidence sourceSafety
+    ) {
+        return ReplicationChangeSet.fromTacticResult(
+            com.fpl26.rw.edit.lut.LutCellReplication.applyLutCellReplication(
+            design,
+            sourceNet,
+            sourceCell,
+            plan.replicationType,
+            plan.driverPin,
+            plan.selectedReplicaCount,
+            plan.sinkGroups,
+            plan.placementTargets,
+            plan.selectedPlannerCaps.clusterPolicy,
+            actionParams.onlyUseEmptySites,
+            recoveredOriginalSinks,
+            sourceSafety.isBroadControl,
+            ecotoolsTopologyEditPrecondition(design),
+            ClusteredReplicationService::moveSinkGroupToNet
+            )
+        );
+    }
+
+    private static ReplicationChangeSet applyShortConeReplication(
+        Design design,
+        Net sourceNet,
+        Cell sourceCell,
+        ReplicationApplyPlan plan,
+        ReplicationActionParams actionParams,
+        RecoveredSinkSet recoveredOriginalSinks,
+        SourceSafetyEvidence sourceSafety
+    ) {
+        return ReplicationChangeSet.fromTacticResult(
+            ShortConeReplication.applyShortConeReplication(
+            design,
+            sourceNet,
+            sourceCell,
+            plan.replicationType,
+            plan.driverPin,
+            plan.selectedReplicaCount,
+            plan.sinkGroups,
+            plan.placementTargets,
+            plan::placementTargetForSource,
+            plan.selectedPlannerCaps.clusterPolicy,
+            actionParams.onlyUseEmptySites,
+            actionParams.maxConeCells,
+            actionParams.maxConeDepth,
+            plan.declaredConeCellCount,
+            plan.declaredConeDepth,
+            plan.declaredConeCells,
+            recoveredOriginalSinks,
+            sourceSafety.isBroadControl,
+            ecotoolsTopologyEditPrecondition(design),
+            ClusteredReplicationService::moveSinkGroupToNet
+            )
+        );
+    }
+
+    private static ReplicationChangeSet applyEquivalentDriverRewire(
+        Design design,
+        Net sourceNet,
+        Cell sourceCell,
+        ReplicationApplyPlan plan,
+        RecoveredSinkSet recoveredOriginalSinks,
+        SourceSafetyEvidence sourceSafety
+    ) {
+        return ReplicationChangeSet.fromTacticResult(
+            EquivalentDriverRewire.applyEquivalentDriverRewire(
+                design,
+                sourceNet,
+                sourceCell,
+                plan.replicationType,
+                plan.sourceCellName,
+                plan.driverPin,
+                plan.alternativeDriverCellName,
+                plan.alternativeNetName,
+                plan.alternativeDriverPin,
+                plan.sinkGroups,
+                plan.selectedPlannerCaps.clusterPolicy,
+                recoveredOriginalSinks,
+                sourceSafety.isBroadControl,
+                ecotoolsTopologyEditPrecondition(design),
+                ClusteredReplicationService::moveSinkGroupToNet
+            )
+        );
+    }
+
+    private static String ecotoolsTopologyEditPrecondition(Design design) {
+        if (design == null || design.getNetlist() == null) {
+            return "ECOTools topology edit requires a loaded EDIF netlist";
+        }
+        try {
+            Map<EDIFCell, Integer> nonPrimitiveInstantiationCount = new LinkedHashMap<>();
+            for (EDIFLibrary library : design.getNetlist().getLibraries()) {
+                if (library == null) {
+                    continue;
+                }
+                for (EDIFCell parentCell : library.getCells()) {
+                    if (parentCell == null) {
+                        continue;
+                    }
+                    for (EDIFCellInst childInst : parentCell.getCellInsts()) {
+                        if (childInst == null || childInst.getCellType() == null) {
+                            continue;
+                        }
+                        EDIFCell childType = childInst.getCellType();
+                        if (isEcotoolsSharedDefinitionExempt(childType)) {
+                            continue;
+                        }
+                        nonPrimitiveInstantiationCount.merge(childType, 1, Integer::sum);
+                    }
+                }
+            }
+            for (Map.Entry<EDIFCell, Integer> entry : nonPrimitiveInstantiationCount.entrySet()) {
+                EDIFCell cell = entry.getKey();
+                int observedCount = Math.max(entry.getValue(), cell.getNonHierInstantiationCount());
+                if (observedCount > 1) {
+                    return "EDIF netlist is not unfolded/uniqueified for ECOTools: non-leaf cell "
+                        + cell.getName()
+                        + " has "
+                        + observedCount
+                        + " non-hierarchical instantiations";
+                }
+            }
+            return null;
+        } catch (RuntimeException exc) {
+            return "ECOTools topology edit could not prove EDIF netlist uniqueness: "
+                + exc.getMessage();
+        }
+    }
+
+    private static boolean isEcotoolsSharedDefinitionExempt(EDIFCell cell) {
+        if (cell == null) {
+            return true;
+        }
+        EDIFLibrary library = cell.getLibrary();
+        return cell.isLeafCellOrBlackBox()
+            || (library != null && library.isHDIPrimitivesLibrary());
+    }
+
+    private static String unsupportedReplicationPrimitiveReason(
+        ReplicationApplyPlan plan,
+        Cell sourceCell
+    ) {
+        if (plan.replicationType.equals(FF_DRIVER_FANOUT_REPLICATION)) {
+            return isSupportedFlipFlop(sourceCell)
+                ? null
+                : "ff_driver_fanout_replication_v1 requires a supported flip-flop driver";
+        }
+        if (plan.replicationType.equals(LUT_CELL_REPLICATION)) {
+            return isSupportedLutCell(sourceCell)
+                ? null
+                : "lut_cell_replication_v1 rejects unsupported RAM/DSP/BRAM/clock/control primitives before mutation";
+        }
+        if (plan.replicationType.equals(EQUIVALENT_DRIVER_REWIRE)) {
+            return isSupportedLutCell(sourceCell)
+                ? null
+                : "equivalent_driver_rewire_v1 requires a supported combinational LUT driver";
+        }
+        if (plan.replicationType.equals(SHORT_CONE_REPLICATION)) {
+            return isSupportedLutCell(sourceCell)
+                ? null
+                : "short_cone_replication_v1 supports only bounded combinational LUT cone roots in seam 5";
+        }
+        return "unsupported replication primitive";
+    }
+
+    private static String outputPinNameForCell(Cell cell) {
+        return isSupportedFlipFlop(cell) ? "Q" : "O";
+    }
+
+    private static String sourcePhysicalDriverPin(Net sourceNet) {
+        SitePinInst source = sourceNet == null ? null : sourceNet.getSource();
+        return source == null ? null : source.getName();
+    }
+
+    private static void moveSinkGroupToNet(
+        Design design,
+        List<SinkGroup> sinkGroups,
+        String groupId,
+        String targetNetName
+    ) {
+        String ecotoolsPrecondition = ecotoolsTopologyEditPrecondition(design);
+        if (ecotoolsPrecondition != null) {
+            throw new IllegalStateException(
+                ECOTOOLS_TOPOLOGY_PRECONDITION_FAILED + ": " + ecotoolsPrecondition
+            );
+        }
+        Net targetNet = design.getNet(targetNetName);
+        if (targetNet == null) {
+            throw new IllegalArgumentException("target net not found for sink reassignment: " + targetNetName);
+        }
+        for (SinkGroup group : sinkGroups) {
+            if (!group.groupId.equals(groupId)) {
+                continue;
+            }
+            for (String logicalPin : group.sinkPins) {
+                LogicalPin sinkPin = LogicalPin.from(logicalPin);
+                if (sinkPin == null) {
+                    throw new IllegalArgumentException("cannot parse sink pin: " + logicalPin);
+                }
+                Cell sinkCell = design.getCell(sinkPin.cellName);
+                if (sinkCell == null) {
+                    throw new IllegalArgumentException("sink cell not found: " + sinkPin.cellName);
+                }
+                ECOTools.disconnectNetPath(design, List.of(logicalPin));
+                ECOTools.connectNet(design, sinkCell, sinkPin.pinName, targetNet);
+            }
+        }
+    }
+
+    public static String equivalentAlternativeNetSafetyErrorFromFacts(
+        String sourceNetName,
+        String alternativeNetName,
+        boolean sameAsSource,
+        boolean staticNet,
+        boolean clockNet,
+        boolean fixedRoute
+    ) {
+        return EquivalentDriverRewire.equivalentAlternativeNetSafetyErrorFromFacts(
+            sourceNetName,
+            alternativeNetName,
+            sameAsSource,
+            staticNet,
+            clockNet,
+            fixedRoute
+        );
+    }
+
+    public static String unsafeShortConeBoundaryNetReasonFromFacts(
+        String sourcePin,
+        String boundaryNetName,
+        boolean staticNet,
+        boolean clockNet,
+        boolean fixedRoute,
+        int fanout,
+        int sinkPinCount
+    ) {
+        return ShortConeReplication.unsafeShortConeBoundaryNetReasonFromFacts(
+            sourcePin,
+            boundaryNetName,
+            staticNet,
+            clockNet,
+            fixedRoute,
+            fanout,
+            sinkPinCount
+        );
+    }
+
+    private static double roundedMetric(double value) {
+        if (!Double.isFinite(value)) {
+            return 0.0;
+        }
+        return Math.round(Math.max(0.0, value) * 1000000.0) / 1000000.0;
+    }
+
+    private String recoverSourceAfterReplicationFailure(CheckpointIdentityRequest sourceIdentity) {
+        try {
+            DcpStore.CheckpointState recovered = store.reloadFrom(sourceIdentity.path);
+            if (!sourceIdentity.matchesState(recovered)) {
+                return "; source recovery loaded different checkpoint identity";
+            }
+            return "";
+        } catch (IOException | RuntimeException exc) {
+            return "; source recovery failed: " + exc.getMessage();
+        }
+    }
+
+    private static final class ReplicationApplyPlan {
+        private final String actionId;
+        private final CheckpointIdentityRequest sourceCheckpointIdentity;
+        private final ReplicationActionParams normalizedActionParams;
+        private final ReplicationActionParams selectedPlannerCaps;
+        private final String replicationType;
+        private final String sourceObjectKind;
+        private final String sourceCellName;
+        private final String sourceNetName;
+        private final String driverPin;
+        private final String alternativeDriverCellName;
+        private final String alternativeNetName;
+        private final String alternativeDriverPin;
+        private final String coneRootName;
+        private final int declaredConeCellCount;
+        private final int declaredConeDepth;
+        private final List<String> declaredConeCells;
+        private final int selectedReplicaCount;
+        private final List<SinkGroup> sinkGroups;
+        private final List<PlacementTarget> placementTargets;
+        private final List<String> originalSinkPins;
+        private final List<String> reasonTags;
+        private final Map<String, Object> plannerScoreComponents;
+
+        private ReplicationApplyPlan(
+            String actionId,
+            CheckpointIdentityRequest sourceCheckpointIdentity,
+            ReplicationActionParams normalizedActionParams,
+            ReplicationActionParams selectedPlannerCaps,
+            String replicationType,
+            String sourceObjectKind,
+            String sourceCellName,
+            String sourceNetName,
+            String driverPin,
+            String alternativeDriverCellName,
+            String alternativeNetName,
+            String alternativeDriverPin,
+            String coneRootName,
+            int declaredConeCellCount,
+            int declaredConeDepth,
+            List<String> declaredConeCells,
+            int selectedReplicaCount,
+            List<SinkGroup> sinkGroups,
+            List<PlacementTarget> placementTargets,
+            List<String> originalSinkPins,
+            List<String> reasonTags,
+            Map<String, Object> plannerScoreComponents
+        ) {
+            this.actionId = actionId;
+            this.sourceCheckpointIdentity = sourceCheckpointIdentity;
+            this.normalizedActionParams = normalizedActionParams;
+            this.selectedPlannerCaps = selectedPlannerCaps;
+            this.replicationType = replicationType;
+            this.sourceObjectKind = sourceObjectKind;
+            this.sourceCellName = sourceCellName;
+            this.sourceNetName = sourceNetName;
+            this.driverPin = driverPin;
+            this.alternativeDriverCellName = alternativeDriverCellName;
+            this.alternativeNetName = alternativeNetName;
+            this.alternativeDriverPin = alternativeDriverPin;
+            this.coneRootName = coneRootName;
+            this.declaredConeCellCount = declaredConeCellCount;
+            this.declaredConeDepth = declaredConeDepth;
+            this.declaredConeCells = declaredConeCells;
+            this.selectedReplicaCount = selectedReplicaCount;
+            this.sinkGroups = sinkGroups;
+            this.placementTargets = placementTargets;
+            this.originalSinkPins = originalSinkPins;
+            this.reasonTags = reasonTags;
+            this.plannerScoreComponents = new LinkedHashMap<>(plannerScoreComponents);
+        }
+
+        private static ReplicationApplyPlan fromJson(String planJson) {
+            String actionId = JsonSupport.requiredStringField(planJson, "action_id");
+            CheckpointIdentityRequest sourceCheckpointIdentity = CheckpointIdentityRequest.fromJson(
+                JsonSupport.requiredObjectField(planJson, "source_checkpoint_identity")
+            );
+            ReplicationActionParams normalizedActionParams = ReplicationActionParams.fromJson(
+                JsonSupport.requiredObjectField(planJson, "normalized_action_params")
+            );
+            ReplicationActionParams selectedPlannerCaps = ReplicationActionParams.fromJson(
+                JsonSupport.requiredObjectField(planJson, "selected_planner_caps")
+            );
+            String selectedObjectJson = JsonSupport.requiredObjectField(planJson, "selected_object");
+            String sourceCellName = JsonSupport.optionalStringField(selectedObjectJson, "source_cell");
+            if (sourceCellName.isEmpty()) {
+                sourceCellName = JsonSupport.requiredStringField(selectedObjectJson, "logical_name");
+            }
+            String sinkArray = JsonSupport.requiredArrayField(planJson, "sink_clusters");
+            List<String> sinkObjects = JsonSupport.objectArrayItems(sinkArray);
+            if (sinkObjects.isEmpty()) {
+                throw new IllegalArgumentException("sink_clusters must be non-empty");
+            }
+            List<SinkGroup> groups = new ArrayList<>();
+            for (int index = 0; index < sinkObjects.size(); index++) {
+                groups.add(SinkGroup.fromJson(sinkObjects.get(index), index));
+            }
+            List<PlacementTarget> placementTargets = new ArrayList<>();
+            String placementArray = JsonSupport.optionalArrayField(planJson, "placement_targets");
+            if (!placementArray.isEmpty()) {
+                List<String> placementObjects = JsonSupport.objectArrayItems(placementArray);
+                for (int index = 0; index < placementObjects.size(); index++) {
+                    placementTargets.add(PlacementTarget.fromJson(placementObjects.get(index), index));
+                }
+            }
+            int selectedGroupCount = JsonSupport.optionalIntField(
+                planJson,
+                "selected_sink_group_count",
+                groups.size()
+            );
+            if (selectedGroupCount != groups.size()) {
+                throw new IllegalArgumentException("selected_sink_group_count must match sink_clusters");
+            }
+            List<String> originalPins = new ArrayList<>();
+            String partitionEvidenceJson = JsonSupport.optionalObjectField(
+                planJson,
+                "partition_evidence"
+            );
+            if (!partitionEvidenceJson.isEmpty()) {
+                String originalArray = JsonSupport.optionalArrayField(
+                    partitionEvidenceJson,
+                    "original_sink_pins"
+                );
+                if (!originalArray.isEmpty()) {
+                    originalPins.addAll(JsonSupport.stringArrayField(
+                        partitionEvidenceJson,
+                        "original_sink_pins"
+                    ));
+                }
+            }
+            if (originalPins.isEmpty()) {
+                for (SinkGroup group : groups) {
+                    originalPins.addAll(group.sinkPins);
+                }
+            }
+            return new ReplicationApplyPlan(
+                actionId,
+                sourceCheckpointIdentity,
+                normalizedActionParams,
+                selectedPlannerCaps,
+                JsonSupport.requiredStringField(planJson, "replication_type"),
+                JsonSupport.requiredStringField(selectedObjectJson, "source_object_kind"),
+                sourceCellName,
+                JsonSupport.requiredStringField(selectedObjectJson, "source_net"),
+                JsonSupport.requiredStringField(selectedObjectJson, "driver_pin"),
+                JsonSupport.optionalStringField(selectedObjectJson, "alternative_driver"),
+                JsonSupport.optionalStringField(selectedObjectJson, "alternative_net"),
+                JsonSupport.optionalStringField(selectedObjectJson, "alternative_driver_pin"),
+                JsonSupport.optionalStringField(selectedObjectJson, "cone_root"),
+                JsonSupport.optionalIntField(selectedObjectJson, "cone_cell_count", -1),
+                JsonSupport.optionalIntField(selectedObjectJson, "cone_depth", -1),
+                optionalStringArrayField(selectedObjectJson, "cone_cells"),
+                JsonSupport.requiredIntField(planJson, "selected_replica_count"),
+                groups,
+                placementTargets,
+                uniqueStrings(originalPins),
+                JsonSupport.stringArrayField(planJson, "reason_tags"),
+                optionalObjectMapField(planJson, "planner_score_components")
+            );
+        }
+
+        private String contractError(
+            String requestActionId,
+            CheckpointIdentityRequest requestSourceIdentity,
+            ReplicationActionParams requestActionParams
+        ) {
+            if (!actionId.equals(requestActionId)) {
+                return "replication_plan.action_id does not match request action_id";
+            }
+            if (!sourceCheckpointIdentity.sameIdentity(requestSourceIdentity)) {
+                return "replication_plan.source_checkpoint_identity does not match request source_checkpoint_identity";
+            }
+            if (!normalizedActionParams.sameSemantics(requestActionParams)) {
+                return "replication_plan.normalized_action_params does not match request action_params";
+            }
+            if (!selectedPlannerCaps.sameSemantics(requestActionParams)) {
+                return "replication_plan.selected_planner_caps does not match request action_params";
+            }
+            String replicaCountError = selectedReplicaCountError();
+            if (replicaCountError != null) {
+                return replicaCountError;
+            }
+            String shortConeError = shortConeContractError();
+            if (shortConeError != null) {
+                return shortConeError;
+            }
+            return null;
+        }
+
+        private String selectedReplicaCountError() {
+            return ReplicationContracts.selectedReplicaCountError(
+                replicationType,
+                selectedReplicaCount
+            );
+        }
+
+        private String shortConeContractError() {
+            if (!replicationType.equals(SHORT_CONE_REPLICATION)) {
+                return null;
+            }
+            if (coneRootName.isEmpty() || !coneRootName.equals(sourceCellName)) {
+                return "short-cone selected_object.cone_root must match selected source_cell";
+            }
+            if (declaredConeCellCount <= 0 || declaredConeDepth <= 0) {
+                return "short-cone cone_cell_count and cone_depth must be positive";
+            }
+            if (declaredConeCellCount > selectedPlannerCaps.maxConeCells) {
+                return "short-cone cone_cell_count exceeds max_cone_cells";
+            }
+            if (declaredConeDepth > selectedPlannerCaps.maxConeDepth) {
+                return "short-cone cone_depth exceeds max_cone_depth";
+            }
+            if (!declaredConeCells.isEmpty()) {
+                if (declaredConeCells.size() != declaredConeCellCount) {
+                    return "short-cone cone_cells length must match cone_cell_count";
+                }
+                if (!declaredConeCells.contains(sourceCellName)) {
+                    return "short-cone cone_cells must include cone_root";
+                }
+            }
+            return null;
+        }
+
+        private String shortConeEvidenceMismatch(ShortConeModel cone) {
+            if (!replicationType.equals(SHORT_CONE_REPLICATION)) {
+                return null;
+            }
+            if (cone.cellCount() != declaredConeCellCount) {
+                return "short-cone discovered cone_cell_count does not match plan";
+            }
+            if (cone.depth != declaredConeDepth) {
+                return "short-cone discovered cone_depth does not match plan";
+            }
+            if (!declaredConeCells.isEmpty()
+                && !new LinkedHashSet<>(declaredConeCells).equals(new LinkedHashSet<>(cone.cellNames()))) {
+                return "short-cone discovered cone_cells do not match plan";
+            }
+            return null;
+        }
+
+        private PlacementTarget placementTargetForSource(String sourceCellName, int fallbackIndex) {
+            for (PlacementTarget target : placementTargets) {
+                if (!target.sourceCell.isEmpty() && target.sourceCell.equals(sourceCellName)) {
+                    return target;
+                }
+            }
+            if (fallbackIndex >= 0 && fallbackIndex < placementTargets.size()) {
+                return placementTargets.get(fallbackIndex);
+            }
+            return null;
+        }
+
+        private String partitionCoverageError(List<String> actualOriginalSinkPins) {
+            String replicaCountError = selectedReplicaCountError();
+            if (replicaCountError != null) {
+                return replicaCountError;
+            }
+            String shortConeError = shortConeContractError();
+            if (shortConeError != null) {
+                return shortConeError;
+            }
+            return ReplicationContracts.partitionCoverageError(
+                originalSinkPins,
+                sinkGroups,
+                actualOriginalSinkPins
+            );
+        }
+
+        private List<String> sinkPinsForGroup(String groupId) {
+            for (SinkGroup group : sinkGroups) {
+                if (group.groupId.equals(groupId)) {
+                    return group.sinkPins;
+                }
+            }
+            return List.of();
+        }
+
+        private List<String> reasonTags() {
+            return reasonTags.isEmpty()
+                ? List.of("rw_source_identity_revalidated")
+                : reasonTags;
+        }
+
+        private Map<String, Object> sourceObject(ReplicationChangeSet changes) {
+            Map<String, Object> source = new LinkedHashMap<>();
+            source.put("source_object_kind", sourceObjectKind);
+            source.put("source_cell", sourceCellName);
+            source.put("source_net", sourceNetName);
+            source.put("logical_driver", driverPin);
+            source.put("driver_pin", driverPin);
+            source.put("physical_driver_site_pin", changes.sourcePhysicalDriverPin);
+            source.put("primitive_type", changes.sourcePrimitiveType);
+            source.put("is_clock", false);
+            source.put("is_static", false);
+            source.put("is_constant", false);
+            source.put("is_unresolved", false);
+            source.put("is_broad_control", changes.sourceIsBroadControl);
+            return source;
+        }
+
+        private List<Map<String, Object>> originalSinks() {
+            List<Map<String, Object>> sinks = new ArrayList<>();
+            for (String pin : originalSinkPins) {
+                Map<String, Object> sink = new LinkedHashMap<>();
+                sink.put("logical_pin", pin);
+                sink.put("physical_site_pin", null);
+                sink.put("timing_path_indexes", List.of());
+                sinks.add(sink);
+            }
+            return sinks;
+        }
+
+        private List<Map<String, Object>> sinkPartition(ReplicationChangeSet changes) {
+            List<Map<String, Object>> partition = new ArrayList<>();
+            for (int index = 0; index < sinkGroups.size(); index++) {
+                SinkGroup group = sinkGroups.get(index);
+                int replicaIndex = replicaIndexForGroup(group.groupId, index);
+                Map<String, Object> item = new LinkedHashMap<>();
+                item.put("group_id", group.groupId);
+                item.put(
+                    "driver",
+                    replicaIndex >= 0
+                        ? changes.replicaDriverPin(replicaIndex)
+                        : driverPin
+                );
+                item.put("sink_logical_pins", group.sinkPins);
+                item.put("centroid", null);
+                item.put("region", null);
+                item.put("timing_summary", null);
+                partition.add(item);
+            }
+            return partition;
+        }
+
+        private static int replicaIndexForGroup(String groupId, int groupPosition) {
+            if (groupId.startsWith("replica_")) {
+                try {
+                    return Integer.parseInt(groupId.substring("replica_".length()));
+                } catch (NumberFormatException ignored) {
+                    return Math.max(0, groupPosition - 1);
+                }
+            }
+            return groupPosition == 0 ? -1 : groupPosition - 1;
+        }
+    }
+
+    private static final class CriticalNetEvidence implements CriticalNetEvidenceView {
+        private final String netName;
+        private final String sourcePinName;
+        private final String sinkPinName;
+        private final String sourceCellName;
+
+        private CriticalNetEvidence(String netName, String sourcePinName, String sinkPinName) {
+            this.netName = netName;
+            this.sourcePinName = sourcePinName;
+            this.sinkPinName = sinkPinName;
+            LogicalPin sourcePin = LogicalPin.from(sourcePinName);
+            this.sourceCellName = sourcePin == null ? "" : sourcePin.cellName;
+        }
+
+        private static List<CriticalNetEvidence> fromPathJson(String pathJson) {
+            try {
+                List<String> nets = JsonSupport.stringArrayField(pathJson, "nets");
+                List<String> sourcePins = JsonSupport.stringArrayField(pathJson, "net_source_pins");
+                List<String> sinkPins = JsonSupport.stringArrayField(pathJson, "net_sink_pins");
+                List<CriticalNetEvidence> evidence = new ArrayList<>();
+                int count = Math.min(nets.size(), Math.min(sourcePins.size(), sinkPins.size()));
+                for (int index = 0; index < count; index++) {
+                    if (!nets.get(index).isEmpty()
+                        && !sourcePins.get(index).isEmpty()
+                        && !sinkPins.get(index).isEmpty()) {
+                        evidence.add(new CriticalNetEvidence(
+                            nets.get(index),
+                            sourcePins.get(index),
+                            sinkPins.get(index)
+                        ));
+                    }
+                }
+                return evidence;
+            } catch (IllegalArgumentException exc) {
+                return List.of();
+            }
+        }
+
+        @Override
+        public String netName() {
+            return netName;
+        }
+
+        @Override
+        public String sourcePinName() {
+            return sourcePinName;
+        }
+
+        @Override
+        public String sinkPinName() {
+            return sinkPinName;
+        }
+
+        @Override
+        public String sourceCellName() {
+            return sourceCellName;
+        }
+    }
+
+    private static final class PlannerDiagnostics implements FfDriverFanoutReplication.Diagnostics {
+        private static final int MAX_SUMMARIES = 96;
+
+        private int candidateObjectPoolCount = 0;
+        private final Map<String, Integer> rejectedCounts = new LinkedHashMap<>();
+        private final Map<String, Integer> plannerDecisionCounts = new LinkedHashMap<>();
+        private final Map<String, Map<String, Object>> candidateSummariesByKey =
+            new LinkedHashMap<>();
+        private final Set<String> rejectedSummaryKeys = new LinkedHashSet<>();
+        private final Set<String> ffSourceCandidateKeys = new LinkedHashSet<>();
+        private final List<Map<String, Object>> rejectedCandidateSummaries = new ArrayList<>();
+        private int controlledFfCandidatesEvaluated = 0;
+        private int controlledFfCandidatesAccepted = 0;
+        private int controlledFfLoneCandidatesAccepted = 0;
+        private int controlledFfMultiCandidatesAccepted = 0;
+        private int controlledFfSpeculativeCandidatesAccepted = 0;
+        private int controlledFfCandidatesRejected = 0;
+        private int controlledFfSinkPartitionsEvaluated = 0;
+        private int controlledFfPlacementTargetsEvaluated = 0;
+        private int fanoutOptimizationFallbackCandidatesAccepted = 0;
+        private int sinkRecoveryCalls = 0;
+        private long sinkRecoveryNanos = 0L;
+        private int placementIndexBuildCalls = 0;
+        private int placementIndexTargetCount = 0;
+        private long placementIndexBuildNanos = 0L;
+        private int placementAlternativeSearchCalls = 0;
+        private int placementAlternativeResultCount = 0;
+        private long placementAlternativeSearchNanos = 0L;
+        private int controlledFfAssessmentCalls = 0;
+        private long controlledFfAssessmentNanos = 0L;
+
+        private void recordCandidate(
+            CriticalNetEvidenceView evidence,
+            Net sourceNet,
+            Cell sourceCell,
+            RecoveredSinkSet recovered
+        ) {
+            String key = candidateKey(evidence, sourceNet, sourceCell);
+            Map<String, Object> summary = candidateSummariesByKey.get(key);
+            if (summary == null) {
+                summary = candidateSummary(evidence, sourceNet, sourceCell, recovered);
+                candidateSummariesByKey.put(key, summary);
+                candidateObjectPoolCount = candidateSummariesByKey.size();
+            } else {
+                enrichRecoveredSummary(summary, recovered);
+            }
+            if (isSupportedFlipFlop(sourceCell)) {
+                ffSourceCandidateKeys.add(key);
+            }
+        }
+
+        @Override
+        public void reject(
+            String reason,
+            String message,
+            CriticalNetEvidenceView evidence,
+            Net sourceNet,
+            Cell sourceCell,
+            RecoveredSinkSet recovered
+        ) {
+            reject(reason, message, evidence, sourceNet, sourceCell, recovered, Map.of());
+        }
+
+        @Override
+        public void reject(
+            String reason,
+            String message,
+            CriticalNetEvidenceView evidence,
+            Net sourceNet,
+            Cell sourceCell,
+            RecoveredSinkSet recovered,
+            Map<String, Object> extraEvidence
+        ) {
+            rejectedCounts.put(reason, rejectedCounts.getOrDefault(reason, 0) + 1);
+            String decision = plannerDecisionForRejection(reason, message, extraEvidence);
+            recordPlannerDecision(decision);
+            recordCandidate(evidence, sourceNet, sourceCell, recovered);
+            String key = candidateKey(evidence, sourceNet, sourceCell) + "|" + reason;
+            if (
+                rejectedCandidateSummaries.size() >= MAX_SUMMARIES
+                    || !rejectedSummaryKeys.add(key)
+            ) {
+                return;
+            }
+            Map<String, Object> summary = candidateSummary(
+                evidence,
+                sourceNet,
+                sourceCell,
+                recovered
+            );
+            summary.put("rejection_reason", reason);
+            summary.put("message", message);
+            summary.put("ff_driver_planner_decision", decision);
+            if (extraEvidence != null && !extraEvidence.isEmpty()) {
+                summary.putAll(extraEvidence);
+            }
+            rejectedCandidateSummaries.add(summary);
+        }
+
+        @Override
+        public void recordControlledFfSinkPartitionEvaluated(int targetCount) {
+            controlledFfSinkPartitionsEvaluated++;
+            controlledFfPlacementTargetsEvaluated += Math.max(0, targetCount);
+        }
+
+        private void recordSinkRecovery(long startedNanos) {
+            sinkRecoveryCalls++;
+            sinkRecoveryNanos += Math.max(0L, System.nanoTime() - startedNanos);
+        }
+
+        @Override
+        public void recordPlacementIndexBuild(long startedNanos, int targetCount) {
+            placementIndexBuildCalls++;
+            placementIndexTargetCount += Math.max(0, targetCount);
+            placementIndexBuildNanos += Math.max(0L, System.nanoTime() - startedNanos);
+        }
+
+        @Override
+        public void recordPlacementAlternativeSearch(long startedNanos, int resultCount) {
+            placementAlternativeSearchCalls++;
+            placementAlternativeResultCount += Math.max(0, resultCount);
+            placementAlternativeSearchNanos += Math.max(0L, System.nanoTime() - startedNanos);
+        }
+
+        @Override
+        public void recordControlledFfAssessment(long startedNanos) {
+            controlledFfAssessmentCalls++;
+            controlledFfAssessmentNanos += Math.max(0L, System.nanoTime() - startedNanos);
+        }
+
+        @Override
+        public void recordControlledFfCandidateEvaluated() {
+            controlledFfCandidatesEvaluated++;
+        }
+
+        @Override
+        public void recordControlledFfCandidateAccepted(Map<String, Object> scoreComponents) {
+            controlledFfCandidatesAccepted++;
+            String decision = plannerDecisionFromComponents(scoreComponents);
+            recordPlannerDecision(decision);
+            if ("site_local_d_try_then_prove".equals(decision)) {
+                controlledFfSpeculativeCandidatesAccepted++;
+            } else if ("controlled_lone_ff_clone_allowed".equals(decision)) {
+                controlledFfLoneCandidatesAccepted++;
+            } else if ("controlled_multi_ff_clone_allowed".equals(decision)) {
+                controlledFfMultiCandidatesAccepted++;
+            }
+        }
+
+        @Override
+        public void recordFanoutOptimizationFallbackCandidateAccepted() {
+            fanoutOptimizationFallbackCandidatesAccepted++;
+        }
+
+        @Override
+        public int candidateObjectPoolCount() {
+            return candidateObjectPoolCount;
+        }
+
+        @Override
+        public void rejectControlledFfCandidate(
+            String reason,
+            String message,
+            CriticalNetEvidenceView evidence,
+            Net sourceNet,
+            Cell sourceCell,
+            RecoveredSinkSet recovered,
+            SinkPartitionPlan partition,
+            PlacementTarget target,
+            Map<String, Object> scoreComponents
+        ) {
+            controlledFfCandidatesRejected++;
+            rejectedCounts.put(reason, rejectedCounts.getOrDefault(reason, 0) + 1);
+            String decision = plannerDecisionForRejection(reason, message, scoreComponents);
+            recordPlannerDecision(decision);
+            recordCandidate(evidence, sourceNet, sourceCell, recovered);
+            String key = candidateKey(evidence, sourceNet, sourceCell)
+                + "|"
+                + reason
+                + "|"
+                + (partition == null ? "" : partition.partitionKey())
+                + "|"
+                + (target == null ? "" : target.placementKey());
+            if (
+                rejectedCandidateSummaries.size() >= MAX_SUMMARIES
+                    || !rejectedSummaryKeys.add(key)
+            ) {
+                return;
+            }
+            Map<String, Object> summary = candidateSummary(
+                evidence,
+                sourceNet,
+                sourceCell,
+                recovered
+            );
+            summary.put("rejection_reason", reason);
+            summary.put("message", message);
+            summary.put("ff_driver_planner_decision", decision);
+            summary.put("candidate_scope", "controlled_ff_clone");
+            if (partition != null) {
+                summary.put("selected_replica_sink_pins", partition.replicaGroupPins);
+                summary.put("remaining_original_sink_pins", partition.originalGroupPins);
+                summary.put("replica_sink_count", partition.replicaGroupPins.size());
+                summary.put("original_sink_count", partition.originalGroupPins.size());
+            }
+            if (target != null) {
+                summary.put("placement_site", target.site);
+                summary.put("placement_bel", target.bel);
+            }
+            if (scoreComponents != null && !scoreComponents.isEmpty()) {
+                summary.put("planner_score_components", scoreComponents);
+            }
+            rejectedCandidateSummaries.add(summary);
+        }
+
+        @Override
+        public void rejectSynthetic(
+            String reason,
+            String message,
+            String sourceCellName,
+            String sourceNetName
+        ) {
+            rejectedCounts.put(reason, rejectedCounts.getOrDefault(reason, 0) + 1);
+            recordPlannerDecision(plannerDecisionForRejection(reason, message, Map.of()));
+            if (rejectedCandidateSummaries.size() >= MAX_SUMMARIES) {
+                return;
+            }
+            String key = sourceCellName + "|" + sourceNetName + "|" + reason;
+            if (!rejectedSummaryKeys.add(key)) {
+                return;
+            }
+            Map<String, Object> summary = new LinkedHashMap<>();
+            summary.put("source_cell", sourceCellName);
+            summary.put("source_net", sourceNetName);
+            summary.put("rejection_reason", reason);
+            summary.put("message", message);
+            summary.put(
+                "ff_driver_planner_decision",
+                plannerDecisionForRejection(reason, message, Map.of())
+            );
+            rejectedCandidateSummaries.add(summary);
+        }
+
+        private List<Map<String, Object>> candidateSummaries() {
+            List<Map<String, Object>> summaries = new ArrayList<>();
+            int index = 0;
+            for (Map<String, Object> summary : candidateSummariesByKey.values()) {
+                if (index >= MAX_SUMMARIES) {
+                    break;
+                }
+                summaries.add(summary);
+                index++;
+            }
+            return summaries;
+        }
+
+        @Override
+        public Map<String, Object> ffSearchSummary(int acceptedPlanCandidates, int rankedPlanCandidates) {
+            Map<String, Object> summary = new LinkedHashMap<>();
+            summary.put("candidate_object_pool_count", candidateObjectPoolCount);
+            summary.put("ff_sources_searched", ffSourceCandidateKeys.size());
+            summary.put("sink_partitions_evaluated", controlledFfSinkPartitionsEvaluated);
+            summary.put("legal_site_bel_choices_evaluated", controlledFfPlacementTargetsEvaluated);
+            summary.put("controlled_candidates_evaluated", controlledFfCandidatesEvaluated);
+            summary.put("controlled_candidates_rejected", controlledFfCandidatesRejected);
+            summary.put("controlled_candidates_accepted", controlledFfCandidatesAccepted);
+            summary.put(
+                "accepted_controlled_lone_ff_clone_count",
+                controlledFfLoneCandidatesAccepted
+            );
+            summary.put(
+                "accepted_controlled_multi_ff_clone_count",
+                controlledFfMultiCandidatesAccepted
+            );
+            summary.put(
+                "accepted_site_local_d_try_then_prove_count",
+                controlledFfSpeculativeCandidatesAccepted
+            );
+            summary.put(
+                "accepted_speculative_controlled_ff_clone_count",
+                controlledFfSpeculativeCandidatesAccepted
+            );
+            summary.put(
+                "fanout_optimization_fallback_candidates",
+                fanoutOptimizationFallbackCandidatesAccepted
+            );
+            summary.put("accepted_plan_candidate_count", acceptedPlanCandidates);
+            summary.put("ranked_plan_candidate_count", rankedPlanCandidates);
+            summary.put("rejected_counts_by_reason", rejectedCounts);
+            summary.put("planner_decision_counts", plannerDecisionCounts);
+            summary.put("runtime_counters", runtimeCounters());
+            summary.put(
+                "rejected_for_sink_ambiguity",
+                plannerDecisionCounts.getOrDefault("sink_ownership_unproven", 0)
+            );
+            summary.put(
+                "rejected_for_d_boundary_topology",
+                rejectedCounts.getOrDefault("site_local_or_unrouted_d_boundary", 0)
+                    + rejectedCounts.getOrDefault("unproven_d_boundary_physical_evidence", 0)
+                    + rejectedCounts.getOrDefault("unsafe_ff_data_boundary", 0)
+            );
+            summary.put(
+                "rejected_for_control_compatibility",
+                rejectedCounts.getOrDefault("incompatible_ff_clock_boundary", 0)
+                    + rejectedCounts.getOrDefault("fixed_ff_boundary_route", 0)
+            );
+            summary.put(
+                "compound_ff_clone_required_count",
+                plannerDecisionCounts.getOrDefault("compound_ff_clone_required", 0)
+            );
+            summary.put(
+                "lone_ff_clone_physically_invalid_count",
+                plannerDecisionCounts.getOrDefault("lone_ff_clone_physically_invalid", 0)
+            );
+            summary.put(
+                "bounded_search_cap_exceeded_count",
+                plannerDecisionCounts.getOrDefault("bounded_search_cap_exceeded", 0)
+            );
+            summary.put(
+                "state_or_fsm_source_rejected_count",
+                plannerDecisionCounts.getOrDefault("state_or_fsm_driver", 0)
+            );
+            summary.put(
+                "valid_protocol_source_rejected_count",
+                plannerDecisionCounts.getOrDefault("valid_ready_protocol_driver", 0)
+            );
+            summary.put(
+                "control_enable_source_rejected_count",
+                plannerDecisionCounts.getOrDefault("enable_or_control_driver", 0)
+            );
+            summary.put(
+                "unknown_control_risk_rejected_count",
+                plannerDecisionCounts.getOrDefault("unknown_control_risk", 0)
+            );
+            summary.put(
+                "large_fanout_cluster_partition_found_count",
+                rejectedCounts.getOrDefault("large_fanout_sink_proof_exceeds_runtime_cap", 0)
+            );
+            summary.put(
+                "applied_controlled_lone_ff_clone_count",
+                controlledFfLoneCandidatesAccepted
+            );
+            summary.put(
+                "applied_controlled_multi_ff_clone_count",
+                controlledFfMultiCandidatesAccepted
+            );
+            summary.put(
+                "fanout_optimization_fallback_status",
+                fanoutOptimizationFallbackCandidatesAccepted > 0 ? "planned_as_baseline" : "not_planned"
+            );
+            summary.put(
+                "fanout_optimization_fallback_not_tried_reason",
+                fanoutOptimizationFallbackCandidatesAccepted > 0
+                    ? ""
+                    : fallbackNotPlannedReason()
+            );
+            summary.put(
+                "sample_rejected_controlled_candidates",
+                sampleMaps(rejectedCandidateSummaries, 8)
+            );
+            return summary;
+        }
+
+        private Map<String, Object> runtimeCounters() {
+            Map<String, Object> counters = new LinkedHashMap<>();
+            counters.put("sink_recovery_calls", sinkRecoveryCalls);
+            counters.put("sink_recovery_ms", roundedMetric(nanosToMillis(sinkRecoveryNanos)));
+            counters.put("placement_index_build_calls", placementIndexBuildCalls);
+            counters.put("placement_index_target_count", placementIndexTargetCount);
+            counters.put(
+                "placement_index_build_ms",
+                roundedMetric(nanosToMillis(placementIndexBuildNanos))
+            );
+            counters.put("placement_alternative_search_calls", placementAlternativeSearchCalls);
+            counters.put("placement_alternative_result_count", placementAlternativeResultCount);
+            counters.put(
+                "placement_alternative_search_ms",
+                roundedMetric(nanosToMillis(placementAlternativeSearchNanos))
+            );
+            counters.put("controlled_ff_assessment_calls", controlledFfAssessmentCalls);
+            counters.put(
+                "controlled_ff_assessment_ms",
+                roundedMetric(nanosToMillis(controlledFfAssessmentNanos))
+            );
+            return counters;
+        }
+
+        private static double nanosToMillis(long nanos) {
+            return nanos / 1_000_000.0;
+        }
+
+        private static String plannerDecisionFromComponents(Map<String, Object> scoreComponents) {
+            if (scoreComponents != null) {
+                Object decision = scoreComponents.get("ff_driver_planner_decision");
+                if (decision instanceof String decisionText && !decisionText.isEmpty()) {
+                    return decisionText;
+                }
+                Object admission = scoreComponents.get("pre_apply_admission");
+                if (admission instanceof String admissionText && !admissionText.isEmpty()) {
+                    return admissionText;
+                }
+            }
+            return "controlled_ff_clone_allowed";
+        }
+
+        private void recordPlannerDecision(String decision) {
+            if (decision == null || decision.isEmpty()) {
+                return;
+            }
+            plannerDecisionCounts.put(
+                decision,
+                plannerDecisionCounts.getOrDefault(decision, 0) + 1
+            );
+        }
+
+        private String fallbackNotPlannedReason() {
+            if (rejectedCounts.getOrDefault("pre_apply_state_or_fsm_source", 0) > 0
+                || rejectedCounts.getOrDefault("pre_apply_valid_protocol_source", 0) > 0
+                || rejectedCounts.getOrDefault("pre_apply_control_enable_source", 0) > 0
+                || rejectedCounts.getOrDefault("pre_apply_reset_or_clock_like_source", 0) > 0
+                || rejectedCounts.getOrDefault("pre_apply_unknown_control_risk", 0) > 0) {
+                return "fallback_not_safe_for_non_data_ff_source";
+            }
+            if (rejectedCounts.getOrDefault("site_local_or_unrouted_d_boundary", 0) > 0) {
+                return "fallback_suppressed_for_proven_site_local_or_unrouted_d_boundary";
+            }
+            if (rejectedCounts.getOrDefault("large_fanout_sink_proof_exceeds_runtime_cap", 0) > 0) {
+                return "fallback_not_safe_without_bounded_large_fanout_sink_proof";
+            }
+            if (rejectedCounts.getOrDefault("large_fanout_boundary_cost_dominates_q_savings", 0) > 0) {
+                return "fallback_suppressed_for_non_beneficial_large_fanout_partition";
+            }
+            if (rejectedCounts.getOrDefault("unsafe_replication_source_net", 0) > 0) {
+                return "fallback_not_safe_for_control_or_valid_source";
+            }
+            if (rejectedCounts.getOrDefault("unrecoverable_source_net_sinks", 0) > 0) {
+                return "fallback_not_safe_without_exact_sink_ownership";
+            }
+            return "no_safe_fanout_optimization_baseline_candidate";
+        }
+
+        private String finalPlanningRejectionReason() {
+            if (rejectedCounts.getOrDefault("pre_apply_state_or_fsm_source", 0) > 0) {
+                return "pre_apply_state_or_fsm_source";
+            }
+            if (rejectedCounts.getOrDefault("pre_apply_valid_protocol_source", 0) > 0) {
+                return "pre_apply_valid_protocol_source";
+            }
+            if (rejectedCounts.getOrDefault("pre_apply_control_enable_source", 0) > 0) {
+                return "pre_apply_control_enable_source";
+            }
+            if (rejectedCounts.getOrDefault("pre_apply_reset_or_clock_like_source", 0) > 0) {
+                return "pre_apply_reset_or_clock_like_source";
+            }
+            if (rejectedCounts.getOrDefault("pre_apply_unknown_control_risk", 0) > 0) {
+                return "pre_apply_unknown_control_risk";
+            }
+            if (
+                rejectedCounts.getOrDefault("large_fanout_boundary_cost_dominates_q_savings", 0) > 0
+                    && controlledFfCandidatesAccepted == 0
+            ) {
+                return "large_fanout_boundary_cost_dominates_q_savings";
+            }
+            if (
+                rejectedCounts.getOrDefault("large_fanout_sink_proof_exceeds_runtime_cap", 0) > 0
+                    && controlledFfCandidatesAccepted == 0
+            ) {
+                return "large_fanout_sink_proof_exceeds_runtime_cap";
+            }
+            return "replication_planning_no_supported_replication_candidate";
+        }
+
+        private static String plannerDecisionForRejection(
+            String reason,
+            String message,
+            Map<String, Object> scoreComponents
+        ) {
+            if (scoreComponents != null) {
+                Object decision = scoreComponents.get("ff_driver_planner_decision");
+                if (decision instanceof String decisionText && !decisionText.isEmpty()) {
+                    return decisionText;
+                }
+                Object sourceDecision = scoreComponents.get("data_source_planner_decision");
+                if (sourceDecision instanceof String decisionText && !decisionText.isEmpty()) {
+                    return decisionText;
+                }
+            }
+            if ("unrecoverable_source_net_sinks".equals(reason)) {
+                return "sink_ownership_unproven";
+            }
+            return controlledFfDecisionFromReason(reason);
+        }
+
+        private static String candidateKey(
+            CriticalNetEvidenceView evidence,
+            Net sourceNet,
+            Cell sourceCell
+        ) {
+            String netName = sourceNet == null ? evidence.netName() : sourceNet.getName();
+            String cellName = sourceCell == null ? evidence.sourceCellName() : sourceCell.getName();
+            return cellName + "|" + netName;
+        }
+
+        private static Map<String, Object> candidateSummary(
+            CriticalNetEvidenceView evidence,
+            Net sourceNet,
+            Cell sourceCell,
+            RecoveredSinkSet recovered
+        ) {
+            Map<String, Object> summary = new LinkedHashMap<>();
+            summary.put("source_cell", sourceCell == null ? evidence.sourceCellName() : sourceCell.getName());
+            summary.put("source_net", sourceNet == null ? evidence.netName() : sourceNet.getName());
+            summary.put("source_pin", evidence.sourcePinName());
+            summary.put("critical_sink_pin", evidence.sinkPinName());
+            summary.put("primitive_type", sourceCell == null ? null : sourceCell.getType());
+            summary.put("source_site", sourceCell == null ? null : sourceCell.getSiteName());
+            summary.put("source_bel", sourceCell == null ? null : sourceCell.getBELName());
+            summary.put("fanout", sourceNet == null ? 0 : sourceNet.getFanOut());
+            summary.put(
+                "sink_site_pin_count",
+                sourceNet == null || sourceNet.getSinkPins() == null
+                    ? 0
+                    : sourceNet.getSinkPins().size()
+            );
+            summary.put("clock_net", sourceNet != null && sourceNet.isClockNet());
+            summary.put("static_net", sourceNet != null && sourceNet.isStaticNet());
+            summary.put("fixed_route", sourceNet != null && routeFixed(sourceNet));
+            summary.put(
+                "name_class",
+                sourceNet == null ? "unresolved" : replicationNameClass(sourceNet.getName())
+            );
+            enrichRecoveredSummary(summary, recovered);
+            return summary;
+        }
+
+        private static void enrichRecoveredSummary(
+            Map<String, Object> summary,
+            RecoveredSinkSet recovered
+        ) {
+            if (recovered == null) {
+                return;
+            }
+            summary.put("logical_sink_count", recovered.logicalPins.size());
+            summary.put("physical_site_pin_count", recovered.physicalSitePins.size());
+            summary.put("sample_logical_sinks", sampleStrings(recovered.logicalPins, 8));
+            summary.put(
+                "control_sink_count",
+                countControlLogicalSinkPins(recovered.logicalPins)
+            );
+            summary.put("site_evidence_error", recovered.siteEvidenceError());
+            if (!recovered.sinkRecoveryAmbiguity.isEmpty()) {
+                summary.put("sink_recovery_ambiguity", recovered.sinkRecoveryAmbiguity);
+            }
+            summary.put("grouped_sink_proof_count", recovered.groupedSinkProofs.size());
+            if (!recovered.groupedSinkProofs.isEmpty()) {
+                summary.put("grouped_sink_proofs", sampleMaps(recovered.groupedSinkProofs, 4));
+            }
+        }
+
+        private static String replicationNameClass(String netName) {
+            if (clockLike(netName)) {
+                return "clock_like";
+            }
+            if (staticLike(netName)) {
+                return "static_like";
+            }
+            if (controlLike(netName)) {
+                return "control_like";
+            }
+            return "data_like";
+        }
+    }
+
+    private static final class ReplicationChangeSet {
+        private final Design design;
+        private final String replicationType;
+        private final String workerMethod;
+        private final String sourceNetName;
+        private final String sourcePrimitiveType;
+        private final String sourcePhysicalDriverPin;
+        private final boolean sourceIsBroadControl;
+        private final List<String> changedCells;
+        private final List<String> replicaCells;
+        private final List<String> replicaNets;
+        private final List<String> changedNets;
+        private final List<Map<String, Object>> originalSinks;
+        private final List<Map<String, Object>> sinkPartition;
+        private final Map<String, List<String>> sinkRepartition;
+        private final List<Map<String, Object>> preservedBoundaryPins;
+        private final Map<String, Object> variantProof;
+        private final String sourceToReplica;
+        private final String evidenceError;
+
+        private ReplicationChangeSet(
+            Design design,
+            String replicationType,
+            String workerMethod,
+            String sourceNetName,
+            String sourcePrimitiveType,
+            String sourcePhysicalDriverPin,
+            boolean sourceIsBroadControl,
+            List<String> changedCells,
+            List<String> replicaCells,
+            List<String> replicaNets,
+            List<String> changedNets,
+            List<Map<String, Object>> originalSinks,
+            List<Map<String, Object>> sinkPartition,
+            Map<String, List<String>> sinkRepartition,
+            List<Map<String, Object>> preservedBoundaryPins,
+            Map<String, Object> variantProof,
+            String sourceToReplica,
+            String evidenceError
+        ) {
+            this.design = design;
+            this.replicationType = replicationType;
+            this.workerMethod = workerMethod;
+            this.sourceNetName = sourceNetName;
+            this.sourcePrimitiveType = sourcePrimitiveType;
+            this.sourcePhysicalDriverPin = sourcePhysicalDriverPin;
+            this.sourceIsBroadControl = sourceIsBroadControl;
+            this.changedCells = changedCells;
+            this.replicaCells = replicaCells;
+            this.replicaNets = replicaNets;
+            this.changedNets = changedNets;
+            this.originalSinks = originalSinks;
+            this.sinkPartition = sinkPartition;
+            this.sinkRepartition = sinkRepartition;
+            this.preservedBoundaryPins = preservedBoundaryPins;
+            this.variantProof = variantProof;
+            this.sourceToReplica = sourceToReplica;
+            this.evidenceError = evidenceError;
+        }
+
+        private static ReplicationChangeSet incompleteEvidence(
+            Design design,
+            ReplicationApplyPlan plan,
+            SourceSafetyEvidence sourceSafety,
+            String evidenceError
+        ) {
+            return new ReplicationChangeSet(
+                design,
+                plan.replicationType,
+                workerMethodForReplicationType(plan.replicationType),
+                plan.sourceNetName,
+                null,
+                null,
+                sourceSafety.isBroadControl,
+                List.of(),
+                List.of(),
+                List.of(),
+                List.of(plan.sourceNetName),
+                List.of(),
+                List.of(),
+                Map.of(),
+                List.of(),
+                Map.of(),
+                sourceToReplicaForReplicationType(plan.replicationType),
+                evidenceError
+            );
+        }
+
+        private static ReplicationChangeSet fromTacticResult(TacticMutationResult result) {
+            return new ReplicationChangeSet(
+                result.design,
+                result.replicationType,
+                result.workerMethod,
+                result.sourceNetName,
+                result.sourcePrimitiveType,
+                result.sourcePhysicalDriverPin,
+                result.sourceIsBroadControl,
+                result.changedCells,
+                result.replicaCells,
+                result.replicaNets,
+                result.changedNets,
+                result.originalSinks,
+                result.sinkPartition,
+                result.sinkRepartition,
+                result.preservedBoundaryPins,
+                result.variantProof,
+                result.sourceToReplica,
+                result.evidenceError
+            );
+        }
+
+        private static ReplicationChangeSet fromFanoutDesignDiff(
+            Design design,
+            Set<String> beforeCells,
+            Set<String> beforeNets,
+            ReplicationApplyPlan plan,
+            RecoveredSinkSet recoveredOriginalSinks,
+            SourceSafetyEvidence sourceSafety
+        ) {
+            List<String> newCells = new ArrayList<>();
+            for (String name : cellNameSet(design)) {
+                if (!beforeCells.contains(name)) {
+                    newCells.add(name);
+                }
+            }
+            Collections.sort(newCells);
+            List<String> newNets = new ArrayList<>();
+            for (String name : netNameSet(design)) {
+                if (!beforeNets.contains(name)) {
+                    newNets.add(name);
+                }
+            }
+            Collections.sort(newNets);
+            List<String> replicaNets = new ArrayList<>();
+            String evidenceError = null;
+            for (String cellName : newCells) {
+                if (design.getCell(cellName) == null) {
+                    evidenceError = firstEvidenceError(
+                        evidenceError,
+                        "replica cell missing after mutation: " + cellName
+                    );
+                    continue;
+                }
+                String netName = connectedNetNameStrict(design, cellName, "Q");
+                if (netName == null || design.getNet(netName) == null) {
+                    evidenceError = firstEvidenceError(
+                        evidenceError,
+                        "replica driver net evidence unavailable for: " + cellName + "/Q"
+                    );
+                    continue;
+                }
+                replicaNets.add(netName);
+            }
+            replicaNets = uniqueStrings(replicaNets);
+            Set<String> unexpectedNewNets = new LinkedHashSet<>(newNets);
+            unexpectedNewNets.removeAll(replicaNets);
+            if (!unexpectedNewNets.isEmpty()) {
+                evidenceError = firstEvidenceError(
+                    evidenceError,
+                    "post_apply_surprise_changed_net: FanOutOptimization created unexpected nets outside replica map: "
+                        + String.join(",", unexpectedNewNets)
+                );
+            }
+            Net sourceNet = design.getNet(plan.sourceNetName);
+            SitePinInst sourcePin = sourceNet == null ? null : sourceNet.getSource();
+            Cell sourceCell = design.getCell(plan.sourceCellName);
+            String primitiveType = null;
+            String sourcePhysicalDriverPin = null;
+            if (sourcePin != null) {
+                sourcePhysicalDriverPin = sourcePin.getName();
+            }
+            if (sourceCell != null) {
+                primitiveType = sourceCell.getType();
+            } else if (sourcePin != null) {
+                for (Cell cell : design.getCells()) {
+                    if (cell.getSiteInst() != null
+                        && cell.getSiteInst().equals(sourcePin.getSiteInst())) {
+                        sourceCell = cell;
+                        primitiveType = cell.getType();
+                        break;
+                    }
+                }
+            }
+            PostMutationEvidence evidence = postMutationEvidence(
+                design,
+                plan.replicationType,
+                plan.sourceCellName,
+                plan.sourceNetName,
+                plan.driverPin,
+                plan.selectedReplicaCount,
+                plan.selectedPlannerCaps.clusterPolicy,
+                recoveredOriginalSinks,
+                newCells,
+                replicaNets,
+                primitiveType,
+                ffInitValue(sourceCell),
+                controlledFfBoundaryPins(sourceCell),
+                plan.replicationType.equals(FF_DRIVER_FANOUT_REPLICATION),
+                evidenceError
+            );
+            List<String> changedNets = new ArrayList<>();
+            changedNets.add(plan.sourceNetName);
+            changedNets.addAll(replicaNets);
+            changedNets.addAll(boundaryNetNames(evidence.preservedBoundaryPins));
+            changedNets = uniqueStrings(changedNets);
+            return new ReplicationChangeSet(
+                design,
+                plan.replicationType,
+                "fanout_optimization_cut_fanout_v1",
+                plan.sourceNetName,
+                primitiveType,
+                sourcePhysicalDriverPin,
+                sourceSafety.isBroadControl,
+                newCells,
+                newCells,
+                replicaNets,
+                changedNets,
+                evidence.originalSinks,
+                evidence.sinkPartition,
+                evidence.sinkRepartition,
+                evidence.preservedBoundaryPins,
+                Map.of("ff_driver_fanout", ffDriverFanoutProofData(
+                    plan.sourceCellName,
+                    primitiveType,
+                    newCells,
+                    evidence.sinkRepartition
+                )),
+                "ff_clone",
+                evidence.evidenceError
+            );
+        }
+
+        private ReplicationValidationFailure validationFailure(
+            ReplicationApplyPlan plan,
+            ReplicationActionParams actionParams
+        ) {
+            if (evidenceError != null) {
+                return ReplicationValidationFailure.proofFailure(evidenceError);
+            }
+            if (
+                !plan.replicationType.equals(EQUIVALENT_DRIVER_REWIRE)
+                    && (replicaCells.isEmpty() || replicaNets.isEmpty())
+            ) {
+                return ReplicationValidationFailure.invalidScope(
+                    plan.replicationType + " did not create replica cells and nets"
+                );
+            }
+            if (replicaCells.size() != plan.selectedReplicaCount) {
+                return ReplicationValidationFailure.invalidScope(
+                    "created replica cell count does not match selected_replica_count"
+                );
+            }
+            if (replicaNets.size() != replicaCells.size()) {
+                return ReplicationValidationFailure.incompleteEvidence(
+                    "replica net count does not match replica cell count"
+                );
+            }
+            if (replicationType.equals(FF_DRIVER_FANOUT_REPLICATION)) {
+                for (String replicaCell : replicaCells) {
+                    List<String> assignedSinks = sinkRepartition.get(replicaCell + "/Q");
+                    if (assignedSinks == null || assignedSinks.isEmpty()) {
+                        return ReplicationValidationFailure.invalidScope(
+                            "FF-driver fanout replication left a replica without reassigned sinks"
+                        );
+                    }
+                }
+            }
+            if (
+                originalSinks.size() > actionParams.maxCandidateSinks
+                    && !largeFanoutPartitionWithinCap(plan, actionParams)
+            ) {
+                return ReplicationValidationFailure.invalidScope(
+                    "candidate sink count exceeds max_candidate_sinks"
+                );
+            }
+            if (changedCells.size() > actionParams.maxChangedCells) {
+                return ReplicationValidationFailure.invalidScope(
+                    "changed cell count exceeds max_changed_cells"
+                );
+            }
+            if (changedNets.size() > actionParams.maxChangedNets) {
+                return ReplicationValidationFailure.invalidScope(
+                    "changed net count exceeds max_changed_nets"
+                );
+            }
+            return null;
+        }
+
+        private Map<String, Object> proofStages(
+            ReplicationApplyPlan plan,
+            ReplicationActionParams actionParams,
+            RwRouteRepairEvidence rwRouteRepair
+        ) {
+            return ReplicationCertificateBuilder.proofStages(
+                ReplicationCertificateBuilder.preApplyAdmissionProof(
+                    plan.replicationType,
+                    plan.sourceObjectKind,
+                    plan.selectedReplicaCount,
+                    plan.placementTargets.size(),
+                    plan.originalSinkPins.size(),
+                    plannedMovedSinkCount(plan),
+                    sourceIsBroadControl,
+                    plan.plannerScoreComponents
+                ),
+                ReplicationCertificateBuilder.postApplyTopologyProof(
+                    evidenceError == null ? "proven" : replicationProofFailureReason(evidenceError),
+                    evidenceError == null ? "" : evidenceError,
+                    plan.selectedReplicaCount,
+                    replicaCells.size(),
+                    replicaCells,
+                    replicaNets,
+                    sourcePrimitiveType,
+                    replicaPrimitiveTypes(),
+                    replicaInitValues(),
+                    evidenceError == null
+                        || !replicationProofFailureReason(evidenceError).equals("post_apply_sink_partition_mismatch")
+                            ? "proven"
+                            : "failed",
+                    evidenceError == null
+                        || !replicationProofFailureReason(evidenceError).equals("post_apply_boundary_net_mismatch")
+                            ? "proven"
+                            : "failed",
+                    sinkRepartition,
+                    changedCells,
+                    changedNets,
+                    unexpectedChangedCells(),
+                    List.of(),
+                    replicaSites()
+                ),
+                ReplicationCertificateBuilder.physicalRepairProof(
+                    repairScope(actionParams.repairMode),
+                    rwRouteRepair
+                )
+            );
+        }
+
+        private int plannedMovedSinkCount(ReplicationApplyPlan plan) {
+            int count = 0;
+            for (SinkGroup group : plan.sinkGroups) {
+                if (!"original".equals(group.groupId)) {
+                    count += group.sinkPins.size();
+                }
+            }
+            return count;
+        }
+
+        private boolean largeFanoutPartitionWithinCap(
+            ReplicationApplyPlan plan,
+            ReplicationActionParams actionParams
+        ) {
+            if (!FF_DRIVER_FANOUT_REPLICATION.equals(replicationType)) {
+                return false;
+            }
+            Object mode = plan.plannerScoreComponents.get("large_fanout_mode");
+            if (!(mode instanceof String modeText) || modeText.isEmpty()) {
+                return false;
+            }
+            int movedSinkCount = plannedMovedSinkCount(plan);
+            int maxMovedGroupSinkCount = maxPlannedMovedSinkGroupCount(plan);
+            return !originalSinks.isEmpty()
+                && originalSinks.size() <= largeFanoutFullSinkProofCap(actionParams)
+                && movedSinkCount > 0
+                && maxMovedGroupSinkCount <= actionParams.maxCandidateSinks
+                && originalSinks.size() > movedSinkCount;
+        }
+
+        private int maxPlannedMovedSinkGroupCount(ReplicationApplyPlan plan) {
+            int max = 0;
+            for (SinkGroup group : plan.sinkGroups) {
+                if (!"original".equals(group.groupId)) {
+                    max = Math.max(max, group.sinkPins.size());
+                }
+            }
+            return max;
+        }
+
+        private Map<String, Object> replicaPrimitiveTypes() {
+            Map<String, Object> types = new LinkedHashMap<>();
+            if (design == null) {
+                return types;
+            }
+            for (String cellName : replicaCells) {
+                Cell cell = design.getCell(cellName);
+                types.put(cellName, cell == null ? null : cell.getType());
+            }
+            return types;
+        }
+
+        private Map<String, Object> replicaInitValues() {
+            Map<String, Object> values = new LinkedHashMap<>();
+            if (design == null) {
+                return values;
+            }
+            for (String cellName : replicaCells) {
+                Cell cell = design.getCell(cellName);
+                values.put(cellName, cell == null ? null : ffInitValue(cell));
+            }
+            return values;
+        }
+
+        private List<String> unexpectedChangedCells() {
+            if (!replicationType.equals(FF_DRIVER_FANOUT_REPLICATION)) {
+                return List.of();
+            }
+            Set<String> expected = new LinkedHashSet<>(replicaCells);
+            List<String> unexpected = new ArrayList<>();
+            for (String cell : changedCells) {
+                if (!expected.contains(cell)) {
+                    unexpected.add(cell);
+                }
+            }
+            return unexpected;
+        }
+
+        private Map<String, Object> selectedActualValues(ReplicationApplyPlan plan) {
+            Map<String, Object> values = new LinkedHashMap<>();
+            values.put("selected_replica_count", replicaCells.size());
+            values.put("selected_sink_group_count", sinkPartition.size());
+            values.put("candidate_sink_count", originalSinks.size());
+            values.put("cone_cell_count", shortConeCellCount());
+            values.put("cone_depth", shortConeDepth());
+            values.put("changed_cell_count", changedCells.size());
+            values.put("changed_net_count", changedNets.size());
+            return values;
+        }
+
+        private int shortConeCellCount() {
+            if (!replicationType.equals(SHORT_CONE_REPLICATION)) {
+                return 0;
+            }
+            Object proof = variantProof.get("short_cone_clone");
+            if (!(proof instanceof Map<?, ?> proofMap)) {
+                return 0;
+            }
+            Object coneCells = proofMap.get("cone_cells");
+            if (coneCells instanceof Collection<?> cells) {
+                return cells.size();
+            }
+            return 0;
+        }
+
+        private int shortConeDepth() {
+            if (!replicationType.equals(SHORT_CONE_REPLICATION)) {
+                return 0;
+            }
+            Object proof = variantProof.get("short_cone_clone");
+            if (!(proof instanceof Map<?, ?> proofMap)) {
+                return 0;
+            }
+            Object coneDepth = proofMap.get("cone_depth");
+            if (coneDepth instanceof Number number) {
+                return number.intValue();
+            }
+            Object topoOrder = proofMap.get("acyclic_topological_order");
+            if (topoOrder instanceof Collection<?> cells) {
+                return cells.size();
+            }
+            return 0;
+        }
+
+        private Map<String, Object> changedObjects() {
+            Map<String, Object> changed = new LinkedHashMap<>();
+            changed.put("logical_cells", changedCells);
+            changed.put("logical_nets", changedNets);
+            changed.put("physical_cells", changedCells);
+            changed.put("physical_nets", changedNets);
+            changed.put("site_instances", replicaSites());
+            return changed;
+        }
+
+        private Map<String, Object> placementIntentEvidence(ReplicationApplyPlan plan) {
+            Map<String, Object> evidence = new LinkedHashMap<>();
+            List<Map<String, Object>> replicas = new ArrayList<>();
+            for (int index = 0; index < replicaCells.size(); index++) {
+                PlacementTarget planned = index < plan.placementTargets.size()
+                    ? plan.placementTargets.get(index)
+                    : null;
+                Cell actualCell = design == null ? null : design.getCell(replicaCells.get(index));
+                Site plannedSite = planned == null || design == null ? null : planned.resolveSite(design);
+                Site actualSite = actualCell == null ? null : actualCell.getSite();
+                Map<String, Object> item = new LinkedHashMap<>();
+                item.put("replica_id", "replica_" + index);
+                item.put("replica_cell", replicaCells.get(index));
+                item.put("planned_site", planned == null ? null : planned.site);
+                item.put("planned_bel", planned == null ? null : planned.bel);
+                item.put("actual_site", actualCell == null ? null : actualCell.getSiteName());
+                item.put("actual_bel", actualCell == null ? null : actualCell.getBELName());
+                item.put("planned_clock_region", siteClockRegion(plannedSite));
+                item.put("actual_clock_region", siteClockRegion(actualSite));
+                item.put(
+                    "site_matched",
+                    planned != null
+                        && actualCell != null
+                        && planned.site.equals(actualCell.getSiteName())
+                );
+                item.put(
+                    "bel_matched",
+                    planned != null
+                        && actualCell != null
+                        && planned.bel.equals(actualCell.getBELName())
+                );
+                if (plannedSite != null && actualSite != null) {
+                    int distance = Math.abs(plannedSite.getInstanceX() - actualSite.getInstanceX())
+                        + Math.abs(plannedSite.getInstanceY() - actualSite.getInstanceY());
+                    item.put("planned_to_actual_site_distance", distance);
+                } else {
+                    item.put("planned_to_actual_site_distance", null);
+                }
+                replicas.add(item);
+            }
+            evidence.put("method", "planned_vs_fanout_optimization_actual_placement_v1");
+            evidence.put("replicas", replicas);
+            return evidence;
+        }
+
+        private Map<String, Object> repairScope(String repairMode) {
+            Map<String, Object> scope = new LinkedHashMap<>();
+            scope.put("mode", repairMode);
+            scope.put("net_names", repairNetNames());
+            scope.put("cell_names", replicaCells);
+            scope.put("pin_names", List.of());
+            return scope;
+        }
+
+        private List<String> repairNetNames() {
+            if (!replicationType.equals(FF_DRIVER_FANOUT_REPLICATION)) {
+                return changedNets;
+            }
+            List<String> repairNets = new ArrayList<>();
+            repairNets.add(sourceNetName);
+            repairNets.addAll(replicaNets);
+            for (Map<String, Object> boundaryPin : preservedBoundaryPins) {
+                Object sourcePinValue = boundaryPin.get("source_pin");
+                Object netValue = boundaryPin.get("net");
+                if (!(sourcePinValue instanceof String sourcePin)
+                    || !(netValue instanceof String netName)
+                    || !sourcePin.endsWith("/D")) {
+                    continue;
+                }
+                Net net = design == null ? null : design.getNet(netName);
+                if (safeVivadoRepairNet(net)) {
+                    repairNets.add(netName);
+                }
+            }
+            return uniqueStrings(repairNets);
+        }
+
+        private List<Map<String, Object>> replicaMap(ReplicationApplyPlan plan) {
+            List<Map<String, Object>> replicas = new ArrayList<>();
+            for (int index = 0; index < replicaCells.size(); index++) {
+                String cellName = replicaCells.get(index);
+                Cell cell = design == null ? null : design.getCell(cellName);
+                Map<String, Object> item = new LinkedHashMap<>();
+                item.put("replica_id", "replica_" + index);
+                item.put("original_driver", plan.sourceCellName);
+                item.put("replica_driver_cell", cellName);
+                item.put("replica_driver_pin", replicaDriverPin(index));
+                item.put("replica_net", replicaNet(index));
+                item.put("placement_site", cell == null ? null : cell.getSiteName());
+                item.put("placement_bel", cell == null ? null : cell.getBELName());
+                item.put("source_to_replica", sourceToReplica);
+                replicas.add(item);
+            }
+            return replicas;
+        }
+
+        private List<Map<String, Object>> preservedBoundaryPins(ReplicationApplyPlan plan) {
+            return preservedBoundaryPins;
+        }
+
+        private Map<String, Object> variantProof() {
+            return variantProof;
+        }
+
+        private Map<String, Object> sinkRepartition(ReplicationApplyPlan plan) {
+            return new LinkedHashMap<>(sinkRepartition);
+        }
+
+        private List<Map<String, Object>> originalSinks() {
+            return originalSinks;
+        }
+
+        private List<Map<String, Object>> sinkPartition() {
+            return sinkPartition;
+        }
+
+        private String replicaDriverPin(int index) {
+            String cell = replicaCells.get(Math.min(index, replicaCells.size() - 1));
+            return cell + "/" + replicaOutputPinName();
+        }
+
+        private String replicaNet(int index) {
+            if (replicaNets.isEmpty()) {
+                return sourceNetName;
+            }
+            return replicaNets.get(Math.min(index, replicaNets.size() - 1));
+        }
+
+        private List<String> replicaSites() {
+            if (design == null) {
+                return List.of();
+            }
+            List<String> sites = new ArrayList<>();
+            for (String cellName : changedCells) {
+                Cell cell = design.getCell(cellName);
+                if (cell != null && cell.getSiteName() != null && !cell.getSiteName().isEmpty()) {
+                    sites.add(cell.getSiteName());
+                }
+            }
+            return uniqueStrings(sites);
+        }
+
+        private String replicaOutputPinName() {
+            return sourcePrimitiveType != null && sourcePrimitiveType.startsWith("FD") ? "Q" : "O";
+        }
+
+    }
+
+    private static List<String> boundaryNetNames(List<Map<String, Object>> boundaryPins) {
+        List<String> names = new ArrayList<>();
+        for (Map<String, Object> boundaryPin : boundaryPins) {
+            Object netName = boundaryPin.get("net");
+            if (netName instanceof String value && !value.isEmpty()) {
+                names.add(value);
+            }
+        }
+        return uniqueStrings(names);
+    }
+
+    private static final class SourceSafetyEvidence {
+        private final boolean isBroadControl;
+        private final String message;
+
+        private SourceSafetyEvidence(boolean isBroadControl, String message) {
+            this.isBroadControl = isBroadControl;
+            this.message = message;
+        }
+
+        private static SourceSafetyEvidence safe() {
+            return new SourceSafetyEvidence(false, "");
+        }
+
+        private static SourceSafetyEvidence broadControl(String message) {
+            return new SourceSafetyEvidence(true, message);
+        }
+    }
+
+    private static List<String> sampleStrings(Collection<String> values, int maxItems) {
+        List<String> sample = new ArrayList<>();
+        for (String value : values) {
+            if (value == null || value.isEmpty()) {
+                continue;
+            }
+            sample.add(value);
+            if (sample.size() >= maxItems) {
+                break;
+            }
+        }
+        return sample;
+    }
+
+    private static List<Map<String, Object>> sampleMaps(
+        Collection<Map<String, Object>> values,
+        int maxItems
+    ) {
+        List<Map<String, Object>> sample = new ArrayList<>();
+        for (Map<String, Object> value : values) {
+            if (value == null || value.isEmpty()) {
+                continue;
+            }
+            sample.add(new LinkedHashMap<>(value));
+            if (sample.size() >= maxItems) {
+                break;
+            }
+        }
+        return sample;
+    }
+
+    private static List<Map<String, Object>> copyMapList(
+        Collection<Map<String, Object>> values
+    ) {
+        List<Map<String, Object>> copy = new ArrayList<>();
+        if (values == null) {
+            return copy;
+        }
+        for (Map<String, Object> value : values) {
+            if (value != null) {
+                copy.add(new LinkedHashMap<>(value));
+            }
+        }
+        return copy;
+    }
+
+    private static int countControlLogicalSinkPins(Collection<String> logicalPins) {
+        int count = 0;
+        for (String logicalPin : logicalPins) {
+            if (isControlLogicalSinkPin(logicalPin)) {
+                count++;
+            }
+        }
+        return count;
+    }
+
+    private static List<String> uniqueStrings(Collection<String> values) {
+        List<String> unique = new ArrayList<>();
+        Set<String> seen = new LinkedHashSet<>();
+        for (String value : values) {
+            if (value == null || value.isEmpty() || seen.contains(value)) {
+                continue;
+            }
+            seen.add(value);
+            unique.add(value);
+        }
+        return unique;
+    }
+
+    private static final class CheckpointIdentityRequest {
+        private final Path path;
+        private final long byteCount;
+        private final String sha256;
+
+        private CheckpointIdentityRequest(Path path, long byteCount, String sha256) {
+            this.path = path;
+            this.byteCount = byteCount;
+            this.sha256 = sha256;
+        }
+
+        private static CheckpointIdentityRequest fromJson(String json) {
+            String pathValue = JsonSupport.requiredStringField(json, "path");
+            long byteCount = JsonSupport.requiredLongField(json, "byte_count");
+            if (byteCount < 0) {
+                throw new IllegalArgumentException("byte_count must be non-negative");
+            }
+            String sha256 = JsonSupport.requiredStringField(json, "sha256");
+            if (!sha256.matches("[0-9a-fA-F]{64}")) {
+                throw new IllegalArgumentException("sha256 must be a 64-character hex string");
+            }
+            return new CheckpointIdentityRequest(
+                Path.of(pathValue).toAbsolutePath().normalize(),
+                byteCount,
+                sha256.toLowerCase(Locale.ROOT)
+            );
+        }
+
+        private Map<String, Object> toMap() {
+            Map<String, Object> identity = new LinkedHashMap<>();
+            identity.put("path", path.toString());
+            identity.put("byte_count", byteCount);
+            identity.put("sha256", sha256);
+            return identity;
+        }
+
+        private boolean sameIdentity(CheckpointIdentityRequest other) {
+            return other != null
+                && path.equals(other.path)
+                && byteCount == other.byteCount
+                && sha256.equals(other.sha256);
+        }
+
+        private boolean matchesState(DcpStore.CheckpointState state) {
+            return state != null
+                && path.equals(Path.of(state.path()).toAbsolutePath().normalize())
+                && byteCount == state.byteCount()
+                && sha256.equals(state.sha256().toLowerCase(Locale.ROOT));
+        }
+    }
+
+}
