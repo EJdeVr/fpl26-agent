@@ -1,5 +1,6 @@
 package com.fpl26.rw;
 
+import com.fpl26.rw.edit.EditJson.SimpleJsonParser;
 import com.fpl26.rw.dto.EditRequest;
 import com.fpl26.rw.dto.EditResponse;
 import com.xilinx.rapidwright.design.Cell;
@@ -23,7 +24,6 @@ import com.xilinx.rapidwright.edif.EDIFPortInst;
 import com.xilinx.rapidwright.rwroute.PartialRouter;
 
 import java.io.IOException;
-import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.security.MessageDigest;
@@ -38,7 +38,19 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
-import java.util.TreeMap;
+
+import static com.fpl26.rw.edit.EditErrors.error;
+import static com.fpl26.rw.edit.EditJson.intMapJson;
+import static com.fpl26.rw.edit.EditJson.jsonValue;
+import static com.fpl26.rw.edit.EditJson.optionalObjectMapField;
+import static com.fpl26.rw.edit.EditJson.optionalStringArrayField;
+import static com.fpl26.rw.edit.EditJson.stringArrayJson;
+import static com.fpl26.rw.edit.NetSafety.clockLike;
+import static com.fpl26.rw.edit.NetSafety.controlLike;
+import static com.fpl26.rw.edit.NetSafety.routeFixed;
+import static com.fpl26.rw.edit.NetSafety.safeVivadoRepairNet;
+import static com.fpl26.rw.edit.NetSafety.staticLike;
+import static com.fpl26.rw.edit.NetSafety.unsafeReplicationSourceNet;
 
 public final class EditService {
     private static final String FF_DRIVER_FANOUT_REPLICATION = "ff_driver_fanout_replication_v1";
@@ -976,108 +988,6 @@ public final class EditService {
         return slash < 0 || slash == pinName.length() - 1 ? null : pinName.substring(slash + 1);
     }
 
-    private static boolean routeFixed(Net net) {
-        for (String methodName : List.of("isRouteFixed", "isRoutingFixed", "hasFixedRouting")) {
-            try {
-                Method method = net.getClass().getMethod(methodName);
-                Object value = method.invoke(net);
-                if (Boolean.TRUE.equals(value)) {
-                    return true;
-                }
-            } catch (ReflectiveOperationException ignored) {
-                // RapidWright versions differ; absence means this predicate is unavailable.
-            }
-        }
-        return false;
-    }
-
-    private static boolean staticLike(String netName) {
-        if (netName == null) {
-            return false;
-        }
-        String normalized = netName.toLowerCase(Locale.ROOT).trim();
-        return normalized.equals("<const0>")
-            || normalized.equals("<const1>")
-            || normalized.equals("const0")
-            || normalized.equals("const1")
-            || normalized.equals("global_logic0")
-            || normalized.equals("global_logic1")
-            || normalized.equals("gnd")
-            || normalized.equals("vcc");
-    }
-
-    private static boolean clockLike(String netName) {
-        if (netName == null) {
-            return false;
-        }
-        String upper = netName.toUpperCase(Locale.ROOT);
-        return upper.contains("CLOCK")
-            || upper.contains("BUFG")
-            || upper.endsWith("_CLK")
-            || upper.contains("_CLK_")
-            || upper.contains("CLK[");
-    }
-
-    private static boolean controlLike(String netName) {
-        if (netName == null) {
-            return false;
-        }
-        String upper = netName.toUpperCase(Locale.ROOT);
-        String tokenized = upper
-            .replace('/', '_')
-            .replace('.', '_')
-            .replace('[', '_')
-            .replace(']', '_');
-        if (
-            upper.contains("TVALID")
-                || upper.contains("TREADY")
-                || upper.contains("TLAST")
-                || upper.contains("TUSER")
-                || upper.contains("TKEEP")
-                || upper.contains("TSTRB")
-        ) {
-            return true;
-        }
-        for (String part : tokenized.split("_")) {
-            if (
-                part.equals("VALID")
-                    || part.equals("READY")
-                    || part.equals("RESET")
-                    || part.equals("RST")
-                    || part.equals("CE")
-                    || part.equals("EN")
-                    || part.equals("ENABLE")
-            ) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    private static boolean unsafeReplicationSourceNet(Net net) {
-        if (net == null || net.getName() == null) {
-            return true;
-        }
-        return net.isStaticNet()
-            || net.isClockNet()
-            || staticLike(net.getName())
-            || clockLike(net.getName())
-            || controlLike(net.getName())
-            || routeFixed(net);
-    }
-
-    private static boolean safeVivadoRepairNet(Net net) {
-        if (net == null || net.getName() == null) {
-            return false;
-        }
-        return !net.isStaticNet()
-            && !net.isClockNet()
-            && !staticLike(net.getName())
-            && !clockLike(net.getName())
-            && !controlLike(net.getName())
-            && !routeFixed(net);
-    }
-
     private static String broadControlScopeMessage(List<ResolvedBranch> branches) {
         for (ResolvedBranch branch : branches) {
             String netName = branch.net.getName();
@@ -1172,43 +1082,6 @@ public final class EditService {
             signatures.add(branch.routeSignature);
         }
         return signatures;
-    }
-
-    private static String intMapJson(Map<String, Integer> values) {
-        StringBuilder builder = new StringBuilder("{");
-        int index = 0;
-        for (Map.Entry<String, Integer> entry : values.entrySet()) {
-            if (index > 0) {
-                builder.append(',');
-            }
-            builder.append('"')
-                .append(JsonSupport.escape(entry.getKey()))
-                .append("\":")
-                .append(entry.getValue());
-            index++;
-        }
-        builder.append('}');
-        return builder.toString();
-    }
-
-    private static String stringArrayJson(List<String> values) {
-        StringBuilder builder = new StringBuilder("[");
-        for (int index = 0; index < values.size(); index++) {
-            if (index > 0) {
-                builder.append(',');
-            }
-            builder.append('"').append(JsonSupport.escape(values.get(index))).append('"');
-        }
-        builder.append(']');
-        return builder.toString();
-    }
-
-    private static List<String> optionalStringArrayField(String json, String fieldName) {
-        String arrayJson = JsonSupport.optionalArrayField(json, fieldName);
-        if (arrayJson.isEmpty()) {
-            return List.of();
-        }
-        return uniqueStrings(JsonSupport.stringArrayField(json, fieldName));
     }
 
     private static String dominantRejectionReason(
@@ -7315,351 +7188,6 @@ public final class EditService {
         } catch (NoSuchAlgorithmException exc) {
             throw new IllegalStateException("SHA-256 is unavailable", exc);
         }
-    }
-
-    private static String jsonValue(Object value, boolean sortKeys) {
-        if (value == null) {
-            return "null";
-        }
-        if (value instanceof String stringValue) {
-            return "\"" + jsonString(stringValue) + "\"";
-        }
-        if (value instanceof Boolean booleanValue) {
-            return booleanValue ? "true" : "false";
-        }
-        if (value instanceof Integer || value instanceof Long) {
-            return value.toString();
-        }
-        if (value instanceof Float floatValue) {
-            if (!Float.isFinite(floatValue)) {
-                throw new IllegalArgumentException("Cannot encode non-finite JSON number");
-            }
-            return value.toString();
-        }
-        if (value instanceof Double doubleValue) {
-            if (!Double.isFinite(doubleValue)) {
-                throw new IllegalArgumentException("Cannot encode non-finite JSON number");
-            }
-            return value.toString();
-        }
-        if (value instanceof Map<?, ?> mapValue) {
-            Map<String, Object> normalized = new LinkedHashMap<>();
-            for (Map.Entry<?, ?> entry : mapValue.entrySet()) {
-                normalized.put(String.valueOf(entry.getKey()), entry.getValue());
-            }
-            Collection<Map.Entry<String, Object>> entries = normalized.entrySet();
-            if (sortKeys) {
-                entries = new TreeMap<>(normalized).entrySet();
-            }
-            StringBuilder builder = new StringBuilder("{");
-            int index = 0;
-            for (Map.Entry<String, Object> entry : entries) {
-                if (index > 0) {
-                    builder.append(',');
-                }
-                builder.append('"')
-                    .append(jsonString(entry.getKey()))
-                    .append("\":")
-                    .append(jsonValue(entry.getValue(), sortKeys));
-                index++;
-            }
-            builder.append('}');
-            return builder.toString();
-        }
-        if (value instanceof Iterable<?> iterableValue) {
-            StringBuilder builder = new StringBuilder("[");
-            int index = 0;
-            for (Object item : iterableValue) {
-                if (index > 0) {
-                    builder.append(',');
-                }
-                builder.append(jsonValue(item, sortKeys));
-                index++;
-            }
-            builder.append(']');
-            return builder.toString();
-        }
-        throw new IllegalArgumentException("Unsupported JSON value: " + value.getClass().getName());
-    }
-
-    private static Map<String, Object> optionalObjectMapField(String json, String key) {
-        String objectJson = JsonSupport.optionalObjectField(json, key);
-        if (objectJson.isEmpty()) {
-            return Map.of();
-        }
-        Object parsed = SimpleJsonParser.parse(objectJson);
-        if (!(parsed instanceof Map<?, ?> parsedMap)) {
-            return Map.of();
-        }
-        Map<String, Object> values = new LinkedHashMap<>();
-        for (Map.Entry<?, ?> entry : parsedMap.entrySet()) {
-            if (entry.getKey() instanceof String name) {
-                values.put(name, entry.getValue());
-            }
-        }
-        return values;
-    }
-
-    private static final class SimpleJsonParser {
-        private final String json;
-        private int index;
-
-        private SimpleJsonParser(String json) {
-            this.json = json;
-        }
-
-        private static Object parse(String json) {
-            SimpleJsonParser parser = new SimpleJsonParser(json);
-            Object value = parser.parseValue();
-            parser.skipWhitespace();
-            if (parser.index != parser.json.length()) {
-                throw new IllegalArgumentException("replication_plan has trailing JSON content");
-            }
-            return value;
-        }
-
-        private Object parseValue() {
-            skipWhitespace();
-            if (index >= json.length()) {
-                throw new IllegalArgumentException("replication_plan JSON is incomplete");
-            }
-            char ch = json.charAt(index);
-            if (ch == '{') {
-                return parseObject();
-            }
-            if (ch == '[') {
-                return parseArray();
-            }
-            if (ch == '"') {
-                return parseString();
-            }
-            if (json.startsWith("true", index)) {
-                index += 4;
-                return Boolean.TRUE;
-            }
-            if (json.startsWith("false", index)) {
-                index += 5;
-                return Boolean.FALSE;
-            }
-            if (json.startsWith("null", index)) {
-                index += 4;
-                return null;
-            }
-            return parseNumber();
-        }
-
-        private Map<String, Object> parseObject() {
-            expect('{');
-            Map<String, Object> values = new LinkedHashMap<>();
-            skipWhitespace();
-            if (consume('}')) {
-                return values;
-            }
-            while (true) {
-                skipWhitespace();
-                if (index >= json.length() || json.charAt(index) != '"') {
-                    throw new IllegalArgumentException("replication_plan object key must be a string");
-                }
-                String key = parseString();
-                skipWhitespace();
-                expect(':');
-                values.put(key, parseValue());
-                skipWhitespace();
-                if (consume('}')) {
-                    return values;
-                }
-                expect(',');
-            }
-        }
-
-        private List<Object> parseArray() {
-            expect('[');
-            List<Object> values = new ArrayList<>();
-            skipWhitespace();
-            if (consume(']')) {
-                return values;
-            }
-            while (true) {
-                values.add(parseValue());
-                skipWhitespace();
-                if (consume(']')) {
-                    return values;
-                }
-                expect(',');
-            }
-        }
-
-        private String parseString() {
-            expect('"');
-            StringBuilder builder = new StringBuilder();
-            while (index < json.length()) {
-                char ch = json.charAt(index++);
-                if (ch == '"') {
-                    return builder.toString();
-                }
-                if (ch != '\\') {
-                    builder.append(ch);
-                    continue;
-                }
-                if (index >= json.length()) {
-                    throw new IllegalArgumentException("replication_plan string escape is incomplete");
-                }
-                char escaped = json.charAt(index++);
-                switch (escaped) {
-                    case '"':
-                    case '\\':
-                    case '/':
-                        builder.append(escaped);
-                        break;
-                    case 'b':
-                        builder.append('\b');
-                        break;
-                    case 'f':
-                        builder.append('\f');
-                        break;
-                    case 'n':
-                        builder.append('\n');
-                        break;
-                    case 'r':
-                        builder.append('\r');
-                        break;
-                    case 't':
-                        builder.append('\t');
-                        break;
-                    case 'u':
-                        builder.append(parseUnicodeEscape());
-                        break;
-                    default:
-                        throw new IllegalArgumentException("replication_plan string escape is invalid");
-                }
-            }
-            throw new IllegalArgumentException("replication_plan string is unterminated");
-        }
-
-        private char parseUnicodeEscape() {
-            if (index + 4 > json.length()) {
-                throw new IllegalArgumentException("replication_plan unicode escape is incomplete");
-            }
-            String hex = json.substring(index, index + 4);
-            index += 4;
-            try {
-                return (char) Integer.parseInt(hex, 16);
-            } catch (NumberFormatException exc) {
-                throw new IllegalArgumentException("replication_plan unicode escape is invalid");
-            }
-        }
-
-        private Number parseNumber() {
-            int start = index;
-            if (index < json.length() && json.charAt(index) == '-') {
-                index++;
-            }
-            while (index < json.length() && Character.isDigit(json.charAt(index))) {
-                index++;
-            }
-            boolean floating = false;
-            if (index < json.length() && json.charAt(index) == '.') {
-                floating = true;
-                index++;
-                while (index < json.length() && Character.isDigit(json.charAt(index))) {
-                    index++;
-                }
-            }
-            if (
-                index < json.length()
-                    && (json.charAt(index) == 'e' || json.charAt(index) == 'E')
-            ) {
-                floating = true;
-                index++;
-                if (
-                    index < json.length()
-                        && (json.charAt(index) == '+' || json.charAt(index) == '-')
-                ) {
-                    index++;
-                }
-                while (index < json.length() && Character.isDigit(json.charAt(index))) {
-                    index++;
-                }
-            }
-            if (start == index) {
-                throw new IllegalArgumentException("replication_plan number is invalid");
-            }
-            String token = json.substring(start, index);
-            try {
-                if (floating) {
-                    return Double.valueOf(token);
-                }
-                return Long.valueOf(token);
-            } catch (NumberFormatException exc) {
-                throw new IllegalArgumentException("replication_plan number is invalid");
-            }
-        }
-
-        private void skipWhitespace() {
-            while (index < json.length() && Character.isWhitespace(json.charAt(index))) {
-                index++;
-            }
-        }
-
-        private boolean consume(char expected) {
-            if (index < json.length() && json.charAt(index) == expected) {
-                index++;
-                return true;
-            }
-            return false;
-        }
-
-        private void expect(char expected) {
-            if (index >= json.length() || json.charAt(index) != expected) {
-                throw new IllegalArgumentException(
-                    "replication_plan JSON expected '" + expected + "'"
-                );
-            }
-            index++;
-        }
-    }
-
-    private static String jsonString(String value) {
-        StringBuilder builder = new StringBuilder();
-        for (int index = 0; index < value.length(); index++) {
-            char ch = value.charAt(index);
-            switch (ch) {
-                case '\\':
-                    builder.append("\\\\");
-                    break;
-                case '"':
-                    builder.append("\\\"");
-                    break;
-                case '\n':
-                    builder.append("\\n");
-                    break;
-                case '\r':
-                    builder.append("\\r");
-                    break;
-                case '\t':
-                    builder.append("\\t");
-                    break;
-                default:
-                    if (ch < 0x20) {
-                        builder.append(String.format("\\u%04x", (int) ch));
-                    } else {
-                        builder.append(ch);
-                    }
-                    break;
-            }
-        }
-        return builder.toString();
-    }
-
-    private static String error(String reason, String message) {
-        return error(reason, message, "");
-    }
-
-    private static String error(String reason, String message, String extraFields) {
-        return "\"status\":\"error\""
-            + ",\"rejection_reason\":\"" + JsonSupport.escape(reason) + "\""
-            + ",\"message\":\"" + JsonSupport.escape(message) + "\""
-            + (extraFields.isEmpty() ? "" : "," + extraFields);
     }
 
     private static final class ReplicationActionParams {

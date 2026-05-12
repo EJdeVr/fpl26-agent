@@ -184,3 +184,69 @@ Generated with `rg` over `EditService.java` at baseline. Line numbers below are 
 ## Refactor Rule
 
 The first restructuring pass is pure movement only. Do not tune heuristics, adjust rejection reasons, alter schema shape, change certificate semantics, or modify plan/apply JSON while extracting files.
+
+## Seam 1 Update - Utility Helper Extraction
+
+Date: 2026-05-12.
+
+Scope completed:
+
+- Created `java/rw_worker/src/main/java/com/fpl26/rw/edit/EditJson.java`.
+- Created `java/rw_worker/src/main/java/com/fpl26/rw/edit/EditErrors.java`.
+- Created `java/rw_worker/src/main/java/com/fpl26/rw/edit/NetSafety.java`.
+- Removed the moved JSON/error/net-safety helper bodies from `EditService.java`.
+- Added static imports in `EditService.java` so call sites and output JSON assembly remain unchanged.
+
+Moved to `EditJson`:
+
+- `intMapJson`
+- `stringArrayJson`
+- `optionalStringArrayField`
+- `jsonValue`
+- `optionalObjectMapField`
+- `jsonString`
+- `SimpleJsonParser`
+
+Moved to `EditErrors`:
+
+- `error(String reason, String message)`
+- `error(String reason, String message, String extraFields)`
+
+Moved to `NetSafety`:
+
+- `routeFixed`
+- `staticLike`
+- `clockLike`
+- `controlLike`
+- `unsafeReplicationSourceNet`
+- `safeVivadoRepairNet`
+
+Behavior intent:
+
+- Pure movement plus import/access fixes only.
+- No plan/apply JSON shape changes.
+- No certificate, validation, routing, source-classification, sink-recovery, placement, or tactic behavior changes.
+
+Verification:
+
+```powershell
+.\gradlew -p java\rw_worker compileJava
+```
+
+Result: failed locally because this checkout still has no repo-root `gradlew`.
+
+```powershell
+python -c "from pathlib import Path; from tests.integration.test_rw_worker_lifecycle import compile_worker; p=Path('tests/integration/work/editservice_util_extract/classes'); p.mkdir(parents=True, exist_ok=True); compile_worker(p); print('javac_compile_ok', p.resolve())"
+```
+
+Result: pass. The worker sources compile through the existing integration `javac` path with the installed RapidWright standalone jar.
+
+```powershell
+python -m pytest tests/unit/test_rw_worker_client.py tests/unit/test_clustered_replication.py -q
+```
+
+Result: pass, `56 passed, 27 subtests passed`.
+
+Next extraction seam:
+
+- Extract shared replication models/contracts only after confirming this utility-helper commit is stable.
