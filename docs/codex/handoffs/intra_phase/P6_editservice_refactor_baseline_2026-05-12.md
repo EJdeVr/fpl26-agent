@@ -443,3 +443,114 @@ Cleanup:
 Next extraction seam:
 
 - Extract placement/geometry only after this sink-recovery commit is stable. Target ordering and runtime counters must remain unchanged.
+
+## Seam 4 Update - Placement Search Extraction
+
+Date: 2026-05-12.
+
+Scope completed:
+
+- Created `java/rw_worker/src/main/java/com/fpl26/rw/edit/PlacementSearch.java`.
+- Removed reusable placement-search and geometry bodies from `EditService.java`.
+- Added imports/static imports in `EditService.java` for the moved placement helpers and nested placement geometry/index types.
+- Updated the FF planner call site to use the generic placement alternative API with `SinkPartitionPlan.replicaGroupPinSets`.
+
+Moved to `PlacementSearch`:
+
+- `findEmptyCompatiblePlacementTarget`
+- `findEmptyFlipFlopPlacementTarget`
+- `findEmptyLutPlacementTarget`
+- `findEmptyLutPlacementTargetsForCone`
+- `findEmptyFlipFlopPlacementTargetNearSinkCluster`
+- `findFlipFlopPlacementTargetsNearSinkCluster`
+- `findFlipFlopPlacementTargetAlternatives` as a generic replica-group helper that does not depend on private `SinkPartitionPlan`
+- `findCompatiblePlacementTargetByRegion`
+- `findCompatiblePlacementTargetsByRegion`
+- `compatiblePlacementsForPhysicalFamily`
+- `samePlacementFamily`
+- `isFabricSliceSite`
+- `isFabricSliceSiteType`
+- `placementTargetMaps`
+- geometry and clock-region helpers:
+  - `meanDistance`
+  - `totalDistance`
+  - `dominantClockRegion`
+  - `centroidPoint`
+  - `sinkBoundingSpan`
+  - `targetClockRegion`
+  - `siteClockRegion`
+- nested/indexed placement types:
+  - `FfPlacementTargetIndex`
+  - `IndexedPlacementTarget`
+  - `PlacementTargetDistance`
+  - `IndexedPlacementTargetDistance`
+  - `SitePoint`
+  - `SiteCentroid`
+
+Already-moved model reused:
+
+- `PlacementTarget` remains in `ReplicationModels` from Seam 2. It was not moved again.
+
+Intentionally left in `EditService.java`:
+
+- `defaultPlacementAlternatives` and `placementAlternativesPerPartition`: these are planner-budget helpers tied to `ReplicationActionParams` and candidate-budget policy.
+- `placementTargetQuality` and `singlePlacementTargetQuality`: still depend on private `SinkPartitionPlan` and FF scoring constants. Move with FF scoring, not this pure placement seam.
+- `predictedRouteReduction` and `predictedCriticalSinkBenefit`: FF scoring helpers using moved `SitePoint`/distance primitives.
+
+Behavior intent:
+
+- Pure movement plus import/access/signature adaptation only.
+- No placement ordering changes were intended.
+- No heuristic constants were tuned.
+- Runtime counter calls in the planner remain in `EditService` around placement-index build and alternative search.
+- Plan/apply JSON shape and rejection semantics were not intentionally changed.
+
+Verification:
+
+```powershell
+.\gradlew -p java\rw_worker compileJava
+```
+
+Result: failed locally because this checkout still has no repo-root `gradlew`.
+
+```powershell
+python -c "from pathlib import Path; from tests.integration.test_rw_worker_lifecycle import compile_worker; p=Path('tests/integration/work/editservice_placement_extract/classes'); p.mkdir(parents=True, exist_ok=True); compile_worker(p); print('javac_compile_ok', p.resolve())"
+```
+
+Result: pass. The worker sources compile through the existing integration `javac` path with the installed RapidWright standalone jar.
+
+```powershell
+python -m pytest tests/unit/test_clustered_replication.py -q
+```
+
+Result: pass, `26 passed, 11 subtests passed`.
+
+Benchmark smoke:
+
+```powershell
+python tools/phase6/run_recipe_portfolio_benchmark.py --scenarios replicate.clustered.medium --clustered-replication-algorithm ff_driver_fanout_replication_v1 --filter rosetta_3d-rendering --max-dcps 1
+```
+
+First attempt result: failed before opening a DCP because Vivado exited during startup with `ERROR: [Common 17-356] Failed to install all user apps` and `load_features` failure.
+
+Same command rerun outside the sandbox after escalation:
+
+- Run ID: `20260512T142600564246Z`
+- Status: succeeded.
+- Candidate count: 1.
+- Promoted: 0.
+- Plan rejection: `large_fanout_boundary_cost_dominates_q_savings`.
+- `rapidwright.clustered_replication.plan.end` duration: `6.344s`.
+- Plan JSON still contains placement target evidence such as `placement_site`, `placement_bel`, `placement_targets`, and runtime counters including `placement_index_build_*` and `placement_alternative_search_*`.
+
+Cleanup:
+
+- Removed generated DCP files from the failed/successful smoke runs:
+  - `tools/phase6/outputs/20260512T142534699502Z/.../official_output.dcp`
+  - `tools/phase6/outputs/20260512T142600564246Z/.../official_output.dcp`
+  - `tools/phase6/_work/20260512T142600564246Z/.../working_best_0.dcp`
+- Verified no remaining `.dcp`/`.edf` files under the two smoke-run output/work directories.
+
+Next extraction seam:
+
+- Extract raw boundary evidence or post-mutation evidence next. Keep FF scoring/partitioning in place until the FF tactic extraction seam.
