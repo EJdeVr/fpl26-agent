@@ -495,7 +495,7 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         )
         self.assertLess(
             lut_source.index("if (ecotoolsPrecondition != null)"),
-            lut_source.index("ECOTools.connectNet"),
+            lut_source.index("connectLutBoundaryPin"),
         )
         self.assertLess(
             equivalent_source.index("if (ecotoolsPrecondition != null)"),
@@ -540,6 +540,39 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("logicalPinMapping(replicaCell)", lut_source)
         self.assertIn("!logicalPinMapping.equals(copiedReplicaMapping)", lut_source)
         self.assertIn("replica_logical_pin_mapping", proof_source)
+
+    def test_lut_clone_apply_emits_rich_post_apply_topology_proof(self) -> None:
+        cluster_source = java_source("edit", "ClusteredReplicationService.java")
+        lut_source = java_source("edit", "lut", "LutCellReplication.java")
+
+        self.assertIn("for (int index = 0; index < selectedReplicaCount; index++)", lut_source)
+        self.assertIn("uniqueCellName(design", lut_source)
+        self.assertIn("uniqueNetName(design", lut_source)
+        self.assertIn("sourceOutputPinName(driverPin", lut_source)
+        self.assertIn("sourceOutputNet = connectedNetNameStrict", lut_source)
+        self.assertIn("postMutationEvidenceForDrivers", lut_source)
+        self.assertIn("plannedSinkPartitionMismatch", lut_source)
+        self.assertIn("post_apply_boundary_net_mismatch", lut_source)
+        self.assertIn("connectLutBoundaryPin", lut_source)
+        self.assertIn("connectLutOutputPin", lut_source)
+        self.assertIn("post_apply_sink_partition_mismatch", lut_source)
+        for proof_key in (
+            '"source_lut"',
+            '"connected_input_pins"',
+            '"boundary_input_net_evidence"',
+            '"planned_replicas"',
+            '"actual_replicas"',
+            '"output_sink_reassignment"',
+            '"grouped_sink_proofs"',
+            '"changed_objects"',
+            '"topology_score_components"',
+            '"replica_placements"',
+        ):
+            self.assertIn(proof_key, lut_source)
+        self.assertIn("boundaryInputNetEvidence(", lut_source)
+        self.assertIn("actualReplicaProof(", lut_source)
+        self.assertIn("scalarScoreComponents(plannerScoreComponents)", lut_source)
+        self.assertIn("plan.plannerScoreComponents", cluster_source)
 
     def test_lut_replication_emits_pre_apply_source_and_boundary_evidence(self) -> None:
         planner_source = java_source("edit", "ClusteredReplicationService.java")

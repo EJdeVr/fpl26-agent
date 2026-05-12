@@ -1748,6 +1748,7 @@ public final class ClusteredReplicationService {
             recoveredOriginalSinks,
             sourceSafety.isBroadControl,
             ecotoolsTopologyEditPrecondition(design),
+            plan.plannerScoreComponents,
             ClusteredReplicationService::moveSinkGroupToNet
             )
         );

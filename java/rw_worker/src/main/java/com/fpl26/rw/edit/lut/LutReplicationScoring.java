@@ -164,7 +164,7 @@ public final class LutReplicationScoring {
         );
         components.put(
             "pre_apply_admission_status",
-            rejectionReason.isEmpty() ? "ranked_candidate" : "rejected"
+            rejectionReason.isEmpty() ? "planned" : "rejected"
         );
         return new LutCandidateScore(
             score,
