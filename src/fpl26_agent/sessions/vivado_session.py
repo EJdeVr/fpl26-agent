@@ -6,6 +6,8 @@ import subprocess
 import threading
 import time
 import uuid
+import hashlib
+from collections import deque
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -38,6 +40,12 @@ class VivadoSessionError(RuntimeError):
     pass
 
 
+class VivadoTclTimeoutError(TimeoutError):
+    def __init__(self, message: str, *, diagnostics: Mapping[str, object]) -> None:
+        super().__init__(message)
+        self.diagnostics = dict(diagnostics)
+
+
 class VivadoSession:
     def __init__(
         self,
@@ -58,6 +66,7 @@ class VivadoSession:
         self.thread_budget: VivadoThreadBudget | None = None
         self._process: subprocess.Popen[str] | None = None
         self._stdout_queue: queue.Queue[str] = queue.Queue()
+        self._stdout_tail: deque[str] = deque(maxlen=200)
         self._reader_thread: threading.Thread | None = None
 
     def start(self) -> None:
@@ -83,7 +92,11 @@ class VivadoSession:
         )
         self._reader_thread.start()
         try:
-            self.run_tcl("puts FPL26_SESSION_READY", timeout_sec=self.startup_timeout_sec)
+            self.run_tcl(
+                "puts FPL26_SESSION_READY",
+                timeout_sec=self.startup_timeout_sec,
+                operation="startup_ready",
+            )
             if self.max_threads is not None:
                 self.thread_budget = self.configure_thread_budget(self.max_threads)
         except Exception:
@@ -258,7 +271,7 @@ class VivadoSession:
                 "}",
             ]
         )
-        result = self.run_tcl(script)
+        result = self.run_tcl(script, operation="write_logical_edif")
         output_lines = result.stdout.splitlines()
         error_line = next(
             (line for line in output_lines if line.startswith("FPL26_LOGICAL_EDIF_ERROR")),
@@ -317,7 +330,7 @@ class VivadoSession:
                 "}",
             ]
         )
-        result = self.run_tcl(script)
+        result = self.run_tcl(script, operation="write_logical_edif_current")
         output_lines = result.stdout.splitlines()
         error_line = next(
             (
@@ -423,7 +436,11 @@ class VivadoSession:
                 "}",
             ]
         )
-        result = self.run_tcl(script, timeout_sec=self.startup_timeout_sec)
+        result = self.run_tcl(
+            script,
+            timeout_sec=self.startup_timeout_sec,
+            operation="configure_threads",
+        )
         return parse_thread_budget_output(result.stdout)
 
     def run_physopt_preset(
@@ -445,7 +462,11 @@ class VivadoSession:
                 ),
             ]
         )
-        result = self.run_tcl(script, timeout_sec=timeout_sec)
+        result = self.run_tcl(
+            script,
+            timeout_sec=timeout_sec,
+            operation="physopt_preset",
+        )
         output_lines = result.stdout.splitlines()
         error_line = next(
             (line for line in output_lines if line.startswith("FPL26_PHYSOPT_PRESET_ERROR")),
@@ -480,7 +501,11 @@ class VivadoSession:
                 ),
             ]
         )
-        result = self.run_tcl(script, timeout_sec=timeout_sec)
+        result = self.run_tcl(
+            script,
+            timeout_sec=timeout_sec,
+            operation="route_repair",
+        )
         output_lines = result.stdout.splitlines()
         error_line = next(
             (line for line in output_lines if line.startswith("FPL26_ROUTE_REPAIR_ERROR")),
@@ -526,8 +551,10 @@ class VivadoSession:
                 f"set fpl26_replica_placements {placement_list}",
                 r"""
 proc fpl26_exact_cell_matches {cell_name} {
+    set escaped [string map {\\ \\\\ \" \\\"} $cell_name]
+    set filter [format {NAME == "%s"} $escaped]
     set matches {}
-    foreach cell [get_cells -hier -quiet *] {
+    foreach cell [get_cells -hier -quiet -filter $filter] {
         if {[get_property NAME $cell] eq $cell_name} {
             lappend matches $cell
         }
@@ -551,6 +578,8 @@ set fpl26_sync_message {}
 set fpl26_sync_count 0
 foreach placement $fpl26_replica_placements {
     lassign $placement cell_name site_name bel_name
+    fpl26_put_record FPL26_REPLICA_PLACEMENT_BEGIN [list \
+        schema_version 1 status started cell $cell_name site $site_name bel $bel_name]
     set matches [fpl26_exact_cell_matches $cell_name]
     if {[llength $matches] != 1} {
         set fpl26_sync_status error
@@ -605,7 +634,11 @@ if {$fpl26_sync_status eq "ok"} {
 """.strip(),
             ]
         )
-        result = self.run_tcl(script, timeout_sec=timeout_sec)
+        result = self.run_tcl(
+            script,
+            timeout_sec=timeout_sec,
+            operation="replica_placement_sync",
+        )
         output_lines = result.stdout.splitlines()
         error_line = next(
             (
@@ -663,7 +696,7 @@ if {$fpl26_sync_status eq "ok"} {
         *,
         operation: str,
     ) -> TclRunResult:
-        result = self.run_tcl(script)
+        result = self.run_tcl(script, operation=operation)
         output_lines = result.stdout.splitlines()
         error_line = next(
             (
@@ -692,6 +725,7 @@ if {$fpl26_sync_status eq "ok"} {
         script: str,
         *,
         timeout_sec: int | float | None = None,
+        operation: str = "vivado_tcl",
     ) -> TclRunResult:
         self._ensure_started()
         process = self._process
@@ -700,9 +734,17 @@ if {$fpl26_sync_status eq "ok"} {
         # A unique marker gives each Tcl snippet a bounded response without
         # exposing a broader arbitrary-report parsing surface to callers.
         marker = f"FPL26_DONE_{uuid.uuid4().hex}"
+        script_sha256 = hashlib.sha256(script.encode("utf-8")).hexdigest()
+        started = time.monotonic()
         process.stdin.write(f"{script}\nputs {marker}\n")
         process.stdin.flush()
-        output = self._read_until_marker(marker, timeout_sec or self.command_timeout_sec)
+        output = self._read_until_marker(
+            marker,
+            timeout_sec or self.command_timeout_sec,
+            operation=operation,
+            script_sha256=script_sha256,
+            started=started,
+        )
         return TclRunResult(stdout=output)
 
     def _command(self) -> list[str]:
@@ -725,15 +767,43 @@ if {$fpl26_sync_status eq "ok"} {
 
     def _drain_stdout(self, stdout) -> None:
         for line in stdout:
-            self._stdout_queue.put(line.rstrip("\r\n"))
+            stripped = line.rstrip("\r\n")
+            self._stdout_tail.append(stripped)
+            self._stdout_queue.put(stripped)
 
-    def _read_until_marker(self, marker: str, timeout_sec: int | float) -> str:
+    def _read_until_marker(
+        self,
+        marker: str,
+        timeout_sec: int | float,
+        *,
+        operation: str,
+        script_sha256: str,
+        started: float,
+    ) -> str:
         deadline = time.monotonic() + float(timeout_sec)
         lines: list[str] = []
         while True:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
-                raise TimeoutError(f"Timed out waiting for Vivado marker {marker}")
+                process = self._process
+                returncode = None if process is None else process.poll()
+                diagnostics = {
+                    "operation": operation,
+                    "marker": marker,
+                    "timeout_sec": float(timeout_sec),
+                    "elapsed_sec": round(time.monotonic() - started, 6),
+                    "vivado_pid": None if process is None else process.pid,
+                    "process_alive": process is not None and returncode is None,
+                    "process_returncode": returncode,
+                    "script_sha256": script_sha256,
+                    "script_sha256_short": script_sha256[:16],
+                    "stdout_tail": lines[-50:],
+                    "global_stdout_tail": list(self._stdout_tail)[-50:],
+                }
+                raise VivadoTclTimeoutError(
+                    f"Timed out waiting for Vivado marker {marker} during {operation}",
+                    diagnostics=diagnostics,
+                )
             try:
                 line = self._stdout_queue.get(timeout=min(remaining, 0.25))
             except queue.Empty as exc:

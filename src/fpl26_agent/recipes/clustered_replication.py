@@ -944,6 +944,13 @@ def _restore_and_fail_after_rw_apply(
     restore_vivado: bool,
     cleanup_on_failure: bool = True,
 ) -> ClusteredReplicationExecutionResult:
+    _record_candidate_failure_root_cause(
+        request=request,
+        candidate_dcp_path=candidate_dcp_path,
+        failure_reason_code=failure_reason_code,
+        restore_vivado=restore_vivado,
+        cleanup_on_failure=cleanup_on_failure,
+    )
     if cleanup_on_failure:
         _restore_direct_harness_engines(
             request=request,
@@ -958,6 +965,25 @@ def _restore_and_fail_after_rw_apply(
         failure_reason_code=failure_reason_code,
         replication_plan=replication_plan,
         rw_result=rw_result,
+    )
+
+
+def _record_candidate_failure_root_cause(
+    *,
+    request: RecipeExecutionRequest,
+    candidate_dcp_path: str | Path,
+    failure_reason_code: str,
+    restore_vivado: bool,
+    cleanup_on_failure: bool,
+) -> None:
+    record = getattr(request.vivado_session, "record_candidate_failure_root_cause", None)
+    if not callable(record):
+        return
+    record(
+        reason=failure_reason_code,
+        candidate_dcp_path=candidate_dcp_path,
+        restore_attempted=restore_vivado and cleanup_on_failure,
+        cleanup_on_failure=cleanup_on_failure,
     )
 
 
@@ -1229,6 +1255,8 @@ def _replica_placements_from_apply_result(
             placements.append(
                 {
                     "replica_cell": cell,
+                    "planned_site": str(replica.get("planned_site") or ""),
+                    "planned_bel": str(replica.get("planned_bel") or ""),
                     "actual_site": site,
                     "actual_bel": bel,
                 }

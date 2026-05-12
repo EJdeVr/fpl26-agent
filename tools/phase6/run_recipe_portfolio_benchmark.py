@@ -621,6 +621,96 @@ class CountingVivadoSession:
         )
         return result
 
+    def sync_replica_placements(
+        self,
+        replica_placements,
+        *,
+        timeout_sec: int | float,
+    ) -> object:
+        placements = [dict(item) for item in replica_placements]
+        planned_known = [
+            bool(
+                item.get("planned_site")
+                and item.get("actual_site")
+                and item.get("planned_bel")
+                and item.get("actual_bel")
+            )
+            for item in placements
+        ]
+        rw_placement_exact = (
+            all(
+                str(item.get("planned_site")) == str(item.get("actual_site"))
+                and str(item.get("planned_bel")) == str(item.get("actual_bel"))
+                for item in placements
+            )
+            if planned_known and all(planned_known)
+            else None
+        )
+        details = {
+            "candidate_dcp_path": None
+            if self._current_checkpoint_path is None
+            else str(self._current_checkpoint_path),
+            "replicas": placements,
+            "rw_placement_exact": rw_placement_exact,
+            "timeout_sec": timeout_sec,
+        }
+        self._timeline.event(
+            "vivado.replica_placement_sync.start",
+            status="started",
+            details=details,
+        )
+        started = time.perf_counter()
+        try:
+            result = self._inner.sync_replica_placements(
+                placements,
+                timeout_sec=timeout_sec,
+            )
+        except Exception as exc:
+            failure_details = dict(details)
+            diagnostics = exception_diagnostics(exc)
+            if diagnostics is not None:
+                failure_details["vivado_timeout_diagnostics"] = diagnostics
+            self._timeline.event(
+                "vivado.replica_placement_sync.failed",
+                status="failed",
+                duration_sec=time.perf_counter() - started,
+                details=failure_details,
+                error=exc,
+                traceback_text=traceback.format_exc(),
+            )
+            raise
+        self._timeline.event(
+            "vivado.replica_placement_sync.end",
+            duration_sec=time.perf_counter() - started,
+            details={
+                **details,
+                "sync_result": result,
+            },
+        )
+        return result
+
+    def record_candidate_failure_root_cause(
+        self,
+        *,
+        reason: str,
+        candidate_dcp_path: str | Path,
+        restore_attempted: bool,
+        cleanup_on_failure: bool,
+        details: Mapping[str, Any] | None = None,
+    ) -> None:
+        self._timeline.event(
+            "candidate.failure.root_cause",
+            status="failed",
+            details={
+                "reason": reason,
+                "candidate_path": str(Path(candidate_dcp_path).resolve()),
+                "restore_attempted": restore_attempted,
+                "cleanup_on_failure": cleanup_on_failure,
+                "open_count": len(self.open_checkpoint_paths),
+                **(dict(details) if details else {}),
+            },
+        )
+
     def save_checkpoint(self, dcp_path: str | Path) -> object:
         path = Path(dcp_path).resolve()
         started = time.perf_counter()
@@ -2967,6 +3057,13 @@ def json_ready(value: Any) -> Any:
 
 def exception_summary(exc: BaseException) -> str:
     return f"{exc.__class__.__name__}: {exc}"
+
+
+def exception_diagnostics(exc: BaseException) -> Any:
+    diagnostics = getattr(exc, "diagnostics", None)
+    if isinstance(diagnostics, Mapping):
+        return json_ready(dict(diagnostics))
+    return None
 
 
 def conclusion_for(classification: SafetyClassification) -> str:
