@@ -836,3 +836,118 @@ Cleanup:
 Next extraction seam:
 
 - Extract FF sink partitioning, FF scoring, and controlled clone apply into the `edit/ff` package only after this classifier/boundary-planner seam is committed and stable.
+
+## Seam 8 Update - FF Partition, Scoring, And Clone Apply Extraction
+
+Date: 2026-05-12.
+
+Scope completed:
+
+- Created `java/rw_worker/src/main/java/com/fpl26/rw/edit/ff/FfSinkPartitioner.java`.
+- Created `java/rw_worker/src/main/java/com/fpl26/rw/edit/ff/FfReplicationScoring.java`.
+- Created `java/rw_worker/src/main/java/com/fpl26/rw/edit/ff/FfControlledCloneApplier.java`.
+- Removed the duplicated FF sink-partition model, FF candidate score model, FF scoring helpers, large-fanout evidence helpers, controlled FF clone mutation helpers, and FF precondition reason helper from `EditService.java`.
+- Kept `EditService.applyControlledFfCloneReplication(...)` as a thin adapter because `ReplicationChangeSet`, `ReplicationApplyPlan`, and `SourceSafetyEvidence` are still private to `EditService` until the clustered-replication service/model extraction seam.
+- Updated `FfBoundaryPlanner.java` to reuse `FfReplicationScoring.controlledFfPlanRejectionReason(...)` rather than carrying a duplicate rejection mapping.
+
+Moved to `FfSinkPartitioner`:
+
+- `SinkPartitionPlan`
+- timing-region balanced FF partitioning
+- bounded FF candidate partitions
+- clock-region replica partitions
+- sink-cluster keying, source-distance ordering, partition de-duplication, centroid/region/reason-tag summaries
+
+Moved to `FfReplicationScoring`:
+
+- `FfCandidateScore`
+- `scoreFfDriverCandidate`
+- controlled FF physical-benefit rejection reason/message helpers
+- controlled FF planner-decision mapping
+- controlled FF precondition-message-to-rejection-reason mapping
+- large-fanout evidence and full-sink proof cap
+- route-reduction, critical-sink benefit, placement-quality, numeric-component, and score-local sample helpers
+
+Moved to `FfControlledCloneApplier`:
+
+- controlled FF clone precondition wrapper
+- multi-replica controlled FF clone mutation
+- FF replica cell creation, INIT preservation, D/C/CE/SR boundary connection, Q-net creation, selected-sink reassignment, pin-mapping proof, changed-net accounting, and controlled-FF result carrier
+- FF INIT default helper and FF precondition reason helper
+
+Intentionally left in `EditService.java`:
+
+- Controlled FF plan assessment orchestration. It still depends on `ReplicationApplyPlan` and the current planner diagnostics structure.
+- The shared `moveSinkGroupToNet(...)` helper, because LUT, equivalent-driver, short-cone, and FF paths all still call or can call it. `FfControlledCloneApplier` receives it as a callback.
+- `ffDriverFanoutProofData(...)` for the fallback/FanOutOptimization change-set path.
+- Generic sample helpers and control-sink counting used by planner diagnostics summaries.
+
+Behavior intent:
+
+- Pure movement plus access/import adaptation only.
+- Multi-replica controlled FF clone behavior is intended to be unchanged.
+- Exact sink partition proof, changed-object tracking, fallback `FanOutOptimization`, and certificate evidence shape are intended to be unchanged.
+- No scoring thresholds were tuned.
+
+Verification:
+
+```powershell
+.\gradlew -p java\rw_worker compileJava
+```
+
+Result: failed locally because this checkout still has no repo-root `gradlew`.
+
+```powershell
+python -c "from pathlib import Path; from tests.integration.test_rw_worker_lifecycle import compile_worker; p=Path('tests/integration/work/editservice_ff_partition_scoring_apply_extract/classes'); p.mkdir(parents=True, exist_ok=True); compile_worker(p); print('javac_compile_ok', p.resolve())"
+```
+
+Result: pass. The worker sources compile through the existing integration `javac` path with the installed RapidWright standalone jar.
+
+Requested Python command:
+
+```powershell
+python -m pytest tests/unit/test_clustered_replication.py tests/unit/test_recipe_certificates.py tests/unit/test_rw_worker_client.py -q
+```
+
+Result: failed immediately because `tests/unit/test_recipe_certificates.py` does not exist in this checkout.
+
+Equivalent existing certificate test command:
+
+```powershell
+python -m pytest tests/unit/test_clustered_replication.py tests/unit/test_replication_certificates.py tests/unit/test_rw_worker_client.py -q
+```
+
+Result: pass, `91 passed, 53 subtests passed`.
+
+Benchmark verification:
+
+```powershell
+python tools/phase6/run_recipe_portfolio_benchmark.py --scenarios replicate.clustered.medium --clustered-replication-algorithm ff_driver_fanout_replication_v1 --filter ispd16_example2 --max-dcps 1
+```
+
+First attempt result: failed before opening a DCP because Vivado exited during startup with `ERROR: [Common 17-356] Failed to install all user apps` and `load_features` failure.
+
+Same command rerun outside the sandbox after escalation:
+
+- Run ID: `20260512T162043204311Z`
+- Status: succeeded.
+- Candidate count: 1.
+- Promoted: 1.
+- Contest-clock Fmax: `107.642626 -> 108.026358 MHz`.
+- Delta Fmax: `+0.383732 MHz`.
+- Selected controlled FF clone: one replica, `inst_672_controlled_clone_0`.
+- Planned/actual placement matched: `SLICE_X158Y298/AFF`.
+- Route/hold/pulse fast gate: clean.
+- Equivalence: PASS via recipe certificate.
+
+Cleanup:
+
+- Removed generated `.dcp`/`.edf` files from the failed sandbox run and the successful benchmark verification run:
+  - `tools/phase6/outputs/20260512T162020044672Z`
+  - `tools/phase6/outputs/20260512T162043204311Z`
+  - `tools/phase6/_work/20260512T162043204311Z`
+- Verified no remaining `.dcp`/`.edf` files under those new run/work directories.
+
+Next extraction seam:
+
+- Extract remaining clustered-replication dispatch/service ownership or begin moving the other tactic implementations only after this FF partition/scoring/apply seam is committed and stable.

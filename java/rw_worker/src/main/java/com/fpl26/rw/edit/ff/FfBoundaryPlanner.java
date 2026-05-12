@@ -28,6 +28,7 @@ import static com.fpl26.rw.edit.NetSafety.staticLike;
 import static com.fpl26.rw.edit.NetSafety.unsafeReplicationSourceNet;
 import static com.fpl26.rw.edit.PlacementSearch.sinkBoundingSpan;
 import static com.fpl26.rw.edit.PostMutationEvidence.pinNetEvidence;
+import static com.fpl26.rw.edit.ff.FfReplicationScoring.controlledFfPlanRejectionReason;
 
 public final class FfBoundaryPlanner {
     private FfBoundaryPlanner() {
@@ -480,49 +481,6 @@ public final class FfBoundaryPlanner {
             pinEvidence,
             net
         );
-    }
-
-    private static String controlledFfPlanRejectionReason(String message) {
-        if (message == null || message.isEmpty()) {
-            return "controlled_ff_clone_precondition_failed";
-        }
-        if (message.startsWith("controlled FF clone D boundary net lacks physical source/sink evidence")
-            || message.startsWith("controlled FF clone D boundary net lacks physical source evidence")
-            || message.startsWith("controlled FF clone D boundary net lacks physical sink evidence")
-            || message.startsWith("controlled FF clone D boundary net has route resources but lacks source/sink structure")) {
-            return "unproven_d_boundary_physical_evidence";
-        }
-        if (message.startsWith("controlled FF clone D boundary net appears site-local or unrouted")) {
-            return "site_local_or_unrouted_d_boundary";
-        }
-        if (message.startsWith("controlled FF clone D boundary net is static")) {
-            return "unsafe_ff_data_boundary";
-        }
-        if (message.startsWith("controlled FF clone D boundary net is unsafe")) {
-            return "unsafe_ff_data_boundary";
-        }
-        if (message.startsWith("controlled FF clone clock boundary net is not clock-like")) {
-            return "incompatible_ff_clock_boundary";
-        }
-        if (message.startsWith("controlled FF clone boundary net has fixed routing")) {
-            return "fixed_ff_boundary_route";
-        }
-        if (message.startsWith("controlled FF clone boundary net evidence is unavailable")) {
-            return "missing_ff_boundary_net_evidence";
-        }
-        if (message.startsWith("controlled FF clone boundary net cannot be resolved")) {
-            return "unresolved_ff_boundary_net";
-        }
-        if (message.startsWith("controlled FF clone target")) {
-            return "controlled_ff_placement_target_rejected";
-        }
-        if (message.startsWith("controlled FF clone placement target")) {
-            return "controlled_ff_placement_target_rejected";
-        }
-        if (message.startsWith("controlled FF clone source Q net is unsafe")) {
-            return "unsafe_replication_source_net";
-        }
-        return "controlled_ff_clone_precondition_failed";
     }
 
     private static boolean sameSiteInst(Cell left, Cell right) {
