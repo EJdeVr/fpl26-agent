@@ -1008,6 +1008,11 @@ class WorkerFeatureSourceTests(unittest.TestCase):
 
         self.assertIn("controlledFfPhysicalBenefitRejectionReason(score)", planner_source)
         self.assertIn("large_fanout_boundary_cost_dominates_q_savings", rejection_source)
+        self.assertIn("critical_sink_not_moved_for_large_fanout", rejection_source)
+        self.assertIn("critical_sink_replica_not_closer", rejection_source)
+        self.assertIn("clone_count_overhead_too_high", rejection_source)
+        self.assertIn("critical_sink_moved_to_replica", rejection_source)
+        self.assertIn("marginal_route_reduction_per_replica", message_source)
         self.assertIn('"bounded_full_partition_proof"', rejection_source)
         self.assertIn("movedFraction <= 0.05", rejection_source)
         self.assertIn("routeReduction < 0.02", rejection_source)

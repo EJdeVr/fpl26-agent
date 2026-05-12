@@ -217,6 +217,7 @@ class PromotionGateTests(unittest.TestCase):
                                 "large_fanout_mode": "bounded_full_partition_proof",
                                 "large_fanout_full_sink_count": 174,
                                 "large_fanout_moved_sink_count": 18,
+                                "critical_sink_moved_to_replica": False,
                                 "critical_sink_driver_distance_reduction": 0.0,
                                 "full_topology_score": 0.17,
                                 "data_boundary_route_cost": 1.0,
@@ -242,7 +243,7 @@ class PromotionGateTests(unittest.TestCase):
 
         self.assertEqual(
             gate_result.candidate_result.rejection_reason,
-            "selected_sinks_not_timing_relevant_after_repair",
+            "critical_sink_not_moved_for_large_fanout",
         )
         self.assertIsNone(gate_result.equivalence_result)
 

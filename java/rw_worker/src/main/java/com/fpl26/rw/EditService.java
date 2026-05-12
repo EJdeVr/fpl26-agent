@@ -3289,9 +3289,18 @@ public final class EditService {
         merged.put("replica_boundary_assessments", perReplica);
         merged.put("data_boundary_route_cost", roundedScore(maxDataCost));
         merged.put("control_boundary_route_cost", roundedScore(maxControlCost));
+        double totalBoundaryRouteCost = (maxDataCost + maxControlCost) * targets.size();
         merged.put(
             "total_boundary_route_cost",
-            roundedScore((maxDataCost + maxControlCost) * targets.size())
+            roundedScore(totalBoundaryRouteCost)
+        );
+        merged.put(
+            "raw_total_boundary_route_cost",
+            roundedMetric(totalBoundaryRouteCost)
+        );
+        merged.put(
+            "average_boundary_route_cost_per_replica",
+            roundedScore((maxDataCost + maxControlCost) / 2.0)
         );
         merged.put("controlled_clone_precondition", "ok");
         merged.put("boundary_proof_status", "proven");
@@ -3325,11 +3334,71 @@ public final class EditService {
         double movedFraction = movedSinks / totalSinks;
         double routeReduction = numericComponent(components, "predicted_route_span_reduction");
         double fullScore = numericComponent(components, "full_topology_score");
+        double criticalSinkBenefit = numericComponent(
+            components,
+            "critical_sink_driver_distance_reduction"
+        );
+        boolean criticalSinkMoved = Boolean.TRUE.equals(
+            components.get("critical_sink_moved_to_replica")
+        );
+        double replicaCount = Math.max(
+            1.0,
+            numericComponent(components, "selected_replica_count")
+        );
+        double marginalRouteReduction = routeReduction / replicaCount;
+        double averageBoundaryCost = numericComponent(
+            components,
+            "average_boundary_route_cost_per_replica"
+        );
         double boundaryCost = numericComponent(components, "total_boundary_route_cost");
         if (boundaryCost <= 0.0) {
             boundaryCost =
                 numericComponent(components, "data_boundary_route_cost")
                     + numericComponent(components, "control_boundary_route_cost");
+        }
+        if (!criticalSinkMoved) {
+            components.put(
+                "ff_driver_planner_decision",
+                "critical_sink_not_moved_for_large_fanout"
+            );
+            components.put("pre_apply_admission", "rejected_physical_cost");
+            components.put("pre_apply_admission_status", "rejected");
+            components.put("physical_benefit_rejection_reason",
+                "critical_sink_not_moved_for_large_fanout");
+            return "critical_sink_not_moved_for_large_fanout";
+        }
+        if (criticalSinkBenefit <= 0.0 && routeReduction < averageBoundaryCost) {
+            components.put(
+                "ff_driver_planner_decision",
+                "critical_sink_replica_not_closer"
+            );
+            components.put("pre_apply_admission", "rejected_physical_cost");
+            components.put("pre_apply_admission_status", "rejected");
+            components.put("physical_benefit_rejection_reason",
+                "critical_sink_replica_not_closer");
+            return "critical_sink_replica_not_closer";
+        }
+        if (replicaCount > 1.0 && marginalRouteReduction < averageBoundaryCost / replicaCount) {
+            components.put(
+                "ff_driver_planner_decision",
+                "clone_count_overhead_too_high"
+            );
+            components.put("pre_apply_admission", "rejected_physical_cost");
+            components.put("pre_apply_admission_status", "rejected");
+            components.put("physical_benefit_rejection_reason",
+                "clone_count_overhead_too_high");
+            return "clone_count_overhead_too_high";
+        }
+        if (routeReduction < averageBoundaryCost * movedFraction) {
+            components.put(
+                "ff_driver_planner_decision",
+                "large_fanout_boundary_cost_dominates_q_savings"
+            );
+            components.put("pre_apply_admission", "rejected_physical_cost");
+            components.put("pre_apply_admission_status", "rejected");
+            components.put("physical_benefit_rejection_reason",
+                "large_fanout_boundary_cost_dominates_q_savings");
+            return "large_fanout_boundary_cost_dominates_q_savings";
         }
         if (
             movedFraction <= 0.05
@@ -3354,6 +3423,43 @@ public final class EditService {
         String reason,
         FfCandidateScore score
     ) {
+        if ("critical_sink_not_moved_for_large_fanout".equals(reason)) {
+            Map<String, Object> components = score.components;
+            return "large fanout FF clone does not move the timing-critical sink "
+                + "and this planner has no load-only proof for the selected split: critical_sink="
+                + components.getOrDefault("critical_sink_pin", "")
+                + " moved="
+                + components.getOrDefault("large_fanout_moved_sink_count", "")
+                + " total="
+                + components.getOrDefault("large_fanout_full_sink_count", "")
+                + " route_reduction="
+                + components.getOrDefault("predicted_route_span_reduction", "")
+                + " full_topology_score="
+                + components.getOrDefault("full_topology_score", "");
+        }
+        if ("critical_sink_replica_not_closer".equals(reason)) {
+            Map<String, Object> components = score.components;
+            return "large fanout FF clone moves the critical sink but the planned replica "
+                + "does not reduce critical sink driver distance enough to justify boundary cost: critical_sink="
+                + components.getOrDefault("critical_sink_pin", "")
+                + " critical_sink_driver_distance_reduction="
+                + components.getOrDefault("critical_sink_driver_distance_reduction", "")
+                + " route_reduction="
+                + components.getOrDefault("predicted_route_span_reduction", "")
+                + " average_boundary_cost="
+                + components.getOrDefault("average_boundary_route_cost_per_replica", "");
+        }
+        if ("clone_count_overhead_too_high".equals(reason)) {
+            Map<String, Object> components = score.components;
+            return "large fanout FF clone adds more replica boundary overhead than marginal Q-side benefit: replicas="
+                + components.getOrDefault("selected_replica_count", "")
+                + " marginal_route_reduction_per_replica="
+                + components.getOrDefault("marginal_route_reduction_per_replica", "")
+                + " average_boundary_cost="
+                + components.getOrDefault("average_boundary_route_cost_per_replica", "")
+                + " raw_total_boundary_cost="
+                + components.getOrDefault("raw_total_boundary_route_cost", "");
+        }
         if ("large_fanout_boundary_cost_dominates_q_savings".equals(reason)) {
             Map<String, Object> components = score.components;
             return "large fanout FF clone moves too small a bounded sink group "
@@ -3379,6 +3485,15 @@ public final class EditService {
         }
         if (reason.equals("large_fanout_boundary_cost_dominates_q_savings")) {
             return "large_fanout_boundary_cost_dominates_q_savings";
+        }
+        if (reason.equals("critical_sink_not_moved_for_large_fanout")) {
+            return "critical_sink_not_moved_for_large_fanout";
+        }
+        if (reason.equals("critical_sink_replica_not_closer")) {
+            return "critical_sink_replica_not_closer";
+        }
+        if (reason.equals("clone_count_overhead_too_high")) {
+            return "clone_count_overhead_too_high";
         }
         if (reason.equals("pre_apply_state_or_fsm_source")) {
             return "state_or_fsm_driver";
@@ -6569,6 +6684,10 @@ public final class EditService {
             partition,
             criticalSinkPoint
         );
+        boolean criticalSinkMoved = partition.criticalSinkMovedToReplica();
+        int criticalSinkReplicaIndex = partition.criticalSinkReplicaIndex();
+        int criticalSinkReplicaGroupSize = partition.criticalSinkReplicaGroupSize();
+        double movedSinkFraction = partition.replicaGroupPins.size() / (double) totalSinks;
         double placementQuality = placementTargetQuality(
             design,
             targets,
@@ -6588,6 +6707,10 @@ public final class EditService {
         components.put("critical_sink_separability", roundedScore(separability));
         components.put("predicted_route_span_reduction", roundedScore(routeReduction));
         components.put("critical_sink_driver_distance_reduction", roundedScore(criticalSinkBenefit));
+        components.put("critical_sink_moved_to_replica", criticalSinkMoved);
+        components.put("critical_sink_replica_index", criticalSinkReplicaIndex);
+        components.put("critical_sink_replica_group_sink_count", criticalSinkReplicaGroupSize);
+        components.put("moved_sink_fraction", roundedScore(movedSinkFraction));
         components.put("placement_target_quality", roundedScore(placementQuality));
         components.put("control_sink_safety", roundedScore(controlSafety));
         components.put("source_fanout", sourceNet.getFanOut());
@@ -6622,19 +6745,59 @@ public final class EditService {
         }
         double dataBoundaryCost = numericComponent(components, "data_boundary_route_cost");
         double controlBoundaryCost = numericComponent(components, "control_boundary_route_cost");
+        double averageBoundaryCost = numericComponent(
+            components,
+            "average_boundary_route_cost_per_replica"
+        );
+        if (averageBoundaryCost <= 0.0) {
+            averageBoundaryCost = bounded((dataBoundaryCost + controlBoundaryCost) / 2.0);
+            components.put("average_boundary_route_cost_per_replica",
+                roundedScore(averageBoundaryCost));
+        }
+        double rawTotalBoundaryCost = numericComponent(
+            components,
+            "raw_total_boundary_route_cost"
+        );
+        if (rawTotalBoundaryCost <= 0.0) {
+            rawTotalBoundaryCost =
+                (dataBoundaryCost + controlBoundaryCost) * Math.max(1, targets.size());
+            components.put("raw_total_boundary_route_cost",
+                roundedMetric(rawTotalBoundaryCost));
+        }
+        double marginalRouteReductionPerReplica =
+            routeReduction / (double) Math.max(1, targets.size());
+        double marginalMovedFractionPerReplica =
+            movedSinkFraction / (double) Math.max(1, targets.size());
+        double replicaCountOverhead = bounded(
+            (Math.max(1, targets.size()) - 1.0)
+                / (double) Math.max(1, actionParams.maxReplicas)
+        );
+        double criticalSinkTimingScore = criticalSinkMoved
+            ? Math.max(0.20, criticalSinkBenefit)
+            : 0.0;
+        double boundaryDominance = bounded(averageBoundaryCost - routeReduction);
         double tinyReplicaPenalty = partition.replicaGroupPins.size() < 2 ? 0.08 : 0.0;
         double score = bounded(
-            (0.24 * routeReduction)
-                + (0.22 * separability)
-                + (0.18 * criticalSinkBenefit)
-                + (0.14 * balance)
+            (0.20 * routeReduction)
+                + (0.14 * separability)
+                + (0.24 * criticalSinkTimingScore)
+                + (0.10 * movedSinkFraction)
+                + (0.08 * balance)
                 + (0.10 * placementQuality)
-                + (0.08 * fanoutScore)
+                + (0.06 * fanoutScore)
                 + (0.04 * controlSafety)
-                - (0.18 * dataBoundaryCost)
-                - (0.08 * controlBoundaryCost)
+                - (0.16 * averageBoundaryCost)
+                - (0.08 * boundaryDominance)
+                - (0.06 * replicaCountOverhead)
                 - tinyReplicaPenalty
         );
+        components.put("critical_sink_timing_score", roundedScore(criticalSinkTimingScore));
+        components.put("marginal_route_reduction_per_replica",
+            roundedScore(marginalRouteReductionPerReplica));
+        components.put("marginal_moved_fraction_per_replica",
+            roundedScore(marginalMovedFractionPerReplica));
+        components.put("replica_count_overhead", roundedScore(replicaCountOverhead));
+        components.put("boundary_dominance_over_q_savings", roundedScore(boundaryDominance));
         components.put("tiny_replica_group_penalty", roundedScore(tinyReplicaPenalty));
         components.put("full_topology_score", roundedScore(score));
         return new FfCandidateScore(roundedScore(score), components);
@@ -6883,6 +7046,13 @@ public final class EditService {
 
     private static double roundedScore(double value) {
         return Math.round(bounded(value) * 1000000.0) / 1000000.0;
+    }
+
+    private static double roundedMetric(double value) {
+        if (!Double.isFinite(value)) {
+            return 0.0;
+        }
+        return Math.round(Math.max(0.0, value) * 1000000.0) / 1000000.0;
     }
 
     private static PlacementTarget findEmptyLutPlacementTarget(
@@ -8450,6 +8620,26 @@ public final class EditService {
                 max = Math.max(max, group.size());
             }
             return max;
+        }
+
+        private boolean criticalSinkMovedToReplica() {
+            return criticalSinkReplicaIndex() >= 0;
+        }
+
+        private int criticalSinkReplicaIndex() {
+            for (int index = 0; index < replicaGroupPinSets.size(); index++) {
+                if (replicaGroupPinSets.get(index).contains(criticalSinkPin)) {
+                    return index;
+                }
+            }
+            return -1;
+        }
+
+        private int criticalSinkReplicaGroupSize() {
+            int index = criticalSinkReplicaIndex();
+            return index >= 0 && index < replicaGroupPinSets.size()
+                ? replicaGroupPinSets.get(index).size()
+                : 0;
         }
 
         private static List<List<String>> copyReplicaGroupPinSets(
@@ -10648,10 +10838,21 @@ public final class EditService {
             copyPlannerScoreEvidence(proof, plan, "full_topology_score");
             copyPlannerScoreEvidence(proof, plan, "predicted_route_span_reduction");
             copyPlannerScoreEvidence(proof, plan, "critical_sink_driver_distance_reduction");
+            copyPlannerScoreEvidence(proof, plan, "critical_sink_moved_to_replica");
+            copyPlannerScoreEvidence(proof, plan, "critical_sink_replica_index");
+            copyPlannerScoreEvidence(proof, plan, "critical_sink_replica_group_sink_count");
+            copyPlannerScoreEvidence(proof, plan, "critical_sink_timing_score");
+            copyPlannerScoreEvidence(proof, plan, "moved_sink_fraction");
+            copyPlannerScoreEvidence(proof, plan, "marginal_route_reduction_per_replica");
+            copyPlannerScoreEvidence(proof, plan, "marginal_moved_fraction_per_replica");
+            copyPlannerScoreEvidence(proof, plan, "replica_count_overhead");
+            copyPlannerScoreEvidence(proof, plan, "boundary_dominance_over_q_savings");
             copyPlannerScoreEvidence(proof, plan, "sink_group_balance");
             copyPlannerScoreEvidence(proof, plan, "data_boundary_route_cost");
             copyPlannerScoreEvidence(proof, plan, "control_boundary_route_cost");
             copyPlannerScoreEvidence(proof, plan, "total_boundary_route_cost");
+            copyPlannerScoreEvidence(proof, plan, "raw_total_boundary_route_cost");
+            copyPlannerScoreEvidence(proof, plan, "average_boundary_route_cost_per_replica");
             copyPlannerScoreEvidence(proof, plan, "control_boundary_net_count");
             copyPlannerScoreEvidence(proof, plan, "selected_replica_count");
             copyPlannerScoreEvidence(proof, plan, "replica_group_sink_count");

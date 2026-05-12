@@ -546,11 +546,61 @@ def _diagnose_no_gain_rejection_reason(
     decision = str(pre_apply.get("ff_driver_planner_decision") or "")
     if decision == "site_local_d_try_then_prove":
         return "boundary_cost_dominates_q_savings"
+    if _large_fanout_critical_sink_not_moved(pre_apply):
+        return "critical_sink_not_moved_for_large_fanout"
+    if _large_fanout_critical_sink_replica_not_closer(pre_apply):
+        return "critical_sink_replica_not_closer"
+    if _large_fanout_clone_count_overhead_too_high(pre_apply):
+        return "clone_count_overhead_too_high"
     if _large_fanout_selected_sinks_not_timing_relevant(pre_apply):
         return "selected_sinks_not_timing_relevant_after_repair"
     if _large_fanout_boundary_cost_dominates(pre_apply):
         return "large_fanout_boundary_cost_dominates_q_savings"
     return "clean_topology_no_fmax_gain"
+
+
+def _large_fanout_critical_sink_not_moved(pre_apply: Mapping[str, Any]) -> bool:
+    if str(pre_apply.get("large_fanout_mode") or "") != "bounded_full_partition_proof":
+        return False
+    return pre_apply.get("critical_sink_moved_to_replica") is False
+
+
+def _large_fanout_critical_sink_replica_not_closer(
+    pre_apply: Mapping[str, Any],
+) -> bool:
+    if str(pre_apply.get("large_fanout_mode") or "") != "bounded_full_partition_proof":
+        return False
+    if pre_apply.get("critical_sink_moved_to_replica") is not True:
+        return False
+    critical_distance_reduction = _numeric_evidence(
+        pre_apply,
+        "critical_sink_driver_distance_reduction",
+    )
+    route_reduction = _numeric_evidence(pre_apply, "predicted_route_span_reduction")
+    average_boundary_cost = _numeric_evidence(
+        pre_apply,
+        "average_boundary_route_cost_per_replica",
+    )
+    return critical_distance_reduction <= 0.0 and route_reduction < average_boundary_cost
+
+
+def _large_fanout_clone_count_overhead_too_high(
+    pre_apply: Mapping[str, Any],
+) -> bool:
+    if str(pre_apply.get("large_fanout_mode") or "") != "bounded_full_partition_proof":
+        return False
+    replica_count = _numeric_evidence(pre_apply, "selected_replica_count")
+    if replica_count <= 1.0:
+        return False
+    marginal_route = _numeric_evidence(
+        pre_apply,
+        "marginal_route_reduction_per_replica",
+    )
+    average_boundary_cost = _numeric_evidence(
+        pre_apply,
+        "average_boundary_route_cost_per_replica",
+    )
+    return marginal_route < average_boundary_cost / replica_count
 
 
 def _large_fanout_selected_sinks_not_timing_relevant(
@@ -579,6 +629,12 @@ def _large_fanout_boundary_cost_dominates(pre_apply: Mapping[str, Any]) -> bool:
     moved_fraction = moved_sinks / total_sinks
     route_reduction = _numeric_evidence(pre_apply, "predicted_route_span_reduction")
     full_score = _numeric_evidence(pre_apply, "full_topology_score")
+    average_boundary_cost = _numeric_evidence(
+        pre_apply,
+        "average_boundary_route_cost_per_replica",
+    )
+    if average_boundary_cost > 0.0 and route_reduction < average_boundary_cost * moved_fraction:
+        return True
     boundary_cost = _numeric_evidence(
         pre_apply,
         "data_boundary_route_cost",
