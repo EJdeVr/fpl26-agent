@@ -397,8 +397,6 @@ public final class EditService {
             }
         }
 
-        Set<String> beforeCells = cellNameSet(design);
-        Set<String> beforeNets = netNameSet(design);
         boolean mutationStarted = false;
         RwRouteRepairEvidence rwRouteRepair = RwRouteRepairEvidence.notRun();
         Map<String, Object> ffCloneMethodEvidence = Map.of(
@@ -452,6 +450,8 @@ public final class EditService {
                         true
                     );
                 } else {
+                    Set<String> beforeCells = cellNameSet(design);
+                    Set<String> beforeNets = netNameSet(design);
                     int splitDriverCount = Math.max(2, plan.selectedReplicaCount + 1);
                     FanOutOptimization.cutFanOutOfRoutedNet(
                         design,
@@ -1642,11 +1642,13 @@ public final class EditService {
                     );
                     continue;
                 }
+                long sinkRecoveryStarted = System.nanoTime();
                 RecoveredSinkSet recovered = recoverSourceNetSinks(
                     design,
                     sourceNet,
                     evidence.netName
                 );
+                diagnostics.recordSinkRecovery(sinkRecoveryStarted);
                 if (recovered.evidenceError != null || recovered.logicalPins.size() < 2) {
                     diagnostics.reject(
                         "unrecoverable_source_net_sinks",
@@ -1808,17 +1810,23 @@ public final class EditService {
                             }
                             ffPartitions = boundedPartitions;
                         }
+                        long placementIndexStarted = System.nanoTime();
                         FfPlacementTargetIndex ffPlacementIndex =
                             FfPlacementTargetIndex.forSource(
                                 design,
                                 sourceCell,
                                 actionParams.onlyUseEmptySites
                             );
+                        diagnostics.recordPlacementIndexBuild(
+                            placementIndexStarted,
+                            ffPlacementIndex.targetCount()
+                        );
                         int acceptedControlledBeforeSource = ffCandidates.size();
                         FfReplicationPlanCandidate fallbackBaselineCandidate = null;
                         int placementAlternativesPerPartition =
                             placementAlternativesPerPartition(actionParams, ffPartitions.size());
                         for (SinkPartitionPlan ffPartition : ffPartitions) {
+                            long placementSearchStarted = System.nanoTime();
                             List<List<PlacementTarget>> targetAlternatives =
                                 findFlipFlopPlacementTargetAlternatives(
                                     design,
@@ -1829,6 +1837,10 @@ public final class EditService {
                                     ffPlacementIndex,
                                     placementAlternativesPerPartition
                                 );
+                            diagnostics.recordPlacementAlternativeSearch(
+                                placementSearchStarted,
+                                targetAlternatives.size()
+                            );
                             diagnostics.recordControlledFfSinkPartitionEvaluated(
                                 targetAlternatives.size()
                             );
@@ -1848,6 +1860,7 @@ public final class EditService {
                             }
                             for (List<PlacementTarget> targets : targetAlternatives) {
                                 diagnostics.recordControlledFfCandidateEvaluated();
+                                long assessmentStarted = System.nanoTime();
                                 ControlledFfPlanAssessment assessment =
                                     controlledFfPlanAssessment(
                                         design,
@@ -1858,6 +1871,7 @@ public final class EditService {
                                         ffPartition,
                                         targets
                                     );
+                                diagnostics.recordControlledFfAssessment(assessmentStarted);
                                 mergeFfSourceClassEvidence(assessment.components, ffSourceClass);
                                 if (!assessment.accepted) {
                                     diagnostics.rejectControlledFfCandidate(
@@ -2390,7 +2404,7 @@ public final class EditService {
         List<String> exactSitePinMatches = new ArrayList<>();
         List<String> strictSiteWireMatches = new ArrayList<>();
         List<Map<String, Object>> candidateReports = new ArrayList<>();
-        for (Cell cell : design.getCells()) {
+        for (Cell cell : safeSiteCells(sinkPin.getSiteInst())) {
             if (cell == null
                 || cell.getSiteInst() == null
                 || !cell.getSiteInst().equals(sinkPin.getSiteInst())) {
@@ -3695,18 +3709,22 @@ public final class EditService {
     ) {
         Map<String, Object> components = new LinkedHashMap<>();
         double span = Math.max(1.0, sinkBoundingSpan(recovered.sinkSiteEvidence.values()));
-        BoundaryNetEvidence dataEvidence = boundaryNetEvidence(
-            design,
-            sourceCell,
+        Map<String, BoundaryNetEvidence> pinEvidenceByPin =
+            controlledFfBoundaryEvidenceByPin(
+                design,
+                sourceCell,
+                target,
+                span
+            );
+        BoundaryNetEvidence dataEvidence = pinEvidenceByPin.getOrDefault(
             "D",
-            target,
-            span
+            BoundaryNetEvidence.unavailable("D", "missing_data_boundary_pin_evidence")
         );
         Net dataNet = boundaryNetForFfPin(design, sourceCell, "D");
         Map<String, Object> dataSourceEvidence =
             dataSourceTopologyEvidence(design, sourceCell, dataNet, dataEvidence);
         BoundaryNetCost dataCost = dataEvidence.cost();
-        BoundaryNetCost controlCost = controlBoundaryNetCost(design, sourceCell, target, span);
+        BoundaryNetCost controlCost = controlBoundaryNetCost(pinEvidenceByPin);
         components.put("data_boundary_route_cost", roundedScore(dataCost.cost));
         components.put("control_boundary_route_cost", roundedScore(controlCost.cost));
         components.put("data_boundary_net", dataCost.netName);
@@ -3721,12 +3739,10 @@ public final class EditService {
         components.put("data_source_classification", dataSourceEvidence.get("classification"));
         components.put("data_source_planner_decision", dataSourceEvidence.get("planner_decision"));
         components.put("data_source_topology_evidence", dataSourceEvidence);
-        components.put("boundary_pin_evidence", controlledFfBoundaryEvidence(
-            design,
-            sourceCell,
-            target,
-            span
-        ));
+        components.put(
+            "boundary_pin_evidence",
+            controlledFfBoundaryEvidence(pinEvidenceByPin, dataSourceEvidence)
+        );
         components.put("control_boundary_net_count", controlCost.netCount);
         components.put("target_site", target == null ? null : target.site);
         components.put("target_bel", target == null ? null : target.bel);
@@ -3735,25 +3751,42 @@ public final class EditService {
         return components;
     }
 
-    private static BoundaryNetCost controlBoundaryNetCost(
+    private static Map<String, BoundaryNetEvidence> controlledFfBoundaryEvidenceByPin(
         Design design,
         Cell sourceCell,
         PlacementTarget target,
         double span
     ) {
+        Map<String, BoundaryNetEvidence> evidence = new LinkedHashMap<>();
+        for (String pinName : controlledFfBoundaryPins(sourceCell)) {
+            evidence.put(
+                pinName,
+                boundaryNetEvidence(
+                    design,
+                    sourceCell,
+                    pinName,
+                    target,
+                    span
+                )
+            );
+        }
+        return evidence;
+    }
+
+    private static BoundaryNetCost controlBoundaryNetCost(
+        Map<String, BoundaryNetEvidence> pinEvidenceByPin
+    ) {
         double total = 0.0;
         int count = 0;
-        for (String pinName : controlledFfBoundaryPins(sourceCell)) {
-            if (pinName.equals("D")) {
+        for (Map.Entry<String, BoundaryNetEvidence> entry : pinEvidenceByPin.entrySet()) {
+            if ("D".equals(entry.getKey())) {
                 continue;
             }
-            BoundaryNetCost cost = boundaryNetEvidence(
-                design,
-                sourceCell,
-                pinName,
-                target,
-                span
-            ).cost();
+            BoundaryNetEvidence evidence = entry.getValue();
+            if (evidence == null) {
+                continue;
+            }
+            BoundaryNetCost cost = evidence.cost();
             if (cost.hasPhysicalEvidence) {
                 total += cost.cost;
                 count++;
@@ -3765,42 +3798,19 @@ public final class EditService {
         return new BoundaryNetCost("", bounded(total / (double) count), true, count);
     }
 
-    private static BoundaryNetCost boundaryNetCost(
-        Design design,
-        Cell sourceCell,
-        String pinName,
-        PlacementTarget target,
-        double span
-    ) {
-        return boundaryNetEvidence(design, sourceCell, pinName, target, span).cost();
-    }
-
     private static List<Map<String, Object>> controlledFfBoundaryEvidence(
-        Design design,
-        Cell sourceCell,
-        PlacementTarget target,
-        double span
+        Map<String, BoundaryNetEvidence> pinEvidenceByPin,
+        Map<String, Object> dataSourceEvidence
     ) {
         List<Map<String, Object>> evidence = new ArrayList<>();
-        for (String pinName : controlledFfBoundaryPins(sourceCell)) {
-            BoundaryNetEvidence pinEvidence = boundaryNetEvidence(
-                design,
-                sourceCell,
-                pinName,
-                target,
-                span
-            );
+        for (Map.Entry<String, BoundaryNetEvidence> entry : pinEvidenceByPin.entrySet()) {
+            BoundaryNetEvidence pinEvidence = entry.getValue();
+            if (pinEvidence == null) {
+                continue;
+            }
             Map<String, Object> item = pinEvidence.toMap();
-            if ("D".equals(pinName)) {
-                item.put(
-                    "data_source_topology_evidence",
-                    dataSourceTopologyEvidence(
-                        design,
-                        sourceCell,
-                        boundaryNetForFfPin(design, sourceCell, pinName),
-                        pinEvidence
-                    )
-                );
+            if ("D".equals(entry.getKey())) {
+                item.put("data_source_topology_evidence", dataSourceEvidence);
             }
             evidence.add(item);
         }
@@ -3854,7 +3864,7 @@ public final class EditService {
             return null;
         }
         SiteInst sourceSite = net.getSource().getSiteInst();
-        for (Cell cell : design.getCells()) {
+        for (Cell cell : safeSiteCells(sourceSite)) {
             if (cell == null || cell.getSiteInst() == null || !cell.getSiteInst().equals(sourceSite)) {
                 continue;
             }
@@ -4058,6 +4068,18 @@ public final class EditService {
             && right != null
             && left.getSiteInst() != null
             && left.getSiteInst().equals(right.getSiteInst());
+    }
+
+    private static Collection<Cell> safeSiteCells(SiteInst siteInst) {
+        if (siteInst == null) {
+            return List.of();
+        }
+        try {
+            Collection<Cell> cells = siteInst.getCells();
+            return cells == null ? List.of() : cells;
+        } catch (RuntimeException exc) {
+            return List.of();
+        }
     }
 
     private static List<Map<String, Object>> siteWireBelPinEvidence(
@@ -9441,6 +9463,14 @@ public final class EditService {
             return new FfPlacementTargetIndex(byRegion);
         }
 
+        private int targetCount() {
+            int count = 0;
+            for (List<IndexedPlacementTarget> targets : targetsByRegion.values()) {
+                count += targets.size();
+            }
+            return count;
+        }
+
         private List<PlacementTarget> nearestTargets(
             String targetRegion,
             SiteCentroid centroid,
@@ -9662,6 +9692,16 @@ public final class EditService {
         private int controlledFfSinkPartitionsEvaluated = 0;
         private int controlledFfPlacementTargetsEvaluated = 0;
         private int fanoutOptimizationFallbackCandidatesAccepted = 0;
+        private int sinkRecoveryCalls = 0;
+        private long sinkRecoveryNanos = 0L;
+        private int placementIndexBuildCalls = 0;
+        private int placementIndexTargetCount = 0;
+        private long placementIndexBuildNanos = 0L;
+        private int placementAlternativeSearchCalls = 0;
+        private int placementAlternativeResultCount = 0;
+        private long placementAlternativeSearchNanos = 0L;
+        private int controlledFfAssessmentCalls = 0;
+        private long controlledFfAssessmentNanos = 0L;
 
         private void recordCandidate(
             CriticalNetEvidence evidence,
@@ -9732,6 +9772,28 @@ public final class EditService {
         private void recordControlledFfSinkPartitionEvaluated(int targetCount) {
             controlledFfSinkPartitionsEvaluated++;
             controlledFfPlacementTargetsEvaluated += Math.max(0, targetCount);
+        }
+
+        private void recordSinkRecovery(long startedNanos) {
+            sinkRecoveryCalls++;
+            sinkRecoveryNanos += Math.max(0L, System.nanoTime() - startedNanos);
+        }
+
+        private void recordPlacementIndexBuild(long startedNanos, int targetCount) {
+            placementIndexBuildCalls++;
+            placementIndexTargetCount += Math.max(0, targetCount);
+            placementIndexBuildNanos += Math.max(0L, System.nanoTime() - startedNanos);
+        }
+
+        private void recordPlacementAlternativeSearch(long startedNanos, int resultCount) {
+            placementAlternativeSearchCalls++;
+            placementAlternativeResultCount += Math.max(0, resultCount);
+            placementAlternativeSearchNanos += Math.max(0L, System.nanoTime() - startedNanos);
+        }
+
+        private void recordControlledFfAssessment(long startedNanos) {
+            controlledFfAssessmentCalls++;
+            controlledFfAssessmentNanos += Math.max(0L, System.nanoTime() - startedNanos);
         }
 
         private void recordControlledFfCandidateEvaluated() {
@@ -9883,6 +9945,7 @@ public final class EditService {
             summary.put("ranked_plan_candidate_count", rankedPlanCandidates);
             summary.put("rejected_counts_by_reason", rejectedCounts);
             summary.put("planner_decision_counts", plannerDecisionCounts);
+            summary.put("runtime_counters", runtimeCounters());
             summary.put(
                 "rejected_for_sink_ambiguity",
                 plannerDecisionCounts.getOrDefault("sink_ownership_unproven", 0)
@@ -9953,6 +10016,34 @@ public final class EditService {
                 sampleMaps(rejectedCandidateSummaries, 8)
             );
             return summary;
+        }
+
+        private Map<String, Object> runtimeCounters() {
+            Map<String, Object> counters = new LinkedHashMap<>();
+            counters.put("sink_recovery_calls", sinkRecoveryCalls);
+            counters.put("sink_recovery_ms", roundedMetric(nanosToMillis(sinkRecoveryNanos)));
+            counters.put("placement_index_build_calls", placementIndexBuildCalls);
+            counters.put("placement_index_target_count", placementIndexTargetCount);
+            counters.put(
+                "placement_index_build_ms",
+                roundedMetric(nanosToMillis(placementIndexBuildNanos))
+            );
+            counters.put("placement_alternative_search_calls", placementAlternativeSearchCalls);
+            counters.put("placement_alternative_result_count", placementAlternativeResultCount);
+            counters.put(
+                "placement_alternative_search_ms",
+                roundedMetric(nanosToMillis(placementAlternativeSearchNanos))
+            );
+            counters.put("controlled_ff_assessment_calls", controlledFfAssessmentCalls);
+            counters.put(
+                "controlled_ff_assessment_ms",
+                roundedMetric(nanosToMillis(controlledFfAssessmentNanos))
+            );
+            return counters;
+        }
+
+        private static double nanosToMillis(long nanos) {
+            return nanos / 1_000_000.0;
         }
 
         private static String plannerDecisionFromComponents(Map<String, Object> scoreComponents) {
