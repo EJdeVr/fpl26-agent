@@ -22,7 +22,7 @@ import com.fpl26.rw.edit.ff.FfControlledCloneApplier.ControlledFfCloneResult;
 import com.fpl26.rw.edit.ff.FfDriverFanoutReplication;
 import com.fpl26.rw.edit.ff.FfDriverFanoutReplication.CriticalNetEvidenceView;
 import com.fpl26.rw.edit.ff.FfDriverFanoutReplication.FfReplicationPlanCandidate;
-import com.fpl26.rw.edit.ff.FfSinkPartitioner.SinkPartitionPlan;
+import com.fpl26.rw.edit.SinkPartitioning.SinkPartitionPlan;
 import com.fpl26.rw.edit.ff.FfSourceClassifier.FfSourceClassEvidence;
 import com.fpl26.rw.edit.lut.LutSourceClassifier.LutSourceClassEvidence;
 import com.fpl26.rw.edit.shortcone.ShortConeModel;
@@ -69,8 +69,8 @@ import static com.fpl26.rw.edit.SinkRecovery.sitePinFromPhysicalMapping;
 import static com.fpl26.rw.edit.PlacementSearch.centroidPoint;
 import static com.fpl26.rw.edit.PlacementSearch.findEmptyCompatiblePlacementTarget;
 import static com.fpl26.rw.edit.PlacementSearch.findEmptyFlipFlopPlacementTarget;
-import static com.fpl26.rw.edit.PlacementSearch.findEmptyLutPlacementTarget;
 import static com.fpl26.rw.edit.PlacementSearch.findEmptyLutPlacementTargetsForCone;
+import static com.fpl26.rw.edit.PlacementSearch.findLutPlacementTargetAlternatives;
 import static com.fpl26.rw.edit.PlacementSearch.siteClockRegion;
 import static com.fpl26.rw.edit.NetSafety.clockLike;
 import static com.fpl26.rw.edit.NetSafety.controlLike;
@@ -1215,23 +1215,50 @@ public final class ClusteredReplicationService {
                         && isSupportedLutCell(sourceCell)
                         && actionParams.maxReplicas > 0
                 ) {
-                    PlacementTarget target = findEmptyLutPlacementTarget(
-                        design,
-                        sourceCell,
-                        actionParams.placementSearchRadiusTiles
+                    int lutReplicaLimit = Math.min(
+                        Math.max(1, actionParams.maxReplicas),
+                        Math.max(1, actionParams.maxSinkGroups - 1)
                     );
-                    if (target == null) {
-                        continue;
+                    List<SinkPartitionPlan> lutPartitions = SinkPartitionPlan.candidatePartitions(
+                        recovered,
+                        evidence.sinkPinName,
+                        actionParams.clusterPolicy,
+                        lutReplicaLimit,
+                        Math.max(1, actionParams.maxSinkGroups),
+                        sourceCell
+                    );
+                    if (lutPartitions.isEmpty()) {
+                        lutPartitions = List.of(partition);
                     }
-                    if (firstNonFfPlan.isEmpty()) {
+                    for (SinkPartitionPlan lutPartition : lutPartitions) {
+                        List<List<PlacementTarget>> targetAlternatives =
+                            findLutPlacementTargetAlternatives(
+                                design,
+                                sourceCell,
+                                actionParams.placementSearchRadiusTiles,
+                                actionParams.onlyUseEmptySites,
+                                lutPartition.replicaGroupPinSets,
+                                recovered.sinkSiteEvidence,
+                                lutReplicaLimit
+                            );
+                        if (targetAlternatives.isEmpty()) {
+                            continue;
+                        }
+                        List<PlacementTarget> targets = targetAlternatives.get(0);
                         if (lutSourceClass == null) {
                             lutSourceClass = lutSourceClassEvidence(sourceNet, sourceCell, recovered);
                         }
-                        Map<String, Object> boundaryEvidence = lutBoundaryEvidence(
-                            design,
-                            sourceCell,
-                            target
-                        );
+                        List<Map<String, Object>> boundaryEvidenceByReplica = new ArrayList<>();
+                        for (PlacementTarget target : targets) {
+                            boundaryEvidenceByReplica.add(lutBoundaryEvidence(
+                                design,
+                                sourceCell,
+                                target
+                            ));
+                        }
+                        Map<String, Object> boundaryEvidence = boundaryEvidenceByReplica.isEmpty()
+                            ? Map.of()
+                            : boundaryEvidenceByReplica.get(0);
                         Map<String, Object> selectedObjectExtras = new LinkedHashMap<>();
                         selectedObjectExtras.put(
                             "lut_source_classification",
@@ -1245,6 +1272,9 @@ public final class ClusteredReplicationService {
                             "lut_boundary_input_count",
                             boundaryEvidence.get("boundary_input_count")
                         );
+                        selectedObjectExtras.put("lut_placement_strategy", "sink_cluster_near_moved_groups_v1");
+                        selectedObjectExtras.put("lut_selected_replica_count", targets.size());
+                        selectedObjectExtras.put("lut_selected_moved_sink_count", lutPartition.replicaGroupPins.size());
                         selectedObjectExtras.put("rich_lut_certificate_required", true);
                         Map<String, Object> preApplyAdmission = new LinkedHashMap<>();
                         preApplyAdmission.put("stage", "pre_apply_admission");
@@ -1264,6 +1294,8 @@ public final class ClusteredReplicationService {
                             lutSourceClass.toMap()
                         );
                         plannerMetadata.put("lut_boundary_evidence", boundaryEvidence);
+                        plannerMetadata.put("lut_boundary_evidence_by_replica", boundaryEvidenceByReplica);
+                        plannerMetadata.put("lut_sink_partition_strategy", "shared_sink_partitioning_v1");
                         plannerMetadata.put("lut_pre_apply_admission", preApplyAdmission);
                         firstNonFfPlan = clusteredReplicationPlanJson(
                             actionId,
@@ -1274,18 +1306,24 @@ public final class ClusteredReplicationService {
                             sourceCell.getName(),
                             sourceNet.getName(),
                             evidence.sourcePinName,
-                            1,
-                            partition,
-                            List.of(target.toMap()),
+                            targets.size(),
+                            lutPartition,
+                            targets.stream().map(PlacementTarget::toMap).toList(),
                             selectedObjectExtras,
                             List.of(
                                 "lut_cell_clone_candidate",
+                                "shared_sink_partitioning_v1",
+                                "sink_cluster_lut_placement_v1",
                                 "lut_pre_apply_admission_classified",
                                 "rich_lut_certificate_required",
                                 "rw_source_identity_revalidated"
                             ),
                             plannerMetadata
                         );
+                        break;
+                    }
+                    if (!firstNonFfPlan.isEmpty()) {
+                        continue;
                     }
                 }
             }

@@ -6,7 +6,7 @@ import com.fpl26.rw.edit.ReplicationModels.RecoveredSinkSet;
 import com.fpl26.rw.edit.ReplicationModels.ReplicationActionParams;
 import com.fpl26.rw.edit.ReplicationModels.SinkSiteEvidence;
 import com.fpl26.rw.edit.ff.FfReplicationScoring.FfCandidateScore;
-import com.fpl26.rw.edit.ff.FfSinkPartitioner.SinkPartitionPlan;
+import com.fpl26.rw.edit.SinkPartitioning.SinkPartitionPlan;
 import com.fpl26.rw.edit.ff.FfSourceClassifier.FfSourceClassEvidence;
 import com.xilinx.rapidwright.design.Cell;
 import com.xilinx.rapidwright.design.Design;
@@ -240,7 +240,7 @@ public final class FfDriverFanoutReplication {
             Math.max(1, actionParams.maxReplicas),
             Math.max(1, actionParams.maxSinkGroups - 1)
         );
-        List<SinkPartitionPlan> ffPartitions = SinkPartitionPlan.ffCandidatePartitions(
+        List<SinkPartitionPlan> ffPartitions = SinkPartitionPlan.candidatePartitions(
             recovered,
             evidence.sinkPinName(),
             actionParams.clusterPolicy,

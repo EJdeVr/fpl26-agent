@@ -6,7 +6,7 @@ import com.fpl26.rw.edit.ReplicationModels.PlacementTarget;
 import com.fpl26.rw.edit.ReplicationModels.RecoveredSinkSet;
 import com.fpl26.rw.edit.ReplicationModels.ReplicationActionParams;
 import com.fpl26.rw.edit.ReplicationModels.SinkSiteEvidence;
-import com.fpl26.rw.edit.ff.FfSinkPartitioner.SinkPartitionPlan;
+import com.fpl26.rw.edit.SinkPartitioning.SinkPartitionPlan;
 import com.xilinx.rapidwright.design.Cell;
 import com.xilinx.rapidwright.design.Design;
 import com.xilinx.rapidwright.design.Net;
@@ -489,7 +489,7 @@ public final class FfReplicationScoring {
             evidence.put("ff_driver_planner_decision", "large_fanout_no_beneficial_partition");
             return evidence;
         }
-        List<SinkPartitionPlan> partitions = SinkPartitionPlan.ffCandidatePartitions(
+        List<SinkPartitionPlan> partitions = SinkPartitionPlan.candidatePartitions(
             recovered,
             criticalSinkPin,
             actionParams.clusterPolicy,

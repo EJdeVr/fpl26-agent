@@ -423,6 +423,104 @@ public final class PlacementSearch {
         );
     }
 
+    public static List<PlacementTarget> findLutPlacementTargetsNearSinkCluster(
+        Design design,
+        Cell sourceCell,
+        int searchRadius,
+        boolean onlyUseEmptySites,
+        List<String> sinkPins,
+        Map<String, SinkSiteEvidence> sinkSiteEvidence,
+        String replicaId,
+        int maxTargets
+    ) {
+        if (maxTargets <= 0) {
+            return List.of();
+        }
+        List<PlacementTarget> targets = new ArrayList<>();
+        String targetRegion = dominantClockRegion(sinkPins, sinkSiteEvidence);
+        SiteCentroid centroid = centroidPoint(sinkPins, sinkSiteEvidence);
+        for (PlacementTarget target : findCompatiblePlacementTargetsByRegion(
+            design,
+            sourceCell,
+            targetRegion,
+            centroid,
+            onlyUseEmptySites,
+            replicaId,
+            maxTargets
+        )) {
+            addUniquePlacementTarget(targets, target.forSourceCell(sourceCell.getName()), maxTargets);
+        }
+        if (targets.size() < maxTargets) {
+            PlacementTarget fallback = findEmptyCompatiblePlacementTarget(
+                design,
+                sourceCell,
+                searchRadius,
+                onlyUseEmptySites,
+                replicaId,
+                Set.of()
+            );
+            if (fallback != null) {
+                addUniquePlacementTarget(targets, fallback.forSourceCell(sourceCell.getName()), maxTargets);
+            }
+        }
+        return targets;
+    }
+
+    public static List<List<PlacementTarget>> findLutPlacementTargetAlternatives(
+        Design design,
+        Cell sourceCell,
+        int searchRadius,
+        boolean onlyUseEmptySites,
+        List<List<String>> replicaGroupPinSets,
+        Map<String, SinkSiteEvidence> sinkSiteEvidence,
+        int maxAlternatives
+    ) {
+        int replicaCount = replicaGroupPinSets.size();
+        if (replicaCount <= 0 || maxAlternatives <= 0) {
+            return List.of();
+        }
+        List<List<PlacementTarget>> targetsByReplica = new ArrayList<>();
+        for (int index = 0; index < replicaCount; index++) {
+            List<PlacementTarget> targets = findLutPlacementTargetsNearSinkCluster(
+                design,
+                sourceCell,
+                searchRadius,
+                onlyUseEmptySites,
+                replicaGroupPinSets.get(index),
+                sinkSiteEvidence,
+                "replica_" + index,
+                maxAlternatives
+            );
+            if (targets.isEmpty()) {
+                return List.of();
+            }
+            targetsByReplica.add(targets);
+        }
+        List<List<PlacementTarget>> alternatives = new ArrayList<>();
+        for (int option = 0; option < maxAlternatives; option++) {
+            List<PlacementTarget> selected = new ArrayList<>();
+            Set<String> usedPlacements = new LinkedHashSet<>();
+            boolean complete = true;
+            for (List<PlacementTarget> replicaTargets : targetsByReplica) {
+                PlacementTarget chosen = chooseUnusedPlacementTarget(
+                    replicaTargets,
+                    usedPlacements,
+                    option
+                );
+                if (chosen == null) {
+                    complete = false;
+                    break;
+                }
+                selected.add(chosen);
+                usedPlacements.add(chosen.placementKey());
+            }
+            if (complete && selected.size() == replicaCount) {
+                alternatives.add(selected);
+            }
+        }
+        return alternatives;
+    }
+
     public static List<PlacementTarget> findEmptyLutPlacementTargetsForCone(
         Design design,
         List<Cell> coneCells,

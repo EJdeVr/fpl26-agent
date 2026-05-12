@@ -281,7 +281,7 @@ class WorkerFeatureSourceTests(unittest.TestCase):
             "private static boolean controlledFfCloneFallbackAllowed",
         )
 
-        self.assertIn("SinkPartitionPlan.ffCandidatePartitions", ff_plan_source)
+        self.assertIn("SinkPartitionPlan.candidatePartitions", ff_plan_source)
         self.assertIn("sourcePrimitiveCanFeedAllowedReplication", planner_source)
         self.assertLess(
             planner_source.index("sourcePrimitiveCanFeedAllowedReplication"),
@@ -574,7 +574,13 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("lutSourceClassEvidence(sourceNet, sourceCell, null)", planner_source)
         self.assertIn("lutSourceClassEvidence(sourceNet, sourceCell, recovered)", planner_source)
         self.assertIn("lutBoundaryEvidence(", planner_source)
-        self.assertIn("sourceCell,\n                            target", planner_source)
+        self.assertIn("SinkPartitionPlan.candidatePartitions", planner_source)
+        self.assertIn("findLutPlacementTargetAlternatives", planner_source)
+        self.assertIn('"shared_sink_partitioning_v1"', planner_source)
+        self.assertIn('"sink_cluster_lut_placement_v1"', planner_source)
+        self.assertIn('"lut_sink_partition_strategy"', planner_source)
+        self.assertIn('"lut_placement_strategy"', planner_source)
+        self.assertIn("sourceCell,\n                                target", planner_source)
         self.assertIn('"lut_pre_apply_admission"', planner_source)
         self.assertIn('"rich_lut_certificate_required"', planner_source)
         self.assertIn("connectedLutInputPinNames", boundary_source)
@@ -585,6 +591,27 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn('"classification"', boundary_source)
         self.assertIn("_validate_lut_cell_clone_proof", certificate_validator)
         self.assertIn("boundary_input_net_evidence", certificate_validator)
+
+    def test_lut_replication_uses_shared_partitioning_and_cluster_placement(self) -> None:
+        planner_source = java_source("edit", "ClusteredReplicationService.java")
+        partition_source = java_source("edit", "SinkPartitioning.java")
+        ff_wrapper_source = java_source("edit", "ff", "FfSinkPartitioner.java")
+        placement_source = java_source("edit", "PlacementSearch.java")
+
+        self.assertIn("public final class SinkPartitioning", partition_source)
+        self.assertIn("public static final class SinkPartitionPlan", partition_source)
+        self.assertIn("candidatePartitions(", partition_source)
+        self.assertIn("SinkPartitionPlan.candidatePartitions", ff_wrapper_source)
+        self.assertIn("SinkPartitionPlan.candidatePartitions", planner_source)
+        self.assertIn("findLutPlacementTargetAlternatives", placement_source)
+        self.assertIn("findLutPlacementTargetsNearSinkCluster", placement_source)
+        self.assertIn("dominantClockRegion(sinkPins", placement_source)
+        self.assertIn("centroidPoint(sinkPins", placement_source)
+        self.assertIn("findCompatiblePlacementTargetsByRegion", placement_source)
+        self.assertIn("chooseUnusedPlacementTarget", placement_source)
+        self.assertIn("usedPlacements.add(chosen.placementKey())", placement_source)
+        self.assertIn("actionParams.onlyUseEmptySites", planner_source)
+        self.assertIn("targets.stream().map(PlacementTarget::toMap)", planner_source)
 
     def test_short_cone_clone_records_bounded_cone_proof(self) -> None:
         edit_source = java_worker_sources()
