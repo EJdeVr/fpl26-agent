@@ -951,3 +951,115 @@ Cleanup:
 Next extraction seam:
 
 - Extract remaining clustered-replication dispatch/service ownership or begin moving the other tactic implementations only after this FF partition/scoring/apply seam is committed and stable.
+
+## Seam 9 Update - FF Driver Fanout Tactic Orchestration Extraction
+
+Date: 2026-05-12.
+
+Scope completed:
+
+- Created `java/rw_worker/src/main/java/com/fpl26/rw/edit/ff/FfDriverFanoutReplication.java`.
+- Moved FF-driver fanout plan orchestration out of `EditService.java`, including:
+  - supported FF primitive checks and unsupported-source messaging
+  - FF-driver pre-apply plan preconditions
+  - controlled FF placement-target validation
+  - controlled FF plan assessment and fallback/baseline admission rules
+  - controlled-vs-fallback candidate enumeration and ranking glue
+  - FF fallback/baseline `FanOutOptimization` planning hooks
+  - `FfReplicationPlanCandidate`
+  - `ControlledFfPlanAssessment`
+  - `ffDriverFanoutProofData(...)`
+- Updated `EditService.planClusteredReplicationCandidate(...)` to delegate FF-specific candidate collection and ranked plan selection to `FfDriverFanoutReplication`.
+- Kept generic clustered-replication dispatch, non-FF tactic handling, apply orchestration, certificate construction calls, and fallback `FanOutOptimization` mutation application in `EditService.java`.
+- Updated `PlannerDiagnostics` to implement the FF tactic diagnostics bridge while preserving the existing search-summary and rejection-evidence JSON shape.
+
+Intentionally left in `EditService.java`:
+
+- The actual fallback `FanOutOptimization.cutFanOutOfRoutedNet(...)` apply block. It still depends on `ReplicationChangeSet`, `ReplicationApplyPlan`, `SourceSafetyEvidence`, and rollback/certificate wiring that remain service-owned until the clustered-replication service extraction seam.
+- Common source safety, plan JSON construction, certificate invocation, route localization, LUT/equivalent/short-cone handling, and final apply/change-set assembly.
+
+Behavior intent:
+
+- Pure movement plus access/import adaptation only.
+- Controlled clone remains preferred over fallback when legal.
+- `FanOutOptimization` remains tagged as fallback/baseline.
+- Plan/apply JSON shape is intended to remain stable.
+- No FF scoring thresholds, search limits, fallback rules, or certificate rules were tuned.
+
+Verification:
+
+```powershell
+.\gradlew -p java\rw_worker compileJava
+```
+
+Result: failed locally because this checkout still has no repo-root `gradlew`.
+
+```powershell
+python -c "from pathlib import Path; from tests.integration.test_rw_worker_lifecycle import compile_worker; p=Path('tests/integration/work/editservice_ff_driver_tactic_extract/classes'); p.mkdir(parents=True, exist_ok=True); compile_worker(p); print('javac_compile_ok', p.resolve())"
+```
+
+Result: pass. The worker sources compile through the existing integration `javac` path with the installed RapidWright standalone jar.
+
+Requested Python command:
+
+```powershell
+python -m pytest tests/unit/test_clustered_replication.py tests/unit/test_recipe_certificates.py tests/unit/test_rw_worker_client.py -q
+```
+
+Result: failed immediately because `tests/unit/test_recipe_certificates.py` does not exist in this checkout.
+
+Equivalent existing certificate test command:
+
+```powershell
+python -m pytest tests/unit/test_clustered_replication.py tests/unit/test_replication_certificates.py tests/unit/test_rw_worker_client.py -q
+```
+
+Result: pass, `91 passed, 53 subtests passed`.
+
+Benchmark verification:
+
+```powershell
+python tools/phase6/run_recipe_portfolio_benchmark.py --scenarios replicate.clustered.medium --clustered-replication-algorithm ff_driver_fanout_replication_v1 --filter ispd16_example2 --max-dcps 1
+```
+
+First attempt result: failed before opening a DCP because Vivado exited during startup with `ERROR: [Common 17-356] Failed to install all user apps` and `load_features` failure.
+
+Same command rerun outside the sandbox after escalation:
+
+- Run ID: `20260512T170332801019Z`.
+- Status: succeeded.
+- Candidate count: 1.
+- Promoted: 1.
+- Contest-clock Fmax: `107.642626 -> 108.026358 MHz`.
+- Delta Fmax: `+0.383732 MHz`.
+- Route/hold/pulse fast gate: clean.
+- Equivalence: PASS via recipe certificate.
+
+Rejection smoke benchmark:
+
+```powershell
+python tools/phase6/run_recipe_portfolio_benchmark.py --scenarios replicate.clustered.medium --clustered-replication-algorithm ff_driver_fanout_replication_v1 --filter amd_mini-isp --max-dcps 1
+```
+
+Run outside the sandbox after the same Vivado startup failure mode was observed on the ispd16 attempt:
+
+- Run ID: `20260512T171619893269Z`.
+- Status: succeeded.
+- Candidate count: 1.
+- Promoted: 0.
+- Plan rejection: `pre_apply_valid_protocol_source`.
+- This preserves the expected control/valid-like FF-source rejection behavior.
+
+Cleanup:
+
+- Removed scratch work directories for the successful benchmark runs:
+  - `tools/phase6/_work/20260512T170332801019Z`
+  - `tools/phase6/_work/20260512T171619893269Z`
+- Removed generated DCPs not needed for unresolved evidence:
+  - failed in-sandbox ispd16 `official_output.dcp`
+  - rejected amd_mini `official_output.dcp`
+- Kept the promoted ispd16 `official_output.dcp`/`.edf` under `tools/phase6/outputs/20260512T170332801019Z/...` as the positive benchmark evidence artifact.
+
+Next extraction seam:
+
+- Move the remaining clustered-replication dispatch/apply ownership into a `ClusteredReplicationService` only after this FF tactic seam is committed and stable.
