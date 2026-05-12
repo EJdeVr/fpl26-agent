@@ -333,3 +333,113 @@ Result: pass, `61 passed, 37 subtests passed`.
 Next extraction seam:
 
 - Extract exact sink recovery only after this model/contract commit is stable. Preserve grouped-site-pin semantics exactly.
+
+## Seam 3 Update - Sink Recovery Extraction
+
+Date: 2026-05-12.
+
+Scope completed:
+
+- Created `java/rw_worker/src/main/java/com/fpl26/rw/edit/SinkRecovery.java`.
+- Removed reusable exact sink-recovery bodies from `EditService.java`.
+- Added static imports in `EditService.java` for the moved reusable sink/site/pin evidence helpers.
+
+Moved to `SinkRecovery`:
+
+- `recoverSourceNetSinks`
+- `recoverLogicalSinkPinsAtSite`
+- `recoverLogicalSinkPinsAtSiteDetailed`
+- `groupedSinkProof`
+- `sinkLogicalPinEvidence`
+- `correspondingSitePinNames`
+- `replicationSinkLogicalPins`
+- `logicalPinReachesSitePin`
+- site-pin/site-wire helpers used by exact sink recovery:
+  - `safeSitePinFromLogicalPin`
+  - `sitePinFromPhysicalMapping`
+  - `safeSiteWireNameFromPhysicalPin`
+  - `safeSiteWireNameFromLogicalPin`
+  - `safeSiteWireName`
+  - `sameSiteWire`
+  - `sameSitePin`
+  - `safeSiteCells`
+  - `physicalPinMapping`
+- exact pin/net evidence helpers required by sink recovery and reused by other proof paths:
+  - `connectedNetNameStrict`
+  - `pinNetEvidence`
+  - `sitePinIdentity`
+
+Already-moved model classes reused from `ReplicationModels`:
+
+- `SinkRecoveryResult`
+- `SinkLogicalPinEvidence`
+- `RecoveredSinkSet`
+- `SinkSiteEvidence`
+- `PinNetEvidence`
+
+Behavior intent:
+
+- Pure movement plus import/access fixes only.
+- Grouped site-pin behavior is intended to be unchanged.
+- Ambiguity rejection remains strict.
+- No rejection reasons, plan/apply JSON shape, certificate semantics, or tactic behavior were intentionally changed.
+
+Verification:
+
+```powershell
+.\gradlew -p java\rw_worker compileJava
+```
+
+Result: failed locally because this checkout still has no repo-root `gradlew`.
+
+```powershell
+python -c "from pathlib import Path; from tests.integration.test_rw_worker_lifecycle import compile_worker; p=Path('tests/integration/work/editservice_sink_recovery_extract/classes'); p.mkdir(parents=True, exist_ok=True); compile_worker(p); print('javac_compile_ok', p.resolve())"
+```
+
+Result: pass. The worker sources compile through the existing integration `javac` path with the installed RapidWright standalone jar.
+
+Requested Python command:
+
+```powershell
+python -m pytest tests/unit/test_clustered_replication.py tests/unit/test_recipe_certificates.py -q
+```
+
+Result: failed immediately because `tests/unit/test_recipe_certificates.py` does not exist in this checkout.
+
+Equivalent existing certificate test command:
+
+```powershell
+python -m pytest tests/unit/test_clustered_replication.py tests/unit/test_replication_certificates.py -q
+```
+
+Result: pass, `61 passed, 37 subtests passed`.
+
+Benchmark smoke:
+
+```powershell
+python tools/phase6/run_recipe_portfolio_benchmark.py --scenarios replicate.clustered.medium --clustered-replication-algorithm ff_driver_fanout_replication_v1 --filter amd_mini-isp --max-dcps 1
+```
+
+First attempt result: failed before opening a DCP because Vivado exited during startup with `ERROR: [Common 17-356] Failed to install all user apps` and `load_features` failure.
+
+Same command rerun outside the sandbox after escalation:
+
+- Run ID: `20260512T140804319306Z`
+- Status: succeeded.
+- Candidate count: 1.
+- Promoted: 0.
+- Plan rejection: `pre_apply_valid_protocol_source`.
+- `rapidwright.clustered_replication.plan.end` duration: `0.052s`.
+- Behavior check: amd_mini still rejects `skid_tvalid` as valid/protocol-like before mutation, matching the intended safe FF-driver behavior.
+
+Cleanup:
+
+- Removed generated DCP files from the failed/successful smoke runs:
+  - `tools/phase6/outputs/20260512T140740561000Z/.../official_output.dcp`
+  - `tools/phase6/outputs/20260512T140804319306Z/.../official_output.dcp`
+  - `tools/phase6/_work/20260512T140804319306Z/.../working_best_0.dcp`
+- Verified no remaining `.dcp`/`.edf` files under the two smoke-run output/work directories.
+
+Next extraction seam:
+
+- Extract placement/geometry only after this sink-recovery commit is stable. Target ordering and runtime counters must remain unchanged.
