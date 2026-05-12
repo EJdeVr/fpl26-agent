@@ -724,3 +724,115 @@ Result: pass, `61 passed, 37 subtests passed`.
 Next extraction seam:
 
 - Extract the FF-driver replication tactic only after this certificate/route-repair commit is stable. Keep the first FF extraction conservative: classifier, partitioner, boundary planner, controlled clone applier, and scoring should move without changing planner behavior.
+
+## Seam 7 Update - FF Source And Boundary Planning Extraction
+
+Date: 2026-05-12.
+
+Scope completed:
+
+- Created `java/rw_worker/src/main/java/com/fpl26/rw/edit/ff/FfSourceClassifier.java`.
+- Created `java/rw_worker/src/main/java/com/fpl26/rw/edit/ff/FfBoundaryPlanner.java`.
+- Removed FF source-classification and FF D/C/CE/SR boundary-planning helper bodies from `EditService.java`.
+- Updated `EditService.java` to import the FF classifier/boundary planner helpers while keeping the public worker entrypoints unchanged.
+
+Moved to `FfSourceClassifier`:
+
+- `ffSourceClassEvidence`
+- `mergeFfSourceClassEvidence`
+- dominant source/sink control-name classification helpers
+- FSM/state, valid/ready/protocol, enable/control, reset/clock name checks
+- name tokenization helpers
+- `FfSourceClassEvidence`
+- `isControlLogicalSinkPin` and the FF control-sink pin-name set used by the data-vs-control classifier
+
+Moved to `FfBoundaryPlanner`:
+
+- `controlledFfBoundaryPreconditionError`
+- `controlledFfBoundaryEvidenceByPin`
+- raw per-pin controlled FF boundary evidence wrapper
+- `controlledFfBoundaryCostComponents`
+- `controlBoundaryNetCost`
+- `controlledFfBoundaryEvidence`
+- `controlledFfBoundaryPins`
+- `boundaryNetForFfPin`
+- `dataSourceTopologyEvidence`
+- `classifyDataSource`
+- `primitiveSourceClass`
+- `plannerDecisionForDataSource`
+- speculative local-D admission helper
+- `resetPinForPrimitive`
+- FF-boundary static-net resolution helpers that are only used by `boundaryNetForFfPin`
+
+Intentionally left in `EditService.java`:
+
+- A tiny `controlledFfSpeculativeLocalDAllowed(ReplicationApplyPlan, String)` wrapper, because `ReplicationApplyPlan` is still private to `EditService` until the clustered-replication dispatch/model seam.
+- FF placement target checks, FF scoring, sink partitioning, controlled clone apply, and fallback `FanOutOptimization` orchestration. These move in later FF tactic seams.
+
+Behavior intent:
+
+- Pure movement plus import/signature adaptation only.
+- Source-classification decisions are intended to be unchanged.
+- Boundary admission behavior is intended to be unchanged.
+- No evidence keys, rejection reasons, certificate shape, route repair, or tactic behavior were intentionally changed.
+
+Verification:
+
+```powershell
+.\gradlew -p java\rw_worker compileJava
+```
+
+Result: failed locally because this checkout still has no repo-root `gradlew`.
+
+```powershell
+python -c "from pathlib import Path; from tests.integration.test_rw_worker_lifecycle import compile_worker; p=Path('tests/integration/work/editservice_ff_boundary_extract/classes'); p.mkdir(parents=True, exist_ok=True); compile_worker(p); print('javac_compile_ok', p.resolve())"
+```
+
+Result: pass. The worker sources compile through the existing integration `javac` path with the installed RapidWright standalone jar.
+
+Requested Python command:
+
+```powershell
+python -m pytest tests/unit/test_clustered_replication.py tests/unit/test_recipe_certificates.py -q
+```
+
+Result: failed immediately because `tests/unit/test_recipe_certificates.py` does not exist in this checkout.
+
+Equivalent existing certificate test command:
+
+```powershell
+python -m pytest tests/unit/test_clustered_replication.py tests/unit/test_replication_certificates.py -q
+```
+
+Result: pass, `61 passed, 37 subtests passed`.
+
+Benchmark smoke:
+
+```powershell
+python tools/phase6/run_recipe_portfolio_benchmark.py --scenarios replicate.clustered.medium --clustered-replication-algorithm ff_driver_fanout_replication_v1 --filter amd_mini-isp --max-dcps 1
+```
+
+First attempt result: failed before opening a DCP because Vivado exited during startup with `ERROR: [Common 17-356] Failed to install all user apps` and `load_features` failure.
+
+Same command rerun outside the sandbox after escalation:
+
+- Run ID: `20260512T153602203841Z`
+- Status: succeeded.
+- Candidate count: 1.
+- Promoted: 0.
+- Plan rejection: `pre_apply_valid_protocol_source`.
+- `rapidwright.clustered_replication.plan.end` duration: `0.049s`.
+- Behavior check: amd_mini still rejects `isp_int/skidbuffer2_inst/skid_tvalid_reg` / `isp_int/skidbuffer2_inst/skid_tvalid` as valid/protocol-like before mutation.
+
+Cleanup:
+
+- Removed generated DCP files from the failed/successful smoke runs:
+  - `tools/phase6/outputs/20260512T153540424537Z/.../official_output.dcp`
+  - `tools/phase6/outputs/20260512T153602203841Z/.../official_output.dcp`
+  - `tools/phase6/_work/20260512T153602203841Z/.../working_best_0.dcp`
+- Verified no remaining `.dcp`/`.edf` files under the two smoke-run output/work directories.
+- Removed an empty stray `C:\fpl26\THESIS\java` directory created during the initial file-add attempt; it contained no files.
+
+Next extraction seam:
+
+- Extract FF sink partitioning, FF scoring, and controlled clone apply into the `edit/ff` package only after this classifier/boundary-planner seam is committed and stable.
