@@ -119,6 +119,7 @@ public final class ReplicationContracts {
             "post_apply_replica_q_net_mismatch",
             "post_apply_boundary_net_mismatch",
             "post_apply_sink_partition_mismatch",
+            "post_apply_lut_sink_site_route_failed",
             "post_apply_surprise_changed_cell",
             "post_apply_surprise_changed_net",
             "post_route_unrouted_changed_net",

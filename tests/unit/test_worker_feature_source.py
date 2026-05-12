@@ -544,6 +544,7 @@ class WorkerFeatureSourceTests(unittest.TestCase):
     def test_lut_clone_apply_emits_rich_post_apply_topology_proof(self) -> None:
         cluster_source = java_source("edit", "ClusteredReplicationService.java")
         lut_source = java_source("edit", "lut", "LutCellReplication.java")
+        contracts_source = java_source("edit", "ReplicationContracts.java")
 
         self.assertIn("for (int index = 0; index < selectedReplicaCount; index++)", lut_source)
         self.assertIn("uniqueCellName(design", lut_source)
@@ -556,6 +557,8 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("connectLutBoundaryPin", lut_source)
         self.assertIn("connectLutOutputPin", lut_source)
         self.assertIn("post_apply_sink_partition_mismatch", lut_source)
+        self.assertIn("post_apply_lut_sink_site_route_failed", lut_source)
+        self.assertIn("post_apply_lut_sink_site_route_failed", contracts_source)
         for proof_key in (
             '"source_lut"',
             '"connected_input_pins"',
@@ -714,6 +717,9 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("lut_boundary_cost_dominates_output_savings", lut_scoring_source)
         self.assertIn("lut_search_summary", planner_source)
         self.assertIn("lutSearchSummary", planner_source)
+        self.assertIn("dominantLutRejectionReason", planner_source)
+        self.assertIn("lut_input_boundary_control_like", planner_source)
+        self.assertIn("pre_apply_lut_control_source", planner_source)
         for counter in (
             "lut_sources_searched",
             "partitions_searched",

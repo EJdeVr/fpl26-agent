@@ -582,7 +582,7 @@ def _diagnose_lut_no_gain_rejection_reason(
     if (
         pre_apply.get("critical_sink_moved_to_replica") is True
         and critical_distance_reduction
-        < _numeric_evidence(
+        <= _numeric_evidence(
             pre_apply,
             "threshold_lut_min_critical_sink_distance_reduction",
         )

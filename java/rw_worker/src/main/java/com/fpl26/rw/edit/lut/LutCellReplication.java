@@ -245,9 +245,28 @@ public final class LutCellReplication {
         }
         Map<String, String> driverByGroup = new LinkedHashMap<>();
         driverByGroup.put("original", driverPin);
-        for (int index = 0; index < replicaCells.size(); index++) {
+        if (replicaCells.size() != replicaNets.size()) {
+            evidenceError = firstEvidenceError(
+                evidenceError,
+                "post_apply_replica_q_net_mismatch: LUT replica cell/net count mismatch before sink reassignment"
+            );
+        }
+        int movableReplicaCount = Math.min(replicaCells.size(), replicaNets.size());
+        for (int index = 0; index < movableReplicaCount; index++) {
             driverByGroup.put("replica_" + index, replicaCells.get(index) + "/" + outputPin);
-            sinkGroupMover.move(design, sinkGroups, "replica_" + index, replicaNets.get(index));
+            try {
+                sinkGroupMover.move(design, sinkGroups, "replica_" + index, replicaNets.get(index));
+            } catch (RuntimeException exc) {
+                evidenceError = firstEvidenceError(
+                    evidenceError,
+                    "post_apply_lut_sink_site_route_failed: LUT sink group move failed for replica_"
+                        + index
+                        + " to "
+                        + replicaNets.get(index)
+                        + ": "
+                        + exc.getMessage()
+                );
+            }
         }
         PostMutationEvidence evidence = postMutationEvidenceForDrivers(
             design,

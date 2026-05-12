@@ -24,7 +24,7 @@ import static com.fpl26.rw.edit.PlacementSearch.targetClockRegion;
 import static com.fpl26.rw.edit.PlacementSearch.totalDistance;
 
 public final class LutReplicationScoring {
-    private static final double MIN_CRITICAL_SINK_DISTANCE_REDUCTION = 0.000001;
+    private static final double MIN_CRITICAL_SINK_DISTANCE_REDUCTION = 0.0;
     private static final double BOUNDARY_COST_DOMINANCE_MULTIPLIER = 1.0;
     private static final double MIN_ROUTE_REDUCTION_WHEN_BOUNDARY_DOMINATES = 0.02;
     private static final double MIN_MOVED_SINK_FRACTION = 0.05;
@@ -271,7 +271,7 @@ public final class LutReplicationScoring {
         if (!criticalSinkMoved) {
             return "critical_sink_not_moved";
         }
-        if (criticalSinkBenefit < MIN_CRITICAL_SINK_DISTANCE_REDUCTION) {
+        if (criticalSinkBenefit <= MIN_CRITICAL_SINK_DISTANCE_REDUCTION) {
             return "replica_not_closer_to_critical_sink";
         }
         double outputBenefit = outputFanoutReduction + outputRouteReduction;

@@ -2972,20 +2972,9 @@ public final class ClusteredReplicationService {
             if (rejectedCounts.getOrDefault("pre_apply_unknown_control_risk", 0) > 0) {
                 return "pre_apply_unknown_control_risk";
             }
-            for (String lutReason : List.of(
-                "critical_sink_not_moved",
-                "replica_not_closer_to_critical_sink",
-                "input_boundary_cost_dominates_output_savings",
-                "clone_count_overhead_too_high",
-                "selected_moved_group_too_small_to_matter",
-                "control_like_input_risk_too_high"
-            )) {
-                if (
-                    rejectedCounts.getOrDefault(lutReason, 0) > 0
-                        && lutCandidatesAccepted == 0
-                ) {
-                    return lutReason;
-                }
+            String dominantLutReason = dominantLutRejectionReason();
+            if (!dominantLutReason.isEmpty()) {
+                return dominantLutReason;
             }
             if (
                 rejectedCounts.getOrDefault("large_fanout_boundary_cost_dominates_q_savings", 0) > 0
@@ -3000,6 +2989,41 @@ public final class ClusteredReplicationService {
                 return "large_fanout_sink_proof_exceeds_runtime_cap";
             }
             return "replication_planning_no_supported_replication_candidate";
+        }
+
+        private String dominantLutRejectionReason() {
+            if (lutCandidatesAccepted > 0 || lutSourceCandidateKeys.isEmpty()) {
+                return "";
+            }
+            String dominantReason = "";
+            int dominantCount = 0;
+            for (String lutReason : List.of(
+                "pre_apply_lut_state_or_fsm_source",
+                "pre_apply_lut_valid_protocol_source",
+                "pre_apply_lut_control_source",
+                "pre_apply_lut_reset_or_clock_like_source",
+                "pre_apply_lut_unknown_control_risk",
+                "pre_apply_unsupported_lut_source",
+                "unrecoverable_source_net_sinks",
+                "multi_logical_sink_behind_site_pin_unresolved",
+                "lut_input_boundary_control_like",
+                "lut_input_boundary_unresolved",
+                "lut_input_boundary_unsafe_for_repair",
+                "lut_placement_target_unavailable",
+                "critical_sink_not_moved",
+                "replica_not_closer_to_critical_sink",
+                "input_boundary_cost_dominates_output_savings",
+                "clone_count_overhead_too_high",
+                "selected_moved_group_too_small_to_matter",
+                "control_like_input_risk_too_high"
+            )) {
+                int count = rejectedCounts.getOrDefault(lutReason, 0);
+                if (count > dominantCount) {
+                    dominantReason = lutReason;
+                    dominantCount = count;
+                }
+            }
+            return dominantReason;
         }
 
         private static String plannerDecisionForRejection(
