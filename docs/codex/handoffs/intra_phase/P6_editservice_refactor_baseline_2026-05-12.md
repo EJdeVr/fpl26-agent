@@ -1,0 +1,186 @@
+# P6 EditService Refactor Baseline - 2026-05-12
+
+## Scope
+
+Baseline checkpoint for restructuring `java/rw_worker/src/main/java/com/fpl26/rw/EditService.java` into a thin service facade plus reusable edit/replication modules.
+
+No implementation behavior was changed in this seam. No extraction was started.
+
+## Baseline Status
+
+- Repo status before handoff edit: clean.
+- Baseline commit: `4b0aad7 Optimize FF replication planner hot paths`.
+- `EditService.java` size at baseline: 12,284 lines.
+- No checkpoint commit was needed before this seam because the working tree was clean.
+
+## Compile Baseline
+
+Requested command:
+
+```powershell
+.\gradlew -p java\rw_worker compileJava
+```
+
+Result: failed locally because this checkout does not contain a repo-root `gradlew`.
+
+Additional compile attempts:
+
+```powershell
+gradle -p java\rw_worker compileJava
+```
+
+Result: failed locally because `gradle` is not on `PATH`.
+
+```powershell
+.\tools\phase0\gradle.ps1 -p java\rw_worker compileJava
+```
+
+Result: blocked by PowerShell execution policy.
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\tools\phase0\gradle.ps1 -p java\rw_worker compileJava
+```
+
+Result: failed because `tools/phase0/gradle.ps1` is hard-coded to `C:\THESIS\tools\gradle-9.5.0\bin\gradle.bat`, while this workspace has Gradle under `C:\fpl26\THESIS\tools\gradle-9.5.0\bin\gradle.bat`.
+
+```powershell
+C:\fpl26\THESIS\tools\gradle-9.5.0\bin\gradle.bat -p java\rw_worker compileJava
+```
+
+Result: Gradle started, but failed because the build requests a Java 17 toolchain and only `C:\Program Files\Java\jdk-21` is installed/detected in this environment.
+
+Fallback compile using the existing integration-test compile path:
+
+```powershell
+python -c "from pathlib import Path; from tests.integration.test_rw_worker_lifecycle import compile_worker; p=Path('tests/integration/work/baseline_editservice_refactor/classes'); p.mkdir(parents=True, exist_ok=True); compile_worker(p); print('javac_compile_ok', p.resolve())"
+```
+
+Result: pass. `javac` compiled all worker sources with the installed RapidWright standalone jar to `tests/integration/work/baseline_editservice_refactor/classes`.
+
+## Method And Dependency Map
+
+Generated with `rg` over `EditService.java` at baseline. Line numbers below are approximate anchors for the current file.
+
+### Public Entrypoints
+
+- `EditService(DcpStore store)` - line 100.
+- `describeShell(EditRequest request)` - line 104.
+- `clusteredReplicationPlan(String paramsJson)` - line 108.
+- `clusteredReplicationApply(String paramsJson)` - line 209.
+- `selectiveRerouteLocalizeUnroute(String paramsJson)` - line 568.
+
+### Route Localization / Selective Reroute
+
+- `selectiveRerouteLocalizeUnroute` - line 568.
+- `resolveBranch` - line 732.
+- `sitePinsFromVivadoPin` - line 797.
+- `safeSitePinFromLogicalPin`, `sitePinFromPhysicalMapping`, `sitePinFromSiteWireName`, `sitePinFromSiteWireNet` - lines 839-923.
+- Scope and route helpers: `spansMultipleSites`, `isNetPin`, `broadControlScopeMessage`, `repairModeForResolvedBranches`, `physicalSinkPinNames`, `sitePinNames`, `selectedBranchArrayJson`, `candidateScopeJson`, `routeSignatures`, `routeSignature` - lines 944-1229.
+- Nested route classes: `AmbiguousRouteScopeException` - line 968; `ResolvedBranch` - line 12250.
+
+### JSON / Error Helpers
+
+- `intMapJson` - line 1177.
+- `stringArrayJson` - line 1194.
+- `optionalStringArrayField` - line 1206.
+- `jsonValue` - line 7320.
+- `optionalObjectMapField` - line 7385.
+- `SimpleJsonParser` - line 7403.
+- `jsonString` - line 7622.
+- `error(...)` overloads - lines 7654 and 7658.
+
+### Shared Net Safety / Primitive Helpers
+
+- Generic net/source safety: `routeFixed`, `staticLike`, `clockLike`, `controlLike`, `unsafeReplicationSourceNet`, `safeVivadoRepairNet` - lines 979-1069.
+- Replication action validation and generic dispatch helpers: `isClusteredReplicationAction`, `validateReplicationActionParams`, `expectedSourceObjectKind`, `workerMethodForReplicationType`, `usesEcotoolsTopologyEdit`, `sourceToReplicaForReplicationType`, `unsupportedReplicationPrimitiveReason`, `outputPinNameForCell` - lines 1242-1257 and 5447-5563.
+- ECOTools precondition helpers: `ecotoolsTopologyEditPrecondition`, `isEcotoolsSharedDefinitionExempt` - lines 5473-5517.
+- Static/testable safety helpers: `equivalentAlternativeNetSafetyErrorFromFacts`, `unsafeShortConeBoundaryNetReasonFromFacts` - lines 6039 and 6099.
+
+### Clustered Replication Plan / Apply Core
+
+- Contract/test helper methods: `replicationPlannerContractJson`, `regionAwareSinkPartitionPolicyJsonForTest`, `lutCloneResponseShapeJsonForTest`, `planClusteredReplicationCandidateFromFactsForTest` - lines 1273-1452.
+- Main planner: `planClusteredReplicationCandidate` - line 1567.
+- Plan JSON builders: `clusteredReplicationPlanJson` overloads - lines 2127 and 2160.
+- Common plan data helpers: `preferShortConeForPlanner`, `replicationScopeData` - lines 2215-2223.
+- Plan/apply model classes: `ReplicationActionParams` - line 7665; `ReplicationApplyPlan` - line 7761; `ReplicationValidationFailure` - line 10539; `ReplicationChangeSet` - line 10596.
+- Identity model: `CheckpointIdentityRequest` - line 12199.
+
+### Sink Recovery / Exact Sink Ownership
+
+- `recoverSourceNetSinks` - line 2311.
+- `recoverLogicalSinkPinsAtSite` - line 2376.
+- `recoverLogicalSinkPinsAtSiteDetailed` - line 2388.
+- `groupedSinkProof` - line 2496.
+- `sinkLogicalPinEvidence` - line 2542.
+- `correspondingSitePinNames` - line 2608.
+- `replicationSinkLogicalPins` - line 2629.
+- `logicalPinReachesSitePin` - line 2644.
+- Site-wire helpers: `safeSiteWireName`, `sameSiteWire`, `sameSitePin` - lines 2669-2684.
+- Sink model classes: `LogicalPin` - line 11763; `SinkRecoveryResult` - line 11784; `SinkLogicalPinEvidence` - line 11828; `RecoveredSinkSet` - line 11918; `SinkSiteEvidence` - line 11998.
+
+### FF Driver Fanout Planning
+
+- FF primitive/source support: `isSupportedFlipFlop`, `sourcePrimitiveCanFeedAllowedReplication`, `unsupportedReplicationDriverMessage` - lines 2250-2280.
+- Source safety/classification: `sourceSafetyEvidence`, `ffSourceClassEvidence`, `dominantNamedSinkClass`, `dominantControlSinkMix`, `sourceClassNameHits`, `stateOrFsmName`, `validReadyProtocolName`, `enableControlName`, `resetOrClockName`, `nameTokens`, `tokenOrPrefix`, `mergeFfSourceClassEvidence` - lines 2697-2929.
+- FF preconditions and assessment: `ffDriverFanoutPlanPreconditionError`, `controlledFfPlacementTargetError`, `controlledFfBoundaryPreconditionError`, `controlledFfPlanAssessment` overloads - lines 2941-3219.
+- FF physical benefit and diagnosis: `controlledFfPhysicalBenefitRejectionReason`, `controlledFfPhysicalBenefitRejectionMessage`, `controlledFfDecisionFromReason`, `controlledFfPlanRejectionReason`, `largeFanoutEvidence` - lines 3330-3602.
+- FF boundary cost/evidence: `largeFanoutFullSinkProofCap`, `controlledFfBoundaryCostComponents`, `controlledFfBoundaryEvidenceByPin`, `controlBoundaryNetCost`, `controlledFfBoundaryEvidence`, `boundaryNetEvidence` - lines 3697-3820.
+- D-source/boundary topology: `physicalDriverCellForNet`, `possibleDriverLogicalPins`, `possibleOutputDriverLogicalPins`, `pinLooksLikeOutputDriver`, `dataSourceTopologyEvidence`, `logicalDriverCellsForNet`, `safeSiteCells`, `siteWireBelPinEvidence`, `belPinEvidence`, `siteLocalPipEvidence`, `sitePipName`, `classifyDataSource`, `primitiveSourceClass`, `plannerDecisionForDataSource`, `controlledFfSpeculativeLocalDAllowed` - lines 3862-4314.
+- FF clone wiring/apply helpers: `controlledFfBoundaryPins`, `controlledFfPinMappingProofError`, `physicalPinMapping`, `ffInitValue`, `sourceEdifParentCell`, `replicaQNetName`, `uniqueCellName`, `uniqueNetName`, `boundaryNetForFfPin`, `connectControlledFfBoundaryPin`, `connectControlledFfOutputPin`, `staticNetForName`, `staticNetValue`, `ffPreconditionReason`, `controlledFfClonePreconditionError`, `applyControlledFfCloneReplication` - lines 4330-4731.
+- FF evidence and placement/scoring: `ffDriverFanoutProofData`, `findEmptyFlipFlopPlacementTargetNearSinkCluster`, FF placement target alternatives, `scoreFfDriverCandidate`, `predictedRouteReduction`, `predictedCriticalSinkBenefit`, `placementTargetQuality` - lines 6257-6897.
+- FF nested classes: `SinkPartitionPlan` - line 8250; `CriticalNetEvidence` - line 8767; `FfReplicationPlanCandidate` - line 8806; `FfCandidateScore` - line 8911; `ControlledFfPlanAssessment` - line 8921; `BoundaryNetCost` - line 8959; `BoundaryNetEvidence` - line 8978; `FfPlacementTargetIndex` - line 9411; `PlannerDiagnostics` - line 9675; `FfSourceClassEvidence` - line 12068.
+
+### LUT / Equivalent / Short-Cone Tactics
+
+- `applyLutCellReplication` - line 4904.
+- `applyShortConeReplication` - line 5074.
+- `applyEquivalentDriverRewire` - line 5351.
+- LUT helpers: `isSupportedLutCell`, `lutInit`, `sourcePhysicalDriverPin`, `logicalPinMapping`, `connectedLutInputPins`, `connectedLutInputPinNames`, `lutInputPinNames`, `lutCellCloneProof` - lines 5567-5887.
+- Short-cone helpers: `discoverShortCone`, `driverForNet`, `shortConeCellPropertyProof`, `shortConeCloneProof`, `unsafeShortConeBoundaryNetReason` - lines 5623-6072.
+- Equivalent-driver helpers: `findEquivalentDriver`, `resolveEquivalentDriverCandidate`, `equivalentAlternativeNetSafetyError`, `equivalentStructuralProof`, `connectedLutInputNetByPin`, `equivalentBoundaryPins`, `equivalentDriverRewireProof` - lines 5951-6232.
+- Nested classes: `EquivalentDriverCandidate` - line 10231; `DriverLookup` - line 10243; `ShortConeBuilder` - line 10265; `ShortConeModel` - line 10401; `ShortConeEdge` - line 10507.
+
+### Placement / Geometry
+
+- FF placement target helpers and alternatives - lines 6279-6552.
+- `addUniquePlacementTarget`, `compatiblePlacementsForPhysicalFamily`, `isFabricSliceSite`, `isFabricSliceSiteType` - lines 6609-6652.
+- Geometry/scoring helpers: `meanDistance`, `totalDistance`, `dominantClockRegion`, `centroidPoint`, `sinkBoundingSpan`, `targetClockRegion`, `siteClockRegion`, `bounded`, `roundedScore`, `roundedMetric` - lines 6951-7073.
+- LUT/cone placement helpers: `findEmptyLutPlacementTarget`, `findEmptyLutPlacementTargetsForCone`, `findEmptyFlipFlopPlacementTarget`, `findEmptyCompatiblePlacementTarget`, `samePlacementFamily` - lines 7080-7191.
+- Placement/geometry nested classes: `PlacementTarget` - line 8171; `PlacementTargetDistance` - line 9401; `IndexedPlacementTarget` - line 9523; `IndexedPlacementTargetDistance` - line 9545; `SitePoint` - line 9568; `SiteCentroid` - line 9630.
+
+### Certificate / Proof / Post-Mutation Evidence
+
+- Recovery after mutation failure: `recoverSourceAfterReplicationFailure` - line 7201.
+- Certificate assembly: `replicationCertificate`, `candidateIdentityMap`, `replicationCertificateDigest`, `replicationPlanDigest`, `prefixedSha256` - lines 7213-7304.
+- Proof helpers: `replicationProofFailureReason`, `boundaryNetNames`, `postMutationEvidence`, `groupIdForDriver`, `connectedNetNameStrict`, `pinNetEvidence`, `firstEvidenceError` - lines 10567 and 11300-11590.
+- RapidWright route repair proof: `repairFanoutUnroutedPinsWithRwRoute`, `sitePinEvidenceNames`, `siteNamesFromPins`, `sitePinIdentity` - lines 11594-11652.
+- Nested evidence/proof classes: `ReplicationChangeSet` - line 10596; `RwRouteRepairEvidence` - line 11665; `PinNetEvidence` - line 11707; `PostMutationEvidence` - line 12095.
+
+### Generic Collection / Sampling Helpers
+
+- `sampleStrings`, `sampleMaps`, `copyMapList`, `countControlLogicalSinkPins`, `uniqueStrings` - lines 12130-12186.
+
+## Planned Extraction Order
+
+1. Extract JSON and error helpers to `com.fpl26.rw.edit.EditJson` and `EditErrors`.
+2. Extract shared net safety and primitive helpers to `com.fpl26.rw.edit.NetSafety`.
+3. Extract shared model/contract classes to `com.fpl26.rw.edit.ReplicationModels` and `ReplicationContracts`.
+4. Extract exact sink recovery to `com.fpl26.rw.edit.SinkRecovery`.
+5. Extract placement and geometry to `com.fpl26.rw.edit.PlacementSearch`.
+6. Extract raw boundary evidence and post-mutation proof to `BoundaryEvidence` and `PostMutationEvidence`.
+7. Extract certificate construction and RW route repair to `ReplicationCertificateBuilder` and `RouteRepair`.
+8. Extract FF-driver tactic into `com.fpl26.rw.edit.ff`.
+9. Extract LUT, equivalent-driver, and short-cone tactics into their tactic packages.
+10. Move clustered replication dispatch and route localization into `ClusteredReplicationService` and `RouteLocalizationService`, leaving `EditService` as a facade.
+
+## High-Risk Seams
+
+- Sink recovery extraction: exact logical sink ownership and grouped site-pin proof must remain byte/semantics stable.
+- Placement extraction: target ordering and runtime-counter behavior must not drift.
+- Boundary/post-mutation evidence extraction: certificate proof shape and changed-object accounting must remain unchanged.
+- FF tactic extraction: controlled clone, fallback `FanOutOptimization`, multi-replica, source classification, and scoring must all move without behavior changes.
+- Final facade extraction: checkpoint ownership, DcpStore lifecycle, and top-level error handling must remain equivalent.
+
+## Refactor Rule
+
+The first restructuring pass is pure movement only. Do not tune heuristics, adjust rejection reasons, alter schema shape, change certificate semantics, or modify plan/apply JSON while extracting files.
