@@ -659,73 +659,14 @@ def _validate_replication_variant_proof(payload: Mapping[str, Any]) -> list[str]
             )
         )
     elif replication_type == "lut_cell_replication_v1":
-        _expect(bool(proof.get("primitive_type")), errors, "LUT proof missing primitive_type")
-        if isinstance(source, Mapping):
-            _expect(
-                proof.get("primitive_type") == source.get("primitive_type"),
-                errors,
-                "LUT proof primitive_type does not match source_object",
+        errors.extend(
+            _validate_lut_cell_clone_proof(
+                payload=payload,
+                proof=proof,
+                source=source,
+                original_pins=original_pins,
+                replica_count=replica_count,
             )
-            _expect(
-                str(source.get("primitive_type") or "").startswith("LUT"),
-                errors,
-                "LUT proof source primitive_type must be a LUT",
-            )
-        _expect(bool(proof.get("init")), errors, "LUT proof missing INIT")
-        logical_pin_mapping = proof.get("logical_pin_mapping")
-        _expect(
-            _non_empty_string_mapping(logical_pin_mapping),
-            errors,
-            "LUT proof missing logical_pin_mapping",
-        )
-        if _non_empty_string_mapping(logical_pin_mapping):
-            mapping = dict(logical_pin_mapping)  # type: ignore[arg-type]
-            _expect(
-                _pin_mapping_is_physical_to_logical(mapping),
-                errors,
-                "LUT proof logical_pin_mapping must be physical-to-logical, not identity-only",
-            )
-            boundary_logical_pins = _pin_names_from_logical_pins(
-                proof.get("boundary_input_pins")
-            )
-            _expect(
-                boundary_logical_pins.issubset(set(mapping.values())),
-                errors,
-                "LUT proof logical_pin_mapping does not cover boundary inputs",
-            )
-            replica_pin_mapping = proof.get("replica_logical_pin_mapping")
-            _expect(
-                _replica_pin_mappings_match(
-                    replica_pin_mapping,
-                    payload.get("replica_map"),
-                    mapping,
-                ),
-                errors,
-                "LUT proof replica_logical_pin_mapping does not match copied source mapping",
-            )
-        _expect(
-            bool(_string_list(proof.get("boundary_input_pins"))),
-            errors,
-            "LUT proof missing boundary_input_pins",
-        )
-        boundary_inputs = set(_string_list(proof.get("boundary_input_pins")))
-        boundary_source_pins = _source_pins_from_boundary(payload.get("preserved_boundary_pins"))
-        _expect(
-            boundary_inputs.issubset(boundary_source_pins),
-            errors,
-            "LUT proof boundary_input_pins are not preserved",
-        )
-        _expect(
-            _replica_placement_ids(proof.get("replica_placements"))
-            == _replica_ids(payload.get("replica_map")),
-            errors,
-            "LUT proof replica_placements do not match replica_map",
-        )
-        _expect(
-            _pins_from_reassignment(proof.get("output_sink_reassignment"))
-            == original_pins,
-            errors,
-            "LUT proof output_sink_reassignment does not cover original sinks",
         )
     elif replication_type == "equivalent_driver_rewire_v1":
         _expect(
@@ -1461,6 +1402,359 @@ def _validate_ff_boundary_pin_proof(
                 f"FF boundary proof missing preserved {pin_name} pin for {replica_cell}",
             )
     return errors
+
+
+def _validate_lut_cell_clone_proof(
+    *,
+    payload: Mapping[str, Any],
+    proof: Mapping[str, Any],
+    source: object,
+    original_pins: set[str],
+    replica_count: int,
+) -> list[str]:
+    errors: list[str] = []
+    if not isinstance(source, Mapping):
+        return ["LUT proof missing source_object"]
+    source_cell = source.get("source_cell")
+    source_net = source.get("source_net")
+    source_driver_pin = source.get("driver_pin")
+    source_primitive = source.get("primitive_type")
+    if not isinstance(source_cell, str) or not source_cell:
+        return ["LUT proof missing source_cell"]
+    _expect(
+        isinstance(source_primitive, str) and source_primitive in _SUPPORTED_LUT_PRIMITIVES,
+        errors,
+        "LUT proof source primitive_type must be a LUT",
+    )
+
+    source_lut = proof.get("source_lut")
+    _expect(isinstance(source_lut, Mapping), errors, "LUT proof missing source_lut")
+    if isinstance(source_lut, Mapping):
+        _expect(source_lut.get("cell") == source_cell, errors, "LUT proof source_lut cell mismatch")
+        _expect(
+            source_lut.get("primitive_type") == source_primitive,
+            errors,
+            "LUT proof source_lut primitive_type does not match source_object",
+        )
+        _expect(
+            source_lut.get("output_net") == source_net,
+            errors,
+            "LUT proof source_lut output_net does not match source_object",
+        )
+        _expect(
+            source_lut.get("output_pin") == source_driver_pin,
+            errors,
+            "LUT proof source_lut output_pin does not match source_object",
+        )
+        _expect(bool(source_lut.get("site")), errors, "LUT proof source_lut missing site")
+        _expect(bool(source_lut.get("bel")), errors, "LUT proof source_lut missing BEL")
+
+    _expect(bool(proof.get("primitive_type")), errors, "LUT proof missing primitive_type")
+    _expect(
+        proof.get("primitive_type") == source_primitive,
+        errors,
+        "LUT proof primitive_type does not match source_object",
+    )
+    _expect(bool(proof.get("init")), errors, "LUT proof missing INIT")
+    if isinstance(source_lut, Mapping):
+        _expect(
+            proof.get("init") == source_lut.get("init"),
+            errors,
+            "LUT proof INIT does not match source_lut",
+        )
+
+    logical_pin_mapping = proof.get("logical_pin_mapping")
+    _expect(
+        _non_empty_string_mapping(logical_pin_mapping),
+        errors,
+        "LUT proof missing logical_pin_mapping",
+    )
+    mapping: dict[str, str] = {}
+    if _non_empty_string_mapping(logical_pin_mapping):
+        mapping = dict(logical_pin_mapping)  # type: ignore[arg-type]
+        _expect(
+            _pin_mapping_is_physical_to_logical(mapping),
+            errors,
+            "LUT proof logical_pin_mapping must be physical-to-logical, not identity-only",
+        )
+        if isinstance(source_lut, Mapping):
+            _expect(
+                _mapping_equals(source_lut.get("logical_pin_mapping"), mapping),
+                errors,
+                "LUT proof source_lut logical_pin_mapping does not match top-level mapping",
+            )
+        boundary_logical_pins = _pin_names_from_logical_pins(
+            proof.get("boundary_input_pins")
+        )
+        _expect(
+            boundary_logical_pins.issubset(set(mapping.values())),
+            errors,
+            "LUT proof logical_pin_mapping does not cover boundary inputs",
+        )
+        replica_pin_mapping = proof.get("replica_logical_pin_mapping")
+        _expect(
+            _replica_pin_mappings_match(
+                replica_pin_mapping,
+                payload.get("replica_map"),
+                mapping,
+            ),
+            errors,
+            "LUT proof replica_logical_pin_mapping does not match copied source mapping",
+        )
+
+    boundary_inputs = set(_string_list(proof.get("boundary_input_pins")))
+    connected_inputs = set(_string_list(proof.get("connected_input_pins")))
+    _expect(bool(boundary_inputs), errors, "LUT proof missing boundary_input_pins")
+    _expect(bool(connected_inputs), errors, "LUT proof missing connected_input_pins")
+    _expect(
+        connected_inputs == boundary_inputs,
+        errors,
+        "LUT proof connected_input_pins must match boundary_input_pins",
+    )
+    boundary_by_source = _boundary_net_by_source_pin(payload.get("preserved_boundary_pins"))
+    _expect(
+        boundary_inputs.issubset(set(boundary_by_source)),
+        errors,
+        "LUT proof boundary_input_pins are not preserved",
+    )
+    errors.extend(
+        _validate_lut_boundary_input_evidence(
+            proof.get("boundary_input_net_evidence"),
+            connected_inputs,
+            boundary_by_source,
+        )
+    )
+
+    replica_ids = _replica_ids(payload.get("replica_map"))
+    _expect(len(replica_ids) == replica_count, errors, "LUT proof replica_map count mismatch")
+    _expect(
+        _replica_placement_ids(proof.get("replica_placements")) == replica_ids,
+        errors,
+        "LUT proof replica_placements do not match replica_map",
+    )
+    _expect(
+        _replica_placement_ids(proof.get("planned_replicas")) == replica_ids,
+        errors,
+        "LUT proof planned_replicas do not match replica_map",
+    )
+    errors.extend(
+        _validate_lut_actual_replicas(
+            proof.get("actual_replicas"),
+            payload.get("replica_map"),
+            source_primitive,
+            str(proof.get("init") or ""),
+            mapping,
+        )
+    )
+    _expect(
+        _pins_from_reassignment(proof.get("output_sink_reassignment")) == original_pins,
+        errors,
+        "LUT proof output_sink_reassignment does not cover original sinks",
+    )
+    _expect(
+        _grouped_sink_proofs_cover_original_sinks(
+            proof.get("grouped_sink_proofs"),
+            original_pins,
+            replica_ids,
+        ),
+        errors,
+        "LUT proof grouped_sink_proofs do not prove the original sink partition",
+    )
+    _expect(
+        _changed_objects_match(proof.get("changed_objects"), payload.get("changed_objects")),
+        errors,
+        "LUT proof changed_objects do not match certificate changed_objects",
+    )
+    _expect(
+        isinstance(proof.get("topology_score_components"), Mapping)
+        and bool(proof.get("topology_score_components")),
+        errors,
+        "LUT proof missing topology_score_components",
+    )
+    return errors
+
+
+def _validate_lut_boundary_input_evidence(
+    value: object,
+    connected_inputs: set[str],
+    boundary_by_source: Mapping[str, str],
+) -> list[str]:
+    errors: list[str] = []
+    _expect(isinstance(value, list) and bool(value), errors, "LUT proof missing boundary_input_net_evidence")
+    if not isinstance(value, list):
+        return errors
+    seen: set[str] = set()
+    for item in value:
+        if not isinstance(item, Mapping):
+            errors.append("LUT proof boundary_input_net_evidence contains non-object item")
+            continue
+        source_pin = item.get("source_pin")
+        net = item.get("net")
+        _expect(isinstance(source_pin, str) and bool(source_pin), errors, "LUT boundary evidence missing source_pin")
+        _expect(isinstance(net, str) and bool(net), errors, "LUT boundary evidence missing net")
+        if isinstance(source_pin, str):
+            seen.add(source_pin)
+            _expect(
+                source_pin in connected_inputs,
+                errors,
+                "LUT boundary evidence source_pin is not a connected input",
+            )
+            _expect(
+                boundary_by_source.get(source_pin) == net,
+                errors,
+                "LUT boundary evidence net does not match preserved boundary pin",
+            )
+        _expect(bool(item.get("pin_name")), errors, "LUT boundary evidence missing pin_name")
+        for count_key in ("source_site_pin_count", "sink_site_pin_count", "pip_count"):
+            _expect(
+                isinstance(item.get(count_key), int) and item.get(count_key) >= 0,
+                errors,
+                f"LUT boundary evidence missing {count_key}",
+            )
+        for flag in (
+            "is_static",
+            "is_clock",
+            "is_control_like",
+            "is_fixed",
+            "site_local_or_unrouted",
+            "safe_vivado_repair",
+        ):
+            _expect(isinstance(item.get(flag), bool), errors, f"LUT boundary evidence missing {flag}")
+    _expect(
+        seen == connected_inputs,
+        errors,
+        "LUT proof boundary_input_net_evidence does not cover connected inputs",
+    )
+    return errors
+
+
+def _validate_lut_actual_replicas(
+    value: object,
+    replica_map: object,
+    source_primitive: object,
+    source_init: str,
+    source_mapping: Mapping[str, str],
+) -> list[str]:
+    errors: list[str] = []
+    _expect(isinstance(value, list) and bool(value), errors, "LUT proof missing actual_replicas")
+    if not isinstance(value, list):
+        return errors
+    replica_by_id = _replica_map_by_id(replica_map)
+    seen_ids: set[str] = set()
+    for item in value:
+        if not isinstance(item, Mapping):
+            errors.append("LUT proof actual_replicas contains non-object item")
+            continue
+        replica_id = item.get("replica_id")
+        _expect(isinstance(replica_id, str) and bool(replica_id), errors, "LUT actual replica missing replica_id")
+        if not isinstance(replica_id, str):
+            continue
+        seen_ids.add(replica_id)
+        replica = replica_by_id.get(replica_id)
+        _expect(replica is not None, errors, "LUT actual replica missing from replica_map")
+        if replica is not None:
+            _expect(
+                item.get("replica_cell") == replica.get("replica_driver_cell"),
+                errors,
+                "LUT actual replica cell does not match replica_map",
+            )
+            _expect(
+                item.get("output_pin") == replica.get("replica_driver_pin"),
+                errors,
+                "LUT actual replica output_pin does not match replica_map",
+            )
+            _expect(
+                item.get("output_net") == replica.get("replica_net"),
+                errors,
+                "LUT actual replica output_net does not match replica_map",
+            )
+            _expect(
+                item.get("site") == replica.get("placement_site"),
+                errors,
+                "LUT actual replica site does not match replica_map",
+            )
+            _expect(
+                item.get("bel") == replica.get("placement_bel"),
+                errors,
+                "LUT actual replica BEL does not match replica_map",
+            )
+        _expect(
+            item.get("primitive_type") == source_primitive,
+            errors,
+            "LUT actual replica primitive_type does not match source",
+        )
+        _expect(item.get("init") == source_init, errors, "LUT actual replica INIT does not match source")
+        _expect(
+            _mapping_equals(item.get("logical_pin_mapping"), source_mapping),
+            errors,
+            "LUT actual replica logical_pin_mapping does not match source",
+        )
+    _expect(seen_ids == set(replica_by_id), errors, "LUT actual_replicas do not match replica_map")
+    return errors
+
+
+def _boundary_net_by_source_pin(value: object) -> dict[str, str]:
+    boundary: dict[str, str] = {}
+    if not isinstance(value, list):
+        return boundary
+    for item in value:
+        if not isinstance(item, Mapping):
+            continue
+        source_pin = item.get("source_pin")
+        net = item.get("net")
+        if isinstance(source_pin, str) and isinstance(net, str):
+            boundary[source_pin] = net
+    return boundary
+
+
+def _replica_map_by_id(value: object) -> dict[str, Mapping[str, object]]:
+    by_id: dict[str, Mapping[str, object]] = {}
+    if not isinstance(value, list):
+        return by_id
+    for item in value:
+        if isinstance(item, Mapping) and isinstance(item.get("replica_id"), str):
+            by_id[item["replica_id"]] = item
+    return by_id
+
+
+def _grouped_sink_proofs_cover_original_sinks(
+    value: object,
+    original_pins: set[str],
+    replica_ids: set[str],
+) -> bool:
+    if not isinstance(value, list) or not value:
+        return False
+    seen: set[str] = set()
+    allowed_groups = set(replica_ids) | {"original"}
+    for item in value:
+        if not isinstance(item, Mapping):
+            return False
+        if item.get("status") != "proven":
+            return False
+        group_id = item.get("group_id")
+        if not isinstance(group_id, str) or group_id not in allowed_groups:
+            return False
+        pins = _string_list(item.get("sink_logical_pins"))
+        if not pins:
+            return False
+        for pin in pins:
+            if pin in seen:
+                return False
+            seen.add(pin)
+    return seen == original_pins
+
+
+def _changed_objects_match(left: object, right: object) -> bool:
+    if not isinstance(left, Mapping) or not isinstance(right, Mapping):
+        return False
+    for key in ("logical_cells", "logical_nets", "physical_cells", "physical_nets", "site_instances"):
+        if set(_string_list(left.get(key))) != set(_string_list(right.get(key))):
+            return False
+    return True
+
+
+def _mapping_equals(value: object, expected: Mapping[str, str]) -> bool:
+    return _non_empty_string_mapping(value) and dict(value) == dict(expected)  # type: ignore[arg-type]
 
 
 def _replica_driver_cells(value: object) -> list[str]:

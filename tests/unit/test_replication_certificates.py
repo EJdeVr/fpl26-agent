@@ -271,6 +271,99 @@ class ReplicationCertificateValidationTests(unittest.TestCase):
         self.assertFalse(result.ok)
         self.assertIn("replica_placements", result.detail)
 
+    def test_lut_rich_certificate_proof_passes(self) -> None:
+        certificate = replication_certificate(
+            self.before,
+            self.after,
+            replication_type="lut_cell_replication_v1",
+        )
+        proof = certificate["variant_proof"]["lut_cell_clone"]
+
+        result = self._validate(certificate)
+
+        self.assertTrue(result.ok, result.detail)
+        for key in (
+            "source_lut",
+            "connected_input_pins",
+            "boundary_input_net_evidence",
+            "planned_replicas",
+            "actual_replicas",
+            "grouped_sink_proofs",
+            "changed_objects",
+            "topology_score_components",
+        ):
+            self.assertIn(key, proof)
+
+    def test_lut_old_weak_proof_is_rejected(self) -> None:
+        certificate = replication_certificate(
+            self.before,
+            self.after,
+            replication_type="lut_cell_replication_v1",
+        )
+        proof = certificate["variant_proof"]["lut_cell_clone"]
+        for key in (
+            "source_lut",
+            "connected_input_pins",
+            "boundary_input_net_evidence",
+            "planned_replicas",
+            "actual_replicas",
+            "grouped_sink_proofs",
+            "changed_objects",
+            "topology_score_components",
+        ):
+            del proof[key]
+        refresh_digest(certificate)
+
+        result = self._validate(certificate)
+
+        self.assertFalse(result.ok)
+        self.assertIn("source_lut", result.detail)
+        self.assertIn("boundary_input_net_evidence", result.detail)
+        self.assertIn("actual_replicas", result.detail)
+
+    def test_lut_certificate_requires_boundary_input_net_evidence(self) -> None:
+        certificate = replication_certificate(
+            self.before,
+            self.after,
+            replication_type="lut_cell_replication_v1",
+        )
+        del certificate["variant_proof"]["lut_cell_clone"]["boundary_input_net_evidence"]
+        refresh_digest(certificate)
+
+        result = self._validate(certificate)
+
+        self.assertFalse(result.ok)
+        self.assertIn("boundary_input_net_evidence", result.detail)
+
+    def test_lut_certificate_requires_actual_replica_init_and_mapping(self) -> None:
+        missing_init = replication_certificate(
+            self.before,
+            self.after,
+            replication_type="lut_cell_replication_v1",
+        )
+        missing_init["variant_proof"]["lut_cell_clone"]["actual_replicas"][0]["init"] = ""
+        refresh_digest(missing_init)
+
+        result = self._validate(missing_init)
+
+        self.assertFalse(result.ok)
+        self.assertIn("init", result.detail)
+
+        missing_mapping = replication_certificate(
+            self.before,
+            self.after,
+            replication_type="lut_cell_replication_v1",
+        )
+        missing_mapping["variant_proof"]["lut_cell_clone"]["actual_replicas"][0][
+            "logical_pin_mapping"
+        ] = {}
+        refresh_digest(missing_mapping)
+
+        result = self._validate(missing_mapping)
+
+        self.assertFalse(result.ok)
+        self.assertIn("logical_pin_mapping", result.detail)
+
     def test_lut_certificate_requires_actual_copied_pin_mapping(self) -> None:
         certificate = replication_certificate(
             self.before,

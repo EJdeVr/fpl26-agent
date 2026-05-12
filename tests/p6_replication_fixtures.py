@@ -276,16 +276,115 @@ def _variant_proof(
             }
         }
     if replication_type == "lut_cell_replication_v1":
+        source_net = f"{source_cell}/fanout_net"
+        replica_cell = replica_map[0]["replica_driver_cell"]
+        replica_net = replica_map[0]["replica_net"]
+        source_mapping = {"A1": "I0", "A2": "I1", "O6": "O"}
+        output_reassignment = reassignment
         return {
             "lut_cell_clone": {
                 "primitive_type": "LUT6",
                 "init": "64'h0123456789abcdef",
-                "logical_pin_mapping": {"A1": "I0", "A2": "I1", "O6": "O"},
+                "source_lut": {
+                    "cell": source_cell,
+                    "primitive_type": "LUT6",
+                    "site": "SLICE_X10Y10",
+                    "bel": "A6LUT",
+                    "output_pin": f"{source_cell}/O",
+                    "output_net": source_net,
+                    "init": "64'h0123456789abcdef",
+                    "logical_pin_mapping": dict(source_mapping),
+                },
+                "logical_pin_mapping": dict(source_mapping),
                 "replica_logical_pin_mapping": {
-                    "replica_0": {"A1": "I0", "A2": "I1", "O6": "O"}
+                    "replica_0": dict(source_mapping)
                 },
                 "boundary_input_pins": [f"{source_cell}/I0", f"{source_cell}/I1"],
-                "output_sink_reassignment": reassignment,
+                "connected_input_pins": [f"{source_cell}/I0", f"{source_cell}/I1"],
+                "boundary_input_net_evidence": [
+                    {
+                        "source_pin": f"{source_cell}/I0",
+                        "pin_name": "I0",
+                        "net": "top/shared_i0",
+                        "physical_driver_cell": "top/input_driver0",
+                        "physical_driver_site": "SLICE_X9Y10",
+                        "physical_driver_bel": "B6LUT",
+                        "source_site_pin_count": 1,
+                        "sink_site_pin_count": 1,
+                        "pip_count": 8,
+                        "is_static": False,
+                        "is_clock": False,
+                        "is_control_like": False,
+                        "is_fixed": False,
+                        "site_local_or_unrouted": False,
+                        "safe_vivado_repair": True,
+                    },
+                    {
+                        "source_pin": f"{source_cell}/I1",
+                        "pin_name": "I1",
+                        "net": "top/shared_i1",
+                        "physical_driver_cell": "top/input_driver1",
+                        "physical_driver_site": "SLICE_X9Y11",
+                        "physical_driver_bel": "C6LUT",
+                        "source_site_pin_count": 1,
+                        "sink_site_pin_count": 1,
+                        "pip_count": 9,
+                        "is_static": False,
+                        "is_clock": False,
+                        "is_control_like": False,
+                        "is_fixed": False,
+                        "site_local_or_unrouted": False,
+                        "safe_vivado_repair": True,
+                    },
+                ],
+                "planned_replicas": [
+                    {
+                        "replica_id": "replica_0",
+                        "site": "SLICE_X40Y12",
+                        "bel": "A6LUT",
+                    }
+                ],
+                "actual_replicas": [
+                    {
+                        "replica_id": "replica_0",
+                        "replica_cell": replica_cell,
+                        "primitive_type": "LUT6",
+                        "site": "SLICE_X40Y12",
+                        "bel": "A6LUT",
+                        "output_pin": f"{replica_cell}/O",
+                        "output_net": replica_net,
+                        "init": "64'h0123456789abcdef",
+                        "logical_pin_mapping": dict(source_mapping),
+                    }
+                ],
+                "output_sink_reassignment": output_reassignment,
+                "grouped_sink_proofs": [
+                    {
+                        "group_id": "original",
+                        "status": "proven",
+                        "driver": f"{source_cell}/O",
+                        "sink_logical_pins": ["top/sink_a/D"],
+                    },
+                    {
+                        "group_id": "replica_0",
+                        "status": "proven",
+                        "driver": f"{replica_cell}/O",
+                        "sink_logical_pins": ["top/sink_b/D", "top/sink_c/D"],
+                    },
+                ],
+                "changed_objects": {
+                    "logical_cells": [replica_cell],
+                    "logical_nets": [source_net, replica_net],
+                    "physical_cells": [replica_cell],
+                    "physical_nets": [source_net, replica_net],
+                    "site_instances": ["SLICE_X40Y12"],
+                },
+                "topology_score_components": {
+                    "output_sink_count": 3,
+                    "moved_sink_count": 2,
+                    "input_boundary_count": 2,
+                    "planned_replica_count": 1,
+                },
                 "replica_placements": [
                     {
                         "replica_id": "replica_0",

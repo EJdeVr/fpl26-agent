@@ -441,15 +441,24 @@
       "required": [
         "primitive_type",
         "init",
+        "source_lut",
         "logical_pin_mapping",
         "replica_logical_pin_mapping",
         "boundary_input_pins",
+        "connected_input_pins",
+        "boundary_input_net_evidence",
+        "planned_replicas",
+        "actual_replicas",
         "output_sink_reassignment",
+        "grouped_sink_proofs",
+        "changed_objects",
+        "topology_score_components",
         "replica_placements"
       ],
       "properties": {
         "primitive_type": { "type": "string", "minLength": 1 },
         "init": { "type": "string", "minLength": 1 },
+        "source_lut": { "$ref": "#/$defs/lutSourceProof" },
         "logical_pin_mapping": {
           "type": "object",
           "minProperties": 1,
@@ -469,6 +478,27 @@
           "minItems": 1,
           "items": { "type": "string", "minLength": 1 }
         },
+        "connected_input_pins": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "boundary_input_net_evidence": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/lutBoundaryNetEvidence" }
+        },
+        "planned_replicas": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/placement" }
+        },
+        "actual_replicas": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/lutActualReplica" }
+        },
         "output_sink_reassignment": {
           "type": "object",
           "minProperties": 1,
@@ -477,10 +507,137 @@
             "items": { "type": "string", "minLength": 1 }
           }
         },
+        "grouped_sink_proofs": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/groupedSinkProof" }
+        },
+        "changed_objects": { "$ref": "#/$defs/changedObjects" },
+        "topology_score_components": { "$ref": "#/$defs/scoreComponents" },
         "replica_placements": {
           "type": "array",
           "items": { "$ref": "#/$defs/placement" }
         }
+      }
+    },
+    "lutSourceProof": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "cell",
+        "primitive_type",
+        "site",
+        "bel",
+        "output_pin",
+        "output_net",
+        "init",
+        "logical_pin_mapping"
+      ],
+      "properties": {
+        "cell": { "type": "string", "minLength": 1 },
+        "primitive_type": {
+          "enum": ["LUT1", "LUT2", "LUT3", "LUT4", "LUT5", "LUT6"]
+        },
+        "site": { "type": "string", "minLength": 1 },
+        "bel": { "type": ["string", "null"], "minLength": 1 },
+        "output_pin": { "type": "string", "minLength": 1 },
+        "output_net": { "type": "string", "minLength": 1 },
+        "init": { "type": "string", "minLength": 1 },
+        "logical_pin_mapping": {
+          "type": "object",
+          "minProperties": 1,
+          "additionalProperties": { "type": "string", "minLength": 1 }
+        }
+      }
+    },
+    "lutBoundaryNetEvidence": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "source_pin",
+        "pin_name",
+        "net",
+        "source_site_pin_count",
+        "sink_site_pin_count",
+        "pip_count",
+        "is_static",
+        "is_clock",
+        "is_control_like",
+        "is_fixed",
+        "site_local_or_unrouted",
+        "safe_vivado_repair"
+      ],
+      "properties": {
+        "source_pin": { "type": "string", "minLength": 1 },
+        "pin_name": { "type": "string", "minLength": 1 },
+        "net": { "type": "string", "minLength": 1 },
+        "physical_driver_cell": { "type": ["string", "null"], "minLength": 1 },
+        "physical_driver_site": { "type": ["string", "null"], "minLength": 1 },
+        "physical_driver_bel": { "type": ["string", "null"], "minLength": 1 },
+        "source_site_pin_count": { "type": "integer", "minimum": 0 },
+        "sink_site_pin_count": { "type": "integer", "minimum": 0 },
+        "pip_count": { "type": "integer", "minimum": 0 },
+        "is_static": { "type": "boolean" },
+        "is_clock": { "type": "boolean" },
+        "is_control_like": { "type": "boolean" },
+        "is_fixed": { "type": "boolean" },
+        "site_local_or_unrouted": { "type": "boolean" },
+        "safe_vivado_repair": { "type": "boolean" }
+      }
+    },
+    "lutActualReplica": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "replica_id",
+        "replica_cell",
+        "primitive_type",
+        "site",
+        "bel",
+        "output_pin",
+        "output_net",
+        "init",
+        "logical_pin_mapping"
+      ],
+      "properties": {
+        "replica_id": { "type": "string", "minLength": 1 },
+        "replica_cell": { "type": "string", "minLength": 1 },
+        "primitive_type": {
+          "enum": ["LUT1", "LUT2", "LUT3", "LUT4", "LUT5", "LUT6"]
+        },
+        "site": { "type": "string", "minLength": 1 },
+        "bel": { "type": ["string", "null"], "minLength": 1 },
+        "output_pin": { "type": "string", "minLength": 1 },
+        "output_net": { "type": "string", "minLength": 1 },
+        "init": { "type": "string", "minLength": 1 },
+        "logical_pin_mapping": {
+          "type": "object",
+          "minProperties": 1,
+          "additionalProperties": { "type": "string", "minLength": 1 }
+        }
+      }
+    },
+    "groupedSinkProof": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["group_id", "status", "driver", "sink_logical_pins"],
+      "properties": {
+        "group_id": { "type": "string", "minLength": 1 },
+        "status": { "const": "proven" },
+        "driver": { "type": "string", "minLength": 1 },
+        "sink_logical_pins": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": { "type": "string", "minLength": 1 }
+        }
+      }
+    },
+    "scoreComponents": {
+      "type": "object",
+      "minProperties": 1,
+      "additionalProperties": {
+        "type": ["number", "integer", "string", "boolean", "null"]
       }
     },
     "equivalentDriverRewireProof": {

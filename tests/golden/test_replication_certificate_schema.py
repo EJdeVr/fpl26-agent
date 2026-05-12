@@ -77,6 +77,28 @@ class ReplicationCertificateSchemaTests(unittest.TestCase):
 
         self.assertTrue(list(validator.iter_errors(invalid)))
 
+    def test_schema_rejects_old_weak_lut_proof(self) -> None:
+        validator = _validator()
+        invalid = replication_certificate(
+            self.before,
+            self.after,
+            replication_type="lut_cell_replication_v1",
+        )
+        proof = invalid["variant_proof"]["lut_cell_clone"]
+        for key in (
+            "source_lut",
+            "connected_input_pins",
+            "boundary_input_net_evidence",
+            "planned_replicas",
+            "actual_replicas",
+            "grouped_sink_proofs",
+            "changed_objects",
+            "topology_score_components",
+        ):
+            del proof[key]
+
+        self.assertTrue(list(validator.iter_errors(invalid)))
+
     def test_schema_rejects_short_cone_placement_without_replica_cell(self) -> None:
         validator = _validator()
         invalid = replication_certificate(
