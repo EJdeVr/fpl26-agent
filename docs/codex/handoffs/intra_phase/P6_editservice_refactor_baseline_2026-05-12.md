@@ -250,3 +250,86 @@ Result: pass, `56 passed, 27 subtests passed`.
 Next extraction seam:
 
 - Extract shared replication models/contracts only after confirming this utility-helper commit is stable.
+
+## Seam 2 Update - Replication Models And Contracts
+
+Date: 2026-05-12.
+
+Scope completed:
+
+- Created `java/rw_worker/src/main/java/com/fpl26/rw/edit/ReplicationModels.java`.
+- Created `java/rw_worker/src/main/java/com/fpl26/rw/edit/ReplicationContracts.java`.
+- Removed the moved shared model/helper bodies from `EditService.java`.
+- Wired `ReplicationApplyPlan` through `ReplicationContracts` for selected-replica-count validation and generic sink-partition coverage validation.
+
+Moved to `ReplicationModels`:
+
+- `ReplicationActionParams`
+- `SinkGroup`
+- `PlacementTarget`
+- `ReplicationValidationFailure`
+- `RwRouteRepairEvidence`
+- `PinNetEvidence`
+- `LogicalPin`
+- `SinkRecoveryResult`
+- `SinkLogicalPinEvidence`
+- `RecoveredSinkSet`
+- `SinkSiteEvidence`
+
+Moved to `ReplicationContracts`:
+
+- `expectedSourceObjectKind`
+- `workerMethodForReplicationType`
+- `usesEcotoolsTopologyEdit`
+- `sourceToReplicaForReplicationType`
+- selected replica count validation
+- generic partition coverage validation
+- `replicationProofFailureReason`
+
+Intentionally left in `EditService.java`:
+
+- `ReplicationApplyPlan`: still depends on short-cone contracts, checkpoint identity, and tactic-specific plan fields. Move later with clustered replication dispatch/contracts.
+- `ReplicationChangeSet`: still depends on certificate/post-mutation proof helpers, FF proof data, changed-object checks, and route-repair evidence. Move later with post-mutation/certificate seams.
+- `SinkPartitionPlan`: still tightly coupled to FF sink partitioning and placement/scoring helpers. Move later with the FF partitioner.
+- `FfSourceClassEvidence`, `FfCandidateScore`, `ControlledFfPlanAssessment`, `BoundaryNetEvidence`, and `BoundaryNetCost`: kept with FF planning/scoring as requested.
+
+Behavior intent:
+
+- Pure movement plus import/access fixes only.
+- No plan/apply JSON shape changes.
+- No validation semantic changes.
+- No FF, LUT, equivalent-driver, short-cone, sink-recovery, placement, or certificate behavior changes.
+
+Verification:
+
+```powershell
+.\gradlew -p java\rw_worker compileJava
+```
+
+Result: failed locally because this checkout still has no repo-root `gradlew`.
+
+```powershell
+python -c "from pathlib import Path; from tests.integration.test_rw_worker_lifecycle import compile_worker; p=Path('tests/integration/work/editservice_models_extract/classes'); p.mkdir(parents=True, exist_ok=True); compile_worker(p); print('javac_compile_ok', p.resolve())"
+```
+
+Result: pass. The worker sources compile through the existing integration `javac` path with the installed RapidWright standalone jar.
+
+Requested Python command:
+
+```powershell
+python -m pytest tests/unit/test_clustered_replication.py tests/unit/test_recipe_certificates.py -q
+```
+
+Result: failed immediately because `tests/unit/test_recipe_certificates.py` does not exist in this checkout.
+
+Equivalent existing certificate test command:
+
+```powershell
+python -m pytest tests/unit/test_clustered_replication.py tests/unit/test_replication_certificates.py -q
+```
+
+Result: pass, `61 passed, 37 subtests passed`.
+
+Next extraction seam:
+
+- Extract exact sink recovery only after this model/contract commit is stable. Preserve grouped-site-pin semantics exactly.

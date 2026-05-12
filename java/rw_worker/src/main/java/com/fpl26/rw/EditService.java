@@ -1,6 +1,18 @@
 package com.fpl26.rw;
 
 import com.fpl26.rw.edit.EditJson.SimpleJsonParser;
+import com.fpl26.rw.edit.ReplicationModels.LogicalPin;
+import com.fpl26.rw.edit.ReplicationModels.PinNetEvidence;
+import com.fpl26.rw.edit.ReplicationModels.PlacementTarget;
+import com.fpl26.rw.edit.ReplicationModels.RecoveredSinkSet;
+import com.fpl26.rw.edit.ReplicationModels.ReplicationActionParams;
+import com.fpl26.rw.edit.ReplicationModels.ReplicationValidationFailure;
+import com.fpl26.rw.edit.ReplicationModels.RwRouteRepairEvidence;
+import com.fpl26.rw.edit.ReplicationModels.SinkGroup;
+import com.fpl26.rw.edit.ReplicationModels.SinkLogicalPinEvidence;
+import com.fpl26.rw.edit.ReplicationModels.SinkRecoveryResult;
+import com.fpl26.rw.edit.ReplicationModels.SinkSiteEvidence;
+import com.fpl26.rw.edit.ReplicationContracts;
 import com.fpl26.rw.dto.EditRequest;
 import com.fpl26.rw.dto.EditResponse;
 import com.xilinx.rapidwright.design.Cell;
@@ -45,6 +57,11 @@ import static com.fpl26.rw.edit.EditJson.jsonValue;
 import static com.fpl26.rw.edit.EditJson.optionalObjectMapField;
 import static com.fpl26.rw.edit.EditJson.optionalStringArrayField;
 import static com.fpl26.rw.edit.EditJson.stringArrayJson;
+import static com.fpl26.rw.edit.ReplicationContracts.expectedSourceObjectKind;
+import static com.fpl26.rw.edit.ReplicationContracts.replicationProofFailureReason;
+import static com.fpl26.rw.edit.ReplicationContracts.sourceToReplicaForReplicationType;
+import static com.fpl26.rw.edit.ReplicationContracts.usesEcotoolsTopologyEdit;
+import static com.fpl26.rw.edit.ReplicationContracts.workerMethodForReplicationType;
 import static com.fpl26.rw.edit.NetSafety.clockLike;
 import static com.fpl26.rw.edit.NetSafety.controlLike;
 import static com.fpl26.rw.edit.NetSafety.routeFixed;
@@ -5317,32 +5334,6 @@ public final class EditService {
         );
     }
 
-    private static String expectedSourceObjectKind(String replicationType) {
-        return switch (replicationType) {
-            case FF_DRIVER_FANOUT_REPLICATION -> "ff";
-            case LUT_CELL_REPLICATION -> "lut";
-            case EQUIVALENT_DRIVER_REWIRE -> "equivalent_driver";
-            case SHORT_CONE_REPLICATION -> "short_cone";
-            default -> "";
-        };
-    }
-
-    private static String workerMethodForReplicationType(String replicationType) {
-        return switch (replicationType) {
-            case FF_DRIVER_FANOUT_REPLICATION -> "fanout_optimization_cut_fanout_v1";
-            case LUT_CELL_REPLICATION -> "lut_cell_clone_v1";
-            case EQUIVALENT_DRIVER_REWIRE -> "equivalent_driver_rewire_v1";
-            case SHORT_CONE_REPLICATION -> "short_cone_clone_v1";
-            default -> "unsupported_replication_method";
-        };
-    }
-
-    private static boolean usesEcotoolsTopologyEdit(String replicationType) {
-        return LUT_CELL_REPLICATION.equals(replicationType)
-            || EQUIVALENT_DRIVER_REWIRE.equals(replicationType)
-            || SHORT_CONE_REPLICATION.equals(replicationType);
-    }
-
     private static String ecotoolsTopologyEditPrecondition(Design design) {
         if (design == null || design.getNetlist() == null) {
             return "ECOTools topology edit requires a loaded EDIF netlist";
@@ -5394,16 +5385,6 @@ public final class EditService {
         EDIFLibrary library = cell.getLibrary();
         return cell.isLeafCellOrBlackBox()
             || (library != null && library.isHDIPrimitivesLibrary());
-    }
-
-    private static String sourceToReplicaForReplicationType(String replicationType) {
-        return switch (replicationType) {
-            case FF_DRIVER_FANOUT_REPLICATION -> "ff_clone";
-            case LUT_CELL_REPLICATION -> "lut_clone";
-            case EQUIVALENT_DRIVER_REWIRE -> "equivalent_driver";
-            case SHORT_CONE_REPLICATION -> "short_cone_clone";
-            default -> "unsupported";
-        };
     }
 
     private static String unsupportedReplicationPrimitiveReason(
@@ -7190,102 +7171,6 @@ public final class EditService {
         }
     }
 
-    private static final class ReplicationActionParams {
-        private final List<String> allowedReplicationTypes;
-        private final int maxCandidateObjects;
-        private final int maxPathsScanned;
-        private final int maxCandidateSinks;
-        private final int maxSinkGroups;
-        private final int maxReplicas;
-        private final int maxConeCells;
-        private final int maxConeDepth;
-        private final int maxChangedCells;
-        private final int maxChangedNets;
-        private final int placementSearchRadiusTiles;
-        private final String clusterPolicy;
-        private final boolean onlyUseEmptySites;
-        private final String repairMode;
-        private final int timeoutSec;
-
-        private ReplicationActionParams(
-            List<String> allowedReplicationTypes,
-            int maxCandidateObjects,
-            int maxPathsScanned,
-            int maxCandidateSinks,
-            int maxSinkGroups,
-            int maxReplicas,
-            int maxConeCells,
-            int maxConeDepth,
-            int maxChangedCells,
-            int maxChangedNets,
-            int placementSearchRadiusTiles,
-            String clusterPolicy,
-            boolean onlyUseEmptySites,
-            String repairMode,
-            int timeoutSec
-        ) {
-            this.allowedReplicationTypes = allowedReplicationTypes;
-            this.maxCandidateObjects = maxCandidateObjects;
-            this.maxPathsScanned = maxPathsScanned;
-            this.maxCandidateSinks = maxCandidateSinks;
-            this.maxSinkGroups = maxSinkGroups;
-            this.maxReplicas = maxReplicas;
-            this.maxConeCells = maxConeCells;
-            this.maxConeDepth = maxConeDepth;
-            this.maxChangedCells = maxChangedCells;
-            this.maxChangedNets = maxChangedNets;
-            this.placementSearchRadiusTiles = placementSearchRadiusTiles;
-            this.clusterPolicy = clusterPolicy;
-            this.onlyUseEmptySites = onlyUseEmptySites;
-            this.repairMode = repairMode;
-            this.timeoutSec = timeoutSec;
-        }
-
-        private static ReplicationActionParams fromJson(String json) {
-            return new ReplicationActionParams(
-                JsonSupport.stringArrayField(json, "allowed_replication_types"),
-                JsonSupport.requiredIntField(json, "max_candidate_objects"),
-                JsonSupport.requiredIntField(json, "max_paths_scanned"),
-                JsonSupport.requiredIntField(json, "max_candidate_sinks"),
-                JsonSupport.requiredIntField(json, "max_sink_groups"),
-                JsonSupport.requiredIntField(json, "max_replicas"),
-                JsonSupport.requiredIntField(json, "max_cone_cells"),
-                JsonSupport.requiredIntField(json, "max_cone_depth"),
-                JsonSupport.requiredIntField(json, "max_changed_cells"),
-                JsonSupport.requiredIntField(json, "max_changed_nets"),
-                JsonSupport.requiredIntField(json, "placement_search_radius_tiles"),
-                JsonSupport.requiredStringField(json, "cluster_policy"),
-                JsonSupport.requiredBooleanField(json, "only_use_empty_sites"),
-                JsonSupport.requiredStringField(json, "repair_mode"),
-                JsonSupport.requiredIntField(json, "timeout_sec")
-            );
-        }
-
-        private Map<String, Object> toMap() {
-            Map<String, Object> values = new LinkedHashMap<>();
-            values.put("allowed_replication_types", allowedReplicationTypes);
-            values.put("max_candidate_objects", maxCandidateObjects);
-            values.put("max_paths_scanned", maxPathsScanned);
-            values.put("max_candidate_sinks", maxCandidateSinks);
-            values.put("max_sink_groups", maxSinkGroups);
-            values.put("max_replicas", maxReplicas);
-            values.put("max_cone_cells", maxConeCells);
-            values.put("max_cone_depth", maxConeDepth);
-            values.put("max_changed_cells", maxChangedCells);
-            values.put("max_changed_nets", maxChangedNets);
-            values.put("placement_search_radius_tiles", placementSearchRadiusTiles);
-            values.put("cluster_policy", clusterPolicy);
-            values.put("only_use_empty_sites", onlyUseEmptySites);
-            values.put("repair_mode", repairMode);
-            values.put("timeout_sec", timeoutSec);
-            return values;
-        }
-
-        private boolean sameSemantics(ReplicationActionParams other) {
-            return other != null && toMap().equals(other.toMap());
-        }
-    }
-
     private static final class ReplicationApplyPlan {
         private final String actionId;
         private final CheckpointIdentityRequest sourceCheckpointIdentity;
@@ -7476,22 +7361,10 @@ public final class EditService {
         }
 
         private String selectedReplicaCountError() {
-            if (selectedReplicaCount < 0) {
-                return "selected_replica_count is invalid for replication_type";
-            }
-            if (
-                replicationType.equals(EQUIVALENT_DRIVER_REWIRE)
-                    && selectedReplicaCount != 0
-            ) {
-                return "selected_replica_count must be zero for equivalent-driver rewire";
-            }
-            if (
-                !replicationType.equals(EQUIVALENT_DRIVER_REWIRE)
-                    && selectedReplicaCount <= 0
-            ) {
-                return "selected_replica_count must be positive for clone replication";
-            }
-            return null;
+            return ReplicationContracts.selectedReplicaCountError(
+                replicationType,
+                selectedReplicaCount
+            );
         }
 
         private String shortConeContractError() {
@@ -7559,36 +7432,11 @@ public final class EditService {
             if (shortConeError != null) {
                 return shortConeError;
             }
-            if (actualOriginalSinkPins.isEmpty()) {
-                return "source-net sink set is empty";
-            }
-            Set<String> expected = new LinkedHashSet<>(actualOriginalSinkPins);
-            if (expected.size() != actualOriginalSinkPins.size()) {
-                return "source-net sink set contains duplicate logical pins";
-            }
-            if (!new LinkedHashSet<>(originalSinkPins).equals(expected)) {
-                return "plan original sink evidence must match the pre-mutation source-net sink set";
-            }
-            Set<String> seen = new LinkedHashSet<>();
-            Set<String> duplicates = new LinkedHashSet<>();
-            for (SinkGroup group : sinkGroups) {
-                if (group.sinkPins.isEmpty()) {
-                    return "sink cluster is empty: " + group.groupId;
-                }
-                for (String pin : group.sinkPins) {
-                    if (seen.contains(pin)) {
-                        duplicates.add(pin);
-                    }
-                    seen.add(pin);
-                }
-            }
-            if (!duplicates.isEmpty()) {
-                return "sink partition contains duplicate sinks";
-            }
-            if (!seen.equals(expected)) {
-                return "sink partition must cover every pre-mutation source-net sink exactly once";
-            }
-            return null;
+            return ReplicationContracts.partitionCoverageError(
+                originalSinkPins,
+                sinkGroups,
+                actualOriginalSinkPins
+            );
         }
 
         private List<String> sinkPinsForGroup(String groupId) {
@@ -7666,112 +7514,6 @@ public final class EditService {
                 }
             }
             return groupPosition == 0 ? -1 : groupPosition - 1;
-        }
-    }
-
-    private static final class SinkGroup {
-        private final String groupId;
-        private final List<String> sinkPins;
-
-        private SinkGroup(String groupId, List<String> sinkPins) {
-            this.groupId = groupId;
-            this.sinkPins = sinkPins;
-        }
-
-        private static SinkGroup fromJson(String json, int index) {
-            String groupId = JsonSupport.optionalStringField(json, "cluster_id");
-            if (groupId.isEmpty()) {
-                groupId = JsonSupport.optionalStringField(json, "group_id");
-            }
-            if (groupId.isEmpty()) {
-                groupId = index == 0 ? "original" : "replica_" + (index - 1);
-            }
-            List<String> pins;
-            if (!JsonSupport.optionalArrayField(json, "sink_pins").isEmpty()) {
-                pins = JsonSupport.stringArrayField(json, "sink_pins");
-            } else {
-                pins = JsonSupport.stringArrayField(json, "sink_logical_pins");
-            }
-            return new SinkGroup(groupId, uniqueStrings(pins));
-        }
-    }
-
-    private static final class PlacementTarget {
-        private final String replicaId;
-        private final String site;
-        private final String bel;
-        private final String sourceCell;
-
-        private PlacementTarget(String replicaId, String site, String bel) {
-            this(replicaId, site, bel, "");
-        }
-
-        private PlacementTarget(String replicaId, String site, String bel, String sourceCell) {
-            this.replicaId = replicaId;
-            this.site = site;
-            this.bel = bel;
-            this.sourceCell = sourceCell == null ? "" : sourceCell;
-        }
-
-        private static PlacementTarget fromJson(String json, int index) {
-            String replicaId = JsonSupport.optionalStringField(json, "replica_id");
-            if (replicaId.isEmpty()) {
-                replicaId = "replica_" + index;
-            }
-            return new PlacementTarget(
-                replicaId,
-                JsonSupport.requiredStringField(json, "site"),
-                JsonSupport.requiredStringField(json, "bel"),
-                JsonSupport.optionalStringField(json, "source_cell")
-            );
-        }
-
-        private PlacementTarget forSourceCell(String sourceCell) {
-            return new PlacementTarget(replicaId, site, bel, sourceCell);
-        }
-
-        private Site resolveSite(Design design) {
-            return design.getDevice().getSite(site);
-        }
-
-        private BEL resolveBel(Design design) {
-            Site resolvedSite = resolveSite(design);
-            return resolvedSite == null ? null : resolvedSite.getBEL(bel);
-        }
-
-        private boolean isUsableFor(Design design, boolean onlyUseEmptySites) {
-            Site resolvedSite = resolveSite(design);
-            BEL resolvedBel = resolveBel(design);
-            if (resolvedSite == null || resolvedBel == null) {
-                return false;
-            }
-            SiteInst siteInst = design.getSiteInstFromSite(resolvedSite);
-            if (siteInst == null) {
-                return true;
-            }
-            if (onlyUseEmptySites && !siteInst.getCells().isEmpty()) {
-                return false;
-            }
-            return siteInst.getCell(resolvedBel) == null;
-        }
-
-        private String placementKey() {
-            return site + "/" + bel;
-        }
-
-        private Map<String, Object> toMap() {
-            return toMap(replicaId);
-        }
-
-        private Map<String, Object> toMap(String actualReplicaId) {
-            Map<String, Object> values = new LinkedHashMap<>();
-            values.put("replica_id", actualReplicaId);
-            if (!sourceCell.isEmpty()) {
-                values.put("source_cell", sourceCell);
-            }
-            values.put("site", site);
-            values.put("bel", bel);
-            return values;
         }
     }
 
@@ -10064,63 +9806,6 @@ public final class EditService {
         }
     }
 
-    private static final class ReplicationValidationFailure {
-        private final String reason;
-        private final String message;
-
-        private ReplicationValidationFailure(String reason, String message) {
-            this.reason = reason;
-            this.message = message;
-        }
-
-        private static ReplicationValidationFailure invalidScope(String message) {
-            return new ReplicationValidationFailure(
-                "replication_change_scope_invalid",
-                message
-            );
-        }
-
-        private static ReplicationValidationFailure incompleteEvidence(String message) {
-            return new ReplicationValidationFailure(
-                "replication_certificate_evidence_incomplete",
-                message
-            );
-        }
-
-        private static ReplicationValidationFailure proofFailure(String message) {
-            return new ReplicationValidationFailure(replicationProofFailureReason(message), message);
-        }
-    }
-
-    private static String replicationProofFailureReason(String message) {
-        if (message == null || message.isEmpty()) {
-            return "replication_certificate_evidence_incomplete";
-        }
-        for (String reason : List.of(
-            "pre_apply_sink_ownership_unproven",
-            "pre_apply_control_like_source",
-            "pre_apply_boundary_unknown",
-            "post_apply_replica_count_mismatch",
-            "post_apply_replica_primitive_mismatch",
-            "post_apply_replica_property_mismatch",
-            "post_apply_replica_q_net_mismatch",
-            "post_apply_boundary_net_mismatch",
-            "post_apply_sink_partition_mismatch",
-            "post_apply_surprise_changed_cell",
-            "post_apply_surprise_changed_net",
-            "post_route_unrouted_changed_net",
-            "signoff_hold_failed",
-            "signoff_pulse_failed",
-            "equivalence_certificate_failed",
-            "no_fmax_gain_after_clean_topology"
-        )) {
-            if (message.startsWith(reason)) {
-                return reason;
-            }
-        }
-        return "replication_certificate_evidence_incomplete";
-    }
-
     private static final class ReplicationChangeSet {
         private final Design design;
         private final String replicationType;
@@ -11188,391 +10873,6 @@ public final class EditService {
         }
         String name = pin.getName();
         return name == null ? "" : name;
-    }
-
-    private static final class RwRouteRepairEvidence {
-        private final String status;
-        private final String method;
-        private final List<String> beforePins;
-        private final List<String> afterPins;
-
-        private RwRouteRepairEvidence(
-            String status,
-            String method,
-            List<String> beforePins,
-            List<String> afterPins
-        ) {
-            this.status = status;
-            this.method = method;
-            this.beforePins = beforePins;
-            this.afterPins = afterPins;
-        }
-
-        private static RwRouteRepairEvidence notRun() {
-            return new RwRouteRepairEvidence("not_run", "none", List.of(), List.of());
-        }
-
-        private static RwRouteRepairEvidence ok(
-            String method,
-            List<String> beforePins,
-            List<String> afterPins
-        ) {
-            return new RwRouteRepairEvidence("ok", method, beforePins, afterPins);
-        }
-
-        private Map<String, Object> toMap() {
-            Map<String, Object> result = new LinkedHashMap<>();
-            result.put("status", status);
-            result.put("method", method);
-            result.put("unrouted_pin_count_before", beforePins.size());
-            result.put("unrouted_pin_count_after", afterPins.size());
-            result.put("unrouted_pins_before", beforePins);
-            result.put("unrouted_pins_after", afterPins);
-            return result;
-        }
-    }
-
-    private static final class PinNetEvidence {
-        private final String physicalNetName;
-        private final EDIFNet logicalNet;
-        private final String logicalNetName;
-
-        private PinNetEvidence(
-            String physicalNetName,
-            EDIFNet logicalNet,
-            String logicalNetName
-        ) {
-            this.physicalNetName = physicalNetName;
-            this.logicalNet = logicalNet;
-            this.logicalNetName = logicalNetName;
-        }
-
-        private boolean sameNet(PinNetEvidence other) {
-            if (other == null) {
-                return false;
-            }
-            if (
-                logicalNet != null
-                    && other.logicalNet != null
-                    && (logicalNet == other.logicalNet || logicalNet.equals(other.logicalNet))
-            ) {
-                return true;
-            }
-            if (
-                physicalNetName != null
-                    && other.physicalNetName != null
-                    && physicalNetName.equals(other.physicalNetName)
-            ) {
-                return true;
-            }
-            int leftStatic = staticNetValue(certificateNetName());
-            int rightStatic = staticNetValue(other.certificateNetName());
-            if (leftStatic >= 0 && leftStatic == rightStatic) {
-                return true;
-            }
-            return logicalNetName != null
-                && other.logicalNetName != null
-                && logicalNetName.equals(other.logicalNetName)
-                && physicalNetName == null
-                && other.physicalNetName == null;
-        }
-
-        private String certificateNetName() {
-            if (physicalNetName != null && !physicalNetName.isEmpty()) {
-                return physicalNetName;
-            }
-            if (logicalNetName != null && !logicalNetName.isEmpty()) {
-                return logicalNetName;
-            }
-            return "";
-        }
-    }
-
-    private static final class LogicalPin {
-        private final String cellName;
-        private final String pinName;
-
-        private LogicalPin(String cellName, String pinName) {
-            this.cellName = cellName;
-            this.pinName = pinName;
-        }
-
-        private static LogicalPin from(String logicalPin) {
-            int index = logicalPin.lastIndexOf('/');
-            if (index <= 0 || index >= logicalPin.length() - 1) {
-                return null;
-            }
-            return new LogicalPin(
-                logicalPin.substring(0, index),
-                logicalPin.substring(index + 1)
-            );
-        }
-    }
-
-    private static final class SinkRecoveryResult {
-        private final List<String> logicalPins;
-        private final List<String> checkedEvidenceSources;
-        private final Map<String, Object> ambiguityReport;
-        private final Map<String, Object> groupedSinkProof;
-
-        private SinkRecoveryResult(
-            List<String> logicalPins,
-            List<String> checkedEvidenceSources,
-            Map<String, Object> ambiguityReport,
-            Map<String, Object> groupedSinkProof
-        ) {
-            this.logicalPins = List.copyOf(logicalPins);
-            this.checkedEvidenceSources = List.copyOf(checkedEvidenceSources);
-            this.ambiguityReport = new LinkedHashMap<>(ambiguityReport);
-            this.groupedSinkProof = new LinkedHashMap<>(groupedSinkProof);
-        }
-
-        private static SinkRecoveryResult ok(
-            List<String> logicalPins,
-            List<String> checkedEvidenceSources
-        ) {
-            return new SinkRecoveryResult(
-                logicalPins,
-                checkedEvidenceSources,
-                Map.of(),
-                Map.of()
-            );
-        }
-
-        private static SinkRecoveryResult okGrouped(
-            List<String> logicalPins,
-            List<String> checkedEvidenceSources,
-            Map<String, Object> groupedSinkProof
-        ) {
-            return new SinkRecoveryResult(
-                logicalPins,
-                checkedEvidenceSources,
-                Map.of(),
-                groupedSinkProof
-            );
-        }
-    }
-
-    private static final class SinkLogicalPinEvidence {
-        private final String cellName;
-        private final String logicalPinName;
-        private final String cellType;
-        private final String siteName;
-        private final String belName;
-        private final boolean sourceNetMatches;
-        private final boolean physicalNetMatches;
-        private final boolean logicalNetMatches;
-        private final boolean reachesSitePin;
-        private final boolean exactSitePinProof;
-        private final boolean strictSiteWireEdifProof;
-        private final boolean siteWireMatches;
-        private final String physicalNetName;
-        private final String logicalNetName;
-        private final String physicalPinMapping;
-        private final String logicalSiteWire;
-        private final String physicalSiteWire;
-        private final String logicalSitePin;
-        private final String physicalSitePin;
-        private final List<String> correspondingSitePins;
-
-        private SinkLogicalPinEvidence(
-            String cellName,
-            String logicalPinName,
-            String cellType,
-            String siteName,
-            String belName,
-            boolean sourceNetMatches,
-            boolean physicalNetMatches,
-            boolean logicalNetMatches,
-            boolean reachesSitePin,
-            boolean exactSitePinProof,
-            boolean strictSiteWireEdifProof,
-            boolean siteWireMatches,
-            String physicalNetName,
-            String logicalNetName,
-            String physicalPinMapping,
-            String logicalSiteWire,
-            String physicalSiteWire,
-            String logicalSitePin,
-            String physicalSitePin,
-            List<String> correspondingSitePins
-        ) {
-            this.cellName = cellName;
-            this.logicalPinName = logicalPinName;
-            this.cellType = cellType;
-            this.siteName = siteName;
-            this.belName = belName;
-            this.sourceNetMatches = sourceNetMatches;
-            this.physicalNetMatches = physicalNetMatches;
-            this.logicalNetMatches = logicalNetMatches;
-            this.reachesSitePin = reachesSitePin;
-            this.exactSitePinProof = exactSitePinProof;
-            this.strictSiteWireEdifProof = strictSiteWireEdifProof;
-            this.siteWireMatches = siteWireMatches;
-            this.physicalNetName = physicalNetName;
-            this.logicalNetName = logicalNetName;
-            this.physicalPinMapping = physicalPinMapping;
-            this.logicalSiteWire = logicalSiteWire;
-            this.physicalSiteWire = physicalSiteWire;
-            this.logicalSitePin = logicalSitePin;
-            this.physicalSitePin = physicalSitePin;
-            this.correspondingSitePins = List.copyOf(correspondingSitePins);
-        }
-
-        private Map<String, Object> toMap() {
-            Map<String, Object> result = new LinkedHashMap<>();
-            result.put("logical_pin", cellName + "/" + logicalPinName);
-            result.put("cell_type", cellType);
-            result.put("site", siteName);
-            result.put("bel", belName);
-            result.put("physical_net_matches", physicalNetMatches);
-            result.put("logical_net_matches", logicalNetMatches);
-            result.put("reaches_site_pin", reachesSitePin);
-            result.put("exact_site_pin_proof", exactSitePinProof);
-            result.put("strict_site_wire_edif_proof", strictSiteWireEdifProof);
-            result.put("site_wire_matches", siteWireMatches);
-            result.put("physical_net", physicalNetName);
-            result.put("logical_net", logicalNetName);
-            result.put("physical_pin_mapping", physicalPinMapping);
-            result.put("logical_site_wire", logicalSiteWire);
-            result.put("physical_site_wire", physicalSiteWire);
-            result.put("logical_site_pin", logicalSitePin);
-            result.put("physical_site_pin", physicalSitePin);
-            result.put("corresponding_site_pins", correspondingSitePins);
-            return result;
-        }
-    }
-
-    private static final class RecoveredSinkSet {
-        private final List<String> logicalPins;
-        private final Map<String, String> physicalSitePins;
-        private final Map<String, SinkSiteEvidence> sinkSiteEvidence;
-        private final String evidenceError;
-        private final Map<String, Object> sinkRecoveryAmbiguity;
-        private final List<Map<String, Object>> groupedSinkProofs;
-
-        private RecoveredSinkSet(
-            List<String> logicalPins,
-            Map<String, String> physicalSitePins,
-            Map<String, SinkSiteEvidence> sinkSiteEvidence,
-            String evidenceError,
-            Map<String, Object> sinkRecoveryAmbiguity,
-            List<Map<String, Object>> groupedSinkProofs
-        ) {
-            this.logicalPins = logicalPins;
-            this.physicalSitePins = physicalSitePins;
-            this.sinkSiteEvidence = sinkSiteEvidence;
-            this.evidenceError = evidenceError;
-            this.sinkRecoveryAmbiguity = new LinkedHashMap<>(sinkRecoveryAmbiguity);
-            this.groupedSinkProofs = copyMapList(groupedSinkProofs);
-        }
-
-        private static RecoveredSinkSet ok(
-            List<String> logicalPins,
-            Map<String, String> physicalSitePins,
-            Map<String, SinkSiteEvidence> sinkSiteEvidence
-        ) {
-            return ok(logicalPins, physicalSitePins, sinkSiteEvidence, List.of());
-        }
-
-        private static RecoveredSinkSet ok(
-            List<String> logicalPins,
-            Map<String, String> physicalSitePins,
-            Map<String, SinkSiteEvidence> sinkSiteEvidence,
-            List<Map<String, Object>> groupedSinkProofs
-        ) {
-            return new RecoveredSinkSet(
-                List.copyOf(logicalPins),
-                new LinkedHashMap<>(physicalSitePins),
-                new LinkedHashMap<>(sinkSiteEvidence),
-                null,
-                Map.of(),
-                groupedSinkProofs
-            );
-        }
-
-        private static RecoveredSinkSet error(String message) {
-            return error(message, Map.of());
-        }
-
-        private static RecoveredSinkSet error(
-            String message,
-            Map<String, Object> sinkRecoveryAmbiguity
-        ) {
-            return new RecoveredSinkSet(
-                List.of(),
-                Map.of(),
-                Map.of(),
-                message,
-                sinkRecoveryAmbiguity,
-                List.of()
-            );
-        }
-
-        private String siteEvidenceError() {
-            for (String logicalPin : logicalPins) {
-                SinkSiteEvidence evidence = sinkSiteEvidence.get(logicalPin);
-                if (evidence == null
-                    || evidence.siteName == null
-                    || evidence.siteName.isEmpty()
-                    || !evidence.hasCoordinates()) {
-                    return "FF-driver sink lacks placement-region evidence: " + logicalPin;
-                }
-            }
-            return null;
-        }
-    }
-
-    private static final class SinkSiteEvidence {
-        private final String physicalSitePin;
-        private final String siteName;
-        private final String clockRegion;
-        private final int siteX;
-        private final int siteY;
-
-        private SinkSiteEvidence(
-            String physicalSitePin,
-            String siteName,
-            String clockRegion,
-            int siteX,
-            int siteY
-        ) {
-            this.physicalSitePin = physicalSitePin;
-            this.siteName = siteName;
-            this.clockRegion = clockRegion;
-            this.siteX = siteX;
-            this.siteY = siteY;
-        }
-
-        private static SinkSiteEvidence fromSitePin(SitePinInst pin) {
-            Site site = pin.getSite();
-            String siteName = site == null ? "" : site.getName();
-            String clockRegion = "";
-            int siteX = Integer.MIN_VALUE;
-            int siteY = Integer.MIN_VALUE;
-            if (site != null) {
-                if (site.getClockRegion() != null) {
-                    clockRegion = String.valueOf(site.getClockRegion());
-                }
-                siteX = site.getInstanceX();
-                siteY = site.getInstanceY();
-            }
-            return new SinkSiteEvidence(pin.getName(), siteName, clockRegion, siteX, siteY);
-        }
-
-        private static SinkSiteEvidence synthetic(
-            String physicalSitePin,
-            String siteName,
-            String clockRegion,
-            int siteX,
-            int siteY
-        ) {
-            return new SinkSiteEvidence(physicalSitePin, siteName, clockRegion, siteX, siteY);
-        }
-
-        private boolean hasCoordinates() {
-            return siteX != Integer.MIN_VALUE && siteY != Integer.MIN_VALUE;
-        }
     }
 
     private static final class SourceSafetyEvidence {
