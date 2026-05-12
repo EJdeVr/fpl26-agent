@@ -8,9 +8,12 @@ import com.fpl26.rw.edit.ReplicationModels.ReplicationValidationFailure;
 import com.fpl26.rw.edit.ReplicationModels.RwRouteRepairEvidence;
 import com.fpl26.rw.edit.ReplicationModels.SinkGroup;
 import com.fpl26.rw.edit.ReplicationModels.SinkSiteEvidence;
+import com.fpl26.rw.edit.ReplicationModels.TacticMutationResult;
 import com.fpl26.rw.edit.PostMutationEvidence;
 import com.fpl26.rw.edit.ReplicationCertificateBuilder;
 import com.fpl26.rw.edit.ReplicationContracts;
+import com.fpl26.rw.edit.equivalent.EquivalentDriverRewire;
+import com.fpl26.rw.edit.equivalent.EquivalentDriverRewire.EquivalentDriverCandidate;
 import com.fpl26.rw.edit.ff.FfControlledCloneApplier;
 import com.fpl26.rw.edit.ff.FfControlledCloneApplier.ControlledFfCloneResult;
 import com.fpl26.rw.edit.ff.FfDriverFanoutReplication;
@@ -18,6 +21,8 @@ import com.fpl26.rw.edit.ff.FfDriverFanoutReplication.CriticalNetEvidenceView;
 import com.fpl26.rw.edit.ff.FfDriverFanoutReplication.FfReplicationPlanCandidate;
 import com.fpl26.rw.edit.ff.FfSinkPartitioner.SinkPartitionPlan;
 import com.fpl26.rw.edit.ff.FfSourceClassifier.FfSourceClassEvidence;
+import com.fpl26.rw.edit.shortcone.ShortConeModel;
+import com.fpl26.rw.edit.shortcone.ShortConeReplication;
 import com.fpl26.rw.dto.EditRequest;
 import com.fpl26.rw.dto.EditResponse;
 import com.xilinx.rapidwright.design.Cell;
@@ -25,7 +30,6 @@ import com.xilinx.rapidwright.design.Design;
 import com.xilinx.rapidwright.design.Net;
 import com.xilinx.rapidwright.design.SiteInst;
 import com.xilinx.rapidwright.design.SitePinInst;
-import com.xilinx.rapidwright.design.Unisim;
 import com.xilinx.rapidwright.device.Site;
 import com.xilinx.rapidwright.eco.ECOTools;
 import com.xilinx.rapidwright.eco.FanOutOptimization;
@@ -94,6 +98,7 @@ import static com.fpl26.rw.edit.ff.FfReplicationScoring.largeFanoutFullSinkProof
 import static com.fpl26.rw.edit.ff.FfSourceClassifier.ffSourceClassEvidence;
 import static com.fpl26.rw.edit.ff.FfSourceClassifier.isControlLogicalSinkPin;
 import static com.fpl26.rw.edit.ff.FfSourceClassifier.mergeFfSourceClassEvidence;
+import static com.fpl26.rw.edit.lut.LutCellReplication.isSupportedLutCell;
 
 public final class EditService {
     private static final String FF_DRIVER_FANOUT_REPLICATION = "ff_driver_fanout_replication_v1";
@@ -1510,7 +1515,7 @@ public final class EditService {
                         && actionParams.maxReplicas >= 0
                         && isSupportedLutCell(sourceCell)
                 ) {
-                    EquivalentDriverCandidate equivalent = findEquivalentDriver(
+                    EquivalentDriverCandidate equivalent = EquivalentDriverRewire.findEquivalentDriver(
                         design,
                         sourceCell,
                         sourceNet
@@ -1551,11 +1556,12 @@ public final class EditService {
                         && actionParams.maxConeCells >= 1
                         && actionParams.maxConeDepth >= 1
                 ) {
-                    ShortConeModel cone = discoverShortCone(
+                    ShortConeModel cone = ShortConeReplication.discoverShortCone(
                         design,
                         sourceCell,
                         sourceNet,
-                        actionParams
+                        actionParams.maxConeCells,
+                        actionParams.maxConeDepth
                     );
                     if (preferShortConeForPlanner(
                             cone.cellCount(),
@@ -1963,164 +1969,23 @@ public final class EditService {
         RecoveredSinkSet recoveredOriginalSinks,
         SourceSafetyEvidence sourceSafety
     ) {
-        String ecotoolsPrecondition = ecotoolsTopologyEditPrecondition(design);
-        if (ecotoolsPrecondition != null) {
-            return ReplicationChangeSet.incompleteEvidence(
-                design,
-                plan,
-                sourceSafety,
-                ecotoolsPrecondition
-            );
-        }
-        String init = lutInit(sourceCell);
-        if (init == null || init.isEmpty()) {
-            return ReplicationChangeSet.incompleteEvidence(
-                design,
-                plan,
-                sourceSafety,
-                "LUT source INIT property is unavailable"
-            );
-        }
-        if (plan.placementTargets.size() < plan.selectedReplicaCount) {
-            return ReplicationChangeSet.incompleteEvidence(
-                design,
-                plan,
-                sourceSafety,
-                "LUT replication plan does not provide enough placement targets"
-            );
-        }
-        List<String> replicaCells = new ArrayList<>();
-        List<String> replicaNets = new ArrayList<>();
-        List<Map<String, Object>> preservedBoundaryPins = new ArrayList<>();
-        List<Map<String, Object>> replicaPlacements = new ArrayList<>();
-        Map<String, String> logicalPinMapping = logicalPinMapping(sourceCell);
-        if (logicalPinMapping.isEmpty()) {
-            return ReplicationChangeSet.incompleteEvidence(
-                design,
-                plan,
-                sourceSafety,
-                "LUT source physical-to-logical pin mapping is unavailable"
-            );
-        }
-        Map<String, Object> replicaLogicalPinMapping = new LinkedHashMap<>();
-        List<String> boundaryInputPins = connectedLutInputPins(design, sourceCell);
-        String outputPin = outputPinNameForCell(sourceCell);
-        String evidenceError = null;
-        for (int index = 0; index < plan.selectedReplicaCount; index++) {
-            PlacementTarget target = plan.placementTargets.get(index);
-            if (!target.isUsableFor(design, actionParams.onlyUseEmptySites)) {
-                evidenceError = firstEvidenceError(
-                    evidenceError,
-                    "LUT replica placement target is unavailable or occupied: " + target.site
-                );
-                continue;
-            }
-            Cell replicaCell;
-            try {
-                replicaCell = design.createAndPlaceCell(
-                    sourceCell.getParentCell(),
-                    sourceCell.getName() + "_rep" + index,
-                    Unisim.valueOf(sourceCell.getType()),
-                    target.resolveSite(design),
-                    target.resolveBel(design)
-                );
-            } catch (RuntimeException exc) {
-                evidenceError = firstEvidenceError(
-                    evidenceError,
-                    "LUT replica creation failed: " + exc.getMessage()
-                );
-                continue;
-            }
-            replicaCell.addProperty("INIT", init);
-            for (Map.Entry<String, String> entry : sourceCell.getPinMappingsP2L().entrySet()) {
-                replicaCell.addPinMapping(entry.getKey(), entry.getValue());
-            }
-            Map<String, String> copiedReplicaMapping = logicalPinMapping(replicaCell);
-            if (!logicalPinMapping.equals(copiedReplicaMapping)) {
-                evidenceError = firstEvidenceError(
-                    evidenceError,
-                    "LUT replica physical-to-logical pin mapping does not match source: "
-                        + replicaCell.getName()
-                );
-            }
-            replicaLogicalPinMapping.put("replica_" + index, copiedReplicaMapping);
-            replicaCells.add(replicaCell.getName());
-            replicaPlacements.add(target.toMap("replica_" + index));
-            for (String sourcePin : boundaryInputPins) {
-                LogicalPin pin = LogicalPin.from(sourcePin);
-                if (pin == null) {
-                    continue;
-                }
-                String netName = connectedNetNameStrict(design, sourceCell.getName(), pin.pinName);
-                Net boundaryNet = netName == null ? null : design.getNet(netName);
-                if (boundaryNet == null) {
-                    evidenceError = firstEvidenceError(
-                        evidenceError,
-                        "LUT boundary input net is unavailable: " + sourcePin
-                    );
-                    continue;
-                }
-                ECOTools.connectNet(design, replicaCell, pin.pinName, boundaryNet);
-                preservedBoundaryPins.add(boundaryPin(
-                    sourceCell.getName() + "/" + pin.pinName,
-                    replicaCell.getName() + "/" + pin.pinName,
-                    null,
-                    boundaryNet.getName()
-                ));
-            }
-            Net replicaNet = design.createNet(replicaCell.getName() + "/fanout_net");
-            ECOTools.connectNet(design, replicaCell, outputPin, replicaNet);
-            replicaNets.add(replicaNet.getName());
-        }
-        Map<String, String> driverByGroup = new LinkedHashMap<>();
-        driverByGroup.put("original", plan.driverPin);
-        for (int index = 0; index < replicaCells.size(); index++) {
-            driverByGroup.put("replica_" + index, replicaCells.get(index) + "/" + outputPin);
-            moveSinkGroupToNet(design, plan.sinkGroups, "replica_" + index, replicaNets.get(index));
-        }
-        PostMutationEvidence evidence = postMutationEvidenceForDrivers(
+        return ReplicationChangeSet.fromTacticResult(
+            com.fpl26.rw.edit.lut.LutCellReplication.applyLutCellReplication(
             design,
-            recoveredOriginalSinks,
-            driverByGroup,
-            plan.selectedPlannerCaps.clusterPolicy,
-            evidenceError
-        );
-        Map<String, Object> proof = Map.of(
-            "lut_cell_clone",
-            lutCellCloneProof(
-                sourceCell,
-                init,
-                logicalPinMapping,
-                replicaLogicalPinMapping,
-                boundaryInputPins,
-                evidence.sinkRepartition,
-                replicaPlacements
-            )
-        );
-        List<String> changedNets = new ArrayList<>();
-        changedNets.add(sourceNet.getName());
-        changedNets.addAll(replicaNets);
-        return new ReplicationChangeSet(
-            design,
+            sourceNet,
+            sourceCell,
             plan.replicationType,
-            "lut_cell_clone_v1",
-            sourceNet.getName(),
-            sourceCell.getType(),
-            sourcePhysicalDriverPin(sourceNet),
+            plan.driverPin,
+            plan.selectedReplicaCount,
+            plan.sinkGroups,
+            plan.placementTargets,
+            plan.selectedPlannerCaps.clusterPolicy,
+            actionParams.onlyUseEmptySites,
+            recoveredOriginalSinks,
             sourceSafety.isBroadControl,
-            replicaCells,
-            replicaCells,
-            replicaNets,
-            uniqueStrings(changedNets),
-            evidence.originalSinks,
-            evidence.sinkPartition,
-            evidence.sinkRepartition,
-            evidence.preservedBoundaryPins.isEmpty()
-                ? preservedBoundaryPins
-                : evidence.preservedBoundaryPins,
-            proof,
-            "lut_clone",
-            evidence.evidenceError
+            ecotoolsTopologyEditPrecondition(design),
+            EditService::moveSinkGroupToNet
+            )
         );
     }
 
@@ -2133,271 +1998,29 @@ public final class EditService {
         RecoveredSinkSet recoveredOriginalSinks,
         SourceSafetyEvidence sourceSafety
     ) {
-        String ecotoolsPrecondition = ecotoolsTopologyEditPrecondition(design);
-        if (ecotoolsPrecondition != null) {
-            return ReplicationChangeSet.incompleteEvidence(
-                design,
-                plan,
-                sourceSafety,
-                ecotoolsPrecondition
-            );
-        }
-        if (plan.selectedReplicaCount != 1) {
-            return ReplicationChangeSet.incompleteEvidence(
-                design,
-                plan,
-                sourceSafety,
-                "short_cone_replication_v1 apply supports one selected cone replica"
-            );
-        }
-        ShortConeModel cone = discoverShortCone(design, sourceCell, sourceNet, actionParams);
-        if (cone.evidenceError != null) {
-            return ReplicationChangeSet.incompleteEvidence(
-                design,
-                plan,
-                sourceSafety,
-                "short-cone discovery failed before mutation: " + cone.evidenceError
-            );
-        }
-        String coneContractError = plan.shortConeEvidenceMismatch(cone);
-        if (coneContractError != null) {
-            return ReplicationChangeSet.incompleteEvidence(
-                design,
-                plan,
-                sourceSafety,
-                coneContractError
-            );
-        }
-        if (plan.placementTargets.size() < cone.cellCount()) {
-            return ReplicationChangeSet.incompleteEvidence(
-                design,
-                plan,
-                sourceSafety,
-                "short-cone replication plan does not provide placement targets for every cone cell"
-            );
-        }
-        String evidenceError = null;
-        Map<String, Cell> cloneBySource = new LinkedHashMap<>();
-        Map<String, String> cloneMapping = new LinkedHashMap<>();
-        List<String> changedCells = new ArrayList<>();
-        List<Map<String, Object>> propertyProofs = new ArrayList<>();
-        List<Map<String, Object>> replicaPlacements = new ArrayList<>();
-        for (Cell coneCell : cone.topologicalCells()) {
-            PlacementTarget target = plan.placementTargetForSource(
-                coneCell.getName(),
-                cone.topologicalIndex(coneCell.getName())
-            );
-            if (target == null || !target.isUsableFor(design, actionParams.onlyUseEmptySites)) {
-                return ReplicationChangeSet.incompleteEvidence(
-                    design,
-                    plan,
-                    sourceSafety,
-                    "short-cone replica placement target is unavailable or occupied for "
-                        + coneCell.getName()
-                );
-            }
-            String init = lutInit(coneCell);
-            Map<String, String> sourceMapping = logicalPinMapping(coneCell);
-            if (init == null || init.isEmpty() || sourceMapping.isEmpty()) {
-                return ReplicationChangeSet.incompleteEvidence(
-                    design,
-                    plan,
-                    sourceSafety,
-                    "short-cone LUT property or pin-mapping evidence is unavailable for "
-                        + coneCell.getName()
-                );
-            }
-            String cloneName = coneCell.getName() + "_cone_rep0";
-            if (design.getCell(cloneName) != null) {
-                return ReplicationChangeSet.incompleteEvidence(
-                    design,
-                    plan,
-                    sourceSafety,
-                    "short-cone replica cell already exists before mutation: " + cloneName
-                );
-            }
-            Cell cloneCell;
-            try {
-                cloneCell = design.createAndPlaceCell(
-                    coneCell.getParentCell(),
-                    cloneName,
-                    Unisim.valueOf(coneCell.getType()),
-                    target.resolveSite(design),
-                    target.resolveBel(design)
-                );
-            } catch (RuntimeException exc) {
-                return ReplicationChangeSet.incompleteEvidence(
-                    design,
-                    plan,
-                    sourceSafety,
-                    "short-cone replica creation failed for "
-                        + coneCell.getName()
-                        + ": "
-                        + exc.getMessage()
-                );
-            }
-            cloneCell.addProperty("INIT", init);
-            for (Map.Entry<String, String> entry : coneCell.getPinMappingsP2L().entrySet()) {
-                cloneCell.addPinMapping(entry.getKey(), entry.getValue());
-            }
-            Map<String, String> replicaMapping = logicalPinMapping(cloneCell);
-            if (!sourceMapping.equals(replicaMapping)) {
-                evidenceError = firstEvidenceError(
-                    evidenceError,
-                    "short-cone replica physical-to-logical pin mapping does not match source: "
-                        + cloneCell.getName()
-                );
-            }
-            cloneBySource.put(coneCell.getName(), cloneCell);
-            cloneMapping.put(coneCell.getName(), cloneCell.getName());
-            changedCells.add(cloneCell.getName());
-            Map<String, Object> replicaPlacement = target.toMap(
-                "cone_cell_" + cone.topologicalIndex(coneCell.getName())
-            );
-            replicaPlacement.put("replica_cell", cloneCell.getName());
-            replicaPlacements.add(replicaPlacement);
-            propertyProofs.add(shortConeCellPropertyProof(
-                coneCell,
-                cloneCell,
-                init,
-                sourceMapping,
-                replicaMapping
-            ));
-        }
-        List<Map<String, Object>> preservedBoundaryPins = new ArrayList<>();
-        List<String> changedNets = new ArrayList<>();
-        changedNets.add(sourceNet.getName());
-        for (Map.Entry<String, String> entry : cone.boundaryInputNetByPin.entrySet()) {
-            String sourcePin = entry.getKey();
-            LogicalPin pin = LogicalPin.from(sourcePin);
-            if (pin == null) {
-                continue;
-            }
-            String netName = entry.getValue();
-            Net boundaryNet = netName == null ? null : design.getNet(netName);
-            if (boundaryNet == null) {
-                evidenceError = firstEvidenceError(
-                    evidenceError,
-                    "short-cone boundary input net is unavailable: " + sourcePin
-                );
-                continue;
-            }
-            String unsafeBoundaryReason = unsafeShortConeBoundaryNetReason(
-                boundaryNet,
-                sourcePin
-            );
-            if (unsafeBoundaryReason != null) {
-                return ReplicationChangeSet.incompleteEvidence(
-                    design,
-                    plan,
-                    sourceSafety,
-                    unsafeBoundaryReason
-                );
-            }
-            Cell cloneCell = cloneBySource.get(pin.cellName);
-            if (cloneCell == null) {
-                evidenceError = firstEvidenceError(
-                    evidenceError,
-                    "short-cone boundary input clone cell is unavailable: " + sourcePin
-                );
-                continue;
-            }
-            ECOTools.connectNet(design, cloneCell, pin.pinName, boundaryNet);
-            changedNets.add(boundaryNet.getName());
-            preservedBoundaryPins.add(boundaryPin(
-                pin.cellName + "/" + pin.pinName,
-                cloneCell.getName() + "/" + pin.pinName,
-                null,
-                boundaryNet.getName()
-            ));
-        }
-        Map<String, String> internalNetMapping = new LinkedHashMap<>();
-        for (Map.Entry<String, List<ShortConeEdge>> entry : cone.edgesByNet().entrySet()) {
-            ShortConeEdge firstEdge = entry.getValue().get(0);
-            Cell sourceClone = cloneBySource.get(firstEdge.sourceCellName);
-            if (sourceClone == null) {
-                evidenceError = firstEvidenceError(
-                    evidenceError,
-                    "short-cone internal source clone is unavailable for net " + entry.getKey()
-                );
-                continue;
-            }
-            Net replicaInternalNet = design.createNet(
-                sourceClone.getName() + "/cone_internal_" + internalNetMapping.size()
-            );
-            ECOTools.connectNet(design, sourceClone, firstEdge.sourcePinName, replicaInternalNet);
-            internalNetMapping.put(entry.getKey(), replicaInternalNet.getName());
-            changedNets.add(replicaInternalNet.getName());
-            for (ShortConeEdge edge : entry.getValue()) {
-                Cell sinkClone = cloneBySource.get(edge.sinkCellName);
-                if (sinkClone == null) {
-                    evidenceError = firstEvidenceError(
-                        evidenceError,
-                        "short-cone internal sink clone is unavailable for "
-                            + edge.sinkCellName
-                    );
-                    continue;
-                }
-                ECOTools.connectNet(design, sinkClone, edge.sinkPinName, replicaInternalNet);
-            }
-        }
-        Cell rootClone = cloneBySource.get(sourceCell.getName());
-        if (rootClone == null) {
-            return ReplicationChangeSet.incompleteEvidence(
-                design,
-                plan,
-                sourceSafety,
-                "short-cone root replica cell is unavailable after clone creation"
-            );
-        }
-        String outputPin = outputPinNameForCell(sourceCell);
-        Net replicaNet = design.createNet(rootClone.getName() + "/fanout_net");
-        ECOTools.connectNet(design, rootClone, outputPin, replicaNet);
-        changedNets.add(replicaNet.getName());
-
-        moveSinkGroupToNet(design, plan.sinkGroups, "replica_0", replicaNet.getName());
-        Map<String, String> driverByGroup = new LinkedHashMap<>();
-        driverByGroup.put("original", plan.driverPin);
-        driverByGroup.put("replica_0", rootClone.getName() + "/" + outputPin);
-        PostMutationEvidence evidence = postMutationEvidenceForDrivers(
+        return ReplicationChangeSet.fromTacticResult(
+            ShortConeReplication.applyShortConeReplication(
             design,
-            recoveredOriginalSinks,
-            driverByGroup,
-            plan.selectedPlannerCaps.clusterPolicy,
-            evidenceError
-        );
-        Map<String, Object> proof = Map.of(
-            "short_cone_clone",
-            shortConeCloneProof(
-                cone,
-                cloneMapping,
-                internalNetMapping,
-                propertyProofs,
-                replicaPlacements,
-                evidence.sinkRepartition
-            )
-        );
-        return new ReplicationChangeSet(
-            design,
+            sourceNet,
+            sourceCell,
             plan.replicationType,
-            "short_cone_clone_v1",
-            sourceNet.getName(),
-            sourceCell.getType(),
-            sourcePhysicalDriverPin(sourceNet),
+            plan.driverPin,
+            plan.selectedReplicaCount,
+            plan.sinkGroups,
+            plan.placementTargets,
+            plan::placementTargetForSource,
+            plan.selectedPlannerCaps.clusterPolicy,
+            actionParams.onlyUseEmptySites,
+            actionParams.maxConeCells,
+            actionParams.maxConeDepth,
+            plan.declaredConeCellCount,
+            plan.declaredConeDepth,
+            plan.declaredConeCells,
+            recoveredOriginalSinks,
             sourceSafety.isBroadControl,
-            changedCells,
-            List.of(rootClone.getName()),
-            List.of(replicaNet.getName()),
-            uniqueStrings(changedNets),
-            evidence.originalSinks,
-            evidence.sinkPartition,
-            evidence.sinkRepartition,
-            evidence.preservedBoundaryPins.isEmpty()
-                ? preservedBoundaryPins
-                : evidence.preservedBoundaryPins,
-            proof,
-            "short_cone_clone",
-            evidence.evidenceError
+            ecotoolsTopologyEditPrecondition(design),
+            EditService::moveSinkGroupToNet
+            )
         );
     }
 
@@ -2409,91 +2032,24 @@ public final class EditService {
         RecoveredSinkSet recoveredOriginalSinks,
         SourceSafetyEvidence sourceSafety
     ) {
-        String ecotoolsPrecondition = ecotoolsTopologyEditPrecondition(design);
-        if (ecotoolsPrecondition != null) {
-            return ReplicationChangeSet.incompleteEvidence(
+        return ReplicationChangeSet.fromTacticResult(
+            EquivalentDriverRewire.applyEquivalentDriverRewire(
                 design,
-                plan,
-                sourceSafety,
-                ecotoolsPrecondition
-            );
-        }
-        EquivalentDriverCandidate equivalent = resolveEquivalentDriverCandidate(
-            design,
-            sourceCell,
-            sourceNet,
-            plan
-        );
-        if (equivalent == null) {
-            return ReplicationChangeSet.incompleteEvidence(
-                design,
-                plan,
-                sourceSafety,
-                "equivalent-driver structural proof failed before reconnect"
-            );
-        }
-        Map<String, Object> structuralProof = equivalentStructuralProof(
-            design,
-            sourceCell,
-            equivalent.alternativeCell
-        );
-        if (structuralProof.isEmpty()) {
-            return ReplicationChangeSet.incompleteEvidence(
-                design,
-                plan,
-                sourceSafety,
-                "equivalent-driver proof became heuristic rather than structural"
-            );
-        }
-        moveSinkGroupToNet(design, plan.sinkGroups, "alternative", equivalent.alternativeNet.getName());
-        moveSinkGroupToNet(design, plan.sinkGroups, "replica_0", equivalent.alternativeNet.getName());
-        Map<String, String> driverByGroup = new LinkedHashMap<>();
-        driverByGroup.put("original", plan.driverPin);
-        driverByGroup.put("alternative", equivalent.driverPin);
-        driverByGroup.put("replica_0", equivalent.driverPin);
-        List<Map<String, Object>> boundaryPins = equivalentBoundaryPins(
-            design,
-            sourceCell,
-            equivalent.alternativeCell
-        );
-        PostMutationEvidence evidence = postMutationEvidenceForDrivers(
-            design,
-            recoveredOriginalSinks,
-            driverByGroup,
-            plan.selectedPlannerCaps.clusterPolicy,
-            boundaryPins.isEmpty()
-                ? "equivalent-driver boundary input equivalence is unavailable"
-                : null
-        );
-        Map<String, Object> proof = Map.of(
-            "equivalent_driver_rewire",
-            equivalentDriverRewireProof(
-                plan,
-                equivalent,
-                structuralProof,
-                boundaryPins,
-                evidence.sinkRepartition
+                sourceNet,
+                sourceCell,
+                plan.replicationType,
+                plan.sourceCellName,
+                plan.driverPin,
+                plan.alternativeDriverCellName,
+                plan.alternativeNetName,
+                plan.alternativeDriverPin,
+                plan.sinkGroups,
+                plan.selectedPlannerCaps.clusterPolicy,
+                recoveredOriginalSinks,
+                sourceSafety.isBroadControl,
+                ecotoolsTopologyEditPrecondition(design),
+                EditService::moveSinkGroupToNet
             )
-        );
-        return new ReplicationChangeSet(
-            design,
-            plan.replicationType,
-            "equivalent_driver_rewire_v1",
-            sourceNet.getName(),
-            sourceCell.getType(),
-            sourcePhysicalDriverPin(sourceNet),
-            sourceSafety.isBroadControl,
-            List.of(),
-            List.of(),
-            List.of(),
-            uniqueStrings(List.of(sourceNet.getName(), equivalent.alternativeNet.getName())),
-            evidence.originalSinks,
-            evidence.sinkPartition,
-            evidence.sinkRepartition,
-            boundaryPins,
-            proof,
-            "equivalent_driver",
-            evidence.evidenceError
         );
     }
 
@@ -2581,102 +2137,9 @@ public final class EditService {
         return isSupportedFlipFlop(cell) ? "Q" : "O";
     }
 
-    private static boolean isSupportedLutCell(Cell cell) {
-        if (cell == null || cell.getType() == null) {
-            return false;
-        }
-        String type = cell.getType().toUpperCase(Locale.ROOT);
-        return type.matches("LUT[1-6]");
-    }
-
-    private static String lutInit(Cell cell) {
-        String init = cell.getPropertyValueString("INIT");
-        return init == null || init.isEmpty() ? null : init;
-    }
-
     private static String sourcePhysicalDriverPin(Net sourceNet) {
         SitePinInst source = sourceNet == null ? null : sourceNet.getSource();
         return source == null ? null : source.getName();
-    }
-
-    private static Map<String, String> logicalPinMapping(Cell sourceCell) {
-        Map<String, String> mapping = new LinkedHashMap<>();
-        if (sourceCell == null) {
-            return mapping;
-        }
-        mapping.putAll(sourceCell.getPinMappingsP2L());
-        return mapping;
-    }
-
-    private static List<String> connectedLutInputPins(Design design, Cell sourceCell) {
-        if (design == null || sourceCell == null) {
-            return List.of();
-        }
-        List<String> pins = new ArrayList<>();
-        for (String pinName : connectedLutInputPinNames(design, sourceCell)) {
-            pins.add(sourceCell.getName() + "/" + pinName);
-        }
-        return uniqueStrings(pins);
-    }
-
-    private static List<String> connectedLutInputPinNames(Design design, Cell sourceCell) {
-        if (design == null || sourceCell == null) {
-            return List.of();
-        }
-        List<String> pins = new ArrayList<>();
-        for (String pinName : lutInputPinNames()) {
-            String netName = connectedNetNameStrict(design, sourceCell.getName(), pinName);
-            if (netName != null) {
-                pins.add(pinName);
-            }
-        }
-        return uniqueStrings(pins);
-    }
-
-    private static List<String> lutInputPinNames() {
-        return List.of("I0", "I1", "I2", "I3", "I4", "I5", "A", "B", "C", "D", "E", "F");
-    }
-
-    private static ShortConeModel discoverShortCone(
-        Design design,
-        Cell rootCell,
-        Net rootOutputNet,
-        ReplicationActionParams actionParams
-    ) {
-        ShortConeBuilder builder = new ShortConeBuilder(
-            design,
-            rootCell,
-            rootOutputNet,
-            actionParams.maxConeCells,
-            actionParams.maxConeDepth
-        );
-        return builder.discover();
-    }
-
-    private static DriverLookup driverForNet(Design design, String netName) {
-        List<Cell> drivers = new ArrayList<>();
-        for (Cell candidate : design.getCells()) {
-            if (candidate == null || candidate.getName() == null) {
-                continue;
-            }
-            for (String outputPin : List.of("O", "Q")) {
-                String drivenNet = connectedNetNameStrict(design, candidate.getName(), outputPin);
-                if (netName.equals(drivenNet) && !drivers.contains(candidate)) {
-                    drivers.add(candidate);
-                }
-            }
-        }
-        if (drivers.size() > 1) {
-            return DriverLookup.ambiguous();
-        }
-        if (drivers.isEmpty()) {
-            return DriverLookup.boundary();
-        }
-        Cell driver = drivers.get(0);
-        if (!isSupportedLutCell(driver)) {
-            return DriverLookup.boundary();
-        }
-        return DriverLookup.supported(driver);
     }
 
     private static void moveSinkGroupToNet(
@@ -2714,158 +2177,6 @@ public final class EditService {
         }
     }
 
-    private static Map<String, Object> lutCellCloneProof(
-        Cell sourceCell,
-        String init,
-        Map<String, String> logicalPinMapping,
-        Map<String, Object> replicaLogicalPinMapping,
-        List<String> boundaryInputPins,
-        Map<String, List<String>> outputSinkReassignment,
-        List<Map<String, Object>> replicaPlacements
-    ) {
-        Map<String, Object> proof = new LinkedHashMap<>();
-        proof.put("primitive_type", sourceCell.getType());
-        proof.put("init", init);
-        proof.put("logical_pin_mapping", logicalPinMapping);
-        proof.put("replica_logical_pin_mapping", replicaLogicalPinMapping);
-        proof.put("boundary_input_pins", boundaryInputPins);
-        proof.put("output_sink_reassignment", outputSinkReassignment);
-        proof.put("replica_placements", replicaPlacements);
-        return proof;
-    }
-
-    private static Map<String, Object> shortConeCellPropertyProof(
-        Cell sourceCell,
-        Cell replicaCell,
-        String init,
-        Map<String, String> logicalPinMapping,
-        Map<String, String> replicaLogicalPinMapping
-    ) {
-        Map<String, Object> properties = new LinkedHashMap<>();
-        properties.put("INIT", init);
-        properties.put("logical_pin_mapping", logicalPinMapping);
-        properties.put("replica_logical_pin_mapping", replicaLogicalPinMapping);
-        Map<String, Object> propertyProof = new LinkedHashMap<>();
-        propertyProof.put("source_cell", sourceCell.getName());
-        propertyProof.put("replica_cell", replicaCell.getName());
-        propertyProof.put("primitive_type", sourceCell.getType());
-        propertyProof.put("properties", properties);
-        return propertyProof;
-    }
-
-    private static Map<String, Object> shortConeCloneProof(
-        ShortConeModel cone,
-        Map<String, String> cloneMapping,
-        Map<String, String> internalNetMapping,
-        List<Map<String, Object>> propertyProofs,
-        List<Map<String, Object>> replicaPlacements,
-        Map<String, List<String>> outputSinkReassignment
-    ) {
-        Map<String, Object> proof = new LinkedHashMap<>();
-        proof.put("bounded_cone_root", cone.rootCellName);
-        proof.put("cone_cells", cone.cellNames());
-        proof.put("cone_nets", cone.coneNetNames());
-        proof.put("acyclic_topological_order", cone.topologicalCellNames());
-        proof.put("cone_depth", cone.depth);
-        proof.put("internal_connectivity", cone.internalConnectivity());
-        proof.put("internal_net_mapping", internalNetMapping);
-        proof.put("cell_property_preservation", propertyProofs);
-        proof.put("cone_boundary_inputs", new ArrayList<>(cone.boundaryInputNetByPin.keySet()));
-        proof.put("boundary_input_nets", cone.boundaryInputNetByPin);
-        proof.put("clone_mapping", cloneMapping);
-        proof.put("replica_placements", replicaPlacements);
-        proof.put("selected_sink_reassignment", outputSinkReassignment);
-        return proof;
-    }
-
-    private static EquivalentDriverCandidate findEquivalentDriver(
-        Design design,
-        Cell sourceCell,
-        Net sourceNet
-    ) {
-        for (Cell candidate : design.getCells()) {
-            if (candidate == null || candidate.getName().equals(sourceCell.getName())) {
-                continue;
-            }
-            if (!isSupportedLutCell(candidate)) {
-                continue;
-            }
-            Map<String, Object> proof = equivalentStructuralProof(design, sourceCell, candidate);
-            if (proof.isEmpty()) {
-                continue;
-            }
-            String outputPin = outputPinNameForCell(candidate);
-            String netName = connectedNetNameStrict(design, candidate.getName(), outputPin);
-            Net alternativeNet = netName == null ? null : design.getNet(netName);
-            if (equivalentAlternativeNetSafetyError(sourceNet, alternativeNet) != null) {
-                continue;
-            }
-            return new EquivalentDriverCandidate(
-                candidate,
-                alternativeNet,
-                candidate.getName() + "/" + outputPin
-            );
-        }
-        return null;
-    }
-
-    private static EquivalentDriverCandidate resolveEquivalentDriverCandidate(
-        Design design,
-        Cell sourceCell,
-        Net sourceNet,
-        ReplicationApplyPlan plan
-    ) {
-        if (
-            plan.alternativeDriverCellName.isEmpty()
-                || plan.alternativeNetName.isEmpty()
-                || plan.alternativeDriverPin.isEmpty()
-        ) {
-            return null;
-        }
-        Cell alternativeCell = design.getCell(plan.alternativeDriverCellName);
-        Net alternativeNet = design.getNet(plan.alternativeNetName);
-        if (alternativeCell == null || alternativeNet == null || !isSupportedLutCell(alternativeCell)) {
-            return null;
-        }
-        if (equivalentAlternativeNetSafetyError(sourceNet, alternativeNet) != null) {
-            return null;
-        }
-        LogicalPin alternativePin = LogicalPin.from(plan.alternativeDriverPin);
-        if (
-            alternativePin == null
-                || !alternativePin.cellName.equals(alternativeCell.getName())
-                || !alternativePin.pinName.equals(outputPinNameForCell(alternativeCell))
-        ) {
-            return null;
-        }
-        String drivenNet = connectedNetNameStrict(
-            design,
-            alternativePin.cellName,
-            alternativePin.pinName
-        );
-        if (!alternativeNet.getName().equals(drivenNet)) {
-            return null;
-        }
-        if (equivalentStructuralProof(design, sourceCell, alternativeCell).isEmpty()) {
-            return null;
-        }
-        return new EquivalentDriverCandidate(alternativeCell, alternativeNet, plan.alternativeDriverPin);
-    }
-
-    private static String equivalentAlternativeNetSafetyError(Net sourceNet, Net alternativeNet) {
-        if (alternativeNet == null) {
-            return "equivalent-driver alternative net is unavailable";
-        }
-        return equivalentAlternativeNetSafetyErrorFromFacts(
-            sourceNet == null ? "" : sourceNet.getName(),
-            alternativeNet.getName(),
-            sourceNet != null && alternativeNet.equals(sourceNet),
-            alternativeNet.isStaticNet(),
-            alternativeNet.isClockNet(),
-            routeFixed(alternativeNet)
-        );
-    }
-
     static String equivalentAlternativeNetSafetyErrorFromFacts(
         String sourceNetName,
         String alternativeNetName,
@@ -2874,55 +2185,13 @@ public final class EditService {
         boolean clockNet,
         boolean fixedRoute
     ) {
-        String safeAlternativeName = alternativeNetName == null ? "" : alternativeNetName;
-        String safeSourceName = sourceNetName == null ? "" : sourceNetName;
-        if (
-            sameAsSource
-                || (!safeSourceName.isEmpty() && safeSourceName.equals(safeAlternativeName))
-        ) {
-            return "equivalent-driver alternative net must differ from source net";
-        }
-        if (
-            staticNet
-                || staticLike(safeAlternativeName)
-                || clockNet
-                || clockLike(safeAlternativeName)
-                || controlLike(safeAlternativeName)
-        ) {
-            return "equivalent-driver alternative net is clock/static/control-like: "
-                + safeAlternativeName;
-        }
-        if (fixedRoute) {
-            return "equivalent-driver alternative net has fixed routing: "
-                + safeAlternativeName;
-        }
-        return null;
-    }
-
-    private static String unsafeShortConeBoundaryNetReason(Net boundaryNet, String sourcePin) {
-        if (boundaryNet == null) {
-            return "short-cone boundary input net is unavailable: " + sourcePin;
-        }
-        int fanout = -1;
-        int sinkPinCount = -1;
-        try {
-            fanout = boundaryNet.getFanOut();
-        } catch (RuntimeException ignored) {
-            fanout = -1;
-        }
-        try {
-            sinkPinCount = boundaryNet.getSinkPins().size();
-        } catch (RuntimeException ignored) {
-            sinkPinCount = -1;
-        }
-        return unsafeShortConeBoundaryNetReasonFromFacts(
-            sourcePin,
-            boundaryNet.getName(),
-            boundaryNet.isStaticNet(),
-            boundaryNet.isClockNet(),
-            routeFixed(boundaryNet),
-            fanout,
-            sinkPinCount
+        return EquivalentDriverRewire.equivalentAlternativeNetSafetyErrorFromFacts(
+            sourceNetName,
+            alternativeNetName,
+            sameAsSource,
+            staticNet,
+            clockNet,
+            fixedRoute
         );
     }
 
@@ -2935,153 +2204,15 @@ public final class EditService {
         int fanout,
         int sinkPinCount
     ) {
-        String safeSourcePin = sourcePin == null ? "" : sourcePin;
-        String safeNetName = boundaryNetName == null ? "" : boundaryNetName;
-        if (safeNetName.isEmpty()) {
-            return "short-cone boundary input net is unavailable: " + safeSourcePin;
-        }
-        if (staticNet || staticLike(safeNetName)) {
-            return "short-cone boundary input net is static/static-like: "
-                + safeSourcePin
-                + " net="
-                + safeNetName;
-        }
-        if (clockNet || clockLike(safeNetName)) {
-            return "short-cone boundary input net is clock/clock-like: "
-                + safeSourcePin
-                + " net="
-                + safeNetName;
-        }
-        if (fixedRoute) {
-            return "short-cone boundary input net has fixed routing: "
-                + safeSourcePin
-                + " net="
-                + safeNetName;
-        }
-        if (controlLike(safeNetName)) {
-            String broadEvidence = "";
-            if (
-                sinkPinCount > CONTROL_SCOPE_MAX_PHYSICAL_SINK_PINS
-                    || fanout > CONTROL_SCOPE_MAX_PHYSICAL_SINK_PINS
-            ) {
-                broadEvidence = " fanout="
-                    + fanout
-                    + " sink_site_pin_count="
-                    + sinkPinCount;
-            }
-            return "short-cone boundary input net is control-like: "
-                + safeSourcePin
-                + " net="
-                + safeNetName
-                + broadEvidence;
-        }
-        return null;
-    }
-
-    private static Map<String, Object> equivalentStructuralProof(
-        Design design,
-        Cell sourceCell,
-        Cell alternativeCell
-    ) {
-        if (!isSupportedLutCell(sourceCell) || !isSupportedLutCell(alternativeCell)) {
-            return Map.of();
-        }
-        if (!sourceCell.getType().equals(alternativeCell.getType())) {
-            return Map.of();
-        }
-        String sourceInit = lutInit(sourceCell);
-        String alternativeInit = lutInit(alternativeCell);
-        if (sourceInit == null || !sourceInit.equals(alternativeInit)) {
-            return Map.of();
-        }
-        Map<String, String> inputNetByPin = connectedLutInputNetByPin(design, sourceCell);
-        Map<String, String> alternativeInputNetByPin = connectedLutInputNetByPin(
-            design,
-            alternativeCell
+        return ShortConeReplication.unsafeShortConeBoundaryNetReasonFromFacts(
+            sourcePin,
+            boundaryNetName,
+            staticNet,
+            clockNet,
+            fixedRoute,
+            fanout,
+            sinkPinCount
         );
-        if (inputNetByPin.isEmpty()) {
-            return Map.of();
-        }
-        if (!inputNetByPin.equals(alternativeInputNetByPin)) {
-            return Map.of();
-        }
-        Map<String, Object> semantic = new LinkedHashMap<>();
-        semantic.put("method", "same_lut_init_and_inputs_v1");
-        semantic.put("primitive_type", sourceCell.getType());
-        semantic.put("init", sourceInit);
-        semantic.put("input_net_by_pin", inputNetByPin);
-        Map<String, Object> proof = new LinkedHashMap<>(semantic);
-        proof.put("digest", prefixedSha256("structural-sha256", semantic));
-        return proof;
-    }
-
-    private static Map<String, String> connectedLutInputNetByPin(Design design, Cell cell) {
-        Map<String, String> inputNetByPin = new LinkedHashMap<>();
-        for (String sourcePin : connectedLutInputPins(design, cell)) {
-            LogicalPin pin = LogicalPin.from(sourcePin);
-            if (pin == null) {
-                return Map.of();
-            }
-            String netName = connectedNetNameStrict(design, cell.getName(), pin.pinName);
-            if (netName != null) {
-                inputNetByPin.put(pin.pinName, netName);
-            }
-        }
-        return inputNetByPin;
-    }
-
-    private static List<Map<String, Object>> equivalentBoundaryPins(
-        Design design,
-        Cell sourceCell,
-        Cell alternativeCell
-    ) {
-        List<Map<String, Object>> pins = new ArrayList<>();
-        for (String sourcePin : connectedLutInputPins(design, sourceCell)) {
-            LogicalPin pin = LogicalPin.from(sourcePin);
-            if (pin == null) {
-                continue;
-            }
-            String netName = connectedNetNameStrict(design, sourceCell.getName(), pin.pinName);
-            String alternativeNetName = connectedNetNameStrict(
-                design,
-                alternativeCell.getName(),
-                pin.pinName
-            );
-            if (netName != null && netName.equals(alternativeNetName)) {
-                pins.add(boundaryPin(
-                    sourceCell.getName() + "/" + pin.pinName,
-                    null,
-                    alternativeCell.getName() + "/" + pin.pinName,
-                    netName
-                ));
-            }
-        }
-        return pins;
-    }
-
-    private static Map<String, Object> equivalentDriverRewireProof(
-        ReplicationApplyPlan plan,
-        EquivalentDriverCandidate equivalent,
-        Map<String, Object> structuralProof,
-        List<Map<String, Object>> boundaryPins,
-        Map<String, List<String>> sinkRepartition
-    ) {
-        List<Map<String, Object>> boundaryEquivalence = new ArrayList<>();
-        for (Map<String, Object> item : boundaryPins) {
-            Map<String, Object> entry = new LinkedHashMap<>();
-            entry.put("source_pin", item.get("source_pin"));
-            entry.put("alternative_pin", item.get("equivalent_pin"));
-            entry.put("equivalence", "same_net");
-            boundaryEquivalence.add(entry);
-        }
-        Map<String, Object> proof = new LinkedHashMap<>();
-        proof.put("original_driver", plan.sourceCellName);
-        proof.put("alternative_driver", equivalent.alternativeCell.getName());
-        proof.put("structural_equivalence_proof", structuralProof);
-        proof.put("boundary_input_equivalence", boundaryEquivalence);
-        proof.put("selected_sink_reassignment", sinkRepartition);
-        proof.put("no_state_divergence_proof", "combinational_lut_same_inputs_and_init_v1");
-        return proof;
     }
 
     private static double roundedMetric(double value) {
@@ -4081,314 +3212,6 @@ public final class EditService {
         }
     }
 
-    private static final class EquivalentDriverCandidate {
-        private final Cell alternativeCell;
-        private final Net alternativeNet;
-        private final String driverPin;
-
-        private EquivalentDriverCandidate(Cell alternativeCell, Net alternativeNet, String driverPin) {
-            this.alternativeCell = alternativeCell;
-            this.alternativeNet = alternativeNet;
-            this.driverPin = driverPin;
-        }
-    }
-
-    private static final class DriverLookup {
-        private final Cell driverCell;
-        private final boolean ambiguous;
-
-        private DriverLookup(Cell driverCell, boolean ambiguous) {
-            this.driverCell = driverCell;
-            this.ambiguous = ambiguous;
-        }
-
-        private static DriverLookup supported(Cell driverCell) {
-            return new DriverLookup(driverCell, false);
-        }
-
-        private static DriverLookup boundary() {
-            return new DriverLookup(null, false);
-        }
-
-        private static DriverLookup ambiguous() {
-            return new DriverLookup(null, true);
-        }
-    }
-
-    private static final class ShortConeBuilder {
-        private final Design design;
-        private final Cell rootCell;
-        private final Net rootOutputNet;
-        private final int maxConeCells;
-        private final int maxConeDepth;
-        private final Map<String, Cell> coneCells = new LinkedHashMap<>();
-        private final List<String> topologicalOrder = new ArrayList<>();
-        private final List<ShortConeEdge> internalEdges = new ArrayList<>();
-        private final Map<String, String> boundaryInputNetByPin = new LinkedHashMap<>();
-        private final Set<String> coneNetNames = new LinkedHashSet<>();
-        private final Set<String> visiting = new LinkedHashSet<>();
-        private final Map<String, Integer> depthByCell = new LinkedHashMap<>();
-        private String evidenceError;
-
-        private ShortConeBuilder(
-            Design design,
-            Cell rootCell,
-            Net rootOutputNet,
-            int maxConeCells,
-            int maxConeDepth
-        ) {
-            this.design = design;
-            this.rootCell = rootCell;
-            this.rootOutputNet = rootOutputNet;
-            this.maxConeCells = maxConeCells;
-            this.maxConeDepth = maxConeDepth;
-        }
-
-        private ShortConeModel discover() {
-            if (!isSupportedLutCell(rootCell)) {
-                return ShortConeModel.error(rootCell == null ? "" : rootCell.getName(),
-                    "short-cone root is not a supported LUT");
-            }
-            if (rootOutputNet == null || rootOutputNet.getName() == null) {
-                return ShortConeModel.error(rootCell.getName(),
-                    "short-cone root output net is unavailable");
-            }
-            coneNetNames.add(rootOutputNet.getName());
-            int depth = visit(rootCell);
-            if (evidenceError == null && boundaryInputNetByPin.isEmpty()) {
-                evidenceError = "short-cone boundary input proof is unavailable";
-            }
-            if (evidenceError != null) {
-                return ShortConeModel.error(rootCell.getName(), evidenceError);
-            }
-            return new ShortConeModel(
-                rootCell.getName(),
-                coneCells,
-                topologicalOrder,
-                internalEdges,
-                boundaryInputNetByPin,
-                coneNetNames,
-                depth
-            );
-        }
-
-        private int visit(Cell cell) {
-            if (evidenceError != null) {
-                return 0;
-            }
-            String cellName = cell.getName();
-            Integer knownDepth = depthByCell.get(cellName);
-            if (knownDepth != null) {
-                return knownDepth;
-            }
-            if (visiting.contains(cellName)) {
-                evidenceError = "short-cone contains a combinational cycle at " + cellName;
-                return 0;
-            }
-            visiting.add(cellName);
-            if (!coneCells.containsKey(cellName)) {
-                coneCells.put(cellName, cell);
-                if (coneCells.size() > maxConeCells) {
-                    evidenceError = "short-cone exceeds max_cone_cells";
-                    visiting.remove(cellName);
-                    return 0;
-                }
-            }
-            int maxInputDepth = 0;
-            for (String pinName : connectedLutInputPinNames(design, cell)) {
-                String inputNetName = connectedNetNameStrict(design, cellName, pinName);
-                Net inputNet = inputNetName == null ? null : design.getNet(inputNetName);
-                if (inputNet == null) {
-                    evidenceError = "short-cone input net is unavailable for "
-                        + cellName
-                        + "/"
-                        + pinName;
-                    break;
-                }
-                coneNetNames.add(inputNet.getName());
-                DriverLookup driver = driverForNet(design, inputNet.getName());
-                if (driver.ambiguous) {
-                    evidenceError = "short-cone input net has ambiguous drivers: "
-                        + inputNet.getName();
-                    break;
-                }
-                if (driver.driverCell == null) {
-                    String unsafeBoundaryReason = unsafeShortConeBoundaryNetReason(
-                        inputNet,
-                        cellName + "/" + pinName
-                    );
-                    if (unsafeBoundaryReason != null) {
-                        evidenceError = unsafeBoundaryReason;
-                        break;
-                    }
-                    boundaryInputNetByPin.put(cellName + "/" + pinName, inputNet.getName());
-                    continue;
-                }
-                int upstreamDepth = visit(driver.driverCell);
-                if (evidenceError != null) {
-                    break;
-                }
-                maxInputDepth = Math.max(maxInputDepth, upstreamDepth);
-                String sourcePinName = outputPinNameForCell(driver.driverCell);
-                internalEdges.add(new ShortConeEdge(
-                    driver.driverCell.getName(),
-                    sourcePinName,
-                    inputNet.getName(),
-                    cellName,
-                    pinName
-                ));
-            }
-            visiting.remove(cellName);
-            int depth = maxInputDepth + 1;
-            if (evidenceError == null && depth > maxConeDepth) {
-                evidenceError = "short-cone exceeds max_cone_depth";
-            }
-            depthByCell.put(cellName, depth);
-            if (!topologicalOrder.contains(cellName)) {
-                topologicalOrder.add(cellName);
-            }
-            return depth;
-        }
-    }
-
-    private static final class ShortConeModel {
-        private final String rootCellName;
-        private final Map<String, Cell> cellsByName;
-        private final List<String> topologicalOrder;
-        private final List<ShortConeEdge> internalEdges;
-        private final Map<String, String> boundaryInputNetByPin;
-        private final Set<String> coneNetNames;
-        private final int depth;
-        private final String evidenceError;
-
-        private ShortConeModel(
-            String rootCellName,
-            Map<String, Cell> cellsByName,
-            List<String> topologicalOrder,
-            List<ShortConeEdge> internalEdges,
-            Map<String, String> boundaryInputNetByPin,
-            Set<String> coneNetNames,
-            int depth
-        ) {
-            this.rootCellName = rootCellName;
-            this.cellsByName = new LinkedHashMap<>(cellsByName);
-            this.topologicalOrder = new ArrayList<>(topologicalOrder);
-            this.internalEdges = new ArrayList<>(internalEdges);
-            this.boundaryInputNetByPin = new LinkedHashMap<>(boundaryInputNetByPin);
-            this.coneNetNames = new LinkedHashSet<>(coneNetNames);
-            this.depth = depth;
-            this.evidenceError = null;
-        }
-
-        private ShortConeModel(String rootCellName, String evidenceError) {
-            this.rootCellName = rootCellName;
-            this.cellsByName = Map.of();
-            this.topologicalOrder = List.of();
-            this.internalEdges = List.of();
-            this.boundaryInputNetByPin = Map.of();
-            this.coneNetNames = Set.of();
-            this.depth = 0;
-            this.evidenceError = evidenceError;
-        }
-
-        private static ShortConeModel error(String rootCellName, String evidenceError) {
-            return new ShortConeModel(rootCellName, evidenceError);
-        }
-
-        private int cellCount() {
-            return cellsByName.size();
-        }
-
-        private List<String> cellNames() {
-            return new ArrayList<>(cellsByName.keySet());
-        }
-
-        private List<Cell> topologicalCells() {
-            List<Cell> cells = new ArrayList<>();
-            for (String cellName : topologicalOrder) {
-                Cell cell = cellsByName.get(cellName);
-                if (cell != null) {
-                    cells.add(cell);
-                }
-            }
-            return cells;
-        }
-
-        private List<String> topologicalCellNames() {
-            return new ArrayList<>(topologicalOrder);
-        }
-
-        private int topologicalIndex(String cellName) {
-            int index = topologicalOrder.indexOf(cellName);
-            return index < 0 ? 0 : index;
-        }
-
-        private List<String> coneNetNames() {
-            return new ArrayList<>(coneNetNames);
-        }
-
-        private List<Map<String, Object>> internalConnectivity() {
-            List<Map<String, Object>> connectivity = new ArrayList<>();
-            for (ShortConeEdge edge : internalEdges) {
-                connectivity.add(edge.toMap());
-            }
-            return connectivity;
-        }
-
-        private Map<String, List<ShortConeEdge>> edgesByNet() {
-            Map<String, List<ShortConeEdge>> edges = new LinkedHashMap<>();
-            for (ShortConeEdge edge : internalEdges) {
-                edges.computeIfAbsent(edge.netName, ignored -> new ArrayList<>()).add(edge);
-            }
-            return edges;
-        }
-
-        private Map<String, Object> selectedObjectExtras() {
-            Map<String, Object> extras = new LinkedHashMap<>();
-            extras.put("cone_root", rootCellName);
-            extras.put("cone_cell_count", cellCount());
-            extras.put("cone_depth", depth);
-            extras.put("cone_cells", cellNames());
-            extras.put("cone_nets", coneNetNames());
-            extras.put("cone_boundary_inputs", new ArrayList<>(boundaryInputNetByPin.keySet()));
-            extras.put("cone_boundary_input_nets", boundaryInputNetByPin);
-            extras.put("cone_internal_connectivity", internalConnectivity());
-            return extras;
-        }
-    }
-
-    private static final class ShortConeEdge {
-        private final String sourceCellName;
-        private final String sourcePinName;
-        private final String netName;
-        private final String sinkCellName;
-        private final String sinkPinName;
-
-        private ShortConeEdge(
-            String sourceCellName,
-            String sourcePinName,
-            String netName,
-            String sinkCellName,
-            String sinkPinName
-        ) {
-            this.sourceCellName = sourceCellName;
-            this.sourcePinName = sourcePinName;
-            this.netName = netName;
-            this.sinkCellName = sinkCellName;
-            this.sinkPinName = sinkPinName;
-        }
-
-        private Map<String, Object> toMap() {
-            Map<String, Object> value = new LinkedHashMap<>();
-            value.put("source_cell", sourceCellName);
-            value.put("source_pin", sourceCellName + "/" + sourcePinName);
-            value.put("net", netName);
-            value.put("sink_cell", sinkCellName);
-            value.put("sink_pin", sinkCellName + "/" + sinkPinName);
-            return value;
-        }
-    }
-
     private static final class ReplicationChangeSet {
         private final Design design;
         private final String replicationType;
@@ -4474,6 +3297,29 @@ public final class EditService {
                 Map.of(),
                 sourceToReplicaForReplicationType(plan.replicationType),
                 evidenceError
+            );
+        }
+
+        private static ReplicationChangeSet fromTacticResult(TacticMutationResult result) {
+            return new ReplicationChangeSet(
+                result.design,
+                result.replicationType,
+                result.workerMethod,
+                result.sourceNetName,
+                result.sourcePrimitiveType,
+                result.sourcePhysicalDriverPin,
+                result.sourceIsBroadControl,
+                result.changedCells,
+                result.replicaCells,
+                result.replicaNets,
+                result.changedNets,
+                result.originalSinks,
+                result.sinkPartition,
+                result.sinkRepartition,
+                result.preservedBoundaryPins,
+                result.variantProof,
+                result.sourceToReplica,
+                result.evidenceError
             );
         }
 

@@ -1063,3 +1063,72 @@ Cleanup:
 Next extraction seam:
 
 - Move the remaining clustered-replication dispatch/apply ownership into a `ClusteredReplicationService` only after this FF tactic seam is committed and stable.
+
+## Seam 10 Update - Non-FF Clustered Replication Tactic Extraction
+
+Date: 2026-05-12.
+
+Scope completed:
+
+- Created `java/rw_worker/src/main/java/com/fpl26/rw/edit/lut/LutCellReplication.java`.
+- Created `java/rw_worker/src/main/java/com/fpl26/rw/edit/equivalent/EquivalentDriverRewire.java`.
+- Created `java/rw_worker/src/main/java/com/fpl26/rw/edit/shortcone/ShortConeReplication.java`.
+- Created `java/rw_worker/src/main/java/com/fpl26/rw/edit/shortcone/ShortConeBuilder.java`.
+- Created `java/rw_worker/src/main/java/com/fpl26/rw/edit/shortcone/ShortConeModel.java`.
+- Created `java/rw_worker/src/main/java/com/fpl26/rw/edit/shortcone/ShortConeEdge.java` as the short-cone edge carrier split from the monolith.
+- Moved LUT-cell replication helpers out of `EditService.java`, including LUT support checks, INIT/input-pin evidence, clone proof, placement-target delegation, and the LUT mutation body.
+- Moved equivalent-driver rewire helpers out of `EditService.java`, including equivalent-driver discovery, candidate resolution, structural proof, boundary-pin proof, alternative-net safety wrapping through `NetSafety`, and the mutation body.
+- Moved short-cone replication helpers out of `EditService.java`, including cone discovery, topological model/edge carriers, clone/property proof, boundary safety wrapping through `NetSafety`, and the mutation body.
+- Added `ReplicationModels.TacticMutationResult` as a shared non-FF tactic return carrier. `EditService.ReplicationChangeSet` remains service-owned and wraps this carrier through `ReplicationChangeSet.fromTacticResult(...)`.
+- Kept small compatibility wrappers in `EditService.java` for existing package-private safety tests:
+  - `equivalentAlternativeNetSafetyErrorFromFacts(...)`
+  - `unsafeShortConeBoundaryNetReasonFromFacts(...)`
+
+Intentionally left in `EditService.java`:
+
+- Generic clustered-replication dispatch and apply orchestration.
+- Private `ReplicationApplyPlan` and `ReplicationChangeSet` ownership until the service-dispatch extraction seam.
+- Certificate construction calls and shared promotion/evidence wiring.
+- FF-specific tactic handling and fallback `FanOutOptimization` apply handling.
+- `sourcePhysicalDriverPin(...)` and generic output-pin helpers still used by shared service-owned change-set logic.
+
+Behavior intent:
+
+- Pure movement plus access/import adaptation only.
+- No LUT/equivalent/short-cone tactic redesign.
+- No FF-specific assumptions imported into non-FF tactic modules.
+- Existing evidence keys, certificate shape, and mutation semantics are intended to remain stable.
+
+Verification:
+
+```powershell
+.\gradlew -p java\rw_worker compileJava
+```
+
+Result: failed locally because this checkout still has no repo-root `gradlew`.
+
+```powershell
+python -c "from pathlib import Path; from tests.integration.test_rw_worker_lifecycle import compile_worker; p=Path('tests/integration/work/editservice_non_ff_tactics_extract/classes'); p.mkdir(parents=True, exist_ok=True); compile_worker(p); print('javac_compile_ok', p.resolve())"
+```
+
+Result: pass. The worker sources compile through the existing integration `javac` path with the installed RapidWright standalone jar.
+
+Requested Python command:
+
+```powershell
+python -m pytest tests/unit/test_clustered_replication.py tests/unit/test_recipe_certificates.py -q
+```
+
+Result: failed immediately because `tests/unit/test_recipe_certificates.py` does not exist in this checkout.
+
+Equivalent existing certificate test command:
+
+```powershell
+python -m pytest tests/unit/test_clustered_replication.py tests/unit/test_replication_certificates.py -q
+```
+
+Result: pass, `61 passed, 37 subtests passed`.
+
+Next extraction seam:
+
+- Move remaining clustered-replication dispatch/apply ownership into `ClusteredReplicationService` and route-localization ownership into `RouteLocalizationService`.

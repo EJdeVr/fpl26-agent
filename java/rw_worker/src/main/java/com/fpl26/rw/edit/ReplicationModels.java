@@ -253,6 +253,96 @@ public final class ReplicationModels {
         }
     }
 
+    public static final class TacticMutationResult {
+        public final Design design;
+        public final String replicationType;
+        public final String workerMethod;
+        public final String sourceNetName;
+        public final String sourcePrimitiveType;
+        public final String sourcePhysicalDriverPin;
+        public final boolean sourceIsBroadControl;
+        public final List<String> changedCells;
+        public final List<String> replicaCells;
+        public final List<String> replicaNets;
+        public final List<String> changedNets;
+        public final List<Map<String, Object>> originalSinks;
+        public final List<Map<String, Object>> sinkPartition;
+        public final Map<String, List<String>> sinkRepartition;
+        public final List<Map<String, Object>> preservedBoundaryPins;
+        public final Map<String, Object> variantProof;
+        public final String sourceToReplica;
+        public final String evidenceError;
+
+        public TacticMutationResult(
+            Design design,
+            String replicationType,
+            String workerMethod,
+            String sourceNetName,
+            String sourcePrimitiveType,
+            String sourcePhysicalDriverPin,
+            boolean sourceIsBroadControl,
+            List<String> changedCells,
+            List<String> replicaCells,
+            List<String> replicaNets,
+            List<String> changedNets,
+            List<Map<String, Object>> originalSinks,
+            List<Map<String, Object>> sinkPartition,
+            Map<String, List<String>> sinkRepartition,
+            List<Map<String, Object>> preservedBoundaryPins,
+            Map<String, Object> variantProof,
+            String sourceToReplica,
+            String evidenceError
+        ) {
+            this.design = design;
+            this.replicationType = replicationType;
+            this.workerMethod = workerMethod;
+            this.sourceNetName = sourceNetName;
+            this.sourcePrimitiveType = sourcePrimitiveType;
+            this.sourcePhysicalDriverPin = sourcePhysicalDriverPin;
+            this.sourceIsBroadControl = sourceIsBroadControl;
+            this.changedCells = List.copyOf(changedCells);
+            this.replicaCells = List.copyOf(replicaCells);
+            this.replicaNets = List.copyOf(replicaNets);
+            this.changedNets = List.copyOf(changedNets);
+            this.originalSinks = copyMapList(originalSinks);
+            this.sinkPartition = copyMapList(sinkPartition);
+            this.sinkRepartition = copyStringListMap(sinkRepartition);
+            this.preservedBoundaryPins = copyMapList(preservedBoundaryPins);
+            this.variantProof = new LinkedHashMap<>(variantProof);
+            this.sourceToReplica = sourceToReplica;
+            this.evidenceError = evidenceError;
+        }
+
+        public static TacticMutationResult incompleteEvidence(
+            Design design,
+            String replicationType,
+            String sourceNetName,
+            boolean sourceIsBroadControl,
+            String evidenceError
+        ) {
+            return new TacticMutationResult(
+                design,
+                replicationType,
+                ReplicationContracts.workerMethodForReplicationType(replicationType),
+                sourceNetName,
+                null,
+                null,
+                sourceIsBroadControl,
+                List.of(),
+                List.of(),
+                List.of(),
+                List.of(sourceNetName),
+                List.of(),
+                List.of(),
+                Map.of(),
+                List.of(),
+                Map.of(),
+                ReplicationContracts.sourceToReplicaForReplicationType(replicationType),
+                evidenceError
+            );
+        }
+    }
+
     public static final class RwRouteRepairEvidence {
         public final String status;
         public final String method;
@@ -668,6 +758,21 @@ public final class ReplicationModels {
         for (Map<String, Object> value : values) {
             if (value != null) {
                 copy.add(new LinkedHashMap<>(value));
+            }
+        }
+        return copy;
+    }
+
+    private static Map<String, List<String>> copyStringListMap(
+        Map<String, List<String>> values
+    ) {
+        Map<String, List<String>> copy = new LinkedHashMap<>();
+        if (values == null) {
+            return copy;
+        }
+        for (Map.Entry<String, List<String>> entry : values.entrySet()) {
+            if (entry.getKey() != null && entry.getValue() != null) {
+                copy.put(entry.getKey(), List.copyOf(entry.getValue()));
             }
         }
         return copy;
