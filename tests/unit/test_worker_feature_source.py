@@ -580,7 +580,13 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn('"sink_cluster_lut_placement_v1"', planner_source)
         self.assertIn('"lut_sink_partition_strategy"', planner_source)
         self.assertIn('"lut_placement_strategy"', planner_source)
-        self.assertIn("sourceCell,\n                                target", planner_source)
+        self.assertIn(
+            "lutBoundaryEvidence(\n"
+            "                                    design,\n"
+            "                                    sourceCell,\n"
+            "                                    target",
+            planner_source,
+        )
         self.assertIn('"lut_pre_apply_admission"', planner_source)
         self.assertIn('"rich_lut_certificate_required"', planner_source)
         self.assertIn("connectedLutInputPinNames", boundary_source)
@@ -612,6 +618,41 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("usedPlacements.add(chosen.placementKey())", placement_source)
         self.assertIn("actionParams.onlyUseEmptySites", planner_source)
         self.assertIn("targets.stream().map(PlacementTarget::toMap)", planner_source)
+
+    def test_lut_replication_uses_ranked_candidate_search(self) -> None:
+        planner_source = java_source("edit", "ClusteredReplicationService.java")
+        lut_planner_source = java_source("edit", "lut", "LutCellReplicationPlanner.java")
+        lut_scoring_source = java_source("edit", "lut", "LutReplicationScoring.java")
+
+        self.assertIn("List<LutReplicationPlanCandidate> lutCandidates", planner_source)
+        self.assertIn("lutCandidates.add(new LutReplicationPlanCandidate", planner_source)
+        self.assertIn("LutCellReplicationPlanner.selectPlanJson", planner_source)
+        self.assertIn("scoreLutReplicationCandidate", planner_source)
+        self.assertIn("score.rejectionReason", planner_source)
+        self.assertIn("continue;", planner_source)
+        self.assertIn("public static final class LutReplicationPlanCandidate", lut_planner_source)
+        self.assertIn("public static String selectPlanJson", lut_planner_source)
+        self.assertIn("suppressedScopes.contains(scopeDigest)", lut_planner_source)
+        self.assertIn("lut_candidate_rank", lut_planner_source)
+        self.assertIn("lut_candidate_score_components", lut_planner_source)
+        self.assertIn("ranked_lut_candidate_search_v1", lut_planner_source)
+        for component in (
+            "output_fanout_reduction",
+            "output_route_span_reduction",
+            "critical_sink_moved_to_replica",
+            "critical_sink_driver_distance_reduction",
+            "moved_sink_fraction",
+            "cluster_separability",
+            "placement_target_quality",
+            "total_lut_input_boundary_cost",
+            "control_like_input_sink_risk",
+            "replica_count_overhead",
+            "small_moved_group_penalty",
+        ):
+            self.assertIn(component, lut_scoring_source)
+        self.assertIn("lut_input_boundary_control_like", lut_scoring_source)
+        self.assertIn("lut_input_boundary_unresolved", lut_scoring_source)
+        self.assertIn("rich_lut_certificate_required", planner_source)
 
     def test_short_cone_clone_records_bounded_cone_proof(self) -> None:
         edit_source = java_worker_sources()

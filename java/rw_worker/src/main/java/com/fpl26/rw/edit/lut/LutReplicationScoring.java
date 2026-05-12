@@ -1,0 +1,383 @@
+package com.fpl26.rw.edit.lut;
+
+import com.fpl26.rw.edit.PlacementSearch.SiteCentroid;
+import com.fpl26.rw.edit.PlacementSearch.SitePoint;
+import com.fpl26.rw.edit.ReplicationModels.PlacementTarget;
+import com.fpl26.rw.edit.ReplicationModels.RecoveredSinkSet;
+import com.fpl26.rw.edit.ReplicationModels.ReplicationActionParams;
+import com.fpl26.rw.edit.SinkPartitioning.SinkPartitionPlan;
+import com.xilinx.rapidwright.design.Cell;
+import com.xilinx.rapidwright.design.Design;
+import com.xilinx.rapidwright.design.Net;
+
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+import static com.fpl26.rw.edit.PlacementSearch.centroidPoint;
+import static com.fpl26.rw.edit.PlacementSearch.dominantClockRegion;
+import static com.fpl26.rw.edit.PlacementSearch.meanDistance;
+import static com.fpl26.rw.edit.PlacementSearch.placementTargetMaps;
+import static com.fpl26.rw.edit.PlacementSearch.sinkBoundingSpan;
+import static com.fpl26.rw.edit.PlacementSearch.targetClockRegion;
+import static com.fpl26.rw.edit.PlacementSearch.totalDistance;
+
+public final class LutReplicationScoring {
+    private LutReplicationScoring() {
+    }
+
+    public static LutCandidateScore scoreLutReplicationCandidate(
+        Design design,
+        Cell sourceCell,
+        Net sourceNet,
+        ReplicationActionParams actionParams,
+        RecoveredSinkSet recovered,
+        SinkPartitionPlan partition,
+        List<PlacementTarget> targets,
+        List<Map<String, Object>> boundaryEvidenceByReplica
+    ) {
+        SitePoint sourcePoint = SitePoint.fromCell(sourceCell);
+        List<SitePoint> targetPoints = new ArrayList<>();
+        for (PlacementTarget target : targets) {
+            targetPoints.add(SitePoint.fromTarget(design, target));
+        }
+        SiteCentroid originalCentroid = centroidPoint(
+            partition.originalGroupPins,
+            recovered.sinkSiteEvidence
+        );
+        SiteCentroid replicaCentroid = centroidPoint(
+            partition.replicaGroupPins,
+            recovered.sinkSiteEvidence
+        );
+        double span = Math.max(1.0, sinkBoundingSpan(recovered.sinkSiteEvidence.values()));
+        double outputRouteReduction = predictedOutputRouteReduction(
+            sourcePoint,
+            targetPoints,
+            partition,
+            recovered
+        );
+        double criticalSinkBenefit = predictedCriticalSinkBenefit(
+            sourcePoint,
+            targetPoints,
+            partition,
+            recovered
+        );
+        boolean criticalSinkMoved = partition.criticalSinkMovedToReplica();
+        int totalSinks = Math.max(1, recovered.logicalPins.size());
+        double movedSinkFraction = partition.replicaGroupPins.size() / (double) totalSinks;
+        double clusterSeparability = originalCentroid.hasValue() && replicaCentroid.hasValue()
+            ? bounded(originalCentroid.distanceTo(replicaCentroid) / span)
+            : 0.0;
+        double placementQuality = placementTargetQuality(
+            design,
+            targets,
+            partition,
+            recovered,
+            span
+        );
+        BoundarySummary boundarySummary = boundarySummary(boundaryEvidenceByReplica);
+        double boundaryCost = bounded(
+            boundarySummary.totalRouteCost
+                / Math.max(1.0, boundarySummary.boundaryInputEvidenceCount)
+        );
+        double controlRisk = bounded(
+            (boundarySummary.controlLikeInputCount + boundarySummary.unsafeRepairInputCount)
+                / (double) Math.max(1, boundarySummary.boundaryInputEvidenceCount)
+        );
+        double replicaOverhead = bounded(
+            targets.size() / (double) Math.max(1, actionParams.maxSinkGroups)
+        );
+        double smallMovedGroupPenalty = bounded(
+            targets.isEmpty()
+                ? 1.0
+                : Math.max(0.0, targets.size() * 2.0 - partition.replicaGroupPins.size())
+                    / (double) Math.max(1, targets.size() * 2)
+        );
+        double outputFanoutReduction = bounded(
+            partition.replicaGroupPins.size()
+                / (double) Math.max(1, Math.max(sourceNet.getFanOut(), recovered.logicalPins.size()))
+        );
+        double score = bounded(
+            0.22 * outputFanoutReduction
+                + 0.22 * outputRouteReduction
+                + 0.18 * criticalSinkBenefit
+                + 0.12 * movedSinkFraction
+                + 0.10 * clusterSeparability
+                + 0.10 * placementQuality
+                - 0.12 * boundaryCost
+                - 0.12 * controlRisk
+                - 0.08 * replicaOverhead
+                - 0.08 * smallMovedGroupPenalty
+        );
+        Map<String, Object> components = new LinkedHashMap<>();
+        components.put("planner_score", roundedScore(score));
+        components.put("output_fanout_reduction", roundedScore(outputFanoutReduction));
+        components.put("output_route_span_reduction", roundedScore(outputRouteReduction));
+        components.put("critical_sink_moved_to_replica", criticalSinkMoved);
+        components.put("critical_sink_replica_index", partition.criticalSinkReplicaIndex());
+        components.put(
+            "critical_sink_replica_group_sink_count",
+            partition.criticalSinkReplicaGroupSize()
+        );
+        components.put(
+            "critical_sink_driver_distance_reduction",
+            roundedScore(criticalSinkBenefit)
+        );
+        components.put("moved_sink_fraction", roundedScore(movedSinkFraction));
+        components.put("cluster_separability", roundedScore(clusterSeparability));
+        components.put("placement_target_quality", roundedScore(placementQuality));
+        components.put("total_lut_input_boundary_cost", roundedScore(boundaryCost));
+        components.put("raw_total_lut_input_boundary_route_cost",
+            roundedMetric(boundarySummary.totalRouteCost));
+        components.put("control_like_input_sink_risk", roundedScore(controlRisk));
+        components.put("replica_count_overhead", roundedScore(replicaOverhead));
+        components.put("small_moved_group_penalty", roundedScore(smallMovedGroupPenalty));
+        components.put("source_fanout", sourceNet.getFanOut());
+        components.put("logical_sink_count", recovered.logicalPins.size());
+        components.put("original_group_sink_count", partition.originalGroupPins.size());
+        components.put("replica_group_sink_count", partition.replicaGroupPins.size());
+        components.put("selected_replica_count", targets.size());
+        components.put("boundary_input_evidence_count", boundarySummary.boundaryInputEvidenceCount);
+        components.put("boundary_unresolved_input_count", boundarySummary.unresolvedInputCount);
+        components.put("boundary_control_like_input_count", boundarySummary.controlLikeInputCount);
+        components.put("boundary_site_local_or_unrouted_input_count",
+            boundarySummary.siteLocalOrUnroutedInputCount);
+        components.put("boundary_unsafe_repair_input_count", boundarySummary.unsafeRepairInputCount);
+        components.put("critical_sink_pin", partition.criticalSinkPin);
+        components.put(
+            "replica_sink_clock_region",
+            dominantClockRegion(partition.replicaGroupPins, recovered.sinkSiteEvidence)
+        );
+        if (!targets.isEmpty()) {
+            components.put("target_site", targets.get(0).site);
+            components.put("target_bel", targets.get(0).bel);
+            components.put("target_clock_region", targetClockRegion(design, targets.get(0)));
+        }
+        components.put("placement_targets", placementTargetMaps(targets));
+        components.put("grouped_sink_proof_count", recovered.groupedSinkProofs.size());
+        String rejectionReason = rejectionReason(partition, targets, boundarySummary);
+        String rejectionMessage = rejectionMessage(rejectionReason);
+        components.put(
+            "lut_planner_decision",
+            rejectionReason.isEmpty() ? "ranked_lut_clone_candidate" : rejectionReason
+        );
+        components.put(
+            "pre_apply_admission_status",
+            rejectionReason.isEmpty() ? "ranked_candidate" : "rejected"
+        );
+        return new LutCandidateScore(
+            score,
+            components,
+            rejectionReason,
+            rejectionMessage
+        );
+    }
+
+    private static String rejectionReason(
+        SinkPartitionPlan partition,
+        List<PlacementTarget> targets,
+        BoundarySummary boundarySummary
+    ) {
+        if (partition.replicaGroupPins.isEmpty()) {
+            return "lut_candidate_no_moved_sinks";
+        }
+        if (targets.isEmpty() || targets.size() != partition.replicaGroupPinSets.size()) {
+            return "lut_placement_target_unavailable";
+        }
+        if (boundarySummary.controlLikeInputCount > 0) {
+            return "lut_input_boundary_control_like";
+        }
+        if (boundarySummary.unresolvedInputCount > 0) {
+            return "lut_input_boundary_unresolved";
+        }
+        if (boundarySummary.unsafeRepairInputCount > 0) {
+            return "lut_input_boundary_unsafe_for_repair";
+        }
+        return "";
+    }
+
+    private static String rejectionMessage(String rejectionReason) {
+        return switch (rejectionReason) {
+            case "lut_candidate_no_moved_sinks" ->
+                "LUT candidate partition does not move any logical sinks";
+            case "lut_placement_target_unavailable" ->
+                "LUT candidate has no complete legal site/BEL placement target set";
+            case "lut_input_boundary_control_like" ->
+                "LUT candidate input boundary includes control-like nets";
+            case "lut_input_boundary_unresolved" ->
+                "LUT candidate input boundary has unresolved net evidence";
+            case "lut_input_boundary_unsafe_for_repair" ->
+                "LUT candidate input boundary includes nets unsafe for targeted repair";
+            default -> "";
+        };
+    }
+
+    private static double predictedOutputRouteReduction(
+        SitePoint sourcePoint,
+        List<SitePoint> targetPoints,
+        SinkPartitionPlan partition,
+        RecoveredSinkSet recovered
+    ) {
+        if (targetPoints.isEmpty()) {
+            return 0.0;
+        }
+        double before = totalDistance(sourcePoint, partition.originalSinkPins, recovered.sinkSiteEvidence);
+        if (before <= 0.0) {
+            return 0.0;
+        }
+        double after = totalDistance(sourcePoint, partition.originalGroupPins, recovered.sinkSiteEvidence);
+        for (int index = 0; index < partition.replicaGroupPinSets.size(); index++) {
+            SitePoint target = index < targetPoints.size() ? targetPoints.get(index) : SitePoint.empty();
+            after += totalDistance(target, partition.replicaGroupPinSets.get(index), recovered.sinkSiteEvidence);
+        }
+        return bounded((before - after) / before);
+    }
+
+    private static double predictedCriticalSinkBenefit(
+        SitePoint sourcePoint,
+        List<SitePoint> targetPoints,
+        SinkPartitionPlan partition,
+        RecoveredSinkSet recovered
+    ) {
+        int replicaIndex = partition.criticalSinkReplicaIndex();
+        if (replicaIndex < 0 || replicaIndex >= targetPoints.size()) {
+            return 0.0;
+        }
+        SitePoint criticalSinkPoint = SitePoint.fromEvidence(
+            recovered.sinkSiteEvidence.get(partition.criticalSinkPin)
+        );
+        if (!criticalSinkPoint.hasValue()) {
+            return 0.0;
+        }
+        double before = sourcePoint.distanceTo(criticalSinkPoint);
+        if (before <= 0.0) {
+            return 0.0;
+        }
+        double after = targetPoints.get(replicaIndex).distanceTo(criticalSinkPoint);
+        return bounded((before - after) / before);
+    }
+
+    private static double placementTargetQuality(
+        Design design,
+        List<PlacementTarget> targets,
+        SinkPartitionPlan partition,
+        RecoveredSinkSet recovered,
+        double span
+    ) {
+        if (targets.isEmpty()) {
+            return 0.0;
+        }
+        double quality = 0.0;
+        int count = 0;
+        for (int index = 0; index < targets.size(); index++) {
+            List<String> pins = index < partition.replicaGroupPinSets.size()
+                ? partition.replicaGroupPinSets.get(index)
+                : List.of();
+            SitePoint targetPoint = SitePoint.fromTarget(design, targets.get(index));
+            double meanDistance = meanDistance(targetPoint, pins, recovered.sinkSiteEvidence);
+            quality += 1.0 - bounded(meanDistance / Math.max(1.0, span));
+            count++;
+        }
+        return count == 0 ? 0.0 : bounded(quality / (double) count);
+    }
+
+    private static BoundarySummary boundarySummary(
+        List<Map<String, Object>> boundaryEvidenceByReplica
+    ) {
+        BoundarySummary summary = new BoundarySummary();
+        if (boundaryEvidenceByReplica == null) {
+            return summary;
+        }
+        for (Map<String, Object> replicaEvidence : boundaryEvidenceByReplica) {
+            summary.boundaryInputEvidenceCount += intValue(
+                replicaEvidence.get("boundary_input_count")
+            );
+            summary.unresolvedInputCount += intValue(
+                replicaEvidence.get("unresolved_input_count")
+            );
+            summary.controlLikeInputCount += intValue(
+                replicaEvidence.get("control_like_input_count")
+            );
+            summary.siteLocalOrUnroutedInputCount += intValue(
+                replicaEvidence.get("site_local_or_unrouted_input_count")
+            );
+            summary.unsafeRepairInputCount += intValue(
+                replicaEvidence.get("unsafe_repair_input_count")
+            );
+            Object boundaryEvidence = replicaEvidence.get("boundary_input_net_evidence");
+            if (boundaryEvidence instanceof List<?> entries) {
+                for (Object entry : entries) {
+                    if (entry instanceof Map<?, ?> map) {
+                        summary.totalRouteCost += doubleValue(map.get("route_cost"));
+                    }
+                }
+            }
+        }
+        return summary;
+    }
+
+    private static int intValue(Object value) {
+        if (value instanceof Number number) {
+            return number.intValue();
+        }
+        return 0;
+    }
+
+    private static double doubleValue(Object value) {
+        if (value instanceof Number number) {
+            return number.doubleValue();
+        }
+        return 0.0;
+    }
+
+    private static double bounded(double value) {
+        if (!Double.isFinite(value)) {
+            return 0.0;
+        }
+        return Math.max(0.0, Math.min(1.0, value));
+    }
+
+    private static double roundedScore(double value) {
+        return Math.round(bounded(value) * 1000000.0) / 1000000.0;
+    }
+
+    private static double roundedMetric(double value) {
+        if (!Double.isFinite(value)) {
+            return 0.0;
+        }
+        return Math.round(Math.max(0.0, value) * 1000000.0) / 1000000.0;
+    }
+
+    private static final class BoundarySummary {
+        private int boundaryInputEvidenceCount = 0;
+        private int unresolvedInputCount = 0;
+        private int controlLikeInputCount = 0;
+        private int siteLocalOrUnroutedInputCount = 0;
+        private int unsafeRepairInputCount = 0;
+        private double totalRouteCost = 0.0;
+    }
+
+    public static final class LutCandidateScore {
+        public final double score;
+        public final Map<String, Object> components;
+        public final String rejectionReason;
+        public final String rejectionMessage;
+
+        private LutCandidateScore(
+            double score,
+            Map<String, Object> components,
+            String rejectionReason,
+            String rejectionMessage
+        ) {
+            this.score = roundedScore(score);
+            this.components = new LinkedHashMap<>(components);
+            this.rejectionReason = rejectionReason == null ? "" : rejectionReason;
+            this.rejectionMessage = rejectionMessage == null ? "" : rejectionMessage;
+        }
+
+        public boolean accepted() {
+            return rejectionReason.isEmpty();
+        }
+    }
+}
