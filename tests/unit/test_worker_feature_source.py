@@ -869,7 +869,7 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("large_fanout_cluster_partition_found_count", summary_source)
 
     def test_ff_driver_fanout_uses_split_count_and_partial_router_repair(self) -> None:
-        edit_source = (
+        cluster_source = (
             REPO_ROOT
             / "java"
             / "rw_worker"
@@ -879,17 +879,45 @@ class WorkerFeatureSourceTests(unittest.TestCase):
             / "com"
             / "fpl26"
             / "rw"
-            / "EditService.java"
+            / "edit"
+            / "ClusteredReplicationService.java"
+        ).read_text(encoding="utf-8")
+        ff_source = (
+            REPO_ROOT
+            / "java"
+            / "rw_worker"
+            / "src"
+            / "main"
+            / "java"
+            / "com"
+            / "fpl26"
+            / "rw"
+            / "edit"
+            / "ff"
+            / "FfDriverFanoutReplication.java"
+        ).read_text(encoding="utf-8")
+        route_repair_file_source = (
+            REPO_ROOT
+            / "java"
+            / "rw_worker"
+            / "src"
+            / "main"
+            / "java"
+            / "com"
+            / "fpl26"
+            / "rw"
+            / "edit"
+            / "RouteRepair.java"
         ).read_text(encoding="utf-8")
 
-        apply_source = function_body(edit_source, "public String clusteredReplicationApply")
+        apply_source = function_body(cluster_source, "public String apply")
         precondition_source = function_body(
-            edit_source,
-            "private static String ffDriverFanoutPlanPreconditionError",
+            ff_source,
+            "public static String ffDriverFanoutPlanPreconditionError",
         )
         route_repair_source = function_body(
-            edit_source,
-            "private static RwRouteRepairEvidence repairFanoutUnroutedPinsWithRwRoute",
+            route_repair_file_source,
+            "public static RwRouteRepairEvidence repairUnroutedPinsWithRwRoute",
         )
 
         self.assertIn("Math.max(2, plan.selectedReplicaCount + 1)", apply_source)
@@ -907,7 +935,9 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("rapidwright_route_repair", apply_source)
         self.assertIn("PartialRouter.preprocess(design)", route_repair_source)
         self.assertIn("PartialRouter.getUnroutedPins(design)", route_repair_source)
+        self.assertIn("PartialRouter.routeDesignPartialTimingDriven", route_repair_source)
         self.assertIn("PartialRouter.routeDesignPartialNonTimingDriven", route_repair_source)
+        self.assertIn("RwRouteRepairMode.TIMING_DRIVEN", route_repair_file_source)
         self.assertIn("MIN_FF_DRIVER_FANOUT_FOR_REPLICATION", precondition_source)
         self.assertIn("unsupportedReplicationPrimitiveReason(plan, sourceCell)", apply_source)
         self.assertIn("unsafeReplicationSourceNet(sourceNet)", apply_source)

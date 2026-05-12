@@ -12,30 +12,60 @@ import java.util.List;
 import java.util.Set;
 
 public final class RouteRepair {
+    public enum RwRouteRepairMode {
+        TIMING_DRIVEN("partial_router_timing_driven_v1", true),
+        NON_TIMING_DRIVEN("partial_router_non_timing_driven_v1", false);
+
+        private final String evidenceMethod;
+        private final boolean timingDriven;
+
+        RwRouteRepairMode(String evidenceMethod, boolean timingDriven) {
+            this.evidenceMethod = evidenceMethod;
+            this.timingDriven = timingDriven;
+        }
+    }
+
     private RouteRepair() {
     }
 
     public static RwRouteRepairEvidence repairFanoutUnroutedPinsWithRwRoute(Design design) {
+        return repairUnroutedPinsWithRwRoute(design, RwRouteRepairMode.TIMING_DRIVEN);
+    }
+
+    public static RwRouteRepairEvidence repairUnroutedPinsWithRwRoute(
+        Design design,
+        RwRouteRepairMode mode
+    ) {
+        RwRouteRepairMode selectedMode = mode == null
+            ? RwRouteRepairMode.TIMING_DRIVEN
+            : mode;
+        boolean softPreserve = false;
         try {
             PartialRouter.preprocess(design);
             List<SitePinInst> beforePins = PartialRouter.getUnroutedPins(design);
             if (beforePins.isEmpty()) {
-                return RwRouteRepairEvidence.ok("partial_router_unrouted_pins_v1", List.of(), List.of());
+                return RwRouteRepairEvidence.ok(
+                    selectedMode.evidenceMethod,
+                    selectedMode.timingDriven,
+                    softPreserve,
+                    List.of(),
+                    List.of()
+                );
             }
-            Design routedDesign = PartialRouter.routeDesignPartialNonTimingDriven(
-                design,
-                beforePins,
-                false
-            );
+            Design routedDesign = selectedMode.timingDriven
+                ? PartialRouter.routeDesignPartialTimingDriven(design, beforePins, softPreserve)
+                : PartialRouter.routeDesignPartialNonTimingDriven(design, beforePins, softPreserve);
             List<SitePinInst> afterPins = PartialRouter.getUnroutedPins(routedDesign);
             return RwRouteRepairEvidence.ok(
-                "partial_router_unrouted_pins_v1",
+                selectedMode.evidenceMethod,
+                selectedMode.timingDriven,
+                softPreserve,
                 sitePinEvidenceNames(beforePins),
                 sitePinEvidenceNames(afterPins)
             );
         } catch (RuntimeException exc) {
             throw new IllegalStateException(
-                "RapidWright partial route repair failed after FF fanout split: "
+                "RapidWright partial route repair failed after clustered replication edit: "
                     + exc.getMessage(),
                 exc
             );

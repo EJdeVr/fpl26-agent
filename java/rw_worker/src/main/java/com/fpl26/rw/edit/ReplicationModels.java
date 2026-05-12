@@ -346,23 +346,29 @@ public final class ReplicationModels {
     public static final class RwRouteRepairEvidence {
         public final String status;
         public final String method;
+        public final boolean timingDriven;
+        public final boolean softPreserve;
         public final List<String> beforePins;
         public final List<String> afterPins;
 
         private RwRouteRepairEvidence(
             String status,
             String method,
+            boolean timingDriven,
+            boolean softPreserve,
             List<String> beforePins,
             List<String> afterPins
         ) {
             this.status = status;
             this.method = method;
+            this.timingDriven = timingDriven;
+            this.softPreserve = softPreserve;
             this.beforePins = beforePins;
             this.afterPins = afterPins;
         }
 
         public static RwRouteRepairEvidence notRun() {
-            return new RwRouteRepairEvidence("not_run", "none", List.of(), List.of());
+            return new RwRouteRepairEvidence("not_run", "none", false, false, List.of(), List.of());
         }
 
         public static RwRouteRepairEvidence ok(
@@ -370,13 +376,32 @@ public final class ReplicationModels {
             List<String> beforePins,
             List<String> afterPins
         ) {
-            return new RwRouteRepairEvidence("ok", method, beforePins, afterPins);
+            return ok(method, false, false, beforePins, afterPins);
+        }
+
+        public static RwRouteRepairEvidence ok(
+            String method,
+            boolean timingDriven,
+            boolean softPreserve,
+            List<String> beforePins,
+            List<String> afterPins
+        ) {
+            return new RwRouteRepairEvidence(
+                "ok",
+                method,
+                timingDriven,
+                softPreserve,
+                beforePins,
+                afterPins
+            );
         }
 
         public Map<String, Object> toMap() {
             Map<String, Object> result = new LinkedHashMap<>();
             result.put("status", status);
             result.put("method", method);
+            result.put("timing_driven", timingDriven);
+            result.put("soft_preserve", softPreserve);
             result.put("unrouted_pin_count_before", beforePins.size());
             result.put("unrouted_pin_count_after", afterPins.size());
             result.put("unrouted_pins_before", beforePins);
