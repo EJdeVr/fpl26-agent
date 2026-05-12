@@ -554,3 +554,91 @@ Cleanup:
 Next extraction seam:
 
 - Extract raw boundary evidence or post-mutation evidence next. Keep FF scoring/partitioning in place until the FF tactic extraction seam.
+
+## Seam 5 Update - Boundary And Post-Mutation Evidence Extraction
+
+Date: 2026-05-12.
+
+Scope completed:
+
+- Created `java/rw_worker/src/main/java/com/fpl26/rw/edit/BoundaryEvidence.java`.
+- Created `java/rw_worker/src/main/java/com/fpl26/rw/edit/PostMutationEvidence.java`.
+- Removed raw boundary evidence data classes/helpers and post-apply topology proof helpers from `EditService.java`.
+- Moved `connectedNetNameStrict` and `pinNetEvidence` from `SinkRecovery` to `PostMutationEvidence`; `SinkRecovery` now imports them from the post-mutation evidence module.
+- Kept FF-specific D/C/CE/SR interpretation and data-source classification in `EditService.java` for the later FF boundary-planner extraction.
+
+Moved to `BoundaryEvidence`:
+
+- `BoundaryNetEvidence`
+- `BoundaryNetCost`
+- raw `boundaryNetEvidence` collector, now called by the FF-specific boundary-net resolver in `EditService`
+- `physicalDriverCellForNet`
+- `logicalDriverCellsForNet`
+- `possibleDriverLogicalPins`
+- `possibleOutputDriverLogicalPins`
+- `pinLooksLikeOutputDriver`
+- `siteWireBelPinEvidence`
+- `siteLocalPipEvidence`
+- `belPinEvidence`
+- generic `boundaryPin` evidence map builder
+
+Moved to `PostMutationEvidence`:
+
+- `PostMutationEvidence` data carrier
+- `postMutationEvidence`
+- `postMutationEvidenceForDrivers`
+- `connectedNetNameStrict`
+- `pinNetEvidence`
+- `firstEvidenceError`
+- sink repartition proof helpers
+- changed sink partition proof helpers
+- replica driver map proof helpers
+
+Intentionally left in `EditService.java`:
+
+- `controlledFfBoundaryPreconditionError`
+- `controlledFfBoundaryEvidenceByPin`
+- `controlledFfBoundaryEvidence`
+- `dataSourceTopologyEvidence`
+- FF-specific D/C/CE/SR, `INIT`, source-classification, and planner-decision interpretation
+- route repair and certificate construction, for the next extraction seams
+
+Behavior intent:
+
+- Pure movement plus signature/import/access adaptation only.
+- Existing post-apply sink partition proof, boundary net proof, and changed-object accounting are intended to be unchanged.
+- No certificate JSON keys, validation semantics, rejection reasons, placement/search behavior, or tactic behavior were intentionally changed.
+
+Verification:
+
+```powershell
+.\gradlew -p java\rw_worker compileJava
+```
+
+Result: failed locally because this checkout still has no repo-root `gradlew`.
+
+```powershell
+python -c "from pathlib import Path; from tests.integration.test_rw_worker_lifecycle import compile_worker; p=Path('tests/integration/work/editservice_evidence_extract/classes'); p.mkdir(parents=True, exist_ok=True); compile_worker(p); print('javac_compile_ok', p.resolve())"
+```
+
+Result: pass. The worker sources compile through the existing integration `javac` path with the installed RapidWright standalone jar.
+
+Requested Python command:
+
+```powershell
+python -m pytest tests/unit/test_clustered_replication.py tests/unit/test_recipe_certificates.py -q
+```
+
+Result: failed immediately because `tests/unit/test_recipe_certificates.py` does not exist in this checkout.
+
+Equivalent existing certificate test command:
+
+```powershell
+python -m pytest tests/unit/test_clustered_replication.py tests/unit/test_replication_certificates.py -q
+```
+
+Result: pass, `61 passed, 37 subtests passed`.
+
+Next extraction seam:
+
+- Extract certificate construction and RapidWright route repair next. Keep tactic-specific FF scoring/partitioning and controlled-clone apply logic in `EditService` until the FF tactic extraction seam.

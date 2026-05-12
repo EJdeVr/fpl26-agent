@@ -10,8 +10,6 @@ import com.xilinx.rapidwright.design.Design;
 import com.xilinx.rapidwright.design.Net;
 import com.xilinx.rapidwright.design.SiteInst;
 import com.xilinx.rapidwright.design.SitePinInst;
-import com.xilinx.rapidwright.edif.EDIFNet;
-import com.xilinx.rapidwright.edif.EDIFPortInst;
 
 import java.util.ArrayList;
 import java.util.Collection;
@@ -20,6 +18,9 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+
+import static com.fpl26.rw.edit.PostMutationEvidence.connectedNetNameStrict;
+import static com.fpl26.rw.edit.PostMutationEvidence.pinNetEvidence;
 
 public final class SinkRecovery {
     private static final List<String> COMMON_REPLICATION_SINK_LOGICAL_PINS = List.of(
@@ -538,59 +539,6 @@ public final class SinkRecovery {
             && right.getSiteInst() != null
             && left.getSiteInst().equals(right.getSiteInst())
             && left.getName().equals(right.getName());
-    }
-
-    public static String connectedNetNameStrict(
-        Design design,
-        String cellName,
-        String logicalPinName
-    ) {
-        Cell cell = design.getCell(cellName);
-        if (cell == null || cell.getSiteInst() == null) {
-            return null;
-        }
-        try {
-            String siteWire = cell.getSiteWireNameFromLogicalPin(logicalPinName);
-            if (siteWire == null || siteWire.isEmpty()) {
-                return null;
-            }
-            Net net = cell.getSiteInst().getNetFromSiteWire(siteWire);
-            if (net == null || net.getName() == null || net.getName().isEmpty()) {
-                return null;
-            }
-            return net.getName();
-        } catch (RuntimeException exc) {
-            return null;
-        }
-    }
-
-    public static PinNetEvidence pinNetEvidence(
-        Design design,
-        String cellName,
-        String logicalPinName
-    ) {
-        String physicalNetName = connectedNetNameStrict(design, cellName, logicalPinName);
-        EDIFNet logicalNet = null;
-        String logicalNetName = null;
-        Cell cell = design.getCell(cellName);
-        if (cell != null && cell.getEDIFCellInst() != null) {
-            try {
-                EDIFPortInst portInst = cell.getEDIFCellInst().getPortInst(logicalPinName);
-                if (portInst != null) {
-                    logicalNet = portInst.getNet();
-                    if (logicalNet == null) {
-                        logicalNet = portInst.getInternalNet();
-                    }
-                    if (logicalNet != null) {
-                        logicalNetName = logicalNet.getName();
-                    }
-                }
-            } catch (RuntimeException ignored) {
-                logicalNet = null;
-                logicalNetName = null;
-            }
-        }
-        return new PinNetEvidence(physicalNetName, logicalNet, logicalNetName);
     }
 
     public static String sitePinIdentity(SitePinInst pin) {

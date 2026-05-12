@@ -10,6 +10,9 @@ import com.fpl26.rw.edit.ReplicationModels.ReplicationValidationFailure;
 import com.fpl26.rw.edit.ReplicationModels.RwRouteRepairEvidence;
 import com.fpl26.rw.edit.ReplicationModels.SinkGroup;
 import com.fpl26.rw.edit.ReplicationModels.SinkSiteEvidence;
+import com.fpl26.rw.edit.BoundaryEvidence.BoundaryNetCost;
+import com.fpl26.rw.edit.BoundaryEvidence.BoundaryNetEvidence;
+import com.fpl26.rw.edit.PostMutationEvidence;
 import com.fpl26.rw.edit.ReplicationContracts;
 import com.fpl26.rw.edit.PlacementSearch.FfPlacementTargetIndex;
 import com.fpl26.rw.edit.PlacementSearch.SiteCentroid;
@@ -23,9 +26,7 @@ import com.xilinx.rapidwright.design.SiteInst;
 import com.xilinx.rapidwright.design.SitePinInst;
 import com.xilinx.rapidwright.design.Unisim;
 import com.xilinx.rapidwright.device.BEL;
-import com.xilinx.rapidwright.device.BELPin;
 import com.xilinx.rapidwright.device.Site;
-import com.xilinx.rapidwright.device.SitePIP;
 import com.xilinx.rapidwright.device.SiteTypeEnum;
 import com.xilinx.rapidwright.eco.ECOTools;
 import com.xilinx.rapidwright.eco.FanOutOptimization;
@@ -63,17 +64,12 @@ import static com.fpl26.rw.edit.ReplicationContracts.replicationProofFailureReas
 import static com.fpl26.rw.edit.ReplicationContracts.sourceToReplicaForReplicationType;
 import static com.fpl26.rw.edit.ReplicationContracts.usesEcotoolsTopologyEdit;
 import static com.fpl26.rw.edit.ReplicationContracts.workerMethodForReplicationType;
-import static com.fpl26.rw.edit.SinkRecovery.connectedNetNameStrict;
 import static com.fpl26.rw.edit.SinkRecovery.physicalPinMapping;
-import static com.fpl26.rw.edit.SinkRecovery.pinNetEvidence;
 import static com.fpl26.rw.edit.SinkRecovery.recoverSourceNetSinks;
-import static com.fpl26.rw.edit.SinkRecovery.safeSiteCells;
 import static com.fpl26.rw.edit.SinkRecovery.safeSitePinFromLogicalPin;
 import static com.fpl26.rw.edit.SinkRecovery.safeSiteWireNameFromLogicalPin;
 import static com.fpl26.rw.edit.SinkRecovery.safeSiteWireNameFromPhysicalPin;
-import static com.fpl26.rw.edit.SinkRecovery.sameSiteWire;
 import static com.fpl26.rw.edit.SinkRecovery.sitePinFromPhysicalMapping;
-import static com.fpl26.rw.edit.SinkRecovery.sitePinIdentity;
 import static com.fpl26.rw.edit.PlacementSearch.centroidPoint;
 import static com.fpl26.rw.edit.PlacementSearch.compatiblePlacementsForPhysicalFamily;
 import static com.fpl26.rw.edit.PlacementSearch.dominantClockRegion;
@@ -95,6 +91,16 @@ import static com.fpl26.rw.edit.NetSafety.routeFixed;
 import static com.fpl26.rw.edit.NetSafety.safeVivadoRepairNet;
 import static com.fpl26.rw.edit.NetSafety.staticLike;
 import static com.fpl26.rw.edit.NetSafety.unsafeReplicationSourceNet;
+import static com.fpl26.rw.edit.BoundaryEvidence.boundaryNetEvidence;
+import static com.fpl26.rw.edit.BoundaryEvidence.boundaryPin;
+import static com.fpl26.rw.edit.BoundaryEvidence.logicalDriverCellsForNet;
+import static com.fpl26.rw.edit.BoundaryEvidence.siteLocalPipEvidence;
+import static com.fpl26.rw.edit.BoundaryEvidence.siteWireBelPinEvidence;
+import static com.fpl26.rw.edit.PostMutationEvidence.connectedNetNameStrict;
+import static com.fpl26.rw.edit.PostMutationEvidence.firstEvidenceError;
+import static com.fpl26.rw.edit.PostMutationEvidence.pinNetEvidence;
+import static com.fpl26.rw.edit.PostMutationEvidence.postMutationEvidence;
+import static com.fpl26.rw.edit.PostMutationEvidence.postMutationEvidenceForDrivers;
 
 public final class EditService {
     private static final String FF_DRIVER_FANOUT_REPLICATION = "ff_driver_fanout_replication_v1";
@@ -2481,7 +2487,7 @@ public final class EditService {
         PlacementTarget target
     ) {
         for (String pinName : controlledFfBoundaryPins(sourceCell)) {
-            BoundaryNetEvidence evidence = boundaryNetEvidence(
+            BoundaryNetEvidence evidence = controlledFfBoundaryNetEvidence(
                 design,
                 sourceCell,
                 pinName,
@@ -3160,7 +3166,7 @@ public final class EditService {
         for (String pinName : controlledFfBoundaryPins(sourceCell)) {
             evidence.put(
                 pinName,
-                boundaryNetEvidence(
+                controlledFfBoundaryNetEvidence(
                     design,
                     sourceCell,
                     pinName,
@@ -3170,6 +3176,26 @@ public final class EditService {
             );
         }
         return evidence;
+    }
+
+    private static BoundaryNetEvidence controlledFfBoundaryNetEvidence(
+        Design design,
+        Cell sourceCell,
+        String pinName,
+        PlacementTarget target,
+        double span
+    ) {
+        PinNetEvidence pinEvidence = pinNetEvidence(design, sourceCell.getName(), pinName);
+        Net net = boundaryNetForFfPin(design, sourceCell, pinName);
+        return boundaryNetEvidence(
+            design,
+            sourceCell,
+            pinName,
+            target,
+            span,
+            pinEvidence,
+            net
+        );
     }
 
     private static BoundaryNetCost controlBoundaryNetCost(
@@ -3214,132 +3240,6 @@ public final class EditService {
             evidence.add(item);
         }
         return evidence;
-    }
-
-    private static BoundaryNetEvidence boundaryNetEvidence(
-        Design design,
-        Cell sourceCell,
-        String pinName,
-        PlacementTarget target,
-        double span
-    ) {
-        if (design == null || sourceCell == null || target == null || pinName == null) {
-            return BoundaryNetEvidence.unavailable(pinName, "missing_source_or_target_context");
-        }
-        PinNetEvidence pinEvidence = pinNetEvidence(design, sourceCell.getName(), pinName);
-        Net net = boundaryNetForFfPin(design, sourceCell, pinName);
-        String netName = net == null ? pinEvidence.certificateNetName() : net.getName();
-        if (net == null) {
-            return BoundaryNetEvidence.unresolved(
-                pinName,
-                pinEvidence,
-                netName,
-                "boundary_net_not_resolved_in_design"
-            );
-        }
-        SitePoint targetPoint = SitePoint.fromTarget(design, target);
-        SitePoint sourcePoint = SitePoint.fromSitePin(net.getSource());
-        double distance = targetPoint.hasValue() && sourcePoint.hasValue()
-            ? sourcePoint.distanceTo(targetPoint)
-            : 0.0;
-        Cell driverCell = physicalDriverCellForNet(design, net);
-        return BoundaryNetEvidence.fromNet(
-            design,
-            sourceCell,
-            pinName,
-            pinEvidence,
-            net,
-            target,
-            distance,
-            targetPoint.hasValue() && sourcePoint.hasValue()
-                ? bounded(distance / Math.max(1.0, span))
-                : 1.0,
-            driverCell
-        );
-    }
-
-    private static Cell physicalDriverCellForNet(Design design, Net net) {
-        if (design == null || net == null || net.getSource() == null || net.getSource().getSiteInst() == null) {
-            return null;
-        }
-        SiteInst sourceSite = net.getSource().getSiteInst();
-        for (Cell cell : safeSiteCells(sourceSite)) {
-            if (cell == null || cell.getSiteInst() == null || !cell.getSiteInst().equals(sourceSite)) {
-                continue;
-            }
-            for (String pinName : possibleOutputDriverLogicalPins(cell)) {
-                if (!net.getName().equals(connectedNetNameStrict(design, cell.getName(), pinName))) {
-                    continue;
-                }
-                SitePinInst pin = safeSitePinFromLogicalPin(cell, pinName);
-                if (pin == null) {
-                    pin = sitePinFromPhysicalMapping(cell, pinName);
-                }
-                if (pin == null || pin.isOutPin()) {
-                    return cell;
-                }
-            }
-        }
-        return null;
-    }
-
-    private static List<String> possibleDriverLogicalPins(Cell cell) {
-        List<String> pins = new ArrayList<>(List.of(
-            "Q",
-            "O",
-            "O5",
-            "O6",
-            "CO[0]",
-            "CO[1]",
-            "CO[2]",
-            "CO[3]",
-            "CO[4]",
-            "CO[5]",
-            "CO[6]",
-            "CO[7]",
-            "DOADO[0]",
-            "DOADO[1]",
-            "DOBDO[0]",
-            "DOBDO[1]"
-        ));
-        if (cell != null) {
-            try {
-                pins.addAll(cell.getPinMappingsP2L().values());
-            } catch (RuntimeException ignored) {
-                // Keep common driver pins.
-            }
-            try {
-                pins.addAll(cell.getPinMappingsL2P().keySet());
-            } catch (RuntimeException ignored) {
-                // Keep common driver pins.
-            }
-        }
-        return uniqueStrings(pins);
-    }
-
-    private static List<String> possibleOutputDriverLogicalPins(Cell cell) {
-        List<String> pins = new ArrayList<>();
-        for (String pinName : possibleDriverLogicalPins(cell)) {
-            if (pinLooksLikeOutputDriver(pinName)) {
-                pins.add(pinName);
-            }
-        }
-        return uniqueStrings(pins);
-    }
-
-    private static boolean pinLooksLikeOutputDriver(String pinName) {
-        if (pinName == null || pinName.isEmpty()) {
-            return false;
-        }
-        String upper = pinName.toUpperCase(Locale.ROOT);
-        return upper.equals("Q")
-            || upper.equals("O")
-            || upper.equals("O5")
-            || upper.equals("O6")
-            || upper.startsWith("CO[")
-            || upper.startsWith("O[")
-            || upper.startsWith("DOADO[")
-            || upper.startsWith("DOBDO[");
     }
 
     private static Map<String, Object> dataSourceTopologyEvidence(
@@ -3413,152 +3313,11 @@ public final class EditService {
         return evidence;
     }
 
-    private static List<Cell> logicalDriverCellsForNet(
-        Design design,
-        Net net,
-        Cell sourceCell,
-        BoundaryNetEvidence boundaryEvidence
-    ) {
-        if (design == null || net == null || net.getName() == null) {
-            return List.of();
-        }
-        if (boundaryEvidence != null && !boundaryEvidence.physicalDriverCell.isEmpty()) {
-            Cell physicalDriver = design.getCell(boundaryEvidence.physicalDriverCell);
-            if (physicalDriver != null) {
-                return List.of(physicalDriver);
-            }
-        }
-        Set<SiteInst> sitesToInspect = new LinkedHashSet<>();
-        if (sourceCell != null && sourceCell.getSiteInst() != null) {
-            sitesToInspect.add(sourceCell.getSiteInst());
-        }
-        SitePinInst sourcePin = net.getSource();
-        if (sourcePin != null && sourcePin.getSiteInst() != null) {
-            sitesToInspect.add(sourcePin.getSiteInst());
-        }
-        if (sitesToInspect.isEmpty()) {
-            return List.of();
-        }
-        List<Cell> drivers = new ArrayList<>();
-        for (SiteInst siteInst : sitesToInspect) {
-            Collection<Cell> siteCells;
-            try {
-                siteCells = siteInst.getCells();
-            } catch (RuntimeException exc) {
-                siteCells = List.of();
-            }
-            for (Cell candidate : siteCells) {
-                if (candidate == null || candidate.getName() == null) {
-                    continue;
-                }
-                for (String pinName : possibleOutputDriverLogicalPins(candidate)) {
-                    String drivenNet = connectedNetNameStrict(design, candidate.getName(), pinName);
-                    if (net.getName().equals(drivenNet) && !drivers.contains(candidate)) {
-                        drivers.add(candidate);
-                    }
-                }
-            }
-        }
-        return drivers;
-    }
-
     private static boolean sameSiteInst(Cell left, Cell right) {
         return left != null
             && right != null
             && left.getSiteInst() != null
             && left.getSiteInst().equals(right.getSiteInst());
-    }
-
-    private static List<Map<String, Object>> siteWireBelPinEvidence(
-        SiteInst siteInst,
-        String siteWireName
-    ) {
-        if (siteInst == null || siteWireName == null || siteWireName.isEmpty()) {
-            return List.of();
-        }
-        BELPin[] pins;
-        try {
-            pins = siteInst.getSiteWirePins(siteWireName);
-        } catch (RuntimeException exc) {
-            pins = null;
-        }
-        if (pins == null || pins.length == 0) {
-            try {
-                pins = siteInst.getSite().getBELPins(siteWireName);
-            } catch (RuntimeException exc) {
-                pins = null;
-            }
-        }
-        if (pins == null) {
-            return List.of();
-        }
-        List<Map<String, Object>> evidence = new ArrayList<>();
-        for (BELPin pin : pins) {
-            evidence.add(belPinEvidence(siteInst, pin));
-        }
-        return evidence;
-    }
-
-    private static Map<String, Object> belPinEvidence(SiteInst siteInst, BELPin pin) {
-        Map<String, Object> evidence = new LinkedHashMap<>();
-        BEL bel = pin == null ? null : pin.getBEL();
-        Cell occupied = siteInst == null || bel == null ? null : siteInst.getCell(bel);
-        evidence.put("bel", bel == null ? "" : bel.getName());
-        evidence.put("bel_pin", pin == null ? "" : pin.getName());
-        evidence.put("site_wire", pin == null ? "" : safeString(pin.getSiteWireName()));
-        evidence.put("direction", pin == null || pin.getDir() == null ? "" : String.valueOf(pin.getDir()));
-        evidence.put("is_input", pin != null && pin.isInput());
-        evidence.put("is_output", pin != null && pin.isOutput());
-        evidence.put("connected_site_pin", pin == null ? "" : safeString(pin.getConnectedSitePinName()));
-        evidence.put("occupied_cell", occupied == null ? "" : occupied.getName());
-        evidence.put("occupied_cell_type", occupied == null ? "" : occupied.getType());
-        evidence.put("occupied_cell_bel", occupied == null ? "" : occupied.getBELName());
-        return evidence;
-    }
-
-    private static List<Map<String, Object>> siteLocalPipEvidence(
-        SiteInst siteInst,
-        String siteWireName
-    ) {
-        if (siteInst == null || siteWireName == null || siteWireName.isEmpty()) {
-            return List.of();
-        }
-        Collection<SitePIP> sitePips;
-        try {
-            sitePips = siteInst.getUsedSitePIPs();
-        } catch (RuntimeException exc) {
-            sitePips = List.of();
-        }
-        List<Map<String, Object>> evidence = new ArrayList<>();
-        for (SitePIP sitePip : sitePips) {
-            BELPin input = sitePip == null ? null : sitePip.getInputPin();
-            BELPin output = sitePip == null ? null : sitePip.getOutputPin();
-            boolean touchesWire = sameSiteWire(siteWireName, input == null ? null : input.getSiteWireName())
-                || sameSiteWire(siteWireName, output == null ? null : output.getSiteWireName());
-            if (!touchesWire) {
-                continue;
-            }
-            Map<String, Object> item = new LinkedHashMap<>();
-            item.put("site_pip", sitePipName(siteInst, sitePip));
-            item.put("bel", sitePip == null ? "" : sitePip.getBELName());
-            item.put("input_pin", sitePip == null ? "" : sitePip.getInputPinName());
-            item.put("output_pin", sitePip == null ? "" : sitePip.getOutputPinName());
-            item.put("input_site_wire", input == null ? "" : safeString(input.getSiteWireName()));
-            item.put("output_site_wire", output == null ? "" : safeString(output.getSiteWireName()));
-            evidence.add(item);
-        }
-        return evidence;
-    }
-
-    private static String sitePipName(SiteInst siteInst, SitePIP sitePip) {
-        if (sitePip == null || siteInst == null || siteInst.getSite() == null) {
-            return "";
-        }
-        try {
-            return sitePip.getName(siteInst.getSite());
-        } catch (RuntimeException exc) {
-            return sitePip.toString();
-        }
     }
 
     private static String classifyDataSource(
@@ -4239,11 +3998,19 @@ public final class EditService {
         }
         PostMutationEvidence evidence = postMutationEvidence(
             design,
-            plan,
+            plan.replicationType,
+            plan.sourceCellName,
+            plan.sourceNetName,
+            plan.driverPin,
+            plan.selectedReplicaCount,
+            plan.selectedPlannerCaps.clusterPolicy,
             recoveredOriginalSinks,
             replicaCells,
             replicaNets,
             sourceCell.getType(),
+            ffInitValue(sourceCell),
+            controlledFfBoundaryPins(sourceCell),
+            plan.replicationType.equals(FF_DRIVER_FANOUT_REPLICATION),
             evidenceError
         );
         List<String> changedNets = new ArrayList<>();
@@ -4403,9 +4170,9 @@ public final class EditService {
         }
         PostMutationEvidence evidence = postMutationEvidenceForDrivers(
             design,
-            plan,
             recoveredOriginalSinks,
             driverByGroup,
+            plan.selectedPlannerCaps.clusterPolicy,
             evidenceError
         );
         Map<String, Object> proof = Map.of(
@@ -4684,9 +4451,9 @@ public final class EditService {
         driverByGroup.put("replica_0", rootClone.getName() + "/" + outputPin);
         PostMutationEvidence evidence = postMutationEvidenceForDrivers(
             design,
-            plan,
             recoveredOriginalSinks,
             driverByGroup,
+            plan.selectedPlannerCaps.clusterPolicy,
             evidenceError
         );
         Map<String, Object> proof = Map.of(
@@ -4781,9 +4548,9 @@ public final class EditService {
         );
         PostMutationEvidence evidence = postMutationEvidenceForDrivers(
             design,
-            plan,
             recoveredOriginalSinks,
             driverByGroup,
+            plan.selectedPlannerCaps.clusterPolicy,
             boundaryPins.isEmpty()
                 ? "equivalent-driver boundary input equivalence is unavailable"
                 : null
@@ -5002,24 +4769,6 @@ public final class EditService {
         return DriverLookup.supported(driver);
     }
 
-    private static Map<String, Object> boundaryPin(
-        String sourcePin,
-        String replicaPin,
-        String equivalentPin,
-        String net
-    ) {
-        Map<String, Object> item = new LinkedHashMap<>();
-        item.put("source_pin", sourcePin);
-        if (replicaPin != null) {
-            item.put("replica_pin", replicaPin);
-        }
-        if (equivalentPin != null) {
-            item.put("equivalent_pin", equivalentPin);
-        }
-        item.put("net", net);
-        return item;
-    }
-
     private static void moveSinkGroupToNet(
         Design design,
         List<SinkGroup> sinkGroups,
@@ -5053,175 +4802,6 @@ public final class EditService {
                 ECOTools.connectNet(design, sinkCell, sinkPin.pinName, targetNet);
             }
         }
-    }
-
-    private static PostMutationEvidence postMutationEvidenceForDrivers(
-        Design design,
-        ReplicationApplyPlan plan,
-        RecoveredSinkSet recoveredOriginalSinks,
-        Map<String, String> driverByGroup,
-        String existingEvidenceError
-    ) {
-        String evidenceError = existingEvidenceError;
-        Map<String, List<String>> pinsByDriver = new LinkedHashMap<>();
-        Map<String, String> driverByNet = new LinkedHashMap<>();
-        for (Map.Entry<String, String> entry : driverByGroup.entrySet()) {
-            String driverPin = entry.getValue();
-            pinsByDriver.putIfAbsent(driverPin, new ArrayList<>());
-            LogicalPin pin = LogicalPin.from(driverPin);
-            if (pin == null) {
-                evidenceError = firstEvidenceError(
-                    evidenceError,
-                    "cannot parse driver pin after mutation: " + driverPin
-                );
-                continue;
-            }
-            String netName = connectedNetNameStrict(design, pin.cellName, pin.pinName);
-            if (netName == null) {
-                evidenceError = firstEvidenceError(
-                    evidenceError,
-                    "cannot resolve driver net after mutation: " + driverPin
-                );
-                continue;
-            }
-            driverByNet.put(netName, driverPin);
-        }
-        List<Map<String, Object>> originalSinks = new ArrayList<>();
-        Set<String> assignedSinks = new LinkedHashSet<>();
-        for (String logicalPin : recoveredOriginalSinks.logicalPins) {
-            LogicalPin sinkPin = LogicalPin.from(logicalPin);
-            if (sinkPin == null) {
-                evidenceError = firstEvidenceError(
-                    evidenceError,
-                    "cannot parse original sink logical pin: " + logicalPin
-                );
-                continue;
-            }
-            String connectedNet = connectedNetNameStrict(design, sinkPin.cellName, sinkPin.pinName);
-            String driver = connectedNet == null ? null : driverByNet.get(connectedNet);
-            if (driver == null) {
-                evidenceError = firstEvidenceError(
-                    evidenceError,
-                    "original sink moved outside original/replica driver nets: " + logicalPin
-                );
-                continue;
-            }
-            if (!assignedSinks.add(logicalPin)) {
-                evidenceError = firstEvidenceError(
-                    evidenceError,
-                    "duplicate original sink evidence after mutation: " + logicalPin
-                );
-                continue;
-            }
-            pinsByDriver.get(driver).add(logicalPin);
-            Map<String, Object> sink = new LinkedHashMap<>();
-            sink.put("logical_pin", logicalPin);
-            sink.put("physical_site_pin", recoveredOriginalSinks.physicalSitePins.get(logicalPin));
-            sink.put("timing_path_indexes", List.of());
-            originalSinks.add(sink);
-        }
-        Set<String> expectedSinks = new LinkedHashSet<>(recoveredOriginalSinks.logicalPins);
-        if (!assignedSinks.equals(expectedSinks)) {
-            evidenceError = firstEvidenceError(
-                evidenceError,
-                "post-mutation sink evidence does not cover every original sink exactly once"
-            );
-        }
-        List<Map<String, Object>> sinkPartition = new ArrayList<>();
-        Map<String, List<String>> sinkRepartition = new LinkedHashMap<>();
-        for (Map.Entry<String, List<String>> entry : pinsByDriver.entrySet()) {
-            if (entry.getValue().isEmpty()) {
-                continue;
-            }
-            Map<String, Object> group = new LinkedHashMap<>();
-            group.put("group_id", groupIdForDriverMap(driverByGroup, entry.getKey()));
-            group.put("driver", entry.getKey());
-            group.put("sink_logical_pins", entry.getValue());
-            group.put("centroid", centroidForPins(
-                entry.getValue(),
-                recoveredOriginalSinks.sinkSiteEvidence
-            ));
-            group.put("region", regionSummaryForPins(
-                entry.getValue(),
-                recoveredOriginalSinks.sinkSiteEvidence,
-                plan.selectedPlannerCaps.clusterPolicy
-            ));
-            group.put("timing_summary", null);
-            sinkPartition.add(group);
-            sinkRepartition.put(entry.getKey(), entry.getValue());
-        }
-        return new PostMutationEvidence(
-            originalSinks,
-            sinkPartition,
-            sinkRepartition,
-            List.of(),
-            evidenceError
-        );
-    }
-
-    private static String groupIdForDriverMap(Map<String, String> driverByGroup, String driverPin) {
-        for (Map.Entry<String, String> entry : driverByGroup.entrySet()) {
-            if (entry.getValue().equals(driverPin)) {
-                return entry.getKey();
-            }
-        }
-        return "unknown";
-    }
-
-    private static Map<String, Object> centroidForPins(
-        List<String> pins,
-        Map<String, SinkSiteEvidence> sinkSiteEvidence
-    ) {
-        int count = 0;
-        double xSum = 0.0;
-        double ySum = 0.0;
-        for (String pin : pins) {
-            SinkSiteEvidence evidence = sinkSiteEvidence.get(pin);
-            if (evidence == null || !evidence.hasCoordinates()) {
-                continue;
-            }
-            xSum += evidence.siteX;
-            ySum += evidence.siteY;
-            count++;
-        }
-        if (count == 0) {
-            return Map.of();
-        }
-        Map<String, Object> centroid = new LinkedHashMap<>();
-        centroid.put("tile_x", xSum / count);
-        centroid.put("tile_y", ySum / count);
-        return centroid;
-    }
-
-    private static Map<String, Object> regionSummaryForPins(
-        List<String> pins,
-        Map<String, SinkSiteEvidence> sinkSiteEvidence,
-        String clusterPolicy
-    ) {
-        Set<String> regions = new LinkedHashSet<>();
-        Set<String> sites = new LinkedHashSet<>();
-        for (String pin : pins) {
-            SinkSiteEvidence evidence = sinkSiteEvidence.get(pin);
-            if (evidence == null) {
-                continue;
-            }
-            if (evidence.clockRegion != null && !evidence.clockRegion.isEmpty()) {
-                regions.add(evidence.clockRegion);
-            }
-            if (evidence.siteName != null && !evidence.siteName.isEmpty()) {
-                sites.add(evidence.siteName);
-            }
-        }
-        if (regions.isEmpty() && sites.isEmpty()) {
-            return Map.of();
-        }
-        Map<String, Object> region = new LinkedHashMap<>();
-        region.put(
-            "clock_region",
-            regions.size() == 1 ? regions.iterator().next() : "mixed:" + String.join(",", regions)
-        );
-        region.put("slr", null);
-        return region;
     }
 
     private static Map<String, Object> lutCellCloneProof(
@@ -7118,448 +6698,6 @@ public final class EditService {
         }
     }
 
-    private static final class BoundaryNetCost {
-        private final String netName;
-        private final double cost;
-        private final boolean hasPhysicalEvidence;
-        private final int netCount;
-
-        private BoundaryNetCost(
-            String netName,
-            double cost,
-            boolean hasPhysicalEvidence,
-            int netCount
-        ) {
-            this.netName = netName;
-            this.cost = cost;
-            this.hasPhysicalEvidence = hasPhysicalEvidence;
-            this.netCount = netCount;
-        }
-    }
-
-    private static final class BoundaryNetEvidence {
-        private final String pinName;
-        private final String netName;
-        private final String physicalNetName;
-        private final String logicalNetName;
-        private final boolean resolvedNet;
-        private final boolean staticNet;
-        private final boolean staticLikeNet;
-        private final boolean clockNet;
-        private final boolean clockLikeNet;
-        private final boolean controlLikeNet;
-        private final boolean fixedRoute;
-        private final boolean safeVivadoRepair;
-        private final boolean hasPhysicalSource;
-        private final boolean hasPhysicalSinks;
-        private final boolean hasPips;
-        private final int pipCount;
-        private final int physicalSinkCount;
-        private final String physicalSourcePin;
-        private final String physicalSourceSite;
-        private final List<String> samplePhysicalSinkPins;
-        private final List<String> samplePhysicalSinkSites;
-        private final String physicalDriverCell;
-        private final String physicalDriverType;
-        private final String physicalDriverSite;
-        private final String physicalDriverBel;
-        private final String sourcePhysicalPinMapping;
-        private final String sourceLogicalSiteWire;
-        private final String sourcePhysicalSiteWire;
-        private final String targetSite;
-        private final String targetBel;
-        private final double distanceToTarget;
-        private final double cost;
-        private final boolean siteLocalOnly;
-        private final boolean interSiteRouteEvidence;
-        private final String classification;
-        private final String failureReason;
-
-        private BoundaryNetEvidence(
-            String pinName,
-            String netName,
-            String physicalNetName,
-            String logicalNetName,
-            boolean resolvedNet,
-            boolean staticNet,
-            boolean staticLikeNet,
-            boolean clockNet,
-            boolean clockLikeNet,
-            boolean controlLikeNet,
-            boolean fixedRoute,
-            boolean safeVivadoRepair,
-            boolean hasPhysicalSource,
-            boolean hasPhysicalSinks,
-            boolean hasPips,
-            int pipCount,
-            int physicalSinkCount,
-            String physicalSourcePin,
-            String physicalSourceSite,
-            List<String> samplePhysicalSinkPins,
-            List<String> samplePhysicalSinkSites,
-            String physicalDriverCell,
-            String physicalDriverType,
-            String physicalDriverSite,
-            String physicalDriverBel,
-            String sourcePhysicalPinMapping,
-            String sourceLogicalSiteWire,
-            String sourcePhysicalSiteWire,
-            String targetSite,
-            String targetBel,
-            double distanceToTarget,
-            double cost,
-            boolean siteLocalOnly,
-            boolean interSiteRouteEvidence,
-            String classification,
-            String failureReason
-        ) {
-            this.pinName = pinName;
-            this.netName = netName;
-            this.physicalNetName = physicalNetName;
-            this.logicalNetName = logicalNetName;
-            this.resolvedNet = resolvedNet;
-            this.staticNet = staticNet;
-            this.staticLikeNet = staticLikeNet;
-            this.clockNet = clockNet;
-            this.clockLikeNet = clockLikeNet;
-            this.controlLikeNet = controlLikeNet;
-            this.fixedRoute = fixedRoute;
-            this.safeVivadoRepair = safeVivadoRepair;
-            this.hasPhysicalSource = hasPhysicalSource;
-            this.hasPhysicalSinks = hasPhysicalSinks;
-            this.hasPips = hasPips;
-            this.pipCount = pipCount;
-            this.physicalSinkCount = physicalSinkCount;
-            this.physicalSourcePin = physicalSourcePin;
-            this.physicalSourceSite = physicalSourceSite;
-            this.samplePhysicalSinkPins = List.copyOf(samplePhysicalSinkPins);
-            this.samplePhysicalSinkSites = List.copyOf(samplePhysicalSinkSites);
-            this.physicalDriverCell = physicalDriverCell;
-            this.physicalDriverType = physicalDriverType;
-            this.physicalDriverSite = physicalDriverSite;
-            this.physicalDriverBel = physicalDriverBel;
-            this.sourcePhysicalPinMapping = sourcePhysicalPinMapping;
-            this.sourceLogicalSiteWire = sourceLogicalSiteWire;
-            this.sourcePhysicalSiteWire = sourcePhysicalSiteWire;
-            this.targetSite = targetSite;
-            this.targetBel = targetBel;
-            this.distanceToTarget = distanceToTarget;
-            this.cost = cost;
-            this.siteLocalOnly = siteLocalOnly;
-            this.interSiteRouteEvidence = interSiteRouteEvidence;
-            this.classification = classification;
-            this.failureReason = failureReason;
-        }
-
-        private static BoundaryNetEvidence unavailable(String pinName, String reason) {
-            return new BoundaryNetEvidence(
-                pinName,
-                "",
-                "",
-                "",
-                false,
-                false,
-                false,
-                false,
-                false,
-                false,
-                false,
-                false,
-                false,
-                false,
-                false,
-                0,
-                0,
-                "",
-                "",
-                List.of(),
-                List.of(),
-                "",
-                "",
-                "",
-                "",
-                "",
-                "",
-                "",
-                "",
-                "",
-                0.0,
-                1.0,
-                false,
-                false,
-                "boundary_evidence_unavailable",
-                reason
-            );
-        }
-
-        private static BoundaryNetEvidence unresolved(
-            String pinName,
-            PinNetEvidence pinEvidence,
-            String netName,
-            String reason
-        ) {
-            return new BoundaryNetEvidence(
-                pinName,
-                safeString(netName),
-                safeString(pinEvidence.physicalNetName),
-                safeString(pinEvidence.logicalNetName),
-                false,
-                false,
-                staticLike(netName),
-                false,
-                clockLike(netName),
-                controlLike(netName),
-                false,
-                false,
-                false,
-                false,
-                false,
-                0,
-                0,
-                "",
-                "",
-                List.of(),
-                List.of(),
-                "",
-                "",
-                "",
-                "",
-                "",
-                "",
-                "",
-                "",
-                "",
-                0.0,
-                1.0,
-                false,
-                false,
-                "unresolved_boundary_net",
-                reason
-            );
-        }
-
-        private static BoundaryNetEvidence fromNet(
-            Design design,
-            Cell sourceCell,
-            String pinName,
-            PinNetEvidence pinEvidence,
-            Net net,
-            PlacementTarget target,
-            double distanceToTarget,
-            double cost,
-            Cell driverCell
-        ) {
-            List<SitePinInst> sinkPins = net.getSinkPins() == null
-                ? List.of()
-                : net.getSinkPins();
-            int pipCount = 0;
-            try {
-                pipCount = net.getPIPs().size();
-            } catch (RuntimeException ignored) {
-                pipCount = 0;
-            }
-            SitePinInst source = net.getSource();
-            List<SitePinInst> pinsForSpan = new ArrayList<>();
-            if (source != null) {
-                pinsForSpan.add(source);
-            }
-            pinsForSpan.addAll(sinkPins);
-            boolean spansMultipleSites = spansMultipleSites(pinsForSpan);
-            boolean hasPhysicalSource = source != null;
-            boolean hasPhysicalSinks = !sinkPins.isEmpty();
-            boolean hasPips = pipCount > 0;
-            boolean siteLocalOnly = !hasPips && !spansMultipleSites;
-            boolean interSiteRouteEvidence = hasPhysicalSource
-                && hasPhysicalSinks
-                && (hasPips || spansMultipleSites);
-            String netName = net.getName();
-            boolean staticNet = net.isStaticNet();
-            boolean staticLikeNet = staticLike(netName);
-            boolean clockNet = net.isClockNet();
-            boolean clockLikeNet = clockLike(netName);
-            boolean controlLikeNet = controlLike(netName);
-            boolean fixedRoute = routeFixed(net);
-            boolean safeRepair = safeVivadoRepairNet(net);
-            String classification = boundaryClassification(
-                pinName,
-                staticNet,
-                staticLikeNet,
-                clockNet,
-                clockLikeNet,
-                controlLikeNet,
-                fixedRoute,
-                hasPhysicalSource,
-                hasPhysicalSinks,
-                hasPips,
-                siteLocalOnly,
-                interSiteRouteEvidence
-            );
-            String failureReason = boundaryFailureReason(
-                pinName,
-                classification,
-                safeRepair,
-                netName
-            );
-            String physicalPinMapping = physicalPinMapping(sourceCell, pinName);
-            return new BoundaryNetEvidence(
-                pinName,
-                netName,
-                safeString(pinEvidence.physicalNetName),
-                safeString(pinEvidence.logicalNetName),
-                true,
-                staticNet,
-                staticLikeNet,
-                clockNet,
-                clockLikeNet,
-                controlLikeNet,
-                fixedRoute,
-                safeRepair,
-                hasPhysicalSource,
-                hasPhysicalSinks,
-                hasPips,
-                pipCount,
-                sinkPins.size(),
-                sitePinIdentity(source),
-                source == null ? "" : source.getSiteInstName(),
-                sampleStrings(sitePinEvidenceNames(sinkPins), 8),
-                sampleStrings(siteNamesFromPins(sinkPins), 8),
-                driverCell == null ? "" : driverCell.getName(),
-                driverCell == null ? "" : driverCell.getType(),
-                driverCell == null ? "" : driverCell.getSiteName(),
-                driverCell == null ? "" : driverCell.getBELName(),
-                safeString(physicalPinMapping),
-                safeString(safeSiteWireNameFromLogicalPin(sourceCell, pinName)),
-                safeString(safeSiteWireNameFromPhysicalPin(sourceCell, physicalPinMapping)),
-                target == null ? "" : target.site,
-                target == null ? "" : target.bel,
-                distanceToTarget,
-                cost,
-                siteLocalOnly,
-                interSiteRouteEvidence,
-                classification,
-                failureReason
-            );
-        }
-
-        private BoundaryNetCost cost() {
-            boolean hasEvidence = staticNet
-                || staticLikeNet
-                || (hasPhysicalSource && !physicalSourcePin.isEmpty());
-            return new BoundaryNetCost(netName, cost, hasEvidence, netName.isEmpty() ? 0 : 1);
-        }
-
-        private Map<String, Object> toMap() {
-            Map<String, Object> result = new LinkedHashMap<>();
-            result.put("pin", pinName);
-            result.put("net", netName);
-            result.put("physical_net", physicalNetName);
-            result.put("logical_net", logicalNetName);
-            result.put("classification", classification);
-            result.put("failure_reason", failureReason);
-            result.put("resolved_net", resolvedNet);
-            result.put("static_net", staticNet);
-            result.put("clock_net", clockNet);
-            result.put("control_like_net", controlLikeNet);
-            result.put("fixed_route", fixedRoute);
-            result.put("safe_vivado_repair", safeVivadoRepair);
-            result.put("has_physical_source", hasPhysicalSource);
-            result.put("has_physical_sinks", hasPhysicalSinks);
-            result.put("has_pips", hasPips);
-            result.put("pip_count", pipCount);
-            result.put("physical_sink_count", physicalSinkCount);
-            result.put("physical_source_pin", physicalSourcePin);
-            result.put("physical_source_site", physicalSourceSite);
-            result.put("sample_physical_sink_pins", samplePhysicalSinkPins);
-            result.put("sample_physical_sink_sites", samplePhysicalSinkSites);
-            result.put("physical_driver_cell", physicalDriverCell);
-            result.put("physical_driver_type", physicalDriverType);
-            result.put("physical_driver_site", physicalDriverSite);
-            result.put("physical_driver_bel", physicalDriverBel);
-            result.put("source_physical_pin_mapping", sourcePhysicalPinMapping);
-            result.put("source_logical_site_wire", sourceLogicalSiteWire);
-            result.put("source_physical_site_wire", sourcePhysicalSiteWire);
-            result.put("target_site", targetSite);
-            result.put("target_bel", targetBel);
-            result.put("distance_to_target", roundedScore(distanceToTarget));
-            result.put("route_cost", roundedScore(cost));
-            result.put("site_local_only", siteLocalOnly);
-            result.put("inter_site_route_evidence", interSiteRouteEvidence);
-            return result;
-        }
-
-        private static String boundaryClassification(
-            String pinName,
-            boolean staticNet,
-            boolean staticLikeNet,
-            boolean clockNet,
-            boolean clockLikeNet,
-            boolean controlLikeNet,
-            boolean fixedRoute,
-            boolean hasPhysicalSource,
-            boolean hasPhysicalSinks,
-            boolean hasPips,
-            boolean siteLocalOnly,
-            boolean interSiteRouteEvidence
-        ) {
-            if (staticNet || staticLikeNet) {
-                return "static_boundary_net";
-            }
-            if (fixedRoute) {
-                return "fixed_boundary_route";
-            }
-            if ("C".equals(pinName) && (clockNet || clockLikeNet)) {
-                return "clock_boundary_net";
-            }
-            if ("D".equals(pinName) && (clockNet || clockLikeNet || controlLikeNet)) {
-                return "unsafe_data_boundary_net";
-            }
-            if (!hasPhysicalSource && !hasPhysicalSinks && !hasPips) {
-                return "site_local_or_unrouted_boundary";
-            }
-            if (hasPips && (!hasPhysicalSource || !hasPhysicalSinks)) {
-                return "physical_route_without_source_sink_structure";
-            }
-            if (!hasPhysicalSource) {
-                return "missing_physical_source";
-            }
-            if (!hasPhysicalSinks) {
-                return "missing_physical_sinks";
-            }
-            if (siteLocalOnly) {
-                return "site_local_boundary_net";
-            }
-            if (interSiteRouteEvidence) {
-                return "ordinary_routed_inter_site_net";
-            }
-            return "boundary_route_evidence_incomplete";
-        }
-
-        private static String boundaryFailureReason(
-            String pinName,
-            String classification,
-            boolean safeRepair,
-            String netName
-        ) {
-            if ("D".equals(pinName)) {
-                if (!safeRepair) {
-                    return "data_boundary_unsafe_for_targeted_repair";
-                }
-                if (!List.of(
-                    "ordinary_routed_inter_site_net"
-                ).contains(classification)) {
-                    return classification;
-                }
-            }
-            if ("C".equals(pinName) && !"clock_boundary_net".equals(classification)) {
-                return "clock_boundary_not_clock_like";
-            }
-            if (netName == null || netName.isEmpty()) {
-                return "boundary_net_name_unavailable";
-            }
-            return "";
-        }
-    }
-
     private static final class PlannerDiagnostics {
         private static final int MAX_SUMMARIES = 96;
 
@@ -8586,11 +7724,19 @@ public final class EditService {
             }
             PostMutationEvidence evidence = postMutationEvidence(
                 design,
-                plan,
+                plan.replicationType,
+                plan.sourceCellName,
+                plan.sourceNetName,
+                plan.driverPin,
+                plan.selectedReplicaCount,
+                plan.selectedPlannerCaps.clusterPolicy,
                 recoveredOriginalSinks,
                 newCells,
                 replicaNets,
                 primitiveType,
+                ffInitValue(sourceCell),
+                controlledFfBoundaryPins(sourceCell),
+                plan.replicationType.equals(FF_DRIVER_FANOUT_REPLICATION),
                 evidenceError
             );
             List<String> changedNets = new ArrayList<>();
@@ -9139,236 +8285,6 @@ public final class EditService {
         return uniqueStrings(names);
     }
 
-    private static PostMutationEvidence postMutationEvidence(
-        Design design,
-        ReplicationApplyPlan plan,
-        RecoveredSinkSet recoveredOriginalSinks,
-        List<String> replicaCells,
-        List<String> replicaNets,
-        String primitiveType,
-        String existingEvidenceError
-    ) {
-        String evidenceError = existingEvidenceError;
-        List<Map<String, Object>> originalSinks = new ArrayList<>();
-        Map<String, List<String>> pinsByDriver = new LinkedHashMap<>();
-        pinsByDriver.put(plan.driverPin, new ArrayList<>());
-        Map<String, String> driverByNet = new LinkedHashMap<>();
-        driverByNet.put(plan.sourceNetName, plan.driverPin);
-        if (replicaCells.size() != plan.selectedReplicaCount) {
-            evidenceError = firstEvidenceError(
-                evidenceError,
-                "post_apply_replica_count_mismatch: expected "
-                    + plan.selectedReplicaCount
-                    + " replica cells but found "
-                    + replicaCells.size()
-            );
-        }
-        Cell sourceCell = design.getCell(plan.sourceCellName);
-        String expectedInit = sourceCell == null ? "" : ffInitValue(sourceCell);
-        for (int index = 0; index < replicaCells.size(); index++) {
-            String replicaCellName = replicaCells.get(index);
-            Cell replicaCell = design.getCell(replicaCellName);
-            if (replicaCell == null) {
-                evidenceError = firstEvidenceError(
-                    evidenceError,
-                    "post_apply_replica_count_mismatch: replica cell missing after mutation: "
-                        + replicaCellName
-                );
-                continue;
-            }
-            if (primitiveType != null
-                && !primitiveType.isEmpty()
-                && !primitiveType.equals(replicaCell.getType())) {
-                evidenceError = firstEvidenceError(
-                    evidenceError,
-                    "post_apply_replica_primitive_mismatch: replica primitive differs from source: "
-                        + replicaCellName
-                );
-            }
-            if (plan.replicationType.equals(FF_DRIVER_FANOUT_REPLICATION)
-                && expectedInit != null
-                && !expectedInit.isEmpty()
-                && !expectedInit.equals(ffInitValue(replicaCell))) {
-                evidenceError = firstEvidenceError(
-                    evidenceError,
-                    "post_apply_replica_property_mismatch: replica INIT differs from source: "
-                        + replicaCellName
-                );
-            }
-            String driverPin = replicaCellName + "/Q";
-            pinsByDriver.put(driverPin, new ArrayList<>());
-            if (index < replicaNets.size()) {
-                driverByNet.put(replicaNets.get(index), driverPin);
-            } else {
-                evidenceError = firstEvidenceError(
-                    evidenceError,
-                    "post_apply_replica_q_net_mismatch: missing replica Q net for "
-                        + replicaCellName
-                );
-            }
-            if (plan.replicationType.equals(FF_DRIVER_FANOUT_REPLICATION)) {
-                String qNet = connectedNetNameStrict(design, replicaCellName, "Q");
-                if (qNet == null || qNet.isEmpty()) {
-                    evidenceError = firstEvidenceError(
-                        evidenceError,
-                        "post_apply_replica_q_net_mismatch: replica Q net is not proven for "
-                            + replicaCellName
-                    );
-                } else if (index < replicaNets.size() && !qNet.equals(replicaNets.get(index))) {
-                    evidenceError = firstEvidenceError(
-                        evidenceError,
-                        "post_apply_replica_q_net_mismatch: replica Q net does not match replica map for "
-                            + replicaCellName
-                    );
-                }
-            }
-        }
-        Set<String> assignedSinks = new LinkedHashSet<>();
-        for (String logicalPin : recoveredOriginalSinks.logicalPins) {
-            LogicalPin sinkPin = LogicalPin.from(logicalPin);
-            if (sinkPin == null) {
-                evidenceError = firstEvidenceError(
-                    evidenceError,
-                    "cannot parse original sink logical pin: " + logicalPin
-                );
-                continue;
-            }
-            String connectedNet = connectedNetNameStrict(
-                design,
-                sinkPin.cellName,
-                sinkPin.pinName
-            );
-            if (connectedNet == null) {
-                evidenceError = firstEvidenceError(
-                    evidenceError,
-                    "cannot resolve post-mutation sink connectivity for: " + logicalPin
-                );
-                continue;
-            }
-            String driver = driverByNet.get(connectedNet);
-            if (driver == null) {
-                evidenceError = firstEvidenceError(
-                    evidenceError,
-                    "post_apply_sink_partition_mismatch: original sink moved outside original/replica driver nets: "
-                        + logicalPin
-                );
-                continue;
-            }
-            if (!assignedSinks.add(logicalPin)) {
-                evidenceError = firstEvidenceError(
-                    evidenceError,
-                    "post_apply_sink_partition_mismatch: duplicate original sink evidence after mutation: "
-                        + logicalPin
-                );
-                continue;
-            }
-            pinsByDriver.get(driver).add(logicalPin);
-            Map<String, Object> sink = new LinkedHashMap<>();
-            sink.put("logical_pin", logicalPin);
-            sink.put("physical_site_pin", recoveredOriginalSinks.physicalSitePins.get(logicalPin));
-            sink.put("timing_path_indexes", List.of());
-            originalSinks.add(sink);
-        }
-        Set<String> expectedSinks = new LinkedHashSet<>(recoveredOriginalSinks.logicalPins);
-        if (!assignedSinks.equals(expectedSinks)) {
-            evidenceError = firstEvidenceError(
-                evidenceError,
-                "post_apply_sink_partition_mismatch: post-mutation sink evidence does not cover every original sink exactly once"
-            );
-        }
-        List<Map<String, Object>> sinkPartition = new ArrayList<>();
-        Map<String, List<String>> sinkRepartition = new LinkedHashMap<>();
-        for (Map.Entry<String, List<String>> entry : pinsByDriver.entrySet()) {
-            if (entry.getValue().isEmpty()) {
-                continue;
-            }
-            String driver = entry.getKey();
-            Map<String, Object> group = new LinkedHashMap<>();
-            group.put("group_id", groupIdForDriver(plan, replicaCells, driver));
-            group.put("driver", driver);
-            group.put("sink_logical_pins", entry.getValue());
-            group.put("centroid", centroidForPins(
-                entry.getValue(),
-                recoveredOriginalSinks.sinkSiteEvidence
-            ));
-            group.put("region", regionSummaryForPins(
-                entry.getValue(),
-                recoveredOriginalSinks.sinkSiteEvidence,
-                plan.selectedPlannerCaps.clusterPolicy
-            ));
-            group.put("timing_summary", null);
-            sinkPartition.add(group);
-            sinkRepartition.put(driver, entry.getValue());
-        }
-        List<Map<String, Object>> boundaryPins = new ArrayList<>();
-        List<String> boundaryPinNames = new ArrayList<>();
-        boundaryPinNames.add("D");
-        boundaryPinNames.add("C");
-        boundaryPinNames.add("CE");
-        String resetPin = resetPinForPrimitive(primitiveType);
-        if (resetPin != null) {
-            boundaryPinNames.add(resetPin);
-        }
-        for (String replicaCell : replicaCells) {
-            for (String pinName : uniqueStrings(boundaryPinNames)) {
-                PinNetEvidence sourceNet = pinNetEvidence(
-                    design,
-                    plan.sourceCellName,
-                    pinName
-                );
-                PinNetEvidence replicaNet = pinNetEvidence(design, replicaCell, pinName);
-                if (!sourceNet.sameNet(replicaNet)) {
-                    evidenceError = firstEvidenceError(
-                        evidenceError,
-                        "post_apply_boundary_net_mismatch: replica boundary pin is not proven on the source net: "
-                            + replicaCell
-                            + "/"
-                            + pinName
-                    );
-                    continue;
-                }
-                Map<String, Object> item = new LinkedHashMap<>();
-                item.put("source_pin", plan.sourceCellName + "/" + pinName);
-                item.put("replica_pin", replicaCell + "/" + pinName);
-                item.put("net", sourceNet.certificateNetName());
-                boundaryPins.add(item);
-            }
-        }
-        if (boundaryPins.isEmpty()) {
-            evidenceError = firstEvidenceError(
-                evidenceError,
-                "post_apply_boundary_net_mismatch: no preserved FF boundary-pin evidence after mutation"
-            );
-        }
-        return new PostMutationEvidence(
-            originalSinks,
-            sinkPartition,
-            sinkRepartition,
-            boundaryPins,
-            evidenceError
-        );
-    }
-
-    private static String groupIdForDriver(
-        ReplicationApplyPlan plan,
-        List<String> replicaCells,
-        String driver
-    ) {
-        if (driver.equals(plan.driverPin)) {
-            return "original";
-        }
-        for (int index = 0; index < replicaCells.size(); index++) {
-            if (driver.equals(replicaCells.get(index) + "/Q")) {
-                return "replica_" + index;
-            }
-        }
-        return "unknown";
-    }
-
-    private static String firstEvidenceError(String current, String next) {
-        return current == null ? next : current;
-    }
-
     private static RwRouteRepairEvidence repairFanoutUnroutedPinsWithRwRoute(Design design) {
         try {
             PartialRouter.preprocess(design);
@@ -9469,28 +8385,6 @@ public final class EditService {
 
         private Map<String, Object> toMap() {
             return new LinkedHashMap<>(evidence);
-        }
-    }
-
-    private static final class PostMutationEvidence {
-        private final List<Map<String, Object>> originalSinks;
-        private final List<Map<String, Object>> sinkPartition;
-        private final Map<String, List<String>> sinkRepartition;
-        private final List<Map<String, Object>> preservedBoundaryPins;
-        private final String evidenceError;
-
-        private PostMutationEvidence(
-            List<Map<String, Object>> originalSinks,
-            List<Map<String, Object>> sinkPartition,
-            Map<String, List<String>> sinkRepartition,
-            List<Map<String, Object>> preservedBoundaryPins,
-            String evidenceError
-        ) {
-            this.originalSinks = originalSinks;
-            this.sinkPartition = sinkPartition;
-            this.sinkRepartition = sinkRepartition;
-            this.preservedBoundaryPins = preservedBoundaryPins;
-            this.evidenceError = evidenceError;
         }
     }
 
