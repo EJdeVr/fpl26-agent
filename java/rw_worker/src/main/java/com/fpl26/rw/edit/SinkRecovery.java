@@ -21,6 +21,7 @@ import java.util.Set;
 
 import static com.fpl26.rw.edit.PostMutationEvidence.connectedNetNameStrict;
 import static com.fpl26.rw.edit.PostMutationEvidence.pinNetEvidence;
+import static com.fpl26.rw.edit.RouteRepair.sitePinIdentity;
 
 public final class SinkRecovery {
     private static final List<String> COMMON_REPLICATION_SINK_LOGICAL_PINS = List.of(
@@ -539,19 +540,6 @@ public final class SinkRecovery {
             && right.getSiteInst() != null
             && left.getSiteInst().equals(right.getSiteInst())
             && left.getName().equals(right.getName());
-    }
-
-    public static String sitePinIdentity(SitePinInst pin) {
-        if (pin == null) {
-            return "";
-        }
-        String site = pin.getSiteInstName();
-        String sitePin = pin.getSitePinName();
-        if (site != null && !site.isEmpty() && sitePin != null && !sitePin.isEmpty()) {
-            return site + "/" + sitePin;
-        }
-        String name = pin.getName();
-        return name == null ? "" : name;
     }
 
     private static SitePinInst sitePinFromSiteWireName(Cell cell, String siteWireName) {

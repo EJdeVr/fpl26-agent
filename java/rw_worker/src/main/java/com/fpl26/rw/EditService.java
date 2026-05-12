@@ -1,6 +1,5 @@
 package com.fpl26.rw;
 
-import com.fpl26.rw.edit.EditJson.SimpleJsonParser;
 import com.fpl26.rw.edit.ReplicationModels.LogicalPin;
 import com.fpl26.rw.edit.ReplicationModels.PinNetEvidence;
 import com.fpl26.rw.edit.ReplicationModels.PlacementTarget;
@@ -13,6 +12,7 @@ import com.fpl26.rw.edit.ReplicationModels.SinkSiteEvidence;
 import com.fpl26.rw.edit.BoundaryEvidence.BoundaryNetCost;
 import com.fpl26.rw.edit.BoundaryEvidence.BoundaryNetEvidence;
 import com.fpl26.rw.edit.PostMutationEvidence;
+import com.fpl26.rw.edit.ReplicationCertificateBuilder;
 import com.fpl26.rw.edit.ReplicationContracts;
 import com.fpl26.rw.edit.PlacementSearch.FfPlacementTargetIndex;
 import com.fpl26.rw.edit.PlacementSearch.SiteCentroid;
@@ -35,13 +35,9 @@ import com.xilinx.rapidwright.edif.EDIFCellInst;
 import com.xilinx.rapidwright.edif.EDIFLibrary;
 import com.xilinx.rapidwright.edif.EDIFNet;
 import com.xilinx.rapidwright.edif.EDIFPortInst;
-import com.xilinx.rapidwright.rwroute.PartialRouter;
 
 import java.io.IOException;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
-import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
@@ -101,6 +97,11 @@ import static com.fpl26.rw.edit.PostMutationEvidence.firstEvidenceError;
 import static com.fpl26.rw.edit.PostMutationEvidence.pinNetEvidence;
 import static com.fpl26.rw.edit.PostMutationEvidence.postMutationEvidence;
 import static com.fpl26.rw.edit.PostMutationEvidence.postMutationEvidenceForDrivers;
+import static com.fpl26.rw.edit.ReplicationCertificateBuilder.candidateIdentityMap;
+import static com.fpl26.rw.edit.ReplicationCertificateBuilder.prefixedSha256;
+import static com.fpl26.rw.edit.ReplicationCertificateBuilder.replicationCertificate;
+import static com.fpl26.rw.edit.ReplicationCertificateBuilder.replicationPlanDigest;
+import static com.fpl26.rw.edit.RouteRepair.repairFanoutUnroutedPinsWithRwRoute;
 
 public final class EditService {
     private static final String FF_DRIVER_FANOUT_REPLICATION = "ff_driver_fanout_replication_v1";
@@ -570,12 +571,22 @@ public final class EditService {
                 actionId,
                 presetRef,
                 actionParams,
-                sourceIdentity,
+                sourceIdentity.toMap(),
                 candidateState,
-                plan,
-                changes,
+                plan.replicationType,
+                plan.reasonTags(),
+                changes.selectedActualValues(plan),
+                plan.sourceObject(changes),
+                changes.originalSinks(),
+                changes.sinkPartition(),
+                changes.replicaMap(plan),
+                changes.preservedBoundaryPins(plan),
+                changes.changedObjects(),
+                changes.repairScope(actionParams.repairMode),
+                changes.workerMethod,
                 planDigest,
-                rwRouteRepair
+                proofStages,
+                changes.variantProof()
             );
             return "\"status\":\"ok\""
                 + ",\"candidate_dcp_path\":\"" + JsonSupport.escape(candidateDcp.toString()) + "\""
@@ -5536,113 +5547,6 @@ public final class EditService {
         }
     }
 
-    private static Map<String, Object> replicationCertificate(
-        String candidateId,
-        int iteration,
-        String actionId,
-        String presetRef,
-        ReplicationActionParams actionParams,
-        CheckpointIdentityRequest sourceIdentity,
-        DcpStore.CheckpointState candidateState,
-        ReplicationApplyPlan plan,
-        ReplicationChangeSet changes,
-        String planDigest,
-        RwRouteRepairEvidence rwRouteRepair
-    ) {
-        Map<String, Object> certificate = new LinkedHashMap<>();
-        certificate.put("schema_version", 1);
-        certificate.put("certificate_kind", "clustered_replication_v1");
-        certificate.put("replication_type", plan.replicationType);
-        certificate.put("candidate_id", candidateId);
-        certificate.put("iteration", iteration);
-        certificate.put("action_id", actionId);
-        certificate.put("preset_ref", presetRef);
-        certificate.put("action_params", actionParams.toMap());
-        certificate.put("selected_planner_caps", actionParams.toMap());
-        certificate.put("selected_actual_values", changes.selectedActualValues(plan));
-        certificate.put("cluster_policy", actionParams.clusterPolicy);
-        certificate.put("cluster_reason_tags", plan.reasonTags());
-        certificate.put("source_checkpoint_identity", sourceIdentity.toMap());
-        certificate.put("candidate_checkpoint_identity", candidateIdentityMap(candidateState));
-        certificate.put("source_object", plan.sourceObject(changes));
-        certificate.put("original_sinks", changes.originalSinks());
-        certificate.put("sink_partition", changes.sinkPartition());
-        certificate.put("replica_map", changes.replicaMap(plan));
-        certificate.put("preserved_boundary_pins", changes.preservedBoundaryPins(plan));
-        certificate.put("changed_objects", changes.changedObjects());
-        certificate.put("vivado_repair_scope", changes.repairScope(actionParams.repairMode));
-        Map<String, Object> workerEvidence = new LinkedHashMap<>();
-        workerEvidence.put("method", changes.workerMethod);
-        workerEvidence.put("worker_version", "p6-seam5-rw-worker");
-        workerEvidence.put("plan_digest", planDigest);
-        workerEvidence.put("proof_stages", changes.proofStages(plan, actionParams, rwRouteRepair));
-        certificate.put("worker_evidence", workerEvidence);
-        certificate.put("variant_proof", changes.variantProof());
-        certificate.put("certificate_digest", replicationCertificateDigest(certificate));
-        return certificate;
-    }
-
-    private static Map<String, Object> candidateIdentityMap(DcpStore.CheckpointState state) {
-        Map<String, Object> identity = new LinkedHashMap<>();
-        identity.put("path", state.path());
-        identity.put("byte_count", state.byteCount());
-        identity.put("sha256", state.sha256());
-        return identity;
-    }
-
-    private static String replicationCertificateDigest(Map<String, Object> certificate) {
-        Map<String, Object> semantic = new LinkedHashMap<>();
-        for (Map.Entry<String, Object> entry : certificate.entrySet()) {
-            if (!entry.getKey().equals("certificate_digest")) {
-                semantic.put(entry.getKey(), entry.getValue());
-            }
-        }
-        try {
-            MessageDigest digest = MessageDigest.getInstance("SHA-256");
-            byte[] bytes = digest.digest(
-                jsonValue(semantic, true).getBytes(StandardCharsets.UTF_8)
-            );
-            StringBuilder builder = new StringBuilder("replication-certificate-sha256:");
-            for (byte value : bytes) {
-                builder.append(String.format("%02x", value));
-            }
-            return builder.toString();
-        } catch (NoSuchAlgorithmException exc) {
-            throw new IllegalStateException("SHA-256 is unavailable", exc);
-        }
-    }
-
-    private static String replicationPlanDigest(String planJson) {
-        Object parsed = SimpleJsonParser.parse(planJson);
-        if (!(parsed instanceof Map<?, ?> parsedMap)) {
-            throw new IllegalArgumentException("replication_plan must be a JSON object");
-        }
-        Map<String, Object> semantic = new LinkedHashMap<>();
-        for (Map.Entry<?, ?> entry : parsedMap.entrySet()) {
-            String key = String.valueOf(entry.getKey());
-            if (!key.equals("plan_digest") && !key.equals("scope_digest")) {
-                semantic.put(key, entry.getValue());
-            }
-        }
-        return prefixedSha256("replication-plan-sha256", semantic);
-    }
-
-    private static String prefixedSha256(String prefix, Map<String, Object> semantic) {
-        try {
-            MessageDigest digest = MessageDigest.getInstance("SHA-256");
-            byte[] bytes = digest.digest(
-                jsonValue(semantic, true).getBytes(StandardCharsets.UTF_8)
-            );
-            StringBuilder builder = new StringBuilder(prefix + ":");
-            for (byte value : bytes) {
-                builder.append(String.format("%02x", value));
-            }
-            return builder.toString();
-        } catch (NoSuchAlgorithmException exc) {
-            throw new IllegalStateException("SHA-256 is unavailable", exc);
-        }
-    }
-
     private static final class ReplicationApplyPlan {
         private final String actionId;
         private final CheckpointIdentityRequest sourceCheckpointIdentity;
@@ -7832,117 +7736,47 @@ public final class EditService {
             ReplicationActionParams actionParams,
             RwRouteRepairEvidence rwRouteRepair
         ) {
-            Map<String, Object> stages = new LinkedHashMap<>();
-            stages.put("pre_apply_admission", preApplyAdmissionProof(plan));
-            stages.put("post_apply_topology", postApplyTopologyProof(plan));
-            stages.put("physical_repair", physicalRepairProof(actionParams, rwRouteRepair));
-            return stages;
-        }
-
-        private Map<String, Object> preApplyAdmissionProof(ReplicationApplyPlan plan) {
-            Map<String, Object> proof = new LinkedHashMap<>();
-            proof.put("stage", "pre_apply_admission");
-            Object status = plan.plannerScoreComponents.get("pre_apply_admission_status");
-            proof.put("status", status instanceof String value && !value.isEmpty()
-                ? value
-                : "proven");
-            proof.put("replication_type", plan.replicationType);
-            proof.put("source_object_kind", plan.sourceObjectKind);
-            proof.put("selected_replica_count", plan.selectedReplicaCount);
-            proof.put("planned_replica_count", plan.placementTargets.size());
-            proof.put("original_sink_count", plan.originalSinkPins.size());
-            proof.put("planned_moved_sink_count", plannedMovedSinkCount(plan));
-            proof.put("source_filter_status", sourceIsBroadControl ? "failed" : "passed");
-            proof.put("admission", plan.plannerScoreComponents.getOrDefault(
-                "pre_apply_admission",
-                plan.replicationType.equals(FF_DRIVER_FANOUT_REPLICATION)
-                    ? "controlled_lone_ff_clone_allowed"
-                    : "planned"
-            ));
-            proof.put("ff_driver_planner_decision", plan.plannerScoreComponents.getOrDefault(
-                "ff_driver_planner_decision",
-                ""
-            ));
-            proof.put("boundary_proof_status", plan.plannerScoreComponents.getOrDefault(
-                "boundary_proof_status",
-                ""
-            ));
-            proof.put("data_boundary_net", plan.plannerScoreComponents.getOrDefault(
-                "data_boundary_net",
-                ""
-            ));
-            proof.put("data_boundary_classification", plan.plannerScoreComponents.getOrDefault(
-                "data_boundary_classification",
-                ""
-            ));
-            proof.put("data_source_classification", plan.plannerScoreComponents.getOrDefault(
-                "data_source_classification",
-                ""
-            ));
-            proof.put("ff_source_classification", plan.plannerScoreComponents.getOrDefault(
-                "ff_source_classification",
-                ""
-            ));
-            proof.put("source_classification", plan.plannerScoreComponents.getOrDefault(
-                "source_classification",
-                ""
-            ));
-            proof.put("source_classification_name_hits", plan.plannerScoreComponents.getOrDefault(
-                "source_classification_name_hits",
-                List.of()
-            ));
-            proof.put("grouped_sink_proof_count", plan.plannerScoreComponents.getOrDefault(
-                "grouped_sink_proof_count",
-                0
-            ));
-            proof.put("grouped_sink_proofs", plan.plannerScoreComponents.getOrDefault(
-                "grouped_sink_proofs",
-                List.of()
-            ));
-            proof.put("speculative_boundary_reason", plan.plannerScoreComponents.getOrDefault(
-                "speculative_boundary_reason",
-                ""
-            ));
-            copyPlannerScoreEvidence(proof, plan, "full_topology_score");
-            copyPlannerScoreEvidence(proof, plan, "predicted_route_span_reduction");
-            copyPlannerScoreEvidence(proof, plan, "critical_sink_driver_distance_reduction");
-            copyPlannerScoreEvidence(proof, plan, "critical_sink_moved_to_replica");
-            copyPlannerScoreEvidence(proof, plan, "critical_sink_replica_index");
-            copyPlannerScoreEvidence(proof, plan, "critical_sink_replica_group_sink_count");
-            copyPlannerScoreEvidence(proof, plan, "critical_sink_timing_score");
-            copyPlannerScoreEvidence(proof, plan, "moved_sink_fraction");
-            copyPlannerScoreEvidence(proof, plan, "marginal_route_reduction_per_replica");
-            copyPlannerScoreEvidence(proof, plan, "marginal_moved_fraction_per_replica");
-            copyPlannerScoreEvidence(proof, plan, "replica_count_overhead");
-            copyPlannerScoreEvidence(proof, plan, "boundary_dominance_over_q_savings");
-            copyPlannerScoreEvidence(proof, plan, "sink_group_balance");
-            copyPlannerScoreEvidence(proof, plan, "data_boundary_route_cost");
-            copyPlannerScoreEvidence(proof, plan, "control_boundary_route_cost");
-            copyPlannerScoreEvidence(proof, plan, "total_boundary_route_cost");
-            copyPlannerScoreEvidence(proof, plan, "raw_total_boundary_route_cost");
-            copyPlannerScoreEvidence(proof, plan, "average_boundary_route_cost_per_replica");
-            copyPlannerScoreEvidence(proof, plan, "control_boundary_net_count");
-            copyPlannerScoreEvidence(proof, plan, "selected_replica_count");
-            copyPlannerScoreEvidence(proof, plan, "replica_group_sink_count");
-            copyPlannerScoreEvidence(proof, plan, "original_group_sink_count");
-            copyPlannerScoreEvidence(proof, plan, "logical_sink_count");
-            copyPlannerScoreEvidence(proof, plan, "large_fanout_mode");
-            copyPlannerScoreEvidence(proof, plan, "large_fanout_full_sink_count");
-            copyPlannerScoreEvidence(proof, plan, "large_fanout_moved_sink_count");
-            copyPlannerScoreEvidence(proof, plan, "large_fanout_full_sink_proof_cap");
-            copyPlannerScoreEvidence(proof, plan, "physical_benefit_rejection_reason");
-            return proof;
-        }
-
-        private void copyPlannerScoreEvidence(
-            Map<String, Object> proof,
-            ReplicationApplyPlan plan,
-            String key
-        ) {
-            Object value = plan.plannerScoreComponents.get(key);
-            if (value != null) {
-                proof.put(key, value);
-            }
+            return ReplicationCertificateBuilder.proofStages(
+                ReplicationCertificateBuilder.preApplyAdmissionProof(
+                    plan.replicationType,
+                    plan.sourceObjectKind,
+                    plan.selectedReplicaCount,
+                    plan.placementTargets.size(),
+                    plan.originalSinkPins.size(),
+                    plannedMovedSinkCount(plan),
+                    sourceIsBroadControl,
+                    plan.plannerScoreComponents
+                ),
+                ReplicationCertificateBuilder.postApplyTopologyProof(
+                    evidenceError == null ? "proven" : replicationProofFailureReason(evidenceError),
+                    evidenceError == null ? "" : evidenceError,
+                    plan.selectedReplicaCount,
+                    replicaCells.size(),
+                    replicaCells,
+                    replicaNets,
+                    sourcePrimitiveType,
+                    replicaPrimitiveTypes(),
+                    replicaInitValues(),
+                    evidenceError == null
+                        || !replicationProofFailureReason(evidenceError).equals("post_apply_sink_partition_mismatch")
+                            ? "proven"
+                            : "failed",
+                    evidenceError == null
+                        || !replicationProofFailureReason(evidenceError).equals("post_apply_boundary_net_mismatch")
+                            ? "proven"
+                            : "failed",
+                    sinkRepartition,
+                    changedCells,
+                    changedNets,
+                    unexpectedChangedCells(),
+                    List.of(),
+                    replicaSites()
+                ),
+                ReplicationCertificateBuilder.physicalRepairProof(
+                    repairScope(actionParams.repairMode),
+                    rwRouteRepair
+                )
+            );
         }
 
         private int plannedMovedSinkCount(ReplicationApplyPlan plan) {
@@ -7983,53 +7817,6 @@ public final class EditService {
                 }
             }
             return max;
-        }
-
-        private Map<String, Object> postApplyTopologyProof(ReplicationApplyPlan plan) {
-            Map<String, Object> proof = new LinkedHashMap<>();
-            proof.put("stage", "post_apply_topology");
-            proof.put("status", evidenceError == null ? "proven" : replicationProofFailureReason(evidenceError));
-            proof.put("failure_reason", evidenceError == null ? "" : evidenceError);
-            proof.put("replica_count_expected", plan.selectedReplicaCount);
-            proof.put("replica_count_actual", replicaCells.size());
-            proof.put("replica_cells", replicaCells);
-            proof.put("replica_nets", replicaNets);
-            proof.put("expected_primitive_type", sourcePrimitiveType);
-            proof.put("replica_primitive_types", replicaPrimitiveTypes());
-            proof.put("replica_init_values", replicaInitValues());
-            proof.put("sink_partition_status", evidenceError == null
-                || !replicationProofFailureReason(evidenceError).equals("post_apply_sink_partition_mismatch")
-                    ? "proven"
-                    : "failed");
-            proof.put("boundary_connectivity_status", evidenceError == null
-                || !replicationProofFailureReason(evidenceError).equals("post_apply_boundary_net_mismatch")
-                    ? "proven"
-                    : "failed");
-            proof.put("sink_repartition", sinkRepartition);
-            proof.put("changed_cells", changedCells);
-            proof.put("changed_nets", changedNets);
-            proof.put("unexpected_changed_cells", unexpectedChangedCells());
-            proof.put("unexpected_changed_nets", List.of());
-            proof.put("changed_sites", replicaSites());
-            return proof;
-        }
-
-        private Map<String, Object> physicalRepairProof(
-            ReplicationActionParams actionParams,
-            RwRouteRepairEvidence rwRouteRepair
-        ) {
-            Map<String, Object> proof = new LinkedHashMap<>();
-            proof.put("stage", "physical_repair");
-            proof.put("status", rwRouteRepair == null ? "not_run" : rwRouteRepair.status);
-            proof.put("rapidwright_route_repair", rwRouteRepair == null
-                ? RwRouteRepairEvidence.notRun().toMap()
-                : rwRouteRepair.toMap());
-            proof.put("vivado_repair_scope", repairScope(actionParams.repairMode));
-            proof.put(
-                "final_signoff_authority",
-                "vivado_fast_gate_promotion_gate_and_equivalence_artifacts"
-            );
-            return proof;
         }
 
         private Map<String, Object> replicaPrimitiveTypes() {
@@ -8280,64 +8067,6 @@ public final class EditService {
             Object netName = boundaryPin.get("net");
             if (netName instanceof String value && !value.isEmpty()) {
                 names.add(value);
-            }
-        }
-        return uniqueStrings(names);
-    }
-
-    private static RwRouteRepairEvidence repairFanoutUnroutedPinsWithRwRoute(Design design) {
-        try {
-            PartialRouter.preprocess(design);
-            List<SitePinInst> beforePins = PartialRouter.getUnroutedPins(design);
-            if (beforePins.isEmpty()) {
-                return RwRouteRepairEvidence.ok("partial_router_unrouted_pins_v1", List.of(), List.of());
-            }
-            Design routedDesign = PartialRouter.routeDesignPartialNonTimingDriven(
-                design,
-                beforePins,
-                false
-            );
-            List<SitePinInst> afterPins = PartialRouter.getUnroutedPins(routedDesign);
-            return RwRouteRepairEvidence.ok(
-                "partial_router_unrouted_pins_v1",
-                sitePinEvidenceNames(beforePins),
-                sitePinEvidenceNames(afterPins)
-            );
-        } catch (RuntimeException exc) {
-            throw new IllegalStateException(
-                "RapidWright partial route repair failed after FF fanout split: "
-                    + exc.getMessage(),
-                exc
-            );
-        }
-    }
-
-    private static List<String> sitePinEvidenceNames(Collection<SitePinInst> pins) {
-        List<String> names = new ArrayList<>();
-        for (SitePinInst pin : pins) {
-            if (pin == null) {
-                continue;
-            }
-            String site = pin.getSiteInstName();
-            String sitePin = pin.getSitePinName();
-            if (site != null && !site.isEmpty() && sitePin != null && !sitePin.isEmpty()) {
-                names.add(site + "/" + sitePin);
-            } else if (pin.getName() != null && !pin.getName().isEmpty()) {
-                names.add(pin.getName());
-            }
-        }
-        return uniqueStrings(names);
-    }
-
-    private static List<String> siteNamesFromPins(Collection<SitePinInst> pins) {
-        List<String> names = new ArrayList<>();
-        for (SitePinInst pin : pins) {
-            if (pin == null) {
-                continue;
-            }
-            String site = pin.getSiteInstName();
-            if (site != null && !site.isEmpty()) {
-                names.add(site);
             }
         }
         return uniqueStrings(names);

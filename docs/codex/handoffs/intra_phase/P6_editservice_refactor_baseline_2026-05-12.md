@@ -642,3 +642,85 @@ Result: pass, `61 passed, 37 subtests passed`.
 Next extraction seam:
 
 - Extract certificate construction and RapidWright route repair next. Keep tactic-specific FF scoring/partitioning and controlled-clone apply logic in `EditService` until the FF tactic extraction seam.
+
+## Seam 6 Update - Certificate And Route Repair Extraction
+
+Date: 2026-05-12.
+
+Scope completed:
+
+- Created `java/rw_worker/src/main/java/com/fpl26/rw/edit/ReplicationCertificateBuilder.java`.
+- Created `java/rw_worker/src/main/java/com/fpl26/rw/edit/RouteRepair.java`.
+- Removed certificate assembly, certificate/plan digest helpers, and RapidWright partial-route repair helper bodies from `EditService.java`.
+- Centralized route-repair site-pin identity helpers in `RouteRepair`.
+- Updated `SinkRecovery` and `BoundaryEvidence` to use `RouteRepair.sitePinIdentity` / route pin-name helpers.
+
+Moved to `ReplicationCertificateBuilder`:
+
+- `replicationCertificate`
+- `candidateIdentityMap`
+- `replicationCertificateDigest`
+- `replicationPlanDigest`
+- `prefixedSha256`
+- proof-stage map assembly
+- pre-apply admission proof map assembly
+- post-apply topology proof map assembly
+- physical repair proof map assembly
+
+Moved to `RouteRepair`:
+
+- `repairFanoutUnroutedPinsWithRwRoute`
+- `sitePinEvidenceNames`
+- `siteNamesFromPins`
+- `sitePinIdentity`
+
+Already-moved model reused:
+
+- `RwRouteRepairEvidence` remains in `ReplicationModels` from Seam 2. It was not moved again.
+
+Intentionally left in `EditService.java`:
+
+- `ReplicationChangeSet`: still couples changed-object accounting, tactic apply results, and tactic-specific proof payloads. Move later with clustered replication dispatch/tactic extraction.
+- `recoverSourceAfterReplicationFailure`: still depends on `DcpStore` lifecycle and should move only when the service facade is split.
+- FF/LUT/equivalent/short-cone tactic apply methods and their tactic-specific proof helpers.
+
+Behavior intent:
+
+- Pure movement plus signature/import/access adaptation only.
+- Certificate schema/output shape is intended to be unchanged.
+- Route repair behavior is intended to be unchanged.
+- No validation, route cleanliness, certificate evidence, or changed-object accounting semantics were intentionally changed.
+
+Verification:
+
+```powershell
+.\gradlew -p java\rw_worker compileJava
+```
+
+Result: failed locally because this checkout still has no repo-root `gradlew`.
+
+```powershell
+python -c "from pathlib import Path; from tests.integration.test_rw_worker_lifecycle import compile_worker; p=Path('tests/integration/work/editservice_certificate_route_extract/classes'); p.mkdir(parents=True, exist_ok=True); compile_worker(p); print('javac_compile_ok', p.resolve())"
+```
+
+Result: pass. The worker sources compile through the existing integration `javac` path with the installed RapidWright standalone jar.
+
+Requested Python command:
+
+```powershell
+python -m pytest tests/unit/test_recipe_certificates.py tests/unit/test_clustered_replication.py -q
+```
+
+Result: failed immediately because `tests/unit/test_recipe_certificates.py` does not exist in this checkout.
+
+Equivalent existing certificate test command:
+
+```powershell
+python -m pytest tests/unit/test_replication_certificates.py tests/unit/test_clustered_replication.py -q
+```
+
+Result: pass, `61 passed, 37 subtests passed`.
+
+Next extraction seam:
+
+- Extract the FF-driver replication tactic only after this certificate/route-repair commit is stable. Keep the first FF extraction conservative: classifier, partitioner, boundary planner, controlled clone applier, and scoring should move without changing planner behavior.

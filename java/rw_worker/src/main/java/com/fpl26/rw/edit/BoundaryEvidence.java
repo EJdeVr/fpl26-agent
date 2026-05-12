@@ -34,7 +34,9 @@ import static com.fpl26.rw.edit.SinkRecovery.safeSiteWireNameFromLogicalPin;
 import static com.fpl26.rw.edit.SinkRecovery.safeSiteWireNameFromPhysicalPin;
 import static com.fpl26.rw.edit.SinkRecovery.sameSiteWire;
 import static com.fpl26.rw.edit.SinkRecovery.sitePinFromPhysicalMapping;
-import static com.fpl26.rw.edit.SinkRecovery.sitePinIdentity;
+import static com.fpl26.rw.edit.RouteRepair.siteNamesFromPins;
+import static com.fpl26.rw.edit.RouteRepair.sitePinEvidenceNames;
+import static com.fpl26.rw.edit.RouteRepair.sitePinIdentity;
 
 public final class BoundaryEvidence {
     private BoundaryEvidence() {
@@ -342,30 +344,6 @@ public final class BoundaryEvidence {
             }
         }
         return false;
-    }
-
-    private static List<String> sitePinEvidenceNames(Collection<SitePinInst> pins) {
-        List<String> names = new ArrayList<>();
-        if (pins == null) {
-            return names;
-        }
-        for (SitePinInst pin : pins) {
-            names.add(sitePinIdentity(pin));
-        }
-        return uniqueStrings(names);
-    }
-
-    private static List<String> siteNamesFromPins(Collection<SitePinInst> pins) {
-        List<String> names = new ArrayList<>();
-        if (pins == null) {
-            return names;
-        }
-        for (SitePinInst pin : pins) {
-            if (pin != null && pin.getSiteInstName() != null) {
-                names.add(pin.getSiteInstName());
-            }
-        }
-        return uniqueStrings(names);
     }
 
     private static String safeString(String value) {
