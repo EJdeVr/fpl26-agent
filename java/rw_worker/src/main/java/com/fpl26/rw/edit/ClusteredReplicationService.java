@@ -218,6 +218,8 @@ public final class ClusteredReplicationService {
                 + intMapJson(plannerDiagnostics.rejectedCounts)
                 + ",\"ff_search_summary\":"
                 + jsonValue(plannerDiagnostics.ffSearchSummary(0, 0), false)
+                + ",\"lut_search_summary\":"
+                + jsonValue(plannerDiagnostics.lutSearchSummary(0, 0), false)
                 + ",\"rejected_candidate_summaries\":"
                 + jsonValue(plannerDiagnostics.rejectedCandidateSummaries, false)
         );
@@ -1236,6 +1238,7 @@ public final class ClusteredReplicationService {
                         lutPartitions = List.of(partition);
                     }
                     for (SinkPartitionPlan lutPartition : lutPartitions) {
+                        diagnostics.recordLutSinkPartitionEvaluated();
                         List<List<PlacementTarget>> targetAlternatives =
                             findLutPlacementTargetAlternatives(
                                 design,
@@ -1246,6 +1249,7 @@ public final class ClusteredReplicationService {
                                 recovered.sinkSiteEvidence,
                                 lutReplicaLimit
                             );
+                        diagnostics.recordLutPlacementTargetsEvaluated(targetAlternatives);
                         if (targetAlternatives.isEmpty()) {
                             diagnostics.reject(
                                 "lut_placement_target_unavailable",
@@ -1282,6 +1286,7 @@ public final class ClusteredReplicationService {
                             Map<String, Object> boundaryEvidence = boundaryEvidenceByReplica.isEmpty()
                                 ? Map.of()
                                 : boundaryEvidenceByReplica.get(0);
+                            diagnostics.recordLutCandidateEvaluated();
                             LutCandidateScore score = scoreLutReplicationCandidate(
                                 design,
                                 sourceCell,
@@ -1291,6 +1296,15 @@ public final class ClusteredReplicationService {
                                 lutPartition,
                                 targets,
                                 boundaryEvidenceByReplica
+                            );
+                            score.components.put("source_classification", lutSourceClass.classification);
+                            score.components.put("lut_source_classification", lutSourceClass.classification);
+                            score.components.put(
+                                "source_classification_name_hits",
+                                lutSourceClass.toMap().getOrDefault(
+                                    "source_classification_name_hits",
+                                    List.of()
+                                )
                             );
                             Map<String, Object> selectedObjectExtras = new LinkedHashMap<>();
                             selectedObjectExtras.put(
@@ -1311,7 +1325,7 @@ public final class ClusteredReplicationService {
                             selectedObjectExtras.put("rich_lut_certificate_required", true);
                             Map<String, Object> preApplyAdmission = new LinkedHashMap<>();
                             preApplyAdmission.put("stage", "pre_apply_admission");
-                            preApplyAdmission.put("status", "ranked_candidate");
+                            preApplyAdmission.put("status", score.accepted() ? "planned" : "rejected");
                             preApplyAdmission.put(
                                 "source_classification",
                                 lutSourceClass.classification
@@ -1345,6 +1359,7 @@ public final class ClusteredReplicationService {
                                 );
                                 continue;
                             }
+                            diagnostics.recordLutCandidateAccepted();
                             lutCandidates.add(new LutReplicationPlanCandidate(
                                 sourceCell.getName(),
                                 sourceNet.getName(),
@@ -1408,6 +1423,7 @@ public final class ClusteredReplicationService {
         String lutPlan = LutCellReplicationPlanner.selectPlanJson(
             lutCandidates,
             suppressedScopes,
+            diagnostics.lutSearchSummary(lutCandidates.size(), lutCandidates.size()),
             (
                 sourceCellName,
                 sourceNetName,
@@ -2414,6 +2430,7 @@ public final class ClusteredReplicationService {
             new LinkedHashMap<>();
         private final Set<String> rejectedSummaryKeys = new LinkedHashSet<>();
         private final Set<String> ffSourceCandidateKeys = new LinkedHashSet<>();
+        private final Set<String> lutSourceCandidateKeys = new LinkedHashSet<>();
         private final List<Map<String, Object>> rejectedCandidateSummaries = new ArrayList<>();
         private int controlledFfCandidatesEvaluated = 0;
         private int controlledFfCandidatesAccepted = 0;
@@ -2424,6 +2441,15 @@ public final class ClusteredReplicationService {
         private int controlledFfSinkPartitionsEvaluated = 0;
         private int controlledFfPlacementTargetsEvaluated = 0;
         private int fanoutOptimizationFallbackCandidatesAccepted = 0;
+        private int lutSinkPartitionsEvaluated = 0;
+        private int lutPlacementTargetsEvaluated = 0;
+        private int lutCandidatesEvaluated = 0;
+        private int lutCandidatesAccepted = 0;
+        private int lutCandidatesRejected = 0;
+        private int lutRejectedBySourceClass = 0;
+        private int lutRejectedBySinkProof = 0;
+        private int lutRejectedByBoundaryTopology = 0;
+        private int lutRejectedByScoreDiagnosis = 0;
         private int sinkRecoveryCalls = 0;
         private long sinkRecoveryNanos = 0L;
         private int placementIndexBuildCalls = 0;
@@ -2453,6 +2479,9 @@ public final class ClusteredReplicationService {
             if (isSupportedFlipFlop(sourceCell)) {
                 ffSourceCandidateKeys.add(key);
             }
+            if (isSupportedLutCell(sourceCell)) {
+                lutSourceCandidateKeys.add(key);
+            }
         }
 
         @Override
@@ -2478,6 +2507,7 @@ public final class ClusteredReplicationService {
             Map<String, Object> extraEvidence
         ) {
             rejectedCounts.put(reason, rejectedCounts.getOrDefault(reason, 0) + 1);
+            recordLutRejection(reason, sourceCell);
             String decision = plannerDecisionForRejection(reason, message, extraEvidence);
             recordPlannerDecision(decision);
             recordCandidate(evidence, sourceNet, sourceCell, recovered);
@@ -2556,6 +2586,29 @@ public final class ClusteredReplicationService {
         @Override
         public void recordFanoutOptimizationFallbackCandidateAccepted() {
             fanoutOptimizationFallbackCandidatesAccepted++;
+        }
+
+        private void recordLutSinkPartitionEvaluated() {
+            lutSinkPartitionsEvaluated++;
+        }
+
+        private void recordLutPlacementTargetsEvaluated(
+            List<List<PlacementTarget>> targetAlternatives
+        ) {
+            if (targetAlternatives == null) {
+                return;
+            }
+            for (List<PlacementTarget> targets : targetAlternatives) {
+                lutPlacementTargetsEvaluated += Math.max(0, targets == null ? 0 : targets.size());
+            }
+        }
+
+        private void recordLutCandidateEvaluated() {
+            lutCandidatesEvaluated++;
+        }
+
+        private void recordLutCandidateAccepted() {
+            lutCandidatesAccepted++;
         }
 
         @Override
@@ -2767,6 +2820,31 @@ public final class ClusteredReplicationService {
             return summary;
         }
 
+        private Map<String, Object> lutSearchSummary(
+            int acceptedPlanCandidates,
+            int rankedPlanCandidates
+        ) {
+            Map<String, Object> summary = new LinkedHashMap<>();
+            summary.put("lut_sources_searched", lutSourceCandidateKeys.size());
+            summary.put("partitions_searched", lutSinkPartitionsEvaluated);
+            summary.put("placement_targets_searched", lutPlacementTargetsEvaluated);
+            summary.put("candidate_topologies_evaluated", lutCandidatesEvaluated);
+            summary.put("candidate_topologies_accepted", lutCandidatesAccepted);
+            summary.put("candidate_topologies_rejected", lutCandidatesRejected);
+            summary.put("rejected_by_source_class", lutRejectedBySourceClass);
+            summary.put("rejected_by_sink_proof", lutRejectedBySinkProof);
+            summary.put("rejected_by_boundary_topology", lutRejectedByBoundaryTopology);
+            summary.put("rejected_by_score_diagnosis", lutRejectedByScoreDiagnosis);
+            summary.put("accepted_plan_candidate_count", acceptedPlanCandidates);
+            summary.put("ranked_plan_candidate_count", rankedPlanCandidates);
+            summary.put("applied", 0);
+            summary.put("promoted", 0);
+            summary.put("applied_candidate_count", 0);
+            summary.put("promoted_candidate_count", 0);
+            summary.put("rejected_counts_by_reason", rejectedCounts);
+            return summary;
+        }
+
         private Map<String, Object> runtimeCounters() {
             Map<String, Object> counters = new LinkedHashMap<>();
             counters.put("sink_recovery_calls", sinkRecoveryCalls);
@@ -2819,6 +2897,39 @@ public final class ClusteredReplicationService {
             );
         }
 
+        private void recordLutRejection(String reason, Cell sourceCell) {
+            if (!isSupportedLutCell(sourceCell)) {
+                return;
+            }
+            lutCandidatesRejected++;
+            if (reason != null && reason.startsWith("pre_apply_lut_")) {
+                lutRejectedBySourceClass++;
+                return;
+            }
+            if ("unrecoverable_source_net_sinks".equals(reason)
+                || "multi_logical_sink_behind_site_pin_unresolved".equals(reason)) {
+                lutRejectedBySinkProof++;
+                return;
+            }
+            if (reason != null && (
+                reason.startsWith("lut_input_boundary_")
+                    || "control_like_input_risk_too_high".equals(reason)
+                    || "lut_placement_target_unavailable".equals(reason)
+            )) {
+                lutRejectedByBoundaryTopology++;
+                return;
+            }
+            if (reason != null && (
+                "critical_sink_not_moved".equals(reason)
+                    || "replica_not_closer_to_critical_sink".equals(reason)
+                    || "input_boundary_cost_dominates_output_savings".equals(reason)
+                    || "clone_count_overhead_too_high".equals(reason)
+                    || "selected_moved_group_too_small_to_matter".equals(reason)
+            )) {
+                lutRejectedByScoreDiagnosis++;
+            }
+        }
+
         private String fallbackNotPlannedReason() {
             if (rejectedCounts.getOrDefault("pre_apply_state_or_fsm_source", 0) > 0
                 || rejectedCounts.getOrDefault("pre_apply_valid_protocol_source", 0) > 0
@@ -2860,6 +2971,21 @@ public final class ClusteredReplicationService {
             }
             if (rejectedCounts.getOrDefault("pre_apply_unknown_control_risk", 0) > 0) {
                 return "pre_apply_unknown_control_risk";
+            }
+            for (String lutReason : List.of(
+                "critical_sink_not_moved",
+                "replica_not_closer_to_critical_sink",
+                "input_boundary_cost_dominates_output_savings",
+                "clone_count_overhead_too_high",
+                "selected_moved_group_too_small_to_matter",
+                "control_like_input_risk_too_high"
+            )) {
+                if (
+                    rejectedCounts.getOrDefault(lutReason, 0) > 0
+                        && lutCandidatesAccepted == 0
+                ) {
+                    return lutReason;
+                }
             }
             if (
                 rejectedCounts.getOrDefault("large_fanout_boundary_cost_dominates_q_savings", 0) > 0

@@ -683,6 +683,50 @@ class WorkerFeatureSourceTests(unittest.TestCase):
             "small_moved_group_penalty",
         ):
             self.assertIn(component, lut_scoring_source)
+
+    def test_lut_score_pruning_exposes_diagnosis_thresholds_and_counters(self) -> None:
+        planner_source = java_source("edit", "ClusteredReplicationService.java")
+        lut_planner_source = java_source("edit", "lut", "LutCellReplicationPlanner.java")
+        lut_scoring_source = java_source("edit", "lut", "LutReplicationScoring.java")
+        certificate_source = java_source("edit", "ReplicationCertificateBuilder.java")
+
+        for reason in (
+            "critical_sink_not_moved",
+            "replica_not_closer_to_critical_sink",
+            "input_boundary_cost_dominates_output_savings",
+            "clone_count_overhead_too_high",
+            "selected_moved_group_too_small_to_matter",
+            "control_like_input_risk_too_high",
+        ):
+            self.assertIn(reason, lut_scoring_source)
+        for threshold in (
+            "threshold_lut_min_critical_sink_distance_reduction",
+            "threshold_lut_boundary_cost_dominance_multiplier",
+            "threshold_lut_min_route_reduction_when_boundary_dominates",
+            "threshold_lut_min_moved_sink_fraction",
+            "threshold_lut_min_moved_sinks_per_replica",
+            "threshold_lut_max_control_like_input_risk",
+            "threshold_lut_max_replica_count_overhead_with_low_benefit",
+            "threshold_lut_min_output_benefit_for_high_replica_overhead",
+        ):
+            self.assertIn(threshold, lut_scoring_source)
+            self.assertIn(threshold, certificate_source)
+        self.assertIn("lut_boundary_cost_dominates_output_savings", lut_scoring_source)
+        self.assertIn("lut_search_summary", planner_source)
+        self.assertIn("lutSearchSummary", planner_source)
+        for counter in (
+            "lut_sources_searched",
+            "partitions_searched",
+            "placement_targets_searched",
+            "rejected_by_source_class",
+            "rejected_by_sink_proof",
+            "rejected_by_boundary_topology",
+            "rejected_by_score_diagnosis",
+            "applied",
+            "promoted",
+        ):
+            self.assertIn(counter, planner_source)
+        self.assertIn("searchSummary", lut_planner_source)
         self.assertIn("lut_input_boundary_control_like", lut_scoring_source)
         self.assertIn("lut_input_boundary_unresolved", lut_scoring_source)
         self.assertIn("rich_lut_certificate_required", planner_source)

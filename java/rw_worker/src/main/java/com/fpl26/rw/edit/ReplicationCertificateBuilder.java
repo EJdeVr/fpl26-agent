@@ -239,6 +239,29 @@ public final class ReplicationCertificateBuilder {
         copyPlannerScoreEvidence(proof, plannerScoreComponents, "large_fanout_moved_sink_count");
         copyPlannerScoreEvidence(proof, plannerScoreComponents, "large_fanout_full_sink_proof_cap");
         copyPlannerScoreEvidence(proof, plannerScoreComponents, "physical_benefit_rejection_reason");
+        copyPlannerScoreEvidence(proof, plannerScoreComponents, "lut_source_classification");
+        copyPlannerScoreEvidence(proof, plannerScoreComponents, "lut_planner_decision");
+        copyPlannerScoreEvidence(proof, plannerScoreComponents, "output_fanout_reduction");
+        copyPlannerScoreEvidence(proof, plannerScoreComponents, "output_route_span_reduction");
+        copyPlannerScoreEvidence(proof, plannerScoreComponents, "total_lut_input_boundary_cost");
+        copyPlannerScoreEvidence(proof, plannerScoreComponents, "raw_total_lut_input_boundary_route_cost");
+        copyPlannerScoreEvidence(proof, plannerScoreComponents, "control_like_input_sink_risk");
+        copyPlannerScoreEvidence(proof, plannerScoreComponents, "small_moved_group_penalty");
+        copyPlannerScoreEvidence(proof, plannerScoreComponents, "lut_output_benefit");
+        copyPlannerScoreEvidence(proof, plannerScoreComponents, "lut_boundary_cost_dominates_output_savings");
+        copyPlannerScoreEvidence(proof, plannerScoreComponents, "boundary_input_evidence_count");
+        copyPlannerScoreEvidence(proof, plannerScoreComponents, "boundary_unresolved_input_count");
+        copyPlannerScoreEvidence(proof, plannerScoreComponents, "boundary_control_like_input_count");
+        copyPlannerScoreEvidence(proof, plannerScoreComponents, "boundary_site_local_or_unrouted_input_count");
+        copyPlannerScoreEvidence(proof, plannerScoreComponents, "boundary_unsafe_repair_input_count");
+        copyPlannerScoreEvidence(proof, plannerScoreComponents, "threshold_lut_min_critical_sink_distance_reduction");
+        copyPlannerScoreEvidence(proof, plannerScoreComponents, "threshold_lut_boundary_cost_dominance_multiplier");
+        copyPlannerScoreEvidence(proof, plannerScoreComponents, "threshold_lut_min_route_reduction_when_boundary_dominates");
+        copyPlannerScoreEvidence(proof, plannerScoreComponents, "threshold_lut_min_moved_sink_fraction");
+        copyPlannerScoreEvidence(proof, plannerScoreComponents, "threshold_lut_min_moved_sinks_per_replica");
+        copyPlannerScoreEvidence(proof, plannerScoreComponents, "threshold_lut_max_control_like_input_risk");
+        copyPlannerScoreEvidence(proof, plannerScoreComponents, "threshold_lut_max_replica_count_overhead_with_low_benefit");
+        copyPlannerScoreEvidence(proof, plannerScoreComponents, "threshold_lut_min_output_benefit_for_high_replica_overhead");
         return proof;
     }
 

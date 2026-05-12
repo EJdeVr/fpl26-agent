@@ -523,7 +523,11 @@ def _diagnose_no_gain_rejection_reason(
         certificate = json.loads(Path(certificate_path).read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
         return default_reason
-    if certificate.get("replication_type") != "ff_driver_fanout_replication_v1":
+    replication_type = certificate.get("replication_type")
+    if replication_type not in {
+        "ff_driver_fanout_replication_v1",
+        "lut_cell_replication_v1",
+    }:
         return default_reason
     worker_evidence = certificate.get("worker_evidence")
     if not isinstance(worker_evidence, Mapping):
@@ -534,6 +538,11 @@ def _diagnose_no_gain_rejection_reason(
     pre_apply = proof_stages.get("pre_apply_admission")
     if not isinstance(pre_apply, Mapping):
         return default_reason
+    if replication_type == "lut_cell_replication_v1":
+        return _diagnose_lut_no_gain_rejection_reason(
+            pre_apply=pre_apply,
+            physical_repair=proof_stages.get("physical_repair"),
+        )
     source_class = str(pre_apply.get("ff_source_classification") or "")
     if source_class and source_class != "data_ff_driver":
         return "wrong_source_class_after_apply"
@@ -557,6 +566,73 @@ def _diagnose_no_gain_rejection_reason(
     if _large_fanout_boundary_cost_dominates(pre_apply):
         return "large_fanout_boundary_cost_dominates_q_savings"
     return "clean_topology_no_fmax_gain"
+
+
+def _diagnose_lut_no_gain_rejection_reason(
+    *,
+    pre_apply: Mapping[str, Any],
+    physical_repair: object,
+) -> str:
+    if pre_apply.get("critical_sink_moved_to_replica") is False:
+        return "critical_sink_not_moved"
+    critical_distance_reduction = _numeric_evidence(
+        pre_apply,
+        "critical_sink_driver_distance_reduction",
+    )
+    if (
+        pre_apply.get("critical_sink_moved_to_replica") is True
+        and critical_distance_reduction
+        < _numeric_evidence(
+            pre_apply,
+            "threshold_lut_min_critical_sink_distance_reduction",
+        )
+    ):
+        return "replica_not_closer_to_critical_sink"
+    boundary_cost = _numeric_evidence(pre_apply, "total_lut_input_boundary_cost")
+    output_benefit = _numeric_evidence(pre_apply, "lut_output_benefit")
+    if output_benefit <= 0.0:
+        output_benefit = _numeric_evidence(
+            pre_apply,
+            "output_fanout_reduction",
+        ) + _numeric_evidence(pre_apply, "output_route_span_reduction")
+    boundary_multiplier = _numeric_evidence(
+        pre_apply,
+        "threshold_lut_boundary_cost_dominance_multiplier",
+    )
+    if boundary_multiplier <= 0.0:
+        boundary_multiplier = 1.0
+    route_threshold = _numeric_evidence(
+        pre_apply,
+        "threshold_lut_min_route_reduction_when_boundary_dominates",
+    )
+    route_reduction = _numeric_evidence(pre_apply, "output_route_span_reduction")
+    if boundary_cost >= output_benefit * boundary_multiplier and route_reduction < route_threshold:
+        return "input_boundary_cost_dominates_output_savings"
+    overhead = _numeric_evidence(pre_apply, "replica_count_overhead")
+    overhead_threshold = _numeric_evidence(
+        pre_apply,
+        "threshold_lut_max_replica_count_overhead_with_low_benefit",
+    )
+    benefit_threshold = _numeric_evidence(
+        pre_apply,
+        "threshold_lut_min_output_benefit_for_high_replica_overhead",
+    )
+    if overhead_threshold > 0.0 and overhead > overhead_threshold and output_benefit < benefit_threshold:
+        return "clone_count_overhead_too_high"
+    moved_fraction = _numeric_evidence(pre_apply, "moved_sink_fraction")
+    moved_threshold = _numeric_evidence(
+        pre_apply,
+        "threshold_lut_min_moved_sink_fraction",
+    )
+    if moved_threshold > 0.0 and moved_fraction < moved_threshold:
+        return "selected_sinks_not_timing_relevant_after_repair"
+    if isinstance(physical_repair, Mapping):
+        repair_scope = physical_repair.get("vivado_repair_scope")
+        if isinstance(repair_scope, Mapping) and _string_list(repair_scope.get("net_names")):
+            return "route_repair_changed_criticality_unfavorably"
+    if _numeric_evidence(pre_apply, "output_fanout_reduction") > 0.0:
+        return "output_load_reduced_but_timing_path_shifted"
+    return "clean_lut_topology_no_fmax_gain"
 
 
 def _large_fanout_critical_sink_not_moved(pre_apply: Mapping[str, Any]) -> bool:
@@ -659,6 +735,12 @@ def _numeric_evidence(mapping: Mapping[str, Any], key: str) -> float:
         except ValueError:
             return 0.0
     return 0.0
+
+
+def _string_list(value: object) -> list[str]:
+    if not isinstance(value, list):
+        return []
+    return [item for item in value if isinstance(item, str) and item]
 
 
 def _cleanup_rejected_scratch(

@@ -247,6 +247,54 @@ class PromotionGateTests(unittest.TestCase):
         )
         self.assertIsNone(gate_result.equivalence_result)
 
+    def test_no_gain_uses_lut_replication_certificate_physical_diagnosis(self) -> None:
+        scratch = self.manager.create_scratch(34)
+        certificate = WORK / "lut_replication_certificate.json"
+        certificate.write_text(
+            json.dumps(
+                {
+                    "replication_type": "lut_cell_replication_v1",
+                    "worker_evidence": {
+                        "proof_stages": {
+                            "pre_apply_admission": {
+                                "critical_sink_moved_to_replica": True,
+                                "critical_sink_driver_distance_reduction": 0.25,
+                                "threshold_lut_min_critical_sink_distance_reduction": 0.000001,
+                                "total_lut_input_boundary_cost": 1.0,
+                                "lut_output_benefit": 0.40,
+                                "output_route_span_reduction": 0.0,
+                                "threshold_lut_boundary_cost_dominance_multiplier": 1.0,
+                                "threshold_lut_min_route_reduction_when_boundary_dominates": 0.02,
+                            },
+                            "physical_repair": {
+                                "vivado_repair_scope": {
+                                    "net_names": ["source_net", "replica_net"],
+                                },
+                            },
+                        }
+                    },
+                }
+            ),
+            encoding="utf-8",
+        )
+        session = FakePromotionSession(
+            fast_gate=_fast_gate(),
+            contest_after=_metrics(wns=-0.30, fmax=232.558140),
+        )
+
+        gate_result = run_promotion_gate(
+            request=self._request(scratch.path, certificate_path=certificate),
+            vivado_session=session,
+            checkpoint_manager=self.manager,
+            rw_worker=FakeRwWorker(),
+        )
+
+        self.assertEqual(
+            gate_result.candidate_result.rejection_reason,
+            "input_boundary_cost_dominates_output_savings",
+        )
+        self.assertIsNone(gate_result.equivalence_result)
+
     def test_logical_hash_mismatch_blocks_promotion_even_with_gain(self) -> None:
         scratch = self.manager.create_scratch(3)
         scratch.path.write_text("candidate", encoding="utf-8")

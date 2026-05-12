@@ -24,6 +24,15 @@ import static com.fpl26.rw.edit.PlacementSearch.targetClockRegion;
 import static com.fpl26.rw.edit.PlacementSearch.totalDistance;
 
 public final class LutReplicationScoring {
+    private static final double MIN_CRITICAL_SINK_DISTANCE_REDUCTION = 0.000001;
+    private static final double BOUNDARY_COST_DOMINANCE_MULTIPLIER = 1.0;
+    private static final double MIN_ROUTE_REDUCTION_WHEN_BOUNDARY_DOMINATES = 0.02;
+    private static final double MIN_MOVED_SINK_FRACTION = 0.05;
+    private static final int MIN_MOVED_SINKS_PER_REPLICA = 2;
+    private static final double MAX_CONTROL_LIKE_INPUT_RISK = 0.0;
+    private static final double MAX_REPLICA_COUNT_OVERHEAD_WITH_LOW_BENEFIT = 0.25;
+    private static final double MIN_OUTPUT_BENEFIT_FOR_HIGH_REPLICA_OVERHEAD = 0.10;
+
     private LutReplicationScoring() {
     }
 
@@ -156,7 +165,61 @@ public final class LutReplicationScoring {
         }
         components.put("placement_targets", placementTargetMaps(targets));
         components.put("grouped_sink_proof_count", recovered.groupedSinkProofs.size());
-        String rejectionReason = rejectionReason(partition, targets, boundarySummary);
+        components.put(
+            "threshold_lut_min_critical_sink_distance_reduction",
+            roundedMetric(MIN_CRITICAL_SINK_DISTANCE_REDUCTION)
+        );
+        components.put(
+            "threshold_lut_boundary_cost_dominance_multiplier",
+            roundedMetric(BOUNDARY_COST_DOMINANCE_MULTIPLIER)
+        );
+        components.put(
+            "threshold_lut_min_route_reduction_when_boundary_dominates",
+            roundedMetric(MIN_ROUTE_REDUCTION_WHEN_BOUNDARY_DOMINATES)
+        );
+        components.put(
+            "threshold_lut_min_moved_sink_fraction",
+            roundedMetric(MIN_MOVED_SINK_FRACTION)
+        );
+        components.put(
+            "threshold_lut_min_moved_sinks_per_replica",
+            MIN_MOVED_SINKS_PER_REPLICA
+        );
+        components.put(
+            "threshold_lut_max_control_like_input_risk",
+            roundedMetric(MAX_CONTROL_LIKE_INPUT_RISK)
+        );
+        components.put(
+            "threshold_lut_max_replica_count_overhead_with_low_benefit",
+            roundedMetric(MAX_REPLICA_COUNT_OVERHEAD_WITH_LOW_BENEFIT)
+        );
+        components.put(
+            "threshold_lut_min_output_benefit_for_high_replica_overhead",
+            roundedMetric(MIN_OUTPUT_BENEFIT_FOR_HIGH_REPLICA_OVERHEAD)
+        );
+        components.put(
+            "lut_output_benefit",
+            roundedScore(outputFanoutReduction + outputRouteReduction)
+        );
+        components.put(
+            "lut_boundary_cost_dominates_output_savings",
+            boundaryCost >= (outputFanoutReduction + outputRouteReduction)
+                * BOUNDARY_COST_DOMINANCE_MULTIPLIER
+                && outputRouteReduction < MIN_ROUTE_REDUCTION_WHEN_BOUNDARY_DOMINATES
+        );
+        String rejectionReason = rejectionReason(
+            partition,
+            targets,
+            boundarySummary,
+            criticalSinkMoved,
+            criticalSinkBenefit,
+            outputRouteReduction,
+            outputFanoutReduction,
+            movedSinkFraction,
+            boundaryCost,
+            controlRisk,
+            replicaOverhead
+        );
         String rejectionMessage = rejectionMessage(rejectionReason);
         components.put(
             "lut_planner_decision",
@@ -177,7 +240,15 @@ public final class LutReplicationScoring {
     private static String rejectionReason(
         SinkPartitionPlan partition,
         List<PlacementTarget> targets,
-        BoundarySummary boundarySummary
+        BoundarySummary boundarySummary,
+        boolean criticalSinkMoved,
+        double criticalSinkBenefit,
+        double outputRouteReduction,
+        double outputFanoutReduction,
+        double movedSinkFraction,
+        double boundaryCost,
+        double controlRisk,
+        double replicaOverhead
     ) {
         if (partition.replicaGroupPins.isEmpty()) {
             return "lut_candidate_no_moved_sinks";
@@ -194,6 +265,36 @@ public final class LutReplicationScoring {
         if (boundarySummary.unsafeRepairInputCount > 0) {
             return "lut_input_boundary_unsafe_for_repair";
         }
+        if (controlRisk > MAX_CONTROL_LIKE_INPUT_RISK) {
+            return "control_like_input_risk_too_high";
+        }
+        if (!criticalSinkMoved) {
+            return "critical_sink_not_moved";
+        }
+        if (criticalSinkBenefit < MIN_CRITICAL_SINK_DISTANCE_REDUCTION) {
+            return "replica_not_closer_to_critical_sink";
+        }
+        double outputBenefit = outputFanoutReduction + outputRouteReduction;
+        if (
+            boundaryCost >= outputBenefit * BOUNDARY_COST_DOMINANCE_MULTIPLIER
+                && outputRouteReduction < MIN_ROUTE_REDUCTION_WHEN_BOUNDARY_DOMINATES
+        ) {
+            return "input_boundary_cost_dominates_output_savings";
+        }
+        int movedSinkCount = partition.replicaGroupPins.size();
+        int replicaCount = Math.max(1, targets.size());
+        if (
+            movedSinkFraction < MIN_MOVED_SINK_FRACTION
+                || movedSinkCount < replicaCount * MIN_MOVED_SINKS_PER_REPLICA
+        ) {
+            return "selected_moved_group_too_small_to_matter";
+        }
+        if (
+            replicaOverhead > MAX_REPLICA_COUNT_OVERHEAD_WITH_LOW_BENEFIT
+                && outputBenefit < MIN_OUTPUT_BENEFIT_FOR_HIGH_REPLICA_OVERHEAD
+        ) {
+            return "clone_count_overhead_too_high";
+        }
         return "";
     }
 
@@ -209,6 +310,18 @@ public final class LutReplicationScoring {
                 "LUT candidate input boundary has unresolved net evidence";
             case "lut_input_boundary_unsafe_for_repair" ->
                 "LUT candidate input boundary includes nets unsafe for targeted repair";
+            case "critical_sink_not_moved" ->
+                "LUT candidate does not move the critical sink into a replica group";
+            case "replica_not_closer_to_critical_sink" ->
+                "LUT replica placement is not closer to the moved critical sink";
+            case "input_boundary_cost_dominates_output_savings" ->
+                "LUT input-boundary cost is greater than the predicted output-side savings";
+            case "clone_count_overhead_too_high" ->
+                "LUT replica-count overhead is high compared with predicted output benefit";
+            case "selected_moved_group_too_small_to_matter" ->
+                "LUT moved sink group is too small or too small a fraction of the original fanout";
+            case "control_like_input_risk_too_high" ->
+                "LUT candidate input-boundary control-like risk exceeds the accepted threshold";
             default -> "";
         };
     }

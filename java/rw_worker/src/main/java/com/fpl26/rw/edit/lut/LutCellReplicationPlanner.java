@@ -35,6 +35,7 @@ public final class LutCellReplicationPlanner {
     public static String selectPlanJson(
         List<LutReplicationPlanCandidate> candidates,
         Collection<String> suppressedScopes,
+        Map<String, Object> searchSummary,
         PlanJsonBuilder builder
     ) {
         if (candidates == null || candidates.isEmpty()) {
@@ -44,7 +45,7 @@ public final class LutCellReplicationPlanner {
         int rank = 0;
         for (LutReplicationPlanCandidate candidate : ranked) {
             rank++;
-            String planJson = candidate.toPlanJson(builder, rank, ranked.size());
+            String planJson = candidate.toPlanJson(builder, rank, ranked.size(), searchSummary);
             String scopeDigest = optionalStringField(planJson, "scope_digest");
             if (suppressedScopes != null && suppressedScopes.contains(scopeDigest)) {
                 continue;
@@ -120,7 +121,8 @@ public final class LutCellReplicationPlanner {
         private String toPlanJson(
             PlanJsonBuilder builder,
             int candidateRank,
-            int rankedCandidateCount
+            int rankedCandidateCount,
+            Map<String, Object> searchSummary
         ) {
             Map<String, Object> rankedSelectedObjectExtras =
                 new LinkedHashMap<>(selectedObjectExtras);
@@ -134,6 +136,13 @@ public final class LutCellReplicationPlanner {
             rankedPlannerMetadata.put("lut_candidate_score_components", score.components);
             rankedPlannerMetadata.put("planner_score_components", score.components);
             rankedPlannerMetadata.put("lut_candidate_search", "ranked_controlled_lut_clone_v1");
+            if (searchSummary != null && !searchSummary.isEmpty()) {
+                Map<String, Object> summary = new LinkedHashMap<>(searchSummary);
+                summary.put("accepted_plan_candidate_count", rankedCandidateCount);
+                summary.put("ranked_plan_candidate_count", rankedCandidateCount);
+                summary.put("selected_plan_candidate_rank", candidateRank);
+                rankedPlannerMetadata.put("lut_search_summary", summary);
+            }
             List<String> rankedReasonTags = new ArrayList<>(reasonTags);
             addUnique(rankedReasonTags, "ranked_lut_candidate_search_v1");
             addUnique(rankedReasonTags, "ranked_physical_benefit_candidate");
