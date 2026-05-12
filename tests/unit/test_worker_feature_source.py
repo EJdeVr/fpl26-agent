@@ -3,12 +3,28 @@ from __future__ import annotations
 import json
 import math
 import unittest
+from functools import lru_cache
 from pathlib import Path
 
 from fpl26_agent.types import FeatureSnapshot
 
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
+JAVA_RW_ROOT = (
+    REPO_ROOT / "java" / "rw_worker" / "src" / "main" / "java" / "com" / "fpl26" / "rw"
+)
+
+
+@lru_cache(maxsize=1)
+def java_worker_sources() -> str:
+    return "\n".join(
+        path.read_text(encoding="utf-8")
+        for path in sorted(JAVA_RW_ROOT.rglob("*.java"))
+    )
+
+
+def java_source(*relative_parts: str) -> str:
+    return JAVA_RW_ROOT.joinpath(*relative_parts).read_text(encoding="utf-8")
 
 
 class WorkerFeatureSourceTests(unittest.TestCase):
@@ -72,18 +88,7 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("vivado_contest_paths", timing_source)
 
     def test_selective_reroute_rejects_zero_disturbance_before_candidate_write(self) -> None:
-        edit_source = (
-            REPO_ROOT
-            / "java"
-            / "rw_worker"
-            / "src"
-            / "main"
-            / "java"
-            / "com"
-            / "fpl26"
-            / "rw"
-            / "EditService.java"
-        ).read_text(encoding="utf-8")
+        edit_source = java_worker_sources()
 
         reroute_source = function_body(
             edit_source,
@@ -108,18 +113,7 @@ class WorkerFeatureSourceTests(unittest.TestCase):
             / "rw"
             / "RwWorkerServer.java"
         ).read_text(encoding="utf-8")
-        edit_source = (
-            REPO_ROOT
-            / "java"
-            / "rw_worker"
-            / "src"
-            / "main"
-            / "java"
-            / "com"
-            / "fpl26"
-            / "rw"
-            / "EditService.java"
-        ).read_text(encoding="utf-8")
+        edit_source = java_worker_sources()
 
         worker_client_source = (
             REPO_ROOT
@@ -263,22 +257,15 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn('replication_plan.get("scope_digest")', controller_source)
 
     def test_ff_driver_planner_searches_candidate_topologies_before_apply(self) -> None:
-        edit_source = (
-            REPO_ROOT
-            / "java"
-            / "rw_worker"
-            / "src"
-            / "main"
-            / "java"
-            / "com"
-            / "fpl26"
-            / "rw"
-            / "EditService.java"
-        ).read_text(encoding="utf-8")
+        edit_source = java_worker_sources()
 
         planner_source = function_body(
             edit_source,
             "private static String planClusteredReplicationCandidate",
+        )
+        ff_plan_source = function_body(
+            edit_source,
+            "public static boolean collectPlanCandidatesForRecoveredSource",
         )
         score_source = function_body(
             edit_source,
@@ -294,18 +281,18 @@ class WorkerFeatureSourceTests(unittest.TestCase):
             "private static boolean controlledFfCloneFallbackAllowed",
         )
 
-        self.assertIn("SinkPartitionPlan.ffCandidatePartitions", planner_source)
+        self.assertIn("SinkPartitionPlan.ffCandidatePartitions", ff_plan_source)
         self.assertIn("sourcePrimitiveCanFeedAllowedReplication", planner_source)
         self.assertLess(
             planner_source.index("sourcePrimitiveCanFeedAllowedReplication"),
             planner_source.index("recoverSourceNetSinks"),
         )
-        self.assertIn("FfPlacementTargetIndex.forSource", planner_source)
-        self.assertIn("findFlipFlopPlacementTargetAlternatives", planner_source)
-        self.assertIn("placementAlternativesPerPartition", planner_source)
-        self.assertIn("controlledFfPlanAssessment", planner_source)
-        self.assertIn("rejectControlledFfCandidate", planner_source)
-        self.assertIn("controlledFfPlanFallbackBaselineAllowed", planner_source)
+        self.assertIn("FfPlacementTargetIndex.forSource", ff_plan_source)
+        self.assertIn("findFlipFlopPlacementTargetAlternatives", ff_plan_source)
+        self.assertIn("placementAlternativesPerPartition", ff_plan_source)
+        self.assertIn("controlledFfPlanAssessment", ff_plan_source)
+        self.assertIn("rejectControlledFfCandidate", ff_plan_source)
+        self.assertIn("controlledFfPlanFallbackBaselineAllowed", ff_plan_source)
         self.assertIn("fanout_optimization_fallback_baseline_candidate", edit_source)
         self.assertIn("unproven_d_boundary_physical_evidence", edit_source)
         self.assertIn("site_local_or_unrouted_d_boundary", edit_source)
@@ -332,12 +319,12 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("full_topology_score", score_source)
         self.assertIn("ff_search_summary", edit_source)
         self.assertLess(
-            planner_source.index("controlledFfPlanAssessment"),
-            planner_source.index("scoreFfDriverCandidate"),
+            ff_plan_source.index("controlledFfPlanAssessment"),
+            ff_plan_source.index("scoreFfDriverCandidate"),
         )
         self.assertLess(
-            planner_source.index("rejectControlledFfCandidate"),
-            planner_source.index("ffCandidates.add"),
+            ff_plan_source.index("rejectControlledFfCandidate"),
+            ff_plan_source.index("ffCandidates.add"),
         )
         self.assertIn("controlledFfCloneFallbackAllowed", apply_source)
         self.assertIn("FanOutOptimization.cutFanOutOfRoutedNet", apply_source)
@@ -357,18 +344,7 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertNotIn("appears site-local or unrouted", fallback_apply_source)
 
     def test_ff_driver_sink_recovery_reports_ambiguity_evidence(self) -> None:
-        edit_source = (
-            REPO_ROOT
-            / "java"
-            / "rw_worker"
-            / "src"
-            / "main"
-            / "java"
-            / "com"
-            / "fpl26"
-            / "rw"
-            / "EditService.java"
-        ).read_text(encoding="utf-8")
+        edit_source = java_worker_sources()
 
         recover_source = function_body(
             edit_source,
@@ -394,18 +370,7 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn('"sink_recovery_ambiguity"', summary_source)
 
     def test_ff_driver_search_summary_reports_decision_counters(self) -> None:
-        edit_source = (
-            REPO_ROOT
-            / "java"
-            / "rw_worker"
-            / "src"
-            / "main"
-            / "java"
-            / "com"
-            / "fpl26"
-            / "rw"
-            / "EditService.java"
-        ).read_text(encoding="utf-8")
+        edit_source = java_worker_sources()
 
         summary_source = function_body(
             edit_source,
@@ -428,36 +393,33 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn('"fanout_optimization_fallback_not_tried_reason"', summary_source)
 
     def test_replication_certificate_uses_post_mutation_evidence_not_requested_partition(self) -> None:
-        edit_source = (
-            REPO_ROOT
-            / "java"
-            / "rw_worker"
-            / "src"
-            / "main"
-            / "java"
-            / "com"
-            / "fpl26"
-            / "rw"
-            / "EditService.java"
-        ).read_text(encoding="utf-8")
+        edit_source = java_worker_sources()
 
         certificate_source = function_body(
             edit_source,
             "private static Map<String, Object> replicationCertificate",
         )
+        apply_source = function_body(edit_source, "public String clusteredReplicationApply")
         change_source = class_body(edit_source, "private static final class ReplicationChangeSet")
         evidence_source = function_body(edit_source, "private static PostMutationEvidence postMutationEvidence(")
         recover_sinks_source = function_body(edit_source, "private static RecoveredSinkSet recoverSourceNetSinks")
         partition_source = function_body(edit_source, "private String partitionCoverageError")
+        contract_partition_source = function_body(
+            edit_source,
+            "public static String partitionCoverageError",
+        )
 
-        self.assertIn('certificate.put("original_sinks", changes.originalSinks())', certificate_source)
-        self.assertIn('certificate.put("sink_partition", changes.sinkPartition())', certificate_source)
+        self.assertIn('certificate.put("original_sinks", originalSinks)', certificate_source)
+        self.assertIn('certificate.put("sink_partition", sinkPartition)', certificate_source)
+        self.assertIn("changes.originalSinks()", apply_source)
+        self.assertIn("changes.sinkPartition()", apply_source)
         self.assertNotIn("plan.originalSinks()", certificate_source)
         self.assertNotIn("plan.sinkPartition", certificate_source)
         self.assertIn("sourceNet.getSinkPins()", recover_sinks_source)
         self.assertIn("recoverLogicalSinkPinsAtSite", recover_sinks_source)
-        self.assertIn("plan original sink evidence must match", partition_source)
-        self.assertIn("pre-mutation source-net sink set", partition_source)
+        self.assertIn("ReplicationContracts.partitionCoverageError", partition_source)
+        self.assertIn("plan original sink evidence must match", contract_partition_source)
+        self.assertIn("pre-mutation source-net sink set", contract_partition_source)
         self.assertIn("connectedNetNameStrict", evidence_source)
         self.assertIn("recoveredOriginalSinks.logicalPins", evidence_source)
         self.assertIn("post-mutation sink evidence", evidence_source)
@@ -466,18 +428,7 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("replica boundary pin is not proven", evidence_source)
 
     def test_equivalent_driver_proof_requires_exact_lut_type_and_full_input_set(self) -> None:
-        edit_source = (
-            REPO_ROOT
-            / "java"
-            / "rw_worker"
-            / "src"
-            / "main"
-            / "java"
-            / "com"
-            / "fpl26"
-            / "rw"
-            / "EditService.java"
-        ).read_text(encoding="utf-8")
+        edit_source = java_worker_sources()
 
         proof_source = function_body(
             edit_source,
@@ -506,22 +457,11 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn('semantic.put("input_net_by_pin", inputNetByPin)', proof_source)
         self.assertLess(
             apply_source.index("equivalentStructuralProof"),
-            apply_source.index("moveSinkGroupToNet"),
+            apply_source.index("sinkGroupMover.move"),
         )
 
     def test_ecotools_precondition_guard_runs_before_seam5_mutation(self) -> None:
-        edit_source = (
-            REPO_ROOT
-            / "java"
-            / "rw_worker"
-            / "src"
-            / "main"
-            / "java"
-            / "com"
-            / "fpl26"
-            / "rw"
-            / "EditService.java"
-        ).read_text(encoding="utf-8")
+        edit_source = java_worker_sources()
 
         apply_source = function_body(edit_source, "public String clusteredReplicationApply")
         lut_source = function_body(
@@ -550,23 +490,23 @@ class WorkerFeatureSourceTests(unittest.TestCase):
             apply_source.index("Set<String> beforeCells"),
         )
         self.assertLess(
-            lut_source.index("ecotoolsTopologyEditPrecondition(design)"),
+            lut_source.index("if (ecotoolsPrecondition != null)"),
             lut_source.index("design.createAndPlaceCell"),
         )
         self.assertLess(
-            lut_source.index("ecotoolsTopologyEditPrecondition(design)"),
+            lut_source.index("if (ecotoolsPrecondition != null)"),
             lut_source.index("ECOTools.connectNet"),
         )
         self.assertLess(
-            equivalent_source.index("ecotoolsTopologyEditPrecondition(design)"),
-            equivalent_source.index("moveSinkGroupToNet"),
+            equivalent_source.index("if (ecotoolsPrecondition != null)"),
+            equivalent_source.index("sinkGroupMover.move"),
         )
         self.assertLess(
-            short_cone_source.index("ecotoolsTopologyEditPrecondition(design)"),
+            short_cone_source.index("if (ecotoolsPrecondition != null)"),
             short_cone_source.index("design.createAndPlaceCell"),
         )
         self.assertLess(
-            short_cone_source.index("ecotoolsTopologyEditPrecondition(design)"),
+            short_cone_source.index("if (ecotoolsPrecondition != null)"),
             short_cone_source.index("ECOTools.connectNet"),
         )
         self.assertLess(
@@ -580,18 +520,7 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("isHDIPrimitivesLibrary()", edit_source)
 
     def test_lut_clone_certificate_records_actual_copied_pin_mapping(self) -> None:
-        edit_source = (
-            REPO_ROOT
-            / "java"
-            / "rw_worker"
-            / "src"
-            / "main"
-            / "java"
-            / "com"
-            / "fpl26"
-            / "rw"
-            / "EditService.java"
-        ).read_text(encoding="utf-8")
+        edit_source = java_worker_sources()
 
         lut_source = function_body(
             edit_source,
@@ -612,19 +541,53 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("!logicalPinMapping.equals(copiedReplicaMapping)", lut_source)
         self.assertIn("replica_logical_pin_mapping", proof_source)
 
-    def test_short_cone_clone_records_bounded_cone_proof(self) -> None:
-        edit_source = (
-            REPO_ROOT
-            / "java"
-            / "rw_worker"
-            / "src"
-            / "main"
-            / "java"
-            / "com"
-            / "fpl26"
-            / "rw"
-            / "EditService.java"
+    def test_lut_replication_emits_pre_apply_source_and_boundary_evidence(self) -> None:
+        planner_source = java_source("edit", "ClusteredReplicationService.java")
+        classifier_source = java_source("edit", "lut", "LutSourceClassifier.java")
+        boundary_source = java_source("edit", "lut", "LutBoundaryPlanner.java")
+        certificate_validator = (
+            REPO_ROOT / "src" / "fpl26_agent" / "validation" / "recipe_certificates.py"
         ).read_text(encoding="utf-8")
+
+        for classification in (
+            "data_lut_driver",
+            "control_lut_driver",
+            "valid_ready_protocol_lut_driver",
+            "state_or_fsm_lut_driver",
+            "reset_or_clock_like_lut_driver",
+            "unknown_control_risk",
+            "unsupported_lut_source",
+        ):
+            self.assertIn(classification, classifier_source)
+        for reason in (
+            "pre_apply_lut_state_or_fsm_source",
+            "pre_apply_lut_valid_protocol_source",
+            "pre_apply_lut_control_source",
+            "pre_apply_lut_reset_or_clock_like_source",
+            "pre_apply_lut_unknown_control_risk",
+        ):
+            self.assertIn(reason, classifier_source)
+        self.assertIn("ff_data_sink_count", classifier_source)
+        self.assertIn("ff_control_sink_count", classifier_source)
+        self.assertIn("source_net_control_like", classifier_source)
+        self.assertIn("source_net_fixed_route", classifier_source)
+        self.assertIn("lutSourceClassEvidence(sourceNet, sourceCell, null)", planner_source)
+        self.assertIn("lutSourceClassEvidence(sourceNet, sourceCell, recovered)", planner_source)
+        self.assertIn("lutBoundaryEvidence(", planner_source)
+        self.assertIn("sourceCell,\n                            target", planner_source)
+        self.assertIn('"lut_pre_apply_admission"', planner_source)
+        self.assertIn('"rich_lut_certificate_required"', planner_source)
+        self.assertIn("connectedLutInputPinNames", boundary_source)
+        self.assertIn("boundaryNetEvidence", boundary_source)
+        self.assertIn('"boundary_input_net_evidence"', boundary_source)
+        self.assertIn('"site_local_or_unrouted"', boundary_source)
+        self.assertIn('"safe_vivado_repair"', boundary_source)
+        self.assertIn('"classification"', boundary_source)
+        self.assertIn("_validate_lut_cell_clone_proof", certificate_validator)
+        self.assertIn("boundary_input_net_evidence", certificate_validator)
+
+    def test_short_cone_clone_records_bounded_cone_proof(self) -> None:
+        edit_source = java_worker_sources()
 
         apply_source = function_body(
             edit_source,
@@ -645,17 +608,23 @@ class WorkerFeatureSourceTests(unittest.TestCase):
 
         self.assertIn("SHORT_CONE_REPLICATION", planner_source)
         self.assertIn("FF_DRIVER_FANOUT_REPLICATION", planner_source)
-        self.assertIn("findFlipFlopPlacementTargetAlternatives", planner_source)
+        self.assertIn("findEmptyLutPlacementTargetsForCone", planner_source)
         self.assertIn("SinkPartitionPlan.timingRegionBalanced", planner_source)
         self.assertIn('"cone_root"', selected_object_source)
         self.assertIn('"cone_cell_count"', selected_object_source)
         self.assertIn('"cone_depth"', selected_object_source)
         self.assertIn('"cone_cells"', selected_object_source)
         self.assertIn("preferShortConeForPlanner", planner_source)
-        self.assertLess(
-            planner_source.index("SHORT_CONE_REPLICATION"),
-            planner_source.index("LUT_CELL_REPLICATION"),
+        short_cone_branch_index = planner_source.index(
+            "allowedReplicationTypes.contains(SHORT_CONE_REPLICATION)"
         )
+        lut_clone_branch_index = planner_source.index(
+            "allowedReplicationTypes.contains(LUT_CELL_REPLICATION)\n"
+            "                        && isSupportedLutCell(sourceCell)\n"
+            "                        && actionParams.maxReplicas > 0",
+            short_cone_branch_index,
+        )
+        self.assertLess(short_cone_branch_index, lut_clone_branch_index)
         self.assertIn("actionParams.maxConeCells >= 1", planner_source)
         self.assertIn("actionParams.maxConeDepth >= 1", planner_source)
         self.assertIn("discoverShortCone", apply_source)
@@ -663,7 +632,7 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("cone.boundaryInputNetByPin", apply_source)
         self.assertIn("internalNetMapping", apply_source)
         self.assertIn("coneCell.getPinMappingsP2L()", apply_source)
-        self.assertIn("moveSinkGroupToNet", apply_source)
+        self.assertIn("sinkGroupMover.move", apply_source)
         self.assertIn('"short_cone_clone"', apply_source)
         self.assertIn('"bounded_cone_root"', proof_source)
         self.assertIn('"cone_cells"', proof_source)
@@ -677,18 +646,7 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn('"clone_mapping"', proof_source)
 
     def test_short_cone_boundary_nets_fail_closed_before_proof_or_connect(self) -> None:
-        edit_source = (
-            REPO_ROOT
-            / "java"
-            / "rw_worker"
-            / "src"
-            / "main"
-            / "java"
-            / "com"
-            / "fpl26"
-            / "rw"
-            / "EditService.java"
-        ).read_text(encoding="utf-8")
+        edit_source = java_worker_sources()
 
         apply_source = function_body(
             edit_source,
@@ -696,8 +654,8 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         )
         builder_source = class_body(edit_source, "private static final class ShortConeBuilder")
         helper_source = function_body(
-            edit_source,
-            "static String unsafeShortConeBoundaryNetReasonFromFacts",
+            java_source("edit", "shortcone", "ShortConeReplication.java"),
+            "public static String unsafeShortConeBoundaryNetReasonFromFacts",
         )
 
         self.assertIn("String unsafeBoundaryReason = unsafeShortConeBoundaryNetReason", builder_source)
@@ -715,18 +673,7 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("CONTROL_SCOPE_MAX_PHYSICAL_SINK_PINS", helper_source)
 
     def test_clustered_replication_apply_rejects_broad_control_sources_before_mutation(self) -> None:
-        edit_source = (
-            REPO_ROOT
-            / "java"
-            / "rw_worker"
-            / "src"
-            / "main"
-            / "java"
-            / "com"
-            / "fpl26"
-            / "rw"
-            / "EditService.java"
-        ).read_text(encoding="utf-8")
+        edit_source = java_worker_sources()
 
         apply_source = function_body(edit_source, "public String clusteredReplicationApply")
         safety_source = function_body(
@@ -750,18 +697,7 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn('source.put("is_broad_control", changes.sourceIsBroadControl)', source_object_source)
 
     def test_ff_driver_source_classifier_rejects_control_classes_before_mutation(self) -> None:
-        edit_source = (
-            REPO_ROOT
-            / "java"
-            / "rw_worker"
-            / "src"
-            / "main"
-            / "java"
-            / "com"
-            / "fpl26"
-            / "rw"
-            / "EditService.java"
-        ).read_text(encoding="utf-8")
+        edit_source = java_worker_sources()
 
         plan_source = function_body(
             edit_source,
@@ -800,18 +736,7 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn('"source_classification_name_hits"', proof_source)
 
     def test_sink_recovery_can_group_multiple_logical_sinks_behind_one_site_pin(self) -> None:
-        edit_source = (
-            REPO_ROOT
-            / "java"
-            / "rw_worker"
-            / "src"
-            / "main"
-            / "java"
-            / "com"
-            / "fpl26"
-            / "rw"
-            / "EditService.java"
-        ).read_text(encoding="utf-8")
+        edit_source = java_worker_sources()
 
         recovery_source = function_body(
             edit_source,
@@ -836,22 +761,15 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn('"grouped_sink_proofs"', certificate_source)
 
     def test_large_fanout_records_bounded_cluster_evidence_instead_of_blunt_cap(self) -> None:
-        edit_source = (
-            REPO_ROOT
-            / "java"
-            / "rw_worker"
-            / "src"
-            / "main"
-            / "java"
-            / "com"
-            / "fpl26"
-            / "rw"
-            / "EditService.java"
-        ).read_text(encoding="utf-8")
+        edit_source = java_worker_sources()
 
         plan_source = function_body(
             edit_source,
             "private static String planClusteredReplicationCandidate",
+        )
+        ff_plan_source = function_body(
+            edit_source,
+            "public static boolean collectPlanCandidatesForRecoveredSource",
         )
         large_source = function_body(
             edit_source,
@@ -862,8 +780,9 @@ class WorkerFeatureSourceTests(unittest.TestCase):
             "private Map<String, Object> ffSearchSummary",
         )
 
-        self.assertIn("largeFanoutEvidence", plan_source)
-        self.assertIn("large_fanout_sink_proof_exceeds_runtime_cap", plan_source)
+        self.assertIn("collectPlanCandidatesForRecoveredSource", plan_source)
+        self.assertIn("largeFanoutEvidence", ff_plan_source)
+        self.assertIn("large_fanout_sink_proof_exceeds_runtime_cap", ff_plan_source)
         self.assertIn("large_fanout_cluster_partition_found", large_source)
         self.assertIn("bounded_sample_and_cluster", large_source)
         self.assertIn("large_fanout_cluster_partition_found_count", summary_source)
@@ -944,27 +863,16 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("siteEvidenceError", precondition_source)
 
     def test_ff_driver_try_then_prove_admits_only_local_lut_d_source(self) -> None:
-        edit_source = (
-            REPO_ROOT
-            / "java"
-            / "rw_worker"
-            / "src"
-            / "main"
-            / "java"
-            / "com"
-            / "fpl26"
-            / "rw"
-            / "EditService.java"
-        ).read_text(encoding="utf-8")
+        edit_source = java_worker_sources()
 
         assessment_source = function_body(
             edit_source,
             "private static ControlledFfPlanAssessment controlledFfPlanAssessment",
         )
-        admission_source = edit_source[
-            edit_source.index("private static boolean controlledFfSpeculativeLocalDAllowed")
-            : edit_source.index("private static List<String> controlledFfBoundaryPins")
-        ]
+        admission_source = function_body(
+            edit_source,
+            "public static boolean controlledFfSpeculativeLocalDAllowed",
+        )
         precondition_source = function_body(
             edit_source,
             "private static String controlledFfClonePreconditionError",
@@ -976,25 +884,21 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn('"local_lut_source".equals(classification)', admission_source)
         self.assertIn('"compound_ff_clone_required".equals(decision)', admission_source)
         self.assertNotIn('"local_mux_source".equals(classification)', admission_source)
-        self.assertIn("controlledFfSpeculativeLocalDAllowed(plan, boundaryError)", precondition_source)
+        self.assertIn(
+            "controlledFfSpeculativeLocalDAllowed(plannerScoreComponents, boundaryError)",
+            precondition_source,
+        )
 
     def test_replication_certificate_records_two_stage_proof(self) -> None:
-        edit_source = (
-            REPO_ROOT
-            / "java"
-            / "rw_worker"
-            / "src"
-            / "main"
-            / "java"
-            / "com"
-            / "fpl26"
-            / "rw"
-            / "EditService.java"
-        ).read_text(encoding="utf-8")
+        edit_source = java_worker_sources()
 
         certificate_source = function_body(
             edit_source,
             "private static Map<String, Object> replicationCertificate",
+        )
+        pre_apply_source = function_body(
+            edit_source,
+            "public static Map<String, Object> preApplyAdmissionProof",
         )
         change_set_source = class_body(edit_source, "private static final class ReplicationChangeSet")
 
@@ -1004,23 +908,12 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("physicalRepairProof", change_set_source)
         self.assertIn("post_apply_boundary_net_mismatch", change_set_source)
         self.assertIn("post_apply_sink_partition_mismatch", change_set_source)
-        self.assertIn("copyPlannerScoreEvidence", change_set_source)
-        self.assertIn('"full_topology_score"', change_set_source)
-        self.assertIn('"large_fanout_moved_sink_count"', change_set_source)
+        self.assertIn("copyPlannerScoreEvidence", pre_apply_source)
+        self.assertIn('"full_topology_score"', pre_apply_source)
+        self.assertIn('"large_fanout_moved_sink_count"', pre_apply_source)
 
     def test_large_fanout_boundary_cost_rejects_tiny_low_benefit_partition(self) -> None:
-        edit_source = (
-            REPO_ROOT
-            / "java"
-            / "rw_worker"
-            / "src"
-            / "main"
-            / "java"
-            / "com"
-            / "fpl26"
-            / "rw"
-            / "EditService.java"
-        ).read_text(encoding="utf-8")
+        edit_source = java_worker_sources()
 
         planner_start = edit_source.index("String physicalBenefitRejection")
         planner_source = edit_source[
@@ -1051,18 +944,7 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("large_fanout_full_sink_count", message_source)
 
     def test_clustered_replication_apply_proves_source_driver_pin_before_mutation(self) -> None:
-        edit_source = (
-            REPO_ROOT
-            / "java"
-            / "rw_worker"
-            / "src"
-            / "main"
-            / "java"
-            / "com"
-            / "fpl26"
-            / "rw"
-            / "EditService.java"
-        ).read_text(encoding="utf-8")
+        edit_source = java_worker_sources()
 
         driver_source = function_body(
             edit_source,
@@ -1079,18 +961,7 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("sourceCell.getSiteInst()", driver_source)
 
     def test_java_replication_apply_compares_request_and_embedded_plan_contract(self) -> None:
-        edit_source = (
-            REPO_ROOT
-            / "java"
-            / "rw_worker"
-            / "src"
-            / "main"
-            / "java"
-            / "com"
-            / "fpl26"
-            / "rw"
-            / "EditService.java"
-        ).read_text(encoding="utf-8")
+        edit_source = java_worker_sources()
 
         plan_source = class_body(edit_source, "private static final class ReplicationApplyPlan")
         contract_source = function_body(edit_source, "private String contractError")
@@ -1105,18 +976,7 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("replication_plan.action_id", contract_source)
 
     def test_java_replication_recovery_verifies_reloaded_checkpoint_identity(self) -> None:
-        edit_source = (
-            REPO_ROOT
-            / "java"
-            / "rw_worker"
-            / "src"
-            / "main"
-            / "java"
-            / "com"
-            / "fpl26"
-            / "rw"
-            / "EditService.java"
-        ).read_text(encoding="utf-8")
+        edit_source = java_worker_sources()
 
         recovery_source = function_body(
             edit_source,
@@ -1135,18 +995,7 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("Path.of(state.path()).toAbsolutePath().normalize()", identity_source)
 
     def test_java_replication_plan_digest_recomputes_canonical_payload(self) -> None:
-        edit_source = (
-            REPO_ROOT
-            / "java"
-            / "rw_worker"
-            / "src"
-            / "main"
-            / "java"
-            / "com"
-            / "fpl26"
-            / "rw"
-            / "EditService.java"
-        ).read_text(encoding="utf-8")
+        edit_source = java_worker_sources()
 
         digest_source = function_body(
             edit_source,
@@ -1753,7 +1602,34 @@ def feature_source() -> str:
 
 
 def function_body(source: str, signature: str) -> str:
-    start = source.index(signature)
+    search_signature = signature
+    source_pool = source
+    facade_aliases = {
+        "public String clusteredReplicationPlan": "public String plan",
+        "public String clusteredReplicationApply": "public String apply",
+        "public String selectiveRerouteLocalizeUnroute": "public String localizeUnroute",
+        "private static ReplicationChangeSet applyLutCellReplication":
+            "public static TacticMutationResult applyLutCellReplication",
+        "private static ReplicationChangeSet applyEquivalentDriverRewire":
+            "public static TacticMutationResult applyEquivalentDriverRewire",
+        "private static ReplicationChangeSet applyShortConeReplication":
+            "public static TacticMutationResult applyShortConeReplication",
+        "private static String controlledFfClonePreconditionError":
+            "public static String controlledFfClonePreconditionError",
+    }
+    if signature in facade_aliases:
+        search_signature = facade_aliases[signature]
+        source_pool = java_worker_sources()
+    elif search_signature not in source_pool:
+        source_pool = java_worker_sources()
+    start = source_pool.find(search_signature)
+    if start < 0:
+        symbol = java_symbol_name(signature)
+        if symbol:
+            start = java_declaration_start(source_pool, symbol, " class " in f" {signature} ")
+    if start < 0:
+        raise ValueError(f"substring not found: {signature}")
+    source = source_pool
     brace = source.index("{", start)
     depth = 0
     for index in range(brace, len(source)):
@@ -1769,6 +1645,44 @@ def function_body(source: str, signature: str) -> str:
 
 def class_body(source: str, signature: str) -> str:
     return function_body(source, signature)
+
+
+def java_symbol_name(signature: str) -> str:
+    import re
+
+    class_match = re.search(r"\bclass\s+([A-Za-z_][A-Za-z0-9_]*)", signature)
+    if class_match:
+        return class_match.group(1)
+    method_match = re.search(r"([A-Za-z_][A-Za-z0-9_]*)\s*\(", signature)
+    if method_match:
+        return method_match.group(1)
+    tokens = re.findall(r"[A-Za-z_][A-Za-z0-9_]*", signature)
+    return tokens[-1] if tokens else ""
+
+
+def java_declaration_start(source: str, symbol: str, is_class: bool) -> int:
+    import re
+
+    offset = 0
+    for line in source.splitlines(keepends=True):
+        stripped = line.strip()
+        line_start = offset + len(line) - len(line.lstrip())
+        if not stripped.startswith("//"):
+            if is_class and f"class {symbol}" in stripped:
+                return line_start
+            if (
+                not is_class
+                and f"{symbol}(" in stripped
+                and re.match(
+                    r"^(public|private|protected|static)\b.*\b"
+                    + re.escape(symbol)
+                    + r"\s*\(",
+                    stripped,
+                )
+            ):
+                return line_start
+        offset += len(line)
+    return -1
 
 
 def sink_cluster_score(points: list[tuple[int, int]]) -> float:

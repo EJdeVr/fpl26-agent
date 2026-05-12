@@ -24,6 +24,7 @@ import com.fpl26.rw.edit.ff.FfDriverFanoutReplication.CriticalNetEvidenceView;
 import com.fpl26.rw.edit.ff.FfDriverFanoutReplication.FfReplicationPlanCandidate;
 import com.fpl26.rw.edit.ff.FfSinkPartitioner.SinkPartitionPlan;
 import com.fpl26.rw.edit.ff.FfSourceClassifier.FfSourceClassEvidence;
+import com.fpl26.rw.edit.lut.LutSourceClassifier.LutSourceClassEvidence;
 import com.fpl26.rw.edit.shortcone.ShortConeModel;
 import com.fpl26.rw.edit.shortcone.ShortConeReplication;
 import com.xilinx.rapidwright.design.Cell;
@@ -99,7 +100,9 @@ import static com.fpl26.rw.edit.ff.FfReplicationScoring.largeFanoutFullSinkProof
 import static com.fpl26.rw.edit.ff.FfSourceClassifier.ffSourceClassEvidence;
 import static com.fpl26.rw.edit.ff.FfSourceClassifier.isControlLogicalSinkPin;
 import static com.fpl26.rw.edit.ff.FfSourceClassifier.mergeFfSourceClassEvidence;
+import static com.fpl26.rw.edit.lut.LutBoundaryPlanner.lutBoundaryEvidence;
 import static com.fpl26.rw.edit.lut.LutCellReplication.isSupportedLutCell;
+import static com.fpl26.rw.edit.lut.LutSourceClassifier.lutSourceClassEvidence;
 
 public final class ClusteredReplicationService {
     private static final String FF_DRIVER_FANOUT_REPLICATION = "ff_driver_fanout_replication_v1";
@@ -977,6 +980,25 @@ public final class ClusteredReplicationService {
                         continue;
                     }
                 }
+                LutSourceClassEvidence lutSourceClass = null;
+                if (
+                    allowedReplicationTypes.contains(LUT_CELL_REPLICATION)
+                        && isSupportedLutCell(sourceCell)
+                ) {
+                    lutSourceClass = lutSourceClassEvidence(sourceNet, sourceCell, null);
+                    if (!lutSourceClass.isDataDriver()) {
+                        diagnostics.reject(
+                            lutSourceClass.rejectionReason,
+                            lutSourceClass.message,
+                            evidence,
+                            sourceNet,
+                            sourceCell,
+                            null,
+                            lutSourceClass.toMap()
+                        );
+                        continue;
+                    }
+                }
                 if (unsafeReplicationSourceNet(sourceNet)) {
                     diagnostics.reject(
                         "unsafe_replication_source_net",
@@ -1025,6 +1047,24 @@ public final class ClusteredReplicationService {
                             sourceCell,
                             recovered,
                             ffSourceClass.toMap()
+                        );
+                        continue;
+                    }
+                }
+                if (
+                    allowedReplicationTypes.contains(LUT_CELL_REPLICATION)
+                        && isSupportedLutCell(sourceCell)
+                ) {
+                    lutSourceClass = lutSourceClassEvidence(sourceNet, sourceCell, recovered);
+                    if (!lutSourceClass.isDataDriver()) {
+                        diagnostics.reject(
+                            lutSourceClass.rejectionReason,
+                            lutSourceClass.message,
+                            evidence,
+                            sourceNet,
+                            sourceCell,
+                            recovered,
+                            lutSourceClass.toMap()
                         );
                         continue;
                     }
@@ -1184,20 +1224,67 @@ public final class ClusteredReplicationService {
                         continue;
                     }
                     if (firstNonFfPlan.isEmpty()) {
+                        if (lutSourceClass == null) {
+                            lutSourceClass = lutSourceClassEvidence(sourceNet, sourceCell, recovered);
+                        }
+                        Map<String, Object> boundaryEvidence = lutBoundaryEvidence(
+                            design,
+                            sourceCell,
+                            target
+                        );
+                        Map<String, Object> selectedObjectExtras = new LinkedHashMap<>();
+                        selectedObjectExtras.put(
+                            "lut_source_classification",
+                            lutSourceClass.toMap()
+                        );
+                        selectedObjectExtras.put(
+                            "lut_boundary_planner_decision",
+                            boundaryEvidence.get("boundary_planner_decision")
+                        );
+                        selectedObjectExtras.put(
+                            "lut_boundary_input_count",
+                            boundaryEvidence.get("boundary_input_count")
+                        );
+                        selectedObjectExtras.put("rich_lut_certificate_required", true);
+                        Map<String, Object> preApplyAdmission = new LinkedHashMap<>();
+                        preApplyAdmission.put("stage", "pre_apply_admission");
+                        preApplyAdmission.put("status", "classified");
+                        preApplyAdmission.put(
+                            "source_classification",
+                            lutSourceClass.classification
+                        );
+                        preApplyAdmission.put(
+                            "boundary_planner_decision",
+                            boundaryEvidence.get("boundary_planner_decision")
+                        );
+                        preApplyAdmission.put("rich_lut_certificate_required", true);
+                        Map<String, Object> plannerMetadata = new LinkedHashMap<>();
+                        plannerMetadata.put(
+                            "lut_source_classification",
+                            lutSourceClass.toMap()
+                        );
+                        plannerMetadata.put("lut_boundary_evidence", boundaryEvidence);
+                        plannerMetadata.put("lut_pre_apply_admission", preApplyAdmission);
                         firstNonFfPlan = clusteredReplicationPlanJson(
-                        actionId,
-                        sourceIdentity,
-                        actionParams,
-                        LUT_CELL_REPLICATION,
-                        "lut",
-                        sourceCell.getName(),
-                        sourceNet.getName(),
-                        evidence.sourcePinName,
-                        1,
-                        partition,
-                        List.of(target.toMap()),
-                        Map.of(),
-                        List.of("lut_cell_clone_candidate", "rw_source_identity_revalidated")
+                            actionId,
+                            sourceIdentity,
+                            actionParams,
+                            LUT_CELL_REPLICATION,
+                            "lut",
+                            sourceCell.getName(),
+                            sourceNet.getName(),
+                            evidence.sourcePinName,
+                            1,
+                            partition,
+                            List.of(target.toMap()),
+                            selectedObjectExtras,
+                            List.of(
+                                "lut_cell_clone_candidate",
+                                "lut_pre_apply_admission_classified",
+                                "rich_lut_certificate_required",
+                                "rw_source_identity_revalidated"
+                            ),
+                            plannerMetadata
                         );
                     }
                 }
