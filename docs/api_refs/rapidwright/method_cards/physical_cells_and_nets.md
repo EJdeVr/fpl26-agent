@@ -12,10 +12,12 @@ Used to identify moved cells, impacted nets, routed vs damaged regions, and per-
 - `Design.getCell(String)`, `Design.getNet(String)`, `Design.getSiteInstFromSite(...)`
 - `Design.getModifiedNets()`, `Design.getModifiedSiteInsts()`
 - `Cell.getEDIFCellInst()`, `Cell.getEDIFHierCellInst()`, `Cell.unplace()`
+- `Cell.getPinMappingsP2L()`, `Cell.getPinMappingsL2P()`, `Cell.getCorrespondingSitePinName(...)`
 - `Net.getSinkPins()`
 - `SiteInst.getCell(BEL)` and `SiteInst.getCell(String)` (confirmed by Javadoc index)
+- `SiteInst.getNetFromSiteWire(String)`, `SiteInst.getSitePinInst(String)`
 - `SiteInst.getUsedSitePIPs()`
-- `SitePinInst.getSiteInst()`, `SitePinInst.isOutPin()`
+- `SitePinInst.getSiteInst()`, `SitePinInst.getNet()`, `SitePinInst.isOutPin()`
 
 ## Contract
 ### Inputs
@@ -44,6 +46,11 @@ Used to identify moved cells, impacted nets, routed vs damaged regions, and per-
 | `Design.getNet` | `getNet(String)` | `Net` | verified | `read_only` |
 | `Design.getModifiedNets` | `getModifiedNets()` | modified net collection | verified | `read_only` |
 | `Net.getSinkPins` | `getSinkPins()` | collection of `SitePinInst` | verified | `read_only` |
+| `Cell.getPinMappingsP2L` | `getPinMappingsP2L()` | physical-to-logical pin map | verified | `read_only` |
+| `Cell.getPinMappingsL2P` | `getPinMappingsL2P()` | logical-to-physical pin map | verified | `read_only` |
+| `Cell.getCorrespondingSitePinName` | `getCorrespondingSitePinName(String)` | physical site-pin name for a logical pin | verified | `read_only` |
+| `SiteInst.getNetFromSiteWire` | `getNetFromSiteWire(String)` | `Net` currently occupying a site wire, or null | verified | `read_only` |
+| `SiteInst.getSitePinInst` | `getSitePinInst(String)` | `SitePinInst` currently present at a site pin, or null | verified | `read_only` |
 | `Cell.unplace` | `unplace()` | mutated cell placement | verified | `mutates_placement` |
 | `SiteInst.getUsedSitePIPs` | `getUsedSitePIPs()` | site PIP collection | verified | `read_only` |
 

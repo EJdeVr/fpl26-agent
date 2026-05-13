@@ -1,6 +1,7 @@
 package com.fpl26.rw.edit.lut;
 
 import com.fpl26.rw.edit.PostMutationEvidence;
+import com.fpl26.rw.edit.PlacementSearch;
 import com.fpl26.rw.edit.ReplicationModels.LogicalPin;
 import com.fpl26.rw.edit.ReplicationModels.PinNetEvidence;
 import com.fpl26.rw.edit.ReplicationModels.PlacementTarget;
@@ -123,6 +124,16 @@ public final class LutCellReplication {
                 evidenceError = firstEvidenceError(
                     evidenceError,
                     "LUT replica placement target is unavailable or occupied: " + target.site
+                );
+                continue;
+            }
+            if (!PlacementSearch.lutOutputSitePinAvailable(design, sourceCell, target)) {
+                evidenceError = firstEvidenceError(
+                    evidenceError,
+                    "LUT replica placement target output site pin is unavailable: "
+                        + target.site
+                        + "/"
+                        + target.bel
                 );
                 continue;
             }

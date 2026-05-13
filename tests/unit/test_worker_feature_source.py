@@ -1622,6 +1622,71 @@ class WorkerFeatureSourceTests(unittest.TestCase):
             lut_apply_source.index("target.isUsableFor(design, onlyUseEmptySites)"),
             lut_apply_source.index("design.createAndPlaceCell"),
         )
+        self.assertIn("PlacementSearch.lutOutputSitePinAvailable(design, sourceCell, target)", lut_apply_source)
+        self.assertLess(
+            lut_apply_source.index("PlacementSearch.lutOutputSitePinAvailable"),
+            lut_apply_source.index("design.createAndPlaceCell"),
+        )
+
+    def test_lut_output_site_pin_availability_filters_lut_paths_only(self) -> None:
+        placement_source = java_source("edit", "PlacementSearch.java")
+        lut_apply_source = function_body(
+            java_source("edit", "lut", "LutCellReplication.java"),
+            "public static TacticMutationResult applyLutCellReplication",
+        )
+        short_cone_source = java_source("edit", "shortcone", "ShortConeReplication.java")
+        short_apply_source = function_body(
+            short_cone_source,
+            "public static TacticMutationResult applyShortConeReplication",
+        )
+        short_precondition_source = function_body(
+            short_cone_source,
+            "private static String shortConePlacementPreconditionError",
+        )
+        index_source = class_body(placement_source, "public static final class LutPlacementTargetIndex")
+        ff_lookup_source = placement_source[
+            placement_source.index("FfPlacementTargetIndex placementIndex") :
+            placement_source.index("public static List<List<PlacementTarget>> findFlipFlopPlacementTargetAlternatives")
+        ]
+
+        for needle in (
+            "public static boolean lutOutputSitePinAvailable",
+            "lutPhysicalOutputPinCandidates",
+            "getPinMappingsP2L()",
+            "getPinMappingsL2P()",
+            "getNetFromSiteWire",
+            "getConnectedSitePinName",
+            "getSitePinInst",
+            "findCompatibleLutPlacementTargetsByRegion",
+            "findCompatibleLutPlacementTargetsNearCentroid",
+            "findEmptyLutCompatiblePlacementTarget",
+        ):
+            self.assertIn(needle, placement_source)
+        self.assertIn("!lutOutputSitePinAvailable(design, sourceCell, target)", index_source)
+        self.assertIn("!requireLutOutputSitePinAvailable", placement_source)
+        self.assertNotIn("findCompatibleLutPlacementTargets", ff_lookup_source)
+        self.assertNotIn("findEmptyLutCompatiblePlacementTarget", ff_lookup_source)
+        self.assertIn("LUT replica placement target output site pin is unavailable", lut_apply_source)
+        self.assertIn(
+            "PlacementSearch.lutOutputSitePinAvailable(design, sourceCell, target)",
+            lut_apply_source,
+        )
+        self.assertLess(
+            lut_apply_source.index("PlacementSearch.lutOutputSitePinAvailable"),
+            lut_apply_source.index("design.createAndPlaceCell"),
+        )
+        self.assertIn(
+            "PlacementSearch.lutOutputSitePinAvailable(design, coneCell, target)",
+            short_apply_source,
+        )
+        self.assertIn(
+            "PlacementSearch.lutOutputSitePinAvailable(design, coneCell, target)",
+            short_precondition_source,
+        )
+        self.assertLess(
+            short_precondition_source.index("PlacementSearch.lutOutputSitePinAvailable"),
+            short_precondition_source.index("usedPlacements.add(target.placementKey())"),
+        )
 
     def test_lut_plan_artifacts_report_placement_index_evidence(self) -> None:
         planner_source = java_source("edit", "ClusteredReplicationService.java")

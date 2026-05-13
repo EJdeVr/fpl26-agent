@@ -4,7 +4,11 @@ import com.fpl26.rw.edit.ReplicationModels.PlacementTarget;
 import com.fpl26.rw.edit.ReplicationModels.SinkSiteEvidence;
 import com.xilinx.rapidwright.design.Cell;
 import com.xilinx.rapidwright.design.Design;
+import com.xilinx.rapidwright.design.Net;
+import com.xilinx.rapidwright.design.SiteInst;
 import com.xilinx.rapidwright.design.SitePinInst;
+import com.xilinx.rapidwright.device.BEL;
+import com.xilinx.rapidwright.device.BELPin;
 import com.xilinx.rapidwright.device.Site;
 import com.xilinx.rapidwright.device.SiteTypeEnum;
 
@@ -15,6 +19,8 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+
+import static com.fpl26.rw.edit.BoundaryEvidence.pinLooksLikeOutputDriver;
 
 public final class PlacementSearch {
     private PlacementSearch() {
@@ -440,7 +446,7 @@ public final class PlacementSearch {
         Cell sourceCell,
         int searchRadius
     ) {
-        return findEmptyCompatiblePlacementTarget(
+        return findEmptyLutCompatiblePlacementTarget(
             design,
             sourceCell,
             searchRadius,
@@ -491,7 +497,7 @@ public final class PlacementSearch {
         String targetRegion = dominantClockRegion(sinkPins, sinkSiteEvidence);
         SiteCentroid centroid = centroidPoint(sinkPins, sinkSiteEvidence);
         List<PlacementTarget> regionTargets = placementIndex == null
-            ? findCompatiblePlacementTargetsByRegion(
+            ? findCompatibleLutPlacementTargetsByRegion(
                 design,
                 sourceCell,
                 targetRegion,
@@ -505,7 +511,7 @@ public final class PlacementSearch {
             addUniquePlacementTarget(targets, target.forSourceCell(sourceCell.getName()), maxTargets);
         }
         if (targets.size() < maxTargets) {
-            PlacementTarget fallback = findEmptyCompatiblePlacementTarget(
+            PlacementTarget fallback = findEmptyLutCompatiblePlacementTarget(
                 design,
                 sourceCell,
                 searchRadius,
@@ -743,7 +749,7 @@ public final class PlacementSearch {
             (targetRegion != null && !targetRegion.isEmpty())
                 || (centroid != null && centroid.hasValue())
         ) {
-            for (PlacementTarget target : findCompatiblePlacementTargetsNearCentroid(
+            for (PlacementTarget target : findCompatibleLutPlacementTargetsNearCentroid(
                 design,
                 coneCell,
                 targetRegion,
@@ -762,7 +768,7 @@ public final class PlacementSearch {
             }
         }
         if (targets.size() < maxTargets) {
-            PlacementTarget fallback = findEmptyCompatiblePlacementTarget(
+            PlacementTarget fallback = findEmptyLutCompatiblePlacementTarget(
                 design,
                 coneCell,
                 searchRadius,
@@ -805,7 +811,7 @@ public final class PlacementSearch {
         Set<String> reserved = new LinkedHashSet<>();
         for (int index = 0; index < coneCells.size(); index++) {
             Cell coneCell = coneCells.get(index);
-            PlacementTarget target = findEmptyCompatiblePlacementTarget(
+            PlacementTarget target = findEmptyLutCompatiblePlacementTarget(
                 design,
                 coneCell,
                 searchRadius,
@@ -839,6 +845,25 @@ public final class PlacementSearch {
         );
     }
 
+    private static PlacementTarget findEmptyLutCompatiblePlacementTarget(
+        Design design,
+        Cell sourceCell,
+        int searchRadius,
+        boolean onlyUseEmptySites,
+        String replicaId,
+        Set<String> reservedPlacements
+    ) {
+        return findEmptyCompatiblePlacementTarget(
+            design,
+            sourceCell,
+            searchRadius,
+            onlyUseEmptySites,
+            replicaId,
+            reservedPlacements,
+            true
+        );
+    }
+
     public static PlacementTarget findEmptyCompatiblePlacementTarget(
         Design design,
         Cell sourceCell,
@@ -846,6 +871,26 @@ public final class PlacementSearch {
         boolean onlyUseEmptySites,
         String replicaId,
         Set<String> reservedPlacements
+    ) {
+        return findEmptyCompatiblePlacementTarget(
+            design,
+            sourceCell,
+            searchRadius,
+            onlyUseEmptySites,
+            replicaId,
+            reservedPlacements,
+            false
+        );
+    }
+
+    private static PlacementTarget findEmptyCompatiblePlacementTarget(
+        Design design,
+        Cell sourceCell,
+        int searchRadius,
+        boolean onlyUseEmptySites,
+        String replicaId,
+        Set<String> reservedPlacements,
+        boolean requireLutOutputSitePinAvailable
     ) {
         Site sourceSite = sourceCell.getSite();
         if (sourceSite == null) {
@@ -881,6 +926,10 @@ public final class PlacementSearch {
                         if (
                             !reservedPlacements.contains(target.placementKey())
                                 && target.isUsableFor(design, onlyUseEmptySites)
+                                && (
+                                    !requireLutOutputSitePinAvailable
+                                        || lutOutputSitePinAvailable(design, sourceCell, target)
+                                )
                         ) {
                             return target;
                         }
@@ -918,6 +967,207 @@ public final class PlacementSearch {
         return null;
     }
 
+    public static boolean lutOutputSitePinAvailable(
+        Design design,
+        Cell sourceCell,
+        PlacementTarget target
+    ) {
+        if (design == null || sourceCell == null || target == null) {
+            return false;
+        }
+        Site site = target.resolveSite(design);
+        BEL bel = target.resolveBel(design);
+        if (site == null || bel == null) {
+            return false;
+        }
+        SiteInst siteInst = design.getSiteInstFromSite(site);
+        if (siteInst == null) {
+            return true;
+        }
+        boolean checkedOutputBelPin = false;
+        for (String physicalOutputPin : lutPhysicalOutputPinCandidates(sourceCell)) {
+            BELPin belPin = outputBelPin(site, bel, physicalOutputPin);
+            if (belPin == null) {
+                continue;
+            }
+            checkedOutputBelPin = true;
+            if (!siteWireAvailable(siteInst, belPin.getSiteWireName())) {
+                return false;
+            }
+            if (!sitePinAvailable(siteInst, belPin.getConnectedSitePinName())) {
+                return false;
+            }
+            if (!sitePinAvailable(siteInst, belPin.getSiteWireName())) {
+                return false;
+            }
+        }
+        return checkedOutputBelPin;
+    }
+
+    private static BELPin outputBelPin(Site site, BEL bel, String physicalOutputPin) {
+        if (site == null || bel == null || physicalOutputPin == null || physicalOutputPin.isEmpty()) {
+            return null;
+        }
+        BELPin belPin = null;
+        try {
+            belPin = bel.getPin(physicalOutputPin);
+        } catch (RuntimeException ignored) {
+            // Fall through to the site-level BEL-pin lookup.
+        }
+        if (belPin != null) {
+            return belPin;
+        }
+        try {
+            return site.getBELPin(bel.getName(), physicalOutputPin);
+        } catch (RuntimeException ignored) {
+            return null;
+        }
+    }
+
+    private static List<String> lutPhysicalOutputPinCandidates(Cell sourceCell) {
+        List<String> pins = new ArrayList<>();
+        try {
+            for (Map.Entry<String, Set<String>> entry : sourceCell.getPinMappingsL2P().entrySet()) {
+                if (pinLooksLikeOutputDriver(entry.getKey())) {
+                    pins.addAll(entry.getValue());
+                }
+            }
+        } catch (RuntimeException ignored) {
+            // Fall through to physical-to-logical mappings and common LUT output pin names.
+        }
+        try {
+            for (Map.Entry<String, String> entry : sourceCell.getPinMappingsP2L().entrySet()) {
+                if (
+                    pinLooksLikeOutputDriver(entry.getKey())
+                        || pinLooksLikeOutputDriver(entry.getValue())
+                ) {
+                    pins.add(entry.getKey());
+                }
+            }
+        } catch (RuntimeException ignored) {
+            // Fall through to common LUT output pin names.
+        }
+        pins = uniqueStrings(pins);
+        if (!pins.isEmpty()) {
+            return pins;
+        }
+        pins.add("O6");
+        pins.add("O5");
+        pins.add("O");
+        return uniqueStrings(pins);
+    }
+
+    private static boolean siteWireAvailable(SiteInst siteInst, String siteWireName) {
+        if (siteWireName == null || siteWireName.isEmpty()) {
+            return true;
+        }
+        try {
+            Net existingNet = siteInst.getNetFromSiteWire(siteWireName);
+            return existingNet == null;
+        } catch (RuntimeException ignored) {
+            return false;
+        }
+    }
+
+    private static boolean sitePinAvailable(SiteInst siteInst, String sitePinName) {
+        if (sitePinName == null || sitePinName.isEmpty()) {
+            return true;
+        }
+        try {
+            SitePinInst sitePin = siteInst.getSitePinInst(sitePinName);
+            return sitePin == null || sitePin.getNet() == null;
+        } catch (RuntimeException ignored) {
+            return false;
+        }
+    }
+
+    private static List<PlacementTarget> findCompatibleLutPlacementTargetsByRegion(
+        Design design,
+        Cell sourceCell,
+        String targetRegion,
+        SiteCentroid centroid,
+        boolean onlyUseEmptySites,
+        String replicaId,
+        int maxTargets
+    ) {
+        if (targetRegion == null || targetRegion.isEmpty()) {
+            return List.of();
+        }
+        return findCompatibleLutPlacementTargetsNearCentroid(
+            design,
+            sourceCell,
+            targetRegion,
+            centroid,
+            onlyUseEmptySites,
+            replicaId,
+            maxTargets
+        );
+    }
+
+    private static List<PlacementTarget> findCompatibleLutPlacementTargetsNearCentroid(
+        Design design,
+        Cell sourceCell,
+        String targetRegion,
+        SiteCentroid centroid,
+        boolean onlyUseEmptySites,
+        String replicaId,
+        int maxTargets
+    ) {
+        if (maxTargets <= 0) {
+            return List.of();
+        }
+        List<PlacementTargetDistance> scoredTargets = new ArrayList<>();
+        Map<SiteTypeEnum, Set<String>> placements = compatiblePlacementsForPhysicalFamily(
+            design,
+            sourceCell
+        );
+        for (Site candidateSite : design.getDevice().getAllSites()) {
+            if (candidateSite == null || candidateSite.equals(sourceCell.getSite())) {
+                continue;
+            }
+            Set<String> belNames = placements.get(candidateSite.getSiteTypeEnum());
+            if (belNames == null || belNames.isEmpty()) {
+                continue;
+            }
+            String candidateRegion = siteClockRegion(candidateSite);
+            if (
+                targetRegion != null
+                    && !targetRegion.isEmpty()
+                    && !targetRegion.equals(candidateRegion)
+            ) {
+                continue;
+            }
+            for (String belName : belNames) {
+                PlacementTarget target = new PlacementTarget(replicaId, candidateSite.getName(), belName);
+                if (
+                    !target.isUsableFor(design, onlyUseEmptySites)
+                        || !lutOutputSitePinAvailable(design, sourceCell, target)
+                ) {
+                    continue;
+                }
+                double distance = centroid != null && centroid.hasValue()
+                    ? centroid.distanceTo(candidateSite.getInstanceX(), candidateSite.getInstanceY())
+                    : 0.0;
+                scoredTargets.add(new PlacementTargetDistance(target, distance));
+            }
+        }
+        scoredTargets.sort((left, right) -> {
+            int distanceCompare = Double.compare(left.distance, right.distance);
+            if (distanceCompare != 0) {
+                return distanceCompare;
+            }
+            return left.target.placementKey().compareTo(right.target.placementKey());
+        });
+        List<PlacementTarget> targets = new ArrayList<>();
+        for (PlacementTargetDistance scoredTarget : scoredTargets) {
+            addUniquePlacementTarget(targets, scoredTarget.target, maxTargets);
+            if (targets.size() >= maxTargets) {
+                break;
+            }
+        }
+        return targets;
+    }
+
     public static List<Map<String, Object>> placementTargetMaps(List<PlacementTarget> targets) {
         List<Map<String, Object>> values = new ArrayList<>();
         for (PlacementTarget target : targets) {
@@ -940,6 +1190,20 @@ public final class PlacementSearch {
             }
         }
         targets.add(candidate);
+    }
+
+    private static List<String> uniqueStrings(Collection<String> values) {
+        List<String> unique = new ArrayList<>();
+        if (values == null) {
+            return unique;
+        }
+        for (String value : values) {
+            if (value == null || value.isEmpty() || unique.contains(value)) {
+                continue;
+            }
+            unique.add(value);
+        }
+        return unique;
     }
 
     private static double bounded(double value) {
@@ -1112,6 +1376,9 @@ public final class PlacementSearch {
                         belName
                     );
                     if (!target.isUsableFor(design, onlyUseEmptySites)) {
+                        continue;
+                    }
+                    if (!lutOutputSitePinAvailable(design, sourceCell, target)) {
                         continue;
                     }
                     if (!seenPlacementKeys.add(target.placementKey())) {

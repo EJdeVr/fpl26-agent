@@ -55,6 +55,11 @@ Physical resource traversal for device, clock-region, tile, site, BEL, wire, nod
 - `BEL.canInvert()`
 - `BEL.getInvertingPin()`
 - `BEL.getNonInvertingPin()`
+- `BEL.getPin(String)`
+
+### BELPin
+- `BELPin.getConnectedSitePinName()`
+- `BELPin.getSiteWireName()`
 
 ### Node
 - `Node.getNode(Tile, int)`
@@ -124,6 +129,7 @@ Physical resource traversal for device, clock-region, tile, site, BEL, wire, nod
 - `Tile` Javadoc: https://www.rapidwright.io/javadoc/com/xilinx/rapidwright/device/Tile.html
 - `Site` Javadoc: https://www.rapidwright.io/javadoc/com/xilinx/rapidwright/device/Site.html
 - `BEL` Javadoc: https://www.rapidwright.io/javadoc/com/xilinx/rapidwright/device/BEL.html
+- `BELPin` Javadoc: https://www.rapidwright.io/javadoc/com/xilinx/rapidwright/device/BELPin.html
 - `Node` Javadoc: https://www.rapidwright.io/javadoc/com/xilinx/rapidwright/device/Node.html
 - `Wire` Javadoc: https://www.rapidwright.io/javadoc/com/xilinx/rapidwright/device/Wire.html
 - `PIP` Javadoc: https://www.rapidwright.io/javadoc/com/xilinx/rapidwright/device/PIP.html

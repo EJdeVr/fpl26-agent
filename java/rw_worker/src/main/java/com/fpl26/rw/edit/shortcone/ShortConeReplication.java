@@ -1,6 +1,7 @@
 package com.fpl26.rw.edit.shortcone;
 
 import com.fpl26.rw.edit.LogicalNetIndex;
+import com.fpl26.rw.edit.PlacementSearch;
 import com.fpl26.rw.edit.PostMutationEvidence;
 import com.fpl26.rw.edit.ReplicationModels.LogicalPin;
 import com.fpl26.rw.edit.ReplicationModels.PinNetEvidence;
@@ -183,6 +184,16 @@ public final class ShortConeReplication {
                     evidenceError = firstEvidenceError(
                         evidenceError,
                         "post_apply_short_cone_placement_mismatch: replica placement target is unavailable or occupied for "
+                            + replicaId
+                            + " "
+                            + coneCell.getName()
+                    );
+                    continue;
+                }
+                if (!PlacementSearch.lutOutputSitePinAvailable(design, coneCell, target)) {
+                    evidenceError = firstEvidenceError(
+                        evidenceError,
+                        "post_apply_short_cone_placement_mismatch: replica output site pin is unavailable for "
                             + replicaId
                             + " "
                             + coneCell.getName()
@@ -663,6 +674,12 @@ public final class ShortConeReplication {
                 }
                 if (!target.isUsableFor(design, onlyUseEmptySites)) {
                     return "short-cone replica placement target is unavailable or occupied for "
+                        + replicaId
+                        + " "
+                        + coneCell.getName();
+                }
+                if (!PlacementSearch.lutOutputSitePinAvailable(design, coneCell, target)) {
+                    return "short-cone replica placement target output site pin is unavailable for "
                         + replicaId
                         + " "
                         + coneCell.getName();
