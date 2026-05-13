@@ -501,6 +501,7 @@ public final class FfDriverFanoutReplication {
         List<FfReplicationPlanCandidate> ffCandidates,
         Set<String> suppressedScopes,
         Diagnostics diagnostics,
+        TimingEstimateService timingEstimateService,
         PlanJsonBuilder builder
     ) {
         if (ffCandidates == null || ffCandidates.isEmpty()) {
@@ -511,15 +512,11 @@ public final class FfDriverFanoutReplication {
         for (int index = 0; index < geometryRanked.size(); index++) {
             geometryRanked.get(index).setGeometryRank(index + 1);
         }
-        TimingEstimateService timingEstimateService = null;
         int timingEstimatesRequested = 0;
         for (FfReplicationPlanCandidate candidate : geometryRanked) {
             if (candidate.timingEstimateEnabled()) {
                 int maxTimingCandidates = candidate.timingEstimateMaxCandidates();
                 if (timingEstimatesRequested < maxTimingCandidates) {
-                    if (timingEstimateService == null) {
-                        timingEstimateService = new TimingEstimateService();
-                    }
                     timingEstimatesRequested++;
                     candidate.addTimingEstimateEvidence(
                         timingEstimateService,
@@ -1132,14 +1129,16 @@ public final class FfDriverFanoutReplication {
             }
             List<FfReplicationPlanCandidate> prefix =
                 new ArrayList<>(geometryRanked.subList(0, prefixSize));
-            prefix.sort((left, right) -> {
-                int completeCompare = Boolean.compare(
-                    right.timingEstimateComplete(),
-                    left.timingEstimateComplete()
-                );
-                if (completeCompare != 0) {
-                    return completeCompare;
+            List<FfReplicationPlanCandidate> complete = new ArrayList<>();
+            List<FfReplicationPlanCandidate> incomplete = new ArrayList<>();
+            for (FfReplicationPlanCandidate candidate : prefix) {
+                if (candidate.timingEstimateComplete()) {
+                    complete.add(candidate);
+                } else {
+                    incomplete.add(candidate);
                 }
+            }
+            complete.sort((left, right) -> {
                 int scoreCompare = Double.compare(
                     right.timingOrderingScoreOrFloor(),
                     left.timingOrderingScoreOrFloor()
@@ -1149,7 +1148,8 @@ public final class FfDriverFanoutReplication {
                 }
                 return Integer.compare(left.geometryRank(), right.geometryRank());
             });
-            List<FfReplicationPlanCandidate> ranked = new ArrayList<>(prefix);
+            List<FfReplicationPlanCandidate> ranked = new ArrayList<>(complete);
+            ranked.addAll(incomplete);
             ranked.addAll(geometryRanked.subList(prefixSize, geometryRanked.size()));
             return ranked;
         }

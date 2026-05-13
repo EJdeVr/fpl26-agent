@@ -165,7 +165,6 @@ def replication_certificate(
             "timing_estimate_use_for_pruning": False,
             "timing_estimate_strong_unfavorable_margin_ps": 250.0,
             "timing_estimate_max_boundary_to_output_ratio": 1.5,
-            "timing_estimate_probe_after_rwroute": False,
         },
         "selected_actual_values": {
             "selected_replica_count": replica_count,

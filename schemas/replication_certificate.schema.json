@@ -128,8 +128,7 @@
         "timing_estimate_use_for_ranking",
         "timing_estimate_use_for_pruning",
         "timing_estimate_strong_unfavorable_margin_ps",
-        "timing_estimate_max_boundary_to_output_ratio",
-        "timing_estimate_probe_after_rwroute"
+        "timing_estimate_max_boundary_to_output_ratio"
       ],
       "properties": {
         "allowed_replication_types": {
@@ -169,8 +168,7 @@
         "timing_estimate_max_boundary_to_output_ratio": {
           "type": "number",
           "exclusiveMinimum": 0
-        },
-        "timing_estimate_probe_after_rwroute": { "type": "boolean" }
+        }
       }
     },
     "actualValues": {

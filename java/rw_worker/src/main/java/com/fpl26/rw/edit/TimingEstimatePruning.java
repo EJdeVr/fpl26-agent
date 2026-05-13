@@ -30,6 +30,7 @@ public final class TimingEstimatePruning {
             return;
         }
         ensureDefaults(components);
+        ensureEffectiveBenefitFields(components);
         if (
             actionParams == null
                 || !actionParams.timingEstimateEnabled
@@ -86,6 +87,14 @@ public final class TimingEstimatePruning {
             components.get("rw_timing_boundary_to_output_ratio")
         );
         evidence.put(
+            "effective_timing_benefit_ps",
+            components.get("rw_timing_effective_benefit_ps")
+        );
+        evidence.put(
+            "boundary_to_effective_benefit_ratio",
+            components.get("rw_timing_boundary_to_effective_benefit_ratio")
+        );
+        evidence.put(
             "marginal_replica_benefits",
             components.getOrDefault("rw_timing_marginal_replica_benefits", List.of())
         );
@@ -109,6 +118,23 @@ public final class TimingEstimatePruning {
         components.putIfAbsent("rw_timing_pruning_incomplete_estimate_not_pruned", false);
     }
 
+    private static void ensureEffectiveBenefitFields(Map<String, Object> components) {
+        Double effectiveTimingBenefitPs = effectiveTimingBenefitPs(components);
+        components.putIfAbsent("rw_timing_effective_benefit_ps", effectiveTimingBenefitPs);
+        Double boundaryAddedPs = numberOrNull(components.get("rw_timing_boundary_added_ps"));
+        if (
+            !components.containsKey("rw_timing_boundary_to_effective_benefit_ratio")
+                && boundaryAddedPs != null
+                && effectiveTimingBenefitPs != null
+                && effectiveTimingBenefitPs > 0.0
+        ) {
+            components.put(
+                "rw_timing_boundary_to_effective_benefit_ratio",
+                boundaryAddedPs / effectiveTimingBenefitPs
+            );
+        }
+    }
+
     private static String pruningReason(
         ReplicationActionParams actionParams,
         Map<String, Object> components
@@ -117,38 +143,32 @@ public final class TimingEstimatePruning {
             1.0,
             actionParams.timingEstimateStrongUnfavorableMarginPs
         );
-        Double outputImprovementPs =
-            numberOrNull(components.get("rw_timing_output_improvement_ps"));
-        Double criticalSinkImprovementPs =
-            numberOrNull(components.get("rw_timing_critical_sink_improvement_ps"));
-        if (
-            (outputImprovementPs != null && outputImprovementPs <= -unfavorableMargin)
-                || (
-                    criticalSinkImprovementPs != null
-                        && criticalSinkImprovementPs <= -unfavorableMargin
-                )
-        ) {
+        Double effectiveTimingBenefitPs = effectiveTimingBenefitPs(components);
+        if (effectiveTimingBenefitPs != null && effectiveTimingBenefitPs <= -unfavorableMargin) {
             return REASON_STRONGLY_UNFAVORABLE;
         }
 
         Double boundaryAddedPs = numberOrNull(components.get("rw_timing_boundary_added_ps"));
-        Double boundaryToOutputRatio =
-            numberOrNull(components.get("rw_timing_boundary_to_output_ratio"));
+        Double boundaryToEffectiveBenefitRatio =
+            numberOrNull(components.get("rw_timing_boundary_to_effective_benefit_ratio"));
         double maxBoundaryRatio = Math.max(
             0.001,
             actionParams.timingEstimateMaxBoundaryToOutputRatio
         );
         if (boundaryAddedPs != null && boundaryAddedPs > 0.0) {
-            if (outputImprovementPs != null && outputImprovementPs <= 0.0) {
-                return REASON_BOUNDARY_COST_EXCEEDS_OUTPUT_SAVINGS;
-            }
-            if (boundaryToOutputRatio != null && boundaryToOutputRatio > maxBoundaryRatio) {
+            if (effectiveTimingBenefitPs != null && effectiveTimingBenefitPs <= 0.0) {
                 return REASON_BOUNDARY_COST_EXCEEDS_OUTPUT_SAVINGS;
             }
             if (
-                outputImprovementPs != null
-                    && outputImprovementPs > 0.0
-                    && boundaryAddedPs > outputImprovementPs * maxBoundaryRatio
+                boundaryToEffectiveBenefitRatio != null
+                    && boundaryToEffectiveBenefitRatio > maxBoundaryRatio
+            ) {
+                return REASON_BOUNDARY_COST_EXCEEDS_OUTPUT_SAVINGS;
+            }
+            if (
+                effectiveTimingBenefitPs != null
+                    && effectiveTimingBenefitPs > 0.0
+                    && boundaryAddedPs > effectiveTimingBenefitPs * maxBoundaryRatio
             ) {
                 return REASON_BOUNDARY_COST_EXCEEDS_OUTPUT_SAVINGS;
             }
@@ -161,11 +181,13 @@ public final class TimingEstimatePruning {
     }
 
     private static boolean noMarginalReplicaBenefit(Map<String, Object> components) {
+        Double effectiveTimingBenefitPs = effectiveTimingBenefitPs(components);
+        if (effectiveTimingBenefitPs != null && effectiveTimingBenefitPs > 0.0) {
+            return false;
+        }
         Object value = components.get("rw_timing_marginal_replica_benefits");
         if (!(value instanceof List<?> benefits) || benefits.isEmpty()) {
-            Double outputImprovementPs =
-                numberOrNull(components.get("rw_timing_output_improvement_ps"));
-            return outputImprovementPs != null && outputImprovementPs <= 0.0;
+            return effectiveTimingBenefitPs != null && effectiveTimingBenefitPs <= 0.0;
         }
         int comparableReplicaCount = 0;
         for (Object item : benefits) {
@@ -190,8 +212,12 @@ public final class TimingEstimatePruning {
             + reason
             + " output_improvement_ps="
             + components.getOrDefault("rw_timing_output_improvement_ps", "")
+            + " effective_timing_benefit_ps="
+            + components.getOrDefault("rw_timing_effective_benefit_ps", "")
             + " boundary_to_output_ratio="
             + components.getOrDefault("rw_timing_boundary_to_output_ratio", "")
+            + " boundary_to_effective_benefit_ratio="
+            + components.getOrDefault("rw_timing_boundary_to_effective_benefit_ratio", "")
             + " unresolved_count="
             + components.getOrDefault("rw_timing_unresolved_count", 0);
     }
@@ -202,5 +228,47 @@ public final class TimingEstimatePruning {
 
     private static Double numberOrNull(Object value) {
         return value instanceof Number number ? number.doubleValue() : null;
+    }
+
+    private static Double effectiveTimingBenefitPs(Map<String, Object> components) {
+        Double existing = numberOrNull(components.get("rw_timing_effective_benefit_ps"));
+        if (existing != null) {
+            return existing;
+        }
+        Double effective = null;
+        for (Double value : new Double[] {
+            numberOrNull(components.get("rw_timing_output_improvement_ps")),
+            numberOrNull(components.get("rw_timing_critical_sink_improvement_ps")),
+            maxMarginalReplicaBenefitPs(components)
+        }) {
+            if (value == null) {
+                continue;
+            }
+            effective = effective == null ? value : Math.max(effective, value);
+        }
+        return effective;
+    }
+
+    private static Double maxMarginalReplicaBenefitPs(Map<String, Object> components) {
+        Double existing = numberOrNull(components.get("rw_timing_marginal_replica_benefit_ps"));
+        if (existing != null) {
+            return existing;
+        }
+        Object value = components.get("rw_timing_marginal_replica_benefits");
+        if (!(value instanceof List<?> benefits)) {
+            return null;
+        }
+        Double best = null;
+        for (Object item : benefits) {
+            if (!(item instanceof Map<?, ?> benefit)) {
+                continue;
+            }
+            Double improvement = numberOrNull(benefit.get("output_improvement_ps"));
+            if (improvement == null) {
+                continue;
+            }
+            best = best == null ? improvement : Math.max(best, improvement);
+        }
+        return best;
     }
 }

@@ -169,7 +169,7 @@ class Phase6ReplicationControllerTests(unittest.TestCase):
 
         candidate = result.candidate_results[0]
         self.assertEqual(candidate.outcome, CandidateOutcome.REJECTED)
-        self.assertEqual(candidate.rejection_reason, "no_contest_fmax_gain")
+        self.assertEqual(candidate.rejection_reason, "clean_topology_no_fmax_gain")
         self.assertFalse(list(result.equivalence_artifact_dir.glob("*.equivalence.json")))
         working = (WORK / "scratch" / "working_best_0.dcp").resolve()
         scratch = (WORK / "scratch" / "scratch_1.dcp").resolve()
@@ -373,7 +373,10 @@ class Phase6ReplicationControllerTests(unittest.TestCase):
             result.candidate_results[0].rejection_reason,
             "rapidwright_checkpoint_identity_mismatch",
         )
-        self.assertEqual(result.candidate_results[1].rejection_reason, "no_contest_fmax_gain")
+        self.assertEqual(
+            result.candidate_results[1].rejection_reason,
+            "clean_topology_no_fmax_gain",
+        )
         self.assertEqual(
             [request["action_id"] for request in rw_worker.plan_requests],
             [
@@ -751,7 +754,6 @@ def _replication_params(*, medium: bool = False) -> dict[str, Any]:
         "timing_estimate_use_for_pruning": False,
         "timing_estimate_strong_unfavorable_margin_ps": 250.0,
         "timing_estimate_max_boundary_to_output_ratio": 1.5,
-        "timing_estimate_probe_after_rwroute": False,
     }
     if medium:
         params.update(

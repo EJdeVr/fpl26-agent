@@ -56,6 +56,7 @@ public final class LutCellReplicationPlanner {
         List<LutReplicationPlanCandidate> candidates,
         Collection<String> suppressedScopes,
         Map<String, Object> searchSummary,
+        TimingEstimateService timingEstimateService,
         PlanJsonBuilder builder,
         TimingPrunedCandidateRecorder timingPrunedCandidateRecorder
     ) {
@@ -67,15 +68,11 @@ public final class LutCellReplicationPlanner {
         for (int index = 0; index < geometryRanked.size(); index++) {
             geometryRanked.get(index).setGeometryRank(index + 1);
         }
-        TimingEstimateService timingEstimateService = null;
         int timingEstimatesRequested = 0;
         for (LutReplicationPlanCandidate candidate : geometryRanked) {
             if (candidate.timingEstimateEnabled()) {
                 int maxTimingCandidates = candidate.timingEstimateMaxCandidates();
                 if (timingEstimatesRequested < maxTimingCandidates) {
-                    if (timingEstimateService == null) {
-                        timingEstimateService = new TimingEstimateService();
-                    }
                     timingEstimatesRequested++;
                     candidate.addTimingEstimateEvidence(
                         timingEstimateService,
@@ -297,20 +294,24 @@ public final class LutCellReplicationPlanner {
             }
             List<LutReplicationPlanCandidate> prefix =
                 new ArrayList<>(geometryRanked.subList(0, prefixSize));
-            prefix.sort(
+            List<LutReplicationPlanCandidate> complete = new ArrayList<>();
+            List<LutReplicationPlanCandidate> incomplete = new ArrayList<>();
+            for (LutReplicationPlanCandidate candidate : prefix) {
+                if (candidate.timingEstimateComplete()) {
+                    complete.add(candidate);
+                } else {
+                    incomplete.add(candidate);
+                }
+            }
+            complete.sort(
                 Comparator
-                    .comparing(
-                        LutReplicationPlanCandidate::timingEstimateComplete
-                    )
-                    .reversed()
-                    .thenComparing(
-                        Comparator.comparingDouble(
-                            LutReplicationPlanCandidate::timingOrderingScoreOrFloor
-                        ).reversed()
-                    )
+                    .comparingDouble(
+                        LutReplicationPlanCandidate::timingOrderingScoreOrFloor
+                    ).reversed()
                     .thenComparingInt(LutReplicationPlanCandidate::geometryRank)
             );
-            List<LutReplicationPlanCandidate> ranked = new ArrayList<>(prefix);
+            List<LutReplicationPlanCandidate> ranked = new ArrayList<>(complete);
+            ranked.addAll(incomplete);
             ranked.addAll(geometryRanked.subList(prefixSize, geometryRanked.size()));
             return ranked;
         }

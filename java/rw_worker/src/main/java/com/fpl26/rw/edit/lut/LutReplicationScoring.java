@@ -351,15 +351,23 @@ public final class LutReplicationScoring {
         Double criticalSinkRelativeImprovement =
             criticalSinkRelativeImprovement(estimate.sinkEstimates);
         List<Map<String, Object>> marginalReplicaBenefits = marginalReplicaBenefits(estimate);
+        Double marginalReplicaBenefitPs = maxMarginalReplicaBenefitPs(marginalReplicaBenefits);
         Double marginalReplicaOrderingSignal =
             marginalReplicaOrderingSignal(marginalReplicaBenefits);
+        Double effectiveTimingBenefitPs = effectiveTimingBenefitPs(
+            outputImprovementPs,
+            criticalSinkImprovementPs,
+            marginalReplicaBenefitPs
+        );
+        Double boundaryToEffectiveBenefitRatio =
+            positiveRatio(boundaryAddedPs, effectiveTimingBenefitPs);
         int unresolvedCount = unresolvedTimingCount(estimate);
         Double orderingScore = timingCandidateOrderingScore(
             estimate.modelStatus,
             outputRelativeImprovement,
-            outputImprovementPs,
+            effectiveTimingBenefitPs,
             boundaryAddedPs,
-            boundaryToOutputRatio,
+            boundaryToEffectiveBenefitRatio,
             criticalSinkRelativeImprovement,
             marginalReplicaOrderingSignal,
             unresolvedCount,
@@ -379,6 +387,12 @@ public final class LutReplicationScoring {
         components.put("rw_timing_boundary_added_ps", boundaryAddedPs);
         components.put("rw_timing_boundary_to_output_ratio", boundaryToOutputRatio);
         components.put("rw_timing_marginal_replica_benefits", marginalReplicaBenefits);
+        components.put("rw_timing_marginal_replica_benefit_ps", marginalReplicaBenefitPs);
+        components.put("rw_timing_effective_benefit_ps", effectiveTimingBenefitPs);
+        components.put(
+            "rw_timing_boundary_to_effective_benefit_ratio",
+            boundaryToEffectiveBenefitRatio
+        );
         components.put("rw_timing_candidate_ordering_score", orderingScore);
         components.put(
             "rw_timing_candidate_ordering_score_components",
@@ -386,8 +400,10 @@ public final class LutReplicationScoring {
                 estimate.modelStatus,
                 outputRelativeImprovement,
                 outputImprovementPs,
+                effectiveTimingBenefitPs,
                 boundaryAddedPs,
                 boundaryToOutputRatio,
+                boundaryToEffectiveBenefitRatio,
                 criticalSinkRelativeImprovement,
                 marginalReplicaOrderingSignal,
                 unresolvedCount,
@@ -421,6 +437,9 @@ public final class LutReplicationScoring {
         components.put("rw_timing_boundary_added_ps", null);
         components.put("rw_timing_boundary_to_output_ratio", null);
         components.put("rw_timing_marginal_replica_benefits", List.of());
+        components.put("rw_timing_marginal_replica_benefit_ps", null);
+        components.put("rw_timing_effective_benefit_ps", null);
+        components.put("rw_timing_boundary_to_effective_benefit_ratio", null);
         components.put("rw_timing_candidate_ordering_score", null);
         components.put("rw_timing_candidate_ordering_score_components", Map.of());
         components.put("rw_timing_unresolved_count", 0);
@@ -640,7 +659,6 @@ public final class LutReplicationScoring {
             "timing_estimate_max_boundary_to_output_ratio",
             actionParams.timingEstimateMaxBoundaryToOutputRatio
         );
-        thresholds.put("timing_estimate_probe_after_rwroute", actionParams.timingEstimateProbeAfterRwRoute);
         return thresholds;
     }
 
@@ -790,12 +808,52 @@ public final class LutReplicationScoring {
         return count == 0 ? null : roundedSignedMetric(total / (double) count);
     }
 
+    private static Double maxMarginalReplicaBenefitPs(
+        List<Map<String, Object>> marginalReplicaBenefits
+    ) {
+        Double best = null;
+        for (Map<String, Object> benefit : marginalReplicaBenefits) {
+            Double improvement = numberOrNull(benefit.get("output_improvement_ps"));
+            if (improvement == null) {
+                continue;
+            }
+            best = best == null ? improvement : Math.max(best, improvement);
+        }
+        return best == null ? null : roundedSignedMetric(best);
+    }
+
+    private static Double effectiveTimingBenefitPs(
+        Double outputImprovementPs,
+        Double criticalSinkImprovementPs,
+        Double marginalReplicaBenefitPs
+    ) {
+        Double effective = null;
+        for (Double value : new Double[] {
+            outputImprovementPs,
+            criticalSinkImprovementPs,
+            marginalReplicaBenefitPs
+        }) {
+            if (value == null) {
+                continue;
+            }
+            effective = effective == null ? value : Math.max(effective, value);
+        }
+        return effective == null ? null : roundedSignedMetric(effective);
+    }
+
+    private static Double positiveRatio(Double numerator, Double denominator) {
+        if (numerator == null || denominator == null || denominator <= 0.0) {
+            return null;
+        }
+        return roundedMetric(numerator / denominator);
+    }
+
     private static Double timingCandidateOrderingScore(
         String modelStatus,
         Double outputRelativeImprovement,
-        Double outputImprovementPs,
+        Double effectiveTimingBenefitPs,
         Double boundaryAddedPs,
-        Double boundaryToOutputRatio,
+        Double boundaryToEffectiveBenefitRatio,
         Double criticalSinkRelativeImprovement,
         Double marginalReplicaOrderingSignal,
         int unresolvedCount,
@@ -816,9 +874,9 @@ public final class LutReplicationScoring {
             terms++;
         }
         Double boundaryPressure = boundaryPressure(
-            outputImprovementPs,
+            effectiveTimingBenefitPs,
             boundaryAddedPs,
-            boundaryToOutputRatio,
+            boundaryToEffectiveBenefitRatio,
             actionParams
         );
         if (boundaryPressure != null) {
@@ -839,8 +897,10 @@ public final class LutReplicationScoring {
         String modelStatus,
         Double outputRelativeImprovement,
         Double outputImprovementPs,
+        Double effectiveTimingBenefitPs,
         Double boundaryAddedPs,
         Double boundaryToOutputRatio,
+        Double boundaryToEffectiveBenefitRatio,
         Double criticalSinkRelativeImprovement,
         Double marginalReplicaOrderingSignal,
         int unresolvedCount,
@@ -854,9 +914,19 @@ public final class LutReplicationScoring {
         components.put("marginal_replica_ordering_signal", marginalReplicaOrderingSignal);
         components.put("boundary_added_ps", boundaryAddedPs);
         components.put("boundary_to_output_ratio", boundaryToOutputRatio);
+        components.put("effective_timing_benefit_ps", effectiveTimingBenefitPs);
+        components.put(
+            "boundary_to_effective_benefit_ratio",
+            boundaryToEffectiveBenefitRatio
+        );
         components.put(
             "boundary_pressure",
-            boundaryPressure(outputImprovementPs, boundaryAddedPs, boundaryToOutputRatio, actionParams)
+            boundaryPressure(
+                effectiveTimingBenefitPs,
+                boundaryAddedPs,
+                boundaryToEffectiveBenefitRatio,
+                actionParams
+            )
         );
         components.put("unresolved_count", unresolvedCount);
         components.put("ordering_score", orderingScore);
@@ -865,22 +935,22 @@ public final class LutReplicationScoring {
     }
 
     private static Double boundaryPressure(
-        Double outputImprovementPs,
+        Double effectiveTimingBenefitPs,
         Double boundaryAddedPs,
-        Double boundaryToOutputRatio,
+        Double boundaryToEffectiveBenefitRatio,
         ReplicationActionParams actionParams
     ) {
         double maxRatio = actionParams == null
             ? 1.0
             : Math.max(0.001, actionParams.timingEstimateMaxBoundaryToOutputRatio);
-        if (boundaryToOutputRatio != null) {
-            return roundedSignedMetric(boundaryToOutputRatio / maxRatio);
+        if (boundaryToEffectiveBenefitRatio != null) {
+            return roundedSignedMetric(boundaryToEffectiveBenefitRatio / maxRatio);
         }
         if (boundaryAddedPs == null || boundaryAddedPs <= 0.0) {
             return null;
         }
-        if (outputImprovementPs != null && outputImprovementPs > 0.0) {
-            return roundedSignedMetric((boundaryAddedPs / outputImprovementPs) / maxRatio);
+        if (effectiveTimingBenefitPs != null && effectiveTimingBenefitPs > 0.0) {
+            return roundedSignedMetric((boundaryAddedPs / effectiveTimingBenefitPs) / maxRatio);
         }
         double unfavorableMargin = actionParams == null
             ? 250.0

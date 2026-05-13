@@ -251,6 +251,7 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         model_source = java_source("edit", "TimingEstimateModels.java")
         ff_scoring_source = java_source("edit", "ff", "FfReplicationScoring.java")
         ff_driver_source = java_source("edit", "ff", "FfDriverFanoutReplication.java")
+        clustered_source = java_source("edit", "ClusteredReplicationService.java")
         lut_scoring_source = java_source("edit", "lut", "LutReplicationScoring.java")
         lut_planner_source = java_source("edit", "lut", "LutCellReplicationPlanner.java")
         lut_apply_source = java_source("edit", "lut", "LutCellReplication.java")
@@ -286,6 +287,10 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("estimateDriverSplit", ff_scoring_source)
         self.assertIn("TimingEstimateService", lut_scoring_source + lut_planner_source)
         self.assertIn("estimateDriverSplit", lut_scoring_source)
+        self.assertIn("private final TimingEstimateService timingEstimateService", clustered_source)
+        self.assertIn("this.timingEstimateService = new TimingEstimateService()", clustered_source)
+        self.assertNotIn("new TimingEstimateService()", ff_driver_source)
+        self.assertNotIn("new TimingEstimateService()", lut_planner_source)
         self.assertNotIn("TimingEstimateService", lut_apply_source)
 
     def test_ff_timing_estimate_evidence_can_rank_bounded_candidates(self) -> None:
@@ -321,6 +326,9 @@ class WorkerFeatureSourceTests(unittest.TestCase):
             '"rw_timing_boundary_added_ps"',
             '"rw_timing_boundary_to_output_ratio"',
             '"rw_timing_marginal_replica_benefits"',
+            '"rw_timing_marginal_replica_benefit_ps"',
+            '"rw_timing_effective_benefit_ps"',
+            '"rw_timing_boundary_to_effective_benefit_ratio"',
             '"rw_timing_candidate_ordering_score"',
             '"rw_timing_unresolved_count"',
             '"rw_timing_thresholds"',
@@ -347,6 +355,8 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("!geometryRanked.get(0).timingEstimateUseForRanking()", timing_rank_source)
         self.assertIn("timingEstimateComplete", timing_rank_source)
         self.assertIn("timingOrderingScoreOrFloor", timing_rank_source)
+        self.assertIn("List<FfReplicationPlanCandidate> complete", timing_rank_source)
+        self.assertIn("ranked.addAll(incomplete)", timing_rank_source)
         self.assertIn("-Double.MAX_VALUE", ff_driver_source)
         self.assertIn("geometryRank", timing_rank_source)
         self.assertIn("MODEL_STATUS_COMPLETE", ff_scoring_source)
@@ -391,6 +401,9 @@ class WorkerFeatureSourceTests(unittest.TestCase):
             '"rw_timing_boundary_added_ps"',
             '"rw_timing_boundary_to_output_ratio"',
             '"rw_timing_marginal_replica_benefits"',
+            '"rw_timing_marginal_replica_benefit_ps"',
+            '"rw_timing_effective_benefit_ps"',
+            '"rw_timing_boundary_to_effective_benefit_ratio"',
             '"rw_timing_candidate_ordering_score"',
             '"rw_timing_unresolved_count"',
             '"rw_timing_thresholds"',
@@ -417,6 +430,8 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("!geometryRanked.get(0).timingEstimateUseForRanking()", timing_rank_source)
         self.assertIn("timingEstimateComplete", timing_rank_source)
         self.assertIn("timingOrderingScoreOrFloor", timing_rank_source)
+        self.assertIn("List<LutReplicationPlanCandidate> complete", timing_rank_source)
+        self.assertIn("ranked.addAll(incomplete)", timing_rank_source)
         self.assertIn("-Double.MAX_VALUE", lut_planner_source)
         self.assertIn("geometryRank", timing_rank_source)
         self.assertIn("boundaryPressure", lut_scoring_source)
@@ -468,6 +483,9 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn('"unresolved_count"', pruning_source)
         self.assertIn('"output_improvement_ps"', pruning_source)
         self.assertIn('"boundary_to_output_ratio"', pruning_source)
+        self.assertIn('"effective_timing_benefit_ps"', pruning_source)
+        self.assertIn('"boundary_to_effective_benefit_ratio"', pruning_source)
+        self.assertIn("effectiveTimingBenefitPs(components)", pruning_source)
         self.assertIn('"marginal_replica_benefits"', pruning_source)
         self.assertIn("Approximate RapidWright TimingModel planner evidence", pruning_source)
         self.assertIn("not signoff timing, certificate proof, or a Vivado Fmax/WNS claim", pruning_source)
@@ -1417,7 +1435,6 @@ class WorkerFeatureSourceTests(unittest.TestCase):
             "timing_estimate_use_for_pruning",
             "timing_estimate_strong_unfavorable_margin_ps",
             "timing_estimate_max_boundary_to_output_ratio",
-            "timing_estimate_probe_after_rwroute",
         ):
             self.assertIn(field, model_source)
             self.assertIn(field, validate_source)

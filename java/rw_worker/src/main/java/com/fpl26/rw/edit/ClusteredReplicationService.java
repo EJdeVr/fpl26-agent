@@ -117,9 +117,11 @@ public final class ClusteredReplicationService {
         "ecotools_topology_precondition_failed";
 
     private final DcpStore store;
+    private final TimingEstimateService timingEstimateService;
 
     public ClusteredReplicationService(DcpStore store) {
         this.store = store;
+        this.timingEstimateService = new TimingEstimateService();
     }
 
     public String plan(String paramsJson) {
@@ -190,7 +192,8 @@ public final class ClusteredReplicationService {
                 allowedReplicationTypes,
                 criticalPathObjects,
                 suppressedScopeDigests,
-                plannerDiagnostics
+                plannerDiagnostics,
+                timingEstimateService
             );
             if (!plan.isEmpty()) {
                 return "\"status\":\"ok\",\"replication_plan\":" + plan;
@@ -628,7 +631,6 @@ public final class ClusteredReplicationService {
         JsonSupport.requiredBooleanField(actionParamsJson, "timing_estimate_enabled");
         JsonSupport.requiredBooleanField(actionParamsJson, "timing_estimate_use_for_ranking");
         JsonSupport.requiredBooleanField(actionParamsJson, "timing_estimate_use_for_pruning");
-        JsonSupport.requiredBooleanField(actionParamsJson, "timing_estimate_probe_after_rwroute");
         double strongUnfavorableMarginPs = JsonSupport.requiredDoubleField(
             actionParamsJson,
             "timing_estimate_strong_unfavorable_margin_ps"
@@ -717,8 +719,7 @@ public final class ClusteredReplicationService {
                 "timing_estimate_use_for_ranking",
                 "timing_estimate_use_for_pruning",
                 "timing_estimate_strong_unfavorable_margin_ps",
-                "timing_estimate_max_boundary_to_output_ratio",
-                "timing_estimate_probe_after_rwroute"
+                "timing_estimate_max_boundary_to_output_ratio"
             ))
             + ",\"candidate_object_pool_count\":" + diagnostics.candidateObjectPoolCount
             + ",\"rejected_counts_by_reason\":" + intMapJson(diagnostics.rejectedCounts)
@@ -781,8 +782,7 @@ public final class ClusteredReplicationService {
             + "\"timing_estimate_use_for_ranking\":false,"
             + "\"timing_estimate_use_for_pruning\":false,"
             + "\"timing_estimate_strong_unfavorable_margin_ps\":250.0,"
-            + "\"timing_estimate_max_boundary_to_output_ratio\":1.5,"
-            + "\"timing_estimate_probe_after_rwroute\":false"
+            + "\"timing_estimate_max_boundary_to_output_ratio\":1.5"
             + "}";
         ReplicationActionParams actionParams = ReplicationActionParams.fromJson(paramsJson);
         CheckpointIdentityRequest sourceIdentity = CheckpointIdentityRequest.fromJson(identityJson);
@@ -967,7 +967,8 @@ public final class ClusteredReplicationService {
         List<String> allowedReplicationTypes,
         List<String> criticalPathObjects,
         List<String> suppressedScopeDigests,
-        PlannerDiagnostics diagnostics
+        PlannerDiagnostics diagnostics,
+        TimingEstimateService timingEstimateService
     ) {
         ReplicationActionParams actionParams = ReplicationActionParams.fromJson(actionParamsJson);
         Set<String> suppressedScopes = new LinkedHashSet<>(suppressedScopeDigests);
@@ -1448,6 +1449,7 @@ public final class ClusteredReplicationService {
             ffCandidates,
             suppressedScopes,
             diagnostics,
+            timingEstimateService,
             (
                 sourceCellName,
                 sourceNetName,
@@ -1485,6 +1487,7 @@ public final class ClusteredReplicationService {
             lutCandidates,
             suppressedScopes,
             diagnostics.lutSearchSummary(lutCandidates.size(), lutCandidates.size()),
+            timingEstimateService,
             (
                 sourceCellName,
                 sourceNetName,

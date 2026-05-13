@@ -46,7 +46,6 @@ _CLUSTERED_REPLICATION_ACTION_PARAM_FIELDS = (
     "timing_estimate_use_for_pruning",
     "timing_estimate_strong_unfavorable_margin_ps",
     "timing_estimate_max_boundary_to_output_ratio",
-    "timing_estimate_probe_after_rwroute",
 )
 _CLUSTERED_REPLICATION_INT_PARAM_FIELDS = (
     "max_candidate_objects",
@@ -67,7 +66,6 @@ _CLUSTERED_REPLICATION_BOOL_PARAM_FIELDS = (
     "timing_estimate_enabled",
     "timing_estimate_use_for_ranking",
     "timing_estimate_use_for_pruning",
-    "timing_estimate_probe_after_rwroute",
 )
 _CLUSTERED_REPLICATION_NUMBER_PARAM_FIELDS = (
     "timing_estimate_strong_unfavorable_margin_ps",

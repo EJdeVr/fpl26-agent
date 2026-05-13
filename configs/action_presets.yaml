@@ -57,7 +57,6 @@ presets:
       timing_estimate_use_for_pruning: true
       timing_estimate_strong_unfavorable_margin_ps: 250.0
       timing_estimate_max_boundary_to_output_ratio: 1.5
-      timing_estimate_probe_after_rwroute: false
     estimated_runtime_sec: 180
     estimated_risk: medium
 
@@ -88,7 +87,6 @@ presets:
       timing_estimate_use_for_pruning: true
       timing_estimate_strong_unfavorable_margin_ps: 250.0
       timing_estimate_max_boundary_to_output_ratio: 1.5
-      timing_estimate_probe_after_rwroute: false
     estimated_runtime_sec: 300
     estimated_risk: medium
 

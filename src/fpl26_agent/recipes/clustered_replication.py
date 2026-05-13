@@ -171,7 +171,6 @@ _TIMING_ESTIMATE_FIELDS = (
     "timing_estimate_use_for_pruning",
     "timing_estimate_strong_unfavorable_margin_ps",
     "timing_estimate_max_boundary_to_output_ratio",
-    "timing_estimate_probe_after_rwroute",
 )
 
 
@@ -198,7 +197,6 @@ class ClusteredReplicationNormalizedParams:
     timing_estimate_use_for_pruning: bool
     timing_estimate_strong_unfavorable_margin_ps: float
     timing_estimate_max_boundary_to_output_ratio: float
-    timing_estimate_probe_after_rwroute: bool
     action_id: str
     requested_caps: Mapping[str, int]
 
@@ -243,9 +241,6 @@ class ClusteredReplicationNormalizedParams:
             ),
             "timing_estimate_max_boundary_to_output_ratio": (
                 self.timing_estimate_max_boundary_to_output_ratio
-            ),
-            "timing_estimate_probe_after_rwroute": (
-                self.timing_estimate_probe_after_rwroute
             ),
         }
 
@@ -476,10 +471,6 @@ def normalize_clustered_replication_params(
         params.get("timing_estimate_use_for_pruning"),
         UNSUPPORTED_REPLICATION_PARAM,
     )
-    timing_estimate_probe_after_rwroute = _required_bool(
-        params.get("timing_estimate_probe_after_rwroute"),
-        UNSUPPORTED_REPLICATION_PARAM,
-    )
     timing_estimate_strong_unfavorable_margin_ps = _finite_nonnegative_number(
         params.get("timing_estimate_strong_unfavorable_margin_ps"),
         INVALID_REPLICATION_LIMIT,
@@ -498,7 +489,6 @@ def normalize_clustered_replication_params(
         timing_estimate_use_for_pruning=timing_estimate_use_for_pruning,
         timing_estimate_strong_unfavorable_margin_ps=timing_estimate_strong_unfavorable_margin_ps,
         timing_estimate_max_boundary_to_output_ratio=timing_estimate_max_boundary_to_output_ratio,
-        timing_estimate_probe_after_rwroute=timing_estimate_probe_after_rwroute,
         action_id=action_id,
         requested_caps=requested_caps,
         **normalized_caps,

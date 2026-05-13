@@ -7,7 +7,7 @@
 
 ## Files Changed
 - `configs/action_presets.yaml`
-  - Adds `timing_estimate_enabled`, `timing_estimate_max_candidates`, `timing_estimate_use_for_ranking`, `timing_estimate_use_for_pruning`, `timing_estimate_strong_unfavorable_margin_ps`, `timing_estimate_max_boundary_to_output_ratio`, and `timing_estimate_probe_after_rwroute` to `replicate.clustered.small` and `.medium`.
+  - Adds `timing_estimate_enabled`, `timing_estimate_max_candidates`, `timing_estimate_use_for_ranking`, `timing_estimate_use_for_pruning`, `timing_estimate_strong_unfavorable_margin_ps`, and `timing_estimate_max_boundary_to_output_ratio` to `replicate.clustered.small` and `.medium`.
 - `src/fpl26_agent/recipes/clustered_replication.py`
   - Normalizes the new params, hard-caps `timing_estimate_max_candidates`, validates finite threshold values, and round-trips them through action params and selected planner caps.
 - `src/fpl26_agent/sessions/rw_worker_client.py`
