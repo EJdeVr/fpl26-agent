@@ -42,6 +42,7 @@ public final class ReplicationModels {
         public final boolean timingEstimateUseForPruning;
         public final double timingEstimateStrongUnfavorableMarginPs;
         public final double timingEstimateMaxBoundaryToOutputRatio;
+        public final double timingEstimateGeometrySlackRatio;
 
         private ReplicationActionParams(
             List<String> allowedReplicationTypes,
@@ -64,7 +65,8 @@ public final class ReplicationModels {
             boolean timingEstimateUseForRanking,
             boolean timingEstimateUseForPruning,
             double timingEstimateStrongUnfavorableMarginPs,
-            double timingEstimateMaxBoundaryToOutputRatio
+            double timingEstimateMaxBoundaryToOutputRatio,
+            double timingEstimateGeometrySlackRatio
         ) {
             this.allowedReplicationTypes = allowedReplicationTypes;
             this.maxCandidateObjects = maxCandidateObjects;
@@ -87,6 +89,7 @@ public final class ReplicationModels {
             this.timingEstimateUseForPruning = timingEstimateUseForPruning;
             this.timingEstimateStrongUnfavorableMarginPs = timingEstimateStrongUnfavorableMarginPs;
             this.timingEstimateMaxBoundaryToOutputRatio = timingEstimateMaxBoundaryToOutputRatio;
+            this.timingEstimateGeometrySlackRatio = timingEstimateGeometrySlackRatio;
         }
 
         public static ReplicationActionParams fromJson(String json) {
@@ -111,7 +114,8 @@ public final class ReplicationModels {
                 JsonSupport.requiredBooleanField(json, "timing_estimate_use_for_ranking"),
                 JsonSupport.requiredBooleanField(json, "timing_estimate_use_for_pruning"),
                 JsonSupport.requiredDoubleField(json, "timing_estimate_strong_unfavorable_margin_ps"),
-                JsonSupport.requiredDoubleField(json, "timing_estimate_max_boundary_to_output_ratio")
+                JsonSupport.requiredDoubleField(json, "timing_estimate_max_boundary_to_output_ratio"),
+                JsonSupport.requiredDoubleField(json, "timing_estimate_geometry_slack_ratio")
             );
         }
 
@@ -143,6 +147,10 @@ public final class ReplicationModels {
             values.put(
                 "timing_estimate_max_boundary_to_output_ratio",
                 timingEstimateMaxBoundaryToOutputRatio
+            );
+            values.put(
+                "timing_estimate_geometry_slack_ratio",
+                timingEstimateGeometrySlackRatio
             );
             return values;
         }

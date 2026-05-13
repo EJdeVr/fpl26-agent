@@ -106,8 +106,9 @@ public final class P6Seam5ContractHarness {
                     + "\"timing_estimate_max_candidates\":4,"
                     + "\"timing_estimate_use_for_ranking\":false,"
                     + "\"timing_estimate_use_for_pruning\":false,"
-                    + "\"timing_estimate_strong_unfavorable_margin_ps\":250.0,"
-                    + "\"timing_estimate_max_boundary_to_output_ratio\":1.5"
+                    + "\"timing_estimate_strong_unfavorable_margin_ps\":150.0,"
+                    + "\"timing_estimate_max_boundary_to_output_ratio\":1.5,"
+                    + "\"timing_estimate_geometry_slack_ratio\":0.10"
                     + "}";
                 String plan = EditService.planClusteredReplicationCandidateFromFactsForTest(
                     "replicate.clustered.small",
@@ -599,8 +600,9 @@ def _clustered_replication_params() -> dict:
         "timing_estimate_max_candidates": 4,
         "timing_estimate_use_for_ranking": False,
         "timing_estimate_use_for_pruning": False,
-        "timing_estimate_strong_unfavorable_margin_ps": 250.0,
+        "timing_estimate_strong_unfavorable_margin_ps": 150.0,
         "timing_estimate_max_boundary_to_output_ratio": 1.5,
+        "timing_estimate_geometry_slack_ratio": 0.10,
     }
 
 

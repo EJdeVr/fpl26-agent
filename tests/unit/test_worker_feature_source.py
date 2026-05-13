@@ -332,6 +332,11 @@ class WorkerFeatureSourceTests(unittest.TestCase):
             '"rw_timing_candidate_ordering_score"',
             '"rw_timing_unresolved_count"',
             '"rw_timing_thresholds"',
+            '"timing_estimate_geometry_slack_ratio"',
+            '"geometry_slack_active_ratio"',
+            '"critical_sink_distance_reduction"',
+            '"geometry_slack_used"',
+            '"pre_timing_geometry_status"',
             '"rw_timing_pruned"',
             '"rw_timing_pruning_reason"',
             '"rw_timing_pruning_message"',
@@ -360,6 +365,8 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("-Double.MAX_VALUE", ff_driver_source)
         self.assertIn("geometryRank", timing_rank_source)
         self.assertIn("MODEL_STATUS_COMPLETE", ff_scoring_source)
+        self.assertIn("criticalSinkDistanceReduction < -geometrySlackRatio", ff_scoring_source)
+        self.assertIn('"within_geometry_slack"', ff_scoring_source)
         self.assertNotIn("rw_timing_", score_source)
         self.assertNotIn("timingEstimateUseForRanking", score_source)
         self.assertNotIn("timingEstimateUseForPruning", score_source)
@@ -407,6 +414,11 @@ class WorkerFeatureSourceTests(unittest.TestCase):
             '"rw_timing_candidate_ordering_score"',
             '"rw_timing_unresolved_count"',
             '"rw_timing_thresholds"',
+            '"timing_estimate_geometry_slack_ratio"',
+            '"geometry_slack_active_ratio"',
+            '"critical_sink_distance_reduction"',
+            '"geometry_slack_used"',
+            '"pre_timing_geometry_status"',
             '"rw_timing_pruned"',
             '"rw_timing_pruning_reason"',
             '"rw_timing_pruning_message"',
@@ -436,6 +448,8 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("geometryRank", timing_rank_source)
         self.assertIn("boundaryPressure", lut_scoring_source)
         self.assertIn("MODEL_STATUS_COMPLETE", lut_scoring_source)
+        self.assertIn("criticalSinkDistanceReduction < -geometrySlackRatio", lut_scoring_source)
+        self.assertIn('"within_geometry_slack"', lut_scoring_source)
         self.assertLess(
             planner_source.index('"broad_control_replication_scope"'),
             planner_source.index("LutCellReplicationPlanner.selectPlanJson"),
@@ -1435,6 +1449,7 @@ class WorkerFeatureSourceTests(unittest.TestCase):
             "timing_estimate_use_for_pruning",
             "timing_estimate_strong_unfavorable_margin_ps",
             "timing_estimate_max_boundary_to_output_ratio",
+            "timing_estimate_geometry_slack_ratio",
         ):
             self.assertIn(field, model_source)
             self.assertIn(field, validate_source)

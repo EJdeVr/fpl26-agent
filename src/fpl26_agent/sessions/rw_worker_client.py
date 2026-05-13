@@ -46,6 +46,7 @@ _CLUSTERED_REPLICATION_ACTION_PARAM_FIELDS = (
     "timing_estimate_use_for_pruning",
     "timing_estimate_strong_unfavorable_margin_ps",
     "timing_estimate_max_boundary_to_output_ratio",
+    "timing_estimate_geometry_slack_ratio",
 )
 _CLUSTERED_REPLICATION_INT_PARAM_FIELDS = (
     "max_candidate_objects",
@@ -70,6 +71,7 @@ _CLUSTERED_REPLICATION_BOOL_PARAM_FIELDS = (
 _CLUSTERED_REPLICATION_NUMBER_PARAM_FIELDS = (
     "timing_estimate_strong_unfavorable_margin_ps",
     "timing_estimate_max_boundary_to_output_ratio",
+    "timing_estimate_geometry_slack_ratio",
 )
 
 
@@ -1137,6 +1139,10 @@ def _validate_clustered_replication_action_params(
     if float(values["timing_estimate_max_boundary_to_output_ratio"]) <= 0.0:
         raise RwWorkerClientError(
             f"{context}.timing_estimate_max_boundary_to_output_ratio must be positive"
+        )
+    if float(values["timing_estimate_geometry_slack_ratio"]) < 0.0:
+        raise RwWorkerClientError(
+            f"{context}.timing_estimate_geometry_slack_ratio must be non-negative"
         )
     for field_name in ("cluster_policy", "repair_mode"):
         if not isinstance(values.get(field_name), str) or not values.get(field_name):

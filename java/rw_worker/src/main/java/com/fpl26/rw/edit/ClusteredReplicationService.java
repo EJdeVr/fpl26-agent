@@ -649,6 +649,15 @@ public final class ClusteredReplicationService {
                 "timing_estimate_max_boundary_to_output_ratio must be positive"
             );
         }
+        double geometrySlackRatio = JsonSupport.requiredDoubleField(
+            actionParamsJson,
+            "timing_estimate_geometry_slack_ratio"
+        );
+        if (!Double.isFinite(geometrySlackRatio) || geometrySlackRatio < 0.0) {
+            throw new IllegalArgumentException(
+                "timing_estimate_geometry_slack_ratio must be non-negative"
+            );
+        }
     }
 
     public static String replicationPlannerContractJson(
@@ -719,7 +728,8 @@ public final class ClusteredReplicationService {
                 "timing_estimate_use_for_ranking",
                 "timing_estimate_use_for_pruning",
                 "timing_estimate_strong_unfavorable_margin_ps",
-                "timing_estimate_max_boundary_to_output_ratio"
+                "timing_estimate_max_boundary_to_output_ratio",
+                "timing_estimate_geometry_slack_ratio"
             ))
             + ",\"candidate_object_pool_count\":" + diagnostics.candidateObjectPoolCount
             + ",\"rejected_counts_by_reason\":" + intMapJson(diagnostics.rejectedCounts)
@@ -781,8 +791,9 @@ public final class ClusteredReplicationService {
             + "\"timing_estimate_max_candidates\":4,"
             + "\"timing_estimate_use_for_ranking\":false,"
             + "\"timing_estimate_use_for_pruning\":false,"
-            + "\"timing_estimate_strong_unfavorable_margin_ps\":250.0,"
-            + "\"timing_estimate_max_boundary_to_output_ratio\":1.5"
+            + "\"timing_estimate_strong_unfavorable_margin_ps\":150.0,"
+            + "\"timing_estimate_max_boundary_to_output_ratio\":1.5,"
+            + "\"timing_estimate_geometry_slack_ratio\":0.10"
             + "}";
         ReplicationActionParams actionParams = ReplicationActionParams.fromJson(paramsJson);
         CheckpointIdentityRequest sourceIdentity = CheckpointIdentityRequest.fromJson(identityJson);

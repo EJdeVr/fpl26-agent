@@ -82,12 +82,13 @@ public final class FfReplicationScoring {
             partition,
             recovered.sinkSiteEvidence
         );
-        double criticalSinkBenefit = predictedCriticalSinkBenefit(
+        double criticalSinkDistanceReduction = predictedCriticalSinkDistanceReduction(
             sourcePoint,
             targetPoints,
             partition,
             criticalSinkPoint
         );
+        double criticalSinkBenefit = bounded(criticalSinkDistanceReduction);
         boolean criticalSinkMoved = partition.criticalSinkMovedToReplica();
         int criticalSinkReplicaIndex = partition.criticalSinkReplicaIndex();
         int criticalSinkReplicaGroupSize = partition.criticalSinkReplicaGroupSize();
@@ -111,6 +112,14 @@ public final class FfReplicationScoring {
         components.put("critical_sink_separability", roundedScore(separability));
         components.put("predicted_route_span_reduction", roundedScore(routeReduction));
         components.put("critical_sink_driver_distance_reduction", roundedScore(criticalSinkBenefit));
+        components.put(
+            "critical_sink_distance_reduction",
+            roundedSignedMetric(criticalSinkDistanceReduction)
+        );
+        components.put(
+            "critical_sink_driver_distance_reduction_signed",
+            roundedSignedMetric(criticalSinkDistanceReduction)
+        );
         components.put("critical_sink_moved_to_replica", criticalSinkMoved);
         components.put("critical_sink_replica_index", criticalSinkReplicaIndex);
         components.put("critical_sink_replica_group_sink_count", criticalSinkReplicaGroupSize);
@@ -139,6 +148,12 @@ public final class FfReplicationScoring {
             components.put("target_bel", targets.get(0).bel);
             components.put("target_clock_region", targetClockRegion(design, targets.get(0)));
         }
+        addPreTimingGeometryEvidence(
+            components,
+            actionParams,
+            criticalSinkMoved,
+            criticalSinkDistanceReduction
+        );
         components.put("placement_targets", placementTargetMaps(targets));
         components.put(
             "replica_sink_clock_region",
@@ -432,10 +447,17 @@ public final class FfReplicationScoring {
         double movedFraction = movedSinks / totalSinks;
         double routeReduction = numericComponent(components, "predicted_route_span_reduction");
         double fullScore = numericComponent(components, "full_topology_score");
-        double criticalSinkBenefit = numericComponent(
+        double criticalSinkDistanceReduction = numericComponent(
             components,
-            "critical_sink_driver_distance_reduction"
+            "critical_sink_driver_distance_reduction_signed"
         );
+        if (!components.containsKey("critical_sink_driver_distance_reduction_signed")) {
+            criticalSinkDistanceReduction = numericComponent(
+                components,
+                "critical_sink_driver_distance_reduction"
+            );
+        }
+        double geometrySlackRatio = numericComponent(components, "geometry_slack_active_ratio");
         boolean criticalSinkMoved = Boolean.TRUE.equals(
             components.get("critical_sink_moved_to_replica")
         );
@@ -465,7 +487,10 @@ public final class FfReplicationScoring {
                 "critical_sink_not_moved_for_large_fanout");
             return "critical_sink_not_moved_for_large_fanout";
         }
-        if (criticalSinkBenefit <= 0.0 && routeReduction < averageBoundaryCost) {
+        if (
+            criticalSinkDistanceReduction < -geometrySlackRatio
+                && routeReduction < averageBoundaryCost
+        ) {
             components.put(
                 "ff_driver_planner_decision",
                 "critical_sink_replica_not_closer"
@@ -811,6 +836,10 @@ public final class FfReplicationScoring {
             "timing_estimate_max_boundary_to_output_ratio",
             actionParams.timingEstimateMaxBoundaryToOutputRatio
         );
+        thresholds.put(
+            "timing_estimate_geometry_slack_ratio",
+            actionParams.timingEstimateGeometrySlackRatio
+        );
         return thresholds;
     }
 
@@ -1125,7 +1154,7 @@ public final class FfReplicationScoring {
             return roundedSignedMetric((boundaryAddedPs / effectiveTimingBenefitPs) / maxRatio);
         }
         double unfavorableMargin = actionParams == null
-            ? 250.0
+            ? 150.0
             : Math.max(1.0, actionParams.timingEstimateStrongUnfavorableMarginPs);
         return roundedSignedMetric(1.0 + (boundaryAddedPs / unfavorableMargin));
     }
@@ -1168,7 +1197,7 @@ public final class FfReplicationScoring {
         return bounded((before - after) / before);
     }
 
-    private static double predictedCriticalSinkBenefit(
+    private static double predictedCriticalSinkDistanceReduction(
         SitePoint sourcePoint,
         List<SitePoint> targetPoints,
         SinkPartitionPlan partition,
@@ -1192,7 +1221,62 @@ public final class FfReplicationScoring {
         if (before <= 0.0) {
             return 0.0;
         }
-        return bounded((before - targetPoint.distanceTo(criticalSinkPoint)) / before);
+        return (before - targetPoint.distanceTo(criticalSinkPoint)) / before;
+    }
+
+    private static void addPreTimingGeometryEvidence(
+        Map<String, Object> components,
+        ReplicationActionParams actionParams,
+        boolean criticalSinkMoved,
+        double criticalSinkDistanceReduction
+    ) {
+        double geometrySlackRatio = geometrySlackRatio(actionParams);
+        double configuredGeometrySlackRatio = actionParams == null
+            ? 0.0
+            : Math.max(0.0, actionParams.timingEstimateGeometrySlackRatio);
+        components.put(
+            "timing_estimate_geometry_slack_ratio",
+            roundedMetric(configuredGeometrySlackRatio)
+        );
+        components.put("geometry_slack_active_ratio", roundedMetric(geometrySlackRatio));
+        components.put(
+            "geometry_slack_used",
+            criticalSinkMoved
+                && criticalSinkDistanceReduction < 0.0
+                && criticalSinkDistanceReduction >= -geometrySlackRatio
+        );
+        components.put(
+            "pre_timing_geometry_status",
+            preTimingGeometryStatus(
+                criticalSinkMoved,
+                criticalSinkDistanceReduction,
+                geometrySlackRatio
+            )
+        );
+    }
+
+    private static String preTimingGeometryStatus(
+        boolean criticalSinkMoved,
+        double criticalSinkDistanceReduction,
+        double geometrySlackRatio
+    ) {
+        if (!criticalSinkMoved) {
+            return "critical_sink_not_moved";
+        }
+        if (criticalSinkDistanceReduction >= 0.0) {
+            return "closer_by_geometry";
+        }
+        if (criticalSinkDistanceReduction >= -geometrySlackRatio) {
+            return "within_geometry_slack";
+        }
+        return "outside_geometry_slack";
+    }
+
+    private static double geometrySlackRatio(ReplicationActionParams actionParams) {
+        if (actionParams == null || !actionParams.timingEstimateEnabled) {
+            return 0.0;
+        }
+        return Math.max(0.0, actionParams.timingEstimateGeometrySlackRatio);
     }
 
     private static double placementTargetQuality(
