@@ -49,12 +49,14 @@ public final class LutCellReplicationPlanner {
         if (candidates == null || candidates.isEmpty()) {
             return "";
         }
-        List<LutReplicationPlanCandidate> ranked = LutReplicationPlanCandidate.ranked(candidates);
-        int rank = 0;
+        List<LutReplicationPlanCandidate> geometryRanked =
+            LutReplicationPlanCandidate.ranked(candidates);
+        for (int index = 0; index < geometryRanked.size(); index++) {
+            geometryRanked.get(index).setGeometryRank(index + 1);
+        }
         TimingEstimateService timingEstimateService = null;
         int timingEstimatesRequested = 0;
-        for (LutReplicationPlanCandidate candidate : ranked) {
-            rank++;
+        for (LutReplicationPlanCandidate candidate : geometryRanked) {
             if (candidate.timingEstimateEnabled()) {
                 int maxTimingCandidates = candidate.timingEstimateMaxCandidates();
                 if (timingEstimatesRequested < maxTimingCandidates) {
@@ -73,6 +75,16 @@ public final class LutCellReplicationPlanner {
                     );
                 }
             }
+        }
+        List<LutReplicationPlanCandidate> ranked =
+            LutReplicationPlanCandidate.timingRankedIfEnabled(geometryRanked);
+        for (int index = 0; index < ranked.size(); index++) {
+            ranked.get(index).setRwTimingRank(index + 1);
+        }
+        int rank = 0;
+        for (LutReplicationPlanCandidate candidate : ranked) {
+            rank++;
+            candidate.setFinalSelectedRank(rank);
             String planJson = candidate.toPlanJson(builder, rank, ranked.size(), searchSummary);
             String scopeDigest = optionalStringField(planJson, "scope_digest");
             if (suppressedScopes != null && suppressedScopes.contains(scopeDigest)) {
@@ -198,8 +210,53 @@ public final class LutCellReplicationPlanner {
             return ranked;
         }
 
+        public static List<LutReplicationPlanCandidate> timingRankedIfEnabled(
+            List<LutReplicationPlanCandidate> geometryRanked
+        ) {
+            if (geometryRanked == null || geometryRanked.isEmpty()) {
+                return List.of();
+            }
+            if (!geometryRanked.get(0).timingEstimateUseForRanking()) {
+                return new ArrayList<>(geometryRanked);
+            }
+            int prefixSize = 0;
+            for (LutReplicationPlanCandidate candidate : geometryRanked) {
+                if (!candidate.hasTimingEstimateWithinBudget()) {
+                    break;
+                }
+                prefixSize++;
+            }
+            if (prefixSize <= 1) {
+                return new ArrayList<>(geometryRanked);
+            }
+            List<LutReplicationPlanCandidate> prefix =
+                new ArrayList<>(geometryRanked.subList(0, prefixSize));
+            prefix.sort(
+                Comparator
+                    .comparing(
+                        LutReplicationPlanCandidate::timingEstimateComplete
+                    )
+                    .reversed()
+                    .thenComparing(
+                        Comparator.comparingDouble(
+                            LutReplicationPlanCandidate::timingOrderingScoreOrFloor
+                        ).reversed()
+                    )
+                    .thenComparingInt(LutReplicationPlanCandidate::geometryRank)
+            );
+            List<LutReplicationPlanCandidate> ranked = new ArrayList<>(prefix);
+            ranked.addAll(geometryRanked.subList(prefixSize, geometryRanked.size()));
+            return ranked;
+        }
+
         private boolean timingEstimateEnabled() {
             return actionParams != null && actionParams.timingEstimateEnabled;
+        }
+
+        private boolean timingEstimateUseForRanking() {
+            return actionParams != null
+                && actionParams.timingEstimateEnabled
+                && actionParams.timingEstimateUseForRanking;
         }
 
         private int timingEstimateMaxCandidates() {
@@ -238,6 +295,50 @@ public final class LutCellReplicationPlanner {
             );
         }
 
+        private void setGeometryRank(int rank) {
+            score.components.put("geometry_rank", rank);
+        }
+
+        private void setRwTimingRank(int rank) {
+            score.components.put("rw_timing_rank", rank);
+        }
+
+        private void setFinalSelectedRank(int rank) {
+            score.components.put("final_selected_rank", rank);
+        }
+
+        private int geometryRank() {
+            Object value = score.components.get("geometry_rank");
+            return value instanceof Number number ? number.intValue() : Integer.MAX_VALUE;
+        }
+
+        private boolean hasTimingEstimateWithinBudget() {
+            return score.components.containsKey("rw_timing_candidate_rank")
+                && !"timing_estimate_max_candidates_exhausted".equals(
+                    timingModelStatusReason()
+                );
+        }
+
+        private boolean timingEstimateComplete() {
+            return "complete".equals(String.valueOf(
+                score.components.getOrDefault("rw_timing_model_status", "")
+            ));
+        }
+
+        private String timingModelStatusReason() {
+            Object estimate = score.components.get("rw_timing_estimate");
+            if (estimate instanceof Map<?, ?> map) {
+                Object reason = map.get("model_status_reason");
+                return reason == null ? "" : String.valueOf(reason);
+            }
+            return "";
+        }
+
+        private double timingOrderingScoreOrFloor() {
+            Object value = score.components.get("rw_timing_candidate_ordering_score");
+            return value instanceof Number number ? number.doubleValue() : -Double.MAX_VALUE;
+        }
+
         private String toPlanJson(
             PlanJsonBuilder builder,
             int candidateRank,
@@ -248,10 +349,16 @@ public final class LutCellReplicationPlanner {
                 new LinkedHashMap<>(selectedObjectExtras);
             rankedSelectedObjectExtras.put("lut_candidate_rank", candidateRank);
             rankedSelectedObjectExtras.put("lut_candidate_score", score.score);
+            rankedSelectedObjectExtras.put("geometry_rank", score.components.get("geometry_rank"));
+            rankedSelectedObjectExtras.put("rw_timing_rank", score.components.get("rw_timing_rank"));
+            rankedSelectedObjectExtras.put("final_selected_rank", candidateRank);
             rankedSelectedObjectExtras.put("lut_ranked_candidate_count", rankedCandidateCount);
             Map<String, Object> rankedPlannerMetadata = new LinkedHashMap<>(plannerMetadata);
             rankedPlannerMetadata.put("planner_score", score.score);
             rankedPlannerMetadata.put("lut_candidate_rank", candidateRank);
+            rankedPlannerMetadata.put("geometry_rank", score.components.get("geometry_rank"));
+            rankedPlannerMetadata.put("rw_timing_rank", score.components.get("rw_timing_rank"));
+            rankedPlannerMetadata.put("final_selected_rank", candidateRank);
             rankedPlannerMetadata.put("lut_ranked_candidate_count", rankedCandidateCount);
             rankedPlannerMetadata.put("lut_candidate_score_components", score.components);
             rankedPlannerMetadata.put("planner_score_components", score.components);

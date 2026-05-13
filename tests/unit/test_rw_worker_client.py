@@ -193,7 +193,7 @@ class RwWorkerClientUnitTests(unittest.TestCase):
         self.assertEqual(params["action_id"], "replicate.clustered.small")
         self.assertEqual(params["action_params"]["max_replicas"], 1)
         self.assertTrue(params["action_params"]["timing_estimate_enabled"])
-        self.assertFalse(params["action_params"]["timing_estimate_use_for_ranking"])
+        self.assertTrue(params["action_params"]["timing_estimate_use_for_ranking"])
         self.assertEqual(params["contest_critical_paths"][0]["path_index"], 1)
         self.assertEqual(params["feature_snapshot"]["fanout_cluster_score_max"], 0.9)
         self.assertEqual(
@@ -868,7 +868,7 @@ def clustered_replication_params():
         "timeout_sec": 180,
         "timing_estimate_enabled": True,
         "timing_estimate_max_candidates": 4,
-        "timing_estimate_use_for_ranking": False,
+        "timing_estimate_use_for_ranking": True,
         "timing_estimate_use_for_pruning": False,
         "timing_estimate_strong_unfavorable_margin_ps": 250.0,
         "timing_estimate_max_boundary_to_output_ratio": 1.5,

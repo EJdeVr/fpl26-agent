@@ -269,7 +269,7 @@ public final class LutReplicationScoring {
         }
         components.put("rw_timing_thresholds", timingThresholds(actionParams));
         components.put("rw_timing_candidate_rank", timingCandidateRank);
-        components.put("rw_timing_used_for_ranking", false);
+        components.put("rw_timing_used_for_ranking", actionParams.timingEstimateUseForRanking);
         components.put("rw_timing_used_for_pruning", false);
         if (timingEstimateService == null) {
             addRwTimingEstimateUnavailable(
@@ -292,7 +292,7 @@ public final class LutReplicationScoring {
             );
             DriverSplitTimingEstimate estimate =
                 timingEstimateService.estimateDriverSplit(design, request);
-            addRwTimingEstimateMetrics(components, estimate);
+            addRwTimingEstimateMetrics(components, estimate, actionParams);
         } catch (RuntimeException exc) {
             addRwTimingEstimateUnavailable(
                 components,
@@ -329,7 +329,8 @@ public final class LutReplicationScoring {
 
     private static void addRwTimingEstimateMetrics(
         Map<String, Object> components,
-        DriverSplitTimingEstimate estimate
+        DriverSplitTimingEstimate estimate,
+        ReplicationActionParams actionParams
     ) {
         Double outputBeforePs = maxOriginalDelay(estimate.sinkEstimates);
         Double outputAfterPs = maxCandidateDelay(estimate.sinkEstimates);
@@ -345,19 +346,55 @@ public final class LutReplicationScoring {
             boundaryAddedPs == null || outputImprovementPs == null || outputImprovementPs <= 0.0
                 ? null
                 : roundedMetric(boundaryAddedPs / outputImprovementPs);
+        Double criticalSinkImprovementPs = criticalSinkImprovementPs(estimate.sinkEstimates);
+        Double criticalSinkRelativeImprovement =
+            criticalSinkRelativeImprovement(estimate.sinkEstimates);
+        List<Map<String, Object>> marginalReplicaBenefits = marginalReplicaBenefits(estimate);
+        Double marginalReplicaOrderingSignal =
+            marginalReplicaOrderingSignal(marginalReplicaBenefits);
+        int unresolvedCount = unresolvedTimingCount(estimate);
+        Double orderingScore = timingCandidateOrderingScore(
+            estimate.modelStatus,
+            outputRelativeImprovement,
+            outputImprovementPs,
+            boundaryAddedPs,
+            boundaryToOutputRatio,
+            criticalSinkRelativeImprovement,
+            marginalReplicaOrderingSignal,
+            unresolvedCount,
+            actionParams
+        );
         components.put("rw_timing_estimate", estimate.toMap());
         components.put("rw_timing_model_status", estimate.modelStatus);
         components.put("rw_timing_output_before_ps", outputBeforePs);
         components.put("rw_timing_output_after_ps", outputAfterPs);
         components.put("rw_timing_output_improvement_ps", outputImprovementPs);
         components.put("rw_timing_output_relative_improvement", outputRelativeImprovement);
+        components.put("rw_timing_critical_sink_improvement_ps", criticalSinkImprovementPs);
+        components.put(
+            "rw_timing_critical_sink_relative_improvement",
+            criticalSinkRelativeImprovement
+        );
         components.put("rw_timing_boundary_added_ps", boundaryAddedPs);
         components.put("rw_timing_boundary_to_output_ratio", boundaryToOutputRatio);
+        components.put("rw_timing_marginal_replica_benefits", marginalReplicaBenefits);
+        components.put("rw_timing_candidate_ordering_score", orderingScore);
         components.put(
-            "rw_timing_marginal_replica_benefits",
-            marginalReplicaBenefits(estimate)
+            "rw_timing_candidate_ordering_score_components",
+            timingOrderingScoreComponents(
+                estimate.modelStatus,
+                outputRelativeImprovement,
+                outputImprovementPs,
+                boundaryAddedPs,
+                boundaryToOutputRatio,
+                criticalSinkRelativeImprovement,
+                marginalReplicaOrderingSignal,
+                unresolvedCount,
+                orderingScore,
+                actionParams
+            )
         );
-        components.put("rw_timing_unresolved_count", unresolvedTimingCount(estimate));
+        components.put("rw_timing_unresolved_count", unresolvedCount);
     }
 
     private static void addRwTimingEstimateUnavailable(
@@ -377,9 +414,13 @@ public final class LutReplicationScoring {
         components.put("rw_timing_output_after_ps", null);
         components.put("rw_timing_output_improvement_ps", null);
         components.put("rw_timing_output_relative_improvement", null);
+        components.put("rw_timing_critical_sink_improvement_ps", null);
+        components.put("rw_timing_critical_sink_relative_improvement", null);
         components.put("rw_timing_boundary_added_ps", null);
         components.put("rw_timing_boundary_to_output_ratio", null);
         components.put("rw_timing_marginal_replica_benefits", List.of());
+        components.put("rw_timing_candidate_ordering_score", null);
+        components.put("rw_timing_candidate_ordering_score_components", Map.of());
         components.put("rw_timing_unresolved_count", 0);
     }
 
@@ -656,6 +697,40 @@ public final class LutReplicationScoring {
         );
     }
 
+    private static Double criticalSinkImprovementPs(
+        List<DriverSplitSinkTimingEstimate> estimates
+    ) {
+        for (DriverSplitSinkTimingEstimate estimate : estimates) {
+            if (
+                estimate.criticalSink
+                    && estimate.originalDelayPs != null
+                    && estimate.candidateDelayPs != null
+            ) {
+                return roundedSignedMetric(estimate.originalDelayPs - estimate.candidateDelayPs);
+            }
+        }
+        return null;
+    }
+
+    private static Double criticalSinkRelativeImprovement(
+        List<DriverSplitSinkTimingEstimate> estimates
+    ) {
+        for (DriverSplitSinkTimingEstimate estimate : estimates) {
+            if (
+                estimate.criticalSink
+                    && estimate.originalDelayPs != null
+                    && estimate.candidateDelayPs != null
+                    && estimate.originalDelayPs > 0.0
+            ) {
+                return roundedSignedMetric(
+                    (estimate.originalDelayPs - estimate.candidateDelayPs)
+                        / estimate.originalDelayPs
+                );
+            }
+        }
+        return null;
+    }
+
     private static List<Map<String, Object>> marginalReplicaBenefits(
         DriverSplitTimingEstimate estimate
     ) {
@@ -690,6 +765,124 @@ public final class LutReplicationScoring {
             benefits.add(accumulator.toMap());
         }
         return benefits;
+    }
+
+    private static Double marginalReplicaOrderingSignal(
+        List<Map<String, Object>> marginalReplicaBenefits
+    ) {
+        double total = 0.0;
+        int count = 0;
+        for (Map<String, Object> benefit : marginalReplicaBenefits) {
+            Double contribution = numberOrNull(benefit.get("ordering_score_contribution"));
+            if (contribution == null) {
+                continue;
+            }
+            total += contribution;
+            count++;
+        }
+        return count == 0 ? null : roundedSignedMetric(total / (double) count);
+    }
+
+    private static Double timingCandidateOrderingScore(
+        String modelStatus,
+        Double outputRelativeImprovement,
+        Double outputImprovementPs,
+        Double boundaryAddedPs,
+        Double boundaryToOutputRatio,
+        Double criticalSinkRelativeImprovement,
+        Double marginalReplicaOrderingSignal,
+        int unresolvedCount,
+        ReplicationActionParams actionParams
+    ) {
+        double total = 0.0;
+        int terms = 0;
+        if (outputRelativeImprovement != null) {
+            total += outputRelativeImprovement;
+            terms++;
+        }
+        if (criticalSinkRelativeImprovement != null) {
+            total += criticalSinkRelativeImprovement;
+            terms++;
+        }
+        if (marginalReplicaOrderingSignal != null) {
+            total += marginalReplicaOrderingSignal;
+            terms++;
+        }
+        Double boundaryPressure = boundaryPressure(
+            outputImprovementPs,
+            boundaryAddedPs,
+            boundaryToOutputRatio,
+            actionParams
+        );
+        if (boundaryPressure != null) {
+            total -= boundaryPressure;
+            terms++;
+        }
+        if (terms == 0) {
+            return null;
+        }
+        double score = total / (double) terms;
+        if (!TimingEstimateModels.MODEL_STATUS_COMPLETE.equals(modelStatus)) {
+            score -= Math.min(1.0, Math.max(0, unresolvedCount) / 16.0);
+        }
+        return roundedSignedMetric(score);
+    }
+
+    private static Map<String, Object> timingOrderingScoreComponents(
+        String modelStatus,
+        Double outputRelativeImprovement,
+        Double outputImprovementPs,
+        Double boundaryAddedPs,
+        Double boundaryToOutputRatio,
+        Double criticalSinkRelativeImprovement,
+        Double marginalReplicaOrderingSignal,
+        int unresolvedCount,
+        Double orderingScore,
+        ReplicationActionParams actionParams
+    ) {
+        Map<String, Object> components = new LinkedHashMap<>();
+        components.put("model_status", modelStatus);
+        components.put("output_relative_improvement", outputRelativeImprovement);
+        components.put("critical_sink_relative_improvement", criticalSinkRelativeImprovement);
+        components.put("marginal_replica_ordering_signal", marginalReplicaOrderingSignal);
+        components.put("boundary_added_ps", boundaryAddedPs);
+        components.put("boundary_to_output_ratio", boundaryToOutputRatio);
+        components.put(
+            "boundary_pressure",
+            boundaryPressure(outputImprovementPs, boundaryAddedPs, boundaryToOutputRatio, actionParams)
+        );
+        components.put("unresolved_count", unresolvedCount);
+        components.put("ordering_score", orderingScore);
+        components.put("not_signoff_truth", true);
+        return components;
+    }
+
+    private static Double boundaryPressure(
+        Double outputImprovementPs,
+        Double boundaryAddedPs,
+        Double boundaryToOutputRatio,
+        ReplicationActionParams actionParams
+    ) {
+        double maxRatio = actionParams == null
+            ? 1.0
+            : Math.max(0.001, actionParams.timingEstimateMaxBoundaryToOutputRatio);
+        if (boundaryToOutputRatio != null) {
+            return roundedSignedMetric(boundaryToOutputRatio / maxRatio);
+        }
+        if (boundaryAddedPs == null || boundaryAddedPs <= 0.0) {
+            return null;
+        }
+        if (outputImprovementPs != null && outputImprovementPs > 0.0) {
+            return roundedSignedMetric((boundaryAddedPs / outputImprovementPs) / maxRatio);
+        }
+        double unfavorableMargin = actionParams == null
+            ? 250.0
+            : Math.max(1.0, actionParams.timingEstimateStrongUnfavorableMarginPs);
+        return roundedSignedMetric(1.0 + (boundaryAddedPs / unfavorableMargin));
+    }
+
+    private static Double numberOrNull(Object value) {
+        return value instanceof Number number ? number.doubleValue() : null;
     }
 
     private static int intValue(Object value) {
@@ -797,6 +990,9 @@ public final class LutReplicationScoring {
             Double ratio = boundaryDelay == null || improvement == null || improvement <= 0.0
                 ? null
                 : roundedMetric(boundaryDelay / improvement);
+            Double contribution = relative == null
+                ? null
+                : roundedSignedMetric(relative - (ratio == null ? 0.0 : ratio));
             Map<String, Object> result = new LinkedHashMap<>();
             result.put("replica_id", replicaId);
             result.put("group_id", groupId);
@@ -813,6 +1009,7 @@ public final class LutReplicationScoring {
             result.put("unresolved_boundary_input_count", unresolvedBoundaryInputCount);
             result.put("boundary_added_ps", boundaryDelay);
             result.put("boundary_to_output_ratio", ratio);
+            result.put("ordering_score_contribution", contribution);
             return result;
         }
     }

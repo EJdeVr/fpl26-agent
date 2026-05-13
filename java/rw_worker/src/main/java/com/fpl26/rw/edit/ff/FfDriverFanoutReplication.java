@@ -497,11 +497,14 @@ public final class FfDriverFanoutReplication {
         if (ffCandidates == null || ffCandidates.isEmpty()) {
             return "";
         }
-        List<FfReplicationPlanCandidate> ranked = FfReplicationPlanCandidate.ranked(ffCandidates);
+        List<FfReplicationPlanCandidate> geometryRanked =
+            FfReplicationPlanCandidate.ranked(ffCandidates);
+        for (int index = 0; index < geometryRanked.size(); index++) {
+            geometryRanked.get(index).setGeometryRank(index + 1);
+        }
         TimingEstimateService timingEstimateService = null;
         int timingEstimatesRequested = 0;
-        for (int index = 0; index < ranked.size(); index++) {
-            FfReplicationPlanCandidate candidate = ranked.get(index);
+        for (FfReplicationPlanCandidate candidate : geometryRanked) {
             if (candidate.timingEstimateEnabled()) {
                 int maxTimingCandidates = candidate.timingEstimateMaxCandidates();
                 if (timingEstimatesRequested < maxTimingCandidates) {
@@ -520,6 +523,15 @@ public final class FfDriverFanoutReplication {
                     );
                 }
             }
+        }
+        List<FfReplicationPlanCandidate> ranked =
+            FfReplicationPlanCandidate.timingRankedIfEnabled(geometryRanked);
+        for (int index = 0; index < ranked.size(); index++) {
+            ranked.get(index).setRwTimingRank(index + 1);
+        }
+        for (int index = 0; index < ranked.size(); index++) {
+            FfReplicationPlanCandidate candidate = ranked.get(index);
+            candidate.setFinalSelectedRank(index + 1);
             String planJson = candidate.toPlanJson(
                 builder,
                 index + 1,
@@ -1041,8 +1053,57 @@ public final class FfDriverFanoutReplication {
             return ranked;
         }
 
+        public static List<FfReplicationPlanCandidate> timingRankedIfEnabled(
+            List<FfReplicationPlanCandidate> geometryRanked
+        ) {
+            if (geometryRanked == null || geometryRanked.isEmpty()) {
+                return List.of();
+            }
+            if (!geometryRanked.get(0).timingEstimateUseForRanking()) {
+                return new ArrayList<>(geometryRanked);
+            }
+            int prefixSize = 0;
+            for (FfReplicationPlanCandidate candidate : geometryRanked) {
+                if (!candidate.hasTimingEstimateWithinBudget()) {
+                    break;
+                }
+                prefixSize++;
+            }
+            if (prefixSize <= 1) {
+                return new ArrayList<>(geometryRanked);
+            }
+            List<FfReplicationPlanCandidate> prefix =
+                new ArrayList<>(geometryRanked.subList(0, prefixSize));
+            prefix.sort((left, right) -> {
+                int completeCompare = Boolean.compare(
+                    right.timingEstimateComplete(),
+                    left.timingEstimateComplete()
+                );
+                if (completeCompare != 0) {
+                    return completeCompare;
+                }
+                int scoreCompare = Double.compare(
+                    right.timingOrderingScoreOrFloor(),
+                    left.timingOrderingScoreOrFloor()
+                );
+                if (scoreCompare != 0) {
+                    return scoreCompare;
+                }
+                return Integer.compare(left.geometryRank(), right.geometryRank());
+            });
+            List<FfReplicationPlanCandidate> ranked = new ArrayList<>(prefix);
+            ranked.addAll(geometryRanked.subList(prefixSize, geometryRanked.size()));
+            return ranked;
+        }
+
         private boolean timingEstimateEnabled() {
             return actionParams != null && actionParams.timingEstimateEnabled;
+        }
+
+        private boolean timingEstimateUseForRanking() {
+            return actionParams != null
+                && actionParams.timingEstimateEnabled
+                && actionParams.timingEstimateUseForRanking;
         }
 
         private int timingEstimateMaxCandidates() {
@@ -1080,6 +1141,50 @@ public final class FfDriverFanoutReplication {
             );
         }
 
+        private void setGeometryRank(int rank) {
+            score.components.put("geometry_rank", rank);
+        }
+
+        private void setRwTimingRank(int rank) {
+            score.components.put("rw_timing_rank", rank);
+        }
+
+        private void setFinalSelectedRank(int rank) {
+            score.components.put("final_selected_rank", rank);
+        }
+
+        private int geometryRank() {
+            Object value = score.components.get("geometry_rank");
+            return value instanceof Number number ? number.intValue() : Integer.MAX_VALUE;
+        }
+
+        private boolean hasTimingEstimateWithinBudget() {
+            return score.components.containsKey("rw_timing_candidate_rank")
+                && !"timing_estimate_max_candidates_exhausted".equals(
+                    timingModelStatusReason()
+                );
+        }
+
+        private boolean timingEstimateComplete() {
+            return "complete".equals(String.valueOf(
+                score.components.getOrDefault("rw_timing_model_status", "")
+            ));
+        }
+
+        private String timingModelStatusReason() {
+            Object estimate = score.components.get("rw_timing_estimate");
+            if (estimate instanceof Map<?, ?> map) {
+                Object reason = map.get("model_status_reason");
+                return reason == null ? "" : String.valueOf(reason);
+            }
+            return "";
+        }
+
+        private double timingOrderingScoreOrFloor() {
+            Object value = score.components.get("rw_timing_candidate_ordering_score");
+            return value instanceof Number number ? number.doubleValue() : -Double.MAX_VALUE;
+        }
+
         private String toPlanJson(
             PlanJsonBuilder builder,
             int candidateRank,
@@ -1089,6 +1194,9 @@ public final class FfDriverFanoutReplication {
             Map<String, Object> metadata = new LinkedHashMap<>();
             metadata.put("planner_score", score.score);
             metadata.put("candidate_rank", candidateRank);
+            metadata.put("geometry_rank", score.components.get("geometry_rank"));
+            metadata.put("rw_timing_rank", score.components.get("rw_timing_rank"));
+            metadata.put("final_selected_rank", candidateRank);
             metadata.put("candidate_object_pool_count", candidateObjectPoolCount);
             metadata.put("planner_score_components", score.components);
             metadata.put("ff_search_summary", ffSearchSummary);

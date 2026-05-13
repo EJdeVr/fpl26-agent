@@ -53,7 +53,7 @@ presets:
       timeout_sec: 180
       timing_estimate_enabled: true
       timing_estimate_max_candidates: 4
-      timing_estimate_use_for_ranking: false
+      timing_estimate_use_for_ranking: true
       timing_estimate_use_for_pruning: false
       timing_estimate_strong_unfavorable_margin_ps: 250.0
       timing_estimate_max_boundary_to_output_ratio: 1.5
@@ -84,7 +84,7 @@ presets:
       timeout_sec: 300
       timing_estimate_enabled: true
       timing_estimate_max_candidates: 8
-      timing_estimate_use_for_ranking: false
+      timing_estimate_use_for_ranking: true
       timing_estimate_use_for_pruning: false
       timing_estimate_strong_unfavorable_margin_ps: 250.0
       timing_estimate_max_boundary_to_output_ratio: 1.5

@@ -73,7 +73,7 @@ class ClusteredReplicationPlanningTests(unittest.TestCase):
         self.assertEqual(small.cluster_policy, medium.cluster_policy)
         self.assertEqual(small.repair_mode, medium.repair_mode)
         self.assertTrue(small.timing_estimate_enabled)
-        self.assertFalse(small.timing_estimate_use_for_ranking)
+        self.assertTrue(small.timing_estimate_use_for_ranking)
         self.assertFalse(small.timing_estimate_use_for_pruning)
         self.assertIn("timing_estimate_enabled", small.to_action_params())
         self.assertIn("timing_estimate_enabled", small.selected_planner_caps())
@@ -984,7 +984,7 @@ def _base_params() -> dict:
         "timeout_sec": 180,
         "timing_estimate_enabled": True,
         "timing_estimate_max_candidates": 4,
-        "timing_estimate_use_for_ranking": False,
+        "timing_estimate_use_for_ranking": True,
         "timing_estimate_use_for_pruning": False,
         "timing_estimate_strong_unfavorable_margin_ps": 250.0,
         "timing_estimate_max_boundary_to_output_ratio": 1.5,
