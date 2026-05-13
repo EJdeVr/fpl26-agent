@@ -1172,6 +1172,142 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn('"logical_pin_mapping"', index_source)
         self.assertIn('"init"', index_source)
 
+    def test_short_cone_source_classifier_rejects_control_like_cones_before_plan(self) -> None:
+        classifier_source = java_source("edit", "shortcone", "ShortConeSourceClassifier.java")
+        planner_source = function_body(
+            java_worker_sources(),
+            "private static String planClusteredReplicationCandidate",
+        )
+
+        for classification in (
+            "data_short_cone_driver",
+            "control_short_cone_driver",
+            "valid_ready_protocol_short_cone_driver",
+            "state_or_fsm_short_cone_driver",
+            "reset_or_clock_like_short_cone_driver",
+            "unknown_control_risk",
+            "unsupported_short_cone_source",
+        ):
+            self.assertIn(classification, classifier_source)
+        for rejection_reason in (
+            "pre_apply_short_cone_state_or_fsm_source",
+            "pre_apply_short_cone_valid_protocol_source",
+            "pre_apply_short_cone_control_source",
+            "pre_apply_short_cone_reset_or_clock_like_source",
+            "pre_apply_short_cone_unknown_control_risk",
+        ):
+            self.assertIn(rejection_reason, classifier_source)
+        self.assertIn("isControlLogicalSinkPin", classifier_source)
+        self.assertIn("dominantControlSinkMix", classifier_source)
+        self.assertIn('classification.equals("data_short_cone_driver")', classifier_source)
+        self.assertIn("shortConeSourceClassEvidence", planner_source)
+        self.assertIn("!shortConeSourceClass.isDataDriver()", planner_source)
+        self.assertLess(
+            planner_source.index("shortConeSourceClassEvidence"),
+            planner_source.index("findEmptyLutPlacementTargetsForCone"),
+        )
+
+    def test_short_cone_boundary_planner_records_every_boundary_input_net(self) -> None:
+        boundary_source = java_source("edit", "shortcone", "ShortConeBoundaryPlanner.java")
+
+        self.assertIn(
+            "for (Map.Entry<String, String> entry : cone.boundaryInputNetByPin.entrySet())",
+            boundary_source,
+        )
+        for field in (
+            '"boundary_input_net_evidence"',
+            '"physical_driver_cell"',
+            '"physical_source_pin"',
+            '"sample_physical_sink_pins"',
+            '"logical_driver_cells"',
+            '"site_wire_bel_pins"',
+            '"site_local_pips"',
+            '"safe_vivado_repair"',
+            '"timing_model_cost_hook"',
+            '"not_signoff_truth"',
+        ):
+            self.assertIn(field, boundary_source)
+        for net_safety_hook in (
+            "staticLike",
+            "clockLike",
+            "controlLike",
+            "routeFixed",
+            "safeVivadoRepairNet",
+        ):
+            self.assertIn(net_safety_hook, boundary_source)
+
+    def test_short_cone_boundary_admission_exposes_site_local_fixed_and_unresolved_status(self) -> None:
+        boundary_source = java_source("edit", "shortcone", "ShortConeBoundaryPlanner.java")
+        planner_source = function_body(
+            java_worker_sources(),
+            "private static String planClusteredReplicationCandidate",
+        )
+
+        for boundary_class in (
+            '"ordinary_routed"',
+            '"site_local"',
+            '"hard_unextendable"',
+            '"broad_control"',
+            '"unresolved"',
+        ):
+            self.assertIn(boundary_class, boundary_source)
+        for decision in (
+            "short_cone_boundary_inputs_classified",
+            "short_cone_boundary_unresolved_input",
+            "short_cone_boundary_fixed_input",
+            "short_cone_boundary_control_like_input",
+            "short_cone_boundary_site_local_or_unrouted_input",
+            "short_cone_boundary_unsafe_for_targeted_repair",
+            "short_cone_boundary_hard_unextendable_input",
+        ):
+            self.assertIn(decision, boundary_source + java_source("edit", "ClusteredReplicationService.java"))
+        self.assertIn("!boundaryPlan.isAdmitted()", planner_source)
+        self.assertIn("boundaryPlan.rejectionReason()", planner_source)
+        self.assertLess(
+            planner_source.index("ShortConeBoundaryPlanner.shortConeBoundaryEvidence"),
+            planner_source.index("clusteredReplicationPlanJson", planner_source.index("ShortConeBoundaryPlanner.shortConeBoundaryEvidence")),
+        )
+
+    def test_short_cone_plan_artifact_carries_pre_apply_admission_evidence(self) -> None:
+        planner_source = java_source("edit", "ClusteredReplicationService.java")
+        helper_source = function_body(
+            planner_source,
+            "private static Map<String, Object> shortConePreApplyAdmission",
+        )
+        plan_source = function_body(
+            planner_source,
+            "private static String planClusteredReplicationCandidate",
+        )
+
+        for field in (
+            '"short_cone_pre_apply_admission"',
+            '"source_classification"',
+            '"boundary_admission"',
+            '"short_cone_source_classification"',
+            '"short_cone_boundary_planner_decision"',
+            '"timing_model_evidence_kind"',
+            '"not_signoff_truth"',
+        ):
+            self.assertIn(field, planner_source)
+        self.assertIn("shortConePreApplyAdmission", plan_source)
+        self.assertIn("Map.of(\"short_cone_pre_apply_admission\", shortConeAdmission)", plan_source)
+        self.assertIn("sourceClass.toMap()", helper_source)
+        self.assertIn("boundaryPlan.toMap()", helper_source)
+
+    def test_short_cone_weak_certificate_remains_non_promotable(self) -> None:
+        certificate_tests = (
+            REPO_ROOT / "tests" / "unit" / "test_replication_certificates.py"
+        ).read_text(encoding="utf-8")
+        certificate_validator = (
+            REPO_ROOT / "src" / "fpl26_agent" / "validation" / "recipe_certificates.py"
+        ).read_text(encoding="utf-8")
+
+        self.assertIn("test_weak_short_cone_proof_is_rejected", certificate_tests)
+        self.assertIn('"short_cone_replication_v1": "short_cone_clone"', certificate_validator)
+        self.assertIn("_short_cone_internal_edges", certificate_validator)
+        self.assertIn("boundary_input_net_evidence", certificate_validator)
+        self.assertIn("internal_net_mapping", certificate_validator)
+
     def test_short_cone_boundary_nets_fail_closed_before_proof_or_connect(self) -> None:
         edit_source = java_worker_sources()
 

@@ -28,8 +28,12 @@ import com.fpl26.rw.edit.lut.LutCellReplicationPlanner;
 import com.fpl26.rw.edit.lut.LutCellReplicationPlanner.LutReplicationPlanCandidate;
 import com.fpl26.rw.edit.lut.LutReplicationScoring.LutCandidateScore;
 import com.fpl26.rw.edit.lut.LutSourceClassifier.LutSourceClassEvidence;
+import com.fpl26.rw.edit.shortcone.ShortConeBoundaryPlanner;
+import com.fpl26.rw.edit.shortcone.ShortConeBoundaryPlanner.ShortConeBoundaryPlan;
 import com.fpl26.rw.edit.shortcone.ShortConeModel;
 import com.fpl26.rw.edit.shortcone.ShortConeReplication;
+import com.fpl26.rw.edit.shortcone.ShortConeSourceClassifier;
+import com.fpl26.rw.edit.shortcone.ShortConeSourceClassifier.ShortConeSourceClassEvidence;
 import com.xilinx.rapidwright.design.Cell;
 import com.xilinx.rapidwright.design.Design;
 import com.xilinx.rapidwright.design.Net;
@@ -1230,6 +1234,25 @@ public final class ClusteredReplicationService {
                         actionParams.maxConeCells,
                         actionParams.maxConeDepth
                     );
+                    ShortConeSourceClassEvidence shortConeSourceClass =
+                        ShortConeSourceClassifier.shortConeSourceClassEvidence(
+                            sourceNet,
+                            sourceCell,
+                            cone,
+                            recovered
+                        );
+                    if (cone.evidenceError == null && !shortConeSourceClass.isDataDriver()) {
+                        diagnostics.reject(
+                            shortConeSourceClass.rejectionReason,
+                            shortConeSourceClass.message,
+                            evidence,
+                            sourceNet,
+                            sourceCell,
+                            recovered,
+                            shortConeSourceClass.toMap()
+                        );
+                        continue;
+                    }
                     if (preferShortConeForPlanner(
                             cone.cellCount(),
                             allowedReplicationTypes.contains(LUT_CELL_REPLICATION),
@@ -1242,6 +1265,31 @@ public final class ClusteredReplicationService {
                             actionParams.onlyUseEmptySites
                         );
                         if (targets.size() == cone.cellCount() && firstNonFfPlan.isEmpty()) {
+                            ShortConeBoundaryPlan boundaryPlan =
+                                ShortConeBoundaryPlanner.shortConeBoundaryEvidence(
+                                    design,
+                                    cone,
+                                    targets
+                                );
+                            if (!boundaryPlan.isAdmitted()) {
+                                diagnostics.reject(
+                                    boundaryPlan.rejectionReason(),
+                                    boundaryPlan.message(),
+                                    evidence,
+                                    sourceNet,
+                                    sourceCell,
+                                    recovered,
+                                    boundaryPlan.toMap()
+                                );
+                                continue;
+                            }
+                            Map<String, Object> selectedObjectExtras = cone.selectedObjectExtras();
+                            Map<String, Object> shortConeAdmission = shortConePreApplyAdmission(
+                                shortConeSourceClass,
+                                boundaryPlan
+                            );
+                            selectedObjectExtras.put("short_cone_source_classification", shortConeSourceClass.classification);
+                            selectedObjectExtras.put("short_cone_pre_apply_admission", shortConeAdmission);
                             firstNonFfPlan = clusteredReplicationPlanJson(
                                 actionId,
                                 sourceIdentity,
@@ -1254,7 +1302,7 @@ public final class ClusteredReplicationService {
                                 1,
                                 partition,
                                 targets.stream().map(PlacementTarget::toMap).toList(),
-                                cone.selectedObjectExtras(),
+                                selectedObjectExtras,
                                 List.of(
                                     "short_cone_clone_candidate",
                                     cone.cellCount() > 1
@@ -1262,7 +1310,8 @@ public final class ClusteredReplicationService {
                                         : "bounded_single_lut_cone",
                                     "timing_region_balanced_v1",
                                     "rw_source_identity_revalidated"
-                                )
+                                ),
+                                Map.of("short_cone_pre_apply_admission", shortConeAdmission)
                             );
                             continue;
                         }
@@ -1533,6 +1582,34 @@ public final class ClusteredReplicationService {
             return lutPlan;
         }
         return "";
+    }
+
+    private static Map<String, Object> shortConePreApplyAdmission(
+        ShortConeSourceClassEvidence sourceClass,
+        ShortConeBoundaryPlan boundaryPlan
+    ) {
+        Map<String, Object> admission = new LinkedHashMap<>();
+        Map<String, Object> sourceEvidence = sourceClass == null
+            ? Map.of()
+            : sourceClass.toMap();
+        Map<String, Object> boundaryEvidence = boundaryPlan == null
+            ? Map.of()
+            : boundaryPlan.toMap();
+        admission.put(
+            "status",
+            boundaryPlan != null && boundaryPlan.isAdmitted()
+                && sourceClass != null
+                && sourceClass.isDataDriver()
+                ? "proven"
+                : "rejected"
+        );
+        admission.put("source_classification", sourceEvidence);
+        admission.put("boundary_admission", boundaryEvidence);
+        admission.put("short_cone_source_classification", sourceClass == null ? "" : sourceClass.classification);
+        admission.put("short_cone_boundary_planner_decision", boundaryPlan == null ? "" : boundaryPlan.decision);
+        admission.put("timing_model_evidence_kind", "planner_evidence_only");
+        admission.put("not_signoff_truth", true);
+        return admission;
     }
 
     private static String clusteredReplicationPlanJson(
@@ -3103,6 +3180,25 @@ public final class ClusteredReplicationService {
             if (rejectedCounts.getOrDefault("pre_apply_unknown_control_risk", 0) > 0) {
                 return "pre_apply_unknown_control_risk";
             }
+            for (String shortConeReason : List.of(
+                "pre_apply_short_cone_state_or_fsm_source",
+                "pre_apply_short_cone_valid_protocol_source",
+                "pre_apply_short_cone_control_source",
+                "pre_apply_short_cone_reset_or_clock_like_source",
+                "pre_apply_short_cone_unknown_control_risk",
+                "pre_apply_unsupported_short_cone_source",
+                "short_cone_boundary_inputs_unavailable",
+                "short_cone_boundary_unresolved_input",
+                "short_cone_boundary_fixed_input",
+                "short_cone_boundary_control_like_input",
+                "short_cone_boundary_site_local_or_unrouted_input",
+                "short_cone_boundary_unsafe_for_targeted_repair",
+                "short_cone_boundary_hard_unextendable_input"
+            )) {
+                if (rejectedCounts.getOrDefault(shortConeReason, 0) > 0) {
+                    return shortConeReason;
+                }
+            }
             String dominantLutReason = dominantLutRejectionReason();
             if (!dominantLutReason.isEmpty()) {
                 return dominantLutReason;
@@ -3190,6 +3286,14 @@ public final class ClusteredReplicationService {
                 }
                 Object sourceDecision = scoreComponents.get("data_source_planner_decision");
                 if (sourceDecision instanceof String decisionText && !decisionText.isEmpty()) {
+                    return decisionText;
+                }
+                Object shortConeSourceDecision = scoreComponents.get("short_cone_source_planner_decision");
+                if (shortConeSourceDecision instanceof String decisionText && !decisionText.isEmpty()) {
+                    return decisionText;
+                }
+                Object shortConeBoundaryDecision = scoreComponents.get("short_cone_boundary_planner_decision");
+                if (shortConeBoundaryDecision instanceof String decisionText && !decisionText.isEmpty()) {
                     return decisionText;
                 }
             }
