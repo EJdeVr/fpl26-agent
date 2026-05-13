@@ -527,6 +527,7 @@ def _diagnose_no_gain_rejection_reason(
     if replication_type not in {
         "ff_driver_fanout_replication_v1",
         "lut_cell_replication_v1",
+        "short_cone_replication_v1",
     }:
         return default_reason
     worker_evidence = certificate.get("worker_evidence")
@@ -541,6 +542,12 @@ def _diagnose_no_gain_rejection_reason(
     if replication_type == "lut_cell_replication_v1":
         return _diagnose_lut_no_gain_rejection_reason(
             pre_apply=pre_apply,
+            physical_repair=proof_stages.get("physical_repair"),
+        )
+    if replication_type == "short_cone_replication_v1":
+        return _diagnose_short_cone_no_gain_rejection_reason(
+            pre_apply=pre_apply,
+            post_apply=proof_stages.get("post_apply_topology"),
             physical_repair=proof_stages.get("physical_repair"),
         )
     source_class = str(pre_apply.get("ff_source_classification") or "")
@@ -633,6 +640,95 @@ def _diagnose_lut_no_gain_rejection_reason(
     if _numeric_evidence(pre_apply, "output_fanout_reduction") > 0.0:
         return "output_load_reduced_but_timing_path_shifted"
     return "clean_lut_topology_no_fmax_gain"
+
+
+_SHORT_CONE_REJECTION_REASONS = {
+    "short_cone_source_control_like",
+    "short_cone_boundary_unresolved",
+    "short_cone_boundary_fixed_route",
+    "short_cone_boundary_cost_unfavorable",
+    "short_cone_timing_estimate_strongly_unfavorable",
+    "short_cone_internal_cost_dominates_output_savings",
+    "short_cone_clone_count_no_marginal_benefit",
+    "short_cone_no_legal_cone_placement",
+}
+
+
+def _diagnose_short_cone_no_gain_rejection_reason(
+    *,
+    pre_apply: Mapping[str, Any],
+    post_apply: object,
+    physical_repair: object,
+) -> str:
+    source_class = str(
+        pre_apply.get("short_cone_source_classification")
+        or pre_apply.get("source_classification")
+        or ""
+    )
+    if source_class and source_class != "data_short_cone_driver":
+        return "short_cone_source_control_like"
+
+    for key in (
+        "short_cone_rejection_reason",
+        "short_cone_planner_decision",
+        "short_cone_timing_pruning_reason",
+    ):
+        reason = str(pre_apply.get(key) or "")
+        if reason in _SHORT_CONE_REJECTION_REASONS:
+            return reason
+
+    if pre_apply.get("short_cone_boundary_cost_unfavorable") is True:
+        return "short_cone_boundary_cost_unfavorable"
+    if pre_apply.get("short_cone_internal_cost_dominates_output_savings") is True:
+        return "short_cone_internal_cost_dominates_output_savings"
+    if pre_apply.get("short_cone_clone_count_no_marginal_benefit") is True:
+        return "short_cone_clone_count_no_marginal_benefit"
+
+    boundary = pre_apply.get("short_cone_boundary_evidence")
+    if not isinstance(boundary, Mapping):
+        nested = pre_apply.get("short_cone_pre_apply_admission")
+        if isinstance(nested, Mapping):
+            boundary = nested.get("short_cone_boundary_evidence")
+    if isinstance(boundary, Mapping):
+        if (
+            _numeric_evidence(boundary, "unresolved_boundary_input_count") > 0
+            or _numeric_evidence(boundary, "site_local_or_unrouted_boundary_input_count") > 0
+            or _numeric_evidence(boundary, "unsafe_repair_boundary_input_count") > 0
+        ):
+            return "short_cone_boundary_unresolved"
+        if (
+            _numeric_evidence(boundary, "fixed_boundary_input_count") > 0
+            or _numeric_evidence(boundary, "hard_unextendable_boundary_input_count") > 0
+        ):
+            return "short_cone_boundary_fixed_route"
+        if (
+            _numeric_evidence(boundary, "control_like_boundary_input_count") > 0
+            or _numeric_evidence(boundary, "broad_control_boundary_input_count") > 0
+        ):
+            return "short_cone_source_control_like"
+
+    if pre_apply.get("critical_sink_moved_to_replica") is False:
+        return "short_cone_clone_count_no_marginal_benefit"
+    if str(pre_apply.get("pre_timing_geometry_status") or "") == "outside_geometry_slack":
+        return "short_cone_clone_count_no_marginal_benefit"
+
+    if isinstance(post_apply, Mapping):
+        status = str(post_apply.get("status") or "")
+        if status and status not in {"proven", "passed"}:
+            failure_reason = str(post_apply.get("failure_reason") or "")
+            return failure_reason or "short_cone_post_apply_topology_proof_failed"
+        actual_topology = post_apply.get("short_cone_actual_topology")
+        if isinstance(actual_topology, Mapping):
+            topology_status = str(actual_topology.get("status") or "")
+            if topology_status and topology_status not in {"proven", "passed"}:
+                return "short_cone_post_apply_topology_proof_failed"
+
+    if isinstance(physical_repair, Mapping):
+        repair_scope = physical_repair.get("vivado_repair_scope")
+        if isinstance(repair_scope, Mapping) and _string_list(repair_scope.get("net_names")):
+            return "clean_short_cone_topology_no_fmax_gain_after_repair"
+
+    return "clean_short_cone_topology_no_fmax_gain"
 
 
 def _large_fanout_critical_sink_not_moved(pre_apply: Mapping[str, Any]) -> bool:

@@ -524,6 +524,10 @@ class WorkerFeatureSourceTests(unittest.TestCase):
             '"rw_timing_rank"',
             '"final_selected_rank"',
             '"short_cone_search_summary"',
+            '"short_cone_boundary_evidence"',
+            '"short_cone_timing_estimate"',
+            '"timing_estimates_evaluated"',
+            '"timing_pruned_candidates"',
             '"short_cone_rejected_candidate_samples"',
         ):
             self.assertIn(field, short_scoring_source + short_planner_source + edit_source + model_source)
@@ -567,6 +571,79 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertNotIn("rw_timing_", score_source)
         self.assertNotIn("timingEstimateUseForRanking", score_source)
         self.assertNotIn("timingEstimateUseForPruning", score_source)
+
+    def test_short_cone_diagnostics_surface_rejection_proof_and_thresholds(self) -> None:
+        edit_source = java_source("edit", "ClusteredReplicationService.java")
+        scoring_source = java_source(
+            "edit", "shortcone", "ShortConeReplicationScoring.java"
+        )
+        planner_source = java_source(
+            "edit", "shortcone", "ShortConeReplicationPlanner.java"
+        )
+        apply_source = java_source(
+            "edit", "shortcone", "ShortConeReplication.java"
+        )
+        certificate_source = java_source("edit", "ReplicationCertificateBuilder.java")
+        promotion_gate_source = (
+            REPO_ROOT
+            / "src"
+            / "fpl26_agent"
+            / "validation"
+            / "promotion_gate.py"
+        ).read_text(encoding="utf-8")
+        summary_source = function_body(
+            edit_source,
+            "private static Map<String, Object> shortConeSearchSummary",
+        )
+
+        for counter in (
+            '"sources_searched"',
+            '"cones_discovered"',
+            '"cones_rejected_by_source_class"',
+            '"cones_rejected_by_discovery"',
+            '"cones_rejected_by_boundary"',
+            '"partitions_evaluated"',
+            '"placements_evaluated"',
+            '"timing_estimates_evaluated"',
+            '"timing_pruned_candidates"',
+            '"candidates_applied"',
+            '"promoted"',
+            '"rejected"',
+        ):
+            self.assertIn(counter, summary_source)
+
+        for reason in (
+            "short_cone_source_control_like",
+            "short_cone_boundary_unresolved",
+            "short_cone_boundary_fixed_route",
+            "short_cone_boundary_cost_unfavorable",
+            "short_cone_timing_estimate_strongly_unfavorable",
+            "short_cone_internal_cost_dominates_output_savings",
+            "short_cone_clone_count_no_marginal_benefit",
+            "short_cone_no_legal_cone_placement",
+        ):
+            self.assertIn(reason, scoring_source + edit_source + promotion_gate_source)
+
+        for field in (
+            '"short_cone_search_summary"',
+            '"short_cone_candidate_score_components"',
+            '"short_cone_boundary_evidence"',
+            '"short_cone_timing_estimate"',
+            '"short_cone_pre_apply_admission"',
+            '"short_cone_actual_topology"',
+            '"short_cone_topology_thresholds"',
+            '"short_cone_active_caps"',
+            '"timing_estimate_params"',
+            '"timing_estimate_geometry_slack_ratio"',
+        ):
+            self.assertIn(field, scoring_source + planner_source + edit_source + apply_source + certificate_source)
+
+        self.assertIn("shortConeTimingPruningReason", scoring_source)
+        self.assertIn("short_cone_timing_pruning_incomplete_estimate_not_pruned", scoring_source)
+        self.assertIn("recordTimingSearchCounters", planner_source)
+        self.assertIn("_diagnose_short_cone_no_gain_rejection_reason", promotion_gate_source)
+        self.assertIn("clean_short_cone_topology_no_fmax_gain", promotion_gate_source)
+        self.assertNotIn("rw_timing", promotion_gate_source)
 
     def test_rw_timing_pruning_is_config_gated_complete_and_approximate(self) -> None:
         pruning_source = java_source("edit", "TimingEstimatePruning.java")

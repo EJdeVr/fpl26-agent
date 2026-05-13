@@ -262,6 +262,34 @@ public final class ReplicationCertificateBuilder {
         copyPlannerScoreEvidence(proof, plannerScoreComponents, "threshold_lut_max_control_like_input_risk");
         copyPlannerScoreEvidence(proof, plannerScoreComponents, "threshold_lut_max_replica_count_overhead_with_low_benefit");
         copyPlannerScoreEvidence(proof, plannerScoreComponents, "threshold_lut_min_output_benefit_for_high_replica_overhead");
+        copyPlannerScoreEvidence(proof, plannerScoreComponents, "short_cone_source_classification");
+        copyPlannerScoreEvidence(proof, plannerScoreComponents, "short_cone_boundary_planner_decision");
+        copyPlannerScoreEvidence(proof, plannerScoreComponents, "short_cone_candidate_score");
+        copyPlannerScoreEvidence(proof, plannerScoreComponents, "short_cone_search_summary");
+        copyPlannerScoreEvidence(proof, plannerScoreComponents, "short_cone_boundary_evidence");
+        copyPlannerScoreEvidence(proof, plannerScoreComponents, "short_cone_timing_estimate");
+        copyPlannerScoreEvidence(proof, plannerScoreComponents, "short_cone_pre_apply_admission");
+        copyPlannerScoreEvidence(proof, plannerScoreComponents, "short_cone_rejection_reason");
+        copyPlannerScoreEvidence(proof, plannerScoreComponents, "short_cone_output_benefit");
+        copyPlannerScoreEvidence(proof, plannerScoreComponents, "short_cone_boundary_cost_unfavorable");
+        copyPlannerScoreEvidence(proof, plannerScoreComponents, "short_cone_internal_cost_dominates_output_savings");
+        copyPlannerScoreEvidence(proof, plannerScoreComponents, "short_cone_clone_count_no_marginal_benefit");
+        copyPlannerScoreEvidence(proof, plannerScoreComponents, "short_cone_topology_thresholds");
+        copyPlannerScoreEvidence(proof, plannerScoreComponents, "short_cone_active_caps");
+        copyPlannerScoreEvidence(proof, plannerScoreComponents, "timing_estimate_params");
+        copyPlannerScoreEvidence(proof, plannerScoreComponents, "short_cone_timing_estimate_thresholds");
+        copyPlannerScoreEvidence(proof, plannerScoreComponents, "short_cone_timing_estimate_model_status");
+        copyPlannerScoreEvidence(proof, plannerScoreComponents, "short_cone_timing_estimate_pruned");
+        copyPlannerScoreEvidence(proof, plannerScoreComponents, "short_cone_timing_pruning_reason");
+        copyPlannerScoreEvidence(proof, plannerScoreComponents, "short_cone_timing_pruning_evidence");
+        copyPlannerScoreEvidence(proof, plannerScoreComponents, "critical_moved_sink_timing_estimate");
+        copyPlannerScoreEvidence(proof, plannerScoreComponents, "boundary_input_timing_cost");
+        copyPlannerScoreEvidence(proof, plannerScoreComponents, "internal_replica_cone_cost_proxy");
+        copyPlannerScoreEvidence(proof, plannerScoreComponents, "unresolved_timing_estimate_count");
+        copyPlannerScoreEvidence(proof, plannerScoreComponents, "timing_estimate_geometry_slack_ratio");
+        copyPlannerScoreEvidence(proof, plannerScoreComponents, "geometry_slack_active_ratio");
+        copyPlannerScoreEvidence(proof, plannerScoreComponents, "geometry_slack_used");
+        copyPlannerScoreEvidence(proof, plannerScoreComponents, "pre_timing_geometry_status");
         return proof;
     }
 

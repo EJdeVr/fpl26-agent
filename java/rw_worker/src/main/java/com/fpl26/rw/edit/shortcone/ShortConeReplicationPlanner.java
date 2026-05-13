@@ -88,6 +88,7 @@ public final class ShortConeReplicationPlanner {
                 }
             }
         }
+        recordTimingSearchCounters(searchSummary, timingEstimatesRequested, geometryRanked.size());
         List<ShortConeReplicationPlanCandidate> ranked =
             ShortConeReplicationPlanCandidate.timingRankedIfEnabled(geometryRanked);
         for (int index = 0; index < ranked.size(); index++) {
@@ -130,15 +131,32 @@ public final class ShortConeReplicationPlanner {
         Map<String, Object> searchSummary,
         List<Map<String, Object>> timingPrunedCandidates
     ) {
-        if (timingPrunedCandidates == null || timingPrunedCandidates.isEmpty()) {
-            return searchSummary;
-        }
         Map<String, Object> summary = new LinkedHashMap<>(
             searchSummary == null ? Map.of() : searchSummary
         );
-        summary.put("rw_timing_pruned_candidate_count", timingPrunedCandidates.size());
-        summary.put("rw_timing_pruned_candidate_samples", sampleMaps(timingPrunedCandidates, 8));
+        int prunedCount = timingPrunedCandidates == null ? 0 : timingPrunedCandidates.size();
+        summary.put("timing_pruned_candidates", prunedCount);
+        summary.put("timing_pruned_candidate_count", prunedCount);
+        summary.put("short_cone_timing_pruned_candidate_count", prunedCount);
+        summary.put("rw_timing_pruned_candidate_count", prunedCount);
+        if (prunedCount > 0) {
+            summary.put("rw_timing_pruned_candidate_samples", sampleMaps(timingPrunedCandidates, 8));
+            summary.put("short_cone_timing_pruned_candidate_samples", sampleMaps(timingPrunedCandidates, 8));
+        }
         return summary;
+    }
+
+    private static void recordTimingSearchCounters(
+        Map<String, Object> searchSummary,
+        int timingEstimatesRequested,
+        int rankedCandidateCount
+    ) {
+        if (searchSummary == null) {
+            return;
+        }
+        searchSummary.put("timing_estimates_evaluated", timingEstimatesRequested);
+        searchSummary.put("short_cone_timing_estimates_evaluated", timingEstimatesRequested);
+        searchSummary.put("ranked_candidate_count_before_timing", rankedCandidateCount);
     }
 
     private static List<Map<String, Object>> sampleMaps(
@@ -392,6 +410,10 @@ public final class ShortConeReplicationPlanner {
         }
 
         private String timingPruningReason() {
+            Object alias = score.components.get("short_cone_timing_pruning_reason");
+            if (alias instanceof String reason && !reason.isEmpty()) {
+                return reason;
+            }
             Object value = score.components.get("rw_timing_pruning_reason");
             return value instanceof String reason && !reason.isEmpty()
                 ? reason
@@ -414,7 +436,16 @@ public final class ShortConeReplicationPlanner {
             summary.put("geometry_rank", score.components.get("geometry_rank"));
             summary.put("rw_timing_rank", score.components.get("rw_timing_rank"));
             summary.put("final_selected_rank", score.components.get("final_selected_rank"));
+            summary.put("short_cone_candidate_score_components", score.components);
+            summary.put("short_cone_timing_estimate", score.components.getOrDefault(
+                "short_cone_timing_estimate",
+                Map.of()
+            ));
             summary.put("rw_timing_pruning_evidence", timingPruningEvidence());
+            summary.put("short_cone_timing_pruning_evidence", score.components.getOrDefault(
+                "short_cone_timing_pruning_evidence",
+                timingPruningEvidence()
+            ));
             return summary;
         }
 
@@ -422,7 +453,16 @@ public final class ShortConeReplicationPlanner {
             Map<String, Object> evidence = new LinkedHashMap<>();
             evidence.put("candidate_scope", "short_cone_clone");
             evidence.put("planner_score_components", score.components);
+            evidence.put("short_cone_candidate_score_components", score.components);
+            evidence.put("short_cone_timing_estimate", score.components.getOrDefault(
+                "short_cone_timing_estimate",
+                Map.of()
+            ));
             evidence.put("rw_timing_pruning_evidence", timingPruningEvidence());
+            evidence.put("short_cone_timing_pruning_evidence", score.components.getOrDefault(
+                "short_cone_timing_pruning_evidence",
+                timingPruningEvidence()
+            ));
             return evidence;
         }
 
@@ -454,10 +494,18 @@ public final class ShortConeReplicationPlanner {
             rankedSelectedObjectExtras.put("short_cone_ranked_candidate_count", rankedCandidateCount);
             rankedSelectedObjectExtras.put("short_cone_candidate_score_components", score.components);
             rankedSelectedObjectExtras.put("planner_score_components", score.components);
+            rankedSelectedObjectExtras.put(
+                "short_cone_boundary_evidence",
+                score.components.getOrDefault("short_cone_boundary_evidence", Map.of())
+            );
             if (score.components.containsKey("rw_timing_estimate")) {
                 rankedSelectedObjectExtras.put(
                     "rw_timing_estimate",
                     score.components.get("rw_timing_estimate")
+                );
+                rankedSelectedObjectExtras.put(
+                    "short_cone_timing_estimate",
+                    score.components.get("short_cone_timing_estimate")
                 );
             }
             Map<String, Object> rankedPlannerMetadata = new LinkedHashMap<>(plannerMetadata);
@@ -470,12 +518,24 @@ public final class ShortConeReplicationPlanner {
             rankedPlannerMetadata.put("short_cone_candidate_score_components", score.components);
             rankedPlannerMetadata.put("planner_score_components", score.components);
             rankedPlannerMetadata.put("short_cone_candidate_search", "ranked_short_cone_replication_v1");
+            rankedPlannerMetadata.put(
+                "short_cone_boundary_evidence",
+                score.components.getOrDefault("short_cone_boundary_evidence", Map.of())
+            );
+            if (score.components.containsKey("short_cone_timing_estimate")) {
+                rankedPlannerMetadata.put(
+                    "short_cone_timing_estimate",
+                    score.components.get("short_cone_timing_estimate")
+                );
+            }
             if (searchSummary != null && !searchSummary.isEmpty()) {
                 Map<String, Object> summary = new LinkedHashMap<>(searchSummary);
                 summary.put("accepted_plan_candidate_count", rankedCandidateCount);
                 summary.put("ranked_plan_candidate_count", rankedCandidateCount);
                 summary.put("selected_plan_candidate_rank", candidateRank);
+                score.components.put("short_cone_search_summary", summary);
                 rankedPlannerMetadata.put("short_cone_search_summary", summary);
+                rankedSelectedObjectExtras.put("short_cone_search_summary", summary);
             }
             List<String> rankedReasonTags = new ArrayList<>(reasonTags);
             addUnique(rankedReasonTags, "ranked_short_cone_candidate_search_v1");

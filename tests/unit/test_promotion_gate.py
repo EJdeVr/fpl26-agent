@@ -295,6 +295,63 @@ class PromotionGateTests(unittest.TestCase):
         )
         self.assertIsNone(gate_result.equivalence_result)
 
+    def test_no_gain_uses_short_cone_replication_certificate_diagnosis(self) -> None:
+        scratch = self.manager.create_scratch(35)
+        certificate = WORK / "short_cone_replication_certificate.json"
+        certificate.write_text(
+            json.dumps(
+                {
+                    "replication_type": "short_cone_replication_v1",
+                    "worker_evidence": {
+                        "proof_stages": {
+                            "pre_apply_admission": {
+                                "short_cone_source_classification": "data_short_cone_driver",
+                                "short_cone_boundary_cost_unfavorable": True,
+                                "short_cone_candidate_score": 0.031,
+                                "short_cone_timing_estimate": {
+                                    "not_signoff_truth": True,
+                                    "model_scope": "comparative_pre_vivado_ranking_only",
+                                },
+                                "short_cone_boundary_evidence": {
+                                    "short_cone_boundary_input_count": 2,
+                                },
+                                "pre_timing_geometry_status": "closer_by_geometry",
+                            },
+                            "post_apply_topology": {
+                                "status": "proven",
+                                "short_cone_actual_topology": {
+                                    "status": "proven",
+                                },
+                            },
+                            "physical_repair": {
+                                "vivado_repair_scope": {
+                                    "net_names": ["source_net", "cone_copy_0_root"],
+                                },
+                            },
+                        }
+                    },
+                }
+            ),
+            encoding="utf-8",
+        )
+        session = FakePromotionSession(
+            fast_gate=_fast_gate(),
+            contest_after=_metrics(wns=-0.30, fmax=232.558140),
+        )
+
+        gate_result = run_promotion_gate(
+            request=self._request(scratch.path, certificate_path=certificate),
+            vivado_session=session,
+            checkpoint_manager=self.manager,
+            rw_worker=FakeRwWorker(),
+        )
+
+        self.assertEqual(
+            gate_result.candidate_result.rejection_reason,
+            "short_cone_boundary_cost_unfavorable",
+        )
+        self.assertIsNone(gate_result.equivalence_result)
+
     def test_logical_hash_mismatch_blocks_promotion_even_with_gain(self) -> None:
         scratch = self.manager.create_scratch(3)
         scratch.path.write_text("candidate", encoding="utf-8")

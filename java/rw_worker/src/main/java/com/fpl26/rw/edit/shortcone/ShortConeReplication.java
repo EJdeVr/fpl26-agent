@@ -1040,6 +1040,51 @@ public final class ShortConeReplication {
         proof.put("grouped_sink_proofs", groupedSinkProofs);
         proof.put("changed_objects", changedObjects);
         proof.put("topology_score_components", topologyScoreComponents);
+        proof.put(
+            "short_cone_actual_topology",
+            shortConeActualTopology(
+                cone,
+                plannedReplicaCount,
+                cloneMappingByCopy,
+                internalNetMappingByCopy,
+                rootOutputNetByCopy,
+                rootOutputDriverPinByCopy,
+                replicaPlacements,
+                outputSinkReassignment,
+                groupedSinkProofs,
+                changedObjects
+            )
+        );
         return proof;
+    }
+
+    private static Map<String, Object> shortConeActualTopology(
+        ShortConeModel cone,
+        int plannedReplicaCount,
+        Map<String, Map<String, String>> cloneMappingByCopy,
+        Map<String, Map<String, String>> internalNetMappingByCopy,
+        Map<String, String> rootOutputNetByCopy,
+        Map<String, String> rootOutputDriverPinByCopy,
+        List<Map<String, Object>> replicaPlacements,
+        Map<String, List<String>> outputSinkReassignment,
+        List<Map<String, Object>> groupedSinkProofs,
+        Map<String, Object> changedObjects
+    ) {
+        Map<String, Object> topology = new LinkedHashMap<>();
+        topology.put("status", "proven");
+        topology.put("bounded_cone_root", cone.rootCellName);
+        topology.put("planned_replica_count", plannedReplicaCount);
+        topology.put("cone_cells", cone.cellNames());
+        topology.put("acyclic_topological_order", cone.topologicalCellNames());
+        topology.put("internal_connectivity", cone.internalConnectivity());
+        topology.put("actual_cone_copy_clone_mapping", cloneMappingByCopy);
+        topology.put("internal_net_mapping_by_copy", internalNetMappingByCopy);
+        topology.put("root_output_net_by_copy", rootOutputNetByCopy);
+        topology.put("root_output_driver_pin_by_copy", rootOutputDriverPinByCopy);
+        topology.put("actual_replica_placements", replicaPlacements);
+        topology.put("selected_sink_reassignment", outputSinkReassignment);
+        topology.put("grouped_sink_proofs", groupedSinkProofs);
+        topology.put("changed_objects", changedObjects);
+        return topology;
     }
 }

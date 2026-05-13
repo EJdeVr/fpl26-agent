@@ -29,6 +29,12 @@ import static com.fpl26.rw.edit.PlacementSearch.totalDistance;
 import static com.fpl26.rw.edit.lut.LutReplicationScoring.addRwTimingEstimateSkipped;
 
 public final class ShortConeReplicationScoring {
+    private static final double SHORT_CONE_BOUNDARY_COST_DOMINANCE_MULTIPLIER = 1.0;
+    private static final double SHORT_CONE_MIN_ROUTE_REDUCTION_WHEN_BOUNDARY_DOMINATES = 0.02;
+    private static final double SHORT_CONE_INTERNAL_COST_DOMINANCE_MULTIPLIER = 1.0;
+    private static final double SHORT_CONE_MIN_OUTPUT_BENEFIT_FOR_INTERNAL_COST = 0.02;
+    private static final double SHORT_CONE_MIN_MARGINAL_BENEFIT_PER_REPLICA = 0.01;
+
     private ShortConeReplicationScoring() {
     }
 
@@ -115,7 +121,17 @@ public final class ShortConeReplicationScoring {
         double replicaCountMarginalBenefit = selectedReplicaCount <= 0
             ? 0.0
             : bounded(movedSinkFraction / (double) selectedReplicaCount);
+        double outputBenefit = bounded(outputFanoutReduction + outputRouteReduction + criticalSinkBenefit);
         double sourceControlRisk = sourceClass == null || sourceClass.isDataDriver() ? 0.0 : 1.0;
+        boolean boundaryCostUnfavorable = boundaryInputTimingCost >= outputBenefit
+            * SHORT_CONE_BOUNDARY_COST_DOMINANCE_MULTIPLIER
+            && outputRouteReduction < SHORT_CONE_MIN_ROUTE_REDUCTION_WHEN_BOUNDARY_DOMINATES;
+        boolean internalCostDominatesOutputSavings =
+            internalReplicaConeCostProxy >= outputBenefit
+                * SHORT_CONE_INTERNAL_COST_DOMINANCE_MULTIPLIER
+                && outputBenefit < SHORT_CONE_MIN_OUTPUT_BENEFIT_FOR_INTERNAL_COST;
+        boolean cloneCountHasNoMarginalBenefit = selectedReplicaCount > 1
+            && replicaCountMarginalBenefit < SHORT_CONE_MIN_MARGINAL_BENEFIT_PER_REPLICA;
         double score = bounded(
             0.18 * outputFanoutReduction
                 + 0.18 * outputRouteReduction
@@ -135,6 +151,7 @@ public final class ShortConeReplicationScoring {
         components.put("short_cone_candidate_score", roundedScore(score));
         components.put("output_fanout_reduction", roundedScore(outputFanoutReduction));
         components.put("output_route_span_reduction", roundedScore(outputRouteReduction));
+        components.put("short_cone_output_benefit", roundedScore(outputBenefit));
         components.put("critical_sink_moved_to_replica", criticalSinkMoved);
         components.put(
             "critical_sink_replica_index",
@@ -162,7 +179,13 @@ public final class ShortConeReplicationScoring {
         components.put("placement_quality", roundedScore(placementQuality));
         components.put("placement_target_quality", roundedScore(placementQuality));
         components.put("boundary_input_timing_cost", roundedScore(boundaryInputTimingCost));
+        components.put("total_short_cone_boundary_cost", roundedScore(boundarySummary.totalRouteCost));
+        components.put("short_cone_boundary_cost_unfavorable", boundaryCostUnfavorable);
         components.put("internal_replica_cone_cost_proxy", roundedScore(internalReplicaConeCostProxy));
+        components.put(
+            "short_cone_internal_cost_dominates_output_savings",
+            internalCostDominatesOutputSavings
+        );
         components.put("cone_size_overhead", roundedScore(coneSizeOverhead));
         components.put("cone_depth_overhead", roundedScore(coneDepthOverhead));
         components.put("boundary_input_count", boundarySummary.boundaryInputCount);
@@ -175,9 +198,15 @@ public final class ShortConeReplicationScoring {
         components.put("boundary_hard_unextendable_input_count", boundarySummary.hardUnextendableInputCount);
         components.put("boundary_broad_control_input_count", boundarySummary.broadControlInputCount);
         components.put("source_control_risk", roundedScore(sourceControlRisk));
+        components.put("short_cone_clone_count_no_marginal_benefit", cloneCountHasNoMarginalBenefit);
         components.put("source_classification", sourceClass == null ? "" : sourceClass.classification);
         components.put("short_cone_source_classification", sourceClass == null ? "" : sourceClass.classification);
         components.put("short_cone_boundary_planner_decision", boundaryPlan == null ? "" : boundaryPlan.decision);
+        components.put("short_cone_boundary_evidence", boundaryPlan == null ? Map.of() : boundaryPlan.toMap());
+        components.put(
+            "short_cone_pre_apply_admission",
+            shortConePreApplyAdmission(sourceClass, boundaryPlan)
+        );
         components.put("source_fanout", sourceNet == null ? 0 : sourceNet.getFanOut());
         components.put("logical_sink_count", recovered == null ? 0 : recovered.logicalPins.size());
         components.put("original_group_sink_count", partition == null ? 0 : partition.originalGroupPins.size());
@@ -210,6 +239,10 @@ public final class ShortConeReplicationScoring {
         components.put("timing_model_evidence_scope", TimingEstimateModels.MODEL_SCOPE);
         components.put("timing_model_evidence_kind", "planner_evidence_only");
         components.put("not_signoff_truth", true);
+        components.put("short_cone_topology_thresholds", shortConeTopologyThresholds());
+        components.put("short_cone_active_caps", shortConeActiveCaps(actionParams, maxConeCells, maxConeDepth));
+        components.put("timing_estimate_params", timingEstimateParams(actionParams));
+        components.put("short_cone_timing_estimate_thresholds", timingEstimateParams(actionParams));
         addPreTimingGeometryEvidence(
             components,
             actionParams,
@@ -226,9 +259,14 @@ public final class ShortConeReplicationScoring {
             criticalSinkMoved,
             criticalSinkDistanceReduction,
             actionParams,
-            expectedPlacementTargetCount
+            expectedPlacementTargetCount,
+            boundaryCostUnfavorable,
+            internalCostDominatesOutputSavings,
+            cloneCountHasNoMarginalBenefit
         );
         String rejectionMessage = rejectionMessage(rejectionReason);
+        components.put("short_cone_rejection_reason", rejectionReason);
+        components.put("short_cone_rejection_message", rejectionMessage);
         components.put(
             "short_cone_planner_decision",
             rejectionReason.isEmpty() ? "ranked_short_cone_clone_candidate" : rejectionReason
@@ -299,6 +337,7 @@ public final class ShortConeReplicationScoring {
         components.put("timing_model_evidence_scope", TimingEstimateModels.MODEL_SCOPE);
         components.put("timing_model_evidence_kind", "planner_evidence_only");
         components.put("not_signoff_truth", true);
+        addShortConeTimingAliases(components);
     }
 
     public static void addRwTimingEstimateSkippedForShortCone(
@@ -319,6 +358,7 @@ public final class ShortConeReplicationScoring {
         components.put("timing_model_evidence_scope", TimingEstimateModels.MODEL_SCOPE);
         components.put("timing_model_evidence_kind", "planner_evidence_only");
         components.put("not_signoff_truth", true);
+        addShortConeTimingAliases(components);
     }
 
     private static Object firstNonNull(Object first, Object second) {
@@ -547,50 +587,76 @@ public final class ShortConeReplicationScoring {
         boolean criticalSinkMoved,
         double criticalSinkDistanceReduction,
         ReplicationActionParams actionParams,
-        int expectedPlacementTargetCount
+        int expectedPlacementTargetCount,
+        boolean boundaryCostUnfavorable,
+        boolean internalCostDominatesOutputSavings,
+        boolean cloneCountHasNoMarginalBenefit
     ) {
         if (sourceClass == null || !sourceClass.isDataDriver()) {
-            return "short_cone_source_class_not_data";
+            return "short_cone_source_control_like";
         }
         if (cone == null || cone.evidenceError != null || cone.cellCount() <= 0) {
             return "short_cone_discovery_incomplete";
         }
         if (partition == null || partition.replicaGroupPins.isEmpty()) {
-            return "short_cone_candidate_no_moved_sinks";
+            return "short_cone_clone_count_no_marginal_benefit";
         }
         if (
             targets == null
                 || targets.size() != expectedPlacementTargetCount
                 || rootTargets.size() != partition.replicaGroupPinSets.size()
         ) {
-            return "short_cone_placement_target_unavailable";
+            return "short_cone_no_legal_cone_placement";
         }
         if (boundarySummary.unresolvedInputCount > 0) {
-            return "short_cone_input_boundary_unresolved";
+            return "short_cone_boundary_unresolved";
         }
         if (boundarySummary.fixedInputCount > 0 || boundarySummary.hardUnextendableInputCount > 0) {
-            return "short_cone_input_boundary_unextendable";
+            return "short_cone_boundary_fixed_route";
         }
         if (boundarySummary.controlLikeInputCount > 0 || boundarySummary.broadControlInputCount > 0) {
-            return "short_cone_input_boundary_control_like";
+            return "short_cone_source_control_like";
         }
         if (boundarySummary.siteLocalOrUnroutedInputCount > 0) {
-            return "short_cone_input_boundary_site_local_or_unrouted";
+            return "short_cone_boundary_unresolved";
         }
         if (boundarySummary.unsafeRepairInputCount > 0) {
-            return "short_cone_input_boundary_unsafe_for_repair";
+            return "short_cone_boundary_unresolved";
         }
         if (!criticalSinkMoved) {
-            return "critical_sink_not_moved";
+            return "short_cone_clone_count_no_marginal_benefit";
         }
         if (criticalSinkDistanceReduction < -geometrySlackRatio(actionParams)) {
-            return "replica_not_closer_to_critical_sink";
+            return "short_cone_clone_count_no_marginal_benefit";
+        }
+        if (boundaryCostUnfavorable) {
+            return "short_cone_boundary_cost_unfavorable";
+        }
+        if (internalCostDominatesOutputSavings) {
+            return "short_cone_internal_cost_dominates_output_savings";
+        }
+        if (cloneCountHasNoMarginalBenefit) {
+            return "short_cone_clone_count_no_marginal_benefit";
         }
         return "";
     }
 
     private static String rejectionMessage(String rejectionReason) {
         return switch (rejectionReason) {
+            case "short_cone_source_control_like" ->
+                "Short-cone source or boundary classification is control-like rather than a data optimization candidate.";
+            case "short_cone_boundary_unresolved" ->
+                "Short-cone candidate boundary has unresolved or unsafe net evidence.";
+            case "short_cone_boundary_fixed_route" ->
+                "Short-cone candidate boundary includes fixed, hard, or unextendable routes.";
+            case "short_cone_boundary_cost_unfavorable" ->
+                "Short-cone boundary cost dominates the predicted output-side savings.";
+            case "short_cone_internal_cost_dominates_output_savings" ->
+                "Short-cone internal cone-copy cost dominates the predicted output-side savings.";
+            case "short_cone_clone_count_no_marginal_benefit" ->
+                "Short-cone candidate does not move enough timing-relevant sink load for the selected cone-copy count.";
+            case "short_cone_no_legal_cone_placement" ->
+                "Short-cone candidate has no complete legal site/BEL placement target set.";
             case "short_cone_source_class_not_data" ->
                 "Short-cone source classification is not a data optimization candidate.";
             case "short_cone_discovery_incomplete" ->
@@ -615,6 +681,154 @@ public final class ShortConeReplicationScoring {
                 "Short-cone root placement is outside configured geometry slack for the moved critical sink.";
             default -> "";
         };
+    }
+
+    private static void addShortConeTimingAliases(Map<String, Object> components) {
+        if (components == null) {
+            return;
+        }
+        if (components.containsKey("rw_timing_estimate")) {
+            components.put("short_cone_timing_estimate", components.get("rw_timing_estimate"));
+        }
+        components.put(
+            "short_cone_timing_estimate_model_status",
+            components.getOrDefault("rw_timing_model_status", "")
+        );
+        components.put(
+            "short_cone_timing_estimate_thresholds",
+            components.getOrDefault(
+                "rw_timing_thresholds",
+                components.getOrDefault("short_cone_timing_estimate_thresholds", Map.of())
+            )
+        );
+        components.put(
+            "short_cone_timing_estimate_pruned",
+            Boolean.TRUE.equals(components.get("rw_timing_pruned"))
+        );
+        components.put(
+            "short_cone_timing_pruning_incomplete_estimate_not_pruned",
+            Boolean.TRUE.equals(components.get("rw_timing_pruning_incomplete_estimate_not_pruned"))
+        );
+        if (Boolean.TRUE.equals(components.get("rw_timing_pruned"))) {
+            String alias = shortConeTimingPruningReason(
+                String.valueOf(components.getOrDefault("rw_timing_pruning_reason", ""))
+            );
+            components.put("short_cone_timing_pruning_reason", alias);
+            components.put(
+                "short_cone_timing_pruning_message",
+                components.getOrDefault("rw_timing_pruning_message", "")
+            );
+            components.put(
+                "short_cone_timing_pruning_evidence",
+                components.getOrDefault("rw_timing_pruning_evidence", Map.of())
+            );
+            components.put("planner_budget_rejection_reason", alias);
+        } else {
+            components.putIfAbsent("short_cone_timing_pruning_reason", "");
+            components.putIfAbsent("short_cone_timing_pruning_message", "");
+            components.putIfAbsent("short_cone_timing_pruning_evidence", Map.of());
+        }
+    }
+
+    public static String shortConeTimingPruningReason(String rwTimingReason) {
+        return switch (rwTimingReason == null ? "" : rwTimingReason) {
+            case "rw_timing_estimate_strongly_unfavorable" ->
+                "short_cone_timing_estimate_strongly_unfavorable";
+            case "rw_timing_estimate_boundary_cost_exceeds_output_savings" ->
+                "short_cone_boundary_cost_unfavorable";
+            case "rw_timing_estimate_no_marginal_replica_benefit" ->
+                "short_cone_clone_count_no_marginal_benefit";
+            default -> rwTimingReason == null ? "" : rwTimingReason;
+        };
+    }
+
+    private static Map<String, Object> shortConePreApplyAdmission(
+        ShortConeSourceClassEvidence sourceClass,
+        ShortConeBoundaryPlan boundaryPlan
+    ) {
+        Map<String, Object> admission = new LinkedHashMap<>();
+        admission.put("source_classification", sourceClass == null ? Map.of() : sourceClass.toMap());
+        admission.put("boundary_admission", boundaryPlan == null ? Map.of() : boundaryPlan.toMap());
+        admission.put("short_cone_boundary_evidence", boundaryPlan == null ? Map.of() : boundaryPlan.toMap());
+        admission.put("short_cone_source_classification", sourceClass == null ? "" : sourceClass.classification);
+        admission.put("short_cone_boundary_planner_decision", boundaryPlan == null ? "" : boundaryPlan.decision);
+        admission.put(
+            "status",
+            boundaryPlan != null && boundaryPlan.isAdmitted()
+                && sourceClass != null
+                && sourceClass.isDataDriver()
+                ? "proven"
+                : "rejected"
+        );
+        admission.put("timing_model_evidence_kind", "planner_evidence_only");
+        admission.put("not_signoff_truth", true);
+        return admission;
+    }
+
+    private static Map<String, Object> shortConeTopologyThresholds() {
+        Map<String, Object> thresholds = new LinkedHashMap<>();
+        thresholds.put(
+            "short_cone_boundary_cost_dominance_multiplier",
+            SHORT_CONE_BOUNDARY_COST_DOMINANCE_MULTIPLIER
+        );
+        thresholds.put(
+            "short_cone_min_route_reduction_when_boundary_dominates",
+            SHORT_CONE_MIN_ROUTE_REDUCTION_WHEN_BOUNDARY_DOMINATES
+        );
+        thresholds.put(
+            "short_cone_internal_cost_dominance_multiplier",
+            SHORT_CONE_INTERNAL_COST_DOMINANCE_MULTIPLIER
+        );
+        thresholds.put(
+            "short_cone_min_output_benefit_for_internal_cost",
+            SHORT_CONE_MIN_OUTPUT_BENEFIT_FOR_INTERNAL_COST
+        );
+        thresholds.put(
+            "short_cone_min_marginal_benefit_per_replica",
+            SHORT_CONE_MIN_MARGINAL_BENEFIT_PER_REPLICA
+        );
+        return thresholds;
+    }
+
+    private static Map<String, Object> shortConeActiveCaps(
+        ReplicationActionParams actionParams,
+        int maxConeCells,
+        int maxConeDepth
+    ) {
+        Map<String, Object> caps = new LinkedHashMap<>();
+        caps.put("max_candidate_objects", actionParams == null ? 0 : actionParams.maxCandidateObjects);
+        caps.put("max_candidate_sinks", actionParams == null ? 0 : actionParams.maxCandidateSinks);
+        caps.put("max_sink_groups", actionParams == null ? 0 : actionParams.maxSinkGroups);
+        caps.put("max_replicas", actionParams == null ? 0 : actionParams.maxReplicas);
+        caps.put("max_cone_cells", maxConeCells);
+        caps.put("max_cone_depth", maxConeDepth);
+        caps.put("max_changed_cells", actionParams == null ? 0 : actionParams.maxChangedCells);
+        caps.put("placement_search_radius_tiles", actionParams == null ? 0 : actionParams.placementSearchRadiusTiles);
+        caps.put("only_use_empty_sites", actionParams != null && actionParams.onlyUseEmptySites);
+        return caps;
+    }
+
+    private static Map<String, Object> timingEstimateParams(
+        ReplicationActionParams actionParams
+    ) {
+        Map<String, Object> params = new LinkedHashMap<>();
+        params.put("timing_estimate_enabled", actionParams != null && actionParams.timingEstimateEnabled);
+        params.put("timing_estimate_max_candidates", actionParams == null ? 0 : actionParams.timingEstimateMaxCandidates);
+        params.put("timing_estimate_use_for_ranking", actionParams != null && actionParams.timingEstimateUseForRanking);
+        params.put("timing_estimate_use_for_pruning", actionParams != null && actionParams.timingEstimateUseForPruning);
+        params.put(
+            "timing_estimate_strong_unfavorable_margin_ps",
+            actionParams == null ? 0.0 : actionParams.timingEstimateStrongUnfavorableMarginPs
+        );
+        params.put(
+            "timing_estimate_max_boundary_to_output_ratio",
+            actionParams == null ? 0.0 : actionParams.timingEstimateMaxBoundaryToOutputRatio
+        );
+        params.put(
+            "timing_estimate_geometry_slack_ratio",
+            actionParams == null ? 0.0 : actionParams.timingEstimateGeometrySlackRatio
+        );
+        return params;
     }
 
     private static int intValue(Object value) {
