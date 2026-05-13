@@ -606,8 +606,24 @@ class WorkerFeatureSourceTests(unittest.TestCase):
             '"cones_rejected_by_source_class"',
             '"cones_rejected_by_discovery"',
             '"cones_rejected_by_boundary"',
+            '"sink_recovery_calls"',
+            '"sink_recovery_ms"',
+            '"short_cone_discovery_calls"',
+            '"short_cone_unique_discovery_keys"',
+            '"short_cone_discovery_cache_hits"',
+            '"short_cone_discovery_cache_misses"',
+            '"short_cone_discovery_cache_key_count"',
+            '"short_cone_discovery_rejects_by_depth"',
+            '"short_cone_discovery_rejects_by_cell_cap"',
+            '"short_cone_discovery_ms"',
+            '"short_cone_source_classification_ms"',
+            '"short_cone_pre_cone_rejects"',
             '"partitions_evaluated"',
             '"placements_evaluated"',
+            '"short_cone_placement_search_calls"',
+            '"short_cone_placement_search_ms"',
+            '"short_cone_boundary_evidence_calls"',
+            '"short_cone_boundary_evidence_ms"',
             '"timing_estimates_evaluated"',
             '"timing_pruned_candidates"',
             '"candidates_applied"',
@@ -646,6 +662,7 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("short_cone_timing_pruning_incomplete_estimate_not_pruned", scoring_source)
         self.assertIn("recordTimingSearchCounters", planner_source)
         self.assertIn('\\"short_cone_search_summary\\"', plan_entry_source)
+        self.assertIn("shortConeSearchSummary(\n                    0,", plan_entry_source)
         self.assertIn("shortConeRejectedCandidateSummaries", plan_entry_source)
         self.assertIn("_diagnose_short_cone_no_gain_rejection_reason", promotion_gate_source)
         self.assertIn("clean_short_cone_topology_no_fmax_gain", promotion_gate_source)
@@ -1297,19 +1314,42 @@ class WorkerFeatureSourceTests(unittest.TestCase):
             "shortConeDiscoveryCacheHits",
             "shortConeDiscoveryCacheMisses",
             "shortConeDiscoveryCacheKeyCount",
+            "shortConeDiscoveryCalls",
+            "shortConeUniqueDiscoveryKeys",
+            "shortConeDiscoveryRejectsByDepth",
+            "shortConeDiscoveryRejectsByCellCap",
+            "shortConePreConeRejects",
+            "shortConePlacementSearchCalls",
+            "shortConeBoundaryEvidenceCalls",
             "recordSinkRecoveryCacheHit",
             "recordSinkRecoveryCacheMiss",
             "recordShortConeDiscoveryCacheHit",
             "recordShortConeDiscoveryCacheMiss",
+            "recordShortConeDiscovery",
+            "recordShortConePlacementSearch",
+            "recordShortConeBoundaryEvidence",
         ):
             self.assertIn(field, diagnostics_source)
 
         for counter in (
+            '"sink_recovery_calls"',
+            '"sink_recovery_ms"',
+            '"short_cone_discovery_calls"',
+            '"short_cone_unique_discovery_keys"',
             '"sink_recovery_cache_hits"',
             '"sink_recovery_cache_misses"',
             '"short_cone_discovery_cache_hits"',
             '"short_cone_discovery_cache_misses"',
             '"short_cone_discovery_cache_key_count"',
+            '"short_cone_discovery_ms"',
+            '"short_cone_source_classification_ms"',
+            '"short_cone_discovery_rejects_by_depth"',
+            '"short_cone_discovery_rejects_by_cell_cap"',
+            '"short_cone_pre_cone_rejects"',
+            '"short_cone_placement_search_calls"',
+            '"short_cone_placement_search_ms"',
+            '"short_cone_boundary_evidence_calls"',
+            '"short_cone_boundary_evidence_ms"',
         ):
             self.assertIn(counter, short_summary_source)
             self.assertIn(counter, runtime_source)
@@ -1327,6 +1367,72 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertNotIn("cache", function_body(cluster_source, "private String finalPlanningRejectionReason"))
         self.assertNotIn("private final SinkRecoveryCache", cluster_source)
         self.assertNotIn("private final ShortConeDiscoveryCache", cluster_source)
+
+    def test_short_cone_runtime_instrumentation_wraps_existing_hot_paths(self) -> None:
+        cluster_source = java_source("edit", "ClusteredReplicationService.java")
+        planner_source = function_body(
+            cluster_source,
+            "private static String planClusteredReplicationCandidate",
+        )
+        cone_cache_source = class_body(
+            cluster_source,
+            "private static final class ShortConeDiscoveryCache",
+        )
+        diagnostics_source = class_body(
+            cluster_source,
+            "private static final class PlannerDiagnostics",
+        )
+        short_summary_source = function_body(
+            cluster_source,
+            "private static Map<String, Object> shortConeSearchSummary",
+        )
+
+        self.assertLess(
+            cone_cache_source.index("long discoveryStarted = System.nanoTime()"),
+            cone_cache_source.index("ShortConeReplication.discoverShortCone("),
+        )
+        self.assertLess(
+            cone_cache_source.index("ShortConeReplication.discoverShortCone("),
+            cone_cache_source.index("diagnostics.recordShortConeDiscovery(discoveryStarted)"),
+        )
+        self.assertLess(
+            planner_source.index("long shortConeSourceClassificationStarted = System.nanoTime()"),
+            planner_source.index("ShortConeSourceClassifier.shortConeSourceClassEvidence("),
+        )
+        self.assertLess(
+            planner_source.index("ShortConeSourceClassifier.shortConeSourceClassEvidence("),
+            planner_source.index("diagnostics.recordShortConeSourceClassification("),
+        )
+        self.assertLess(
+            planner_source.index("long shortConePlacementSearchStarted = System.nanoTime()"),
+            planner_source.index("findConePlacementTargetAlternativesNearSinkCluster("),
+        )
+        self.assertLess(
+            planner_source.index("findConePlacementTargetAlternativesNearSinkCluster("),
+            planner_source.index("diagnostics.recordShortConePlacementSearch("),
+        )
+        self.assertLess(
+            planner_source.index("long shortConeBoundaryEvidenceStarted = System.nanoTime()"),
+            planner_source.index("ShortConeBoundaryPlanner.shortConeBoundaryEvidence("),
+        )
+        self.assertLess(
+            planner_source.index("ShortConeBoundaryPlanner.shortConeBoundaryEvidence("),
+            planner_source.index("diagnostics.recordShortConeBoundaryEvidence("),
+        )
+
+        self.assertIn("recordShortConeDiscoveryRejected(cone)", planner_source)
+        self.assertIn('"max_cone_depth_exceeded"', diagnostics_source)
+        self.assertIn('"max_cone_cells_exceeded"', diagnostics_source)
+        self.assertIn("shortConeDiscoveryRejectionReason(cone)", diagnostics_source)
+        for field in (
+            '"short_cone_discovery_calls"',
+            '"short_cone_unique_discovery_keys"',
+            '"short_cone_discovery_rejects_by_depth"',
+            '"short_cone_discovery_rejects_by_cell_cap"',
+            '"short_cone_placement_search_calls"',
+            '"short_cone_boundary_evidence_calls"',
+        ):
+            self.assertIn(field, short_summary_source)
 
     def test_lut_replication_uses_shared_partitioning_and_cluster_placement(self) -> None:
         planner_source = java_source("edit", "ClusteredReplicationService.java")

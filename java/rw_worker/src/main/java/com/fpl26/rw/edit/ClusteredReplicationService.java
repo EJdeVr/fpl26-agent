@@ -1288,6 +1288,7 @@ public final class ClusteredReplicationService {
                         actionParams.maxConeDepth,
                         diagnostics
                     );
+                    long shortConeSourceClassificationStarted = System.nanoTime();
                     ShortConeSourceClassEvidence shortConeSourceClass =
                         ShortConeSourceClassifier.shortConeSourceClassEvidence(
                             sourceNet,
@@ -1295,10 +1296,13 @@ public final class ClusteredReplicationService {
                             cone,
                             recovered
                         );
+                    diagnostics.recordShortConeSourceClassification(
+                        shortConeSourceClassificationStarted
+                    );
                     if (cone.evidenceError == null) {
                         diagnostics.recordShortConeConeDiscovered();
                     } else {
-                        diagnostics.recordShortConeDiscoveryRejected();
+                        diagnostics.recordShortConeDiscoveryRejected(cone);
                         diagnostics.reject(
                             "short_cone_discovery_failed",
                             cone.evidenceError,
@@ -1408,6 +1412,7 @@ public final class ClusteredReplicationService {
                                 );
                                 continue;
                             }
+                            long shortConePlacementSearchStarted = System.nanoTime();
                             List<List<PlacementTarget>> targetAlternatives =
                                 findConePlacementTargetAlternativesNearSinkCluster(
                                     design,
@@ -1419,6 +1424,9 @@ public final class ClusteredReplicationService {
                                     recovered.sinkSiteEvidence,
                                     Math.max(1, actionParams.maxCandidateObjects)
                                 );
+                            diagnostics.recordShortConePlacementSearch(
+                                shortConePlacementSearchStarted
+                            );
                             diagnostics.recordShortConePlacementTargetsEvaluated(targetAlternatives);
                             if (targetAlternatives.isEmpty()) {
                                 diagnostics.recordShortConeCandidateRejected(
@@ -1468,12 +1476,16 @@ public final class ClusteredReplicationService {
                                     );
                                     continue;
                                 }
+                                long shortConeBoundaryEvidenceStarted = System.nanoTime();
                                 ShortConeBoundaryPlan boundaryPlan =
                                     ShortConeBoundaryPlanner.shortConeBoundaryEvidence(
                                         design,
                                         cone,
                                         targets
                                     );
+                                diagnostics.recordShortConeBoundaryEvidence(
+                                    shortConeBoundaryEvidenceStarted
+                                );
                                 if (!boundaryPlan.isAdmitted()) {
                                     diagnostics.recordShortConeBoundaryRejected();
                                     diagnostics.reject(
@@ -2213,13 +2225,57 @@ public final class ClusteredReplicationService {
         summary.put("cones_rejected_by_source_class", diagnostics == null ? 0 : diagnostics.shortConeRejectedBySourceClass);
         summary.put("cones_rejected_by_discovery", diagnostics == null ? 0 : diagnostics.shortConeRejectedByDiscovery);
         summary.put("cones_rejected_by_boundary", diagnostics == null ? 0 : diagnostics.shortConeRejectedByBoundary);
+        summary.put("sink_recovery_calls", diagnostics == null ? 0 : diagnostics.sinkRecoveryCalls);
+        summary.put(
+            "sink_recovery_ms",
+            diagnostics == null
+                ? 0.0
+                : roundedMetric(PlannerDiagnostics.nanosToMillis(diagnostics.sinkRecoveryNanos))
+        );
         summary.put("sink_recovery_cache_hits", diagnostics == null ? 0 : diagnostics.sinkRecoveryCacheHits);
         summary.put("sink_recovery_cache_misses", diagnostics == null ? 0 : diagnostics.sinkRecoveryCacheMisses);
+        summary.put("short_cone_discovery_calls", diagnostics == null ? 0 : diagnostics.shortConeDiscoveryCalls);
+        summary.put("short_cone_unique_discovery_keys", diagnostics == null ? 0 : diagnostics.shortConeUniqueDiscoveryKeys);
         summary.put("short_cone_discovery_cache_hits", diagnostics == null ? 0 : diagnostics.shortConeDiscoveryCacheHits);
         summary.put("short_cone_discovery_cache_misses", diagnostics == null ? 0 : diagnostics.shortConeDiscoveryCacheMisses);
         summary.put("short_cone_discovery_cache_key_count", diagnostics == null ? 0 : diagnostics.shortConeDiscoveryCacheKeyCount);
+        summary.put(
+            "short_cone_discovery_ms",
+            diagnostics == null
+                ? 0.0
+                : roundedMetric(PlannerDiagnostics.nanosToMillis(diagnostics.shortConeDiscoveryNanos))
+        );
+        summary.put(
+            "short_cone_source_classification_ms",
+            diagnostics == null
+                ? 0.0
+                : roundedMetric(PlannerDiagnostics.nanosToMillis(diagnostics.shortConeSourceClassificationNanos))
+        );
+        summary.put(
+            "short_cone_discovery_rejects_by_depth",
+            diagnostics == null ? 0 : diagnostics.shortConeDiscoveryRejectsByDepth
+        );
+        summary.put(
+            "short_cone_discovery_rejects_by_cell_cap",
+            diagnostics == null ? 0 : diagnostics.shortConeDiscoveryRejectsByCellCap
+        );
+        summary.put("short_cone_pre_cone_rejects", diagnostics == null ? 0 : diagnostics.shortConePreConeRejects);
         summary.put("partitions_evaluated", diagnostics == null ? 0 : diagnostics.shortConePartitionsEvaluated);
         summary.put("placements_evaluated", diagnostics == null ? 0 : diagnostics.shortConePlacementsEvaluated);
+        summary.put("short_cone_placement_search_calls", diagnostics == null ? 0 : diagnostics.shortConePlacementSearchCalls);
+        summary.put(
+            "short_cone_placement_search_ms",
+            diagnostics == null
+                ? 0.0
+                : roundedMetric(PlannerDiagnostics.nanosToMillis(diagnostics.shortConePlacementSearchNanos))
+        );
+        summary.put("short_cone_boundary_evidence_calls", diagnostics == null ? 0 : diagnostics.shortConeBoundaryEvidenceCalls);
+        summary.put(
+            "short_cone_boundary_evidence_ms",
+            diagnostics == null
+                ? 0.0
+                : roundedMetric(PlannerDiagnostics.nanosToMillis(diagnostics.shortConeBoundaryEvidenceNanos))
+        );
         summary.put("timing_estimates_evaluated", 0);
         summary.put("timing_pruned_candidates", diagnostics == null ? 0 : diagnostics.shortConeTimingPrunedCandidates);
         summary.put("candidate_topologies_evaluated", diagnostics == null ? 0 : diagnostics.shortConeCandidatesEvaluated);
@@ -3441,6 +3497,7 @@ public final class ClusteredReplicationService {
                 }
                 return copyShortConeModel(cached);
             }
+            long discoveryStarted = System.nanoTime();
             ShortConeModel cone = ShortConeReplication.discoverShortCone(
                 design,
                 sourceCell,
@@ -3449,6 +3506,9 @@ public final class ClusteredReplicationService {
                 maxConeCells,
                 maxConeDepth
             );
+            if (diagnostics != null) {
+                diagnostics.recordShortConeDiscovery(discoveryStarted);
+            }
             conesByKey.put(key, copyShortConeModel(cone));
             if (diagnostics != null) {
                 diagnostics.recordShortConeDiscoveryCacheMiss(conesByKey.size());
@@ -3756,6 +3816,17 @@ public final class ClusteredReplicationService {
         private int shortConeCandidatesAccepted = 0;
         private int shortConeCandidatesRejected = 0;
         private int shortConeTimingPrunedCandidates = 0;
+        private int shortConeDiscoveryCalls = 0;
+        private long shortConeDiscoveryNanos = 0L;
+        private int shortConeUniqueDiscoveryKeys = 0;
+        private int shortConeDiscoveryRejectsByDepth = 0;
+        private int shortConeDiscoveryRejectsByCellCap = 0;
+        private int shortConePreConeRejects = 0;
+        private long shortConeSourceClassificationNanos = 0L;
+        private int shortConePlacementSearchCalls = 0;
+        private long shortConePlacementSearchNanos = 0L;
+        private int shortConeBoundaryEvidenceCalls = 0;
+        private long shortConeBoundaryEvidenceNanos = 0L;
         private int sinkRecoveryCalls = 0;
         private long sinkRecoveryNanos = 0L;
         private int sinkRecoveryCacheHits = 0;
@@ -3863,8 +3934,17 @@ public final class ClusteredReplicationService {
             sinkRecoveryCacheMisses++;
         }
 
+        private void recordShortConeDiscovery(long startedNanos) {
+            shortConeDiscoveryCalls++;
+            shortConeDiscoveryNanos += Math.max(0L, System.nanoTime() - startedNanos);
+        }
+
         private void recordShortConeDiscoveryCacheHit(int cacheSize) {
             shortConeDiscoveryCacheHits++;
+            shortConeUniqueDiscoveryKeys = Math.max(
+                shortConeUniqueDiscoveryKeys,
+                Math.max(0, cacheSize)
+            );
             shortConeDiscoveryCacheKeyCount = Math.max(
                 shortConeDiscoveryCacheKeyCount,
                 Math.max(0, cacheSize)
@@ -3873,10 +3953,31 @@ public final class ClusteredReplicationService {
 
         private void recordShortConeDiscoveryCacheMiss(int cacheSize) {
             shortConeDiscoveryCacheMisses++;
+            shortConeUniqueDiscoveryKeys = Math.max(
+                shortConeUniqueDiscoveryKeys,
+                Math.max(0, cacheSize)
+            );
             shortConeDiscoveryCacheKeyCount = Math.max(
                 shortConeDiscoveryCacheKeyCount,
                 Math.max(0, cacheSize)
             );
+        }
+
+        private void recordShortConeSourceClassification(long startedNanos) {
+            shortConeSourceClassificationNanos += Math.max(
+                0L,
+                System.nanoTime() - startedNanos
+            );
+        }
+
+        private void recordShortConePlacementSearch(long startedNanos) {
+            shortConePlacementSearchCalls++;
+            shortConePlacementSearchNanos += Math.max(0L, System.nanoTime() - startedNanos);
+        }
+
+        private void recordShortConeBoundaryEvidence(long startedNanos) {
+            shortConeBoundaryEvidenceCalls++;
+            shortConeBoundaryEvidenceNanos += Math.max(0L, System.nanoTime() - startedNanos);
         }
 
         @Override
@@ -4071,8 +4172,22 @@ public final class ClusteredReplicationService {
             shortConeConesDiscovered++;
         }
 
-        private void recordShortConeDiscoveryRejected() {
+        private void recordShortConeDiscoveryRejected(ShortConeModel cone) {
             shortConeRejectedByDiscovery++;
+            String reason = shortConeDiscoveryRejectionReason(cone);
+            if ("max_cone_depth_exceeded".equals(reason)) {
+                shortConeDiscoveryRejectsByDepth++;
+            } else if ("max_cone_cells_exceeded".equals(reason)) {
+                shortConeDiscoveryRejectsByCellCap++;
+            }
+        }
+
+        private static String shortConeDiscoveryRejectionReason(ShortConeModel cone) {
+            if (cone == null || cone.rejectionEvidence == null) {
+                return "";
+            }
+            Object reason = cone.rejectionEvidence.get("reason");
+            return reason instanceof String reasonText ? reasonText : "";
         }
 
         private void recordShortConeSourceClassRejected() {
@@ -4444,9 +4559,38 @@ public final class ClusteredReplicationService {
             counters.put("sink_recovery_ms", roundedMetric(nanosToMillis(sinkRecoveryNanos)));
             counters.put("sink_recovery_cache_hits", sinkRecoveryCacheHits);
             counters.put("sink_recovery_cache_misses", sinkRecoveryCacheMisses);
+            counters.put("short_cone_discovery_calls", shortConeDiscoveryCalls);
+            counters.put("short_cone_unique_discovery_keys", shortConeUniqueDiscoveryKeys);
             counters.put("short_cone_discovery_cache_hits", shortConeDiscoveryCacheHits);
             counters.put("short_cone_discovery_cache_misses", shortConeDiscoveryCacheMisses);
             counters.put("short_cone_discovery_cache_key_count", shortConeDiscoveryCacheKeyCount);
+            counters.put(
+                "short_cone_discovery_ms",
+                roundedMetric(nanosToMillis(shortConeDiscoveryNanos))
+            );
+            counters.put(
+                "short_cone_source_classification_ms",
+                roundedMetric(nanosToMillis(shortConeSourceClassificationNanos))
+            );
+            counters.put(
+                "short_cone_discovery_rejects_by_depth",
+                shortConeDiscoveryRejectsByDepth
+            );
+            counters.put(
+                "short_cone_discovery_rejects_by_cell_cap",
+                shortConeDiscoveryRejectsByCellCap
+            );
+            counters.put("short_cone_pre_cone_rejects", shortConePreConeRejects);
+            counters.put("short_cone_placement_search_calls", shortConePlacementSearchCalls);
+            counters.put(
+                "short_cone_placement_search_ms",
+                roundedMetric(nanosToMillis(shortConePlacementSearchNanos))
+            );
+            counters.put("short_cone_boundary_evidence_calls", shortConeBoundaryEvidenceCalls);
+            counters.put(
+                "short_cone_boundary_evidence_ms",
+                roundedMetric(nanosToMillis(shortConeBoundaryEvidenceNanos))
+            );
             counters.put("placement_index_build_calls", placementIndexBuildCalls);
             counters.put("placement_index_target_count", placementIndexTargetCount);
             counters.put(
