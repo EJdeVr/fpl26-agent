@@ -159,6 +159,13 @@ def replication_certificate(
             "only_use_empty_sites": True,
             "repair_mode": "targeted_nets_delay",
             "timeout_sec": 120,
+            "timing_estimate_enabled": True,
+            "timing_estimate_max_candidates": 4,
+            "timing_estimate_use_for_ranking": False,
+            "timing_estimate_use_for_pruning": False,
+            "timing_estimate_strong_unfavorable_margin_ps": 250.0,
+            "timing_estimate_max_boundary_to_output_ratio": 1.5,
+            "timing_estimate_probe_after_rwroute": False,
         },
         "selected_actual_values": {
             "selected_replica_count": replica_count,

@@ -39,19 +39,31 @@ class ActionPresetConfigTests(unittest.TestCase):
             action_id=ActionId.REPLICATE_CLUSTERED_SMALL.value,
             params=by_id[ActionId.REPLICATE_CLUSTERED_SMALL.value]["params"],
         )
+        small_params = by_id[ActionId.REPLICATE_CLUSTERED_SMALL.value]["params"]
         medium = normalize_clustered_replication_params(
             action_id=ActionId.REPLICATE_CLUSTERED_MEDIUM.value,
             params=by_id[ActionId.REPLICATE_CLUSTERED_MEDIUM.value]["params"],
         )
+        medium_params = by_id[ActionId.REPLICATE_CLUSTERED_MEDIUM.value]["params"]
 
         self.assertEqual(small.allowed_replication_types, SUPPORTED_REPLICATION_TYPES)
         self.assertEqual(medium.allowed_replication_types, SUPPORTED_REPLICATION_TYPES)
         self.assertEqual(small.planner_algorithm, medium.planner_algorithm)
         self.assertEqual(small.cluster_policy, medium.cluster_policy)
         self.assertEqual(small.repair_mode, "targeted_nets_delay")
+        self.assertTrue(small_params["timing_estimate_enabled"])
+        self.assertTrue(medium_params["timing_estimate_enabled"])
+        self.assertFalse(small_params["timing_estimate_use_for_ranking"])
+        self.assertFalse(small_params["timing_estimate_use_for_pruning"])
+        self.assertEqual(small.timing_estimate_strong_unfavorable_margin_ps, 250.0)
+        self.assertEqual(small.timing_estimate_max_boundary_to_output_ratio, 1.5)
         self.assertLessEqual(small.max_replicas, medium.max_replicas)
         self.assertLessEqual(small.max_sink_groups, medium.max_sink_groups)
         self.assertLessEqual(small.placement_search_radius_tiles, medium.placement_search_radius_tiles)
+        self.assertLessEqual(
+            small.timing_estimate_max_candidates,
+            medium.timing_estimate_max_candidates,
+        )
 
 
 if __name__ == "__main__":

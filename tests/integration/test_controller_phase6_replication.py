@@ -745,6 +745,13 @@ def _replication_params(*, medium: bool = False) -> dict[str, Any]:
         "only_use_empty_sites": True,
         "repair_mode": "targeted_nets_delay",
         "timeout_sec": 180,
+        "timing_estimate_enabled": True,
+        "timing_estimate_max_candidates": 4,
+        "timing_estimate_use_for_ranking": False,
+        "timing_estimate_use_for_pruning": False,
+        "timing_estimate_strong_unfavorable_margin_ps": 250.0,
+        "timing_estimate_max_boundary_to_output_ratio": 1.5,
+        "timing_estimate_probe_after_rwroute": False,
     }
     if medium:
         params.update(
@@ -760,6 +767,7 @@ def _replication_params(*, medium: bool = False) -> dict[str, Any]:
                 "max_changed_nets": 24,
                 "placement_search_radius_tiles": 30,
                 "timeout_sec": 300,
+                "timing_estimate_max_candidates": 8,
             }
         )
     return params

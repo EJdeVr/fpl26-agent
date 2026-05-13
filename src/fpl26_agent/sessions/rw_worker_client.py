@@ -24,6 +24,55 @@ from fpl26_agent.validation.checkpoint_manager import fingerprint_checkpoint
 
 PROTOCOL_VERSION = 1
 CRITICAL_PATH_SOURCE = "vivado_contest_paths"
+_CLUSTERED_REPLICATION_ACTION_PARAM_FIELDS = (
+    "allowed_replication_types",
+    "max_candidate_objects",
+    "max_paths_scanned",
+    "max_candidate_sinks",
+    "max_sink_groups",
+    "max_replicas",
+    "max_cone_cells",
+    "max_cone_depth",
+    "max_changed_cells",
+    "max_changed_nets",
+    "placement_search_radius_tiles",
+    "cluster_policy",
+    "only_use_empty_sites",
+    "repair_mode",
+    "timeout_sec",
+    "timing_estimate_enabled",
+    "timing_estimate_max_candidates",
+    "timing_estimate_use_for_ranking",
+    "timing_estimate_use_for_pruning",
+    "timing_estimate_strong_unfavorable_margin_ps",
+    "timing_estimate_max_boundary_to_output_ratio",
+    "timing_estimate_probe_after_rwroute",
+)
+_CLUSTERED_REPLICATION_INT_PARAM_FIELDS = (
+    "max_candidate_objects",
+    "max_paths_scanned",
+    "max_candidate_sinks",
+    "max_sink_groups",
+    "max_replicas",
+    "max_cone_cells",
+    "max_cone_depth",
+    "max_changed_cells",
+    "max_changed_nets",
+    "placement_search_radius_tiles",
+    "timeout_sec",
+    "timing_estimate_max_candidates",
+)
+_CLUSTERED_REPLICATION_BOOL_PARAM_FIELDS = (
+    "only_use_empty_sites",
+    "timing_estimate_enabled",
+    "timing_estimate_use_for_ranking",
+    "timing_estimate_use_for_pruning",
+    "timing_estimate_probe_after_rwroute",
+)
+_CLUSTERED_REPLICATION_NUMBER_PARAM_FIELDS = (
+    "timing_estimate_strong_unfavorable_margin_ps",
+    "timing_estimate_max_boundary_to_output_ratio",
+)
 
 
 @dataclass(frozen=True)
@@ -242,6 +291,10 @@ class RwWorkerClient:
         source_identity = validate_replication_source_checkpoint_identity(
             source_checkpoint_identity
         )
+        _validate_clustered_replication_action_params(
+            action_params,
+            context="Clustered replication request action_params",
+        )
         suppressed = [
             str(value)
             for value in (suppressed_scope_digests or ())
@@ -279,6 +332,10 @@ class RwWorkerClient:
     ) -> RwWorkerResponse:
         source_identity = validate_replication_source_checkpoint_identity(
             source_checkpoint_identity
+        )
+        _validate_clustered_replication_action_params(
+            action_params,
+            context="Clustered replication request action_params",
         )
         plan_payload = dict(replication_plan)
         _validate_clustered_replication_plan_payload(plan_payload)
@@ -870,6 +927,14 @@ def _validate_clustered_replication_plan_payload(plan: Mapping[str, Any]) -> Non
         source_identity,
         context="Clustered replication plan",
     )
+    _validate_clustered_replication_action_params(
+        plan.get("normalized_action_params"),
+        context="Clustered replication plan normalized_action_params",
+    )
+    _validate_clustered_replication_action_params(
+        plan.get("selected_planner_caps"),
+        context="Clustered replication plan selected_planner_caps",
+    )
     selected_object = plan.get("selected_object")
     if not isinstance(selected_object, Mapping) or not selected_object:
         raise RwWorkerClientError(
@@ -1024,6 +1089,61 @@ def _validate_clustered_replication_plan_payload(plan: Mapping[str, Any]) -> Non
         raise RwWorkerClientError(
             "Clustered replication plan_digest mismatch for replication_plan payload"
         )
+
+
+def _validate_clustered_replication_action_params(
+    params: object,
+    *,
+    context: str,
+) -> dict[str, Any]:
+    if not isinstance(params, Mapping):
+        raise RwWorkerClientError(f"{context} must be a mapping")
+    values = dict(params)
+    missing = [
+        field
+        for field in _CLUSTERED_REPLICATION_ACTION_PARAM_FIELDS
+        if field not in values
+    ]
+    if missing:
+        raise RwWorkerClientError(f"{context} must include {missing[0]}")
+    unexpected = sorted(set(values) - set(_CLUSTERED_REPLICATION_ACTION_PARAM_FIELDS))
+    if unexpected:
+        raise RwWorkerClientError(f"{context} has unsupported field {unexpected[0]}")
+    allowed_types = values.get("allowed_replication_types")
+    if (
+        not isinstance(allowed_types, list)
+        or not allowed_types
+        or not all(isinstance(item, str) and item for item in allowed_types)
+    ):
+        raise RwWorkerClientError(
+            f"{context}.allowed_replication_types must be a non-empty list of strings"
+        )
+    for field_name in _CLUSTERED_REPLICATION_INT_PARAM_FIELDS:
+        field_value = values.get(field_name)
+        if (
+            not isinstance(field_value, int)
+            or isinstance(field_value, bool)
+            or field_value <= 0
+        ):
+            raise RwWorkerClientError(f"{context}.{field_name} must be a positive integer")
+    for field_name in _CLUSTERED_REPLICATION_BOOL_PARAM_FIELDS:
+        if not isinstance(values.get(field_name), bool):
+            raise RwWorkerClientError(f"{context}.{field_name} must be a boolean")
+    for field_name in _CLUSTERED_REPLICATION_NUMBER_PARAM_FIELDS:
+        if not _is_finite_number(values.get(field_name)):
+            raise RwWorkerClientError(f"{context}.{field_name} must be a finite number")
+    if float(values["timing_estimate_strong_unfavorable_margin_ps"]) < 0.0:
+        raise RwWorkerClientError(
+            f"{context}.timing_estimate_strong_unfavorable_margin_ps must be non-negative"
+        )
+    if float(values["timing_estimate_max_boundary_to_output_ratio"]) <= 0.0:
+        raise RwWorkerClientError(
+            f"{context}.timing_estimate_max_boundary_to_output_ratio must be positive"
+        )
+    for field_name in ("cluster_policy", "repair_mode"):
+        if not isinstance(values.get(field_name), str) or not values.get(field_name):
+            raise RwWorkerClientError(f"{context}.{field_name} must be a non-empty string")
+    return values
 
 
 def _validate_clustered_replication_apply_plan_contract(

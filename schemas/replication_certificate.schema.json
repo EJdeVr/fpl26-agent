@@ -122,7 +122,14 @@
         "cluster_policy",
         "only_use_empty_sites",
         "repair_mode",
-        "timeout_sec"
+        "timeout_sec",
+        "timing_estimate_enabled",
+        "timing_estimate_max_candidates",
+        "timing_estimate_use_for_ranking",
+        "timing_estimate_use_for_pruning",
+        "timing_estimate_strong_unfavorable_margin_ps",
+        "timing_estimate_max_boundary_to_output_ratio",
+        "timing_estimate_probe_after_rwroute"
       ],
       "properties": {
         "allowed_replication_types": {
@@ -150,7 +157,20 @@
         "cluster_policy": { "type": "string", "minLength": 1 },
         "only_use_empty_sites": { "type": "boolean" },
         "repair_mode": { "type": "string", "minLength": 1 },
-        "timeout_sec": { "type": "integer", "minimum": 1 }
+        "timeout_sec": { "type": "integer", "minimum": 1 },
+        "timing_estimate_enabled": { "type": "boolean" },
+        "timing_estimate_max_candidates": { "type": "integer", "minimum": 1 },
+        "timing_estimate_use_for_ranking": { "type": "boolean" },
+        "timing_estimate_use_for_pruning": { "type": "boolean" },
+        "timing_estimate_strong_unfavorable_margin_ps": {
+          "type": "number",
+          "minimum": 0
+        },
+        "timing_estimate_max_boundary_to_output_ratio": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "timing_estimate_probe_after_rwroute": { "type": "boolean" }
       }
     },
     "actualValues": {

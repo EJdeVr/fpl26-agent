@@ -1185,6 +1185,31 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("selectedPlannerCaps.sameSemantics", contract_source)
         self.assertIn("replication_plan.action_id", contract_source)
 
+    def test_java_replication_action_params_include_timing_estimate_config(self) -> None:
+        model_source = java_source("edit", "ReplicationModels.java")
+        edit_source = java_worker_sources()
+        validate_source = function_body(
+            edit_source,
+            "private static void validateReplicationActionParams",
+        )
+
+        for field in (
+            "timing_estimate_enabled",
+            "timing_estimate_max_candidates",
+            "timing_estimate_use_for_ranking",
+            "timing_estimate_use_for_pruning",
+            "timing_estimate_strong_unfavorable_margin_ps",
+            "timing_estimate_max_boundary_to_output_ratio",
+            "timing_estimate_probe_after_rwroute",
+        ):
+            self.assertIn(field, model_source)
+            self.assertIn(field, validate_source)
+
+        self.assertIn("timingEstimateEnabled", model_source)
+        self.assertIn("JsonSupport.requiredDoubleField", model_source)
+        self.assertIn("Double.isFinite", validate_source)
+        self.assertIn("timing_estimate_param_fields", edit_source)
+
     def test_java_replication_recovery_verifies_reloaded_checkpoint_identity(self) -> None:
         edit_source = java_worker_sources()
 

@@ -192,6 +192,8 @@ class RwWorkerClientUnitTests(unittest.TestCase):
         params = request.call_args.kwargs["params"]
         self.assertEqual(params["action_id"], "replicate.clustered.small")
         self.assertEqual(params["action_params"]["max_replicas"], 1)
+        self.assertTrue(params["action_params"]["timing_estimate_enabled"])
+        self.assertFalse(params["action_params"]["timing_estimate_use_for_ranking"])
         self.assertEqual(params["contest_critical_paths"][0]["path_index"], 1)
         self.assertEqual(params["feature_snapshot"]["fanout_cluster_score_max"], 0.9)
         self.assertEqual(
@@ -571,6 +573,8 @@ class RwWorkerClientUnitTests(unittest.TestCase):
         validate_clustered_replication_plan_response(
             {"status": "ok", "replication_plan": plan}
         )
+        self.assertIn("timing_estimate_enabled", plan["normalized_action_params"])
+        self.assertIn("timing_estimate_enabled", plan["selected_planner_caps"])
         validate_clustered_replication_plan_response(
             {"status": "error", "rejection_reason": "empty_replication_timing_evidence"}
         )
@@ -580,6 +584,15 @@ class RwWorkerClientUnitTests(unittest.TestCase):
         with self.assertRaisesRegex(RwWorkerClientError, "selected_object"):
             bad = complete_clustered_replication_plan()
             bad["selected_object"] = {}
+            validate_clustered_replication_plan_response(
+                {"status": "ok", "replication_plan": bad}
+            )
+
+        with self.assertRaisesRegex(RwWorkerClientError, "timing_estimate_enabled"):
+            bad = complete_clustered_replication_plan()
+            bad["normalized_action_params"] = dict(bad["normalized_action_params"])
+            bad["normalized_action_params"].pop("timing_estimate_enabled")
+            bad["plan_digest"] = clustered_replication_plan_payload_digest(bad)
             validate_clustered_replication_plan_response(
                 {"status": "ok", "replication_plan": bad}
             )
@@ -853,6 +866,13 @@ def clustered_replication_params():
         "only_use_empty_sites": True,
         "repair_mode": "targeted_nets_delay",
         "timeout_sec": 180,
+        "timing_estimate_enabled": True,
+        "timing_estimate_max_candidates": 4,
+        "timing_estimate_use_for_ranking": False,
+        "timing_estimate_use_for_pruning": False,
+        "timing_estimate_strong_unfavorable_margin_ps": 250.0,
+        "timing_estimate_max_boundary_to_output_ratio": 1.5,
+        "timing_estimate_probe_after_rwroute": False,
     }
 
 

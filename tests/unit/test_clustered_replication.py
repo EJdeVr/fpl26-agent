@@ -72,8 +72,17 @@ class ClusteredReplicationPlanningTests(unittest.TestCase):
         self.assertEqual(medium.planner_algorithm, CLUSTERED_REPLICATION_PLANNER_ALGORITHM)
         self.assertEqual(small.cluster_policy, medium.cluster_policy)
         self.assertEqual(small.repair_mode, medium.repair_mode)
+        self.assertTrue(small.timing_estimate_enabled)
+        self.assertFalse(small.timing_estimate_use_for_ranking)
+        self.assertFalse(small.timing_estimate_use_for_pruning)
+        self.assertIn("timing_estimate_enabled", small.to_action_params())
+        self.assertIn("timing_estimate_enabled", small.selected_planner_caps())
         self.assertLessEqual(small.max_replicas, medium.max_replicas)
         self.assertLessEqual(small.max_sink_groups, medium.max_sink_groups)
+        self.assertLessEqual(
+            small.timing_estimate_max_candidates,
+            medium.timing_estimate_max_candidates,
+        )
 
     def test_param_normalization_clamps_profile_hard_caps(self) -> None:
         params = {
@@ -89,6 +98,7 @@ class ClusteredReplicationPlanningTests(unittest.TestCase):
             "max_changed_nets": 999,
             "placement_search_radius_tiles": 999,
             "timeout_sec": 999,
+            "timing_estimate_max_candidates": 999,
         }
 
         small = normalize_clustered_replication_params(
@@ -103,11 +113,14 @@ class ClusteredReplicationPlanningTests(unittest.TestCase):
         self.assertEqual(small.max_replicas, 1)
         self.assertEqual(small.max_sink_groups, 2)
         self.assertEqual(small.timeout_sec, 240)
+        self.assertEqual(small.timing_estimate_max_candidates, 8)
         self.assertEqual(medium.max_replicas, 32)
         self.assertEqual(medium.max_sink_groups, 33)
         self.assertEqual(medium.timeout_sec, 420)
+        self.assertEqual(medium.timing_estimate_max_candidates, 16)
         self.assertIn("max_replicas_capped", small.cap_reason_tags())
         self.assertIn("timeout_sec_capped", medium.cap_reason_tags())
+        self.assertIn("timing_estimate_max_candidates_capped", small.cap_reason_tags())
 
     def test_invalid_params_fail_closed(self) -> None:
         with self.assertRaisesRegex(ValueError, "unsupported_replication_type"):
@@ -969,6 +982,13 @@ def _base_params() -> dict:
         "only_use_empty_sites": True,
         "repair_mode": "targeted_nets_delay",
         "timeout_sec": 180,
+        "timing_estimate_enabled": True,
+        "timing_estimate_max_candidates": 4,
+        "timing_estimate_use_for_ranking": False,
+        "timing_estimate_use_for_pruning": False,
+        "timing_estimate_strong_unfavorable_margin_ps": 250.0,
+        "timing_estimate_max_boundary_to_output_ratio": 1.5,
+        "timing_estimate_probe_after_rwroute": False,
     }
 
 
@@ -986,6 +1006,7 @@ def _medium_params() -> dict:
         "max_changed_nets": 24,
         "placement_search_radius_tiles": 30,
         "timeout_sec": 300,
+        "timing_estimate_max_candidates": 8,
     }
 
 

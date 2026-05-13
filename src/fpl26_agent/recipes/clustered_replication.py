@@ -4,6 +4,7 @@ import copy
 from dataclasses import dataclass
 import hashlib
 import json
+import math
 from pathlib import Path
 from typing import Any, Iterable, Mapping, Sequence
 
@@ -81,6 +82,7 @@ MAX_CHANGED_CELLS_CAPPED = "max_changed_cells_capped"
 MAX_CHANGED_NETS_CAPPED = "max_changed_nets_capped"
 PLACEMENT_SEARCH_RADIUS_CAPPED = "placement_search_radius_tiles_capped"
 TIMEOUT_SEC_CAPPED = "timeout_sec_capped"
+TIMING_ESTIMATE_MAX_CANDIDATES_CAPPED = "timing_estimate_max_candidates_capped"
 
 
 @dataclass(frozen=True)
@@ -96,6 +98,7 @@ class ClusteredReplicationHardCaps:
     max_changed_nets: int
     placement_search_radius_tiles: int
     timeout_sec: int
+    timing_estimate_max_candidates: int
 
 
 # Presets are the policy surface. These code constants are hard safety caps for
@@ -114,6 +117,7 @@ P6_REPLICATION_HARD_CAPS_BY_ACTION = {
         max_changed_nets=10,
         placement_search_radius_tiles=16,
         timeout_sec=240,
+        timing_estimate_max_candidates=8,
     ),
     REPLICATE_CLUSTERED_MEDIUM: ClusteredReplicationHardCaps(
         max_candidate_objects=48,
@@ -127,6 +131,7 @@ P6_REPLICATION_HARD_CAPS_BY_ACTION = {
         max_changed_nets=40,
         placement_search_radius_tiles=40,
         timeout_sec=420,
+        timing_estimate_max_candidates=16,
     ),
 }
 
@@ -142,6 +147,7 @@ _CAP_FIELDS = (
     "max_changed_nets",
     "placement_search_radius_tiles",
     "timeout_sec",
+    "timing_estimate_max_candidates",
 )
 _CAP_REASON_BY_FIELD = {
     "max_candidate_objects": MAX_CANDIDATE_OBJECTS_CAPPED,
@@ -155,7 +161,18 @@ _CAP_REASON_BY_FIELD = {
     "max_changed_nets": MAX_CHANGED_NETS_CAPPED,
     "placement_search_radius_tiles": PLACEMENT_SEARCH_RADIUS_CAPPED,
     "timeout_sec": TIMEOUT_SEC_CAPPED,
+    "timing_estimate_max_candidates": TIMING_ESTIMATE_MAX_CANDIDATES_CAPPED,
 }
+
+_TIMING_ESTIMATE_FIELDS = (
+    "timing_estimate_enabled",
+    "timing_estimate_max_candidates",
+    "timing_estimate_use_for_ranking",
+    "timing_estimate_use_for_pruning",
+    "timing_estimate_strong_unfavorable_margin_ps",
+    "timing_estimate_max_boundary_to_output_ratio",
+    "timing_estimate_probe_after_rwroute",
+)
 
 
 @dataclass(frozen=True)
@@ -175,6 +192,13 @@ class ClusteredReplicationNormalizedParams:
     only_use_empty_sites: bool
     repair_mode: str
     timeout_sec: int
+    timing_estimate_enabled: bool
+    timing_estimate_max_candidates: int
+    timing_estimate_use_for_ranking: bool
+    timing_estimate_use_for_pruning: bool
+    timing_estimate_strong_unfavorable_margin_ps: float
+    timing_estimate_max_boundary_to_output_ratio: float
+    timing_estimate_probe_after_rwroute: bool
     action_id: str
     requested_caps: Mapping[str, int]
 
@@ -210,6 +234,19 @@ class ClusteredReplicationNormalizedParams:
             "only_use_empty_sites": self.only_use_empty_sites,
             "repair_mode": self.repair_mode,
             "timeout_sec": self.timeout_sec,
+            "timing_estimate_enabled": self.timing_estimate_enabled,
+            "timing_estimate_max_candidates": self.timing_estimate_max_candidates,
+            "timing_estimate_use_for_ranking": self.timing_estimate_use_for_ranking,
+            "timing_estimate_use_for_pruning": self.timing_estimate_use_for_pruning,
+            "timing_estimate_strong_unfavorable_margin_ps": (
+                self.timing_estimate_strong_unfavorable_margin_ps
+            ),
+            "timing_estimate_max_boundary_to_output_ratio": (
+                self.timing_estimate_max_boundary_to_output_ratio
+            ),
+            "timing_estimate_probe_after_rwroute": (
+                self.timing_estimate_probe_after_rwroute
+            ),
         }
 
     def cap_reason_tags(self) -> tuple[str, ...]:
@@ -388,6 +425,7 @@ def normalize_clustered_replication_params(
         "only_use_empty_sites",
         "repair_mode",
         "timeout_sec",
+        *_TIMING_ESTIMATE_FIELDS,
     }
     if set(params) - allowed_fields:
         raise ValueError(UNSUPPORTED_REPLICATION_PARAM)
@@ -426,11 +464,41 @@ def normalize_clustered_replication_params(
     repair_mode = str(params.get("repair_mode") or "")
     if repair_mode not in SUPPORTED_REPAIR_MODES:
         raise ValueError(INVALID_REPLICATION_REPAIR_MODE)
+    timing_estimate_enabled = _required_bool(
+        params.get("timing_estimate_enabled"),
+        UNSUPPORTED_REPLICATION_PARAM,
+    )
+    timing_estimate_use_for_ranking = _required_bool(
+        params.get("timing_estimate_use_for_ranking"),
+        UNSUPPORTED_REPLICATION_PARAM,
+    )
+    timing_estimate_use_for_pruning = _required_bool(
+        params.get("timing_estimate_use_for_pruning"),
+        UNSUPPORTED_REPLICATION_PARAM,
+    )
+    timing_estimate_probe_after_rwroute = _required_bool(
+        params.get("timing_estimate_probe_after_rwroute"),
+        UNSUPPORTED_REPLICATION_PARAM,
+    )
+    timing_estimate_strong_unfavorable_margin_ps = _finite_nonnegative_number(
+        params.get("timing_estimate_strong_unfavorable_margin_ps"),
+        INVALID_REPLICATION_LIMIT,
+    )
+    timing_estimate_max_boundary_to_output_ratio = _finite_positive_number(
+        params.get("timing_estimate_max_boundary_to_output_ratio"),
+        INVALID_REPLICATION_LIMIT,
+    )
     return ClusteredReplicationNormalizedParams(
         allowed_replication_types=allowed_types,
         cluster_policy=cluster_policy,
         only_use_empty_sites=only_use_empty_sites,
         repair_mode=repair_mode,
+        timing_estimate_enabled=timing_estimate_enabled,
+        timing_estimate_use_for_ranking=timing_estimate_use_for_ranking,
+        timing_estimate_use_for_pruning=timing_estimate_use_for_pruning,
+        timing_estimate_strong_unfavorable_margin_ps=timing_estimate_strong_unfavorable_margin_ps,
+        timing_estimate_max_boundary_to_output_ratio=timing_estimate_max_boundary_to_output_ratio,
+        timing_estimate_probe_after_rwroute=timing_estimate_probe_after_rwroute,
         action_id=action_id,
         requested_caps=requested_caps,
         **normalized_caps,
@@ -1315,6 +1383,28 @@ def _positive_int(value: Any, reason_code: str) -> int:
     if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
         raise ValueError(reason_code)
     return value
+
+
+def _required_bool(value: Any, reason_code: str) -> bool:
+    if not isinstance(value, bool):
+        raise ValueError(reason_code)
+    return value
+
+
+def _finite_nonnegative_number(value: Any, reason_code: str) -> float:
+    if not isinstance(value, (int, float)) or isinstance(value, bool):
+        raise ValueError(reason_code)
+    result = float(value)
+    if not math.isfinite(result) or result < 0.0:
+        raise ValueError(reason_code)
+    return result
+
+
+def _finite_positive_number(value: Any, reason_code: str) -> float:
+    result = _finite_nonnegative_number(value, reason_code)
+    if result <= 0.0:
+        raise ValueError(reason_code)
+    return result
 
 
 def _required_checkpoint_identity_dict(identity: object) -> dict[str, Any]:

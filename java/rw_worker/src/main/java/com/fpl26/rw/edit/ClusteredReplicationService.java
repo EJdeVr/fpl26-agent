@@ -614,7 +614,8 @@ public final class ClusteredReplicationService {
             "max_changed_cells",
             "max_changed_nets",
             "placement_search_radius_tiles",
-            "timeout_sec"
+            "timeout_sec",
+            "timing_estimate_max_candidates"
         )) {
             int value = JsonSupport.requiredIntField(actionParamsJson, fieldName);
             if (value <= 0) {
@@ -623,6 +624,29 @@ public final class ClusteredReplicationService {
         }
         JsonSupport.requiredStringField(actionParamsJson, "cluster_policy");
         JsonSupport.requiredStringField(actionParamsJson, "repair_mode");
+        JsonSupport.requiredBooleanField(actionParamsJson, "only_use_empty_sites");
+        JsonSupport.requiredBooleanField(actionParamsJson, "timing_estimate_enabled");
+        JsonSupport.requiredBooleanField(actionParamsJson, "timing_estimate_use_for_ranking");
+        JsonSupport.requiredBooleanField(actionParamsJson, "timing_estimate_use_for_pruning");
+        JsonSupport.requiredBooleanField(actionParamsJson, "timing_estimate_probe_after_rwroute");
+        double strongUnfavorableMarginPs = JsonSupport.requiredDoubleField(
+            actionParamsJson,
+            "timing_estimate_strong_unfavorable_margin_ps"
+        );
+        if (!Double.isFinite(strongUnfavorableMarginPs) || strongUnfavorableMarginPs < 0.0) {
+            throw new IllegalArgumentException(
+                "timing_estimate_strong_unfavorable_margin_ps must be non-negative"
+            );
+        }
+        double boundaryToOutputRatio = JsonSupport.requiredDoubleField(
+            actionParamsJson,
+            "timing_estimate_max_boundary_to_output_ratio"
+        );
+        if (!Double.isFinite(boundaryToOutputRatio) || boundaryToOutputRatio <= 0.0) {
+            throw new IllegalArgumentException(
+                "timing_estimate_max_boundary_to_output_ratio must be positive"
+            );
+        }
     }
 
     public static String replicationPlannerContractJson(
@@ -687,6 +711,15 @@ public final class ClusteredReplicationService {
                 "bel",
                 "reason_tags"
             ))
+            + ",\"timing_estimate_param_fields\":" + stringArrayJson(List.of(
+                "timing_estimate_enabled",
+                "timing_estimate_max_candidates",
+                "timing_estimate_use_for_ranking",
+                "timing_estimate_use_for_pruning",
+                "timing_estimate_strong_unfavorable_margin_ps",
+                "timing_estimate_max_boundary_to_output_ratio",
+                "timing_estimate_probe_after_rwroute"
+            ))
             + ",\"candidate_object_pool_count\":" + diagnostics.candidateObjectPoolCount
             + ",\"rejected_counts_by_reason\":" + intMapJson(diagnostics.rejectedCounts)
             + ",\"requires_plan_digest\":true"
@@ -742,7 +775,14 @@ public final class ClusteredReplicationService {
             + "\"cluster_policy\":\"timing_region_balanced_v1\","
             + "\"only_use_empty_sites\":true,"
             + "\"repair_mode\":\"targeted_nets_delay\","
-            + "\"timeout_sec\":120"
+            + "\"timeout_sec\":120,"
+            + "\"timing_estimate_enabled\":true,"
+            + "\"timing_estimate_max_candidates\":4,"
+            + "\"timing_estimate_use_for_ranking\":false,"
+            + "\"timing_estimate_use_for_pruning\":false,"
+            + "\"timing_estimate_strong_unfavorable_margin_ps\":250.0,"
+            + "\"timing_estimate_max_boundary_to_output_ratio\":1.5,"
+            + "\"timing_estimate_probe_after_rwroute\":false"
             + "}";
         ReplicationActionParams actionParams = ReplicationActionParams.fromJson(paramsJson);
         CheckpointIdentityRequest sourceIdentity = CheckpointIdentityRequest.fromJson(identityJson);

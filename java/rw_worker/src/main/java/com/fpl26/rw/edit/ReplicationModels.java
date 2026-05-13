@@ -36,6 +36,13 @@ public final class ReplicationModels {
         public final boolean onlyUseEmptySites;
         public final String repairMode;
         public final int timeoutSec;
+        public final boolean timingEstimateEnabled;
+        public final int timingEstimateMaxCandidates;
+        public final boolean timingEstimateUseForRanking;
+        public final boolean timingEstimateUseForPruning;
+        public final double timingEstimateStrongUnfavorableMarginPs;
+        public final double timingEstimateMaxBoundaryToOutputRatio;
+        public final boolean timingEstimateProbeAfterRwRoute;
 
         private ReplicationActionParams(
             List<String> allowedReplicationTypes,
@@ -52,7 +59,14 @@ public final class ReplicationModels {
             String clusterPolicy,
             boolean onlyUseEmptySites,
             String repairMode,
-            int timeoutSec
+            int timeoutSec,
+            boolean timingEstimateEnabled,
+            int timingEstimateMaxCandidates,
+            boolean timingEstimateUseForRanking,
+            boolean timingEstimateUseForPruning,
+            double timingEstimateStrongUnfavorableMarginPs,
+            double timingEstimateMaxBoundaryToOutputRatio,
+            boolean timingEstimateProbeAfterRwRoute
         ) {
             this.allowedReplicationTypes = allowedReplicationTypes;
             this.maxCandidateObjects = maxCandidateObjects;
@@ -69,6 +83,13 @@ public final class ReplicationModels {
             this.onlyUseEmptySites = onlyUseEmptySites;
             this.repairMode = repairMode;
             this.timeoutSec = timeoutSec;
+            this.timingEstimateEnabled = timingEstimateEnabled;
+            this.timingEstimateMaxCandidates = timingEstimateMaxCandidates;
+            this.timingEstimateUseForRanking = timingEstimateUseForRanking;
+            this.timingEstimateUseForPruning = timingEstimateUseForPruning;
+            this.timingEstimateStrongUnfavorableMarginPs = timingEstimateStrongUnfavorableMarginPs;
+            this.timingEstimateMaxBoundaryToOutputRatio = timingEstimateMaxBoundaryToOutputRatio;
+            this.timingEstimateProbeAfterRwRoute = timingEstimateProbeAfterRwRoute;
         }
 
         public static ReplicationActionParams fromJson(String json) {
@@ -87,7 +108,14 @@ public final class ReplicationModels {
                 JsonSupport.requiredStringField(json, "cluster_policy"),
                 JsonSupport.requiredBooleanField(json, "only_use_empty_sites"),
                 JsonSupport.requiredStringField(json, "repair_mode"),
-                JsonSupport.requiredIntField(json, "timeout_sec")
+                JsonSupport.requiredIntField(json, "timeout_sec"),
+                JsonSupport.requiredBooleanField(json, "timing_estimate_enabled"),
+                JsonSupport.requiredIntField(json, "timing_estimate_max_candidates"),
+                JsonSupport.requiredBooleanField(json, "timing_estimate_use_for_ranking"),
+                JsonSupport.requiredBooleanField(json, "timing_estimate_use_for_pruning"),
+                JsonSupport.requiredDoubleField(json, "timing_estimate_strong_unfavorable_margin_ps"),
+                JsonSupport.requiredDoubleField(json, "timing_estimate_max_boundary_to_output_ratio"),
+                JsonSupport.requiredBooleanField(json, "timing_estimate_probe_after_rwroute")
             );
         }
 
@@ -108,6 +136,19 @@ public final class ReplicationModels {
             values.put("only_use_empty_sites", onlyUseEmptySites);
             values.put("repair_mode", repairMode);
             values.put("timeout_sec", timeoutSec);
+            values.put("timing_estimate_enabled", timingEstimateEnabled);
+            values.put("timing_estimate_max_candidates", timingEstimateMaxCandidates);
+            values.put("timing_estimate_use_for_ranking", timingEstimateUseForRanking);
+            values.put("timing_estimate_use_for_pruning", timingEstimateUseForPruning);
+            values.put(
+                "timing_estimate_strong_unfavorable_margin_ps",
+                timingEstimateStrongUnfavorableMarginPs
+            );
+            values.put(
+                "timing_estimate_max_boundary_to_output_ratio",
+                timingEstimateMaxBoundaryToOutputRatio
+            );
+            values.put("timing_estimate_probe_after_rwroute", timingEstimateProbeAfterRwRoute);
             return values;
         }
 
