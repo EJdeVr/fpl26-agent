@@ -730,6 +730,8 @@ Generated contents under these directories are ignored by git except `.gitkeep` 
 
 Large mutable checkpoint outputs do not belong under `artifacts/`; they belong under the sibling benchmark `Output` and `Scratch` roots.
 
+JSON artifact writes use a temp-file replace helper that retries transient Windows `PermissionError` during the final replace. This retry does not change artifact contents or promote/reject semantics; it prevents late log/timeline flush races from marking an already completed run failed.
+
 ### P1 seam 1 concrete logging surface
 `src/fpl26_agent/utils/logging.py` configures root logging to stderr, with optional JSON-line formatting and optional file output for later seams. The CLI skeleton logs normalized startup inputs and exits without writing checkpoint outputs.
 

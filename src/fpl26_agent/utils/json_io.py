@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import os
 import tempfile
+import time
 from pathlib import Path
 from typing import Any
 
@@ -25,8 +26,20 @@ def write_json_atomic(path: str | Path, data: Any) -> Path:
         with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
             json.dump(data, handle, indent=2, sort_keys=True, allow_nan=False)
             handle.write("\n")
-        Path(temp_name).replace(destination)
+        _replace_with_retry(Path(temp_name), destination)
     except Exception:
         Path(temp_name).unlink(missing_ok=True)
         raise
     return destination
+
+
+def _replace_with_retry(source: Path, destination: Path) -> None:
+    delays_sec = (0.05, 0.1, 0.2, 0.4, 0.8)
+    for attempt in range(len(delays_sec) + 1):
+        try:
+            source.replace(destination)
+            return
+        except PermissionError:
+            if attempt == len(delays_sec):
+                raise
+            time.sleep(delays_sec[attempt])

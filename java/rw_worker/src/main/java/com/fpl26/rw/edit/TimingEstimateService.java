@@ -407,15 +407,7 @@ public final class TimingEstimateService {
         if (sitePinName.isEmpty()) {
             return null;
         }
-        SiteInst siteInst = design.getSiteInstFromSite(site);
-        if (siteInst == null) {
-            siteInst = new SiteInst(
-                "__timing_estimate_" + site.getName(),
-                design,
-                site.getSiteTypeEnum(),
-                site
-            );
-        }
+        SiteInst siteInst = detachedTimingSiteInst(site);
         return timingSitePin(true, sitePinName, siteInst, request.sourceNet);
     }
 
@@ -728,16 +720,21 @@ public final class TimingEstimateService {
         if (sitePinName.isEmpty()) {
             return BoundarySinkPin.empty();
         }
-        SiteInst siteInst = design.getSiteInstFromSite(site);
-        if (siteInst == null) {
-            siteInst = new SiteInst(
-                "__timing_estimate_boundary_" + site.getName(),
-                design,
-                site.getSiteTypeEnum(),
-                site
-            );
-        }
+        SiteInst siteInst = detachedTimingSiteInst(site);
         return new BoundarySinkPin(timingSitePin(false, sitePinName, siteInst, net), belPin);
+    }
+
+    private static SiteInst detachedTimingSiteInst(Site site) {
+        if (site == null) {
+            return null;
+        }
+        try {
+            SiteInst siteInst = new SiteInst(site.getName(), site.getSiteTypeEnum());
+            siteInst.place(site);
+            return siteInst;
+        } catch (RuntimeException exc) {
+            return null;
+        }
     }
 
     private static SitePinInst timingSitePin(
@@ -747,6 +744,9 @@ public final class TimingEstimateService {
         Net net
     ) {
         if (siteInst == null || sitePinName == null || sitePinName.isEmpty()) {
+            return null;
+        }
+        if (safeDesign(siteInst) != null) {
             return null;
         }
         try {
@@ -762,6 +762,17 @@ public final class TimingEstimateService {
             synthetic.setNet(net);
             return synthetic;
         } catch (RuntimeException ignored) {
+            return null;
+        }
+    }
+
+    private static Design safeDesign(SiteInst siteInst) {
+        if (siteInst == null) {
+            return null;
+        }
+        try {
+            return siteInst.getDesign();
+        } catch (RuntimeException exc) {
             return null;
         }
     }
