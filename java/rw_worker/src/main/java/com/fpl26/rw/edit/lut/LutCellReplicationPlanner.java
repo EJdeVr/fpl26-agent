@@ -1,8 +1,14 @@
 package com.fpl26.rw.edit.lut;
 
 import com.fpl26.rw.edit.ReplicationModels.PlacementTarget;
+import com.fpl26.rw.edit.ReplicationModels.RecoveredSinkSet;
+import com.fpl26.rw.edit.ReplicationModels.ReplicationActionParams;
 import com.fpl26.rw.edit.SinkPartitioning.SinkPartitionPlan;
+import com.fpl26.rw.edit.TimingEstimateService;
 import com.fpl26.rw.edit.lut.LutReplicationScoring.LutCandidateScore;
+import com.xilinx.rapidwright.design.Cell;
+import com.xilinx.rapidwright.design.Design;
+import com.xilinx.rapidwright.design.Net;
 
 import java.util.ArrayList;
 import java.util.Collection;
@@ -12,6 +18,8 @@ import java.util.List;
 import java.util.Map;
 
 import static com.fpl26.rw.edit.PlacementSearch.placementTargetMaps;
+import static com.fpl26.rw.edit.lut.LutReplicationScoring.addRwTimingEstimateEvidence;
+import static com.fpl26.rw.edit.lut.LutReplicationScoring.addRwTimingEstimateSkipped;
 
 public final class LutCellReplicationPlanner {
     private LutCellReplicationPlanner() {
@@ -43,8 +51,28 @@ public final class LutCellReplicationPlanner {
         }
         List<LutReplicationPlanCandidate> ranked = LutReplicationPlanCandidate.ranked(candidates);
         int rank = 0;
+        TimingEstimateService timingEstimateService = null;
+        int timingEstimatesRequested = 0;
         for (LutReplicationPlanCandidate candidate : ranked) {
             rank++;
+            if (candidate.timingEstimateEnabled()) {
+                int maxTimingCandidates = candidate.timingEstimateMaxCandidates();
+                if (timingEstimatesRequested < maxTimingCandidates) {
+                    if (timingEstimateService == null) {
+                        timingEstimateService = new TimingEstimateService();
+                    }
+                    timingEstimatesRequested++;
+                    candidate.addTimingEstimateEvidence(
+                        timingEstimateService,
+                        timingEstimatesRequested
+                    );
+                } else {
+                    candidate.addTimingEstimateSkipped(
+                        timingEstimatesRequested + 1,
+                        "timing_estimate_max_candidates_exhausted"
+                    );
+                }
+            }
             String planJson = candidate.toPlanJson(builder, rank, ranked.size(), searchSummary);
             String scopeDigest = optionalStringField(planJson, "scope_digest");
             if (suppressedScopes != null && suppressedScopes.contains(scopeDigest)) {
@@ -65,6 +93,13 @@ public final class LutCellReplicationPlanner {
         public final List<String> reasonTags;
         public final Map<String, Object> plannerMetadata;
         public final LutCandidateScore score;
+        private final Design design;
+        private final Cell sourceCell;
+        private final Net sourceNet;
+        private final ReplicationActionParams actionParams;
+        private final RecoveredSinkSet recovered;
+        private final String criticalSinkPin;
+        private final List<Map<String, Object>> boundaryEvidenceByReplica;
 
         public LutReplicationPlanCandidate(
             String sourceCellName,
@@ -77,6 +112,44 @@ public final class LutCellReplicationPlanner {
             Map<String, Object> plannerMetadata,
             LutCandidateScore score
         ) {
+            this(
+                sourceCellName,
+                sourceNetName,
+                driverPin,
+                partition,
+                placementTargets,
+                selectedObjectExtras,
+                reasonTags,
+                plannerMetadata,
+                score,
+                null,
+                null,
+                null,
+                null,
+                null,
+                "",
+                List.of()
+            );
+        }
+
+        public LutReplicationPlanCandidate(
+            String sourceCellName,
+            String sourceNetName,
+            String driverPin,
+            SinkPartitionPlan partition,
+            List<PlacementTarget> placementTargets,
+            Map<String, Object> selectedObjectExtras,
+            List<String> reasonTags,
+            Map<String, Object> plannerMetadata,
+            LutCandidateScore score,
+            Design design,
+            Cell sourceCell,
+            Net sourceNet,
+            ReplicationActionParams actionParams,
+            RecoveredSinkSet recovered,
+            String criticalSinkPin,
+            List<Map<String, Object>> boundaryEvidenceByReplica
+        ) {
             this.sourceCellName = sourceCellName;
             this.sourceNetName = sourceNetName;
             this.driverPin = driverPin;
@@ -86,6 +159,13 @@ public final class LutCellReplicationPlanner {
             this.reasonTags = new ArrayList<>(reasonTags);
             this.plannerMetadata = new LinkedHashMap<>(plannerMetadata);
             this.score = score;
+            this.design = design;
+            this.sourceCell = sourceCell;
+            this.sourceNet = sourceNet;
+            this.actionParams = actionParams;
+            this.recovered = recovered;
+            this.criticalSinkPin = criticalSinkPin == null ? "" : criticalSinkPin;
+            this.boundaryEvidenceByReplica = copyMapList(boundaryEvidenceByReplica);
         }
 
         public static List<LutReplicationPlanCandidate> ranked(
@@ -116,6 +196,46 @@ public final class LutCellReplicationPlanner {
                     .thenComparing(candidate -> candidate.partition.partitionKey())
             );
             return ranked;
+        }
+
+        private boolean timingEstimateEnabled() {
+            return actionParams != null && actionParams.timingEstimateEnabled;
+        }
+
+        private int timingEstimateMaxCandidates() {
+            return actionParams == null
+                ? 0
+                : Math.max(0, actionParams.timingEstimateMaxCandidates);
+        }
+
+        private void addTimingEstimateEvidence(
+            TimingEstimateService timingEstimateService,
+            int timingCandidateRank
+        ) {
+            addRwTimingEstimateEvidence(
+                design,
+                sourceCell,
+                sourceNet,
+                actionParams,
+                driverPin,
+                criticalSinkPin,
+                recovered,
+                partition,
+                placementTargets,
+                boundaryEvidenceByReplica,
+                score.components,
+                timingEstimateService,
+                timingCandidateRank
+            );
+        }
+
+        private void addTimingEstimateSkipped(int timingCandidateRank, String reason) {
+            addRwTimingEstimateSkipped(
+                actionParams,
+                score.components,
+                timingCandidateRank,
+                reason
+            );
         }
 
         private String toPlanJson(
@@ -158,6 +278,19 @@ public final class LutCellReplicationPlanner {
                 rankedPlannerMetadata
             );
         }
+    }
+
+    private static List<Map<String, Object>> copyMapList(List<Map<String, Object>> maps) {
+        if (maps == null || maps.isEmpty()) {
+            return List.of();
+        }
+        List<Map<String, Object>> copy = new ArrayList<>();
+        for (Map<String, Object> map : maps) {
+            if (map != null) {
+                copy.add(new LinkedHashMap<>(map));
+            }
+        }
+        return copy;
     }
 
     private static void addUnique(List<String> values, String value) {

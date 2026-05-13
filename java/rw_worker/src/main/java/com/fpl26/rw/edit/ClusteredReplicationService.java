@@ -1430,7 +1430,14 @@ public final class ClusteredReplicationService {
                                     "rw_source_identity_revalidated"
                                 ),
                                 plannerMetadata,
-                                score
+                                score,
+                                design,
+                                sourceCell,
+                                sourceNet,
+                                actionParams,
+                                recovered,
+                                evidence.sinkPinName,
+                                boundaryEvidenceByReplica
                             ));
                         }
                     }

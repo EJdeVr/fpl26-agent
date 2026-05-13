@@ -252,6 +252,8 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         ff_scoring_source = java_source("edit", "ff", "FfReplicationScoring.java")
         ff_driver_source = java_source("edit", "ff", "FfDriverFanoutReplication.java")
         lut_scoring_source = java_source("edit", "lut", "LutReplicationScoring.java")
+        lut_planner_source = java_source("edit", "lut", "LutCellReplicationPlanner.java")
+        lut_apply_source = java_source("edit", "lut", "LutCellReplication.java")
 
         self.assertIn("public final class TimingEstimateService", service_source)
         self.assertIn("public static final class DriverSplitTimingRequest", model_source)
@@ -275,8 +277,9 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertNotIn("TimingGraph", service_source)
         self.assertIn("TimingEstimateService", ff_scoring_source + ff_driver_source)
         self.assertIn("estimateDriverSplit", ff_scoring_source)
-        self.assertNotIn("TimingEstimateService", lut_scoring_source)
-        self.assertNotIn("estimateDriverSplit", lut_scoring_source)
+        self.assertIn("TimingEstimateService", lut_scoring_source + lut_planner_source)
+        self.assertIn("estimateDriverSplit", lut_scoring_source)
+        self.assertNotIn("TimingEstimateService", lut_apply_source)
 
     def test_ff_timing_estimate_evidence_is_emitted_without_selection_use(self) -> None:
         ff_scoring_source = java_source("edit", "ff", "FfReplicationScoring.java")
@@ -313,6 +316,59 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertLess(
             select_source.index("FfReplicationPlanCandidate.ranked"),
             select_source.index("addTimingEstimateEvidence"),
+        )
+        self.assertNotIn("rw_timing_", score_source)
+        self.assertNotIn("timingEstimateUseForRanking", score_source)
+        self.assertNotIn("timingEstimateUseForPruning", score_source)
+        self.assertNotIn("rw_timing_", ranked_source)
+        self.assertNotIn("timingEstimate", ranked_source)
+
+    def test_lut_timing_estimate_evidence_is_emitted_without_selection_use(self) -> None:
+        edit_source = java_worker_sources()
+        lut_scoring_source = java_source("edit", "lut", "LutReplicationScoring.java")
+        lut_planner_source = java_source("edit", "lut", "LutCellReplicationPlanner.java")
+        score_source = function_body(
+            lut_scoring_source,
+            "public static LutCandidateScore scoreLutReplicationCandidate",
+        )
+        ranked_source = function_body(
+            lut_planner_source,
+            "public static List<LutReplicationPlanCandidate> ranked",
+        )
+        select_source = function_body(
+            lut_planner_source,
+            "public static String selectPlanJson",
+        )
+        planner_source = function_body(
+            edit_source,
+            "private static String planClusteredReplicationCandidate",
+        )
+
+        self.assertIn("new DriverSplitTimingRequest", lut_scoring_source)
+        self.assertIn("timingEstimateService.estimateDriverSplit", lut_scoring_source)
+        for field in (
+            '"rw_timing_estimate"',
+            '"rw_timing_output_relative_improvement"',
+            '"rw_timing_boundary_added_ps"',
+            '"rw_timing_boundary_to_output_ratio"',
+            '"rw_timing_marginal_replica_benefits"',
+            '"rw_timing_unresolved_count"',
+            '"rw_timing_thresholds"',
+        ):
+            self.assertIn(field, lut_scoring_source)
+
+        self.assertIn("timingEstimateMaxCandidates", select_source)
+        self.assertLess(
+            select_source.index("LutReplicationPlanCandidate.ranked"),
+            select_source.index("addTimingEstimateEvidence"),
+        )
+        self.assertLess(
+            planner_source.index('"broad_control_replication_scope"'),
+            planner_source.index("LutCellReplicationPlanner.selectPlanJson"),
+        )
+        self.assertLess(
+            planner_source.index("if (!score.accepted())"),
+            planner_source.index("lutCandidates.add"),
         )
         self.assertNotIn("rw_timing_", score_source)
         self.assertNotIn("timingEstimateUseForRanking", score_source)
