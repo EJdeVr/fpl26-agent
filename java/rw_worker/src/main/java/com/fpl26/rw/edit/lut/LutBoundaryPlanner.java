@@ -33,6 +33,18 @@ public final class LutBoundaryPlanner {
         Design design,
         Cell sourceCell
     ) {
+        return lutBoundaryPrecheck(
+            design,
+            sourceCell,
+            connectedLutInputPinNames(design, sourceCell)
+        );
+    }
+
+    public static LutBoundaryPrecheck lutBoundaryPrecheck(
+        Design design,
+        Cell sourceCell,
+        List<String> connectedInputPinNames
+    ) {
         Map<String, Object> result = new LinkedHashMap<>();
         List<String> connectedInputPins = new ArrayList<>();
         List<Map<String, Object>> inputEvidence = new ArrayList<>();
@@ -42,7 +54,7 @@ public final class LutBoundaryPlanner {
         int clockInputCount = 0;
         int fixedInputCount = 0;
         int unsafeRepairCount = 0;
-        for (String pinName : connectedLutInputPinNames(design, sourceCell)) {
+        for (String pinName : cachedConnectedInputPinNames(connectedInputPinNames)) {
             String sourcePin = sourceCell.getName() + "/" + pinName;
             connectedInputPins.add(sourcePin);
             Map<String, Object> evidence = boundaryInputPrecheckEvidence(
@@ -109,6 +121,20 @@ public final class LutBoundaryPlanner {
         Cell sourceCell,
         PlacementTarget target
     ) {
+        return lutBoundaryEvidence(
+            design,
+            sourceCell,
+            target,
+            connectedLutInputPinNames(design, sourceCell)
+        );
+    }
+
+    public static Map<String, Object> lutBoundaryEvidence(
+        Design design,
+        Cell sourceCell,
+        PlacementTarget target,
+        List<String> connectedInputPinNames
+    ) {
         Map<String, Object> result = new LinkedHashMap<>();
         List<String> connectedInputPins = new ArrayList<>();
         List<Map<String, Object>> boundaryEvidence = new ArrayList<>();
@@ -116,7 +142,7 @@ public final class LutBoundaryPlanner {
         int controlLikeCount = 0;
         int siteLocalOrUnroutedCount = 0;
         int unsafeRepairCount = 0;
-        for (String pinName : connectedLutInputPinNames(design, sourceCell)) {
+        for (String pinName : cachedConnectedInputPinNames(connectedInputPinNames)) {
             String sourcePin = sourceCell.getName() + "/" + pinName;
             connectedInputPins.add(sourcePin);
             Map<String, Object> evidence = boundaryInputEvidence(
@@ -537,6 +563,13 @@ public final class LutBoundaryPlanner {
             }
         }
         return sample;
+    }
+
+    private static List<String> cachedConnectedInputPinNames(List<String> connectedInputPinNames) {
+        if (connectedInputPinNames == null || connectedInputPinNames.isEmpty()) {
+            return List.of();
+        }
+        return new ArrayList<>(connectedInputPinNames);
     }
 
     private static String safeString(String value) {

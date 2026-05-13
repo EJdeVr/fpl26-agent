@@ -1093,13 +1093,8 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn('"sink_cluster_lut_placement_v1"', planner_source)
         self.assertIn('"lut_sink_partition_strategy"', planner_source)
         self.assertIn('"lut_placement_strategy"', planner_source)
-        self.assertIn(
-            "lutBoundaryEvidence(\n"
-            "                                    design,\n"
-            "                                    sourceCell,\n"
-            "                                    target",
-            planner_source,
-        )
+        self.assertIn("boundaryEvidenceByReplica.add(lutBoundaryEvidence(", planner_source)
+        self.assertIn("target,\n                                        connectedLutInputPinNames", planner_source)
         self.assertIn('"lut_pre_apply_admission"', planner_source)
         self.assertIn('"rich_lut_certificate_required"', planner_source)
         self.assertIn("connectedLutInputPinNames", boundary_source)
@@ -1150,7 +1145,8 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         ]
         self.assertIn("diagnostics.reject(", precheck_reject_block)
         self.assertIn("lutBoundaryPrecheck.rejectionReason()", precheck_reject_block)
-        self.assertIn('"target_independent_lut_boundary_precheck"', precheck_source)
+        self.assertIn("connectedLutInputPinNames(design, sourceCell)", precheck_source)
+        self.assertIn('"target_independent_lut_boundary_precheck"', boundary_source)
         self.assertNotIn("SinkPartitionPlan.candidatePartitions", precheck_reject_block)
         self.assertNotIn("LutPlacementTargetIndex.forSource", precheck_reject_block)
         self.assertNotIn("findLutPlacementTargetAlternatives", precheck_reject_block)
@@ -1168,7 +1164,7 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         )
         self.assertIn("fixedInputCount > 0 || unsafeRepairCount > 0", rejection_source)
         self.assertIn('"lut_boundary_precheck_reject_fixed_route_input"', decision_source)
-        self.assertIn('"fixed_input_count"', precheck_source)
+        self.assertIn('"fixed_input_count"', boundary_source)
         self.assertIn('"safe_vivado_repair"', precheck_input_source)
         self.assertIn('"unresolved"', precheck_input_source)
         self.assertIn('"is_control_like"', precheck_input_source)
@@ -1184,6 +1180,64 @@ class WorkerFeatureSourceTests(unittest.TestCase):
             self.assertIn(target_dependent_field, rich_boundary_source)
         self.assertNotIn("boundaryNetEvidence(", precheck_input_source)
         self.assertIn("boundaryNetEvidence(", rich_boundary_source)
+
+    def test_lut_source_fact_cache_reuses_source_facts_per_planning_pass(self) -> None:
+        cluster_source = java_source("edit", "ClusteredReplicationService.java")
+        planner_source = function_body(
+            cluster_source,
+            "private static String planClusteredReplicationCandidate",
+        )
+        cache_source = class_body(cluster_source, "private static final class LutSourceFactCache")
+        facts_source = class_body(cluster_source, "private static final class LutSourceFacts")
+        lut_summary_source = function_body(
+            cluster_source,
+            "private Map<String, Object> lutSearchSummary",
+        )
+        boundary_source = java_source("edit", "lut", "LutBoundaryPlanner.java")
+
+        self.assertIn("LutSourceFactCache lutSourceFactCache = new LutSourceFactCache()", planner_source)
+        self.assertLess(
+            planner_source.index("LutSourceFactCache lutSourceFactCache = new LutSourceFactCache()"),
+            planner_source.index("for (String pathJson : criticalPathObjects)"),
+        )
+        self.assertIn("lutSourceFactCache.factsFor(", planner_source)
+        self.assertIn("factsByKey.get(key)", cache_source)
+        self.assertIn("recordLutSourceFactCacheHit", cache_source)
+        self.assertIn("recordLutSourceFactCacheMiss", cache_source)
+        self.assertIn("sourceCellName + \"|\" + sourceNetName + \"|\" + safeString(sourceDriverPin)", facts_source)
+        self.assertIn("sourceNet == null ? \"\" : safeString(sourceNet.getName())", facts_source)
+
+        self.assertIn("private List<String> connectedInputPinNames", facts_source)
+        self.assertIn("private LutSourceClassEvidence nameOnlySourceClass", facts_source)
+        self.assertIn("private RecoveredSinkSet recoveredSinks", facts_source)
+        self.assertIn("private LutSourceClassEvidence recoveredSourceClass", facts_source)
+        self.assertIn("private LutBoundaryPrecheck boundaryPrecheck", facts_source)
+        self.assertIn("if (!recoveredSinksComputed)", facts_source)
+        self.assertIn("recoverSourceNetSinks(", facts_source)
+        self.assertIn("diagnostics.recordSinkRecovery(sinkRecoveryStarted)", facts_source)
+        self.assertIn("lutSourceFacts.recoveredSinks(", planner_source)
+        self.assertIn("lutSourceFacts.nameOnlySourceClass(sourceNet, sourceCell)", planner_source)
+        self.assertIn("lutSourceFacts.recoveredSourceClass(sourceNet, sourceCell, recovered)", planner_source)
+        self.assertIn("lutSourceFacts.boundaryPrecheck(design, sourceCell)", planner_source)
+        self.assertIn("lutSourceFacts.connectedInputPinNames(design, sourceCell)", planner_source)
+
+        self.assertIn("lutBoundaryPrecheck(\n                    design,\n                    sourceCell,\n                    connectedInputPinNames", facts_source)
+        self.assertIn("lutBoundaryEvidence(\n                                        design,\n                                        sourceCell,\n                                        target,\n                                        connectedLutInputPinNames", planner_source)
+        self.assertIn("public static LutBoundaryPrecheck lutBoundaryPrecheck(", boundary_source)
+        self.assertIn("public static Map<String, Object> lutBoundaryEvidence(", boundary_source)
+
+        self.assertIn("if (recovered.evidenceError != null || recovered.logicalPins.size() < 2)", planner_source)
+        self.assertIn('"unrecoverable_source_net_sinks"', planner_source)
+        self.assertIn('"sink_recovery_error"', facts_source)
+
+        for field in (
+            '"lut_source_fact_cache_hits"',
+            '"lut_source_fact_cache_misses"',
+            '"lut_source_fact_cache_size"',
+            '"lut_source_fact_cache_evidence"',
+        ):
+            self.assertIn(field, lut_summary_source)
+        self.assertNotIn("private final LutSourceFactCache", cluster_source)
 
     def test_lut_replication_uses_shared_partitioning_and_cluster_placement(self) -> None:
         planner_source = java_source("edit", "ClusteredReplicationService.java")

@@ -115,6 +115,7 @@ import static com.fpl26.rw.edit.ff.FfSourceClassifier.isControlLogicalSinkPin;
 import static com.fpl26.rw.edit.ff.FfSourceClassifier.mergeFfSourceClassEvidence;
 import static com.fpl26.rw.edit.lut.LutBoundaryPlanner.lutBoundaryEvidence;
 import static com.fpl26.rw.edit.lut.LutBoundaryPlanner.lutBoundaryPrecheck;
+import static com.fpl26.rw.edit.lut.LutCellReplication.connectedLutInputPinNames;
 import static com.fpl26.rw.edit.lut.LutCellReplication.isSupportedLutCell;
 import static com.fpl26.rw.edit.lut.LutReplicationScoring.scoreLutReplicationCandidate;
 import static com.fpl26.rw.edit.lut.LutSourceClassifier.lutSourceClassEvidence;
@@ -1009,6 +1010,7 @@ public final class ClusteredReplicationService {
         List<ShortConeReplicationPlanCandidate> shortConeCandidates = new ArrayList<>();
         List<Map<String, Object>> shortConeRejectedCandidateSummaries = new ArrayList<>();
         LogicalNetIndex logicalNetIndex = LogicalNetIndex.build(design);
+        LutSourceFactCache lutSourceFactCache = new LutSourceFactCache();
         int remainingLutCandidateTopologyBudget = Math.max(1, actionParams.maxCandidateObjects);
         String firstNonFfPlan = "";
         for (String pathJson : criticalPathObjects) {
@@ -1045,6 +1047,18 @@ public final class ClusteredReplicationService {
                     );
                     continue;
                 }
+                LutSourceFacts lutSourceFacts = null;
+                if (
+                    allowedReplicationTypes.contains(LUT_CELL_REPLICATION)
+                        && isSupportedLutCell(sourceCell)
+                ) {
+                    lutSourceFacts = lutSourceFactCache.factsFor(
+                        sourceCell,
+                        sourceNet,
+                        evidence.sourcePinName,
+                        diagnostics
+                    );
+                }
                 if (
                     allowedReplicationTypes.contains(FF_DRIVER_FANOUT_REPLICATION)
                         && isSupportedFlipFlop(sourceCell)
@@ -1069,7 +1083,9 @@ public final class ClusteredReplicationService {
                     allowedReplicationTypes.contains(LUT_CELL_REPLICATION)
                         && isSupportedLutCell(sourceCell)
                 ) {
-                    lutSourceClass = lutSourceClassEvidence(sourceNet, sourceCell, null);
+                    lutSourceClass = lutSourceFacts == null
+                        ? lutSourceClassEvidence(sourceNet, sourceCell, null)
+                        : lutSourceFacts.nameOnlySourceClass(sourceNet, sourceCell);
                     if (!lutSourceClass.isDataDriver()) {
                         diagnostics.reject(
                             lutSourceClass.rejectionReason,
@@ -1095,13 +1111,23 @@ public final class ClusteredReplicationService {
                     );
                     continue;
                 }
-                long sinkRecoveryStarted = System.nanoTime();
-                RecoveredSinkSet recovered = recoverSourceNetSinks(
-                    design,
-                    sourceNet,
-                    evidence.netName
-                );
-                diagnostics.recordSinkRecovery(sinkRecoveryStarted);
+                RecoveredSinkSet recovered;
+                if (lutSourceFacts == null) {
+                    long sinkRecoveryStarted = System.nanoTime();
+                    recovered = recoverSourceNetSinks(
+                        design,
+                        sourceNet,
+                        evidence.netName
+                    );
+                    diagnostics.recordSinkRecovery(sinkRecoveryStarted);
+                } else {
+                    recovered = lutSourceFacts.recoveredSinks(
+                        design,
+                        sourceNet,
+                        evidence.netName,
+                        diagnostics
+                    );
+                }
                 if (recovered.evidenceError != null || recovered.logicalPins.size() < 2) {
                     diagnostics.reject(
                         "unrecoverable_source_net_sinks",
@@ -1139,7 +1165,9 @@ public final class ClusteredReplicationService {
                     allowedReplicationTypes.contains(LUT_CELL_REPLICATION)
                         && isSupportedLutCell(sourceCell)
                 ) {
-                    lutSourceClass = lutSourceClassEvidence(sourceNet, sourceCell, recovered);
+                    lutSourceClass = lutSourceFacts == null
+                        ? lutSourceClassEvidence(sourceNet, sourceCell, recovered)
+                        : lutSourceFacts.recoveredSourceClass(sourceNet, sourceCell, recovered);
                     if (!lutSourceClass.isDataDriver()) {
                         diagnostics.reject(
                             lutSourceClass.rejectionReason,
@@ -1630,7 +1658,9 @@ public final class ClusteredReplicationService {
                         && actionParams.maxReplicas > 0
                 ) {
                     LutBoundaryPrecheck lutBoundaryPrecheck =
-                        lutBoundaryPrecheck(design, sourceCell);
+                        lutSourceFacts == null
+                            ? lutBoundaryPrecheck(design, sourceCell)
+                            : lutSourceFacts.boundaryPrecheck(design, sourceCell);
                     diagnostics.recordLutBoundaryPrecheck(lutBoundaryPrecheck);
                     if (!lutBoundaryPrecheck.accepted()) {
                         Map<String, Object> precheckEvidence =
@@ -1769,7 +1799,13 @@ public final class ClusteredReplicationService {
                             continue;
                         }
                         if (lutSourceClass == null) {
-                            lutSourceClass = lutSourceClassEvidence(sourceNet, sourceCell, recovered);
+                            lutSourceClass = lutSourceFacts == null
+                                ? lutSourceClassEvidence(sourceNet, sourceCell, recovered)
+                                : lutSourceFacts.recoveredSourceClass(
+                                    sourceNet,
+                                    sourceCell,
+                                    recovered
+                                );
                         }
                         for (List<PlacementTarget> targets : targetAlternatives) {
                             if (remainingLutCandidateTopologyBudget <= 0) {
@@ -1782,12 +1818,24 @@ public final class ClusteredReplicationService {
                                 break;
                             }
                             List<Map<String, Object>> boundaryEvidenceByReplica = new ArrayList<>();
+                            List<String> connectedLutInputPinNames = lutSourceFacts == null
+                                ? List.of()
+                                : lutSourceFacts.connectedInputPinNames(design, sourceCell);
                             for (PlacementTarget target : targets) {
-                                boundaryEvidenceByReplica.add(lutBoundaryEvidence(
-                                    design,
-                                    sourceCell,
-                                    target
-                                ));
+                                if (lutSourceFacts == null) {
+                                    boundaryEvidenceByReplica.add(lutBoundaryEvidence(
+                                        design,
+                                        sourceCell,
+                                        target
+                                    ));
+                                } else {
+                                    boundaryEvidenceByReplica.add(lutBoundaryEvidence(
+                                        design,
+                                        sourceCell,
+                                        target,
+                                        connectedLutInputPinNames
+                                    ));
+                                }
                             }
                             Map<String, Object> boundaryEvidence = boundaryEvidenceByReplica.isEmpty()
                                 ? Map.of()
@@ -3292,6 +3340,190 @@ public final class ClusteredReplicationService {
         }
     }
 
+    private static final class LutSourceFactCache {
+        private final Map<String, LutSourceFacts> factsByKey = new LinkedHashMap<>();
+
+        private LutSourceFacts factsFor(
+            Cell sourceCell,
+            Net sourceNet,
+            String sourceDriverPin,
+            PlannerDiagnostics diagnostics
+        ) {
+            String key = LutSourceFacts.cacheKey(sourceCell, sourceNet, sourceDriverPin);
+            LutSourceFacts facts = factsByKey.get(key);
+            if (facts == null) {
+                facts = new LutSourceFacts(
+                    key,
+                    sourceCell == null ? "" : sourceCell.getName(),
+                    sourceNet == null ? "" : sourceNet.getName(),
+                    sourceDriverPin
+                );
+                factsByKey.put(key, facts);
+                diagnostics.recordLutSourceFactCacheMiss(
+                    factsByKey.size(),
+                    facts.cacheEvidence("miss")
+                );
+                return facts;
+            }
+            diagnostics.recordLutSourceFactCacheHit(
+                factsByKey.size(),
+                facts.cacheEvidence("hit")
+            );
+            return facts;
+        }
+    }
+
+    private static final class LutSourceFacts {
+        private final String cacheKey;
+        private final String sourceCellName;
+        private final String sourceNetName;
+        private final String sourceDriverPin;
+        private List<String> connectedInputPinNames = null;
+        private LutSourceClassEvidence nameOnlySourceClass = null;
+        private boolean recoveredSinksComputed = false;
+        private RecoveredSinkSet recoveredSinks = null;
+        private LutSourceClassEvidence recoveredSourceClass = null;
+        private LutBoundaryPrecheck boundaryPrecheck = null;
+
+        private LutSourceFacts(
+            String cacheKey,
+            String sourceCellName,
+            String sourceNetName,
+            String sourceDriverPin
+        ) {
+            this.cacheKey = safeString(cacheKey);
+            this.sourceCellName = safeString(sourceCellName);
+            this.sourceNetName = safeString(sourceNetName);
+            this.sourceDriverPin = safeString(sourceDriverPin);
+        }
+
+        private static String cacheKey(
+            Cell sourceCell,
+            Net sourceNet,
+            String sourceDriverPin
+        ) {
+            String sourceCellName = sourceCell == null ? "" : safeString(sourceCell.getName());
+            String sourceNetName = sourceNet == null ? "" : safeString(sourceNet.getName());
+            return sourceCellName + "|" + sourceNetName + "|" + safeString(sourceDriverPin);
+        }
+
+        private LutSourceClassEvidence nameOnlySourceClass(
+            Net sourceNet,
+            Cell sourceCell
+        ) {
+            if (nameOnlySourceClass == null) {
+                nameOnlySourceClass = lutSourceClassEvidence(sourceNet, sourceCell, null);
+            }
+            return nameOnlySourceClass;
+        }
+
+        private RecoveredSinkSet recoveredSinks(
+            Design design,
+            Net sourceNet,
+            String evidenceNetName,
+            PlannerDiagnostics diagnostics
+        ) {
+            if (!recoveredSinksComputed) {
+                long sinkRecoveryStarted = System.nanoTime();
+                recoveredSinks = recoverSourceNetSinks(
+                    design,
+                    sourceNet,
+                    evidenceNetName == null || evidenceNetName.isEmpty()
+                        ? sourceNetName
+                        : evidenceNetName
+                );
+                diagnostics.recordSinkRecovery(sinkRecoveryStarted);
+                recoveredSinksComputed = true;
+            }
+            return recoveredSinks;
+        }
+
+        private LutSourceClassEvidence recoveredSourceClass(
+            Net sourceNet,
+            Cell sourceCell,
+            RecoveredSinkSet recovered
+        ) {
+            if (recoveredSourceClass == null) {
+                recoveredSourceClass = lutSourceClassEvidence(sourceNet, sourceCell, recovered);
+            }
+            return recoveredSourceClass;
+        }
+
+        private List<String> connectedInputPinNames(
+            Design design,
+            Cell sourceCell
+        ) {
+            if (connectedInputPinNames == null) {
+                connectedInputPinNames = List.copyOf(
+                    connectedLutInputPinNames(design, sourceCell)
+                );
+            }
+            return connectedInputPinNames;
+        }
+
+        private LutBoundaryPrecheck boundaryPrecheck(
+            Design design,
+            Cell sourceCell
+        ) {
+            if (boundaryPrecheck == null) {
+                boundaryPrecheck = lutBoundaryPrecheck(
+                    design,
+                    sourceCell,
+                    connectedInputPinNames(design, sourceCell)
+                );
+            }
+            return boundaryPrecheck;
+        }
+
+        private Map<String, Object> cacheEvidence(String event) {
+            Map<String, Object> evidence = new LinkedHashMap<>();
+            evidence.put("planner_evidence_kind", "lut_source_fact_cache");
+            evidence.put("cache_event", event);
+            evidence.put("cache_key", cacheKey);
+            evidence.put("source_cell", sourceCellName);
+            evidence.put("source_net", sourceNetName);
+            evidence.put("source_driver_pin", sourceDriverPin);
+            evidence.put(
+                "connected_input_pin_count",
+                connectedInputPinNames == null ? 0 : connectedInputPinNames.size()
+            );
+            evidence.put(
+                "connected_input_pins_cached",
+                connectedInputPinNames != null
+            );
+            evidence.put("sink_recovery_cached", recoveredSinksComputed);
+            evidence.put(
+                "sink_recovery_error",
+                recoveredSinks == null ? "" : safeString(recoveredSinks.evidenceError)
+            );
+            evidence.put(
+                "sink_count",
+                recoveredSinks == null ? 0 : recoveredSinks.logicalPins.size()
+            );
+            evidence.put(
+                "name_only_source_classification",
+                nameOnlySourceClass == null ? "" : nameOnlySourceClass.classification
+            );
+            evidence.put(
+                "recovered_source_classification",
+                recoveredSourceClass == null ? "" : recoveredSourceClass.classification
+            );
+            evidence.put(
+                "lut_boundary_precheck_status",
+                boundaryPrecheck == null ? "" : boundaryPrecheck.status()
+            );
+            evidence.put(
+                "lut_boundary_precheck_decision",
+                boundaryPrecheck == null ? "" : boundaryPrecheck.decision()
+            );
+            return evidence;
+        }
+
+        private static String safeString(String value) {
+            return value == null ? "" : value;
+        }
+    }
+
     private static final class PlannerDiagnostics implements FfDriverFanoutReplication.Diagnostics {
         private static final int MAX_SUMMARIES = 96;
 
@@ -3343,6 +3575,11 @@ public final class ClusteredReplicationService {
         private int lutBoundaryPrecheckInputCount = 0;
         private String lutBoundaryPrecheckRejectionReason = "";
         private final List<Map<String, Object>> lutBoundaryPrecheckEvidence =
+            new ArrayList<>();
+        private int lutSourceFactCacheHits = 0;
+        private int lutSourceFactCacheMisses = 0;
+        private int lutSourceFactCacheSize = 0;
+        private final List<Map<String, Object>> lutSourceFactCacheEvidence =
             new ArrayList<>();
         private int shortConeConesDiscovered = 0;
         private int shortConeRejectedBySourceClass = 0;
@@ -3532,6 +3769,35 @@ public final class ClusteredReplicationService {
                 return;
             }
             lutBoundaryPrecheckEvidence.add(precheck.toMap());
+        }
+
+        private void recordLutSourceFactCacheHit(
+            int cacheSize,
+            Map<String, Object> evidence
+        ) {
+            lutSourceFactCacheHits++;
+            lutSourceFactCacheSize = Math.max(lutSourceFactCacheSize, Math.max(0, cacheSize));
+            recordLutSourceFactCacheEvidence(evidence);
+        }
+
+        private void recordLutSourceFactCacheMiss(
+            int cacheSize,
+            Map<String, Object> evidence
+        ) {
+            lutSourceFactCacheMisses++;
+            lutSourceFactCacheSize = Math.max(lutSourceFactCacheSize, Math.max(0, cacheSize));
+            recordLutSourceFactCacheEvidence(evidence);
+        }
+
+        private void recordLutSourceFactCacheEvidence(Map<String, Object> evidence) {
+            if (
+                evidence == null
+                    || evidence.isEmpty()
+                    || lutSourceFactCacheEvidence.size() >= MAX_SUMMARIES
+            ) {
+                return;
+            }
+            lutSourceFactCacheEvidence.add(new LinkedHashMap<>(evidence));
         }
 
         private void recordLutCandidateTopologyBudgetCapped(
@@ -3920,6 +4186,13 @@ public final class ClusteredReplicationService {
             );
             summary.put("lut_boundary_precheck_calls", lutBoundaryPrecheckCalls);
             summary.put("lut_boundary_precheck_rejected", lutBoundaryPrecheckRejected);
+            summary.put("lut_source_fact_cache_hits", lutSourceFactCacheHits);
+            summary.put("lut_source_fact_cache_misses", lutSourceFactCacheMisses);
+            summary.put("lut_source_fact_cache_size", lutSourceFactCacheSize);
+            summary.put(
+                "lut_source_fact_cache_evidence",
+                sampleMaps(lutSourceFactCacheEvidence, 8)
+            );
             summary.put("lut_max_candidate_objects", lutMaxCandidateObjects);
             summary.put(
                 "lut_max_placement_alternatives_per_partition",
