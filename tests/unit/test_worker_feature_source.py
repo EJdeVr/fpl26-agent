@@ -1650,6 +1650,9 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         ]
 
         for needle in (
+            "public static boolean lutBelSupportsSourcePinMappings",
+            "sourcePhysicalPinMappingNames",
+            "targetBelPin",
             "public static boolean lutOutputSitePinAvailable",
             "lutPhysicalOutputPinCandidates",
             "getPinMappingsP2L()",
@@ -1662,10 +1665,17 @@ class WorkerFeatureSourceTests(unittest.TestCase):
             "findEmptyLutCompatiblePlacementTarget",
         ):
             self.assertIn(needle, placement_source)
+        self.assertIn("targetBelPin(site, bel, physicalPin) == null", placement_source)
+        self.assertIn("!lutBelSupportsSourcePinMappings(design, sourceCell, target)", index_source)
         self.assertIn("!lutOutputSitePinAvailable(design, sourceCell, target)", index_source)
         self.assertIn("!requireLutOutputSitePinAvailable", placement_source)
         self.assertNotIn("findCompatibleLutPlacementTargets", ff_lookup_source)
         self.assertNotIn("findEmptyLutCompatiblePlacementTarget", ff_lookup_source)
+        self.assertIn("LUT replica placement target does not support source pin mapping", lut_apply_source)
+        self.assertIn(
+            "PlacementSearch.lutBelSupportsSourcePinMappings(design, sourceCell, target)",
+            lut_apply_source,
+        )
         self.assertIn("LUT replica placement target output site pin is unavailable", lut_apply_source)
         self.assertIn(
             "PlacementSearch.lutOutputSitePinAvailable(design, sourceCell, target)",
@@ -1676,8 +1686,16 @@ class WorkerFeatureSourceTests(unittest.TestCase):
             lut_apply_source.index("design.createAndPlaceCell"),
         )
         self.assertIn(
+            "PlacementSearch.lutBelSupportsSourcePinMappings(design, coneCell, target)",
+            short_apply_source,
+        )
+        self.assertIn(
             "PlacementSearch.lutOutputSitePinAvailable(design, coneCell, target)",
             short_apply_source,
+        )
+        self.assertIn(
+            "PlacementSearch.lutBelSupportsSourcePinMappings(design, coneCell, target)",
+            short_precondition_source,
         )
         self.assertIn(
             "PlacementSearch.lutOutputSitePinAvailable(design, coneCell, target)",

@@ -190,6 +190,16 @@ public final class ShortConeReplication {
                     );
                     continue;
                 }
+                if (!PlacementSearch.lutBelSupportsSourcePinMappings(design, coneCell, target)) {
+                    evidenceError = firstEvidenceError(
+                        evidenceError,
+                        "post_apply_short_cone_placement_mismatch: replica placement target does not support source pin mapping for "
+                            + replicaId
+                            + " "
+                            + coneCell.getName()
+                    );
+                    continue;
+                }
                 if (!PlacementSearch.lutOutputSitePinAvailable(design, coneCell, target)) {
                     evidenceError = firstEvidenceError(
                         evidenceError,
@@ -674,6 +684,12 @@ public final class ShortConeReplication {
                 }
                 if (!target.isUsableFor(design, onlyUseEmptySites)) {
                     return "short-cone replica placement target is unavailable or occupied for "
+                        + replicaId
+                        + " "
+                        + coneCell.getName();
+                }
+                if (!PlacementSearch.lutBelSupportsSourcePinMappings(design, coneCell, target)) {
+                    return "short-cone replica placement target does not support source pin mapping for "
                         + replicaId
                         + " "
                         + coneCell.getName();

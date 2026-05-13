@@ -127,6 +127,16 @@ public final class LutCellReplication {
                 );
                 continue;
             }
+            if (!PlacementSearch.lutBelSupportsSourcePinMappings(design, sourceCell, target)) {
+                evidenceError = firstEvidenceError(
+                    evidenceError,
+                    "LUT replica placement target does not support source pin mapping: "
+                        + target.site
+                        + "/"
+                        + target.bel
+                );
+                continue;
+            }
             if (!PlacementSearch.lutOutputSitePinAvailable(design, sourceCell, target)) {
                 evidenceError = firstEvidenceError(
                     evidenceError,

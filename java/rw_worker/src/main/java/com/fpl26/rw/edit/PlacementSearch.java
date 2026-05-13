@@ -928,7 +928,10 @@ public final class PlacementSearch {
                                 && target.isUsableFor(design, onlyUseEmptySites)
                                 && (
                                     !requireLutOutputSitePinAvailable
-                                        || lutOutputSitePinAvailable(design, sourceCell, target)
+                                        || (
+                                            lutBelSupportsSourcePinMappings(design, sourceCell, target)
+                                                && lutOutputSitePinAvailable(design, sourceCell, target)
+                                        )
                                 )
                         ) {
                             return target;
@@ -967,6 +970,31 @@ public final class PlacementSearch {
         return null;
     }
 
+    public static boolean lutBelSupportsSourcePinMappings(
+        Design design,
+        Cell sourceCell,
+        PlacementTarget target
+    ) {
+        if (design == null || sourceCell == null || target == null) {
+            return false;
+        }
+        Site site = target.resolveSite(design);
+        BEL bel = target.resolveBel(design);
+        if (site == null || bel == null) {
+            return false;
+        }
+        List<String> physicalPins = sourcePhysicalPinMappingNames(sourceCell);
+        if (physicalPins.isEmpty()) {
+            return true;
+        }
+        for (String physicalPin : physicalPins) {
+            if (targetBelPin(site, bel, physicalPin) == null) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     public static boolean lutOutputSitePinAvailable(
         Design design,
         Cell sourceCell,
@@ -986,7 +1014,7 @@ public final class PlacementSearch {
         }
         boolean checkedOutputBelPin = false;
         for (String physicalOutputPin : lutPhysicalOutputPinCandidates(sourceCell)) {
-            BELPin belPin = outputBelPin(site, bel, physicalOutputPin);
+            BELPin belPin = targetBelPin(site, bel, physicalOutputPin);
             if (belPin == null) {
                 continue;
             }
@@ -1004,13 +1032,13 @@ public final class PlacementSearch {
         return checkedOutputBelPin;
     }
 
-    private static BELPin outputBelPin(Site site, BEL bel, String physicalOutputPin) {
-        if (site == null || bel == null || physicalOutputPin == null || physicalOutputPin.isEmpty()) {
+    private static BELPin targetBelPin(Site site, BEL bel, String physicalPin) {
+        if (site == null || bel == null || physicalPin == null || physicalPin.isEmpty()) {
             return null;
         }
         BELPin belPin = null;
         try {
-            belPin = bel.getPin(physicalOutputPin);
+            belPin = bel.getPin(physicalPin);
         } catch (RuntimeException ignored) {
             // Fall through to the site-level BEL-pin lookup.
         }
@@ -1018,10 +1046,20 @@ public final class PlacementSearch {
             return belPin;
         }
         try {
-            return site.getBELPin(bel.getName(), physicalOutputPin);
+            return site.getBELPin(bel.getName(), physicalPin);
         } catch (RuntimeException ignored) {
             return null;
         }
+    }
+
+    private static List<String> sourcePhysicalPinMappingNames(Cell sourceCell) {
+        List<String> pins = new ArrayList<>();
+        try {
+            pins.addAll(sourceCell.getPinMappingsP2L().keySet());
+        } catch (RuntimeException ignored) {
+            // No explicit physical-to-logical map; leave compatibility to RapidWright placement data.
+        }
+        return uniqueStrings(pins);
     }
 
     private static List<String> lutPhysicalOutputPinCandidates(Cell sourceCell) {
@@ -1141,6 +1179,7 @@ public final class PlacementSearch {
                 PlacementTarget target = new PlacementTarget(replicaId, candidateSite.getName(), belName);
                 if (
                     !target.isUsableFor(design, onlyUseEmptySites)
+                        || !lutBelSupportsSourcePinMappings(design, sourceCell, target)
                         || !lutOutputSitePinAvailable(design, sourceCell, target)
                 ) {
                     continue;
@@ -1376,6 +1415,9 @@ public final class PlacementSearch {
                         belName
                     );
                     if (!target.isUsableFor(design, onlyUseEmptySites)) {
+                        continue;
+                    }
+                    if (!lutBelSupportsSourcePinMappings(design, sourceCell, target)) {
                         continue;
                     }
                     if (!lutOutputSitePinAvailable(design, sourceCell, target)) {
