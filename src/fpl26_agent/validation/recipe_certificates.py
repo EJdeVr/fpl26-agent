@@ -1220,6 +1220,61 @@ def _validate_replication_variant_proof(payload: Mapping[str, Any]) -> list[str]
             errors,
             "short-cone proof changed_objects do not match certificate changed_objects",
         )
+        actual_topology = proof.get("short_cone_actual_topology")
+        _expect(
+            isinstance(actual_topology, Mapping),
+            errors,
+            "short-cone proof missing short_cone_actual_topology",
+        )
+        if isinstance(actual_topology, Mapping):
+            _expect(
+                actual_topology.get("status") in {"proven", "passed"},
+                errors,
+                "short-cone actual topology status must be proven",
+            )
+            _expect(
+                actual_topology.get("bounded_cone_root") == proof.get("bounded_cone_root"),
+                errors,
+                "short-cone actual topology root must mirror proof",
+            )
+            _expect(
+                _int(actual_topology.get("planned_replica_count")) == replica_count,
+                errors,
+                "short-cone actual topology planned_replica_count must match selected_replica_count",
+            )
+            _expect(
+                _string_list(actual_topology.get("cone_cells")) == cone_cells,
+                errors,
+                "short-cone actual topology cone_cells must mirror proof",
+            )
+            _expect(
+                _string_list(actual_topology.get("acyclic_topological_order")) == topo_order,
+                errors,
+                "short-cone actual topology order must mirror proof",
+            )
+            for field in (
+                "internal_connectivity",
+                "actual_cone_copy_clone_mapping",
+                "internal_net_mapping_by_copy",
+                "root_output_net_by_copy",
+                "root_output_driver_pin_by_copy",
+                "actual_replica_placements",
+                "selected_sink_reassignment",
+                "grouped_sink_proofs",
+            ):
+                _expect(
+                    actual_topology.get(field) == proof.get(field),
+                    errors,
+                    f"short-cone actual topology {field} must mirror proof",
+                )
+            _expect(
+                _changed_objects_match(
+                    actual_topology.get("changed_objects"),
+                    proof.get("changed_objects"),
+                ),
+                errors,
+                "short-cone actual topology changed_objects must mirror proof",
+            )
         score_components = proof.get("topology_score_components")
         _expect(
             isinstance(score_components, Mapping) and bool(score_components),

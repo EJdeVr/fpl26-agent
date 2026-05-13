@@ -476,28 +476,52 @@ public final class LutCellReplication {
         return cell == null ? null : cell.getParentCell();
     }
 
-    private static String replicaOutputNetName(Design design, Cell sourceCell, Cell replicaCell) {
-        String localName = replicaCell.getName() + "_fanout_net";
-        if (sourceCell != null && sourceCell.getEDIFCellInst() != null) {
+    public static String replicaOutputNetName(Design design, Cell sourceCell, Cell replicaCell) {
+        String localName = "controlled_lut_fanout";
+        if (replicaCell != null) {
+            localName = leafLogicalNetName(replicaCell.getName()) + "_fanout_net";
+        }
+        if (
+            sourceCell != null
+                && sourceCell.getEDIFCellInst() != null
+                && replicaCell != null
+                && replicaCell.getEDIFCellInst() != null
+        ) {
             localName = sourceCell.getEDIFCellInst().getName()
                 + "_controlled_lut_fanout_"
                 + replicaCell.getEDIFCellInst().getName();
         }
+        return siblingLogicalNetName(
+            design,
+            sourceCell == null ? replicaCell : sourceCell,
+            localName
+        );
+    }
+
+    public static String siblingLogicalNetName(Design design, Cell hierarchyCell, String localName) {
+        String safeLocalName = leafLogicalNetName(localName);
         String parentPrefix = "";
         if (
-            sourceCell != null
-                && sourceCell.getEDIFHierCellInst() != null
-                && sourceCell.getEDIFHierCellInst().getParent() != null
+            hierarchyCell != null
+                && hierarchyCell.getEDIFHierCellInst() != null
+                && hierarchyCell.getEDIFHierCellInst().getParent() != null
         ) {
-            parentPrefix = sourceCell
+            parentPrefix = hierarchyCell
                 .getEDIFHierCellInst()
                 .getParent()
                 .getFullHierarchicalInstName();
         }
         String baseName = parentPrefix == null || parentPrefix.isEmpty()
-            ? localName
-            : parentPrefix + "/" + localName;
+            ? safeLocalName
+            : parentPrefix + "/" + safeLocalName;
         return uniqueNetName(design, baseName);
+    }
+
+    private static String leafLogicalNetName(String localName) {
+        if (localName == null || localName.isEmpty()) {
+            return "replica_net";
+        }
+        return localName.replace('/', '_').replace('\\', '_');
     }
 
     private static String uniqueCellName(Design design, String baseName) {
@@ -588,7 +612,7 @@ public final class LutCellReplication {
         boundaryNet.connect(replicaCell, logicalPinName);
     }
 
-    private static void connectLutOutputPin(
+    public static void connectLutOutputPin(
         Cell replicaCell,
         String logicalPinName,
         Net replicaNet

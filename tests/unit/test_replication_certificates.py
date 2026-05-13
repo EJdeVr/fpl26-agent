@@ -92,6 +92,7 @@ class ReplicationCertificateValidationTests(unittest.TestCase):
             "grouped_sink_proofs",
             "changed_objects",
             "topology_score_components",
+            "short_cone_actual_topology",
         ):
             del proof[key]
         refresh_digest(certificate)

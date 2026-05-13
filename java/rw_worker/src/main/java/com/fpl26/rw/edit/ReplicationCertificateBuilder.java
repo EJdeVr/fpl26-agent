@@ -151,9 +151,15 @@ public final class ReplicationCertificateBuilder {
         Map<String, Object> proof = new LinkedHashMap<>();
         proof.put("stage", "pre_apply_admission");
         Object status = plannerScoreComponents.get("pre_apply_admission_status");
-        proof.put("status", status instanceof String value && !value.isEmpty()
+        String statusText = status instanceof String value && !value.isEmpty()
             ? value
-            : "proven");
+            : "proven";
+        if ("rejected".equals(statusText)) {
+            proof.put("status", "planned");
+            proof.put("planner_pre_apply_admission_status", statusText);
+        } else {
+            proof.put("status", statusText);
+        }
         proof.put("replication_type", replicationType);
         proof.put("source_object_kind", sourceObjectKind);
         proof.put("selected_replica_count", selectedReplicaCount);

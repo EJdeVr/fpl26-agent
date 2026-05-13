@@ -367,14 +367,17 @@ public final class ShortConeReplication {
                     continue;
                 }
                 Net replicaInternalNet = design.createNet(
-                    uniqueNetName(
+                    LutCellReplication.siblingLogicalNetName(
                         design,
-                        sourceClone.getName() + "/cone_internal_" + internalNetMapping.size()
+                        cone.cellsByName.getOrDefault(firstEdge.sourceCellName, sourceClone),
+                        replicaLocalNetName(
+                            sourceClone,
+                            "short_cone_internal_" + internalNetMapping.size()
+                        )
                     )
                 );
                 try {
-                    ECOTools.connectNet(
-                        design,
+                    LutCellReplication.connectLutOutputPin(
                         sourceClone,
                         firstEdge.sourcePinName,
                         replicaInternalNet
@@ -452,10 +455,14 @@ public final class ShortConeReplication {
                 continue;
             }
             Net replicaNet = design.createNet(
-                uniqueNetName(design, rootClone.getName() + "/fanout_net")
+                LutCellReplication.siblingLogicalNetName(
+                    design,
+                    sourceCell,
+                    replicaLocalNetName(rootClone, "short_cone_root_fanout")
+                )
             );
             try {
-                ECOTools.connectNet(design, rootClone, rootOutputPin, replicaNet);
+                LutCellReplication.connectLutOutputPin(rootClone, rootOutputPin, replicaNet);
             } catch (RuntimeException exc) {
                 evidenceError = firstEvidenceError(
                     evidenceError,
@@ -730,6 +737,16 @@ public final class ShortConeReplication {
             candidate = baseName + "_" + suffix;
         }
         return candidate;
+    }
+
+    private static String replicaLocalNetName(Cell replicaCell, String suffix) {
+        String replicaLeafName = "short_cone_replica";
+        if (replicaCell != null && replicaCell.getEDIFCellInst() != null) {
+            replicaLeafName = replicaCell.getEDIFCellInst().getName();
+        } else if (replicaCell != null && replicaCell.getName() != null) {
+            replicaLeafName = replicaCell.getName();
+        }
+        return replicaLeafName.replace('/', '_').replace('\\', '_') + "_" + suffix;
     }
 
     private static String actualPinOnNetError(

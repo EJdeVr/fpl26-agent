@@ -1632,7 +1632,7 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn('String replicaId = "replica_" + copyIndex', apply_source)
         self.assertIn("placementTargetForCopyCell", apply_source)
         self.assertIn("uniqueCellName", apply_source)
-        self.assertIn("uniqueNetName", apply_source)
+        self.assertIn("siblingLogicalNetName", apply_source)
         self.assertIn("cloneMappingByCopy.put(replicaId, cloneMapping)", apply_source)
         self.assertIn("internalNetMappingByCopy.put(replicaId, internalNetMapping)", apply_source)
         self.assertIn("rootOutputNetByCopy.put(replicaId, replicaNet.getName())", apply_source)
@@ -1640,6 +1640,31 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("sinkGroupMover.move(design, sinkGroups, replicaId", apply_source)
         self.assertIn("replicaRootCells", apply_source)
         self.assertIn("replicaRootNets", apply_source)
+
+    def test_short_cone_lut_output_nets_use_parent_scope_lut_helper(self) -> None:
+        short_cone_source = java_source("edit", "shortcone", "ShortConeReplication.java")
+        lut_source = java_source("edit", "lut", "LutCellReplication.java")
+        apply_source = function_body(
+            short_cone_source,
+            "public static TacticMutationResult applyShortConeReplication",
+        )
+
+        self.assertIn("public static void connectLutOutputPin", lut_source)
+        self.assertIn("public static String siblingLogicalNetName", lut_source)
+        self.assertIn("getCorrespondingSitePinName(logicalPinName)", lut_source)
+        self.assertIn("replicaNet.createPin(sitePinName, siteInst)", lut_source)
+        self.assertGreaterEqual(
+            apply_source.count("LutCellReplication.connectLutOutputPin("),
+            2,
+        )
+        self.assertIn("replicaLocalNetName(", apply_source)
+        self.assertIn("sourceClone", apply_source)
+        self.assertIn("replicaLocalNetName(rootClone", apply_source)
+        self.assertIn("LutCellReplication.siblingLogicalNetName", apply_source)
+        self.assertNotIn('sourceClone.getName() + "/cone_internal_', apply_source)
+        self.assertNotIn('rootClone.getName() + "/fanout_net"', apply_source)
+        self.assertNotIn("ECOTools.connectNet(\n                        design,\n                        sourceClone", apply_source)
+        self.assertNotIn("ECOTools.connectNet(design, rootClone", apply_source)
 
     def test_short_cone_apply_post_proof_catches_boundary_internal_and_sink_mismatch(self) -> None:
         short_cone_source = java_source("edit", "shortcone", "ShortConeReplication.java")
@@ -1665,6 +1690,7 @@ class WorkerFeatureSourceTests(unittest.TestCase):
     def test_short_cone_generated_certificate_uses_rich_post_apply_shape(self) -> None:
         short_cone_source = java_source("edit", "shortcone", "ShortConeReplication.java")
         cluster_source = java_source("edit", "ClusteredReplicationService.java")
+        certificate_builder_source = java_source("edit", "ReplicationCertificateBuilder.java")
         proof_source = function_body(
             short_cone_source,
             "public static Map<String, Object> shortConeCloneProof",
@@ -1698,6 +1724,9 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("replicaRootNets", apply_source)
         self.assertIn('certificate.put("variant_proof", variantProof)', certificate_source)
         self.assertIn("replicationType.equals(SHORT_CONE_REPLICATION) ? changedCells : replicaCells", repair_scope_source)
+        self.assertIn('"rejected".equals(statusText)', certificate_builder_source)
+        self.assertIn('proof.put("status", "planned")', certificate_builder_source)
+        self.assertIn('"planner_pre_apply_admission_status"', certificate_builder_source)
 
     def test_short_cone_discovery_uses_logical_net_index_hot_lookup(self) -> None:
         builder_source = java_source("edit", "shortcone", "ShortConeBuilder.java")

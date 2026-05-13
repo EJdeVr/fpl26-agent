@@ -599,6 +599,38 @@ def _variant_proof(
             ],
         ]
         changed_sites = [item["site"] for item in actual_placements]
+        internal_connectivity = [
+            {
+                "source_cell": "top/cone_mid",
+                "source_pin": "top/cone_mid/O",
+                "net": "top/cone_mid_net",
+                "sink_cell": source_cell,
+                "sink_pin": f"{source_cell}/I0",
+            }
+        ]
+        changed_objects = {
+            "logical_cells": changed_cells,
+            "logical_nets": changed_nets,
+            "physical_cells": changed_cells,
+            "physical_nets": changed_nets,
+            "site_instances": changed_sites,
+        }
+        actual_topology = {
+            "status": "proven",
+            "bounded_cone_root": source_cell,
+            "planned_replica_count": len(replica_ids),
+            "cone_cells": [source_cell, "top/cone_mid"],
+            "acyclic_topological_order": ["top/cone_mid", source_cell],
+            "internal_connectivity": internal_connectivity,
+            "actual_cone_copy_clone_mapping": clone_mapping_by_copy,
+            "internal_net_mapping_by_copy": internal_mapping_by_copy,
+            "root_output_net_by_copy": root_output_net_by_copy,
+            "root_output_driver_pin_by_copy": root_output_driver_pin_by_copy,
+            "actual_replica_placements": actual_placements,
+            "selected_sink_reassignment": reassignment,
+            "grouped_sink_proofs": grouped_sink_proofs,
+            "changed_objects": changed_objects,
+        }
         return {
             "short_cone_clone": {
                 "bounded_cone_root": source_cell,
@@ -611,15 +643,7 @@ def _variant_proof(
                 ],
                 "acyclic_topological_order": ["top/cone_mid", source_cell],
                 "cone_depth": 2,
-                "internal_connectivity": [
-                    {
-                        "source_cell": "top/cone_mid",
-                        "source_pin": "top/cone_mid/O",
-                        "net": "top/cone_mid_net",
-                        "sink_cell": source_cell,
-                        "sink_pin": f"{source_cell}/I0",
-                    }
-                ],
+                "internal_connectivity": internal_connectivity,
                 "internal_net_mapping": internal_mapping_by_copy[replica_ids[0]],
                 "cell_property_preservation": property_rows,
                 "cone_boundary_inputs": [f"{source_cell}/I1", "top/cone_mid/B"],
@@ -637,13 +661,7 @@ def _variant_proof(
                 "root_output_net_by_copy": root_output_net_by_copy,
                 "root_output_driver_pin_by_copy": root_output_driver_pin_by_copy,
                 "grouped_sink_proofs": grouped_sink_proofs,
-                "changed_objects": {
-                    "logical_cells": changed_cells,
-                    "logical_nets": changed_nets,
-                    "physical_cells": changed_cells,
-                    "physical_nets": changed_nets,
-                    "site_instances": changed_sites,
-                },
+                "changed_objects": changed_objects,
                 "topology_score_components": {
                     "output_sink_count": 3,
                     "moved_sink_count": 2,
@@ -655,6 +673,7 @@ def _variant_proof(
                         "not_signoff_truth": True,
                     },
                 },
+                "short_cone_actual_topology": actual_topology,
                 "selected_sink_reassignment": reassignment,
             }
         }
