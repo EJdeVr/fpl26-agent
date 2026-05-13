@@ -293,11 +293,67 @@ public final class TimingEstimateModels {
         }
     }
 
+    public static final class BoundaryInputDelayEstimate {
+        public final String pinName;
+        public final String netName;
+        public final String replicaId;
+        public final String targetSite;
+        public final String targetBel;
+        public final String sourcePin;
+        public final String candidateSinkPin;
+        public final Double estimatedDelayPs;
+        public final String estimateStatus;
+        public final String statusReason;
+
+        public BoundaryInputDelayEstimate(
+            String pinName,
+            String netName,
+            String replicaId,
+            String targetSite,
+            String targetBel,
+            String sourcePin,
+            String candidateSinkPin,
+            Double estimatedDelayPs,
+            String estimateStatus,
+            String statusReason
+        ) {
+            this.pinName = safeString(pinName);
+            this.netName = safeString(netName);
+            this.replicaId = safeString(replicaId);
+            this.targetSite = safeString(targetSite);
+            this.targetBel = safeString(targetBel);
+            this.sourcePin = safeString(sourcePin);
+            this.candidateSinkPin = safeString(candidateSinkPin);
+            this.estimatedDelayPs = finiteOrNull(estimatedDelayPs);
+            this.estimateStatus = safeString(estimateStatus);
+            this.statusReason = safeString(statusReason);
+        }
+
+        public Map<String, Object> toMap() {
+            Map<String, Object> result = new LinkedHashMap<>();
+            result.put("pin", pinName);
+            result.put("net", netName);
+            result.put("replica_id", replicaId);
+            result.put("target_site", targetSite);
+            result.put("target_bel", targetBel);
+            result.put("source_pin", sourcePin);
+            result.put("candidate_sink_pin", candidateSinkPin);
+            result.put("estimated_delay_ps", estimatedDelayPs);
+            result.put("estimate_status", estimateStatus);
+            result.put("status_reason", statusReason);
+            return result;
+        }
+    }
+
     public static final class BoundaryInputTimingEvidence {
         public final int evidenceCount;
         public final int unresolvedNetCount;
         public final Double totalRouteCost;
         public final Double meanRouteCost;
+        public final Double totalEstimatedDelayPs;
+        public final Double meanEstimatedDelayPs;
+        public final Double maxEstimatedDelayPs;
+        public final List<BoundaryInputDelayEstimate> delayEstimates;
 
         public BoundaryInputTimingEvidence(
             int evidenceCount,
@@ -305,10 +361,38 @@ public final class TimingEstimateModels {
             Double totalRouteCost,
             Double meanRouteCost
         ) {
+            this(
+                evidenceCount,
+                unresolvedNetCount,
+                totalRouteCost,
+                meanRouteCost,
+                null,
+                null,
+                null,
+                List.of()
+            );
+        }
+
+        public BoundaryInputTimingEvidence(
+            int evidenceCount,
+            int unresolvedNetCount,
+            Double totalRouteCost,
+            Double meanRouteCost,
+            Double totalEstimatedDelayPs,
+            Double meanEstimatedDelayPs,
+            Double maxEstimatedDelayPs,
+            List<BoundaryInputDelayEstimate> delayEstimates
+        ) {
             this.evidenceCount = Math.max(0, evidenceCount);
             this.unresolvedNetCount = Math.max(0, unresolvedNetCount);
             this.totalRouteCost = finiteOrNull(totalRouteCost);
             this.meanRouteCost = finiteOrNull(meanRouteCost);
+            this.totalEstimatedDelayPs = finiteOrNull(totalEstimatedDelayPs);
+            this.meanEstimatedDelayPs = finiteOrNull(meanEstimatedDelayPs);
+            this.maxEstimatedDelayPs = finiteOrNull(maxEstimatedDelayPs);
+            this.delayEstimates = delayEstimates == null
+                ? List.of()
+                : List.copyOf(delayEstimates);
         }
 
         public static BoundaryInputTimingEvidence empty() {
@@ -321,6 +405,10 @@ public final class TimingEstimateModels {
             result.put("unresolved_net_count", unresolvedNetCount);
             result.put("total_route_cost", totalRouteCost);
             result.put("mean_route_cost", meanRouteCost);
+            result.put("total_estimated_delay_ps", totalEstimatedDelayPs);
+            result.put("mean_estimated_delay_ps", meanEstimatedDelayPs);
+            result.put("max_estimated_delay_ps", maxEstimatedDelayPs);
+            result.put("delay_estimates", boundaryDelayEstimateMaps(delayEstimates));
             return result;
         }
     }
@@ -359,6 +447,16 @@ public final class TimingEstimateModels {
     ) {
         List<Map<String, Object>> values = new ArrayList<>();
         for (DriverSplitNetTimingEstimate estimate : estimates) {
+            values.add(estimate.toMap());
+        }
+        return values;
+    }
+
+    private static List<Map<String, Object>> boundaryDelayEstimateMaps(
+        List<BoundaryInputDelayEstimate> estimates
+    ) {
+        List<Map<String, Object>> values = new ArrayList<>();
+        for (BoundaryInputDelayEstimate estimate : estimates) {
             values.add(estimate.toMap());
         }
         return values;

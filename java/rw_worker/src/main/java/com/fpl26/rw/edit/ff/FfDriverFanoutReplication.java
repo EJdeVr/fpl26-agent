@@ -5,6 +5,7 @@ import com.fpl26.rw.edit.ReplicationModels.PlacementTarget;
 import com.fpl26.rw.edit.ReplicationModels.RecoveredSinkSet;
 import com.fpl26.rw.edit.ReplicationModels.ReplicationActionParams;
 import com.fpl26.rw.edit.ReplicationModels.SinkSiteEvidence;
+import com.fpl26.rw.edit.TimingEstimateService;
 import com.fpl26.rw.edit.ff.FfReplicationScoring.FfCandidateScore;
 import com.fpl26.rw.edit.SinkPartitioning.SinkPartitionPlan;
 import com.fpl26.rw.edit.ff.FfSourceClassifier.FfSourceClassEvidence;
@@ -33,6 +34,8 @@ import static com.fpl26.rw.edit.PostMutationEvidence.connectedNetNameStrict;
 import static com.fpl26.rw.edit.ff.FfBoundaryPlanner.controlledFfBoundaryCostComponents;
 import static com.fpl26.rw.edit.ff.FfBoundaryPlanner.controlledFfBoundaryPreconditionError;
 import static com.fpl26.rw.edit.ff.FfBoundaryPlanner.resetPinForPrimitive;
+import static com.fpl26.rw.edit.ff.FfReplicationScoring.addRwTimingEstimateEvidence;
+import static com.fpl26.rw.edit.ff.FfReplicationScoring.addRwTimingEstimateSkipped;
 import static com.fpl26.rw.edit.ff.FfReplicationScoring.controlledFfDecisionFromReason;
 import static com.fpl26.rw.edit.ff.FfReplicationScoring.controlledFfPhysicalBenefitRejectionMessage;
 import static com.fpl26.rw.edit.ff.FfReplicationScoring.controlledFfPhysicalBenefitRejectionReason;
@@ -412,7 +415,13 @@ public final class FfDriverFanoutReplication {
                             ffPartition,
                             targets,
                             fallbackScore,
-                            true
+                            true,
+                            design,
+                            sourceCell,
+                            sourceNet,
+                            actionParams,
+                            recovered,
+                            evidence.sinkPinName()
                         );
                     }
                     continue;
@@ -456,7 +465,13 @@ public final class FfDriverFanoutReplication {
                     ffPartition,
                     targets,
                     score,
-                    false
+                    false,
+                    design,
+                    sourceCell,
+                    sourceNet,
+                    actionParams,
+                    recovered,
+                    evidence.sinkPinName()
                 ));
                 diagnostics.recordControlledFfCandidateAccepted(
                     assessment.components
@@ -483,8 +498,29 @@ public final class FfDriverFanoutReplication {
             return "";
         }
         List<FfReplicationPlanCandidate> ranked = FfReplicationPlanCandidate.ranked(ffCandidates);
+        TimingEstimateService timingEstimateService = null;
+        int timingEstimatesRequested = 0;
         for (int index = 0; index < ranked.size(); index++) {
-            String planJson = ranked.get(index).toPlanJson(
+            FfReplicationPlanCandidate candidate = ranked.get(index);
+            if (candidate.timingEstimateEnabled()) {
+                int maxTimingCandidates = candidate.timingEstimateMaxCandidates();
+                if (timingEstimatesRequested < maxTimingCandidates) {
+                    if (timingEstimateService == null) {
+                        timingEstimateService = new TimingEstimateService();
+                    }
+                    timingEstimatesRequested++;
+                    candidate.addTimingEstimateEvidence(
+                        timingEstimateService,
+                        timingEstimatesRequested
+                    );
+                } else {
+                    candidate.addTimingEstimateSkipped(
+                        timingEstimatesRequested + 1,
+                        "timing_estimate_max_candidates_exhausted"
+                    );
+                }
+            }
+            String planJson = candidate.toPlanJson(
                 builder,
                 index + 1,
                 diagnostics.candidateObjectPoolCount(),
@@ -495,8 +531,8 @@ public final class FfDriverFanoutReplication {
                 diagnostics.rejectSynthetic(
                     "suppressed_replication_scope",
                     "ranked FF-driver scope was already attempted in this run: " + scopeDigest,
-                    ranked.get(index).sourceCellName,
-                    ranked.get(index).sourceNetName
+                    candidate.sourceCellName,
+                    candidate.sourceNetName
                 );
                 continue;
             }
@@ -911,6 +947,12 @@ public final class FfDriverFanoutReplication {
         public final List<PlacementTarget> placementTargets;
         public final FfCandidateScore score;
         public final boolean fallbackBaselineOnly;
+        private final Design design;
+        private final Cell sourceCell;
+        private final Net sourceNet;
+        private final ReplicationActionParams actionParams;
+        private final RecoveredSinkSet recovered;
+        private final String criticalSinkPin;
 
         public FfReplicationPlanCandidate(
             String sourceCellName,
@@ -921,6 +963,38 @@ public final class FfDriverFanoutReplication {
             FfCandidateScore score,
             boolean fallbackBaselineOnly
         ) {
+            this(
+                sourceCellName,
+                sourceNetName,
+                driverPin,
+                partition,
+                placementTargets,
+                score,
+                fallbackBaselineOnly,
+                null,
+                null,
+                null,
+                null,
+                null,
+                ""
+            );
+        }
+
+        public FfReplicationPlanCandidate(
+            String sourceCellName,
+            String sourceNetName,
+            String driverPin,
+            SinkPartitionPlan partition,
+            List<PlacementTarget> placementTargets,
+            FfCandidateScore score,
+            boolean fallbackBaselineOnly,
+            Design design,
+            Cell sourceCell,
+            Net sourceNet,
+            ReplicationActionParams actionParams,
+            RecoveredSinkSet recovered,
+            String criticalSinkPin
+        ) {
             this.sourceCellName = sourceCellName;
             this.sourceNetName = sourceNetName;
             this.driverPin = driverPin;
@@ -928,6 +1002,12 @@ public final class FfDriverFanoutReplication {
             this.placementTargets = new ArrayList<>(placementTargets);
             this.score = score;
             this.fallbackBaselineOnly = fallbackBaselineOnly;
+            this.design = design;
+            this.sourceCell = sourceCell;
+            this.sourceNet = sourceNet;
+            this.actionParams = actionParams;
+            this.recovered = recovered;
+            this.criticalSinkPin = criticalSinkPin == null ? "" : criticalSinkPin;
         }
 
         public static List<FfReplicationPlanCandidate> ranked(
@@ -959,6 +1039,45 @@ public final class FfDriverFanoutReplication {
                     : left.sourceNetName.compareTo(right.sourceNetName);
             });
             return ranked;
+        }
+
+        private boolean timingEstimateEnabled() {
+            return actionParams != null && actionParams.timingEstimateEnabled;
+        }
+
+        private int timingEstimateMaxCandidates() {
+            return actionParams == null
+                ? 0
+                : Math.max(0, actionParams.timingEstimateMaxCandidates);
+        }
+
+        private void addTimingEstimateEvidence(
+            TimingEstimateService timingEstimateService,
+            int timingCandidateRank
+        ) {
+            addRwTimingEstimateEvidence(
+                design,
+                sourceCell,
+                sourceNet,
+                actionParams,
+                driverPin,
+                criticalSinkPin,
+                recovered,
+                partition,
+                placementTargets,
+                score.components,
+                timingEstimateService,
+                timingCandidateRank
+            );
+        }
+
+        private void addTimingEstimateSkipped(int timingCandidateRank, String reason) {
+            addRwTimingEstimateSkipped(
+                actionParams,
+                score.components,
+                timingCandidateRank,
+                reason
+            );
         }
 
         private String toPlanJson(
