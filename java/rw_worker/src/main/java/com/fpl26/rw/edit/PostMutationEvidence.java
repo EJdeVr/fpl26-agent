@@ -289,14 +289,16 @@ public final class PostMutationEvidence {
             if (driver == null) {
                 evidenceError = firstEvidenceError(
                     evidenceError,
-                    "original sink moved outside original/replica driver nets: " + logicalPin
+                    "post_apply_sink_partition_mismatch: original sink moved outside original/replica driver nets: "
+                        + logicalPin
                 );
                 continue;
             }
             if (!assignedSinks.add(logicalPin)) {
                 evidenceError = firstEvidenceError(
                     evidenceError,
-                    "duplicate original sink evidence after mutation: " + logicalPin
+                    "post_apply_sink_partition_mismatch: duplicate original sink evidence after mutation: "
+                        + logicalPin
                 );
                 continue;
             }
@@ -311,7 +313,7 @@ public final class PostMutationEvidence {
         if (!assignedSinks.equals(expectedSinks)) {
             evidenceError = firstEvidenceError(
                 evidenceError,
-                "post-mutation sink evidence does not cover every original sink exactly once"
+                "post_apply_sink_partition_mismatch: post-mutation sink evidence does not cover every original sink exactly once"
             );
         }
         List<Map<String, Object>> sinkPartition = new ArrayList<>();

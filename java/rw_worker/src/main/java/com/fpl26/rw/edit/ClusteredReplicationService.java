@@ -4285,7 +4285,10 @@ public final class ClusteredReplicationService {
             Map<String, Object> scope = new LinkedHashMap<>();
             scope.put("mode", repairMode);
             scope.put("net_names", repairNetNames());
-            scope.put("cell_names", replicaCells);
+            scope.put(
+                "cell_names",
+                replicationType.equals(SHORT_CONE_REPLICATION) ? changedCells : replicaCells
+            );
             scope.put("pin_names", List.of());
             return scope;
         }

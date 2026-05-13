@@ -3,6 +3,7 @@ package com.fpl26.rw.edit.shortcone;
 import com.fpl26.rw.edit.LogicalNetIndex;
 import com.fpl26.rw.edit.PostMutationEvidence;
 import com.fpl26.rw.edit.ReplicationModels.LogicalPin;
+import com.fpl26.rw.edit.ReplicationModels.PinNetEvidence;
 import com.fpl26.rw.edit.ReplicationModels.PlacementTarget;
 import com.fpl26.rw.edit.ReplicationModels.RecoveredSinkSet;
 import com.fpl26.rw.edit.ReplicationModels.SinkGroup;
@@ -16,8 +17,10 @@ import com.xilinx.rapidwright.eco.ECOTools;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import static com.fpl26.rw.edit.BoundaryEvidence.boundaryPin;
 import static com.fpl26.rw.edit.NetSafety.clockLike;
@@ -26,6 +29,7 @@ import static com.fpl26.rw.edit.NetSafety.routeFixed;
 import static com.fpl26.rw.edit.NetSafety.staticLike;
 import static com.fpl26.rw.edit.PostMutationEvidence.connectedNetNameStrict;
 import static com.fpl26.rw.edit.PostMutationEvidence.firstEvidenceError;
+import static com.fpl26.rw.edit.PostMutationEvidence.pinNetEvidence;
 import static com.fpl26.rw.edit.PostMutationEvidence.postMutationEvidenceForDrivers;
 import static com.fpl26.rw.edit.lut.LutCellReplication.logicalPinMapping;
 import static com.fpl26.rw.edit.lut.LutCellReplication.lutInit;
@@ -80,13 +84,13 @@ public final class ShortConeReplication {
                 ecotoolsPrecondition
             );
         }
-        if (selectedReplicaCount != 1) {
+        if (selectedReplicaCount <= 0) {
             return TacticMutationResult.incompleteEvidence(
                 design,
                 replicationType,
                 sourceNet.getName(),
                 sourceIsBroadControl,
-                "short_cone_replication_v1 apply supports one selected cone replica"
+                "selected_replica_count must be positive for short-cone clone replication"
             );
         }
         ShortConeModel cone = discoverShortCone(design, sourceCell, sourceNet, maxConeCells, maxConeDepth);
@@ -114,220 +118,390 @@ public final class ShortConeReplication {
                 coneContractError
             );
         }
-        if (placementTargets.size() < cone.cellCount()) {
+        int requiredPlacementTargets = selectedReplicaCount * cone.cellCount();
+        if (placementTargets.size() < requiredPlacementTargets) {
             return TacticMutationResult.incompleteEvidence(
                 design,
                 replicationType,
                 sourceNet.getName(),
                 sourceIsBroadControl,
-                "short-cone replication plan does not provide placement targets for every cone cell"
+                "short-cone replication plan does not provide placement targets for selected_replica_count * cone_cell_count"
+            );
+        }
+        String placementPreconditionError = shortConePlacementPreconditionError(
+            design,
+            cone,
+            selectedReplicaCount,
+            placementTargets,
+            placementResolver,
+            onlyUseEmptySites
+        );
+        if (placementPreconditionError != null) {
+            return TacticMutationResult.incompleteEvidence(
+                design,
+                replicationType,
+                sourceNet.getName(),
+                sourceIsBroadControl,
+                placementPreconditionError
             );
         }
         String evidenceError = null;
-        Map<String, Cell> cloneBySource = new LinkedHashMap<>();
-        Map<String, String> cloneMapping = new LinkedHashMap<>();
         List<String> changedCells = new ArrayList<>();
+        List<String> replicaRootCells = new ArrayList<>();
+        List<String> replicaRootNets = new ArrayList<>();
+        List<String> changedNets = new ArrayList<>();
+        changedNets.add(sourceNet.getName());
         List<Map<String, Object>> propertyProofs = new ArrayList<>();
         List<Map<String, Object>> plannedConeCopyPlacements = new ArrayList<>();
         List<Map<String, Object>> replicaPlacements = new ArrayList<>();
-        for (Cell coneCell : cone.topologicalCells()) {
-            PlacementTarget target = placementResolver.resolve(
-                coneCell.getName(),
-                cone.topologicalIndex(coneCell.getName())
+        List<Map<String, Object>> preservedBoundaryPins = new ArrayList<>();
+        Map<String, Map<String, String>> cloneMappingByCopy = new LinkedHashMap<>();
+        Map<String, Map<String, String>> internalNetMappingByCopy = new LinkedHashMap<>();
+        Map<String, String> rootOutputNetByCopy = new LinkedHashMap<>();
+        Map<String, String> rootOutputDriverPinByCopy = new LinkedHashMap<>();
+        Map<String, String> firstCloneMapping = new LinkedHashMap<>();
+        Map<String, String> firstInternalNetMapping = new LinkedHashMap<>();
+        Map<String, String> driverByGroup = new LinkedHashMap<>();
+        driverByGroup.put("original", driverPin);
+        String rootOutputPin = cone.rootOutputPinName.isEmpty() ? "O" : cone.rootOutputPinName;
+
+        for (int copyIndex = 0; copyIndex < selectedReplicaCount; copyIndex++) {
+            String replicaId = "replica_" + copyIndex;
+            Map<String, Cell> cloneBySource = new LinkedHashMap<>();
+            Map<String, String> cloneMapping = new LinkedHashMap<>();
+            for (Cell coneCell : cone.topologicalCells()) {
+                PlacementTarget target = placementTargetForCopyCell(
+                    placementTargets,
+                    placementResolver,
+                    replicaId,
+                    coneCell.getName(),
+                    cone.topologicalIndex(coneCell.getName()),
+                    copyIndex,
+                    cone.cellCount()
+                );
+                if (target == null || !target.isUsableFor(design, onlyUseEmptySites)) {
+                    evidenceError = firstEvidenceError(
+                        evidenceError,
+                        "post_apply_short_cone_placement_mismatch: replica placement target is unavailable or occupied for "
+                            + replicaId
+                            + " "
+                            + coneCell.getName()
+                    );
+                    continue;
+                }
+                String init = lutInit(coneCell);
+                Map<String, String> sourceMapping = logicalPinMapping(coneCell);
+                if (init == null || init.isEmpty() || sourceMapping.isEmpty()) {
+                    return TacticMutationResult.incompleteEvidence(
+                        design,
+                        replicationType,
+                        sourceNet.getName(),
+                        sourceIsBroadControl,
+                        "short-cone LUT property or pin-mapping evidence is unavailable for "
+                            + coneCell.getName()
+                    );
+                }
+                String cloneName = uniqueCellName(
+                    design,
+                    coneCell.getName() + "_cone_rep" + copyIndex
+                );
+                Cell cloneCell;
+                try {
+                    cloneCell = design.createAndPlaceCell(
+                        coneCell.getParentCell(),
+                        cloneName,
+                        Unisim.valueOf(coneCell.getType()),
+                        target.resolveSite(design),
+                        target.resolveBel(design)
+                    );
+                } catch (RuntimeException exc) {
+                    return TacticMutationResult.incompleteEvidence(
+                        design,
+                        replicationType,
+                        sourceNet.getName(),
+                        sourceIsBroadControl,
+                        "short-cone replica creation failed for "
+                            + replicaId
+                            + " "
+                            + coneCell.getName()
+                            + ": "
+                            + exc.getMessage()
+                    );
+                }
+                cloneCell.addProperty("INIT", init);
+                for (Map.Entry<String, String> entry : coneCell.getPinMappingsP2L().entrySet()) {
+                    cloneCell.addPinMapping(entry.getKey(), entry.getValue());
+                }
+                Map<String, String> replicaMapping = logicalPinMapping(cloneCell);
+                if (!sourceMapping.equals(replicaMapping)) {
+                    evidenceError = firstEvidenceError(
+                        evidenceError,
+                        "post_apply_replica_property_mismatch: short-cone replica physical-to-logical pin mapping does not match source: "
+                            + cloneCell.getName()
+                    );
+                }
+                if (
+                    !target.site.equals(cloneCell.getSiteName())
+                        || !target.bel.equals(cloneCell.getBELName())
+                ) {
+                    evidenceError = firstEvidenceError(
+                        evidenceError,
+                        "post_apply_short_cone_placement_mismatch: actual placement does not match plan for "
+                            + cloneCell.getName()
+                    );
+                }
+                cloneBySource.put(coneCell.getName(), cloneCell);
+                cloneMapping.put(coneCell.getName(), cloneCell.getName());
+                changedCells.add(cloneCell.getName());
+                plannedConeCopyPlacements.add(shortConePlannedPlacement(
+                    replicaId,
+                    coneCell.getName(),
+                    target
+                ));
+                replicaPlacements.add(shortConeActualPlacement(
+                    replicaId,
+                    coneCell.getName(),
+                    cloneCell.getName(),
+                    target
+                ));
+                propertyProofs.add(shortConeCellPropertyProof(
+                    coneCell,
+                    cloneCell,
+                    init,
+                    sourceMapping,
+                    replicaMapping
+                ));
+            }
+            for (Map.Entry<String, String> entry : cone.boundaryInputNetByPin.entrySet()) {
+                String sourcePin = entry.getKey();
+                LogicalPin pin = LogicalPin.from(sourcePin);
+                if (pin == null) {
+                    continue;
+                }
+                String netName = entry.getValue();
+                Net boundaryNet = netName == null ? null : design.getNet(netName);
+                if (boundaryNet == null) {
+                    evidenceError = firstEvidenceError(
+                        evidenceError,
+                        "short-cone boundary input net is unavailable: " + sourcePin
+                    );
+                    continue;
+                }
+                String unsafeBoundaryReason = unsafeShortConeBoundaryNetReason(
+                    boundaryNet,
+                    sourcePin
+                );
+                if (unsafeBoundaryReason != null) {
+                    return TacticMutationResult.incompleteEvidence(
+                        design,
+                        replicationType,
+                        sourceNet.getName(),
+                        sourceIsBroadControl,
+                        unsafeBoundaryReason
+                    );
+                }
+                Cell cloneCell = cloneBySource.get(pin.cellName);
+                if (cloneCell == null) {
+                    evidenceError = firstEvidenceError(
+                        evidenceError,
+                        "post_apply_boundary_net_mismatch: short-cone boundary input clone cell is unavailable: "
+                            + replicaId
+                            + " "
+                            + sourcePin
+                    );
+                    continue;
+                }
+                try {
+                    ECOTools.connectNet(design, cloneCell, pin.pinName, boundaryNet);
+                } catch (RuntimeException exc) {
+                    evidenceError = firstEvidenceError(
+                        evidenceError,
+                        "post_apply_boundary_net_mismatch: short-cone boundary input connect failed for "
+                            + cloneCell.getName()
+                            + "/"
+                            + pin.pinName
+                            + ": "
+                            + exc.getMessage()
+                    );
+                    continue;
+                }
+                PinNetEvidence sourcePinNet = pinNetEvidence(design, pin.cellName, pin.pinName);
+                PinNetEvidence replicaPinNet = pinNetEvidence(
+                    design,
+                    cloneCell.getName(),
+                    pin.pinName
+                );
+                if (!sourcePinNet.sameNet(replicaPinNet)) {
+                    evidenceError = firstEvidenceError(
+                        evidenceError,
+                        "post_apply_boundary_net_mismatch: short-cone replica boundary pin is not proven on the source net: "
+                            + cloneCell.getName()
+                            + "/"
+                            + pin.pinName
+                    );
+                }
+                changedNets.add(boundaryNet.getName());
+                preservedBoundaryPins.add(boundaryPin(
+                    pin.cellName + "/" + pin.pinName,
+                    cloneCell.getName() + "/" + pin.pinName,
+                    null,
+                    boundaryNet.getName()
+                ));
+            }
+            Map<String, String> internalNetMapping = new LinkedHashMap<>();
+            for (Map.Entry<String, List<ShortConeEdge>> entry : cone.edgesByNet().entrySet()) {
+                List<ShortConeEdge> edges = entry.getValue();
+                if (edges.isEmpty()) {
+                    continue;
+                }
+                ShortConeEdge firstEdge = edges.get(0);
+                Cell sourceClone = cloneBySource.get(firstEdge.sourceCellName);
+                if (sourceClone == null) {
+                    evidenceError = firstEvidenceError(
+                        evidenceError,
+                        "post_apply_internal_net_mismatch: short-cone internal source clone is unavailable for "
+                            + replicaId
+                            + " net "
+                            + entry.getKey()
+                    );
+                    continue;
+                }
+                Net replicaInternalNet = design.createNet(
+                    uniqueNetName(
+                        design,
+                        sourceClone.getName() + "/cone_internal_" + internalNetMapping.size()
+                    )
+                );
+                try {
+                    ECOTools.connectNet(
+                        design,
+                        sourceClone,
+                        firstEdge.sourcePinName,
+                        replicaInternalNet
+                    );
+                } catch (RuntimeException exc) {
+                    evidenceError = firstEvidenceError(
+                        evidenceError,
+                        "post_apply_internal_net_mismatch: short-cone internal source connect failed for "
+                            + sourceClone.getName()
+                            + "/"
+                            + firstEdge.sourcePinName
+                            + ": "
+                            + exc.getMessage()
+                    );
+                }
+                evidenceError = firstEvidenceError(
+                    evidenceError,
+                    actualPinOnNetError(
+                        design,
+                        sourceClone.getName(),
+                        firstEdge.sourcePinName,
+                        replicaInternalNet.getName(),
+                        "post_apply_internal_net_mismatch: short-cone internal source pin is not proven on replica net: "
+                    )
+                );
+                internalNetMapping.put(entry.getKey(), replicaInternalNet.getName());
+                changedNets.add(replicaInternalNet.getName());
+                for (ShortConeEdge edge : edges) {
+                    Cell sinkClone = cloneBySource.get(edge.sinkCellName);
+                    if (sinkClone == null) {
+                        evidenceError = firstEvidenceError(
+                            evidenceError,
+                            "post_apply_internal_net_mismatch: short-cone internal sink clone is unavailable for "
+                                + replicaId
+                                + " "
+                                + edge.sinkCellName
+                        );
+                        continue;
+                    }
+                    try {
+                        ECOTools.connectNet(design, sinkClone, edge.sinkPinName, replicaInternalNet);
+                    } catch (RuntimeException exc) {
+                        evidenceError = firstEvidenceError(
+                            evidenceError,
+                            "post_apply_internal_net_mismatch: short-cone internal sink connect failed for "
+                                + sinkClone.getName()
+                                + "/"
+                                + edge.sinkPinName
+                                + ": "
+                                + exc.getMessage()
+                        );
+                        continue;
+                    }
+                    evidenceError = firstEvidenceError(
+                        evidenceError,
+                        actualPinOnNetError(
+                            design,
+                            sinkClone.getName(),
+                            edge.sinkPinName,
+                            replicaInternalNet.getName(),
+                            "post_apply_internal_net_mismatch: short-cone internal sink pin is not proven on replica net: "
+                        )
+                    );
+                }
+            }
+            Cell rootClone = cloneBySource.get(sourceCell.getName());
+            if (rootClone == null) {
+                evidenceError = firstEvidenceError(
+                    evidenceError,
+                    "post_apply_replica_count_mismatch: short-cone root replica cell is unavailable after clone creation for "
+                        + replicaId
+                );
+                cloneMappingByCopy.put(replicaId, cloneMapping);
+                internalNetMappingByCopy.put(replicaId, internalNetMapping);
+                continue;
+            }
+            Net replicaNet = design.createNet(
+                uniqueNetName(design, rootClone.getName() + "/fanout_net")
             );
-            if (target == null || !target.isUsableFor(design, onlyUseEmptySites)) {
-                return TacticMutationResult.incompleteEvidence(
-                    design,
-                    replicationType,
-                    sourceNet.getName(),
-                    sourceIsBroadControl,
-                    "short-cone replica placement target is unavailable or occupied for "
-                        + coneCell.getName()
-                );
-            }
-            String init = lutInit(coneCell);
-            Map<String, String> sourceMapping = logicalPinMapping(coneCell);
-            if (init == null || init.isEmpty() || sourceMapping.isEmpty()) {
-                return TacticMutationResult.incompleteEvidence(
-                    design,
-                    replicationType,
-                    sourceNet.getName(),
-                    sourceIsBroadControl,
-                    "short-cone LUT property or pin-mapping evidence is unavailable for "
-                        + coneCell.getName()
-                );
-            }
-            String cloneName = coneCell.getName() + "_cone_rep0";
-            if (design.getCell(cloneName) != null) {
-                return TacticMutationResult.incompleteEvidence(
-                    design,
-                    replicationType,
-                    sourceNet.getName(),
-                    sourceIsBroadControl,
-                    "short-cone replica cell already exists before mutation: " + cloneName
-                );
-            }
-            Cell cloneCell;
             try {
-                cloneCell = design.createAndPlaceCell(
-                    coneCell.getParentCell(),
-                    cloneName,
-                    Unisim.valueOf(coneCell.getType()),
-                    target.resolveSite(design),
-                    target.resolveBel(design)
-                );
+                ECOTools.connectNet(design, rootClone, rootOutputPin, replicaNet);
             } catch (RuntimeException exc) {
-                return TacticMutationResult.incompleteEvidence(
-                    design,
-                    replicationType,
-                    sourceNet.getName(),
-                    sourceIsBroadControl,
-                    "short-cone replica creation failed for "
-                        + coneCell.getName()
+                evidenceError = firstEvidenceError(
+                    evidenceError,
+                    "post_apply_replica_q_net_mismatch: short-cone root output connect failed for "
+                        + rootClone.getName()
+                        + "/"
+                        + rootOutputPin
                         + ": "
                         + exc.getMessage()
                 );
             }
-            cloneCell.addProperty("INIT", init);
-            for (Map.Entry<String, String> entry : coneCell.getPinMappingsP2L().entrySet()) {
-                cloneCell.addPinMapping(entry.getKey(), entry.getValue());
-            }
-            Map<String, String> replicaMapping = logicalPinMapping(cloneCell);
-            if (!sourceMapping.equals(replicaMapping)) {
-                evidenceError = firstEvidenceError(
-                    evidenceError,
-                    "short-cone replica physical-to-logical pin mapping does not match source: "
-                        + cloneCell.getName()
-                );
-            }
-            cloneBySource.put(coneCell.getName(), cloneCell);
-            cloneMapping.put(coneCell.getName(), cloneCell.getName());
-            changedCells.add(cloneCell.getName());
-            plannedConeCopyPlacements.add(shortConePlannedPlacement(
-                "replica_0",
-                coneCell.getName(),
-                target
-            ));
-            Map<String, Object> replicaPlacement = shortConeActualPlacement(
-                "replica_0",
-                coneCell.getName(),
-                cloneCell.getName(),
-                target
-            );
-            replicaPlacements.add(replicaPlacement);
-            propertyProofs.add(shortConeCellPropertyProof(
-                coneCell,
-                cloneCell,
-                init,
-                sourceMapping,
-                replicaMapping
-            ));
-        }
-        List<Map<String, Object>> preservedBoundaryPins = new ArrayList<>();
-        List<String> changedNets = new ArrayList<>();
-        changedNets.add(sourceNet.getName());
-        for (Map.Entry<String, String> entry : cone.boundaryInputNetByPin.entrySet()) {
-            String sourcePin = entry.getKey();
-            LogicalPin pin = LogicalPin.from(sourcePin);
-            if (pin == null) {
-                continue;
-            }
-            String netName = entry.getValue();
-            Net boundaryNet = netName == null ? null : design.getNet(netName);
-            if (boundaryNet == null) {
-                evidenceError = firstEvidenceError(
-                    evidenceError,
-                    "short-cone boundary input net is unavailable: " + sourcePin
-                );
-                continue;
-            }
-            String unsafeBoundaryReason = unsafeShortConeBoundaryNetReason(
-                boundaryNet,
-                sourcePin
-            );
-            if (unsafeBoundaryReason != null) {
-                return TacticMutationResult.incompleteEvidence(
+            evidenceError = firstEvidenceError(
+                evidenceError,
+                actualPinOnNetError(
                     design,
-                    replicationType,
-                    sourceNet.getName(),
-                    sourceIsBroadControl,
-                    unsafeBoundaryReason
-                );
+                    rootClone.getName(),
+                    rootOutputPin,
+                    replicaNet.getName(),
+                    "post_apply_replica_q_net_mismatch: short-cone root output pin is not proven on replica net: "
+                )
+            );
+            changedNets.add(replicaNet.getName());
+            replicaRootCells.add(rootClone.getName());
+            replicaRootNets.add(replicaNet.getName());
+            cloneMappingByCopy.put(replicaId, cloneMapping);
+            internalNetMappingByCopy.put(replicaId, internalNetMapping);
+            rootOutputNetByCopy.put(replicaId, replicaNet.getName());
+            rootOutputDriverPinByCopy.put(replicaId, rootClone.getName() + "/" + rootOutputPin);
+            driverByGroup.put(replicaId, rootClone.getName() + "/" + rootOutputPin);
+            if (copyIndex == 0) {
+                firstCloneMapping = new LinkedHashMap<>(cloneMapping);
+                firstInternalNetMapping = new LinkedHashMap<>(internalNetMapping);
             }
-            Cell cloneCell = cloneBySource.get(pin.cellName);
-            if (cloneCell == null) {
+            try {
+                sinkGroupMover.move(design, sinkGroups, replicaId, replicaNet.getName());
+            } catch (RuntimeException exc) {
                 evidenceError = firstEvidenceError(
                     evidenceError,
-                    "short-cone boundary input clone cell is unavailable: " + sourcePin
+                    "post_apply_sink_partition_mismatch: short-cone sink group move failed for "
+                        + replicaId
+                        + ": "
+                        + exc.getMessage()
                 );
-                continue;
-            }
-            ECOTools.connectNet(design, cloneCell, pin.pinName, boundaryNet);
-            changedNets.add(boundaryNet.getName());
-            preservedBoundaryPins.add(boundaryPin(
-                pin.cellName + "/" + pin.pinName,
-                cloneCell.getName() + "/" + pin.pinName,
-                null,
-                boundaryNet.getName()
-            ));
-        }
-        Map<String, String> internalNetMapping = new LinkedHashMap<>();
-        for (Map.Entry<String, List<ShortConeEdge>> entry : cone.edgesByNet().entrySet()) {
-            ShortConeEdge firstEdge = entry.getValue().get(0);
-            Cell sourceClone = cloneBySource.get(firstEdge.sourceCellName);
-            if (sourceClone == null) {
-                evidenceError = firstEvidenceError(
-                    evidenceError,
-                    "short-cone internal source clone is unavailable for net " + entry.getKey()
-                );
-                continue;
-            }
-            Net replicaInternalNet = design.createNet(
-                sourceClone.getName() + "/cone_internal_" + internalNetMapping.size()
-            );
-            ECOTools.connectNet(design, sourceClone, firstEdge.sourcePinName, replicaInternalNet);
-            internalNetMapping.put(entry.getKey(), replicaInternalNet.getName());
-            changedNets.add(replicaInternalNet.getName());
-            for (ShortConeEdge edge : entry.getValue()) {
-                Cell sinkClone = cloneBySource.get(edge.sinkCellName);
-                if (sinkClone == null) {
-                    evidenceError = firstEvidenceError(
-                        evidenceError,
-                        "short-cone internal sink clone is unavailable for "
-                            + edge.sinkCellName
-                    );
-                    continue;
-                }
-                ECOTools.connectNet(design, sinkClone, edge.sinkPinName, replicaInternalNet);
             }
         }
-        Cell rootClone = cloneBySource.get(sourceCell.getName());
-        if (rootClone == null) {
-            return TacticMutationResult.incompleteEvidence(
-                design,
-                replicationType,
-                sourceNet.getName(),
-                sourceIsBroadControl,
-                "short-cone root replica cell is unavailable after clone creation"
-            );
-        }
-        String rootOutputPin = cone.rootOutputPinName.isEmpty() ? "O" : cone.rootOutputPinName;
-        Net replicaNet = design.createNet(rootClone.getName() + "/fanout_net");
-        ECOTools.connectNet(design, rootClone, rootOutputPin, replicaNet);
-        changedNets.add(replicaNet.getName());
-        Map<String, Map<String, String>> cloneMappingByCopy = new LinkedHashMap<>();
-        cloneMappingByCopy.put("replica_0", cloneMapping);
-        Map<String, Map<String, String>> internalNetMappingByCopy = new LinkedHashMap<>();
-        internalNetMappingByCopy.put("replica_0", internalNetMapping);
-        Map<String, String> rootOutputNetByCopy = new LinkedHashMap<>();
-        rootOutputNetByCopy.put("replica_0", replicaNet.getName());
-        Map<String, String> rootOutputDriverPinByCopy = new LinkedHashMap<>();
-        rootOutputDriverPinByCopy.put("replica_0", rootClone.getName() + "/" + rootOutputPin);
 
-        sinkGroupMover.move(design, sinkGroups, "replica_0", replicaNet.getName());
-        Map<String, String> driverByGroup = new LinkedHashMap<>();
-        driverByGroup.put("original", driverPin);
-        driverByGroup.put("replica_0", rootClone.getName() + "/" + rootOutputPin);
         PostMutationEvidence evidence = postMutationEvidenceForDrivers(
             design,
             recoveredOriginalSinks,
@@ -335,15 +509,28 @@ public final class ShortConeReplication {
             clusterPolicy,
             evidenceError
         );
+        evidenceError = firstEvidenceError(
+            evidence.evidenceError,
+            plannedSinkPartitionMismatch(sinkGroups, evidence.sinkPartition)
+        );
+        if (evidenceError != null && evidence.evidenceError == null) {
+            evidence = postMutationEvidenceForDrivers(
+                design,
+                recoveredOriginalSinks,
+                driverByGroup,
+                clusterPolicy,
+                evidenceError
+            );
+        }
         Map<String, Object> proof = Map.of(
             "short_cone_clone",
             shortConeCloneProof(
                 cone,
                 selectedReplicaCount,
                 plannedConeCopyPlacements,
-                cloneMapping,
+                firstCloneMapping,
                 cloneMappingByCopy,
-                internalNetMapping,
+                firstInternalNetMapping,
                 internalNetMappingByCopy,
                 rootOutputNetByCopy,
                 rootOutputDriverPinByCopy,
@@ -371,8 +558,8 @@ public final class ShortConeReplication {
             sourcePhysicalDriverPin(sourceNet),
             sourceIsBroadControl,
             changedCells,
-            List.of(rootClone.getName()),
-            List.of(replicaNet.getName()),
+            replicaRootCells,
+            replicaRootNets,
             uniqueStrings(changedNets),
             evidence.originalSinks,
             evidence.sinkPartition,
@@ -436,6 +623,156 @@ public final class ShortConeReplication {
             && !new java.util.LinkedHashSet<>(declaredConeCells)
                 .equals(new java.util.LinkedHashSet<>(cone.cellNames()))) {
             return "short-cone discovered cone_cells do not match plan";
+        }
+        return null;
+    }
+
+    private static String shortConePlacementPreconditionError(
+        Design design,
+        ShortConeModel cone,
+        int selectedReplicaCount,
+        List<PlacementTarget> placementTargets,
+        PlacementTargetResolver placementResolver,
+        boolean onlyUseEmptySites
+    ) {
+        Set<String> usedPlacements = new LinkedHashSet<>();
+        for (int copyIndex = 0; copyIndex < selectedReplicaCount; copyIndex++) {
+            String replicaId = "replica_" + copyIndex;
+            for (Cell coneCell : cone.topologicalCells()) {
+                PlacementTarget target = placementTargetForCopyCell(
+                    placementTargets,
+                    placementResolver,
+                    replicaId,
+                    coneCell.getName(),
+                    cone.topologicalIndex(coneCell.getName()),
+                    copyIndex,
+                    cone.cellCount()
+                );
+                if (target == null) {
+                    return "short-cone replica placement target is missing for "
+                        + replicaId
+                        + " "
+                        + coneCell.getName();
+                }
+                if (!target.isUsableFor(design, onlyUseEmptySites)) {
+                    return "short-cone replica placement target is unavailable or occupied for "
+                        + replicaId
+                        + " "
+                        + coneCell.getName();
+                }
+                if (!usedPlacements.add(target.placementKey())) {
+                    return "short-cone replica placement target reuses site/BEL: "
+                        + target.placementKey();
+                }
+            }
+        }
+        return null;
+    }
+
+    private static PlacementTarget placementTargetForCopyCell(
+        List<PlacementTarget> placementTargets,
+        PlacementTargetResolver placementResolver,
+        String replicaId,
+        String sourceCellName,
+        int topologicalIndex,
+        int copyIndex,
+        int coneCellCount
+    ) {
+        for (PlacementTarget target : placementTargets) {
+            if (
+                replicaId.equals(target.replicaId)
+                    && (target.coneCopyId.isEmpty() || replicaId.equals(target.coneCopyId))
+                    && sourceCellName.equals(target.sourceCell)
+            ) {
+                return target;
+            }
+        }
+        for (PlacementTarget target : placementTargets) {
+            if (
+                replicaId.equals(target.coneCopyId)
+                    && sourceCellName.equals(target.sourceCell)
+            ) {
+                return target;
+            }
+        }
+        int fallbackIndex = copyIndex * coneCellCount + topologicalIndex;
+        if (fallbackIndex >= 0 && fallbackIndex < placementTargets.size()) {
+            PlacementTarget target = placementTargets.get(fallbackIndex);
+            if (
+                (target.sourceCell.isEmpty() || sourceCellName.equals(target.sourceCell))
+                    && (target.replicaId.isEmpty() || replicaId.equals(target.replicaId))
+                    && (target.coneCopyId.isEmpty() || replicaId.equals(target.coneCopyId))
+            ) {
+                return target;
+            }
+        }
+        if (copyIndex == 0 && placementResolver != null) {
+            return placementResolver.resolve(sourceCellName, topologicalIndex);
+        }
+        return null;
+    }
+
+    private static String uniqueCellName(Design design, String baseName) {
+        String candidate = baseName;
+        int suffix = 0;
+        while (design.getCell(candidate) != null) {
+            suffix++;
+            candidate = baseName + "_" + suffix;
+        }
+        return candidate;
+    }
+
+    private static String uniqueNetName(Design design, String baseName) {
+        String candidate = baseName;
+        int suffix = 0;
+        while (design.getNet(candidate) != null) {
+            suffix++;
+            candidate = baseName + "_" + suffix;
+        }
+        return candidate;
+    }
+
+    private static String actualPinOnNetError(
+        Design design,
+        String cellName,
+        String pinName,
+        String expectedNetName,
+        String messagePrefix
+    ) {
+        String actualNetName = connectedNetNameStrict(design, cellName, pinName);
+        if (expectedNetName.equals(actualNetName)) {
+            return null;
+        }
+        return messagePrefix
+            + cellName
+            + "/"
+            + pinName
+            + " expected="
+            + expectedNetName
+            + " actual="
+            + (actualNetName == null ? "" : actualNetName);
+    }
+
+    private static String plannedSinkPartitionMismatch(
+        List<SinkGroup> plannedGroups,
+        List<Map<String, Object>> actualPartition
+    ) {
+        Map<String, Set<String>> actualByGroup = new LinkedHashMap<>();
+        for (Map<String, Object> item : actualPartition) {
+            Object groupId = item.get("group_id");
+            Object pins = item.get("sink_logical_pins");
+            if (groupId instanceof String id && pins instanceof List<?> pinList) {
+                actualByGroup.put(id, new LinkedHashSet<>(stringList(pinList)));
+            }
+        }
+        for (SinkGroup planned : plannedGroups) {
+            Set<String> actual = actualByGroup.get(planned.groupId);
+            Set<String> expected = new LinkedHashSet<>(planned.sinkPins);
+            if (actual == null || !actual.equals(expected)) {
+                return "post_apply_sink_partition_mismatch: short-cone actual sink group "
+                    + planned.groupId
+                    + " does not match planned sink ownership";
+            }
         }
         return null;
     }

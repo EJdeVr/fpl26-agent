@@ -1221,6 +1221,87 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn('"boundary_input_nets"', proof_source)
         self.assertIn('"clone_mapping"', proof_source)
 
+    def test_short_cone_apply_supports_controlled_multi_copy_clone(self) -> None:
+        short_cone_source = java_source("edit", "shortcone", "ShortConeReplication.java")
+        apply_source = function_body(
+            short_cone_source,
+            "public static TacticMutationResult applyShortConeReplication",
+        )
+
+        self.assertNotIn("apply supports one selected cone replica", apply_source)
+        self.assertIn("if (selectedReplicaCount <= 0)", apply_source)
+        self.assertIn("selectedReplicaCount * cone.cellCount()", apply_source)
+        self.assertIn("for (int copyIndex = 0; copyIndex < selectedReplicaCount; copyIndex++)", apply_source)
+        self.assertIn('String replicaId = "replica_" + copyIndex', apply_source)
+        self.assertIn("placementTargetForCopyCell", apply_source)
+        self.assertIn("uniqueCellName", apply_source)
+        self.assertIn("uniqueNetName", apply_source)
+        self.assertIn("cloneMappingByCopy.put(replicaId, cloneMapping)", apply_source)
+        self.assertIn("internalNetMappingByCopy.put(replicaId, internalNetMapping)", apply_source)
+        self.assertIn("rootOutputNetByCopy.put(replicaId, replicaNet.getName())", apply_source)
+        self.assertIn("rootOutputDriverPinByCopy.put(replicaId", apply_source)
+        self.assertIn("sinkGroupMover.move(design, sinkGroups, replicaId", apply_source)
+        self.assertIn("replicaRootCells", apply_source)
+        self.assertIn("replicaRootNets", apply_source)
+
+    def test_short_cone_apply_post_proof_catches_boundary_internal_and_sink_mismatch(self) -> None:
+        short_cone_source = java_source("edit", "shortcone", "ShortConeReplication.java")
+        evidence_source = java_source("edit", "PostMutationEvidence.java")
+        contracts_source = java_source("edit", "ReplicationContracts.java")
+        apply_source = function_body(
+            short_cone_source,
+            "public static TacticMutationResult applyShortConeReplication",
+        )
+
+        self.assertIn("pinNetEvidence", apply_source)
+        self.assertIn("sourcePinNet.sameNet(replicaPinNet)", apply_source)
+        self.assertIn("post_apply_boundary_net_mismatch", apply_source)
+        self.assertIn("actualPinOnNetError", apply_source)
+        self.assertIn("post_apply_internal_net_mismatch", apply_source)
+        self.assertIn("plannedSinkPartitionMismatch", apply_source)
+        self.assertIn("post_apply_sink_partition_mismatch", apply_source)
+        self.assertIn("postMutationEvidenceForDrivers", apply_source)
+        self.assertIn("post_apply_sink_partition_mismatch", evidence_source)
+        self.assertIn('"post_apply_internal_net_mismatch"', contracts_source)
+        self.assertIn('"post_apply_short_cone_placement_mismatch"', contracts_source)
+
+    def test_short_cone_generated_certificate_uses_rich_post_apply_shape(self) -> None:
+        short_cone_source = java_source("edit", "shortcone", "ShortConeReplication.java")
+        cluster_source = java_source("edit", "ClusteredReplicationService.java")
+        proof_source = function_body(
+            short_cone_source,
+            "public static Map<String, Object> shortConeCloneProof",
+        )
+        apply_source = function_body(
+            short_cone_source,
+            "public static TacticMutationResult applyShortConeReplication",
+        )
+        certificate_source = function_body(
+            cluster_source,
+            "private static Map<String, Object> replicationCertificate",
+        )
+        repair_scope_source = function_body(
+            cluster_source,
+            "private Map<String, Object> repairScope",
+        )
+
+        for field in (
+            '"planned_cone_copy_placements"',
+            '"actual_cone_copy_clone_mapping"',
+            '"internal_net_mapping_by_copy"',
+            '"root_output_net_by_copy"',
+            '"root_output_driver_pin_by_copy"',
+            '"grouped_sink_proofs"',
+            '"changed_objects"',
+            '"topology_score_components"',
+        ):
+            self.assertIn(field, proof_source)
+        self.assertIn("changedObjects(changedCells, uniqueStrings(changedNets)", apply_source)
+        self.assertIn("replicaRootCells", apply_source)
+        self.assertIn("replicaRootNets", apply_source)
+        self.assertIn('certificate.put("variant_proof", variantProof)', certificate_source)
+        self.assertIn("replicationType.equals(SHORT_CONE_REPLICATION) ? changedCells : replicaCells", repair_scope_source)
+
     def test_short_cone_discovery_uses_logical_net_index_hot_lookup(self) -> None:
         builder_source = java_source("edit", "shortcone", "ShortConeBuilder.java")
         index_source = java_source("edit", "LogicalNetIndex.java")
