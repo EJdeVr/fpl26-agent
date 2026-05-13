@@ -69,6 +69,7 @@ public final class SinkRecovery {
         Map<String, String> physicalSitePins = new LinkedHashMap<>();
         Map<String, SinkSiteEvidence> sinkSiteEvidence = new LinkedHashMap<>();
         List<Map<String, Object>> groupedSinkProofs = new ArrayList<>();
+        List<Map<String, Object>> atomicSinkGroups = new ArrayList<>();
         for (SitePinInst sinkPin : sinkPins) {
             if (sinkPin == null || sinkPin.getSiteInst() == null) {
                 return RecoveredSinkSet.error(
@@ -102,6 +103,9 @@ public final class SinkRecovery {
             if (!recovery.groupedSinkProof.isEmpty()) {
                 groupedSinkProofs.add(recovery.groupedSinkProof);
             }
+            if (matches.size() > 1) {
+                atomicSinkGroups.add(atomicSinkGroupProof(sourceNetName, sinkPin, matches));
+            }
             for (String logicalPin : matches) {
                 logicalPins.add(logicalPin);
                 physicalSitePins.put(logicalPin, sinkPin.getName());
@@ -117,7 +121,8 @@ public final class SinkRecovery {
             logicalPins,
             physicalSitePins,
             sinkSiteEvidence,
-            groupedSinkProofs
+            groupedSinkProofs,
+            atomicSinkGroups
         );
     }
 
@@ -283,6 +288,30 @@ public final class SinkRecovery {
         proof.put(
             "acceptance_rule",
             "all surviving logical pins have strict site-wire plus source-net proof on the same physical site pin"
+        );
+        return proof;
+    }
+
+    public static Map<String, Object> atomicSinkGroupProof(
+        String sourceNetName,
+        SitePinInst sinkPin,
+        List<String> logicalPins
+    ) {
+        Map<String, Object> proof = new LinkedHashMap<>();
+        String siteName = sinkPin == null ? "" : sinkPin.getSiteInstName();
+        String physicalSitePin = sinkPin == null ? "" : sinkPin.getName();
+        String siteWire = safeSiteWireName(sinkPin);
+        String atomicGroupId = siteName + "/" + physicalSitePin;
+        proof.put("proof_kind", "shared_site_wire_atomic_sink_group");
+        proof.put("atomic_group_id", atomicGroupId);
+        proof.put("site_inst", siteName);
+        proof.put("physical_site_pin", physicalSitePin);
+        proof.put("site_wire", siteWire);
+        proof.put("source_net", sourceNetName);
+        proof.put("logical_pins", uniqueStrings(logicalPins));
+        proof.put(
+            "acceptance_rule",
+            "all logical pins behind the same recovered physical site pin must move as one atomic unit"
         );
         return proof;
     }

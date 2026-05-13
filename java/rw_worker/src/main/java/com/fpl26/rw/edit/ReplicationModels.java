@@ -628,6 +628,8 @@ public final class ReplicationModels {
         public final String evidenceError;
         public final Map<String, Object> sinkRecoveryAmbiguity;
         public final List<Map<String, Object>> groupedSinkProofs;
+        public final List<Map<String, Object>> atomicSinkGroups;
+        public final Map<String, String> atomicSinkGroupByPin;
 
         private RecoveredSinkSet(
             List<String> logicalPins,
@@ -635,7 +637,8 @@ public final class ReplicationModels {
             Map<String, SinkSiteEvidence> sinkSiteEvidence,
             String evidenceError,
             Map<String, Object> sinkRecoveryAmbiguity,
-            List<Map<String, Object>> groupedSinkProofs
+            List<Map<String, Object>> groupedSinkProofs,
+            List<Map<String, Object>> atomicSinkGroups
         ) {
             this.logicalPins = logicalPins;
             this.physicalSitePins = physicalSitePins;
@@ -643,6 +646,8 @@ public final class ReplicationModels {
             this.evidenceError = evidenceError;
             this.sinkRecoveryAmbiguity = new LinkedHashMap<>(sinkRecoveryAmbiguity);
             this.groupedSinkProofs = copyMapList(groupedSinkProofs);
+            this.atomicSinkGroups = copyMapList(atomicSinkGroups);
+            this.atomicSinkGroupByPin = atomicSinkGroupByPin(this.atomicSinkGroups);
         }
 
         public static RecoveredSinkSet ok(
@@ -659,13 +664,24 @@ public final class ReplicationModels {
             Map<String, SinkSiteEvidence> sinkSiteEvidence,
             List<Map<String, Object>> groupedSinkProofs
         ) {
+            return ok(logicalPins, physicalSitePins, sinkSiteEvidence, groupedSinkProofs, List.of());
+        }
+
+        public static RecoveredSinkSet ok(
+            List<String> logicalPins,
+            Map<String, String> physicalSitePins,
+            Map<String, SinkSiteEvidence> sinkSiteEvidence,
+            List<Map<String, Object>> groupedSinkProofs,
+            List<Map<String, Object>> atomicSinkGroups
+        ) {
             return new RecoveredSinkSet(
                 List.copyOf(logicalPins),
                 new LinkedHashMap<>(physicalSitePins),
                 new LinkedHashMap<>(sinkSiteEvidence),
                 null,
                 Map.of(),
-                groupedSinkProofs
+                groupedSinkProofs,
+                atomicSinkGroups
             );
         }
 
@@ -683,6 +699,7 @@ public final class ReplicationModels {
                 Map.of(),
                 message,
                 sinkRecoveryAmbiguity,
+                List.of(),
                 List.of()
             );
         }
@@ -698,6 +715,25 @@ public final class ReplicationModels {
                 }
             }
             return null;
+        }
+
+        private static Map<String, String> atomicSinkGroupByPin(
+            List<Map<String, Object>> atomicSinkGroups
+        ) {
+            Map<String, String> byPin = new LinkedHashMap<>();
+            for (Map<String, Object> group : atomicSinkGroups) {
+                Object groupId = group.get("atomic_group_id");
+                Object pins = group.get("logical_pins");
+                if (!(groupId instanceof String id) || !(pins instanceof List<?> pinList)) {
+                    continue;
+                }
+                for (Object pin : pinList) {
+                    if (pin instanceof String logicalPin) {
+                        byPin.put(logicalPin, id);
+                    }
+                }
+            }
+            return byPin;
         }
     }
 

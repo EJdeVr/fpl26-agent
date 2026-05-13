@@ -655,6 +655,37 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("actionParams.onlyUseEmptySites", planner_source)
         self.assertIn("targets.stream().map(PlacementTarget::toMap)", planner_source)
 
+    def test_shared_site_wire_sink_groups_are_atomic_and_moved_in_batch(self) -> None:
+        recovery_source = java_source("edit", "SinkRecovery.java")
+        model_source = java_source("edit", "ReplicationModels.java")
+        partition_source = java_source("edit", "SinkPartitioning.java")
+        cluster_source = java_source("edit", "ClusteredReplicationService.java")
+        contracts_source = java_source("edit", "ReplicationContracts.java")
+        move_source = function_body(cluster_source, "private static void moveSinkGroupToNet")
+
+        self.assertIn("atomicSinkGroupProof", recovery_source)
+        self.assertIn('"shared_site_wire_atomic_sink_group"', recovery_source)
+        self.assertIn('"all logical pins behind the same recovered physical site pin must move as one atomic unit"', recovery_source)
+        self.assertIn("atomicSinkGroups", model_source)
+        self.assertIn("atomicSinkGroupByPin", model_source)
+        self.assertIn("atomicSinkGroups.add(atomicSinkGroupProof", recovery_source)
+        self.assertIn("groupedSinkProofs,\n            atomicSinkGroups", recovery_source)
+
+        self.assertIn("atomicPartitionError", partition_source)
+        self.assertIn("pre_apply_shared_site_wire_partition_split", partition_source)
+        self.assertIn("candidate.atomicPartitionError() != null", partition_source)
+        self.assertIn('"atomic_sink_groups"', cluster_source)
+
+        self.assertIn("List<String> logicalPinsToMove", move_source)
+        self.assertIn("ECOTools.disconnectNetPath(design, logicalPinsToMove, deferredRemovals)", move_source)
+        self.assertIn("ECOTools.connectNet(", move_source)
+        self.assertIn("String.join(\" \", logicalPinsToMove)", move_source)
+        self.assertNotIn("ECOTools.disconnectNetPath(design, List.of(logicalPin))", move_source)
+
+        self.assertIn("pre_apply_shared_site_wire_partition_split", contracts_source)
+        self.assertIn("pre_apply_sink_site_route_unmovable", contracts_source)
+        self.assertIn("pre_apply_shared_site_wire_route_unproven", contracts_source)
+
     def test_lut_replication_uses_ranked_candidate_search(self) -> None:
         planner_source = java_source("edit", "ClusteredReplicationService.java")
         lut_planner_source = java_source("edit", "lut", "LutCellReplicationPlanner.java")

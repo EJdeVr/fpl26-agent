@@ -248,6 +248,23 @@ public final class FfDriverFanoutReplication {
             Math.max(1, actionParams.maxSinkGroups),
             sourceCell
         );
+        if (ffPartitions.isEmpty()) {
+            diagnostics.reject(
+                "pre_apply_shared_site_wire_partition_split",
+                "all FF-driver sink partitions split a recovered atomic site-wire sink group",
+                evidence,
+                sourceNet,
+                sourceCell,
+                recovered,
+                Map.of(
+                    "atomic_sink_groups",
+                    recovered.atomicSinkGroups,
+                    "atomic_sink_group_count",
+                    recovered.atomicSinkGroups.size()
+                )
+            );
+            return true;
+        }
         boolean largeFanout =
             recovered.logicalPins.size() > actionParams.maxCandidateSinks;
         if (largeFanout) {

@@ -25,6 +25,7 @@ public final class SinkPartitioning {
         public final List<String> replicaGroupPins;
         public final List<List<String>> replicaGroupPinSets;
         public final Map<String, SinkSiteEvidence> sinkSiteEvidence;
+        public final List<Map<String, Object>> atomicSinkGroups;
         public final String criticalSinkPin;
         public final String clusterPolicy;
 
@@ -33,6 +34,7 @@ public final class SinkPartitioning {
             List<String> originalGroupPins,
             List<List<String>> replicaGroupPinSets,
             Map<String, SinkSiteEvidence> sinkSiteEvidence,
+            List<Map<String, Object>> atomicSinkGroups,
             String criticalSinkPin,
             String clusterPolicy
         ) {
@@ -41,6 +43,7 @@ public final class SinkPartitioning {
             this.replicaGroupPinSets = copyReplicaGroupPinSets(replicaGroupPinSets);
             this.replicaGroupPins = flattenReplicaGroupPinSets(this.replicaGroupPinSets);
             this.sinkSiteEvidence = new LinkedHashMap<>(sinkSiteEvidence);
+            this.atomicSinkGroups = copyMapList(atomicSinkGroups);
             this.criticalSinkPin = criticalSinkPin;
             this.clusterPolicy = clusterPolicy;
         }
@@ -89,6 +92,7 @@ public final class SinkPartitioning {
                 original,
                 List.of(replica),
                 recovered.sinkSiteEvidence,
+                recovered.atomicSinkGroups,
                 selected,
                 clusterPolicy
             );
@@ -197,6 +201,7 @@ public final class SinkPartitioning {
                         original,
                         List.of(replica),
                         recovered.sinkSiteEvidence,
+                        recovered.atomicSinkGroups,
                         selected,
                         clusterPolicy
                     ),
@@ -311,6 +316,7 @@ public final class SinkPartitioning {
                     original,
                     replicaGroups,
                     recovered.sinkSiteEvidence,
+                    recovered.atomicSinkGroups,
                     selected,
                     clusterPolicy
                 ));
@@ -387,6 +393,9 @@ public final class SinkPartitioning {
             if (candidate == null || candidates.size() >= maxPartitions) {
                 return;
             }
+            if (candidate.atomicPartitionError() != null) {
+                return;
+            }
             String candidateKey = candidate.partitionKey();
             for (SinkPartitionPlan existing : candidates) {
                 if (existing.partitionKey().equals(candidateKey)) {
@@ -438,6 +447,7 @@ public final class SinkPartitioning {
                 original,
                 List.of(group),
                 sinkSiteEvidence,
+                atomicSinkGroups,
                 criticalSinkPin,
                 clusterPolicy
             );
@@ -471,6 +481,41 @@ public final class SinkPartitioning {
                 : 0;
         }
 
+        public String atomicPartitionError() {
+            if (atomicSinkGroups.isEmpty()) {
+                return null;
+            }
+            Map<String, String> destinationByPin = new LinkedHashMap<>();
+            for (String pin : originalGroupPins) {
+                destinationByPin.put(pin, "original");
+            }
+            for (int index = 0; index < replicaGroupPinSets.size(); index++) {
+                for (String pin : replicaGroupPinSets.get(index)) {
+                    destinationByPin.put(pin, "replica_" + index);
+                }
+            }
+            for (Map<String, Object> atomicGroup : atomicSinkGroups) {
+                List<String> pins = logicalPinsFromAtomicGroup(atomicGroup);
+                if (pins.size() < 2) {
+                    continue;
+                }
+                Set<String> destinations = new LinkedHashSet<>();
+                for (String pin : pins) {
+                    String destination = destinationByPin.get(pin);
+                    if (destination != null) {
+                        destinations.add(destination);
+                    }
+                }
+                if (destinations.size() > 1) {
+                    return "pre_apply_shared_site_wire_partition_split: atomic sink group "
+                        + atomicGroup.getOrDefault("atomic_group_id", "")
+                        + " spans destinations "
+                        + destinations;
+                }
+            }
+            return null;
+        }
+
         private static List<List<String>> copyReplicaGroupPinSets(
             List<List<String>> groups
         ) {
@@ -495,6 +540,33 @@ public final class SinkPartitioning {
                 pins.addAll(group);
             }
             return uniqueStrings(pins);
+        }
+
+        private static List<Map<String, Object>> copyMapList(
+            List<Map<String, Object>> maps
+        ) {
+            List<Map<String, Object>> copy = new ArrayList<>();
+            if (maps == null) {
+                return copy;
+            }
+            for (Map<String, Object> map : maps) {
+                copy.add(new LinkedHashMap<>(map));
+            }
+            return copy;
+        }
+
+        private static List<String> logicalPinsFromAtomicGroup(Map<String, Object> group) {
+            Object pins = group.get("logical_pins");
+            if (!(pins instanceof List<?> pinList)) {
+                return List.of();
+            }
+            List<String> logicalPins = new ArrayList<>();
+            for (Object pin : pinList) {
+                if (pin instanceof String logicalPin) {
+                    logicalPins.add(logicalPin);
+                }
+            }
+            return uniqueStrings(logicalPins);
         }
 
         private Map<String, Object> sinkCluster(String groupId, List<String> pins) {

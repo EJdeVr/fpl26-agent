@@ -1235,7 +1235,21 @@ public final class ClusteredReplicationService {
                         sourceCell
                     );
                     if (lutPartitions.isEmpty()) {
-                        lutPartitions = List.of(partition);
+                        diagnostics.reject(
+                            "pre_apply_shared_site_wire_partition_split",
+                            "all LUT sink partitions split a recovered atomic site-wire sink group",
+                            evidence,
+                            sourceNet,
+                            sourceCell,
+                            recovered,
+                            Map.of(
+                                "atomic_sink_groups",
+                                recovered.atomicSinkGroups,
+                                "atomic_sink_group_count",
+                                recovered.atomicSinkGroups.size()
+                            )
+                        );
+                        continue;
                     }
                     for (SinkPartitionPlan lutPartition : lutPartitions) {
                         diagnostics.recordLutSinkPartitionEvaluated();
@@ -1517,6 +1531,7 @@ public final class ClusteredReplicationService {
         Map<String, Object> partitionEvidence = new LinkedHashMap<>();
         partitionEvidence.put("original_sink_pins", partition.originalSinkPins);
         partitionEvidence.put("sink_partition", partition.sinkPartitionMap());
+        partitionEvidence.put("atomic_sink_groups", partition.atomicSinkGroups);
 
         Map<String, Object> plan = new LinkedHashMap<>();
         plan.put("schema_version", 1);
@@ -1943,6 +1958,7 @@ public final class ClusteredReplicationService {
             if (!group.groupId.equals(groupId)) {
                 continue;
             }
+            List<String> logicalPinsToMove = new ArrayList<>();
             for (String logicalPin : group.sinkPins) {
                 LogicalPin sinkPin = LogicalPin.from(logicalPin);
                 if (sinkPin == null) {
@@ -1952,9 +1968,18 @@ public final class ClusteredReplicationService {
                 if (sinkCell == null) {
                     throw new IllegalArgumentException("sink cell not found: " + sinkPin.cellName);
                 }
-                ECOTools.disconnectNetPath(design, List.of(logicalPin));
-                ECOTools.connectNet(design, sinkCell, sinkPin.pinName, targetNet);
+                logicalPinsToMove.add(logicalPin);
             }
+            if (logicalPinsToMove.isEmpty()) {
+                continue;
+            }
+            Map<Net, Set<SitePinInst>> deferredRemovals = new LinkedHashMap<>();
+            ECOTools.disconnectNetPath(design, logicalPinsToMove, deferredRemovals);
+            ECOTools.connectNet(
+                design,
+                List.of(targetNet.getName() + " " + String.join(" ", logicalPinsToMove)),
+                deferredRemovals
+            );
         }
     }
 
@@ -3110,6 +3135,10 @@ public final class ClusteredReplicationService {
             summary.put("grouped_sink_proof_count", recovered.groupedSinkProofs.size());
             if (!recovered.groupedSinkProofs.isEmpty()) {
                 summary.put("grouped_sink_proofs", sampleMaps(recovered.groupedSinkProofs, 4));
+            }
+            summary.put("atomic_sink_group_count", recovered.atomicSinkGroups.size());
+            if (!recovered.atomicSinkGroups.isEmpty()) {
+                summary.put("atomic_sink_groups", sampleMaps(recovered.atomicSinkGroups, 4));
             }
         }
 
