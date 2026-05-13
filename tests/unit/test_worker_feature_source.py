@@ -1169,6 +1169,80 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("for (Site candidateSite : design.getDevice().getAllSites())", index_source)
         self.assertIn("findCompatiblePlacementTargetsByRegion", placement_source)
 
+    def test_lut_candidate_topology_budget_bounds_partition_alternatives(self) -> None:
+        placement_source = java_source("edit", "PlacementSearch.java")
+        cluster_source = java_source("edit", "ClusteredReplicationService.java")
+        planner_source = function_body(
+            cluster_source,
+            "private static String planClusteredReplicationCandidate",
+        )
+        budget_source = function_body(
+            cluster_source,
+            "private static int lutPlacementAlternativesPerPartition",
+        )
+        lut_alternatives_source = placement_source[
+            placement_source.index("LutPlacementTargetIndex placementIndex,\n        int maxAlternatives") :
+            placement_source.index(
+                "public static List<List<PlacementTarget>> findConePlacementTargetAlternativesNearSinkCluster"
+            )
+        ]
+        ff_alternatives_source = placement_source[
+            placement_source.index("public static List<List<PlacementTarget>> findFlipFlopPlacementTargetAlternatives") :
+            placement_source.index("public static PlacementTarget findCompatiblePlacementTargetByRegion")
+        ]
+
+        self.assertIn(
+            "int remainingLutCandidateTopologyBudget = Math.max(1, actionParams.maxCandidateObjects)",
+            planner_source,
+        )
+        self.assertIn(
+            "lutPlacementAlternativesPerPartition(\n"
+            "                            actionParams,\n"
+            "                            lutPartitions.size(),\n"
+            "                            lutReplicaLimit",
+            planner_source,
+        )
+        self.assertIn("Math.ceil(actionParams.maxCandidateObjects / (double) partitions)", budget_source)
+        self.assertIn("Math.min(defaultAlternatives, budgetedAlternatives)", budget_source)
+        self.assertIn("Math.min(\n                            maxLutAlternativesPerPartition,\n                            remainingLutCandidateTopologyBudget", planner_source)
+        self.assertIn("maxLutAlternativesForPartition", planner_source)
+        self.assertIn("remainingLutCandidateTopologyBudget--", planner_source)
+        self.assertLess(
+            planner_source.index("diagnostics.recordLutCandidateEvaluated()"),
+            planner_source.index("remainingLutCandidateTopologyBudget--"),
+        )
+        self.assertLess(
+            planner_source.index("remainingLutCandidateTopologyBudget--"),
+            planner_source.index("LutCandidateScore score = scoreLutReplicationCandidate"),
+        )
+        self.assertIn(
+            "for (int option = 0; option < maxAlternatives && alternatives.size() < maxAlternatives; option++)",
+            lut_alternatives_source,
+        )
+        self.assertNotIn("alternatives.size() < maxAlternatives", ff_alternatives_source)
+
+    def test_lut_budget_exhaustion_is_planner_evidence_not_rejection(self) -> None:
+        cluster_source = java_source("edit", "ClusteredReplicationService.java")
+        planner_source = function_body(
+            cluster_source,
+            "private static String planClusteredReplicationCandidate",
+        )
+        budget_record_source = function_body(
+            cluster_source,
+            "private void recordLutCandidateTopologyBudgetCapped",
+        )
+
+        self.assertIn("recordLutCandidateTopologyBudgetCapped", planner_source)
+        self.assertIn('"lut_candidate_topology_budget_exhausted"', planner_source)
+        self.assertIn('"lut_candidate_topology_remaining_budget_capped"', planner_source)
+        self.assertIn('"lut_placement_alternatives_per_partition_capped"', planner_source)
+        self.assertIn('evidence.put("planner_evidence_kind", "budget_pruning")', budget_record_source)
+        self.assertIn('evidence.put("planner_budget_reason", reason)', budget_record_source)
+        self.assertIn("recordPlannerDecision(reason)", budget_record_source)
+        self.assertNotIn("rejectedCounts.put", budget_record_source)
+        self.assertNotIn("recordLutRejection", budget_record_source)
+        self.assertNotIn("rejectedCandidateSummaries", budget_record_source)
+
     def test_lut_placement_index_ordering_and_legality_are_deterministic(self) -> None:
         placement_source = java_source("edit", "PlacementSearch.java")
         index_source = class_body(placement_source, "public static final class LutPlacementTargetIndex")
@@ -1219,6 +1293,13 @@ class WorkerFeatureSourceTests(unittest.TestCase):
             '"indexed_by_region"',
             '"lut_placement_index_build_calls"',
             '"lut_placement_alternative_search_calls"',
+            '"lut_partition_count"',
+            '"lut_max_candidate_objects"',
+            '"lut_max_placement_alternatives_per_partition"',
+            '"lut_candidate_topology_budget"',
+            '"lut_candidate_topologies_evaluated"',
+            '"lut_candidate_topologies_budget_capped"',
+            '"lut_candidate_budget_evidence"',
         ):
             self.assertIn(field, lut_summary_source)
         self.assertIn('rankedPlannerMetadata.put("lut_search_summary", summary)', to_plan_source)

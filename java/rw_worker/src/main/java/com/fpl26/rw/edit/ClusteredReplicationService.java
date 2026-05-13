@@ -1007,6 +1007,7 @@ public final class ClusteredReplicationService {
         List<ShortConeReplicationPlanCandidate> shortConeCandidates = new ArrayList<>();
         List<Map<String, Object>> shortConeRejectedCandidateSummaries = new ArrayList<>();
         LogicalNetIndex logicalNetIndex = LogicalNetIndex.build(design);
+        int remainingLutCandidateTopologyBudget = Math.max(1, actionParams.maxCandidateObjects);
         String firstNonFfPlan = "";
         for (String pathJson : criticalPathObjects) {
             for (CriticalNetEvidence evidence : CriticalNetEvidence.fromPathJson(pathJson)) {
@@ -1655,6 +1656,18 @@ public final class ClusteredReplicationService {
                         );
                         continue;
                     }
+                    int maxLutAlternativesPerPartition =
+                        lutPlacementAlternativesPerPartition(
+                            actionParams,
+                            lutPartitions.size(),
+                            lutReplicaLimit
+                        );
+                    diagnostics.recordLutCandidateBudget(
+                        lutPartitions.size(),
+                        actionParams.maxCandidateObjects,
+                        maxLutAlternativesPerPartition,
+                        Math.max(1, actionParams.maxCandidateObjects)
+                    );
                     long lutPlacementIndexStarted = System.nanoTime();
                     LutPlacementTargetIndex lutPlacementIndex =
                         LutPlacementTargetIndex.forSource(
@@ -1668,7 +1681,35 @@ public final class ClusteredReplicationService {
                         lutPlacementIndex.regionCount()
                     );
                     for (SinkPartitionPlan lutPartition : lutPartitions) {
+                        if (remainingLutCandidateTopologyBudget <= 0) {
+                            diagnostics.recordLutCandidateTopologyBudgetCapped(
+                                lutPartition,
+                                0,
+                                maxLutAlternativesPerPartition,
+                                "lut_candidate_topology_budget_exhausted"
+                            );
+                            continue;
+                        }
                         diagnostics.recordLutSinkPartitionEvaluated();
+                        int maxLutAlternativesForPartition = Math.min(
+                            maxLutAlternativesPerPartition,
+                            remainingLutCandidateTopologyBudget
+                        );
+                        if (maxLutAlternativesForPartition < maxLutAlternativesPerPartition) {
+                            diagnostics.recordLutCandidateTopologyBudgetCapped(
+                                lutPartition,
+                                maxLutAlternativesForPartition,
+                                maxLutAlternativesPerPartition,
+                                "lut_candidate_topology_remaining_budget_capped"
+                            );
+                        } else if (maxLutAlternativesForPartition < lutReplicaLimit) {
+                            diagnostics.recordLutCandidateTopologyBudgetCapped(
+                                lutPartition,
+                                maxLutAlternativesForPartition,
+                                lutReplicaLimit,
+                                "lut_placement_alternatives_per_partition_capped"
+                            );
+                        }
                         long lutPlacementSearchStarted = System.nanoTime();
                         List<List<PlacementTarget>> targetAlternatives =
                             findLutPlacementTargetAlternatives(
@@ -1679,7 +1720,7 @@ public final class ClusteredReplicationService {
                                 lutPartition.replicaGroupPinSets,
                                 recovered.sinkSiteEvidence,
                                 lutPlacementIndex,
-                                lutReplicaLimit
+                                maxLutAlternativesForPartition
                             );
                         diagnostics.recordLutPlacementAlternativeSearch(
                             lutPlacementSearchStarted,
@@ -1711,6 +1752,15 @@ public final class ClusteredReplicationService {
                             lutSourceClass = lutSourceClassEvidence(sourceNet, sourceCell, recovered);
                         }
                         for (List<PlacementTarget> targets : targetAlternatives) {
+                            if (remainingLutCandidateTopologyBudget <= 0) {
+                                diagnostics.recordLutCandidateTopologyBudgetCapped(
+                                    lutPartition,
+                                    0,
+                                    maxLutAlternativesPerPartition,
+                                    "lut_candidate_topology_budget_exhausted"
+                                );
+                                break;
+                            }
                             List<Map<String, Object>> boundaryEvidenceByReplica = new ArrayList<>();
                             for (PlacementTarget target : targets) {
                                 boundaryEvidenceByReplica.add(lutBoundaryEvidence(
@@ -1723,6 +1773,7 @@ public final class ClusteredReplicationService {
                                 ? Map.of()
                                 : boundaryEvidenceByReplica.get(0);
                             diagnostics.recordLutCandidateEvaluated();
+                            remainingLutCandidateTopologyBudget--;
                             LutCandidateScore score = scoreLutReplicationCandidate(
                                 design,
                                 sourceCell,
@@ -1942,6 +1993,24 @@ public final class ClusteredReplicationService {
             return lutPlan;
         }
         return "";
+    }
+
+    private static int lutPlacementAlternativesPerPartition(
+        ReplicationActionParams actionParams,
+        int partitionCount,
+        int lutReplicaLimit
+    ) {
+        int defaultAlternatives = Math.max(
+            1,
+            Math.min(
+                Math.max(1, actionParams.maxCandidateObjects),
+                Math.max(1, lutReplicaLimit)
+            )
+        );
+        int partitions = Math.max(1, partitionCount);
+        int budgetedAlternatives =
+            (int) Math.ceil(actionParams.maxCandidateObjects / (double) partitions);
+        return Math.max(1, Math.min(defaultAlternatives, budgetedAlternatives));
     }
 
     private static Map<String, Object> shortConeCandidateRejectionSummary(
@@ -3197,6 +3266,13 @@ public final class ClusteredReplicationService {
         private int lutPlacementAlternativeSearchCalls = 0;
         private int lutPlacementAlternativeResultCount = 0;
         private long lutPlacementAlternativeSearchNanos = 0L;
+        private int lutPartitionCount = 0;
+        private int lutMaxCandidateObjects = 0;
+        private int lutMaxPlacementAlternativesPerPartition = 0;
+        private int lutCandidateTopologyBudget = 0;
+        private int lutCandidateTopologiesBudgetCapped = 0;
+        private final List<Map<String, Object>> lutCandidateBudgetEvidence =
+            new ArrayList<>();
         private int shortConeConesDiscovered = 0;
         private int shortConeRejectedBySourceClass = 0;
         private int shortConeRejectedByDiscovery = 0;
@@ -3347,6 +3423,50 @@ public final class ClusteredReplicationService {
 
         private void recordLutSinkPartitionEvaluated() {
             lutSinkPartitionsEvaluated++;
+        }
+
+        private void recordLutCandidateBudget(
+            int partitionCount,
+            int maxCandidateObjects,
+            int maxAlternativesPerPartition,
+            int candidateTopologyBudget
+        ) {
+            lutPartitionCount += Math.max(0, partitionCount);
+            lutMaxCandidateObjects = Math.max(
+                lutMaxCandidateObjects,
+                Math.max(0, maxCandidateObjects)
+            );
+            lutMaxPlacementAlternativesPerPartition = Math.max(
+                lutMaxPlacementAlternativesPerPartition,
+                Math.max(0, maxAlternativesPerPartition)
+            );
+            lutCandidateTopologyBudget = Math.max(
+                lutCandidateTopologyBudget,
+                Math.max(0, candidateTopologyBudget)
+            );
+        }
+
+        private void recordLutCandidateTopologyBudgetCapped(
+            SinkPartitionPlan partition,
+            int allowedAlternatives,
+            int requestedAlternatives,
+            String reason
+        ) {
+            lutCandidateTopologiesBudgetCapped++;
+            recordPlannerDecision(reason);
+            if (lutCandidateBudgetEvidence.size() >= MAX_SUMMARIES) {
+                return;
+            }
+            Map<String, Object> evidence = new LinkedHashMap<>();
+            evidence.put("candidate_scope", "lut_cell_clone");
+            evidence.put("planner_budget_reason", reason);
+            evidence.put("lut_sink_partition_key", partition == null ? "" : partition.partitionKey());
+            evidence.put("allowed_alternatives", Math.max(0, allowedAlternatives));
+            evidence.put("requested_alternatives", Math.max(0, requestedAlternatives));
+            evidence.put("lut_candidate_topology_budget", lutCandidateTopologyBudget);
+            evidence.put("lut_candidate_topologies_evaluated", lutCandidatesEvaluated);
+            evidence.put("planner_evidence_kind", "budget_pruning");
+            lutCandidateBudgetEvidence.add(evidence);
         }
 
         private void recordLutPlacementIndexBuild(
@@ -3695,9 +3815,25 @@ public final class ClusteredReplicationService {
         ) {
             Map<String, Object> summary = new LinkedHashMap<>();
             summary.put("lut_sources_searched", lutSourceCandidateKeys.size());
+            summary.put("lut_partition_count", lutPartitionCount);
             summary.put("partitions_searched", lutSinkPartitionsEvaluated);
             summary.put("placement_targets_searched", lutPlacementTargetsEvaluated);
             summary.put("lut_placement_search_mode", "indexed_by_region");
+            summary.put("lut_max_candidate_objects", lutMaxCandidateObjects);
+            summary.put(
+                "lut_max_placement_alternatives_per_partition",
+                lutMaxPlacementAlternativesPerPartition
+            );
+            summary.put("lut_candidate_topology_budget", lutCandidateTopologyBudget);
+            summary.put("lut_candidate_topologies_evaluated", lutCandidatesEvaluated);
+            summary.put(
+                "lut_candidate_topologies_budget_capped",
+                lutCandidateTopologiesBudgetCapped
+            );
+            summary.put(
+                "lut_candidate_budget_evidence",
+                sampleMaps(lutCandidateBudgetEvidence, 8)
+            );
             summary.put("lut_placement_index_target_count", lutPlacementIndexTargetCount);
             summary.put("lut_placement_index_regions", lutPlacementIndexRegions);
             summary.put("lut_placement_index_build_calls", lutPlacementIndexBuildCalls);

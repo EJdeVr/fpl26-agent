@@ -574,7 +574,7 @@ public final class PlacementSearch {
             targetsByReplica.add(targets);
         }
         List<List<PlacementTarget>> alternatives = new ArrayList<>();
-        for (int option = 0; option < maxAlternatives; option++) {
+        for (int option = 0; option < maxAlternatives && alternatives.size() < maxAlternatives; option++) {
             List<PlacementTarget> selected = new ArrayList<>();
             Set<String> usedPlacements = new LinkedHashSet<>();
             boolean complete = true;
