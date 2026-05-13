@@ -1,0 +1,761 @@
+package com.fpl26.rw.edit;
+
+import com.fpl26.rw.edit.ReplicationModels.LogicalPin;
+import com.fpl26.rw.edit.ReplicationModels.PlacementTarget;
+import com.fpl26.rw.edit.ReplicationModels.SinkGroup;
+import com.fpl26.rw.edit.TimingEstimateModels.BoundaryInputTimingEvidence;
+import com.fpl26.rw.edit.TimingEstimateModels.DriverSplitNetTimingEstimate;
+import com.fpl26.rw.edit.TimingEstimateModels.DriverSplitSinkTimingEstimate;
+import com.fpl26.rw.edit.TimingEstimateModels.DriverSplitTimingEstimate;
+import com.fpl26.rw.edit.TimingEstimateModels.DriverSplitTimingRequest;
+import com.xilinx.rapidwright.design.Cell;
+import com.xilinx.rapidwright.design.Design;
+import com.xilinx.rapidwright.design.Net;
+import com.xilinx.rapidwright.design.SiteInst;
+import com.xilinx.rapidwright.design.SitePinInst;
+import com.xilinx.rapidwright.device.BEL;
+import com.xilinx.rapidwright.device.BELPin;
+import com.xilinx.rapidwright.device.Device;
+import com.xilinx.rapidwright.device.Site;
+import com.xilinx.rapidwright.timing.TimingModel;
+
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+
+import static com.fpl26.rw.edit.SinkRecovery.safeSitePinFromLogicalPin;
+import static com.fpl26.rw.edit.SinkRecovery.sitePinFromPhysicalMapping;
+
+public final class TimingEstimateService {
+    private final Map<String, TimingModel> timingModelByDevice = new ConcurrentHashMap<>();
+
+    public DriverSplitTimingEstimate estimateDriverSplit(
+        Design design,
+        DriverSplitTimingRequest request
+    ) {
+        BoundaryInputTimingEvidence boundaryEvidence = summarizeBoundaryEvidence(
+            request == null ? List.of() : request.boundaryInputNetEvidence
+        );
+        if (design == null || request == null) {
+            return unavailableEstimate(
+                design,
+                request,
+                boundaryEvidence,
+                TimingEstimateModels.MODEL_STATUS_INCOMPLETE,
+                "missing_design_or_request"
+            );
+        }
+
+        String cacheKey = timingModelCacheKey(design);
+        TimingModel timingModel;
+        try {
+            timingModel = timingModelForDesign(design);
+        } catch (RuntimeException exc) {
+            return unavailableEstimate(
+                design,
+                request,
+                boundaryEvidence,
+                TimingEstimateModels.MODEL_STATUS_UNAVAILABLE,
+                "timing_model_unavailable: " + exc.getMessage()
+            );
+        }
+
+        EstimateState state = new EstimateState(boundaryEvidence);
+        SitePinInst originalDriver = resolveOriginalDriverPin(request);
+        if (request.sourceNet == null) {
+            state.unresolvedSourceNetCount++;
+            state.addReason("source_net_unresolved");
+        }
+        if (originalDriver == null) {
+            state.addReason("source_driver_pin_unresolved");
+        }
+        if (request.originalSinkPins.isEmpty()) {
+            state.addReason("original_sink_pins_empty");
+        }
+
+        Map<String, MovedSinkAssignment> movedAssignments =
+            movedSinkAssignments(request.movedSinkGroups, request.replicaPlacementTargets, state);
+        Map<String, NetAccumulator> netAccumulators = new LinkedHashMap<>();
+        for (String sinkPinName : request.originalSinkPins) {
+            MovedSinkAssignment assignment = movedAssignments.get(sinkPinName);
+            String groupId = assignment == null ? "original" : assignment.groupId;
+            String replicaId = assignment == null ? "" : assignment.replicaId;
+            PlacementTarget target = assignment == null ? null : assignment.target;
+            SitePinInst sinkPin = resolveSinkPin(design, request.sourceNet, sinkPinName);
+            Double originalDelay = null;
+            Double candidateDelay = null;
+            List<String> sinkReasons = new ArrayList<>();
+
+            if (originalDriver == null || sinkPin == null) {
+                state.unresolvedOriginalPinCount++;
+                addMissingPinReason(sinkReasons, originalDriver, sinkPin, "original");
+            } else {
+                originalDelay = calcDelay(
+                    timingModel,
+                    originalDriver,
+                    sinkPin,
+                    sourceBelPin(request.sourceDriverCell, request.sourceDriverPin, originalDriver),
+                    safeBelPin(sinkPin),
+                    request.sourceNet,
+                    state,
+                    "original"
+                );
+                if (originalDelay == null) {
+                    sinkReasons.add("original_delay_unavailable");
+                }
+            }
+
+            SitePinInst candidateDriver = assignment == null
+                ? originalDriver
+                : resolveReplicaDriverPin(design, request, assignment, originalDriver);
+            if (candidateDriver == null || sinkPin == null) {
+                state.unresolvedCandidatePinCount++;
+                addMissingPinReason(sinkReasons, candidateDriver, sinkPin, "candidate");
+            } else {
+                candidateDelay = calcDelay(
+                    timingModel,
+                    candidateDriver,
+                    sinkPin,
+                    assignment == null
+                        ? sourceBelPin(request.sourceDriverCell, request.sourceDriverPin, candidateDriver)
+                        : assignment.sourceBELPin,
+                    safeBelPin(sinkPin),
+                    request.sourceNet,
+                    state,
+                    "candidate"
+                );
+                if (candidateDelay == null) {
+                    sinkReasons.add("candidate_delay_unavailable");
+                }
+            }
+
+            String status = originalDelay != null && candidateDelay != null
+                ? "estimated"
+                : TimingEstimateModels.MODEL_STATUS_INCOMPLETE;
+            DriverSplitSinkTimingEstimate sinkEstimate =
+                new DriverSplitSinkTimingEstimate(
+                    sinkPinName,
+                    groupId,
+                    replicaId,
+                    sitePinIdentity(originalDriver),
+                    sitePinIdentity(candidateDriver),
+                    originalDelay,
+                    candidateDelay,
+                    sinkPinName.equals(request.criticalSinkPin),
+                    status,
+                    firstReason(sinkReasons)
+                );
+            state.sinkEstimates.add(sinkEstimate);
+            netAccumulators.computeIfAbsent(
+                groupId + "\n" + replicaId,
+                ignored -> new NetAccumulator(groupId, replicaId, target, sitePinIdentity(candidateDriver))
+            ).add(sinkEstimate);
+        }
+
+        for (NetAccumulator accumulator : netAccumulators.values()) {
+            state.netEstimates.add(accumulator.toEstimate(request.criticalSinkPin));
+        }
+
+        String modelStatus = state.modelStatus();
+        String modelStatusReason = state.modelStatusReason();
+        return new DriverSplitTimingEstimate(
+            modelStatus,
+            modelStatusReason,
+            safePartName(design),
+            safeDeviceName(design),
+            cacheKey,
+            request.sourceDriverCell == null ? "" : request.sourceDriverCell.getName(),
+            request.sourceDriverPin,
+            request.sourceNet == null ? "" : request.sourceNet.getName(),
+            request.criticalSinkPin,
+            request.originalSinkPins.size(),
+            movedAssignments.size(),
+            state.unresolvedSourceNetCount,
+            state.unresolvedOriginalPinCount,
+            state.unresolvedCandidatePinCount,
+            state.boundaryEvidence.unresolvedNetCount,
+            state.timingCalculationFailureCount,
+            state.duplicateMovedSinkCount,
+            state.boundaryEvidence,
+            state.sinkEstimates,
+            state.netEstimates
+        );
+    }
+
+    private TimingModel timingModelForDesign(Design design) {
+        Device device = design.getDevice();
+        if (device == null) {
+            throw new IllegalArgumentException("design device is unavailable");
+        }
+        String cacheKey = timingModelCacheKey(design);
+        TimingModel cached = timingModelByDevice.get(cacheKey);
+        if (cached != null) {
+            return cached;
+        }
+        synchronized (timingModelByDevice) {
+            cached = timingModelByDevice.get(cacheKey);
+            if (cached != null) {
+                return cached;
+            }
+            TimingModel model = new TimingModel(device);
+            model.build();
+            timingModelByDevice.put(cacheKey, model);
+            return model;
+        }
+    }
+
+    public static String timingModelCacheKey(Design design) {
+        if (design == null) {
+            return "";
+        }
+        String partName = safePartName(design);
+        String deviceName = safeDeviceName(design);
+        if (!partName.isEmpty() && !deviceName.isEmpty()) {
+            return partName + "|" + deviceName;
+        }
+        return !partName.isEmpty() ? partName : deviceName;
+    }
+
+    private static DriverSplitTimingEstimate unavailableEstimate(
+        Design design,
+        DriverSplitTimingRequest request,
+        BoundaryInputTimingEvidence boundaryEvidence,
+        String modelStatus,
+        String reason
+    ) {
+        return new DriverSplitTimingEstimate(
+            modelStatus,
+            safeString(reason),
+            safePartName(design),
+            safeDeviceName(design),
+            timingModelCacheKey(design),
+            request == null || request.sourceDriverCell == null ? "" : request.sourceDriverCell.getName(),
+            request == null ? "" : request.sourceDriverPin,
+            request == null || request.sourceNet == null ? "" : request.sourceNet.getName(),
+            request == null ? "" : request.criticalSinkPin,
+            request == null ? 0 : request.originalSinkPins.size(),
+            0,
+            request == null || request.sourceNet == null ? 1 : 0,
+            0,
+            0,
+            boundaryEvidence.unresolvedNetCount,
+            0,
+            0,
+            boundaryEvidence,
+            List.of(),
+            List.of()
+        );
+    }
+
+    private static Map<String, MovedSinkAssignment> movedSinkAssignments(
+        List<SinkGroup> groups,
+        List<PlacementTarget> targets,
+        EstimateState state
+    ) {
+        Map<String, MovedSinkAssignment> assignments = new LinkedHashMap<>();
+        Set<String> duplicates = new LinkedHashSet<>();
+        for (int index = 0; index < groups.size(); index++) {
+            SinkGroup group = groups.get(index);
+            PlacementTarget target = index < targets.size() ? targets.get(index) : null;
+            String replicaId = target == null || target.replicaId.isEmpty()
+                ? "replica_" + index
+                : target.replicaId;
+            for (String sinkPin : group.sinkPins) {
+                if (assignments.containsKey(sinkPin)) {
+                    duplicates.add(sinkPin);
+                    continue;
+                }
+                assignments.put(
+                    sinkPin,
+                    new MovedSinkAssignment(group.groupId, replicaId, index, target)
+                );
+            }
+        }
+        if (!duplicates.isEmpty()) {
+            state.duplicateMovedSinkCount += duplicates.size();
+            state.addReason("duplicate_moved_sink_pin");
+        }
+        return assignments;
+    }
+
+    private static Double calcDelay(
+        TimingModel model,
+        SitePinInst startPin,
+        SitePinInst endPin,
+        BELPin sourceBELPin,
+        BELPin sinkBELPin,
+        Net net,
+        EstimateState state,
+        String scope
+    ) {
+        if (model == null || startPin == null || endPin == null || net == null) {
+            return null;
+        }
+        try {
+            float delay;
+            synchronized (model) {
+                if (sourceBELPin != null && sinkBELPin != null) {
+                    delay = model.calcDelay(startPin, endPin, sourceBELPin, sinkBELPin, net);
+                } else {
+                    delay = model.calcDelay(startPin, endPin, net);
+                }
+            }
+            if (!Float.isFinite(delay) || delay < 0.0f) {
+                state.timingCalculationFailureCount++;
+                state.addReason(scope + "_delay_non_finite");
+                return null;
+            }
+            return roundedMetric((double) delay);
+        } catch (RuntimeException exc) {
+            state.timingCalculationFailureCount++;
+            state.addReason(scope + "_timing_model_calc_failed");
+            return null;
+        }
+    }
+
+    private static SitePinInst resolveOriginalDriverPin(DriverSplitTimingRequest request) {
+        if (request == null) {
+            return null;
+        }
+        if (request.sourceNet != null && request.sourceNet.getSource() != null) {
+            return request.sourceNet.getSource();
+        }
+        return resolveCellLogicalPin(request.sourceDriverCell, request.sourceDriverPin);
+    }
+
+    private static SitePinInst resolveSinkPin(
+        Design design,
+        Net sourceNet,
+        String sinkPinName
+    ) {
+        if (sinkPinName == null || sinkPinName.isEmpty()) {
+            return null;
+        }
+        LogicalPin logicalPin = LogicalPin.from(sinkPinName);
+        if (logicalPin != null && design != null) {
+            Cell sinkCell = design.getCell(logicalPin.cellName);
+            SitePinInst resolved = resolveCellLogicalPin(sinkCell, logicalPin.pinName);
+            if (resolved != null) {
+                return resolved;
+            }
+        }
+        if (sourceNet == null || sourceNet.getSinkPins() == null) {
+            return null;
+        }
+        String leaf = leafName(sinkPinName);
+        for (SitePinInst candidate : sourceNet.getSinkPins()) {
+            if (sitePinMatches(candidate, sinkPinName, leaf)) {
+                return candidate;
+            }
+        }
+        return null;
+    }
+
+    private static SitePinInst resolveCellLogicalPin(Cell cell, String pinName) {
+        String leafPin = leafName(pinName);
+        if (cell == null || leafPin.isEmpty()) {
+            return null;
+        }
+        SitePinInst pin = safeSitePinFromLogicalPin(cell, leafPin);
+        if (pin != null) {
+            return pin;
+        }
+        return sitePinFromPhysicalMapping(cell, leafPin);
+    }
+
+    private static SitePinInst resolveReplicaDriverPin(
+        Design design,
+        DriverSplitTimingRequest request,
+        MovedSinkAssignment assignment,
+        SitePinInst originalDriver
+    ) {
+        if (design == null || request == null || assignment == null || assignment.target == null) {
+            return null;
+        }
+        Site site = assignment.target.resolveSite(design);
+        BEL bel = assignment.target.resolveBel(design);
+        if (site == null || bel == null) {
+            return null;
+        }
+        String logicalPin = leafName(request.sourceDriverPin);
+        String physicalPin = physicalPinMapping(request.sourceDriverCell, logicalPin);
+        if (physicalPin.isEmpty()) {
+            physicalPin = logicalPin;
+        }
+        BELPin belPin = bel.getPin(physicalPin);
+        if (belPin == null && originalDriver != null && safeBelPin(originalDriver) != null) {
+            belPin = bel.getPin(safeBelPin(originalDriver).getName());
+        }
+        assignment.sourceBELPin = belPin;
+        String sitePinName = belPin == null ? "" : safeString(belPin.getConnectedSitePinName());
+        if (sitePinName.isEmpty() && originalDriver != null) {
+            sitePinName = firstNonEmpty(originalDriver.getName(), originalDriver.getSitePinName());
+        }
+        if (sitePinName.isEmpty()) {
+            return null;
+        }
+        SiteInst siteInst = design.getSiteInstFromSite(site);
+        if (siteInst == null) {
+            siteInst = new SiteInst(
+                "__timing_estimate_" + site.getName(),
+                design,
+                site.getSiteTypeEnum(),
+                site
+            );
+        }
+        SitePinInst synthetic = new SitePinInst(true, sitePinName, siteInst);
+        synthetic.setNet(request.sourceNet);
+        return synthetic;
+    }
+
+    private static BELPin sourceBelPin(Cell sourceCell, String sourcePinName, SitePinInst sitePin) {
+        BELPin fromSitePin = safeBelPin(sitePin);
+        if (fromSitePin != null) {
+            return fromSitePin;
+        }
+        if (sourceCell == null || sourceCell.getBEL() == null) {
+            return null;
+        }
+        String logicalPin = leafName(sourcePinName);
+        String physicalPin = physicalPinMapping(sourceCell, logicalPin);
+        if (physicalPin.isEmpty()) {
+            physicalPin = logicalPin;
+        }
+        try {
+            return physicalPin.isEmpty() ? null : sourceCell.getBEL().getPin(physicalPin);
+        } catch (RuntimeException exc) {
+            return null;
+        }
+    }
+
+    private static BELPin safeBelPin(SitePinInst pin) {
+        if (pin == null) {
+            return null;
+        }
+        try {
+            return pin.getBELPin();
+        } catch (RuntimeException exc) {
+            return null;
+        }
+    }
+
+    private static String physicalPinMapping(Cell cell, String logicalPinName) {
+        if (cell == null || logicalPinName == null || logicalPinName.isEmpty()) {
+            return "";
+        }
+        try {
+            String value = cell.getPhysicalPinMapping(logicalPinName);
+            return value == null ? "" : value;
+        } catch (RuntimeException exc) {
+            return "";
+        }
+    }
+
+    private static boolean sitePinMatches(SitePinInst candidate, String fullName, String leaf) {
+        if (candidate == null) {
+            return false;
+        }
+        if (fullName.equals(candidate.getName())
+            || fullName.equals(candidate.getSitePinName())
+            || fullName.equals(candidate.toString())) {
+            return true;
+        }
+        String siteName = safeString(candidate.getSiteInstName());
+        return !siteName.isEmpty()
+            && (
+                fullName.equals(siteName + "/" + candidate.getName())
+                    || fullName.equals(siteName + "/" + candidate.getSitePinName())
+                    || leaf.equals(candidate.getName())
+                    || leaf.equals(candidate.getSitePinName())
+            );
+    }
+
+    private static BoundaryInputTimingEvidence summarizeBoundaryEvidence(
+        List<Map<String, Object>> boundaryInputNetEvidence
+    ) {
+        BoundaryAccumulator accumulator = new BoundaryAccumulator();
+        for (Map<String, Object> item : boundaryInputNetEvidence) {
+            summarizeBoundaryMap(item, accumulator);
+        }
+        return accumulator.toEvidence();
+    }
+
+    private static void summarizeBoundaryMap(
+        Map<String, Object> item,
+        BoundaryAccumulator accumulator
+    ) {
+        if (item == null || item.isEmpty()) {
+            return;
+        }
+        Object nested = item.get("boundary_input_net_evidence");
+        if (nested instanceof List<?> nestedList) {
+            for (Object nestedItem : nestedList) {
+                if (nestedItem instanceof Map<?, ?> nestedMap) {
+                    summarizeBoundaryMap(normalizeMap(nestedMap), accumulator);
+                }
+            }
+            return;
+        }
+        accumulator.evidenceCount++;
+        if (Boolean.TRUE.equals(item.get("unresolved"))
+            || Boolean.FALSE.equals(item.get("resolved_net"))) {
+            accumulator.unresolvedNetCount++;
+        }
+        Object routeCost = item.get("route_cost");
+        if (routeCost instanceof Number number) {
+            accumulator.totalRouteCost += number.doubleValue();
+            accumulator.routeCostCount++;
+        }
+        Object raw = item.get("raw_boundary_evidence");
+        if (raw instanceof Map<?, ?> rawMap) {
+            Map<String, Object> normalized = normalizeMap(rawMap);
+            if (Boolean.FALSE.equals(normalized.get("resolved_net"))) {
+                accumulator.unresolvedNetCount++;
+            }
+        }
+    }
+
+    private static Map<String, Object> normalizeMap(Map<?, ?> value) {
+        Map<String, Object> normalized = new LinkedHashMap<>();
+        for (Map.Entry<?, ?> entry : value.entrySet()) {
+            normalized.put(String.valueOf(entry.getKey()), entry.getValue());
+        }
+        return normalized;
+    }
+
+    private static void addMissingPinReason(
+        List<String> reasons,
+        SitePinInst driver,
+        SitePinInst sink,
+        String prefix
+    ) {
+        if (driver == null) {
+            reasons.add(prefix + "_driver_pin_unresolved");
+        }
+        if (sink == null) {
+            reasons.add(prefix + "_sink_pin_unresolved");
+        }
+    }
+
+    private static String firstReason(List<String> reasons) {
+        for (String reason : reasons) {
+            if (reason != null && !reason.isEmpty()) {
+                return reason;
+            }
+        }
+        return "";
+    }
+
+    private static String sitePinIdentity(SitePinInst pin) {
+        if (pin == null) {
+            return "";
+        }
+        String site = safeString(pin.getSiteInstName());
+        String name = firstNonEmpty(pin.getName(), pin.getSitePinName());
+        return site.isEmpty() ? name : site + "/" + name;
+    }
+
+    private static String leafName(String pinName) {
+        if (pinName == null) {
+            return "";
+        }
+        int index = pinName.lastIndexOf('/');
+        return index < 0 ? pinName : pinName.substring(index + 1);
+    }
+
+    private static String safePartName(Design design) {
+        if (design == null) {
+            return "";
+        }
+        try {
+            String partName = design.getPartName();
+            return partName == null ? "" : partName;
+        } catch (RuntimeException exc) {
+            return "";
+        }
+    }
+
+    private static String safeDeviceName(Design design) {
+        if (design == null || design.getDevice() == null) {
+            return "";
+        }
+        try {
+            String deviceName = design.getDevice().getName();
+            return deviceName == null ? "" : deviceName;
+        } catch (RuntimeException exc) {
+            return "";
+        }
+    }
+
+    private static Double roundedMetric(Double value) {
+        if (value == null || !Double.isFinite(value)) {
+            return null;
+        }
+        return Math.round(value * 1000.0) / 1000.0;
+    }
+
+    private static String firstNonEmpty(String left, String right) {
+        if (left != null && !left.isEmpty()) {
+            return left;
+        }
+        return right == null ? "" : right;
+    }
+
+    private static String safeString(String value) {
+        return value == null ? "" : value;
+    }
+
+    private static final class MovedSinkAssignment {
+        private final String groupId;
+        private final String replicaId;
+        private final int replicaIndex;
+        private final PlacementTarget target;
+        private BELPin sourceBELPin;
+
+        private MovedSinkAssignment(
+            String groupId,
+            String replicaId,
+            int replicaIndex,
+            PlacementTarget target
+        ) {
+            this.groupId = safeString(groupId);
+            this.replicaId = safeString(replicaId);
+            this.replicaIndex = replicaIndex;
+            this.target = target;
+        }
+    }
+
+    private static final class EstimateState {
+        private final BoundaryInputTimingEvidence boundaryEvidence;
+        private final List<DriverSplitSinkTimingEstimate> sinkEstimates = new ArrayList<>();
+        private final List<DriverSplitNetTimingEstimate> netEstimates = new ArrayList<>();
+        private final Set<String> reasons = new LinkedHashSet<>();
+        private int unresolvedSourceNetCount = 0;
+        private int unresolvedOriginalPinCount = 0;
+        private int unresolvedCandidatePinCount = 0;
+        private int timingCalculationFailureCount = 0;
+        private int duplicateMovedSinkCount = 0;
+
+        private EstimateState(BoundaryInputTimingEvidence boundaryEvidence) {
+            this.boundaryEvidence = boundaryEvidence;
+            if (boundaryEvidence.unresolvedNetCount > 0) {
+                addReason("boundary_net_unresolved");
+            }
+        }
+
+        private void addReason(String reason) {
+            if (reason != null && !reason.isEmpty()) {
+                reasons.add(reason);
+            }
+        }
+
+        private String modelStatus() {
+            if (
+                unresolvedSourceNetCount > 0
+                    || unresolvedOriginalPinCount > 0
+                    || unresolvedCandidatePinCount > 0
+                    || boundaryEvidence.unresolvedNetCount > 0
+                    || timingCalculationFailureCount > 0
+                    || duplicateMovedSinkCount > 0
+                    || sinkEstimates.isEmpty()
+            ) {
+                return TimingEstimateModels.MODEL_STATUS_INCOMPLETE;
+            }
+            return TimingEstimateModels.MODEL_STATUS_COMPLETE;
+        }
+
+        private String modelStatusReason() {
+            if (modelStatus().equals(TimingEstimateModels.MODEL_STATUS_COMPLETE)) {
+                return "all_requested_driver_split_delays_estimated";
+            }
+            if (reasons.isEmpty()) {
+                return "timing_estimate_evidence_incomplete";
+            }
+            return String.join(",", reasons);
+        }
+    }
+
+    private static final class NetAccumulator {
+        private final String groupId;
+        private final String replicaId;
+        private final PlacementTarget target;
+        private final String driverPin;
+        private final List<DriverSplitSinkTimingEstimate> estimates = new ArrayList<>();
+
+        private NetAccumulator(
+            String groupId,
+            String replicaId,
+            PlacementTarget target,
+            String driverPin
+        ) {
+            this.groupId = groupId;
+            this.replicaId = replicaId;
+            this.target = target;
+            this.driverPin = driverPin;
+        }
+
+        private void add(DriverSplitSinkTimingEstimate estimate) {
+            estimates.add(estimate);
+        }
+
+        private DriverSplitNetTimingEstimate toEstimate(String criticalSinkPin) {
+            int resolved = 0;
+            int unresolved = 0;
+            double sum = 0.0;
+            double max = Double.NEGATIVE_INFINITY;
+            Double critical = null;
+            for (DriverSplitSinkTimingEstimate estimate : estimates) {
+                if (estimate.candidateDelayPs == null) {
+                    unresolved++;
+                    continue;
+                }
+                resolved++;
+                sum += estimate.candidateDelayPs;
+                max = Math.max(max, estimate.candidateDelayPs);
+                if (estimate.sinkPin.equals(criticalSinkPin)) {
+                    critical = estimate.candidateDelayPs;
+                }
+            }
+            Double mean = resolved == 0 ? null : roundedMetric(sum / (double) resolved);
+            Double maxDelay = resolved == 0 ? null : roundedMetric(max);
+            return new DriverSplitNetTimingEstimate(
+                groupId,
+                replicaId,
+                driverPin,
+                target == null ? "" : target.site,
+                target == null ? "" : target.bel,
+                estimates.size(),
+                resolved,
+                unresolved,
+                mean,
+                maxDelay,
+                critical
+            );
+        }
+    }
+
+    private static final class BoundaryAccumulator {
+        private int evidenceCount = 0;
+        private int unresolvedNetCount = 0;
+        private int routeCostCount = 0;
+        private double totalRouteCost = 0.0;
+
+        private BoundaryInputTimingEvidence toEvidence() {
+            Double total = routeCostCount == 0 ? null : roundedMetric(totalRouteCost);
+            Double mean = routeCostCount == 0
+                ? null
+                : roundedMetric(totalRouteCost / (double) routeCostCount);
+            return new BoundaryInputTimingEvidence(
+                evidenceCount,
+                unresolvedNetCount,
+                total,
+                mean
+            );
+        }
+    }
+}

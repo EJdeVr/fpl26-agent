@@ -246,6 +246,34 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         )
         self.assertNotIn("writeCurrent", plan_source)
 
+    def test_shared_timing_estimate_service_is_artifact_only_foundation(self) -> None:
+        service_source = java_source("edit", "TimingEstimateService.java")
+        model_source = java_source("edit", "TimingEstimateModels.java")
+        ff_scoring_source = java_source("edit", "ff", "FfReplicationScoring.java")
+        lut_scoring_source = java_source("edit", "lut", "LutReplicationScoring.java")
+
+        self.assertIn("public final class TimingEstimateService", service_source)
+        self.assertIn("public static final class DriverSplitTimingRequest", model_source)
+        self.assertIn("public static final class DriverSplitTimingEstimate", model_source)
+        self.assertIn("public DriverSplitTimingEstimate estimateDriverSplit", service_source)
+        self.assertIn("new TimingModel(device)", service_source)
+        self.assertIn("model.build()", service_source)
+        self.assertIn("timingModelByDevice", service_source)
+        self.assertIn("timingModelCacheKey", service_source)
+        self.assertIn("calcDelay(", service_source)
+        self.assertIn('"model_status"', model_source)
+        self.assertIn('MODEL_STATUS_INCOMPLETE = "incomplete"', model_source)
+        self.assertIn('"unresolved_pin_count"', model_source)
+        self.assertIn('"unresolved_net_count"', model_source)
+        self.assertIn("comparative_pre_vivado_ranking_only", model_source)
+        self.assertIn('"not_signoff_truth"', model_source)
+        self.assertIn("BoundaryInputTimingEvidence", model_source)
+        self.assertIn("boundaryInputNetEvidence", service_source)
+        self.assertNotIn("TimingManager", service_source)
+        self.assertNotIn("TimingGraph", service_source)
+        self.assertNotIn("TimingEstimateService", ff_scoring_source + lut_scoring_source)
+        self.assertNotIn("estimateDriverSplit", ff_scoring_source + lut_scoring_source)
+
     def test_controller_passes_failed_replication_scopes_back_to_planner(self) -> None:
         controller_source = (
             REPO_ROOT / "src" / "fpl26_agent" / "controller.py"
