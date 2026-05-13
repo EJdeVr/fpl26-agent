@@ -1111,6 +1111,80 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("_validate_lut_cell_clone_proof", certificate_validator)
         self.assertIn("boundary_input_net_evidence", certificate_validator)
 
+    def test_lut_boundary_precheck_rejects_target_independent_inputs_before_placement(self) -> None:
+        planner_source = function_body(
+            java_source("edit", "ClusteredReplicationService.java"),
+            "private static String planClusteredReplicationCandidate",
+        )
+        boundary_source = java_source("edit", "lut", "LutBoundaryPlanner.java")
+        precheck_source = function_body(
+            boundary_source,
+            "public static LutBoundaryPrecheck lutBoundaryPrecheck",
+        )
+        precheck_input_source = function_body(
+            boundary_source,
+            "private static Map<String, Object> boundaryInputPrecheckEvidence",
+        )
+        rejection_source = function_body(
+            boundary_source,
+            "private static String precheckRejectionReason",
+        )
+        decision_source = function_body(
+            boundary_source,
+            "private static String precheckDecision",
+        )
+        rich_boundary_source = function_body(
+            boundary_source,
+            "private static Map<String, Object> boundaryInputEvidence",
+        )
+
+        self.assertIn("lutBoundaryPrecheck(design, sourceCell)", planner_source)
+        precheck_index = planner_source.index("lutBoundaryPrecheck(design, sourceCell)")
+        self.assertLess(
+            precheck_index,
+            planner_source.index("SinkPartitionPlan.candidatePartitions", precheck_index),
+        )
+        precheck_reject_block = planner_source[
+            planner_source.index("if (!lutBoundaryPrecheck.accepted())") :
+            planner_source.index("int lutReplicaLimit = Math.min")
+        ]
+        self.assertIn("diagnostics.reject(", precheck_reject_block)
+        self.assertIn("lutBoundaryPrecheck.rejectionReason()", precheck_reject_block)
+        self.assertIn('"target_independent_lut_boundary_precheck"', precheck_source)
+        self.assertNotIn("SinkPartitionPlan.candidatePartitions", precheck_reject_block)
+        self.assertNotIn("LutPlacementTargetIndex.forSource", precheck_reject_block)
+        self.assertNotIn("findLutPlacementTargetAlternatives", precheck_reject_block)
+        self.assertNotIn("scoreLutReplicationCandidate", precheck_reject_block)
+
+        for reason in (
+            '"lut_input_boundary_control_like"',
+            '"lut_input_boundary_unresolved"',
+            '"lut_input_boundary_unsafe_for_repair"',
+        ):
+            self.assertIn(reason, rejection_source)
+        self.assertLess(
+            rejection_source.index("controlLikeCount > 0"),
+            rejection_source.index("unresolvedCount > 0"),
+        )
+        self.assertIn("fixedInputCount > 0 || unsafeRepairCount > 0", rejection_source)
+        self.assertIn('"lut_boundary_precheck_reject_fixed_route_input"', decision_source)
+        self.assertIn('"fixed_input_count"', precheck_source)
+        self.assertIn('"safe_vivado_repair"', precheck_input_source)
+        self.assertIn('"unresolved"', precheck_input_source)
+        self.assertIn('"is_control_like"', precheck_input_source)
+        self.assertIn('"is_fixed"', precheck_input_source)
+
+        for target_dependent_field in (
+            '"distance_to_target"',
+            '"route_cost"',
+            '"target_site"',
+            '"target_bel"',
+        ):
+            self.assertNotIn(target_dependent_field, precheck_input_source)
+            self.assertIn(target_dependent_field, rich_boundary_source)
+        self.assertNotIn("boundaryNetEvidence(", precheck_input_source)
+        self.assertIn("boundaryNetEvidence(", rich_boundary_source)
+
     def test_lut_replication_uses_shared_partitioning_and_cluster_placement(self) -> None:
         planner_source = java_source("edit", "ClusteredReplicationService.java")
         partition_source = java_source("edit", "SinkPartitioning.java")
@@ -1300,8 +1374,21 @@ class WorkerFeatureSourceTests(unittest.TestCase):
             '"lut_candidate_topologies_evaluated"',
             '"lut_candidate_topologies_budget_capped"',
             '"lut_candidate_budget_evidence"',
+            '"lut_boundary_precheck_status"',
+            '"lut_boundary_precheck_decision"',
+            '"lut_boundary_precheck_input_count"',
+            '"lut_boundary_precheck_rejection_reason"',
+            '"lut_boundary_precheck_evidence"',
         ):
             self.assertIn(field, lut_summary_source)
+        for field in (
+            '"lut_boundary_precheck_status"',
+            '"lut_boundary_precheck_decision"',
+            '"lut_boundary_precheck_input_count"',
+            '"lut_boundary_precheck_rejection_reason"',
+        ):
+            self.assertIn(field, planner_source)
+        self.assertIn('"lut_boundary_precheck"', planner_source)
         self.assertIn('rankedPlannerMetadata.put("lut_search_summary", summary)', to_plan_source)
         self.assertIn("lutSearchSummary", planner_source)
 

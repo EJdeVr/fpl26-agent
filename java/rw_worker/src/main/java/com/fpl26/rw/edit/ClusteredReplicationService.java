@@ -27,6 +27,7 @@ import com.fpl26.rw.edit.SinkPartitioning.SinkPartitionPlan;
 import com.fpl26.rw.edit.ff.FfSourceClassifier.FfSourceClassEvidence;
 import com.fpl26.rw.edit.lut.LutCellReplicationPlanner;
 import com.fpl26.rw.edit.lut.LutCellReplicationPlanner.LutReplicationPlanCandidate;
+import com.fpl26.rw.edit.lut.LutBoundaryPlanner.LutBoundaryPrecheck;
 import com.fpl26.rw.edit.lut.LutReplicationScoring.LutCandidateScore;
 import com.fpl26.rw.edit.lut.LutSourceClassifier.LutSourceClassEvidence;
 import com.fpl26.rw.edit.shortcone.ShortConeBoundaryPlanner;
@@ -113,6 +114,7 @@ import static com.fpl26.rw.edit.ff.FfSourceClassifier.ffSourceClassEvidence;
 import static com.fpl26.rw.edit.ff.FfSourceClassifier.isControlLogicalSinkPin;
 import static com.fpl26.rw.edit.ff.FfSourceClassifier.mergeFfSourceClassEvidence;
 import static com.fpl26.rw.edit.lut.LutBoundaryPlanner.lutBoundaryEvidence;
+import static com.fpl26.rw.edit.lut.LutBoundaryPlanner.lutBoundaryPrecheck;
 import static com.fpl26.rw.edit.lut.LutCellReplication.isSupportedLutCell;
 import static com.fpl26.rw.edit.lut.LutReplicationScoring.scoreLutReplicationCandidate;
 import static com.fpl26.rw.edit.lut.LutSourceClassifier.lutSourceClassEvidence;
@@ -1627,6 +1629,24 @@ public final class ClusteredReplicationService {
                         && isSupportedLutCell(sourceCell)
                         && actionParams.maxReplicas > 0
                 ) {
+                    LutBoundaryPrecheck lutBoundaryPrecheck =
+                        lutBoundaryPrecheck(design, sourceCell);
+                    diagnostics.recordLutBoundaryPrecheck(lutBoundaryPrecheck);
+                    if (!lutBoundaryPrecheck.accepted()) {
+                        Map<String, Object> precheckEvidence =
+                            new LinkedHashMap<>(lutBoundaryPrecheck.toMap());
+                        precheckEvidence.put("candidate_scope", "lut_cell_clone");
+                        diagnostics.reject(
+                            lutBoundaryPrecheck.rejectionReason(),
+                            lutBoundaryPrecheck.rejectionMessage(),
+                            evidence,
+                            sourceNet,
+                            sourceCell,
+                            recovered,
+                            precheckEvidence
+                        );
+                        continue;
+                    }
                     int lutReplicaLimit = Math.min(
                         Math.max(1, actionParams.maxReplicas),
                         Math.max(1, actionParams.maxSinkGroups - 1)
@@ -1787,6 +1807,22 @@ public final class ClusteredReplicationService {
                             score.components.put("source_classification", lutSourceClass.classification);
                             score.components.put("lut_source_classification", lutSourceClass.classification);
                             score.components.put(
+                                "lut_boundary_precheck_status",
+                                lutBoundaryPrecheck.status()
+                            );
+                            score.components.put(
+                                "lut_boundary_precheck_decision",
+                                lutBoundaryPrecheck.decision()
+                            );
+                            score.components.put(
+                                "lut_boundary_precheck_input_count",
+                                lutBoundaryPrecheck.inputCount()
+                            );
+                            score.components.put(
+                                "lut_boundary_precheck_rejection_reason",
+                                lutBoundaryPrecheck.rejectionReason()
+                            );
+                            score.components.put(
                                 "source_classification_name_hits",
                                 lutSourceClass.toMap().getOrDefault(
                                     "source_classification_name_hits",
@@ -1797,6 +1833,22 @@ public final class ClusteredReplicationService {
                             selectedObjectExtras.put(
                                 "lut_source_classification",
                                 lutSourceClass.toMap()
+                            );
+                            selectedObjectExtras.put(
+                                "lut_boundary_precheck_status",
+                                lutBoundaryPrecheck.status()
+                            );
+                            selectedObjectExtras.put(
+                                "lut_boundary_precheck_decision",
+                                lutBoundaryPrecheck.decision()
+                            );
+                            selectedObjectExtras.put(
+                                "lut_boundary_precheck_input_count",
+                                lutBoundaryPrecheck.inputCount()
+                            );
+                            selectedObjectExtras.put(
+                                "lut_boundary_precheck_rejection_reason",
+                                lutBoundaryPrecheck.rejectionReason()
                             );
                             selectedObjectExtras.put(
                                 "lut_boundary_planner_decision",
@@ -1821,12 +1873,24 @@ public final class ClusteredReplicationService {
                                 "boundary_planner_decision",
                                 boundaryEvidence.get("boundary_planner_decision")
                             );
+                            preApplyAdmission.put(
+                                "lut_boundary_precheck_status",
+                                lutBoundaryPrecheck.status()
+                            );
+                            preApplyAdmission.put(
+                                "lut_boundary_precheck_decision",
+                                lutBoundaryPrecheck.decision()
+                            );
                             preApplyAdmission.put("lut_score_components", score.components);
                             preApplyAdmission.put("rich_lut_certificate_required", true);
                             Map<String, Object> plannerMetadata = new LinkedHashMap<>();
                             plannerMetadata.put(
                                 "lut_source_classification",
                                 lutSourceClass.toMap()
+                            );
+                            plannerMetadata.put(
+                                "lut_boundary_precheck",
+                                lutBoundaryPrecheck.toMap()
                             );
                             plannerMetadata.put("lut_boundary_evidence", boundaryEvidence);
                             plannerMetadata.put("lut_boundary_evidence_by_replica", boundaryEvidenceByReplica);
@@ -3273,6 +3337,13 @@ public final class ClusteredReplicationService {
         private int lutCandidateTopologiesBudgetCapped = 0;
         private final List<Map<String, Object>> lutCandidateBudgetEvidence =
             new ArrayList<>();
+        private int lutBoundaryPrecheckCalls = 0;
+        private int lutBoundaryPrecheckRejected = 0;
+        private String lutBoundaryPrecheckDecision = "";
+        private int lutBoundaryPrecheckInputCount = 0;
+        private String lutBoundaryPrecheckRejectionReason = "";
+        private final List<Map<String, Object>> lutBoundaryPrecheckEvidence =
+            new ArrayList<>();
         private int shortConeConesDiscovered = 0;
         private int shortConeRejectedBySourceClass = 0;
         private int shortConeRejectedByDiscovery = 0;
@@ -3444,6 +3515,23 @@ public final class ClusteredReplicationService {
                 lutCandidateTopologyBudget,
                 Math.max(0, candidateTopologyBudget)
             );
+        }
+
+        private void recordLutBoundaryPrecheck(LutBoundaryPrecheck precheck) {
+            if (precheck == null) {
+                return;
+            }
+            lutBoundaryPrecheckCalls++;
+            if (!precheck.accepted()) {
+                lutBoundaryPrecheckRejected++;
+            }
+            lutBoundaryPrecheckDecision = precheck.decision();
+            lutBoundaryPrecheckInputCount = precheck.inputCount();
+            lutBoundaryPrecheckRejectionReason = precheck.rejectionReason();
+            if (lutBoundaryPrecheckEvidence.size() >= MAX_SUMMARIES) {
+                return;
+            }
+            lutBoundaryPrecheckEvidence.add(precheck.toMap());
         }
 
         private void recordLutCandidateTopologyBudgetCapped(
@@ -3819,6 +3907,19 @@ public final class ClusteredReplicationService {
             summary.put("partitions_searched", lutSinkPartitionsEvaluated);
             summary.put("placement_targets_searched", lutPlacementTargetsEvaluated);
             summary.put("lut_placement_search_mode", "indexed_by_region");
+            summary.put("lut_boundary_precheck_status", lutBoundaryPrecheckStatus());
+            summary.put("lut_boundary_precheck_decision", lutBoundaryPrecheckDecision);
+            summary.put("lut_boundary_precheck_input_count", lutBoundaryPrecheckInputCount);
+            summary.put(
+                "lut_boundary_precheck_rejection_reason",
+                lutBoundaryPrecheckRejectionReason
+            );
+            summary.put(
+                "lut_boundary_precheck_evidence",
+                sampleMaps(lutBoundaryPrecheckEvidence, 8)
+            );
+            summary.put("lut_boundary_precheck_calls", lutBoundaryPrecheckCalls);
+            summary.put("lut_boundary_precheck_rejected", lutBoundaryPrecheckRejected);
             summary.put("lut_max_candidate_objects", lutMaxCandidateObjects);
             summary.put(
                 "lut_max_placement_alternatives_per_partition",
@@ -3892,6 +3993,16 @@ public final class ClusteredReplicationService {
                 roundedMetric(nanosToMillis(controlledFfAssessmentNanos))
             );
             return counters;
+        }
+
+        private String lutBoundaryPrecheckStatus() {
+            if (lutBoundaryPrecheckCalls == 0) {
+                return "not_run";
+            }
+            if (lutBoundaryPrecheckRejected > 0) {
+                return "rejected";
+            }
+            return "accepted";
         }
 
         private static double nanosToMillis(long nanos) {
@@ -4123,6 +4234,14 @@ public final class ClusteredReplicationService {
                 }
                 Object shortConeBoundaryDecision = scoreComponents.get("short_cone_boundary_planner_decision");
                 if (shortConeBoundaryDecision instanceof String decisionText && !decisionText.isEmpty()) {
+                    return decisionText;
+                }
+                Object lutBoundaryPrecheckDecision = scoreComponents.get("lut_boundary_precheck_decision");
+                if (lutBoundaryPrecheckDecision instanceof String decisionText && !decisionText.isEmpty()) {
+                    return decisionText;
+                }
+                Object lutPlannerDecision = scoreComponents.get("lut_planner_decision");
+                if (lutPlannerDecision instanceof String decisionText && !decisionText.isEmpty()) {
                     return decisionText;
                 }
             }
