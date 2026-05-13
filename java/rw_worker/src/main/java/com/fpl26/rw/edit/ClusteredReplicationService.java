@@ -12,6 +12,7 @@ import com.fpl26.rw.edit.ReplicationModels.RwRouteRepairEvidence;
 import com.fpl26.rw.edit.ReplicationModels.SinkGroup;
 import com.fpl26.rw.edit.ReplicationModels.SinkSiteEvidence;
 import com.fpl26.rw.edit.ReplicationModels.TacticMutationResult;
+import com.fpl26.rw.edit.PlacementSearch.LutPlacementTargetIndex;
 import com.fpl26.rw.edit.PostMutationEvidence;
 import com.fpl26.rw.edit.ReplicationCertificateBuilder;
 import com.fpl26.rw.edit.ReplicationContracts;
@@ -1654,8 +1655,21 @@ public final class ClusteredReplicationService {
                         );
                         continue;
                     }
+                    long lutPlacementIndexStarted = System.nanoTime();
+                    LutPlacementTargetIndex lutPlacementIndex =
+                        LutPlacementTargetIndex.forSource(
+                            design,
+                            sourceCell,
+                            actionParams.onlyUseEmptySites
+                        );
+                    diagnostics.recordLutPlacementIndexBuild(
+                        lutPlacementIndexStarted,
+                        lutPlacementIndex.targetCount(),
+                        lutPlacementIndex.regionCount()
+                    );
                     for (SinkPartitionPlan lutPartition : lutPartitions) {
                         diagnostics.recordLutSinkPartitionEvaluated();
+                        long lutPlacementSearchStarted = System.nanoTime();
                         List<List<PlacementTarget>> targetAlternatives =
                             findLutPlacementTargetAlternatives(
                                 design,
@@ -1664,8 +1678,13 @@ public final class ClusteredReplicationService {
                                 actionParams.onlyUseEmptySites,
                                 lutPartition.replicaGroupPinSets,
                                 recovered.sinkSiteEvidence,
+                                lutPlacementIndex,
                                 lutReplicaLimit
                             );
+                        diagnostics.recordLutPlacementAlternativeSearch(
+                            lutPlacementSearchStarted,
+                            targetAlternatives.size()
+                        );
                         diagnostics.recordLutPlacementTargetsEvaluated(targetAlternatives);
                         if (targetAlternatives.isEmpty()) {
                             diagnostics.reject(
@@ -3171,6 +3190,13 @@ public final class ClusteredReplicationService {
         private int lutRejectedBySinkProof = 0;
         private int lutRejectedByBoundaryTopology = 0;
         private int lutRejectedByScoreDiagnosis = 0;
+        private int lutPlacementIndexBuildCalls = 0;
+        private int lutPlacementIndexTargetCount = 0;
+        private int lutPlacementIndexRegions = 0;
+        private long lutPlacementIndexBuildNanos = 0L;
+        private int lutPlacementAlternativeSearchCalls = 0;
+        private int lutPlacementAlternativeResultCount = 0;
+        private long lutPlacementAlternativeSearchNanos = 0L;
         private int shortConeConesDiscovered = 0;
         private int shortConeRejectedBySourceClass = 0;
         private int shortConeRejectedByDiscovery = 0;
@@ -3321,6 +3347,26 @@ public final class ClusteredReplicationService {
 
         private void recordLutSinkPartitionEvaluated() {
             lutSinkPartitionsEvaluated++;
+        }
+
+        private void recordLutPlacementIndexBuild(
+            long startedNanos,
+            int targetCount,
+            int regionCount
+        ) {
+            lutPlacementIndexBuildCalls++;
+            lutPlacementIndexTargetCount += Math.max(0, targetCount);
+            lutPlacementIndexRegions += Math.max(0, regionCount);
+            lutPlacementIndexBuildNanos += Math.max(0L, System.nanoTime() - startedNanos);
+        }
+
+        private void recordLutPlacementAlternativeSearch(
+            long startedNanos,
+            int resultCount
+        ) {
+            lutPlacementAlternativeSearchCalls++;
+            lutPlacementAlternativeResultCount += Math.max(0, resultCount);
+            lutPlacementAlternativeSearchNanos += Math.max(0L, System.nanoTime() - startedNanos);
         }
 
         private void recordLutPlacementTargetsEvaluated(
@@ -3651,6 +3697,26 @@ public final class ClusteredReplicationService {
             summary.put("lut_sources_searched", lutSourceCandidateKeys.size());
             summary.put("partitions_searched", lutSinkPartitionsEvaluated);
             summary.put("placement_targets_searched", lutPlacementTargetsEvaluated);
+            summary.put("lut_placement_search_mode", "indexed_by_region");
+            summary.put("lut_placement_index_target_count", lutPlacementIndexTargetCount);
+            summary.put("lut_placement_index_regions", lutPlacementIndexRegions);
+            summary.put("lut_placement_index_build_calls", lutPlacementIndexBuildCalls);
+            summary.put(
+                "lut_placement_index_build_ms",
+                roundedMetric(nanosToMillis(lutPlacementIndexBuildNanos))
+            );
+            summary.put(
+                "lut_placement_alternative_search_calls",
+                lutPlacementAlternativeSearchCalls
+            );
+            summary.put(
+                "lut_placement_alternative_result_count",
+                lutPlacementAlternativeResultCount
+            );
+            summary.put(
+                "lut_placement_alternative_search_ms",
+                roundedMetric(nanosToMillis(lutPlacementAlternativeSearchNanos))
+            );
             summary.put("candidate_topologies_evaluated", lutCandidatesEvaluated);
             summary.put("candidate_topologies_accepted", lutCandidatesAccepted);
             summary.put("candidate_topologies_rejected", lutCandidatesRejected);

@@ -1132,6 +1132,98 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("actionParams.onlyUseEmptySites", planner_source)
         self.assertIn("targets.stream().map(PlacementTarget::toMap)", planner_source)
 
+    def test_lut_placement_planning_uses_per_source_index(self) -> None:
+        placement_source = java_source("edit", "PlacementSearch.java")
+        planner_source = function_body(
+            java_worker_sources(),
+            "private static String planClusteredReplicationCandidate",
+        )
+        index_source = class_body(placement_source, "public static final class LutPlacementTargetIndex")
+        indexed_lookup_source = placement_source[
+            placement_source.index("LutPlacementTargetIndex placementIndex") :
+            placement_source.index(
+                "public static List<List<PlacementTarget>> findLutPlacementTargetAlternatives",
+                placement_source.index("LutPlacementTargetIndex placementIndex"),
+            )
+        ]
+        indexed_alternatives_source = placement_source[
+            placement_source.index("LutPlacementTargetIndex placementIndex,\n        int maxAlternatives") :
+            placement_source.index(
+                "public static List<List<PlacementTarget>> findConePlacementTargetAlternativesNearSinkCluster"
+            )
+        ]
+
+        self.assertIn("public static final class LutPlacementTargetIndex", placement_source)
+        self.assertIn("LutPlacementTargetIndex.forSource", planner_source)
+        self.assertLess(
+            planner_source.index("LutPlacementTargetIndex.forSource"),
+            planner_source.index("for (SinkPartitionPlan lutPartition"),
+        )
+        self.assertIn("findLutPlacementTargetAlternatives", planner_source)
+        self.assertIn("lutPlacementIndex", planner_source)
+        self.assertIn("recordLutPlacementIndexBuild", planner_source)
+        self.assertIn("recordLutPlacementAlternativeSearch", planner_source)
+        self.assertIn("placementIndex.nearestTargets", indexed_lookup_source)
+        self.assertNotIn("design.getDevice().getAllSites()", indexed_lookup_source)
+        self.assertNotIn("design.getDevice().getAllSites()", indexed_alternatives_source)
+        self.assertIn("for (Site candidateSite : design.getDevice().getAllSites())", index_source)
+        self.assertIn("findCompatiblePlacementTargetsByRegion", placement_source)
+
+    def test_lut_placement_index_ordering_and_legality_are_deterministic(self) -> None:
+        placement_source = java_source("edit", "PlacementSearch.java")
+        index_source = class_body(placement_source, "public static final class LutPlacementTargetIndex")
+        indexed_distance_source = class_body(
+            placement_source,
+            "private static final class IndexedPlacementTargetDistance",
+        )
+        lut_apply_source = function_body(
+            java_source("edit", "lut", "LutCellReplication.java"),
+            "public static TacticMutationResult applyLutCellReplication",
+        )
+
+        for needle in (
+            "compatiblePlacementsForPhysicalFamily(design, sourceCell)",
+            "placements.get(candidateSite.getSiteTypeEnum())",
+            "siteClockRegion(candidateSite)",
+            "target.isUsableFor(design, onlyUseEmptySites)",
+            "seenPlacementKeys.add(target.placementKey())",
+            "targetCount()",
+            "regionCount()",
+        ):
+            self.assertIn(needle, index_source)
+        self.assertIn("Double.compare(distance, other.distance)", indexed_distance_source)
+        self.assertIn("target.placementKey().compareTo(other.target.placementKey())", indexed_distance_source)
+        self.assertLess(
+            indexed_distance_source.index("Double.compare(distance, other.distance)"),
+            indexed_distance_source.index("target.placementKey().compareTo"),
+        )
+        self.assertIn("if (!target.isUsableFor(design, onlyUseEmptySites))", lut_apply_source)
+        self.assertLess(
+            lut_apply_source.index("target.isUsableFor(design, onlyUseEmptySites)"),
+            lut_apply_source.index("design.createAndPlaceCell"),
+        )
+
+    def test_lut_plan_artifacts_report_placement_index_evidence(self) -> None:
+        planner_source = java_source("edit", "ClusteredReplicationService.java")
+        lut_summary_source = function_body(
+            planner_source,
+            "private Map<String, Object> lutSearchSummary",
+        )
+        lut_planner_source = java_source("edit", "lut", "LutCellReplicationPlanner.java")
+        to_plan_source = function_body(lut_planner_source, "private String toPlanJson")
+
+        for field in (
+            '"lut_placement_index_target_count"',
+            '"lut_placement_index_regions"',
+            '"lut_placement_search_mode"',
+            '"indexed_by_region"',
+            '"lut_placement_index_build_calls"',
+            '"lut_placement_alternative_search_calls"',
+        ):
+            self.assertIn(field, lut_summary_source)
+        self.assertIn('rankedPlannerMetadata.put("lut_search_summary", summary)', to_plan_source)
+        self.assertIn("lutSearchSummary", planner_source)
+
     def test_shared_site_wire_sink_groups_are_atomic_and_moved_in_batch(self) -> None:
         recovery_source = java_source("edit", "SinkRecovery.java")
         model_source = java_source("edit", "ReplicationModels.java")

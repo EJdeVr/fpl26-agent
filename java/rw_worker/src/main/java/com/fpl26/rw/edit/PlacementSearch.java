@@ -460,21 +460,48 @@ public final class PlacementSearch {
         String replicaId,
         int maxTargets
     ) {
+        return findLutPlacementTargetsNearSinkCluster(
+            design,
+            sourceCell,
+            searchRadius,
+            onlyUseEmptySites,
+            sinkPins,
+            sinkSiteEvidence,
+            replicaId,
+            maxTargets,
+            null
+        );
+    }
+
+    public static List<PlacementTarget> findLutPlacementTargetsNearSinkCluster(
+        Design design,
+        Cell sourceCell,
+        int searchRadius,
+        boolean onlyUseEmptySites,
+        List<String> sinkPins,
+        Map<String, SinkSiteEvidence> sinkSiteEvidence,
+        String replicaId,
+        int maxTargets,
+        LutPlacementTargetIndex placementIndex
+    ) {
         if (maxTargets <= 0) {
             return List.of();
         }
         List<PlacementTarget> targets = new ArrayList<>();
         String targetRegion = dominantClockRegion(sinkPins, sinkSiteEvidence);
         SiteCentroid centroid = centroidPoint(sinkPins, sinkSiteEvidence);
-        for (PlacementTarget target : findCompatiblePlacementTargetsByRegion(
-            design,
-            sourceCell,
-            targetRegion,
-            centroid,
-            onlyUseEmptySites,
-            replicaId,
-            maxTargets
-        )) {
+        List<PlacementTarget> regionTargets = placementIndex == null
+            ? findCompatiblePlacementTargetsByRegion(
+                design,
+                sourceCell,
+                targetRegion,
+                centroid,
+                onlyUseEmptySites,
+                replicaId,
+                maxTargets
+            )
+            : placementIndex.nearestTargets(targetRegion, centroid, replicaId, maxTargets);
+        for (PlacementTarget target : regionTargets) {
             addUniquePlacementTarget(targets, target.forSourceCell(sourceCell.getName()), maxTargets);
         }
         if (targets.size() < maxTargets) {
@@ -502,6 +529,28 @@ public final class PlacementSearch {
         Map<String, SinkSiteEvidence> sinkSiteEvidence,
         int maxAlternatives
     ) {
+        return findLutPlacementTargetAlternatives(
+            design,
+            sourceCell,
+            searchRadius,
+            onlyUseEmptySites,
+            replicaGroupPinSets,
+            sinkSiteEvidence,
+            null,
+            maxAlternatives
+        );
+    }
+
+    public static List<List<PlacementTarget>> findLutPlacementTargetAlternatives(
+        Design design,
+        Cell sourceCell,
+        int searchRadius,
+        boolean onlyUseEmptySites,
+        List<List<String>> replicaGroupPinSets,
+        Map<String, SinkSiteEvidence> sinkSiteEvidence,
+        LutPlacementTargetIndex placementIndex,
+        int maxAlternatives
+    ) {
         int replicaCount = replicaGroupPinSets.size();
         if (replicaCount <= 0 || maxAlternatives <= 0) {
             return List.of();
@@ -516,7 +565,8 @@ public final class PlacementSearch {
                 replicaGroupPinSets.get(index),
                 sinkSiteEvidence,
                 "replica_" + index,
-                maxAlternatives
+                maxAlternatives,
+                placementIndex
             );
             if (targets.isEmpty()) {
                 return List.of();
@@ -988,6 +1038,126 @@ public final class PlacementSearch {
             List<IndexedPlacementTargetDistance> best = new ArrayList<>();
             for (IndexedPlacementTarget indexedTarget : indexedTargets) {
                 double distance = centroid.hasValue()
+                    ? centroid.distanceTo(indexedTarget.x, indexedTarget.y)
+                    : 0.0;
+                addIndexedPlacementCandidate(best, indexedTarget, distance, maxTargets);
+            }
+            List<PlacementTarget> targets = new ArrayList<>();
+            for (IndexedPlacementTargetDistance item : best) {
+                targets.add(item.target.toPlacementTarget(replicaId));
+            }
+            return targets;
+        }
+
+        private static void addIndexedPlacementCandidate(
+            List<IndexedPlacementTargetDistance> best,
+            IndexedPlacementTarget target,
+            double distance,
+            int maxTargets
+        ) {
+            IndexedPlacementTargetDistance item =
+                new IndexedPlacementTargetDistance(target, distance);
+            int insertAt = 0;
+            while (insertAt < best.size() && best.get(insertAt).compareTo(item) <= 0) {
+                insertAt++;
+            }
+            if (insertAt >= maxTargets) {
+                return;
+            }
+            best.add(insertAt, item);
+            if (best.size() > maxTargets) {
+                best.remove(best.size() - 1);
+            }
+        }
+    }
+
+    public static final class LutPlacementTargetIndex {
+        private final Map<String, List<IndexedPlacementTarget>> targetsByRegion;
+
+        private LutPlacementTargetIndex(
+            Map<String, List<IndexedPlacementTarget>> targetsByRegion
+        ) {
+            this.targetsByRegion = targetsByRegion;
+        }
+
+        public static LutPlacementTargetIndex forSource(
+            Design design,
+            Cell sourceCell,
+            boolean onlyUseEmptySites
+        ) {
+            Map<String, List<IndexedPlacementTarget>> byRegion = new LinkedHashMap<>();
+            if (design == null || sourceCell == null) {
+                return new LutPlacementTargetIndex(byRegion);
+            }
+            Site sourceSite = sourceCell.getSite();
+            Set<String> seenPlacementKeys = new LinkedHashSet<>();
+            Map<SiteTypeEnum, Set<String>> placements =
+                compatiblePlacementsForPhysicalFamily(design, sourceCell);
+            for (Site candidateSite : design.getDevice().getAllSites()) {
+                if (candidateSite == null || candidateSite.equals(sourceSite)) {
+                    continue;
+                }
+                Set<String> belNames = placements.get(candidateSite.getSiteTypeEnum());
+                if (belNames == null || belNames.isEmpty()) {
+                    continue;
+                }
+                String region = siteClockRegion(candidateSite);
+                if (region.isEmpty()) {
+                    continue;
+                }
+                for (String belName : belNames) {
+                    PlacementTarget target = new PlacementTarget(
+                        "replica_0",
+                        candidateSite.getName(),
+                        belName
+                    );
+                    if (!target.isUsableFor(design, onlyUseEmptySites)) {
+                        continue;
+                    }
+                    if (!seenPlacementKeys.add(target.placementKey())) {
+                        continue;
+                    }
+                    byRegion.computeIfAbsent(region, ignored -> new ArrayList<>()).add(
+                        new IndexedPlacementTarget(
+                            candidateSite.getName(),
+                            belName,
+                            candidateSite.getInstanceX(),
+                            candidateSite.getInstanceY()
+                        )
+                    );
+                }
+            }
+            return new LutPlacementTargetIndex(byRegion);
+        }
+
+        public int targetCount() {
+            int count = 0;
+            for (List<IndexedPlacementTarget> targets : targetsByRegion.values()) {
+                count += targets.size();
+            }
+            return count;
+        }
+
+        public int regionCount() {
+            return targetsByRegion.size();
+        }
+
+        public List<PlacementTarget> nearestTargets(
+            String targetRegion,
+            SiteCentroid centroid,
+            String replicaId,
+            int maxTargets
+        ) {
+            if (targetRegion == null || targetRegion.isEmpty() || maxTargets <= 0) {
+                return List.of();
+            }
+            List<IndexedPlacementTarget> indexedTargets = targetsByRegion.get(targetRegion);
+            if (indexedTargets == null || indexedTargets.isEmpty()) {
+                return List.of();
+            }
+            List<IndexedPlacementTargetDistance> best = new ArrayList<>();
+            for (IndexedPlacementTarget indexedTarget : indexedTargets) {
+                double distance = centroid != null && centroid.hasValue()
                     ? centroid.distanceTo(indexedTarget.x, indexedTarget.y)
                     : 0.0;
                 addIndexedPlacementCandidate(best, indexedTarget, distance, maxTargets);
