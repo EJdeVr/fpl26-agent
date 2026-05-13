@@ -13,6 +13,7 @@ import com.fpl26.rw.edit.TimingEstimateModels.BoundaryInputDelayEstimate;
 import com.fpl26.rw.edit.TimingEstimateModels.DriverSplitSinkTimingEstimate;
 import com.fpl26.rw.edit.TimingEstimateModels.DriverSplitTimingEstimate;
 import com.fpl26.rw.edit.TimingEstimateModels.DriverSplitTimingRequest;
+import com.fpl26.rw.edit.TimingEstimatePruning;
 import com.fpl26.rw.edit.TimingEstimateService;
 import com.xilinx.rapidwright.design.Cell;
 import com.xilinx.rapidwright.design.Design;
@@ -356,6 +357,7 @@ public final class FfReplicationScoring {
             )
         );
         components.put("rw_timing_unresolved_count", unresolvedCount);
+        TimingEstimatePruning.addDecision(actionParams, components);
     }
 
     private static void addRwTimingEstimateUnavailable(
@@ -383,6 +385,11 @@ public final class FfReplicationScoring {
         components.put("rw_timing_candidate_ordering_score", null);
         components.put("rw_timing_candidate_ordering_score_components", Map.of());
         components.put("rw_timing_unresolved_count", 0);
+        components.put("rw_timing_pruned", false);
+        components.put("rw_timing_pruning_reason", "");
+        components.put("rw_timing_pruning_message", "");
+        components.put("rw_timing_pruning_evidence", Map.of());
+        components.put("rw_timing_pruning_incomplete_estimate_not_pruned", true);
     }
 
     public static String controlledFfPhysicalBenefitRejectionReason(
@@ -566,6 +573,9 @@ public final class FfReplicationScoring {
         }
         if (reason.equals("clone_count_overhead_too_high")) {
             return "clone_count_overhead_too_high";
+        }
+        if (reason.startsWith("rw_timing_estimate_")) {
+            return reason;
         }
         if (reason.equals("pre_apply_state_or_fsm_source")) {
             return "state_or_fsm_driver";

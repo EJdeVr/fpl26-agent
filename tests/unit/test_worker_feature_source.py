@@ -317,6 +317,10 @@ class WorkerFeatureSourceTests(unittest.TestCase):
             '"rw_timing_candidate_ordering_score"',
             '"rw_timing_unresolved_count"',
             '"rw_timing_thresholds"',
+            '"rw_timing_pruned"',
+            '"rw_timing_pruning_reason"',
+            '"rw_timing_pruning_message"',
+            '"rw_timing_pruning_evidence"',
             '"geometry_rank"',
             '"rw_timing_rank"',
             '"final_selected_rank"',
@@ -383,6 +387,10 @@ class WorkerFeatureSourceTests(unittest.TestCase):
             '"rw_timing_candidate_ordering_score"',
             '"rw_timing_unresolved_count"',
             '"rw_timing_thresholds"',
+            '"rw_timing_pruned"',
+            '"rw_timing_pruning_reason"',
+            '"rw_timing_pruning_message"',
+            '"rw_timing_pruning_evidence"',
             '"geometry_rank"',
             '"rw_timing_rank"',
             '"final_selected_rank"',
@@ -419,6 +427,62 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertNotIn("timingEstimateUseForPruning", score_source)
         self.assertNotIn("rw_timing_", ranked_source)
         self.assertNotIn("timingEstimate", ranked_source)
+
+    def test_rw_timing_pruning_is_config_gated_complete_and_approximate(self) -> None:
+        pruning_source = java_source("edit", "TimingEstimatePruning.java")
+        ff_scoring_source = java_source("edit", "ff", "FfReplicationScoring.java")
+        ff_driver_source = java_source("edit", "ff", "FfDriverFanoutReplication.java")
+        lut_scoring_source = java_source("edit", "lut", "LutReplicationScoring.java")
+        lut_planner_source = java_source("edit", "lut", "LutCellReplicationPlanner.java")
+        contracts_source = java_source("edit", "ReplicationContracts.java")
+        promotion_gate_source = (
+            REPO_ROOT
+            / "src"
+            / "fpl26_agent"
+            / "validation"
+            / "promotion_gate.py"
+        ).read_text(encoding="utf-8")
+
+        for reason in (
+            "rw_timing_estimate_strongly_unfavorable",
+            "rw_timing_estimate_boundary_cost_exceeds_output_savings",
+            "rw_timing_estimate_no_marginal_replica_benefit",
+        ):
+            self.assertIn(reason, pruning_source)
+            self.assertNotIn(reason, contracts_source)
+            self.assertNotIn(reason, promotion_gate_source)
+
+        self.assertIn("!actionParams.timingEstimateUseForPruning", pruning_source)
+        self.assertIn("MODEL_STATUS_COMPLETE.equals(modelStatus(components))", pruning_source)
+        self.assertIn('"rw_timing_pruning_incomplete_estimate_not_pruned"', pruning_source)
+        self.assertIn('"rw_timing_used_for_pruning"', pruning_source)
+        self.assertIn('"rw_timing_pruned"', pruning_source)
+        self.assertIn('"thresholds"', pruning_source)
+        self.assertIn('"unresolved_count"', pruning_source)
+        self.assertIn('"output_improvement_ps"', pruning_source)
+        self.assertIn('"boundary_to_output_ratio"', pruning_source)
+        self.assertIn('"marginal_replica_benefits"', pruning_source)
+        self.assertIn("Approximate RapidWright TimingModel planner evidence", pruning_source)
+        self.assertIn("not signoff timing, certificate proof, or a Vivado Fmax/WNS claim", pruning_source)
+        self.assertIn("TimingEstimatePruning.addDecision", ff_scoring_source)
+        self.assertIn("TimingEstimatePruning.addDecision", lut_scoring_source)
+
+        ff_select_source = function_body(
+            ff_driver_source,
+            "public static String selectPlanJson",
+        )
+        lut_select_source = function_body(
+            lut_planner_source,
+            "public static String selectPlanJson",
+        )
+        for select_source in (ff_select_source, lut_select_source):
+            self.assertIn("timingPruned()", select_source)
+            self.assertIn("timingPruningReason()", select_source)
+            self.assertIn("timingPruningMessage()", select_source)
+            self.assertIn("continue;", select_source)
+        self.assertIn("rejectSynthetic", ff_select_source)
+        self.assertIn("timingPrunedCandidateRecorder", lut_select_source)
+        self.assertNotIn("rw_timing", promotion_gate_source)
 
     def test_controller_passes_failed_replication_scopes_back_to_planner(self) -> None:
         controller_source = (

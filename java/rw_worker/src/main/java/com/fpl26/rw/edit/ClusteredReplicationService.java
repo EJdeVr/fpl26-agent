@@ -1510,7 +1510,8 @@ public final class ClusteredReplicationService {
                 selectedObjectExtras,
                 reasonTags,
                 plannerMetadata
-            )
+            ),
+            diagnostics::rejectSynthetic
         );
         if (!lutPlan.isEmpty()) {
             return lutPlan;
@@ -2751,8 +2752,20 @@ public final class ClusteredReplicationService {
             String sourceCellName,
             String sourceNetName
         ) {
+            rejectSynthetic(reason, message, sourceCellName, sourceNetName, Map.of());
+        }
+
+        @Override
+        public void rejectSynthetic(
+            String reason,
+            String message,
+            String sourceCellName,
+            String sourceNetName,
+            Map<String, Object> extraEvidence
+        ) {
             rejectedCounts.put(reason, rejectedCounts.getOrDefault(reason, 0) + 1);
-            recordPlannerDecision(plannerDecisionForRejection(reason, message, Map.of()));
+            recordSyntheticTimingPrunedCandidate(extraEvidence);
+            recordPlannerDecision(plannerDecisionForRejection(reason, message, extraEvidence));
             if (rejectedCandidateSummaries.size() >= MAX_SUMMARIES) {
                 return;
             }
@@ -2767,9 +2780,23 @@ public final class ClusteredReplicationService {
             summary.put("message", message);
             summary.put(
                 "ff_driver_planner_decision",
-                plannerDecisionForRejection(reason, message, Map.of())
+                plannerDecisionForRejection(reason, message, extraEvidence)
             );
+            if (extraEvidence != null && !extraEvidence.isEmpty()) {
+                summary.putAll(extraEvidence);
+            }
             rejectedCandidateSummaries.add(summary);
+        }
+
+        private void recordSyntheticTimingPrunedCandidate(Map<String, Object> extraEvidence) {
+            if (extraEvidence == null) {
+                return;
+            }
+            Object candidateScope = extraEvidence.get("candidate_scope");
+            if ("lut_cell_clone".equals(candidateScope)) {
+                lutCandidatesRejected++;
+                lutRejectedByScoreDiagnosis++;
+            }
         }
 
         private List<Map<String, Object>> candidateSummaries() {
@@ -3048,6 +3075,10 @@ public final class ClusteredReplicationService {
             if (!dominantLutReason.isEmpty()) {
                 return dominantLutReason;
             }
+            String timingPruningReason = dominantTimingPruningReason();
+            if (!timingPruningReason.isEmpty()) {
+                return timingPruningReason;
+            }
             if (
                 rejectedCounts.getOrDefault("large_fanout_boundary_cost_dominates_q_savings", 0) > 0
                     && controlledFfCandidatesAccepted == 0
@@ -3061,6 +3092,23 @@ public final class ClusteredReplicationService {
                 return "large_fanout_sink_proof_exceeds_runtime_cap";
             }
             return "replication_planning_no_supported_replication_candidate";
+        }
+
+        private String dominantTimingPruningReason() {
+            String dominantReason = "";
+            int dominantCount = 0;
+            for (String reason : List.of(
+                "rw_timing_estimate_strongly_unfavorable",
+                "rw_timing_estimate_boundary_cost_exceeds_output_savings",
+                "rw_timing_estimate_no_marginal_replica_benefit"
+            )) {
+                int count = rejectedCounts.getOrDefault(reason, 0);
+                if (count > dominantCount) {
+                    dominantReason = reason;
+                    dominantCount = count;
+                }
+            }
+            return dominantReason;
         }
 
         private String dominantLutRejectionReason() {

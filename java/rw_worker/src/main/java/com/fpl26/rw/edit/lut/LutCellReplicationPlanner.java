@@ -4,6 +4,7 @@ import com.fpl26.rw.edit.ReplicationModels.PlacementTarget;
 import com.fpl26.rw.edit.ReplicationModels.RecoveredSinkSet;
 import com.fpl26.rw.edit.ReplicationModels.ReplicationActionParams;
 import com.fpl26.rw.edit.SinkPartitioning.SinkPartitionPlan;
+import com.fpl26.rw.edit.TimingEstimatePruning;
 import com.fpl26.rw.edit.TimingEstimateService;
 import com.fpl26.rw.edit.lut.LutReplicationScoring.LutCandidateScore;
 import com.xilinx.rapidwright.design.Cell;
@@ -40,11 +41,23 @@ public final class LutCellReplicationPlanner {
         );
     }
 
+    @FunctionalInterface
+    public interface TimingPrunedCandidateRecorder {
+        void record(
+            String reason,
+            String message,
+            String sourceCellName,
+            String sourceNetName,
+            Map<String, Object> extraEvidence
+        );
+    }
+
     public static String selectPlanJson(
         List<LutReplicationPlanCandidate> candidates,
         Collection<String> suppressedScopes,
         Map<String, Object> searchSummary,
-        PlanJsonBuilder builder
+        PlanJsonBuilder builder,
+        TimingPrunedCandidateRecorder timingPrunedCandidateRecorder
     ) {
         if (candidates == null || candidates.isEmpty()) {
             return "";
@@ -82,10 +95,29 @@ public final class LutCellReplicationPlanner {
             ranked.get(index).setRwTimingRank(index + 1);
         }
         int rank = 0;
+        List<Map<String, Object>> timingPrunedCandidates = new ArrayList<>();
         for (LutReplicationPlanCandidate candidate : ranked) {
             rank++;
             candidate.setFinalSelectedRank(rank);
-            String planJson = candidate.toPlanJson(builder, rank, ranked.size(), searchSummary);
+            if (candidate.timingPruned()) {
+                timingPrunedCandidates.add(candidate.timingPruningSummary());
+                if (timingPrunedCandidateRecorder != null) {
+                    timingPrunedCandidateRecorder.record(
+                        candidate.timingPruningReason(),
+                        candidate.timingPruningMessage(),
+                        candidate.sourceCellName,
+                        candidate.sourceNetName,
+                        candidate.timingPruningDiagnosticEvidence()
+                    );
+                }
+                continue;
+            }
+            String planJson = candidate.toPlanJson(
+                builder,
+                rank,
+                ranked.size(),
+                timingPrunedSearchSummary(searchSummary, timingPrunedCandidates)
+            );
             String scopeDigest = optionalStringField(planJson, "scope_digest");
             if (suppressedScopes != null && suppressedScopes.contains(scopeDigest)) {
                 continue;
@@ -93,6 +125,40 @@ public final class LutCellReplicationPlanner {
             return planJson;
         }
         return "";
+    }
+
+    private static Map<String, Object> timingPrunedSearchSummary(
+        Map<String, Object> searchSummary,
+        List<Map<String, Object>> timingPrunedCandidates
+    ) {
+        if (timingPrunedCandidates == null || timingPrunedCandidates.isEmpty()) {
+            return searchSummary;
+        }
+        Map<String, Object> summary = new LinkedHashMap<>(
+            searchSummary == null ? Map.of() : searchSummary
+        );
+        summary.put("rw_timing_pruned_candidate_count", timingPrunedCandidates.size());
+        summary.put("rw_timing_pruned_candidate_samples", sampleMaps(timingPrunedCandidates, 8));
+        return summary;
+    }
+
+    private static List<Map<String, Object>> sampleMaps(
+        List<Map<String, Object>> values,
+        int maxItems
+    ) {
+        List<Map<String, Object>> sample = new ArrayList<>();
+        if (values == null || maxItems <= 0) {
+            return sample;
+        }
+        for (Map<String, Object> value : values) {
+            if (value != null) {
+                sample.add(value);
+            }
+            if (sample.size() >= maxItems) {
+                break;
+            }
+        }
+        return sample;
     }
 
     public static final class LutReplicationPlanCandidate {
@@ -337,6 +403,57 @@ public final class LutCellReplicationPlanner {
         private double timingOrderingScoreOrFloor() {
             Object value = score.components.get("rw_timing_candidate_ordering_score");
             return value instanceof Number number ? number.doubleValue() : -Double.MAX_VALUE;
+        }
+
+        private boolean timingPruned() {
+            return Boolean.TRUE.equals(score.components.get("rw_timing_pruned"));
+        }
+
+        private String timingPruningReason() {
+            Object value = score.components.get("rw_timing_pruning_reason");
+            return value instanceof String reason && !reason.isEmpty()
+                ? reason
+                : "rw_timing_estimate_strongly_unfavorable";
+        }
+
+        private String timingPruningMessage() {
+            Object value = score.components.get("rw_timing_pruning_message");
+            return value instanceof String message && !message.isEmpty()
+                ? message
+                : "Approximate RapidWright TimingModel planner evidence pruned this candidate.";
+        }
+
+        private Map<String, Object> timingPruningSummary() {
+            Map<String, Object> summary = new LinkedHashMap<>();
+            summary.put("source_cell", sourceCellName);
+            summary.put("source_net", sourceNetName);
+            summary.put("rejection_reason", timingPruningReason());
+            summary.put("message", timingPruningMessage());
+            summary.put("geometry_rank", score.components.get("geometry_rank"));
+            summary.put("rw_timing_rank", score.components.get("rw_timing_rank"));
+            summary.put("final_selected_rank", score.components.get("final_selected_rank"));
+            summary.put("rw_timing_pruning_evidence", timingPruningEvidence());
+            return summary;
+        }
+
+        private Map<String, Object> timingPruningDiagnosticEvidence() {
+            Map<String, Object> evidence = new LinkedHashMap<>();
+            evidence.put("candidate_scope", "lut_cell_clone");
+            evidence.put("planner_score_components", score.components);
+            evidence.put("rw_timing_pruning_evidence", timingPruningEvidence());
+            return evidence;
+        }
+
+        private Map<String, Object> timingPruningEvidence() {
+            Object value = score.components.get("rw_timing_pruning_evidence");
+            if (value instanceof Map<?, ?> map && !map.isEmpty()) {
+                Map<String, Object> evidence = new LinkedHashMap<>();
+                for (Map.Entry<?, ?> entry : map.entrySet()) {
+                    evidence.put(String.valueOf(entry.getKey()), entry.getValue());
+                }
+                return evidence;
+            }
+            return TimingEstimatePruning.pruningEvidence(score.components);
         }
 
         private String toPlanJson(
