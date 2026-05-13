@@ -1,0 +1,693 @@
+package com.fpl26.rw.edit.shortcone;
+
+import com.fpl26.rw.edit.PlacementSearch.SiteCentroid;
+import com.fpl26.rw.edit.PlacementSearch.SitePoint;
+import com.fpl26.rw.edit.ReplicationModels.PlacementTarget;
+import com.fpl26.rw.edit.ReplicationModels.RecoveredSinkSet;
+import com.fpl26.rw.edit.ReplicationModels.ReplicationActionParams;
+import com.fpl26.rw.edit.SinkPartitioning.SinkPartitionPlan;
+import com.fpl26.rw.edit.TimingEstimateModels;
+import com.fpl26.rw.edit.TimingEstimateService;
+import com.fpl26.rw.edit.shortcone.ShortConeBoundaryPlanner.ShortConeBoundaryPlan;
+import com.fpl26.rw.edit.shortcone.ShortConeSourceClassifier.ShortConeSourceClassEvidence;
+import com.xilinx.rapidwright.design.Cell;
+import com.xilinx.rapidwright.design.Design;
+import com.xilinx.rapidwright.design.Net;
+
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+import static com.fpl26.rw.edit.PlacementSearch.centroidPoint;
+import static com.fpl26.rw.edit.PlacementSearch.dominantClockRegion;
+import static com.fpl26.rw.edit.PlacementSearch.meanDistance;
+import static com.fpl26.rw.edit.PlacementSearch.placementTargetMaps;
+import static com.fpl26.rw.edit.PlacementSearch.sinkBoundingSpan;
+import static com.fpl26.rw.edit.PlacementSearch.targetClockRegion;
+import static com.fpl26.rw.edit.PlacementSearch.totalDistance;
+import static com.fpl26.rw.edit.lut.LutReplicationScoring.addRwTimingEstimateSkipped;
+
+public final class ShortConeReplicationScoring {
+    private ShortConeReplicationScoring() {
+    }
+
+    public static ShortConeCandidateScore scoreShortConeReplicationCandidate(
+        Design design,
+        Cell sourceCell,
+        Net sourceNet,
+        ReplicationActionParams actionParams,
+        RecoveredSinkSet recovered,
+        ShortConeModel cone,
+        SinkPartitionPlan partition,
+        List<PlacementTarget> targets,
+        ShortConeBoundaryPlan boundaryPlan,
+        ShortConeSourceClassEvidence sourceClass
+    ) {
+        SitePoint sourcePoint = SitePoint.fromCell(sourceCell);
+        List<PlacementTarget> rootTargets = rootPlacementTargets(
+            partition,
+            targets,
+            sourceCell == null ? "" : sourceCell.getName()
+        );
+        List<SitePoint> rootTargetPoints = new ArrayList<>();
+        for (PlacementTarget target : rootTargets) {
+            rootTargetPoints.add(SitePoint.fromTarget(design, target));
+        }
+        SiteCentroid originalCentroid = centroidPoint(
+            partition == null ? List.of() : partition.originalGroupPins,
+            recovered == null ? Map.of() : recovered.sinkSiteEvidence
+        );
+        SiteCentroid replicaCentroid = centroidPoint(
+            partition == null ? List.of() : partition.replicaGroupPins,
+            recovered == null ? Map.of() : recovered.sinkSiteEvidence
+        );
+        double span = recovered == null
+            ? 1.0
+            : Math.max(1.0, sinkBoundingSpan(recovered.sinkSiteEvidence.values()));
+        double outputRouteReduction = predictedOutputRouteReduction(
+            sourcePoint,
+            rootTargetPoints,
+            partition,
+            recovered
+        );
+        double criticalSinkDistanceReduction = predictedCriticalSinkDistanceReduction(
+            sourcePoint,
+            rootTargetPoints,
+            partition,
+            recovered
+        );
+        boolean criticalSinkMoved = partition != null && partition.criticalSinkMovedToReplica();
+        double criticalSinkBenefit = bounded(criticalSinkDistanceReduction);
+        int totalSinks = recovered == null ? 1 : Math.max(1, recovered.logicalPins.size());
+        int movedSinkCount = partition == null ? 0 : partition.replicaGroupPins.size();
+        int selectedReplicaCount = partition == null ? 0 : partition.replicaGroupPinSets.size();
+        int coneCellCount = cone == null ? 0 : cone.cellCount();
+        int expectedPlacementTargetCount = selectedReplicaCount * Math.max(0, coneCellCount);
+        double movedSinkFraction = movedSinkCount / (double) totalSinks;
+        double clusterSeparability = originalCentroid.hasValue() && replicaCentroid.hasValue()
+            ? bounded(originalCentroid.distanceTo(replicaCentroid) / span)
+            : 0.0;
+        double placementQuality = placementTargetQuality(
+            design,
+            rootTargets,
+            partition,
+            recovered,
+            span
+        );
+        BoundarySummary boundarySummary = boundarySummary(boundaryPlan);
+        int maxConeCells = actionParams == null ? Math.max(1, coneCellCount) : Math.max(1, actionParams.maxConeCells);
+        int maxConeDepth = actionParams == null || cone == null
+            ? Math.max(1, cone == null ? 1 : cone.depth)
+            : Math.max(1, actionParams.maxConeDepth);
+        double coneSizeOverhead = bounded(coneCellCount / (double) maxConeCells);
+        double coneDepthOverhead = bounded((cone == null ? 0 : cone.depth) / (double) maxConeDepth);
+        double boundaryInputTimingCost = bounded(
+            boundarySummary.totalRouteCost / (double) Math.max(1, boundarySummary.boundaryInputCount)
+        );
+        double internalReplicaConeCostProxy = bounded(
+            (selectedReplicaCount * Math.max(1, coneCellCount + (cone == null ? 0 : cone.depth)))
+                / (double) Math.max(1, Math.max(1, maxConeCells) * Math.max(1, Math.max(1, actionParams == null ? selectedReplicaCount : actionParams.maxReplicas)))
+        );
+        double outputFanoutReduction = sourceNet == null
+            ? movedSinkFraction
+            : bounded(movedSinkCount / (double) Math.max(1, Math.max(sourceNet.getFanOut(), totalSinks)));
+        double replicaCountMarginalBenefit = selectedReplicaCount <= 0
+            ? 0.0
+            : bounded(movedSinkFraction / (double) selectedReplicaCount);
+        double sourceControlRisk = sourceClass == null || sourceClass.isDataDriver() ? 0.0 : 1.0;
+        double score = bounded(
+            0.18 * outputFanoutReduction
+                + 0.18 * outputRouteReduction
+                + 0.17 * criticalSinkBenefit
+                + 0.12 * movedSinkFraction
+                + 0.10 * replicaCountMarginalBenefit
+                + 0.10 * clusterSeparability
+                + 0.12 * placementQuality
+                - 0.09 * boundaryInputTimingCost
+                - 0.08 * internalReplicaConeCostProxy
+                - 0.06 * coneSizeOverhead
+                - 0.05 * coneDepthOverhead
+                - 0.20 * sourceControlRisk
+        );
+        Map<String, Object> components = new LinkedHashMap<>();
+        components.put("planner_score", roundedScore(score));
+        components.put("short_cone_candidate_score", roundedScore(score));
+        components.put("output_fanout_reduction", roundedScore(outputFanoutReduction));
+        components.put("output_route_span_reduction", roundedScore(outputRouteReduction));
+        components.put("critical_sink_moved_to_replica", criticalSinkMoved);
+        components.put(
+            "critical_sink_replica_index",
+            partition == null ? -1 : partition.criticalSinkReplicaIndex()
+        );
+        components.put(
+            "critical_sink_replica_group_sink_count",
+            partition == null ? 0 : partition.criticalSinkReplicaGroupSize()
+        );
+        components.put(
+            "critical_sink_driver_distance_reduction",
+            roundedScore(criticalSinkBenefit)
+        );
+        components.put(
+            "critical_sink_distance_reduction",
+            roundedSignedMetric(criticalSinkDistanceReduction)
+        );
+        components.put(
+            "critical_sink_driver_distance_reduction_signed",
+            roundedSignedMetric(criticalSinkDistanceReduction)
+        );
+        components.put("moved_sink_fraction", roundedScore(movedSinkFraction));
+        components.put("replica_count_marginal_benefit", roundedScore(replicaCountMarginalBenefit));
+        components.put("cluster_separability", roundedScore(clusterSeparability));
+        components.put("placement_quality", roundedScore(placementQuality));
+        components.put("placement_target_quality", roundedScore(placementQuality));
+        components.put("boundary_input_timing_cost", roundedScore(boundaryInputTimingCost));
+        components.put("internal_replica_cone_cost_proxy", roundedScore(internalReplicaConeCostProxy));
+        components.put("cone_size_overhead", roundedScore(coneSizeOverhead));
+        components.put("cone_depth_overhead", roundedScore(coneDepthOverhead));
+        components.put("boundary_input_count", boundarySummary.boundaryInputCount);
+        components.put("boundary_unresolved_input_count", boundarySummary.unresolvedInputCount);
+        components.put("boundary_fixed_input_count", boundarySummary.fixedInputCount);
+        components.put("boundary_control_like_input_count", boundarySummary.controlLikeInputCount);
+        components.put("boundary_site_local_or_unrouted_input_count",
+            boundarySummary.siteLocalOrUnroutedInputCount);
+        components.put("boundary_unsafe_repair_input_count", boundarySummary.unsafeRepairInputCount);
+        components.put("boundary_hard_unextendable_input_count", boundarySummary.hardUnextendableInputCount);
+        components.put("boundary_broad_control_input_count", boundarySummary.broadControlInputCount);
+        components.put("source_control_risk", roundedScore(sourceControlRisk));
+        components.put("source_classification", sourceClass == null ? "" : sourceClass.classification);
+        components.put("short_cone_source_classification", sourceClass == null ? "" : sourceClass.classification);
+        components.put("short_cone_boundary_planner_decision", boundaryPlan == null ? "" : boundaryPlan.decision);
+        components.put("source_fanout", sourceNet == null ? 0 : sourceNet.getFanOut());
+        components.put("logical_sink_count", recovered == null ? 0 : recovered.logicalPins.size());
+        components.put("original_group_sink_count", partition == null ? 0 : partition.originalGroupPins.size());
+        components.put("replica_group_sink_count", movedSinkCount);
+        components.put("selected_replica_count", selectedReplicaCount);
+        components.put("cone_cell_count", coneCellCount);
+        components.put("cone_depth", cone == null ? 0 : cone.depth);
+        components.put("expected_placement_target_count", expectedPlacementTargetCount);
+        components.put("actual_placement_target_count", targets == null ? 0 : targets.size());
+        components.put("root_placement_target_count", rootTargets.size());
+        components.put("critical_sink_pin", partition == null ? "" : partition.criticalSinkPin);
+        components.put(
+            "replica_sink_clock_region",
+            dominantClockRegion(
+                partition == null ? List.of() : partition.replicaGroupPins,
+                recovered == null ? Map.of() : recovered.sinkSiteEvidence
+            )
+        );
+        if (!rootTargets.isEmpty()) {
+            components.put("root_target_site", rootTargets.get(0).site);
+            components.put("root_target_bel", rootTargets.get(0).bel);
+            components.put("target_site", rootTargets.get(0).site);
+            components.put("target_bel", rootTargets.get(0).bel);
+            components.put("target_clock_region", targetClockRegion(design, rootTargets.get(0)));
+        }
+        components.put("placement_targets", placementTargetMaps(targets == null ? List.of() : targets));
+        components.put("root_placement_targets", placementTargetMaps(rootTargets));
+        components.put("grouped_sink_proof_count", recovered == null ? 0 : recovered.groupedSinkProofs.size());
+        components.put("unresolved_timing_estimate_count", 0);
+        components.put("timing_model_evidence_scope", TimingEstimateModels.MODEL_SCOPE);
+        components.put("timing_model_evidence_kind", "planner_evidence_only");
+        components.put("not_signoff_truth", true);
+        addPreTimingGeometryEvidence(
+            components,
+            actionParams,
+            criticalSinkMoved,
+            criticalSinkDistanceReduction
+        );
+        String rejectionReason = rejectionReason(
+            partition,
+            cone,
+            targets,
+            rootTargets,
+            boundarySummary,
+            sourceClass,
+            criticalSinkMoved,
+            criticalSinkDistanceReduction,
+            actionParams,
+            expectedPlacementTargetCount
+        );
+        String rejectionMessage = rejectionMessage(rejectionReason);
+        components.put(
+            "short_cone_planner_decision",
+            rejectionReason.isEmpty() ? "ranked_short_cone_clone_candidate" : rejectionReason
+        );
+        components.put(
+            "pre_apply_admission_status",
+            rejectionReason.isEmpty() ? "planned" : "rejected"
+        );
+        return new ShortConeCandidateScore(
+            score,
+            components,
+            rejectionReason,
+            rejectionMessage
+        );
+    }
+
+    public static void addRwTimingEstimateEvidence(
+        Design design,
+        Cell sourceCell,
+        Net sourceNet,
+        ReplicationActionParams actionParams,
+        String sourceDriverPin,
+        String criticalSinkPin,
+        RecoveredSinkSet recovered,
+        ShortConeModel cone,
+        SinkPartitionPlan partition,
+        List<PlacementTarget> targets,
+        ShortConeBoundaryPlan boundaryPlan,
+        Map<String, Object> components,
+        TimingEstimateService timingEstimateService,
+        int timingCandidateRank
+    ) {
+        List<PlacementTarget> rootTargets = rootPlacementTargets(
+            partition,
+            targets,
+            sourceCell == null ? "" : sourceCell.getName()
+        );
+        List<Map<String, Object>> boundaryEvidence = boundaryPlan == null
+            ? List.of()
+            : List.of(boundaryPlan.toMap());
+        components.put("short_cone_rw_timing_root_placement_targets", placementTargetMaps(rootTargets));
+        components.put("short_cone_rw_timing_cone_cell_count", cone == null ? 0 : cone.cellCount());
+        components.put("short_cone_rw_timing_boundary_plan", boundaryPlan == null ? Map.of() : boundaryPlan.toMap());
+        com.fpl26.rw.edit.lut.LutReplicationScoring.addRwTimingEstimateEvidence(
+            design,
+            sourceCell,
+            sourceNet,
+            actionParams,
+            sourceDriverPin,
+            criticalSinkPin,
+            recovered,
+            partition,
+            rootTargets,
+            boundaryEvidence,
+            components,
+            timingEstimateService,
+            timingCandidateRank
+        );
+        components.put("output_side_timing_model_estimate_saved",
+            components.containsKey("rw_timing_estimate"));
+        components.put("critical_moved_sink_timing_estimate", criticalMovedSinkTimingEstimate(components));
+        components.put("boundary_input_timing_cost", firstNonNull(
+            components.get("rw_timing_boundary_added_ps"),
+            components.get("boundary_input_timing_cost")
+        ));
+        components.put("unresolved_timing_estimate_count",
+            components.getOrDefault("rw_timing_unresolved_count", 0));
+        components.put("timing_model_evidence_scope", TimingEstimateModels.MODEL_SCOPE);
+        components.put("timing_model_evidence_kind", "planner_evidence_only");
+        components.put("not_signoff_truth", true);
+    }
+
+    public static void addRwTimingEstimateSkippedForShortCone(
+        ReplicationActionParams actionParams,
+        Map<String, Object> components,
+        int timingCandidateRank,
+        String reason
+    ) {
+        addRwTimingEstimateSkipped(actionParams, components, timingCandidateRank, reason);
+        if (components == null) {
+            return;
+        }
+        components.put("output_side_timing_model_estimate_saved",
+            components.containsKey("rw_timing_estimate"));
+        components.put("critical_moved_sink_timing_estimate", criticalMovedSinkTimingEstimate(components));
+        components.put("unresolved_timing_estimate_count",
+            components.getOrDefault("rw_timing_unresolved_count", 0));
+        components.put("timing_model_evidence_scope", TimingEstimateModels.MODEL_SCOPE);
+        components.put("timing_model_evidence_kind", "planner_evidence_only");
+        components.put("not_signoff_truth", true);
+    }
+
+    private static Object firstNonNull(Object first, Object second) {
+        return first == null ? second : first;
+    }
+
+    private static Map<String, Object> criticalMovedSinkTimingEstimate(
+        Map<String, Object> components
+    ) {
+        Map<String, Object> evidence = new LinkedHashMap<>();
+        evidence.put("critical_sink_pin", components == null ? "" : components.get("critical_sink_pin"));
+        evidence.put(
+            "critical_sink_moved_to_replica",
+            components != null && Boolean.TRUE.equals(components.get("critical_sink_moved_to_replica"))
+        );
+        evidence.put(
+            "rw_timing_critical_sink_improvement_ps",
+            components == null ? null : components.get("rw_timing_critical_sink_improvement_ps")
+        );
+        evidence.put(
+            "rw_timing_critical_sink_relative_improvement",
+            components == null ? null : components.get("rw_timing_critical_sink_relative_improvement")
+        );
+        evidence.put("not_signoff_truth", true);
+        evidence.put("model_scope", TimingEstimateModels.MODEL_SCOPE);
+        return evidence;
+    }
+
+    private static List<PlacementTarget> rootPlacementTargets(
+        SinkPartitionPlan partition,
+        List<PlacementTarget> targets,
+        String rootCellName
+    ) {
+        if (partition == null || targets == null || targets.isEmpty()) {
+            return List.of();
+        }
+        List<PlacementTarget> roots = new ArrayList<>();
+        for (int index = 0; index < partition.replicaGroupPinSets.size(); index++) {
+            String replicaId = "replica_" + index;
+            PlacementTarget root = null;
+            for (PlacementTarget target : targets) {
+                if (target == null || !replicaId.equals(target.replicaId)) {
+                    continue;
+                }
+                if (!rootCellName.isEmpty() && rootCellName.equals(target.sourceCell)) {
+                    root = target;
+                    break;
+                }
+            }
+            if (root == null) {
+                for (PlacementTarget target : targets) {
+                    if (target != null && replicaId.equals(target.replicaId)) {
+                        root = target;
+                        break;
+                    }
+                }
+            }
+            if (root != null) {
+                roots.add(root);
+            }
+        }
+        return roots;
+    }
+
+    private static double predictedOutputRouteReduction(
+        SitePoint sourcePoint,
+        List<SitePoint> targetPoints,
+        SinkPartitionPlan partition,
+        RecoveredSinkSet recovered
+    ) {
+        if (partition == null || recovered == null || targetPoints.isEmpty()) {
+            return 0.0;
+        }
+        double before = totalDistance(sourcePoint, partition.originalSinkPins, recovered.sinkSiteEvidence);
+        if (before <= 0.0) {
+            return 0.0;
+        }
+        double after = totalDistance(sourcePoint, partition.originalGroupPins, recovered.sinkSiteEvidence);
+        for (int index = 0; index < partition.replicaGroupPinSets.size(); index++) {
+            SitePoint target = index < targetPoints.size() ? targetPoints.get(index) : SitePoint.empty();
+            after += totalDistance(target, partition.replicaGroupPinSets.get(index), recovered.sinkSiteEvidence);
+        }
+        return bounded((before - after) / before);
+    }
+
+    private static double predictedCriticalSinkDistanceReduction(
+        SitePoint sourcePoint,
+        List<SitePoint> targetPoints,
+        SinkPartitionPlan partition,
+        RecoveredSinkSet recovered
+    ) {
+        if (partition == null || recovered == null) {
+            return 0.0;
+        }
+        int replicaIndex = partition.criticalSinkReplicaIndex();
+        if (replicaIndex < 0 || replicaIndex >= targetPoints.size()) {
+            return 0.0;
+        }
+        SitePoint criticalSinkPoint = SitePoint.fromEvidence(
+            recovered.sinkSiteEvidence.get(partition.criticalSinkPin)
+        );
+        if (!criticalSinkPoint.hasValue()) {
+            return 0.0;
+        }
+        double before = sourcePoint.distanceTo(criticalSinkPoint);
+        if (before <= 0.0) {
+            return 0.0;
+        }
+        double after = targetPoints.get(replicaIndex).distanceTo(criticalSinkPoint);
+        return (before - after) / before;
+    }
+
+    private static double placementTargetQuality(
+        Design design,
+        List<PlacementTarget> rootTargets,
+        SinkPartitionPlan partition,
+        RecoveredSinkSet recovered,
+        double span
+    ) {
+        if (partition == null || recovered == null || rootTargets.isEmpty()) {
+            return 0.0;
+        }
+        double quality = 0.0;
+        int count = 0;
+        for (int index = 0; index < rootTargets.size(); index++) {
+            List<String> pins = index < partition.replicaGroupPinSets.size()
+                ? partition.replicaGroupPinSets.get(index)
+                : List.of();
+            SitePoint targetPoint = SitePoint.fromTarget(design, rootTargets.get(index));
+            double meanDistance = meanDistance(targetPoint, pins, recovered.sinkSiteEvidence);
+            quality += 1.0 - bounded(meanDistance / Math.max(1.0, span));
+            count++;
+        }
+        return count == 0 ? 0.0 : bounded(quality / (double) count);
+    }
+
+    private static BoundarySummary boundarySummary(ShortConeBoundaryPlan boundaryPlan) {
+        BoundarySummary summary = new BoundarySummary();
+        if (boundaryPlan == null) {
+            return summary;
+        }
+        Map<String, Object> map = boundaryPlan.toMap();
+        summary.boundaryInputCount = intValue(map.get("short_cone_boundary_input_count"));
+        summary.unresolvedInputCount = intValue(map.get("unresolved_boundary_input_count"));
+        summary.fixedInputCount = intValue(map.get("fixed_boundary_input_count"));
+        summary.controlLikeInputCount = intValue(map.get("control_like_boundary_input_count"));
+        summary.siteLocalOrUnroutedInputCount = intValue(
+            map.get("site_local_or_unrouted_boundary_input_count")
+        );
+        summary.unsafeRepairInputCount = intValue(map.get("unsafe_repair_boundary_input_count"));
+        summary.hardUnextendableInputCount = intValue(map.get("hard_unextendable_boundary_input_count"));
+        summary.broadControlInputCount = intValue(map.get("broad_control_boundary_input_count"));
+        Object boundaryEvidence = map.get("boundary_input_net_evidence");
+        if (boundaryEvidence instanceof List<?> entries) {
+            for (Object entry : entries) {
+                if (entry instanceof Map<?, ?> entryMap) {
+                    summary.totalRouteCost += doubleValue(entryMap.get("route_cost"));
+                }
+            }
+        }
+        return summary;
+    }
+
+    private static void addPreTimingGeometryEvidence(
+        Map<String, Object> components,
+        ReplicationActionParams actionParams,
+        boolean criticalSinkMoved,
+        double criticalSinkDistanceReduction
+    ) {
+        double geometrySlackRatio = geometrySlackRatio(actionParams);
+        double configuredGeometrySlackRatio = actionParams == null
+            ? 0.0
+            : Math.max(0.0, actionParams.timingEstimateGeometrySlackRatio);
+        components.put(
+            "timing_estimate_geometry_slack_ratio",
+            roundedMetric(configuredGeometrySlackRatio)
+        );
+        components.put("geometry_slack_active_ratio", roundedMetric(geometrySlackRatio));
+        components.put(
+            "geometry_slack_used",
+            criticalSinkMoved
+                && criticalSinkDistanceReduction < 0.0
+                && criticalSinkDistanceReduction >= -geometrySlackRatio
+        );
+        components.put(
+            "pre_timing_geometry_status",
+            preTimingGeometryStatus(
+                criticalSinkMoved,
+                criticalSinkDistanceReduction,
+                geometrySlackRatio
+            )
+        );
+    }
+
+    private static String preTimingGeometryStatus(
+        boolean criticalSinkMoved,
+        double criticalSinkDistanceReduction,
+        double geometrySlackRatio
+    ) {
+        if (!criticalSinkMoved) {
+            return "critical_sink_not_moved";
+        }
+        if (criticalSinkDistanceReduction >= 0.0) {
+            return "closer_by_geometry";
+        }
+        if (criticalSinkDistanceReduction >= -geometrySlackRatio) {
+            return "within_geometry_slack";
+        }
+        return "outside_geometry_slack";
+    }
+
+    private static double geometrySlackRatio(ReplicationActionParams actionParams) {
+        if (actionParams == null || !actionParams.timingEstimateEnabled) {
+            return 0.0;
+        }
+        return Math.max(0.0, actionParams.timingEstimateGeometrySlackRatio);
+    }
+
+    private static String rejectionReason(
+        SinkPartitionPlan partition,
+        ShortConeModel cone,
+        List<PlacementTarget> targets,
+        List<PlacementTarget> rootTargets,
+        BoundarySummary boundarySummary,
+        ShortConeSourceClassEvidence sourceClass,
+        boolean criticalSinkMoved,
+        double criticalSinkDistanceReduction,
+        ReplicationActionParams actionParams,
+        int expectedPlacementTargetCount
+    ) {
+        if (sourceClass == null || !sourceClass.isDataDriver()) {
+            return "short_cone_source_class_not_data";
+        }
+        if (cone == null || cone.evidenceError != null || cone.cellCount() <= 0) {
+            return "short_cone_discovery_incomplete";
+        }
+        if (partition == null || partition.replicaGroupPins.isEmpty()) {
+            return "short_cone_candidate_no_moved_sinks";
+        }
+        if (
+            targets == null
+                || targets.size() != expectedPlacementTargetCount
+                || rootTargets.size() != partition.replicaGroupPinSets.size()
+        ) {
+            return "short_cone_placement_target_unavailable";
+        }
+        if (boundarySummary.unresolvedInputCount > 0) {
+            return "short_cone_input_boundary_unresolved";
+        }
+        if (boundarySummary.fixedInputCount > 0 || boundarySummary.hardUnextendableInputCount > 0) {
+            return "short_cone_input_boundary_unextendable";
+        }
+        if (boundarySummary.controlLikeInputCount > 0 || boundarySummary.broadControlInputCount > 0) {
+            return "short_cone_input_boundary_control_like";
+        }
+        if (boundarySummary.siteLocalOrUnroutedInputCount > 0) {
+            return "short_cone_input_boundary_site_local_or_unrouted";
+        }
+        if (boundarySummary.unsafeRepairInputCount > 0) {
+            return "short_cone_input_boundary_unsafe_for_repair";
+        }
+        if (!criticalSinkMoved) {
+            return "critical_sink_not_moved";
+        }
+        if (criticalSinkDistanceReduction < -geometrySlackRatio(actionParams)) {
+            return "replica_not_closer_to_critical_sink";
+        }
+        return "";
+    }
+
+    private static String rejectionMessage(String rejectionReason) {
+        return switch (rejectionReason) {
+            case "short_cone_source_class_not_data" ->
+                "Short-cone source classification is not a data optimization candidate.";
+            case "short_cone_discovery_incomplete" ->
+                "Short-cone discovery evidence is incomplete.";
+            case "short_cone_candidate_no_moved_sinks" ->
+                "Short-cone candidate partition does not move any logical sinks.";
+            case "short_cone_placement_target_unavailable" ->
+                "Short-cone candidate has no complete legal site/BEL placement target set.";
+            case "short_cone_input_boundary_unresolved" ->
+                "Short-cone candidate boundary has unresolved net evidence.";
+            case "short_cone_input_boundary_unextendable" ->
+                "Short-cone candidate boundary includes fixed or unextendable nets.";
+            case "short_cone_input_boundary_control_like" ->
+                "Short-cone candidate boundary includes control-like nets.";
+            case "short_cone_input_boundary_site_local_or_unrouted" ->
+                "Short-cone candidate boundary is site-local or unrouted and not proven safe.";
+            case "short_cone_input_boundary_unsafe_for_repair" ->
+                "Short-cone candidate boundary includes nets unsafe for targeted repair.";
+            case "critical_sink_not_moved" ->
+                "Short-cone candidate does not move the critical sink into a cone-copy group.";
+            case "replica_not_closer_to_critical_sink" ->
+                "Short-cone root placement is outside configured geometry slack for the moved critical sink.";
+            default -> "";
+        };
+    }
+
+    private static int intValue(Object value) {
+        if (value instanceof Number number) {
+            return number.intValue();
+        }
+        return 0;
+    }
+
+    private static double doubleValue(Object value) {
+        if (value instanceof Number number) {
+            return number.doubleValue();
+        }
+        return 0.0;
+    }
+
+    private static double bounded(double value) {
+        if (!Double.isFinite(value)) {
+            return 0.0;
+        }
+        return Math.max(0.0, Math.min(1.0, value));
+    }
+
+    private static double roundedScore(double value) {
+        return Math.round(bounded(value) * 1000000.0) / 1000000.0;
+    }
+
+    private static double roundedMetric(double value) {
+        if (!Double.isFinite(value)) {
+            return 0.0;
+        }
+        return Math.round(Math.max(0.0, value) * 1000000.0) / 1000000.0;
+    }
+
+    private static double roundedSignedMetric(double value) {
+        if (!Double.isFinite(value)) {
+            return 0.0;
+        }
+        return Math.round(value * 1000000.0) / 1000000.0;
+    }
+
+    private static final class BoundarySummary {
+        private int boundaryInputCount = 0;
+        private int unresolvedInputCount = 0;
+        private int fixedInputCount = 0;
+        private int controlLikeInputCount = 0;
+        private int siteLocalOrUnroutedInputCount = 0;
+        private int unsafeRepairInputCount = 0;
+        private int hardUnextendableInputCount = 0;
+        private int broadControlInputCount = 0;
+        private double totalRouteCost = 0.0;
+    }
+
+    public static final class ShortConeCandidateScore {
+        public final double score;
+        public final Map<String, Object> components;
+        public final String rejectionReason;
+        public final String rejectionMessage;
+
+        private ShortConeCandidateScore(
+            double score,
+            Map<String, Object> components,
+            String rejectionReason,
+            String rejectionMessage
+        ) {
+            this.score = roundedScore(score);
+            this.components = new LinkedHashMap<>(components);
+            this.rejectionReason = rejectionReason == null ? "" : rejectionReason;
+            this.rejectionMessage = rejectionMessage == null ? "" : rejectionMessage;
+        }
+
+        public boolean accepted() {
+            return rejectionReason.isEmpty();
+        }
+    }
+}

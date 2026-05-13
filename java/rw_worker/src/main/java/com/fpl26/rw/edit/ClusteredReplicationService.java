@@ -32,6 +32,9 @@ import com.fpl26.rw.edit.shortcone.ShortConeBoundaryPlanner;
 import com.fpl26.rw.edit.shortcone.ShortConeBoundaryPlanner.ShortConeBoundaryPlan;
 import com.fpl26.rw.edit.shortcone.ShortConeModel;
 import com.fpl26.rw.edit.shortcone.ShortConeReplication;
+import com.fpl26.rw.edit.shortcone.ShortConeReplicationPlanner;
+import com.fpl26.rw.edit.shortcone.ShortConeReplicationPlanner.ShortConeReplicationPlanCandidate;
+import com.fpl26.rw.edit.shortcone.ShortConeReplicationScoring.ShortConeCandidateScore;
 import com.fpl26.rw.edit.shortcone.ShortConeSourceClassifier;
 import com.fpl26.rw.edit.shortcone.ShortConeSourceClassifier.ShortConeSourceClassEvidence;
 import com.xilinx.rapidwright.design.Cell;
@@ -78,6 +81,7 @@ import static com.fpl26.rw.edit.PlacementSearch.findConePlacementTargetAlternati
 import static com.fpl26.rw.edit.PlacementSearch.findEmptyCompatiblePlacementTarget;
 import static com.fpl26.rw.edit.PlacementSearch.findEmptyFlipFlopPlacementTarget;
 import static com.fpl26.rw.edit.PlacementSearch.findLutPlacementTargetAlternatives;
+import static com.fpl26.rw.edit.PlacementSearch.placementTargetMaps;
 import static com.fpl26.rw.edit.PlacementSearch.siteClockRegion;
 import static com.fpl26.rw.edit.NetSafety.clockLike;
 import static com.fpl26.rw.edit.NetSafety.controlLike;
@@ -111,6 +115,7 @@ import static com.fpl26.rw.edit.lut.LutBoundaryPlanner.lutBoundaryEvidence;
 import static com.fpl26.rw.edit.lut.LutCellReplication.isSupportedLutCell;
 import static com.fpl26.rw.edit.lut.LutReplicationScoring.scoreLutReplicationCandidate;
 import static com.fpl26.rw.edit.lut.LutSourceClassifier.lutSourceClassEvidence;
+import static com.fpl26.rw.edit.shortcone.ShortConeReplicationScoring.scoreShortConeReplicationCandidate;
 
 public final class ClusteredReplicationService {
     private static final String FF_DRIVER_FANOUT_REPLICATION = "ff_driver_fanout_replication_v1";
@@ -989,6 +994,8 @@ public final class ClusteredReplicationService {
         Set<String> suppressedScopes = new LinkedHashSet<>(suppressedScopeDigests);
         List<FfReplicationPlanCandidate> ffCandidates = new ArrayList<>();
         List<LutReplicationPlanCandidate> lutCandidates = new ArrayList<>();
+        List<ShortConeReplicationPlanCandidate> shortConeCandidates = new ArrayList<>();
+        List<Map<String, Object>> shortConeRejectedCandidateSummaries = new ArrayList<>();
         LogicalNetIndex logicalNetIndex = LogicalNetIndex.build(design);
         String firstNonFfPlan = "";
         for (String pathJson : criticalPathObjects) {
@@ -1296,8 +1303,6 @@ public final class ClusteredReplicationService {
                             );
                             continue;
                         }
-                        String selectedShortConePlan = "";
-                        int selectedShortConeReplicaCount = 0;
                         for (SinkPartitionPlan shortConePartition : shortConePartitions) {
                             int selectedReplicaCount =
                                 shortConePartition.replicaGroupPinSets.size();
@@ -1463,18 +1468,72 @@ public final class ClusteredReplicationService {
                                     "short_cone_expected_placement_target_count",
                                     expectedPlacementTargetCount
                                 );
-                                String planJson = clusteredReplicationPlanJson(
-                                    actionId,
-                                    sourceIdentity,
-                                    actionParams,
-                                    SHORT_CONE_REPLICATION,
-                                    "short_cone",
+                                ShortConeCandidateScore score =
+                                    scoreShortConeReplicationCandidate(
+                                        design,
+                                        sourceCell,
+                                        sourceNet,
+                                        actionParams,
+                                        recovered,
+                                        cone,
+                                        shortConePartition,
+                                        targets,
+                                        boundaryPlan,
+                                        shortConeSourceClass
+                                    );
+                                score.components.put(
+                                    "source_classification_name_hits",
+                                    shortConeSourceClass.toMap().getOrDefault(
+                                        "source_classification_name_hits",
+                                        List.of()
+                                    )
+                                );
+                                selectedObjectExtras.put(
+                                    "short_cone_score_components",
+                                    score.components
+                                );
+                                shortConeAdmission.put(
+                                    "short_cone_score_components",
+                                    score.components
+                                );
+                                plannerMetadata.put(
+                                    "short_cone_candidate_score_components",
+                                    score.components
+                                );
+                                plannerMetadata.put(
+                                    "planner_score_components",
+                                    score.components
+                                );
+                                if (!score.accepted()) {
+                                    Map<String, Object> rejectionSummary =
+                                        shortConeCandidateRejectionSummary(
+                                            score.rejectionReason,
+                                            score.rejectionMessage,
+                                            sourceCell,
+                                            sourceNet,
+                                            shortConePartition,
+                                            targets,
+                                            score.components
+                                        );
+                                    shortConeRejectedCandidateSummaries.add(rejectionSummary);
+                                    diagnostics.reject(
+                                        score.rejectionReason,
+                                        score.rejectionMessage,
+                                        evidence,
+                                        sourceNet,
+                                        sourceCell,
+                                        recovered,
+                                        rejectionSummary
+                                    );
+                                    continue;
+                                }
+                                shortConeCandidates.add(new ShortConeReplicationPlanCandidate(
                                     sourceCell.getName(),
                                     sourceNet.getName(),
                                     evidence.sourcePinName,
-                                    selectedReplicaCount,
+                                    cone,
                                     shortConePartition,
-                                    placementEvidence,
+                                    targets,
                                     selectedObjectExtras,
                                     List.of(
                                         "short_cone_clone_candidate",
@@ -1486,23 +1545,17 @@ public final class ClusteredReplicationService {
                                         "short_cone_pre_apply_admission_classified",
                                         "rw_source_identity_revalidated"
                                     ),
-                                    plannerMetadata
-                                );
-                                if (
-                                    firstNonFfPlan.isEmpty()
-                                        && (
-                                            selectedShortConePlan.isEmpty()
-                                                || selectedReplicaCount > selectedShortConeReplicaCount
-                                        )
-                                ) {
-                                    selectedShortConePlan = planJson;
-                                    selectedShortConeReplicaCount = selectedReplicaCount;
-                                }
+                                    plannerMetadata,
+                                    score,
+                                    design,
+                                    sourceCell,
+                                    sourceNet,
+                                    actionParams,
+                                    recovered,
+                                    evidence.sinkPinName,
+                                    boundaryPlan
+                                ));
                             }
-                        }
-                        if (!selectedShortConePlan.isEmpty()) {
-                            firstNonFfPlan = selectedShortConePlan;
-                            continue;
                         }
                         if (cone.cellCount() > 1) {
                             continue;
@@ -1734,6 +1787,45 @@ public final class ClusteredReplicationService {
         if (!firstNonFfPlan.isEmpty()) {
             return firstNonFfPlan;
         }
+        String shortConePlan = ShortConeReplicationPlanner.selectPlanJson(
+            shortConeCandidates,
+            suppressedScopes,
+            shortConeSearchSummary(
+                shortConeCandidates.size(),
+                shortConeRejectedCandidateSummaries
+            ),
+            timingEstimateService,
+            (
+                sourceCellName,
+                sourceNetName,
+                driverPin,
+                selectedReplicaCount,
+                shortConePartition,
+                placementTargets,
+                selectedObjectExtras,
+                reasonTags,
+                plannerMetadata
+            ) -> clusteredReplicationPlanJson(
+                actionId,
+                sourceIdentity,
+                actionParams,
+                SHORT_CONE_REPLICATION,
+                "short_cone",
+                sourceCellName,
+                sourceNetName,
+                driverPin,
+                selectedReplicaCount,
+                shortConePartition,
+                placementTargets,
+                selectedObjectExtras,
+                reasonTags,
+                plannerMetadata
+            ),
+            diagnostics::rejectSynthetic
+        );
+        if (!shortConePlan.isEmpty()) {
+            return shortConePlan;
+        }
         String lutPlan = LutCellReplicationPlanner.selectPlanJson(
             lutCandidates,
             suppressedScopes,
@@ -1771,6 +1863,77 @@ public final class ClusteredReplicationService {
             return lutPlan;
         }
         return "";
+    }
+
+    private static Map<String, Object> shortConeCandidateRejectionSummary(
+        String rejectionReason,
+        String message,
+        Cell sourceCell,
+        Net sourceNet,
+        SinkPartitionPlan partition,
+        List<PlacementTarget> targets,
+        Map<String, Object> scoreComponents
+    ) {
+        Map<String, Object> summary = new LinkedHashMap<>();
+        summary.put("candidate_scope", "short_cone_clone");
+        summary.put("rejection_reason", rejectionReason == null ? "" : rejectionReason);
+        summary.put("message", message == null ? "" : message);
+        summary.put("source_cell", sourceCell == null ? "" : sourceCell.getName());
+        summary.put("source_net", sourceNet == null ? "" : sourceNet.getName());
+        summary.put("short_cone_sink_partition_key", partition == null ? "" : partition.partitionKey());
+        summary.put(
+            "selected_replica_count",
+            partition == null ? 0 : partition.replicaGroupPinSets.size()
+        );
+        summary.put(
+            "moved_sink_count",
+            partition == null ? 0 : partition.replicaGroupPins.size()
+        );
+        summary.put("placement_targets", placementTargetMaps(targets == null ? List.of() : targets));
+        summary.put(
+            "planner_score_components",
+            scoreComponents == null ? Map.of() : new LinkedHashMap<>(scoreComponents)
+        );
+        return summary;
+    }
+
+    private static Map<String, Object> shortConeSearchSummary(
+        int acceptedCandidateCount,
+        List<Map<String, Object>> rejectedCandidateSummaries
+    ) {
+        Map<String, Object> summary = new LinkedHashMap<>();
+        summary.put("short_cone_candidate_search", "ranked_short_cone_replication_v1");
+        summary.put("accepted_plan_candidate_count", acceptedCandidateCount);
+        summary.put("ranked_plan_candidate_count", acceptedCandidateCount);
+        int rejectedCount = rejectedCandidateSummaries == null ? 0 : rejectedCandidateSummaries.size();
+        summary.put("rejected_plan_candidate_count", rejectedCount);
+        summary.put("short_cone_rejected_candidate_count", rejectedCount);
+        if (rejectedCount > 0) {
+            summary.put(
+                "short_cone_rejected_candidate_samples",
+                sampleObjectMaps(rejectedCandidateSummaries, 8)
+            );
+        }
+        return summary;
+    }
+
+    private static List<Map<String, Object>> sampleObjectMaps(
+        List<Map<String, Object>> values,
+        int maxItems
+    ) {
+        List<Map<String, Object>> sample = new ArrayList<>();
+        if (values == null || maxItems <= 0) {
+            return sample;
+        }
+        for (Map<String, Object> value : values) {
+            if (value != null) {
+                sample.add(new LinkedHashMap<>(value));
+            }
+            if (sample.size() >= maxItems) {
+                break;
+            }
+        }
+        return sample;
     }
 
     private static Map<String, Object> shortConePreApplyAdmission(
