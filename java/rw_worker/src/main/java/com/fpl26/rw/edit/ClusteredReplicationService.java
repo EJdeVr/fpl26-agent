@@ -1101,6 +1101,42 @@ public final class ClusteredReplicationService {
                         continue;
                     }
                 }
+                if (
+                    allowedReplicationTypes.contains(SHORT_CONE_REPLICATION)
+                        && isSupportedLutCell(sourceCell)
+                ) {
+                    long preConeSourceClassificationStarted = System.nanoTime();
+                    ShortConeSourceClassEvidence sourceOnlyPreConeSourceClass =
+                        ShortConeSourceClassifier.preConeSourceClassEvidence(
+                            sourceNet,
+                            sourceCell,
+                            null
+                        );
+                    diagnostics.recordShortConeSourceClassification(
+                        preConeSourceClassificationStarted
+                    );
+                    if (!sourceOnlyPreConeSourceClass.isDataDriver()) {
+                        diagnostics.recordShortConeSourceSearched(
+                            evidence,
+                            sourceNet,
+                            sourceCell,
+                            null
+                        );
+                        diagnostics.recordShortConePreConeRejected(
+                            sourceOnlyPreConeSourceClass
+                        );
+                        diagnostics.reject(
+                            "short_cone_source_control_like",
+                            sourceOnlyPreConeSourceClass.message,
+                            evidence,
+                            sourceNet,
+                            sourceCell,
+                            null,
+                            shortConePreConeRejectionEvidence(sourceOnlyPreConeSourceClass)
+                        );
+                        continue;
+                    }
+                }
                 if (unsafeReplicationSourceNet(sourceNet)) {
                     diagnostics.reject(
                         "unsafe_replication_source_net",
@@ -1279,6 +1315,29 @@ public final class ClusteredReplicationService {
                         && actionParams.maxConeDepth >= 1
                 ) {
                     diagnostics.recordShortConeSourceSearched(evidence, sourceNet, sourceCell, recovered);
+                    long preConeSourceClassificationStarted = System.nanoTime();
+                    ShortConeSourceClassEvidence shortConePreConeSourceClass =
+                        ShortConeSourceClassifier.preConeSourceClassEvidence(
+                            sourceNet,
+                            sourceCell,
+                            recovered
+                        );
+                    diagnostics.recordShortConeSourceClassification(
+                        preConeSourceClassificationStarted
+                    );
+                    if (!shortConePreConeSourceClass.isDataDriver()) {
+                        diagnostics.recordShortConePreConeRejected(shortConePreConeSourceClass);
+                        diagnostics.reject(
+                            "short_cone_source_control_like",
+                            shortConePreConeSourceClass.message,
+                            evidence,
+                            sourceNet,
+                            sourceCell,
+                            recovered,
+                            shortConePreConeRejectionEvidence(shortConePreConeSourceClass)
+                        );
+                        continue;
+                    }
                     ShortConeModel cone = shortConeDiscoveryCache.discoverShortCone(
                         design,
                         sourceCell,
@@ -2260,6 +2319,18 @@ public final class ClusteredReplicationService {
             diagnostics == null ? 0 : diagnostics.shortConeDiscoveryRejectsByCellCap
         );
         summary.put("short_cone_pre_cone_rejects", diagnostics == null ? 0 : diagnostics.shortConePreConeRejects);
+        summary.put(
+            "short_cone_pre_cone_rejection_reason",
+            diagnostics == null ? "" : diagnostics.shortConePreConeRejectionReason
+        );
+        summary.put(
+            "short_cone_pre_cone_classification",
+            diagnostics == null ? "" : diagnostics.shortConePreConeClassification
+        );
+        summary.put(
+            "short_cone_pre_cone_evidence",
+            diagnostics == null ? List.of() : sampleMaps(diagnostics.shortConePreConeEvidence, 8)
+        );
         summary.put("partitions_evaluated", diagnostics == null ? 0 : diagnostics.shortConePartitionsEvaluated);
         summary.put("placements_evaluated", diagnostics == null ? 0 : diagnostics.shortConePlacementsEvaluated);
         summary.put("short_cone_placement_search_calls", diagnostics == null ? 0 : diagnostics.shortConePlacementSearchCalls);
@@ -2387,6 +2458,29 @@ public final class ClusteredReplicationService {
         admission.put("timing_model_evidence_kind", "planner_evidence_only");
         admission.put("not_signoff_truth", true);
         return admission;
+    }
+
+    private static Map<String, Object> shortConePreConeRejectionEvidence(
+        ShortConeSourceClassEvidence sourceClass
+    ) {
+        Map<String, Object> evidence = sourceClass == null
+            ? new LinkedHashMap<>()
+            : sourceClass.toMap();
+        evidence.put("candidate_scope", "short_cone_clone");
+        evidence.put(
+            "specific_rejection_reason",
+            sourceClass == null ? "" : sourceClass.rejectionReason
+        );
+        evidence.put(
+            "short_cone_pre_cone_rejection_reason",
+            sourceClass == null ? "" : sourceClass.rejectionReason
+        );
+        evidence.put(
+            "short_cone_pre_cone_classification",
+            sourceClass == null ? "" : sourceClass.classification
+        );
+        evidence.put("short_cone_pre_cone_status", "rejected");
+        return evidence;
     }
 
     private static String clusteredReplicationPlanJson(
@@ -3822,6 +3916,10 @@ public final class ClusteredReplicationService {
         private int shortConeDiscoveryRejectsByDepth = 0;
         private int shortConeDiscoveryRejectsByCellCap = 0;
         private int shortConePreConeRejects = 0;
+        private String shortConePreConeRejectionReason = "";
+        private String shortConePreConeClassification = "";
+        private final List<Map<String, Object>> shortConePreConeEvidence =
+            new ArrayList<>();
         private long shortConeSourceClassificationNanos = 0L;
         private int shortConePlacementSearchCalls = 0;
         private long shortConePlacementSearchNanos = 0L;
@@ -3978,6 +4076,19 @@ public final class ClusteredReplicationService {
         private void recordShortConeBoundaryEvidence(long startedNanos) {
             shortConeBoundaryEvidenceCalls++;
             shortConeBoundaryEvidenceNanos += Math.max(0L, System.nanoTime() - startedNanos);
+        }
+
+        private void recordShortConePreConeRejected(
+            ShortConeSourceClassEvidence sourceClass
+        ) {
+            shortConePreConeRejects++;
+            if (sourceClass != null) {
+                shortConePreConeRejectionReason = sourceClass.rejectionReason;
+                shortConePreConeClassification = sourceClass.classification;
+                if (shortConePreConeEvidence.size() < MAX_SUMMARIES) {
+                    shortConePreConeEvidence.add(sourceClass.toMap());
+                }
+            }
         }
 
         @Override

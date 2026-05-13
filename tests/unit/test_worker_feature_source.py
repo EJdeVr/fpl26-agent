@@ -618,6 +618,9 @@ class WorkerFeatureSourceTests(unittest.TestCase):
             '"short_cone_discovery_ms"',
             '"short_cone_source_classification_ms"',
             '"short_cone_pre_cone_rejects"',
+            '"short_cone_pre_cone_rejection_reason"',
+            '"short_cone_pre_cone_classification"',
+            '"short_cone_pre_cone_evidence"',
             '"partitions_evaluated"',
             '"placements_evaluated"',
             '"short_cone_placement_search_calls"',
@@ -664,6 +667,7 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn('\\"short_cone_search_summary\\"', plan_entry_source)
         self.assertIn("shortConeSearchSummary(\n                    0,", plan_entry_source)
         self.assertIn("shortConeRejectedCandidateSummaries", plan_entry_source)
+        self.assertIn("shortConePreConeRejectionEvidence", edit_source)
         self.assertIn("_diagnose_short_cone_no_gain_rejection_reason", promotion_gate_source)
         self.assertIn("clean_short_cone_topology_no_fmax_gain", promotion_gate_source)
         self.assertNotIn("rw_timing", promotion_gate_source)
@@ -1319,6 +1323,9 @@ class WorkerFeatureSourceTests(unittest.TestCase):
             "shortConeDiscoveryRejectsByDepth",
             "shortConeDiscoveryRejectsByCellCap",
             "shortConePreConeRejects",
+            "shortConePreConeRejectionReason",
+            "shortConePreConeClassification",
+            "shortConePreConeEvidence",
             "shortConePlacementSearchCalls",
             "shortConeBoundaryEvidenceCalls",
             "recordSinkRecoveryCacheHit",
@@ -1326,6 +1333,7 @@ class WorkerFeatureSourceTests(unittest.TestCase):
             "recordShortConeDiscoveryCacheHit",
             "recordShortConeDiscoveryCacheMiss",
             "recordShortConeDiscovery",
+            "recordShortConePreConeRejected",
             "recordShortConePlacementSearch",
             "recordShortConeBoundaryEvidence",
         ):
@@ -1353,6 +1361,14 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         ):
             self.assertIn(counter, short_summary_source)
             self.assertIn(counter, runtime_source)
+
+        for summary_field in (
+            '"short_cone_pre_cone_rejection_reason"',
+            '"short_cone_pre_cone_classification"',
+            '"short_cone_pre_cone_evidence"',
+        ):
+            self.assertIn(summary_field, short_summary_source)
+            self.assertNotIn(summary_field, runtime_source)
 
         discovery_reject_block = planner_source[
             planner_source.index("if (cone.evidenceError == null)") :
@@ -1399,9 +1415,13 @@ class WorkerFeatureSourceTests(unittest.TestCase):
             planner_source.index("long shortConeSourceClassificationStarted = System.nanoTime()"),
             planner_source.index("ShortConeSourceClassifier.shortConeSourceClassEvidence("),
         )
+        full_classifier_block = planner_source[
+            planner_source.index("long shortConeSourceClassificationStarted = System.nanoTime()") :
+            planner_source.index("if (cone.evidenceError == null)")
+        ]
         self.assertLess(
-            planner_source.index("ShortConeSourceClassifier.shortConeSourceClassEvidence("),
-            planner_source.index("diagnostics.recordShortConeSourceClassification("),
+            full_classifier_block.index("ShortConeSourceClassifier.shortConeSourceClassEvidence("),
+            full_classifier_block.index("diagnostics.recordShortConeSourceClassification("),
         )
         self.assertLess(
             planner_source.index("long shortConePlacementSearchStarted = System.nanoTime()"),
@@ -1429,6 +1449,9 @@ class WorkerFeatureSourceTests(unittest.TestCase):
             '"short_cone_unique_discovery_keys"',
             '"short_cone_discovery_rejects_by_depth"',
             '"short_cone_discovery_rejects_by_cell_cap"',
+            '"short_cone_pre_cone_rejects"',
+            '"short_cone_pre_cone_rejection_reason"',
+            '"short_cone_pre_cone_classification"',
             '"short_cone_placement_search_calls"',
             '"short_cone_boundary_evidence_calls"',
         ):
@@ -2069,6 +2092,59 @@ class WorkerFeatureSourceTests(unittest.TestCase):
             planner_source.index("shortConeSourceClassEvidence"),
             planner_source.index("findConePlacementTargetAlternativesNearSinkCluster"),
         )
+
+    def test_short_cone_pre_cone_source_classifier_prunes_only_definite_sources(self) -> None:
+        classifier_source = java_source("edit", "shortcone", "ShortConeSourceClassifier.java")
+        planner_source = function_body(
+            java_worker_sources(),
+            "private static String planClusteredReplicationCandidate",
+        )
+        precone_source = function_body(
+            classifier_source,
+            "public static ShortConeSourceClassEvidence preConeSourceClassEvidence",
+        )
+        common_source = function_body(
+            classifier_source,
+            "private static ShortConeSourceClassEvidence sourceClassEvidence",
+        )
+
+        self.assertIn("preConeSourceClassEvidence", classifier_source)
+        self.assertIn("return sourceClassEvidence(sourceNet, sourceCell, null, recoveredOriginalSinks, false)", precone_source)
+        self.assertIn("String coneNameText = requireConeEvidence ? coneNames(cone) : \"\"", common_source)
+        self.assertIn("sourceNet.isStaticNet()", common_source)
+        self.assertIn("sourceNet.isClockNet()", common_source)
+        self.assertIn("controlLike(sourceNetName)", common_source)
+        self.assertIn("(!requireConeEvidence && fixedRoute)", common_source)
+        self.assertIn("stateOrFsmName(combinedName, tokens)", common_source)
+        self.assertIn("validReadyProtocolName(combinedName, tokens)", common_source)
+        self.assertIn("enableControlName(combinedName, tokens)", common_source)
+        self.assertIn("dominantControlSinkMix(ffControlSinkCount, totalSinks)", common_source)
+        self.assertIn("dominantNamedSinkClass(stateSinkNameCount, totalSinks)", common_source)
+        self.assertIn("dominantNamedSinkClass(protocolSinkNameCount, totalSinks)", common_source)
+        self.assertIn("dominantNamedSinkClass(enableSinkNameCount, totalSinks)", common_source)
+        self.assertIn("requireConeEvidence\n                && totalSinks > 0", common_source)
+        self.assertIn('"short_cone_pre_cone_evidence_scope"', common_source)
+        self.assertIn('"target_and_cone_independent_source_facts"', common_source)
+
+        source_only_precone = planner_source.index("sourceOnlyPreConeSourceClass")
+        recovered_precone = planner_source.index("shortConePreConeSourceClass")
+        discovery = planner_source.index("shortConeDiscoveryCache.discoverShortCone(")
+        full_classifier = planner_source.index("ShortConeSourceClassifier.shortConeSourceClassEvidence(")
+        placement = planner_source.index("findConePlacementTargetAlternativesNearSinkCluster(")
+
+        self.assertLess(source_only_precone, planner_source.index("unsafeReplicationSourceNet(sourceNet)"))
+        self.assertLess(recovered_precone, discovery)
+        self.assertLess(discovery, full_classifier)
+        self.assertLess(full_classifier, placement)
+        self.assertIn("if (!sourceOnlyPreConeSourceClass.isDataDriver())", planner_source)
+        self.assertIn("if (!shortConePreConeSourceClass.isDataDriver())", planner_source)
+        self.assertIn("diagnostics.recordShortConePreConeRejected", planner_source)
+        self.assertIn("shortConePreConeRejectionEvidence", planner_source)
+        self.assertIn('"short_cone_pre_cone_status"', java_worker_sources())
+        self.assertNotIn("return", planner_source[
+            planner_source.index("if (!shortConePreConeSourceClass.isDataDriver())") :
+            planner_source.index("ShortConeModel cone = shortConeDiscoveryCache.discoverShortCone(")
+        ])
 
     def test_short_cone_boundary_planner_records_every_boundary_input_net(self) -> None:
         boundary_source = java_source("edit", "shortcone", "ShortConeBoundaryPlanner.java")

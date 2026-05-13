@@ -29,11 +29,30 @@ public final class ShortConeSourceClassifier {
         ShortConeModel cone,
         RecoveredSinkSet recoveredOriginalSinks
     ) {
+        return sourceClassEvidence(sourceNet, sourceCell, cone, recoveredOriginalSinks, true);
+    }
+
+    public static ShortConeSourceClassEvidence preConeSourceClassEvidence(
+        Net sourceNet,
+        Cell sourceCell,
+        RecoveredSinkSet recoveredOriginalSinks
+    ) {
+        return sourceClassEvidence(sourceNet, sourceCell, null, recoveredOriginalSinks, false);
+    }
+
+    private static ShortConeSourceClassEvidence sourceClassEvidence(
+        Net sourceNet,
+        Cell sourceCell,
+        ShortConeModel cone,
+        RecoveredSinkSet recoveredOriginalSinks,
+        boolean requireConeEvidence
+    ) {
         Map<String, Object> evidence = new LinkedHashMap<>();
         String sourceNetName = sourceNet == null ? "" : safeString(sourceNet.getName());
         String sourceCellName = sourceCell == null ? "" : safeString(sourceCell.getName());
         String primitiveType = sourceCell == null ? "" : safeString(sourceCell.getType());
-        String combinedName = sourceCellName + " " + sourceNetName + " " + coneNames(cone);
+        String coneNameText = requireConeEvidence ? coneNames(cone) : "";
+        String combinedName = sourceCellName + " " + sourceNetName + " " + coneNameText;
         Set<String> tokens = nameTokens(combinedName);
         List<String> nameHits = sourceClassNameHits(combinedName, tokens);
         List<String> tokenSample = new ArrayList<>(tokens);
@@ -84,12 +103,21 @@ public final class ShortConeSourceClassifier {
         String classification = "data_short_cone_driver";
         String rejectionReason = "";
         String message = "";
-        if (sourceCell == null || !isSupportedLutCell(sourceCell) || cone == null || cone.evidenceError != null) {
+        if (
+            sourceCell == null
+                || !isSupportedLutCell(sourceCell)
+                || (requireConeEvidence && (cone == null || cone.evidenceError != null))
+        ) {
             classification = "unsupported_short_cone_source";
             rejectionReason = "pre_apply_unsupported_short_cone_source";
             message = "short-cone source is unsupported or discovery evidence is incomplete: "
                 + primitiveType;
-        } else if (netStaticLike || netClockLike || resetOrClockName(combinedName, tokens)) {
+        } else if (
+            netStaticLike
+                || netClockLike
+                || (!requireConeEvidence && fixedRoute)
+                || resetOrClockName(combinedName, tokens)
+        ) {
             classification = "reset_or_clock_like_short_cone_driver";
             rejectionReason = "pre_apply_short_cone_reset_or_clock_like_source";
             message = "short-cone source is reset/clock/static-like and outside data optimization: "
@@ -115,7 +143,8 @@ public final class ShortConeSourceClassifier {
             message = "short-cone source appears to drive enable/control fanout, not payload data: "
                 + sourceNetName;
         } else if (
-            totalSinks > 0
+            requireConeEvidence
+                && totalSinks > 0
                 && ffDataSinkCount == 0
                 && ffControlSinkCount > 0
         ) {
@@ -123,6 +152,21 @@ public final class ShortConeSourceClassifier {
             rejectionReason = "pre_apply_short_cone_unknown_control_risk";
             message = "short-cone source has control-pin sink risk and no recovered FF D sink evidence: "
                 + sourceNetName;
+        }
+
+        if (!requireConeEvidence) {
+            evidence.put("short_cone_pre_cone_classification", classification);
+            evidence.put("short_cone_pre_cone_rejection_reason", rejectionReason);
+            evidence.put(
+                "short_cone_pre_cone_decision",
+                classification.equals("data_short_cone_driver")
+                    ? "pre_cone_deferred_to_full_classifier"
+                    : "pre_cone_rejected_definite_non_data_source"
+            );
+            evidence.put(
+                "short_cone_pre_cone_evidence_scope",
+                "target_and_cone_independent_source_facts"
+            );
         }
 
         evidence.put("short_cone_source_classification", classification);
@@ -133,10 +177,13 @@ public final class ShortConeSourceClassifier {
         evidence.put("source_cell_name", sourceCellName);
         evidence.put("source_net_name", sourceNetName);
         evidence.put("primitive_type", primitiveType);
-        evidence.put("cone_root", cone == null ? "" : cone.rootCellName);
-        evidence.put("cone_cell_count", coneCellCount);
-        evidence.put("cone_depth", coneDepth);
-        evidence.put("cone_cells", cone == null ? List.of() : cone.topologicalCellNames());
+        evidence.put("cone_root", requireConeEvidence && cone != null ? cone.rootCellName : "");
+        evidence.put("cone_cell_count", requireConeEvidence ? coneCellCount : 0);
+        evidence.put("cone_depth", requireConeEvidence ? coneDepth : 0);
+        evidence.put(
+            "cone_cells",
+            requireConeEvidence && cone != null ? cone.topologicalCellNames() : List.of()
+        );
         evidence.put("source_net_static_like", netStaticLike);
         evidence.put("source_net_clock_like", netClockLike);
         evidence.put("source_net_control_like", netControlLike);
@@ -152,7 +199,11 @@ public final class ShortConeSourceClassifier {
         evidence.put(
             "short_cone_source_planner_decision",
             classification.equals("data_short_cone_driver")
-                ? "data_short_cone_clone_pre_apply_allowed"
+                ? (
+                    requireConeEvidence
+                        ? "data_short_cone_clone_pre_apply_allowed"
+                        : "pre_cone_deferred_to_full_classifier"
+                )
                 : classification
         );
         evidence.put("data_source_planner_decision", evidence.get("short_cone_source_planner_decision"));
