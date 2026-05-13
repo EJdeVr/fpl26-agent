@@ -746,8 +746,18 @@
         "cell_property_preservation",
         "cone_boundary_inputs",
         "boundary_input_nets",
+        "planned_replica_count",
+        "planned_cone_copy_placements",
         "clone_mapping",
+        "actual_cone_copy_clone_mapping",
         "replica_placements",
+        "actual_replica_placements",
+        "internal_net_mapping_by_copy",
+        "root_output_net_by_copy",
+        "root_output_driver_pin_by_copy",
+        "grouped_sink_proofs",
+        "changed_objects",
+        "topology_score_components",
         "selected_sink_reassignment"
       ],
       "properties": {
@@ -834,15 +844,53 @@
           "minProperties": 1,
           "additionalProperties": { "type": "string", "minLength": 1 }
         },
+        "planned_replica_count": { "type": "integer", "minimum": 1 },
+        "planned_cone_copy_placements": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/shortConePlannedPlacement" }
+        },
         "clone_mapping": {
           "type": "object",
           "minProperties": 1,
           "additionalProperties": { "type": "string", "minLength": 1 }
         },
+        "actual_cone_copy_clone_mapping": {
+          "type": "object",
+          "minProperties": 1,
+          "additionalProperties": {
+            "type": "object",
+            "minProperties": 1,
+            "additionalProperties": { "type": "string", "minLength": 1 }
+          }
+        },
         "replica_placements": {
           "type": "array",
           "minItems": 1,
           "items": { "$ref": "#/$defs/shortConeReplicaPlacement" }
+        },
+        "actual_replica_placements": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/shortConeReplicaPlacement" }
+        },
+        "internal_net_mapping_by_copy": {
+          "type": "object",
+          "minProperties": 1,
+          "additionalProperties": {
+            "type": "object",
+            "additionalProperties": { "type": "string", "minLength": 1 }
+          }
+        },
+        "root_output_net_by_copy": {
+          "type": "object",
+          "minProperties": 1,
+          "additionalProperties": { "type": "string", "minLength": 1 }
+        },
+        "root_output_driver_pin_by_copy": {
+          "type": "object",
+          "minProperties": 1,
+          "additionalProperties": { "type": "string", "minLength": 1 }
         },
         "selected_sink_reassignment": {
           "type": "object",
@@ -851,7 +899,25 @@
             "type": "array",
             "items": { "type": "string", "minLength": 1 }
           }
-        }
+        },
+        "grouped_sink_proofs": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/groupedSinkProof" }
+        },
+        "changed_objects": { "$ref": "#/$defs/changedObjects" },
+        "topology_score_components": { "$ref": "#/$defs/shortConeScoreComponents" }
+      }
+    },
+    "shortConePlannedPlacement": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["replica_id", "source_cell", "site"],
+      "properties": {
+        "replica_id": { "type": "string", "minLength": 1 },
+        "source_cell": { "type": "string", "minLength": 1 },
+        "site": { "type": "string", "minLength": 1 },
+        "bel": { "type": ["string", "null"], "minLength": 1 }
       }
     },
     "shortConeReplicaPlacement": {
@@ -864,6 +930,23 @@
         "replica_cell": { "type": "string", "minLength": 1 },
         "site": { "type": "string", "minLength": 1 },
         "bel": { "type": ["string", "null"], "minLength": 1 }
+      }
+    },
+    "shortConeScoreComponents": {
+      "type": "object",
+      "minProperties": 1,
+      "additionalProperties": {
+        "type": ["number", "integer", "string", "boolean", "null", "object", "array"]
+      },
+      "properties": {
+        "rw_timing_estimate": {
+          "type": "object",
+          "required": ["not_signoff_truth"],
+          "additionalProperties": true,
+          "properties": {
+            "not_signoff_truth": { "const": true }
+          }
+        }
       }
     },
     "placement": {

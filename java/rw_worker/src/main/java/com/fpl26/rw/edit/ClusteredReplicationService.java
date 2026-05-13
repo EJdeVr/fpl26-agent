@@ -1877,6 +1877,7 @@ public final class ClusteredReplicationService {
             recoveredOriginalSinks,
             sourceSafety.isBroadControl,
             ecotoolsTopologyEditPrecondition(design),
+            plan.plannerScoreComponents,
             ClusteredReplicationService::moveSinkGroupToNet
             )
         );
@@ -2314,12 +2315,27 @@ public final class ClusteredReplicationService {
             if (declaredConeDepth > selectedPlannerCaps.maxConeDepth) {
                 return "short-cone cone_depth exceeds max_cone_depth";
             }
+            int requiredPlacementTargets = selectedReplicaCount * declaredConeCellCount;
+            if (placementTargets.size() < requiredPlacementTargets) {
+                return "short-cone placement_targets must cover selected_replica_count * cone_cell_count";
+            }
             if (!declaredConeCells.isEmpty()) {
                 if (declaredConeCells.size() != declaredConeCellCount) {
                     return "short-cone cone_cells length must match cone_cell_count";
                 }
                 if (!declaredConeCells.contains(sourceCellName)) {
                     return "short-cone cone_cells must include cone_root";
+                }
+                for (String coneCell : declaredConeCells) {
+                    int targetCount = 0;
+                    for (PlacementTarget target : placementTargets) {
+                        if (coneCell.equals(target.sourceCell)) {
+                            targetCount++;
+                        }
+                    }
+                    if (targetCount < selectedReplicaCount) {
+                        return "short-cone placement_targets must include each cone_cells source_cell for every selected replica";
+                    }
                 }
             }
             return null;
@@ -3563,7 +3579,7 @@ public final class ClusteredReplicationService {
                     plan.replicationType,
                     plan.sourceObjectKind,
                     plan.selectedReplicaCount,
-                    plan.placementTargets.size(),
+                    plan.selectedReplicaCount,
                     plan.originalSinkPins.size(),
                     plannedMovedSinkCount(plan),
                     sourceIsBroadControl,

@@ -67,6 +67,7 @@ public final class ShortConeReplication {
         RecoveredSinkSet recoveredOriginalSinks,
         boolean sourceIsBroadControl,
         String ecotoolsPrecondition,
+        Map<String, Object> plannerScoreComponents,
         SinkGroupMover sinkGroupMover
     ) {
         if (ecotoolsPrecondition != null) {
@@ -126,6 +127,7 @@ public final class ShortConeReplication {
         Map<String, String> cloneMapping = new LinkedHashMap<>();
         List<String> changedCells = new ArrayList<>();
         List<Map<String, Object>> propertyProofs = new ArrayList<>();
+        List<Map<String, Object>> plannedConeCopyPlacements = new ArrayList<>();
         List<Map<String, Object>> replicaPlacements = new ArrayList<>();
         for (Cell coneCell : cone.topologicalCells()) {
             PlacementTarget target = placementResolver.resolve(
@@ -200,10 +202,17 @@ public final class ShortConeReplication {
             cloneBySource.put(coneCell.getName(), cloneCell);
             cloneMapping.put(coneCell.getName(), cloneCell.getName());
             changedCells.add(cloneCell.getName());
-            Map<String, Object> replicaPlacement = target.toMap(
-                "cone_cell_" + cone.topologicalIndex(coneCell.getName())
+            plannedConeCopyPlacements.add(shortConePlannedPlacement(
+                "replica_0",
+                coneCell.getName(),
+                target
+            ));
+            Map<String, Object> replicaPlacement = shortConeActualPlacement(
+                "replica_0",
+                coneCell.getName(),
+                cloneCell.getName(),
+                target
             );
-            replicaPlacement.put("replica_cell", cloneCell.getName());
             replicaPlacements.add(replicaPlacement);
             propertyProofs.add(shortConeCellPropertyProof(
                 coneCell,
@@ -304,6 +313,14 @@ public final class ShortConeReplication {
         Net replicaNet = design.createNet(rootClone.getName() + "/fanout_net");
         ECOTools.connectNet(design, rootClone, "O", replicaNet);
         changedNets.add(replicaNet.getName());
+        Map<String, Map<String, String>> cloneMappingByCopy = new LinkedHashMap<>();
+        cloneMappingByCopy.put("replica_0", cloneMapping);
+        Map<String, Map<String, String>> internalNetMappingByCopy = new LinkedHashMap<>();
+        internalNetMappingByCopy.put("replica_0", internalNetMapping);
+        Map<String, String> rootOutputNetByCopy = new LinkedHashMap<>();
+        rootOutputNetByCopy.put("replica_0", replicaNet.getName());
+        Map<String, String> rootOutputDriverPinByCopy = new LinkedHashMap<>();
+        rootOutputDriverPinByCopy.put("replica_0", rootClone.getName() + "/O");
 
         sinkGroupMover.move(design, sinkGroups, "replica_0", replicaNet.getName());
         Map<String, String> driverByGroup = new LinkedHashMap<>();
@@ -320,11 +337,27 @@ public final class ShortConeReplication {
             "short_cone_clone",
             shortConeCloneProof(
                 cone,
+                selectedReplicaCount,
+                plannedConeCopyPlacements,
                 cloneMapping,
+                cloneMappingByCopy,
                 internalNetMapping,
+                internalNetMappingByCopy,
+                rootOutputNetByCopy,
+                rootOutputDriverPinByCopy,
                 propertyProofs,
                 replicaPlacements,
-                evidence.sinkRepartition
+                evidence.sinkRepartition,
+                groupedSinkProofs(evidence.sinkPartition),
+                changedObjects(changedCells, uniqueStrings(changedNets), replicaPlacements),
+                shortConeScoreComponents(
+                    plannerScoreComponents,
+                    selectedReplicaCount,
+                    cone.cellCount(),
+                    cone.depth,
+                    evidence.originalSinks.size(),
+                    evidence.sinkRepartition
+                )
             )
         );
         return new TacticMutationResult(
@@ -485,13 +518,142 @@ public final class ShortConeReplication {
         return propertyProof;
     }
 
+    private static Map<String, Object> shortConePlannedPlacement(
+        String replicaId,
+        String sourceCell,
+        PlacementTarget target
+    ) {
+        Map<String, Object> placement = new LinkedHashMap<>();
+        placement.put("replica_id", replicaId);
+        placement.put("source_cell", sourceCell);
+        placement.put("site", target.site);
+        placement.put("bel", target.bel);
+        return placement;
+    }
+
+    private static Map<String, Object> shortConeActualPlacement(
+        String replicaId,
+        String sourceCell,
+        String replicaCell,
+        PlacementTarget target
+    ) {
+        Map<String, Object> placement = shortConePlannedPlacement(replicaId, sourceCell, target);
+        placement.put("replica_cell", replicaCell);
+        return placement;
+    }
+
+    private static List<Map<String, Object>> groupedSinkProofs(
+        List<Map<String, Object>> sinkPartition
+    ) {
+        List<Map<String, Object>> proofs = new ArrayList<>();
+        for (Map<String, Object> group : sinkPartition) {
+            Object groupId = group.get("group_id");
+            Object driver = group.get("driver");
+            Object pins = group.get("sink_logical_pins");
+            if (!(groupId instanceof String) || !(driver instanceof String) || !(pins instanceof List<?>)) {
+                continue;
+            }
+            Map<String, Object> proof = new LinkedHashMap<>();
+            proof.put("group_id", groupId);
+            proof.put("status", "proven");
+            proof.put("driver", driver);
+            proof.put("sink_logical_pins", stringList(pins));
+            proofs.add(proof);
+        }
+        return proofs;
+    }
+
+    private static Map<String, Object> changedObjects(
+        List<String> changedCells,
+        List<String> changedNets,
+        List<Map<String, Object>> replicaPlacements
+    ) {
+        List<String> sites = new ArrayList<>();
+        for (Map<String, Object> placement : replicaPlacements) {
+            Object site = placement.get("site");
+            if (site instanceof String value && !value.isEmpty()) {
+                sites.add(value);
+            }
+        }
+        Map<String, Object> changed = new LinkedHashMap<>();
+        changed.put("logical_cells", changedCells);
+        changed.put("logical_nets", changedNets);
+        changed.put("physical_cells", changedCells);
+        changed.put("physical_nets", changedNets);
+        changed.put("site_instances", uniqueStrings(sites));
+        return changed;
+    }
+
+    private static Map<String, Object> shortConeScoreComponents(
+        Map<String, Object> plannerScoreComponents,
+        int plannedReplicaCount,
+        int coneCellCount,
+        int coneDepth,
+        int outputSinkCount,
+        Map<String, List<String>> sinkRepartition
+    ) {
+        Map<String, Object> components = new LinkedHashMap<>();
+        if (plannerScoreComponents != null) {
+            for (Map.Entry<String, Object> entry : plannerScoreComponents.entrySet()) {
+                Object value = entry.getValue();
+                if (value == null
+                    || value instanceof Number
+                    || value instanceof String
+                    || value instanceof Boolean
+                    || value instanceof Map<?, ?>
+                    || value instanceof List<?>) {
+                    components.put(entry.getKey(), value);
+                }
+            }
+        }
+        components.putIfAbsent("planned_replica_count", plannedReplicaCount);
+        components.putIfAbsent("cone_cell_count", coneCellCount);
+        components.putIfAbsent("cone_depth", coneDepth);
+        components.putIfAbsent("output_sink_count", outputSinkCount);
+        components.putIfAbsent("moved_sink_count", movedSinkCount(sinkRepartition));
+        return components;
+    }
+
+    private static int movedSinkCount(Map<String, List<String>> sinkRepartition) {
+        int moved = 0;
+        for (Map.Entry<String, List<String>> entry : sinkRepartition.entrySet()) {
+            if ("original".equals(entry.getKey())) {
+                continue;
+            }
+            moved += entry.getValue().size();
+        }
+        return moved;
+    }
+
+    private static List<String> stringList(Object values) {
+        List<String> result = new ArrayList<>();
+        if (!(values instanceof Iterable<?> iterable)) {
+            return result;
+        }
+        for (Object value : iterable) {
+            if (value instanceof String text && !text.isEmpty()) {
+                result.add(text);
+            }
+        }
+        return result;
+    }
+
     public static Map<String, Object> shortConeCloneProof(
         ShortConeModel cone,
+        int plannedReplicaCount,
+        List<Map<String, Object>> plannedConeCopyPlacements,
         Map<String, String> cloneMapping,
+        Map<String, Map<String, String>> cloneMappingByCopy,
         Map<String, String> internalNetMapping,
+        Map<String, Map<String, String>> internalNetMappingByCopy,
+        Map<String, String> rootOutputNetByCopy,
+        Map<String, String> rootOutputDriverPinByCopy,
         List<Map<String, Object>> propertyProofs,
         List<Map<String, Object>> replicaPlacements,
-        Map<String, List<String>> outputSinkReassignment
+        Map<String, List<String>> outputSinkReassignment,
+        List<Map<String, Object>> groupedSinkProofs,
+        Map<String, Object> changedObjects,
+        Map<String, Object> topologyScoreComponents
     ) {
         Map<String, Object> proof = new LinkedHashMap<>();
         proof.put("bounded_cone_root", cone.rootCellName);
@@ -504,9 +666,19 @@ public final class ShortConeReplication {
         proof.put("cell_property_preservation", propertyProofs);
         proof.put("cone_boundary_inputs", new ArrayList<>(cone.boundaryInputNetByPin.keySet()));
         proof.put("boundary_input_nets", cone.boundaryInputNetByPin);
+        proof.put("planned_replica_count", plannedReplicaCount);
+        proof.put("planned_cone_copy_placements", plannedConeCopyPlacements);
         proof.put("clone_mapping", cloneMapping);
+        proof.put("actual_cone_copy_clone_mapping", cloneMappingByCopy);
         proof.put("replica_placements", replicaPlacements);
+        proof.put("actual_replica_placements", replicaPlacements);
+        proof.put("internal_net_mapping_by_copy", internalNetMappingByCopy);
+        proof.put("root_output_net_by_copy", rootOutputNetByCopy);
+        proof.put("root_output_driver_pin_by_copy", rootOutputDriverPinByCopy);
         proof.put("selected_sink_reassignment", outputSinkReassignment);
+        proof.put("grouped_sink_proofs", groupedSinkProofs);
+        proof.put("changed_objects", changedObjects);
+        proof.put("topology_score_components", topologyScoreComponents);
         return proof;
     }
 }

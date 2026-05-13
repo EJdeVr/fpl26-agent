@@ -687,6 +687,66 @@ class RwWorkerClientUnitTests(unittest.TestCase):
             {"status": "ok", "replication_plan": multi_cell_short_cone}
         )
 
+        two_copy_short_cone = dict(multi_cell_short_cone)
+        two_copy_short_cone["selected_object"] = dict(
+            multi_cell_short_cone["selected_object"]
+        )
+        two_copy_short_cone["selected_replica_count"] = 2
+        for params_key in ("normalized_action_params", "selected_planner_caps"):
+            params = dict(two_copy_short_cone[params_key])
+            params["max_replicas"] = 2
+            two_copy_short_cone[params_key] = params
+        two_copy_short_cone["placement_targets"] = [
+            {
+                "replica_id": "replica_0",
+                "source_cell": "u_cone_mid",
+                "site": "SLICE_X10Y20",
+                "bel": "A6LUT",
+            },
+            {
+                "replica_id": "replica_0",
+                "source_cell": "u_cone_root",
+                "site": "SLICE_X10Y21",
+                "bel": "B6LUT",
+            },
+            {
+                "replica_id": "replica_1",
+                "source_cell": "u_cone_mid",
+                "site": "SLICE_X11Y20",
+                "bel": "A6LUT",
+            },
+            {
+                "replica_id": "replica_1",
+                "source_cell": "u_cone_root",
+                "site": "SLICE_X11Y21",
+                "bel": "B6LUT",
+            },
+        ]
+        two_copy_short_cone["plan_digest"] = clustered_replication_plan_payload_digest(
+            two_copy_short_cone
+        )
+        validate_clustered_replication_plan_response(
+            {"status": "ok", "replication_plan": two_copy_short_cone}
+        )
+
+        three_target_two_copy = dict(two_copy_short_cone)
+        three_target_two_copy["selected_object"] = dict(
+            two_copy_short_cone["selected_object"]
+        )
+        three_target_two_copy["placement_targets"] = [
+            dict(item) for item in two_copy_short_cone["placement_targets"][:-1]
+        ]
+        three_target_two_copy["plan_digest"] = clustered_replication_plan_payload_digest(
+            three_target_two_copy
+        )
+        with self.assertRaisesRegex(
+            RwWorkerClientError,
+            "selected_replica_count.*cone_cell_count",
+        ):
+            validate_clustered_replication_plan_response(
+                {"status": "ok", "replication_plan": three_target_two_copy}
+            )
+
         one_target_short_cone = dict(multi_cell_short_cone)
         one_target_short_cone["selected_object"] = dict(
             multi_cell_short_cone["selected_object"]

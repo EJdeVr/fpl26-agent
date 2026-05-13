@@ -59,6 +59,48 @@ class ReplicationCertificateValidationTests(unittest.TestCase):
                 self.assertEqual(result.reason, EquivalenceReasonCode.RECIPE_CERTIFICATE_MATCH)
                 self.assertEqual(result.status, P6_CERTIFICATE_VALID)
 
+    def test_synthetic_rich_short_cone_one_and_two_copy_proofs_pass(self) -> None:
+        for replica_count in (1, 2):
+            with self.subTest(replica_count=replica_count):
+                certificate = replication_certificate(
+                    self.before,
+                    self.after,
+                    replication_type="short_cone_replication_v1",
+                    short_cone_replica_count=replica_count,
+                )
+
+                result = self._validate(certificate)
+
+                self.assertTrue(result.ok, result.detail)
+                self.assertEqual(result.status, P6_CERTIFICATE_VALID)
+
+    def test_weak_short_cone_proof_is_rejected(self) -> None:
+        certificate = replication_certificate(
+            self.before,
+            self.after,
+            replication_type="short_cone_replication_v1",
+        )
+        proof = certificate["variant_proof"]["short_cone_clone"]
+        for key in (
+            "planned_replica_count",
+            "planned_cone_copy_placements",
+            "actual_cone_copy_clone_mapping",
+            "actual_replica_placements",
+            "internal_net_mapping_by_copy",
+            "root_output_net_by_copy",
+            "root_output_driver_pin_by_copy",
+            "grouped_sink_proofs",
+            "changed_objects",
+            "topology_score_components",
+        ):
+            del proof[key]
+        refresh_digest(certificate)
+
+        result = self._validate(certificate)
+
+        self.assertFalse(result.ok)
+        self.assertIn("schema violation", result.detail)
+
     def test_ff_certificate_accepts_controlled_clone_worker_method(self) -> None:
         certificate = replication_certificate(self.before, self.after)
         certificate["worker_evidence"]["method"] = "controlled_ff_clone_v1"
@@ -571,6 +613,20 @@ class ReplicationCertificateValidationTests(unittest.TestCase):
         self.assertFalse(result.ok)
         self.assertIn("boundary inputs are not preserved", result.detail)
 
+    def test_short_cone_certificate_rejects_missing_boundary_net_proof(self) -> None:
+        certificate = replication_certificate(
+            self.before,
+            self.after,
+            replication_type="short_cone_replication_v1",
+        )
+        del certificate["variant_proof"]["short_cone_clone"]["boundary_input_nets"]
+        refresh_digest(certificate)
+
+        result = self._validate(certificate)
+
+        self.assertFalse(result.ok)
+        self.assertIn("boundary_input_nets", result.detail)
+
     def test_short_cone_certificate_requires_complete_input_coverage(self) -> None:
         cases = {
             "omitted-root-boundary-input": "top/cone_root/I1",
@@ -689,6 +745,70 @@ class ReplicationCertificateValidationTests(unittest.TestCase):
 
         self.assertFalse(result.ok)
         self.assertIn("replica_placements", result.detail)
+
+    def test_short_cone_certificate_requires_per_copy_placement_proof(self) -> None:
+        missing_planned = replication_certificate(
+            self.before,
+            self.after,
+            replication_type="short_cone_replication_v1",
+            short_cone_replica_count=2,
+        )
+        missing_planned["variant_proof"]["short_cone_clone"][
+            "planned_cone_copy_placements"
+        ] = [
+            item
+            for item in missing_planned["variant_proof"]["short_cone_clone"][
+                "planned_cone_copy_placements"
+            ]
+            if not (
+                item["replica_id"] == "replica_1"
+                and item["source_cell"] == "top/cone_root"
+            )
+        ]
+        refresh_digest(missing_planned)
+
+        result = self._validate(missing_planned)
+
+        self.assertFalse(result.ok)
+        self.assertIn("planned_cone_copy_placements", result.detail)
+
+        missing_actual = replication_certificate(
+            self.before,
+            self.after,
+            replication_type="short_cone_replication_v1",
+            short_cone_replica_count=2,
+        )
+        missing_actual["variant_proof"]["short_cone_clone"][
+            "actual_replica_placements"
+        ] = [
+            item
+            for item in missing_actual["variant_proof"]["short_cone_clone"][
+                "actual_replica_placements"
+            ]
+            if item["replica_cell"] != "top/cone_mid_rep1"
+        ]
+        refresh_digest(missing_actual)
+
+        result = self._validate(missing_actual)
+
+        self.assertFalse(result.ok)
+        self.assertIn("actual_replica_placements", result.detail)
+
+    def test_short_cone_timing_model_evidence_must_be_marked_not_signoff_truth(self) -> None:
+        certificate = replication_certificate(
+            self.before,
+            self.after,
+            replication_type="short_cone_replication_v1",
+        )
+        certificate["variant_proof"]["short_cone_clone"]["topology_score_components"][
+            "rw_timing_estimate"
+        ]["not_signoff_truth"] = False
+        refresh_digest(certificate)
+
+        result = self._validate(certificate)
+
+        self.assertFalse(result.ok)
+        self.assertIn("not_signoff_truth", result.detail)
 
     def test_short_cone_replica_map_must_drive_from_cloned_root(self) -> None:
         mid_driver = replication_certificate(
@@ -936,6 +1056,22 @@ class ReplicationCertificateValidationTests(unittest.TestCase):
 
         self.assertFalse(result.ok)
         self.assertIn("internal replica nets must be distinct", result.detail)
+
+    def test_short_cone_multi_cell_requires_internal_net_mapping_by_copy(self) -> None:
+        certificate = replication_certificate(
+            self.before,
+            self.after,
+            replication_type="short_cone_replication_v1",
+            short_cone_replica_count=2,
+        )
+        proof = certificate["variant_proof"]["short_cone_clone"]
+        proof["internal_net_mapping_by_copy"]["replica_1"] = {}
+        refresh_digest(certificate)
+
+        result = self._validate(certificate)
+
+        self.assertFalse(result.ok)
+        self.assertIn("internal_net_mapping_by_copy must exactly cover internal edges", result.detail)
 
     def test_short_cone_internal_replica_nets_must_not_alias_original_source_or_boundary_nets(self) -> None:
         cases = {

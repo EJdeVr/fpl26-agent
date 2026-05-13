@@ -759,10 +759,10 @@ def _validate_replication_variant_proof(payload: Mapping[str, Any]) -> list[str]
         if isinstance(payload.get("vivado_repair_scope"), Mapping):
             repair_scope = payload.get("vivado_repair_scope")
             repair_net_names = set(_string_list(repair_scope.get("net_names")))
-        root_clone_cell: str | None = None
-        root_replica_driver_pin: str | None = None
-        root_replica_net: str | None = None
+        root_replica_driver_pins: set[str] = set()
         replica_output_nets = _replica_output_nets(payload.get("replica_map"))
+        replica_ids = _replica_ids(payload.get("replica_map"))
+        replica_ids_ordered = _replica_ids_in_order(payload.get("replica_map"))
         property_rows = proof.get("cell_property_preservation")
         mapped_output_pins_by_cell = _short_cone_mapped_output_pin_names_by_cell(
             property_rows,
@@ -788,6 +788,11 @@ def _validate_replication_variant_proof(payload: Mapping[str, Any]) -> list[str]
             "short-cone proof missing clone_mapping",
         )
         clone_map: dict[str, str] = {}
+        actual_clone_maps = _short_cone_copy_clone_maps(
+            proof.get("actual_cone_copy_clone_mapping"),
+            replica_ids,
+        )
+        expected_clone_pairs = _short_cone_expected_clone_pairs(actual_clone_maps)
         if _non_empty_string_mapping(clone_mapping):
             clone_map = dict(clone_mapping)  # type: ignore[arg-type]
             _expect(
@@ -806,44 +811,18 @@ def _validate_replication_variant_proof(payload: Mapping[str, Any]) -> list[str]
                 errors,
                 "short-cone bounded_cone_root missing from clone_mapping",
             )
-            bounded_root = proof.get("bounded_cone_root")
-            if isinstance(bounded_root, str) and bounded_root in clone_map:
-                root_clone_cell = clone_map[bounded_root]
-                root_replica_entries = _replica_map_entries_for_driver_cell(
-                    payload.get("replica_map"),
-                    root_clone_cell,
-                )
+            if actual_clone_maps and replica_ids_ordered:
                 _expect(
-                    bool(root_replica_entries),
+                    clone_map == actual_clone_maps.get(replica_ids_ordered[0]),
                     errors,
-                    "short-cone replica_map driver cell must be cloned cone root",
+                    "short-cone clone_mapping must mirror first cone-copy mapping",
                 )
-                if root_replica_entries:
-                    root_replica = root_replica_entries[0]
-                    driver_pin = root_replica.get("replica_driver_pin")
-                    replica_net = root_replica.get("replica_net")
-                    root_replica_driver_pin = driver_pin if isinstance(driver_pin, str) else None
-                    root_replica_net = replica_net if isinstance(replica_net, str) else None
-                    _expect(
-                        _logical_cell_from_pin(root_replica_driver_pin) == root_clone_cell,
-                        errors,
-                        "short-cone replica_driver_pin must belong to cloned cone root",
-                    )
-                    _expect(
-                        isinstance(root_replica_net, str)
-                        and root_replica_net in changed_net_names,
-                        errors,
-                        "short-cone root replica net is missing from changed nets",
-                    )
-                    _expect(
-                        isinstance(root_replica_net, str)
-                        and root_replica_net in repair_net_names,
-                        errors,
-                        "short-cone root replica net is missing from Vivado repair scope",
-                    )
             if isinstance(payload.get("changed_objects"), Mapping):
                 changed_objects = payload.get("changed_objects")
-                clone_cells = set(clone_map.values())
+                clone_cells = {
+                    replica_cell
+                    for _, _, replica_cell in expected_clone_pairs
+                } or set(clone_map.values())
                 _expect(
                     clone_cells.issubset(set(_string_list(changed_objects.get("logical_cells")))),
                     errors,
@@ -854,13 +833,127 @@ def _validate_replication_variant_proof(payload: Mapping[str, Any]) -> list[str]
                     errors,
                     "short-cone clone_mapping replica cells are missing from changed physical_cells",
                 )
+        _expect(
+            _int(proof.get("planned_replica_count")) == replica_count,
+            errors,
+            "short-cone planned_replica_count must match selected_replica_count",
+        )
+        _expect(
+            set(actual_clone_maps) == replica_ids,
+            errors,
+            "short-cone actual_cone_copy_clone_mapping must cover every replica_id",
+        )
+        for replica_id, copy_clone_map in actual_clone_maps.items():
             _expect(
-                _short_cone_clone_placements_match(
-                    proof.get("replica_placements"),
-                    clone_map,
-                ),
+                set(copy_clone_map) == set(cone_cells),
                 errors,
-                "short-cone replica_placements must prove every clone_mapping replica cell",
+                "short-cone actual_cone_copy_clone_mapping must cover exactly cone_cells",
+            )
+            _expect(
+                len(set(copy_clone_map.values())) == len(copy_clone_map),
+                errors,
+                "short-cone cone-copy clone mapping contains duplicate replica cells",
+            )
+        all_clone_cells = [
+            replica_cell
+            for clone_map_for_copy in actual_clone_maps.values()
+            for replica_cell in clone_map_for_copy.values()
+        ]
+        _expect(
+            len(set(all_clone_cells)) == len(all_clone_cells),
+            errors,
+            "short-cone cone-copy clone mapping reuses a replica cell",
+        )
+        expected_placement_pairs = {
+            (replica_id, source)
+            for replica_id, source, _ in expected_clone_pairs
+        }
+        _expect(
+            _short_cone_planned_copy_placements_match(
+                proof.get("planned_cone_copy_placements"),
+                expected_placement_pairs,
+            ),
+            errors,
+            "short-cone planned_cone_copy_placements must cover every cone-copy source cell",
+        )
+        _expect(
+            _short_cone_actual_replica_placements_match(
+                proof.get("actual_replica_placements"),
+                expected_clone_pairs,
+            ),
+            errors,
+            "short-cone actual_replica_placements must prove every cone-copy clone",
+        )
+        _expect(
+            _short_cone_actual_replica_placements_match(
+                proof.get("replica_placements"),
+                expected_clone_pairs,
+            ),
+            errors,
+            "short-cone replica_placements must prove every cone-copy clone",
+        )
+        root_output_net_by_copy = proof.get("root_output_net_by_copy")
+        root_output_driver_pin_by_copy = proof.get("root_output_driver_pin_by_copy")
+        _expect(
+            _non_empty_string_mapping(root_output_net_by_copy)
+            and set(root_output_net_by_copy) == replica_ids,  # type: ignore[arg-type]
+            errors,
+            "short-cone root_output_net_by_copy must cover every replica_id",
+        )
+        _expect(
+            _non_empty_string_mapping(root_output_driver_pin_by_copy)
+            and set(root_output_driver_pin_by_copy) == replica_ids,  # type: ignore[arg-type]
+            errors,
+            "short-cone root_output_driver_pin_by_copy must cover every replica_id",
+        )
+        replica_map_by_id = _replica_map_by_id(payload.get("replica_map"))
+        bounded_root = proof.get("bounded_cone_root")
+        for replica_id in replica_ids_ordered:
+            replica = replica_map_by_id.get(replica_id)
+            clone_for_copy = actual_clone_maps.get(replica_id, {})
+            root_clone_cell = clone_for_copy.get(str(bounded_root))
+            _expect(
+                isinstance(root_clone_cell, str) and bool(root_clone_cell),
+                errors,
+                "short-cone cone-copy mapping must include cloned cone root",
+            )
+            if not isinstance(replica, Mapping):
+                continue
+            driver_pin = replica.get("replica_driver_pin")
+            replica_net = replica.get("replica_net")
+            _expect(
+                replica.get("replica_driver_cell") == root_clone_cell,
+                errors,
+                "short-cone replica_map driver cell must be cloned cone root",
+            )
+            _expect(
+                _logical_cell_from_pin(driver_pin) == root_clone_cell,
+                errors,
+                "short-cone replica_driver_pin must belong to cloned cone root",
+            )
+            _expect(
+                isinstance(root_output_driver_pin_by_copy, Mapping)
+                and root_output_driver_pin_by_copy.get(replica_id) == driver_pin,
+                errors,
+                "short-cone root_output_driver_pin_by_copy must match replica_map",
+            )
+            _expect(
+                isinstance(root_output_net_by_copy, Mapping)
+                and root_output_net_by_copy.get(replica_id) == replica_net,
+                errors,
+                "short-cone root_output_net_by_copy must match replica_map",
+            )
+            if isinstance(driver_pin, str):
+                root_replica_driver_pins.add(driver_pin)
+            _expect(
+                isinstance(replica_net, str) and replica_net in changed_net_names,
+                errors,
+                "short-cone root replica net is missing from changed nets",
+            )
+            _expect(
+                isinstance(replica_net, str) and replica_net in repair_net_names,
+                errors,
+                "short-cone root replica net is missing from Vivado repair scope",
             )
         cone_nets = set(_string_list(proof.get("cone_nets")))
         internal_edges = _short_cone_internal_edges(proof.get("internal_connectivity"))
@@ -923,30 +1016,62 @@ def _validate_replication_variant_proof(payload: Mapping[str, Any]) -> list[str]
             "short-cone proof missing internal_net_mapping",
         )
         internal_replica_nets: set[str] = set()
-        if isinstance(internal_net_mapping, Mapping):
-            internal_map = {
-                str(key): str(value)
-                for key, value in internal_net_mapping.items()
-                if isinstance(key, str) and isinstance(value, str) and value
-            }
-            _expect(
-                set(internal_map) == edge_nets,
-                errors,
-                "short-cone internal_net_mapping must exactly cover internal edges",
+        internal_net_mapping_by_copy = proof.get("internal_net_mapping_by_copy")
+        _expect(
+            isinstance(internal_net_mapping_by_copy, Mapping),
+            errors,
+            "short-cone proof missing internal_net_mapping_by_copy",
+        )
+        if isinstance(internal_net_mapping, Mapping) and replica_ids_ordered:
+            first_copy_map = (
+                internal_net_mapping_by_copy.get(replica_ids_ordered[0])
+                if isinstance(internal_net_mapping_by_copy, Mapping)
+                else None
             )
+            if isinstance(first_copy_map, Mapping):
+                _expect(
+                    dict(internal_net_mapping) == dict(first_copy_map),
+                    errors,
+                    "short-cone internal_net_mapping must mirror first cone-copy mapping",
+                )
+        if isinstance(internal_net_mapping_by_copy, Mapping):
             _expect(
-                len(set(internal_map.values())) == len(internal_map.values()),
+                set(internal_net_mapping_by_copy) == replica_ids,
                 errors,
-                "short-cone internal_net_mapping contains duplicate replica nets",
+                "short-cone internal_net_mapping_by_copy must cover every replica_id",
             )
-            internal_replica_nets = set(internal_map.values())
+            for replica_id in replica_ids_ordered:
+                mapping = internal_net_mapping_by_copy.get(replica_id)
+                _expect(
+                    isinstance(mapping, Mapping),
+                    errors,
+                    "short-cone internal_net_mapping_by_copy entry must be a mapping",
+                )
+                if not isinstance(mapping, Mapping):
+                    continue
+                internal_map = {
+                    str(key): str(value)
+                    for key, value in mapping.items()
+                    if isinstance(key, str) and isinstance(value, str) and value
+                }
+                _expect(
+                    set(internal_map) == edge_nets,
+                    errors,
+                    "short-cone internal_net_mapping_by_copy must exactly cover internal edges",
+                )
+                _expect(
+                    len(set(internal_map.values())) == len(internal_map.values()),
+                    errors,
+                    "short-cone internal_net_mapping_by_copy contains duplicate replica nets",
+                )
+                internal_replica_nets.update(internal_map.values())
             _expect(
                 not (internal_replica_nets & replica_output_nets),
                 errors,
                 "short-cone internal replica nets must be distinct from replica output nets",
             )
         _expect(
-            _short_cone_property_rows_match(property_rows, cone_cells, clone_mapping),
+            _short_cone_property_rows_match(property_rows, expected_clone_pairs),
             errors,
             "short-cone cell_property_preservation does not prove cloned LUT properties",
         )
@@ -958,13 +1083,14 @@ def _validate_replication_variant_proof(payload: Mapping[str, Any]) -> list[str]
             errors,
             "short-cone logical_pin_mapping must be physical-to-logical, not identity-only",
         )
-        if isinstance(source_cell, str) and root_clone_cell and root_replica_driver_pin:
+        if isinstance(source_cell, str) and root_replica_driver_pins:
             root_output_pin_names = _short_cone_output_pin_names(property_rows, source_cell)
-            _expect(
-                _logical_leaf_from_pin(root_replica_driver_pin) in root_output_pin_names,
-                errors,
-                "short-cone replica_driver_pin must use cloned cone root output",
-            )
+            for root_replica_driver_pin in root_replica_driver_pins:
+                _expect(
+                    _logical_leaf_from_pin(root_replica_driver_pin) in root_output_pin_names,
+                    errors,
+                    "short-cone replica_driver_pin must use cloned cone root output",
+                )
         required_input_pins = _short_cone_required_input_pins(property_rows, cone_cells)
         _expect(
             bool(_string_list(proof.get("cone_boundary_inputs"))),
@@ -1014,7 +1140,7 @@ def _validate_replication_variant_proof(payload: Mapping[str, Any]) -> list[str]
             _short_cone_boundary_replica_pins_match(
                 payload.get("preserved_boundary_pins"),
                 boundary_net_map,
-                clone_map,
+                actual_clone_maps,
             ),
             errors,
             "short-cone boundary inputs are not connected to the replica cone",
@@ -1059,14 +1185,14 @@ def _validate_replication_variant_proof(payload: Mapping[str, Any]) -> list[str]
             source_object.get("driver_pin") if isinstance(source_object, Mapping) else None
         )
         _expect(
-            _short_cone_sink_reassignment_matches_root_driver(
+            _short_cone_sink_reassignment_matches_root_drivers(
                 proof.get("selected_sink_reassignment"),
                 source_driver_pin,
-                root_replica_driver_pin,
+                root_replica_driver_pins,
                 original_pins,
             ),
             errors,
-            "short-cone selected_sink_reassignment must use original driver and cloned root driver",
+            "short-cone selected_sink_reassignment must use original driver and every cloned root driver",
         )
         _expect(
             _pins_from_reassignment(proof.get("selected_sink_reassignment"))
@@ -1074,6 +1200,38 @@ def _validate_replication_variant_proof(payload: Mapping[str, Any]) -> list[str]
             errors,
             "short-cone sink reassignment does not cover original sinks",
         )
+        expected_group_ids = {"original"} | replica_ids
+        _expect(
+            _grouped_sink_proofs_cover_original_sinks(
+                proof.get("grouped_sink_proofs"),
+                original_pins,
+                replica_ids,
+            ),
+            errors,
+            "short-cone grouped_sink_proofs do not prove the original sink partition",
+        )
+        _expect(
+            _grouped_sink_proof_ids(proof.get("grouped_sink_proofs")) == expected_group_ids,
+            errors,
+            "short-cone grouped_sink_proofs must include original plus every cone-copy root output",
+        )
+        _expect(
+            _changed_objects_match(proof.get("changed_objects"), payload.get("changed_objects")),
+            errors,
+            "short-cone proof changed_objects do not match certificate changed_objects",
+        )
+        score_components = proof.get("topology_score_components")
+        _expect(
+            isinstance(score_components, Mapping) and bool(score_components),
+            errors,
+            "short-cone proof missing topology_score_components",
+        )
+        if isinstance(score_components, Mapping):
+            _expect(
+                _short_cone_timing_model_evidence_marked_not_signoff(score_components),
+                errors,
+                "short-cone TimingModel planner evidence must be marked not_signoff_truth",
+            )
         computed_depth = _short_cone_depth_from_edges(cone_cells, topo_order, internal_edges)
         if computed_depth >= 0:
             _expect(
@@ -1744,6 +1902,16 @@ def _grouped_sink_proofs_cover_original_sinks(
     return seen == original_pins
 
 
+def _grouped_sink_proof_ids(value: object) -> set[str]:
+    if not isinstance(value, list):
+        return set()
+    ids: set[str] = set()
+    for item in value:
+        if isinstance(item, Mapping) and isinstance(item.get("group_id"), str):
+            ids.add(item["group_id"])
+    return ids
+
+
 def _changed_objects_match(left: object, right: object) -> bool:
     if not isinstance(left, Mapping) or not isinstance(right, Mapping):
         return False
@@ -1792,17 +1960,11 @@ def _replica_map_entries_for_driver_cell(
 
 def _short_cone_property_rows_match(
     value: object,
-    cone_cells: list[str],
-    clone_mapping: object,
+    expected_clone_pairs: set[tuple[str, str]],
 ) -> bool:
-    if (
-        not isinstance(value, list)
-        or not value
-        or not _non_empty_string_mapping(clone_mapping)
-    ):
+    if not isinstance(value, list) or not value or not expected_clone_pairs:
         return False
-    clone_map = dict(clone_mapping)  # type: ignore[arg-type]
-    rows_by_source: dict[str, Mapping[str, object]] = {}
+    rows: set[tuple[str, str]] = set()
     for item in value:
         if not isinstance(item, Mapping):
             return False
@@ -1812,8 +1974,11 @@ def _short_cone_property_rows_match(
         properties = item.get("properties")
         if (
             not isinstance(source_cell, str)
-            or source_cell not in clone_map
-            or replica_cell != clone_map[source_cell]
+            or not isinstance(replica_cell, str)
+            or not any(
+                source_cell == expected_source and replica_cell == expected_replica
+                for _, expected_source, expected_replica in expected_clone_pairs
+            )
             or primitive_type not in _SUPPORTED_LUT_PRIMITIVES
             or not isinstance(properties, Mapping)
             or not isinstance(properties.get("INIT"), str)
@@ -1826,8 +1991,15 @@ def _short_cone_property_rows_match(
             properties.get("replica_logical_pin_mapping")  # type: ignore[arg-type]
         ):
             return False
-        rows_by_source[source_cell] = item
-    return set(cone_cells) == set(rows_by_source)
+        pair = (source_cell, replica_cell)
+        if pair in rows:
+            return False
+        rows.add(pair)
+    expected_pairs = {
+        (source_cell, replica_cell)
+        for _, source_cell, replica_cell in expected_clone_pairs
+    }
+    return rows == expected_pairs
 
 
 def _short_cone_property_rows_use_physical_to_logical_mappings(
@@ -1976,6 +2148,19 @@ def _replica_ids(value: object) -> set[str]:
     return ids
 
 
+def _replica_ids_in_order(value: object) -> list[str]:
+    if not isinstance(value, list):
+        return []
+    ids: list[str] = []
+    for item in value:
+        if not isinstance(item, Mapping):
+            continue
+        replica_id = item.get("replica_id")
+        if isinstance(replica_id, str) and replica_id and replica_id not in ids:
+            ids.append(replica_id)
+    return ids
+
+
 def _replica_placement_ids(value: object) -> set[str]:
     if not isinstance(value, list):
         return set()
@@ -1984,6 +2169,80 @@ def _replica_placement_ids(value: object) -> set[str]:
         if isinstance(item, Mapping) and isinstance(item.get("replica_id"), str):
             ids.add(item["replica_id"])
     return ids
+
+
+def _short_cone_copy_clone_maps(
+    value: object,
+    replica_ids: set[str],
+) -> dict[str, dict[str, str]]:
+    if not isinstance(value, Mapping):
+        return {}
+    clone_maps: dict[str, dict[str, str]] = {}
+    for replica_id, mapping in value.items():
+        if not isinstance(replica_id, str) or replica_id not in replica_ids:
+            continue
+        if not _non_empty_string_mapping(mapping):
+            continue
+        clone_maps[replica_id] = dict(mapping)  # type: ignore[arg-type]
+    return clone_maps
+
+
+def _short_cone_expected_clone_pairs(
+    clone_maps: Mapping[str, Mapping[str, str]],
+) -> set[tuple[str, str, str]]:
+    pairs: set[tuple[str, str, str]] = set()
+    for replica_id, clone_map in clone_maps.items():
+        for source_cell, replica_cell in clone_map.items():
+            pairs.add((replica_id, source_cell, replica_cell))
+    return pairs
+
+
+def _short_cone_planned_copy_placements_match(
+    value: object,
+    expected: set[tuple[str, str]],
+) -> bool:
+    if not isinstance(value, list) or not expected:
+        return False
+    seen: set[tuple[str, str]] = set()
+    for item in value:
+        if not isinstance(item, Mapping):
+            continue
+        replica_id = item.get("replica_id")
+        source_cell = item.get("source_cell")
+        site = item.get("site")
+        if (
+            isinstance(replica_id, str)
+            and isinstance(source_cell, str)
+            and isinstance(site, str)
+            and site
+        ):
+            seen.add((replica_id, source_cell))
+    return seen == expected
+
+
+def _short_cone_actual_replica_placements_match(
+    value: object,
+    expected: set[tuple[str, str, str]],
+) -> bool:
+    if not isinstance(value, list) or not expected:
+        return False
+    seen: set[tuple[str, str, str]] = set()
+    for item in value:
+        if not isinstance(item, Mapping):
+            continue
+        replica_id = item.get("replica_id")
+        source_cell = item.get("source_cell")
+        replica_cell = item.get("replica_cell")
+        site = item.get("site")
+        if (
+            isinstance(replica_id, str)
+            and isinstance(source_cell, str)
+            and isinstance(replica_cell, str)
+            and isinstance(site, str)
+            and site
+        ):
+            seen.add((replica_id, source_cell, replica_cell))
+    return seen == expected
 
 
 def _pin_names_from_logical_pins(value: object) -> set[str]:
@@ -2082,28 +2341,32 @@ def _short_cone_internal_source_pin_is_output(pin: object) -> bool:
 def _short_cone_boundary_replica_pins_match(
     boundary_pins: object,
     boundary_net_map: Mapping[str, str],
-    clone_map: Mapping[str, str],
+    clone_maps: Mapping[str, Mapping[str, str]],
 ) -> bool:
-    if not isinstance(boundary_pins, list) or not boundary_net_map or not clone_map:
+    if not isinstance(boundary_pins, list) or not boundary_net_map or not clone_maps:
         return False
-    remaining = set(boundary_net_map)
+    remaining = {
+        (replica_id, source_pin)
+        for replica_id in clone_maps
+        for source_pin in boundary_net_map
+    }
     for item in boundary_pins:
         if not isinstance(item, Mapping):
             continue
         source_pin = item.get("source_pin")
-        if source_pin not in remaining:
+        if not isinstance(source_pin, str) or source_pin not in boundary_net_map:
             continue
         source_cell = _logical_cell_from_pin(source_pin)
         source_leaf = _logical_leaf_from_pin(source_pin)
-        replica_cell = clone_map.get(source_cell or "")
-        expected_replica_pin = (
-            f"{replica_cell}/{source_leaf}" if replica_cell and source_leaf else None
-        )
-        if (
-            item.get("replica_pin") == expected_replica_pin
-            and item.get("net") == boundary_net_map.get(str(source_pin))
-        ):
-            remaining.remove(str(source_pin))
+        if item.get("net") != boundary_net_map.get(source_pin):
+            continue
+        for replica_id, clone_map in clone_maps.items():
+            replica_cell = clone_map.get(source_cell or "")
+            expected_replica_pin = (
+                f"{replica_cell}/{source_leaf}" if replica_cell and source_leaf else None
+            )
+            if item.get("replica_pin") == expected_replica_pin:
+                remaining.discard((replica_id, source_pin))
     return not remaining
 
 
@@ -2212,6 +2475,46 @@ def _short_cone_sink_reassignment_matches_root_driver(
     if source_group & replica_group:
         return False
     return source_group | replica_group == original_pins
+
+
+def _short_cone_sink_reassignment_matches_root_drivers(
+    value: object,
+    source_driver_pin: object,
+    root_replica_driver_pins: set[str],
+    original_pins: set[str],
+) -> bool:
+    if (
+        not isinstance(value, Mapping)
+        or not isinstance(source_driver_pin, str)
+        or not source_driver_pin
+        or not root_replica_driver_pins
+        or not original_pins
+    ):
+        return False
+    expected_drivers = {source_driver_pin} | set(root_replica_driver_pins)
+    if set(value.keys()) != expected_drivers:
+        return False
+    seen: set[str] = set()
+    for driver in expected_drivers:
+        group = set(_string_list(value.get(driver)))
+        if not group:
+            return False
+        if seen & group:
+            return False
+        seen.update(group)
+    return seen == original_pins
+
+
+def _short_cone_timing_model_evidence_marked_not_signoff(value: object) -> bool:
+    if not isinstance(value, Mapping):
+        return False
+    timing_keys = [key for key in value if str(key).startswith("rw_timing")]
+    if not timing_keys:
+        return True
+    estimate = value.get("rw_timing_estimate")
+    if isinstance(estimate, Mapping):
+        return estimate.get("not_signoff_truth") is True
+    return value.get("not_signoff_truth") is True
 
 
 def _string_list(value: object) -> list[str]:

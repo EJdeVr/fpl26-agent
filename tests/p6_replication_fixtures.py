@@ -28,6 +28,7 @@ def replication_certificate(
     action_id: str = "replicate.clustered.small",
     candidate_id: str = "0001_replicate-clustered-small",
     iteration: int = 1,
+    short_cone_replica_count: int | None = None,
 ) -> dict[str, Any]:
     source_kind = {
         "ff_driver_fanout_replication_v1": "ff",
@@ -52,6 +53,7 @@ def replication_certificate(
         replica_map: list[dict[str, Any]] = []
         changed_cells: list[str] = []
         changed_nets = [source_net, "top/alt_equiv/fanout_net"]
+        changed_sites: list[str] = []
         boundary_pins = [
             {
                 "source_pin": "top/src_equiv/A",
@@ -60,39 +62,45 @@ def replication_certificate(
             }
         ]
     elif replication_type == "short_cone_replication_v1":
-        replica_count = 1
-        replica_map = [
-            {
-                "replica_id": "replica_0",
-                "original_driver": source_cell,
-                "replica_driver_cell": "top/cone_root_rep0",
-                "replica_driver_pin": "top/cone_root_rep0/O",
-                "replica_net": "top/cone_fanout_rep0",
-                "placement_site": "SLICE_X41Y12",
-                "placement_bel": "A6LUT",
-                "source_to_replica": "short_cone_clone",
-            }
-        ]
-        changed_cells = ["top/cone_root_rep0", "top/cone_mid_rep0"]
-        changed_nets = [
-            source_net,
-            "top/cone_fanout_rep0",
-            "top/cone_in_a",
-            "top/cone_mid_b",
-            "top/cone_mid_rep0/cone_internal_0",
-        ]
-        boundary_pins = [
-            {
-                "source_pin": "top/cone_root/I1",
-                "replica_pin": "top/cone_root_rep0/I1",
-                "net": "top/cone_in_a",
-            },
-            {
-                "source_pin": "top/cone_mid/B",
-                "replica_pin": "top/cone_mid_rep0/B",
-                "net": "top/cone_mid_b",
-            }
-        ]
+        replica_count = short_cone_replica_count or 1
+        replica_map = []
+        changed_cells = []
+        changed_nets = [source_net]
+        changed_sites = []
+        boundary_pins = []
+        boundary_specs = (
+            ("top/cone_root/I1", "top/cone_root_rep{index}/I1", "top/cone_in_a"),
+            ("top/cone_mid/B", "top/cone_mid_rep{index}/B", "top/cone_mid_b"),
+        )
+        for index in range(replica_count):
+            root_replica = f"top/cone_root_rep{index}"
+            mid_replica = f"top/cone_mid_rep{index}"
+            root_net = f"top/cone_fanout_rep{index}"
+            internal_net = f"{mid_replica}/cone_internal_0"
+            replica_map.append(
+                {
+                    "replica_id": f"replica_{index}",
+                    "original_driver": source_cell,
+                    "replica_driver_cell": root_replica,
+                    "replica_driver_pin": f"{root_replica}/O",
+                    "replica_net": root_net,
+                    "placement_site": f"SLICE_X{41 + index * 2}Y12",
+                    "placement_bel": "B6LUT",
+                    "source_to_replica": "short_cone_clone",
+                }
+            )
+            changed_cells.extend([root_replica, mid_replica])
+            changed_nets.extend([root_net, internal_net])
+            changed_sites.extend([f"SLICE_X{40 + index * 2}Y12", f"SLICE_X{41 + index * 2}Y12"])
+            for source_pin, replica_template, net in boundary_specs:
+                boundary_pins.append(
+                    {
+                        "source_pin": source_pin,
+                        "replica_pin": replica_template.format(index=index),
+                        "net": net,
+                    }
+                )
+        changed_nets.extend(["top/cone_in_a", "top/cone_mid_b"])
     else:
         replica_count = 1
         replica_cell = "top/src_ff_rep0" if source_kind == "ff" else "top/src_lut_rep0"
@@ -110,6 +118,7 @@ def replication_certificate(
         ]
         changed_cells = [replica_cell]
         changed_nets = [source_net, f"{replica_cell}/fanout_net"]
+        changed_sites = ["SLICE_X40Y12"]
         if source_kind == "ff":
             boundary_pins = [
                 {
@@ -130,6 +139,56 @@ def replication_certificate(
             ]
     cone_cell_count = 2 if replication_type == "short_cone_replication_v1" else 0
     cone_depth = 2 if replication_type == "short_cone_replication_v1" else 0
+    if replication_type == "short_cone_replication_v1" and replica_count == 2:
+        sink_partition = [
+            {
+                "group_id": "original",
+                "driver": f"{source_cell}/O",
+                "sink_logical_pins": ["top/sink_a/D"],
+                "centroid": {"tile_x": 10.0, "tile_y": 10.0},
+                "region": {"clock_region": "X0Y0", "slr": "SLR0"},
+                "timing_summary": {"min_slack_ns": -0.12, "max_net_delay_ns": 0.8},
+            },
+            {
+                "group_id": "replica_0",
+                "driver": replica_map[0]["replica_driver_pin"],
+                "sink_logical_pins": ["top/sink_b/D"],
+                "centroid": {"tile_x": 41.0, "tile_y": 11.0},
+                "region": {"clock_region": "X1Y0", "slr": "SLR0"},
+                "timing_summary": {"min_slack_ns": -0.24, "max_net_delay_ns": 1.2},
+            },
+            {
+                "group_id": "replica_1",
+                "driver": replica_map[1]["replica_driver_pin"],
+                "sink_logical_pins": ["top/sink_c/D"],
+                "centroid": {"tile_x": 43.0, "tile_y": 11.0},
+                "region": {"clock_region": "X1Y0", "slr": "SLR0"},
+                "timing_summary": {"min_slack_ns": -0.21, "max_net_delay_ns": 1.1},
+            },
+        ]
+    else:
+        sink_partition = [
+            {
+                "group_id": "original",
+                "driver": f"{source_cell}/O",
+                "sink_logical_pins": ["top/sink_a/D"],
+                "centroid": {"tile_x": 10.0, "tile_y": 10.0},
+                "region": {"clock_region": "X0Y0", "slr": "SLR0"},
+                "timing_summary": {"min_slack_ns": -0.12, "max_net_delay_ns": 0.8},
+            },
+            {
+                "group_id": "replica_0" if replica_count else "alternative",
+                "driver": (
+                    "top/alt_equiv/O"
+                    if replication_type == "equivalent_driver_rewire_v1"
+                    else replica_map[0]["replica_driver_pin"]
+                ),
+                "sink_logical_pins": ["top/sink_b/D", "top/sink_c/D"],
+                "centroid": {"tile_x": 41.0, "tile_y": 11.0},
+                "region": {"clock_region": "X1Y0", "slr": "SLR0"},
+                "timing_summary": {"min_slack_ns": -0.24, "max_net_delay_ns": 1.2},
+            },
+        ]
     certificate = {
         "schema_version": 1,
         "certificate_kind": "clustered_replication_v1",
@@ -152,8 +211,8 @@ def replication_certificate(
             "max_replicas": max(replica_count, 1),
             "max_cone_cells": 4,
             "max_cone_depth": 3,
-            "max_changed_cells": 4,
-            "max_changed_nets": 6,
+            "max_changed_cells": max(4, len(changed_cells)),
+            "max_changed_nets": max(6, len(changed_nets)),
             "placement_search_radius_tiles": 20,
             "cluster_policy": "timing_region_balanced_v1",
             "only_use_empty_sites": True,
@@ -169,7 +228,7 @@ def replication_certificate(
         },
         "selected_actual_values": {
             "selected_replica_count": replica_count,
-            "selected_sink_group_count": 2,
+            "selected_sink_group_count": len(sink_partition),
             "candidate_sink_count": len(sinks),
             "cone_cell_count": cone_cell_count,
             "cone_depth": cone_depth,
@@ -195,28 +254,7 @@ def replication_certificate(
             "is_broad_control": False,
         },
         "original_sinks": sinks,
-        "sink_partition": [
-            {
-                "group_id": "original",
-                "driver": f"{source_cell}/O",
-                "sink_logical_pins": ["top/sink_a/D"],
-                "centroid": {"tile_x": 10.0, "tile_y": 10.0},
-                "region": {"clock_region": "X0Y0", "slr": "SLR0"},
-                "timing_summary": {"min_slack_ns": -0.12, "max_net_delay_ns": 0.8},
-            },
-            {
-                "group_id": "replica_0" if replica_count else "alternative",
-                "driver": (
-                    "top/alt_equiv/O"
-                    if replication_type == "equivalent_driver_rewire_v1"
-                    else replica_map[0]["replica_driver_pin"]
-                ),
-                "sink_logical_pins": ["top/sink_b/D", "top/sink_c/D"],
-                "centroid": {"tile_x": 41.0, "tile_y": 11.0},
-                "region": {"clock_region": "X1Y0", "slr": "SLR0"},
-                "timing_summary": {"min_slack_ns": -0.24, "max_net_delay_ns": 1.2},
-            },
-        ],
+        "sink_partition": sink_partition,
         "replica_map": replica_map,
         "preserved_boundary_pins": boundary_pins,
         "changed_objects": {
@@ -224,7 +262,7 @@ def replication_certificate(
             "logical_nets": changed_nets,
             "physical_cells": changed_cells,
             "physical_nets": changed_nets,
-            "site_instances": ["SLICE_X40Y12"] if changed_cells else [],
+            "site_instances": changed_sites,
         },
         "vivado_repair_scope": {
             "mode": "targeted_nets_delay",
@@ -426,6 +464,141 @@ def _variant_proof(
             }
         }
     if replication_type == "short_cone_replication_v1":
+        replica_ids = [item["replica_id"] for item in replica_map]
+        root_by_replica = {
+            item["replica_id"]: item["replica_driver_cell"] for item in replica_map
+        }
+        mid_by_replica = {
+            replica_id: f"top/cone_mid_rep{index}"
+            for index, replica_id in enumerate(replica_ids)
+        }
+        clone_mapping_by_copy = {
+            replica_id: {
+                source_cell: root_by_replica[replica_id],
+                "top/cone_mid": mid_by_replica[replica_id],
+            }
+            for replica_id in replica_ids
+        }
+        internal_mapping_by_copy = {
+            replica_id: {
+                "top/cone_mid_net": f"{mid_by_replica[replica_id]}/cone_internal_0"
+            }
+            for replica_id in replica_ids
+        }
+        root_output_net_by_copy = {
+            item["replica_id"]: item["replica_net"] for item in replica_map
+        }
+        root_output_driver_pin_by_copy = {
+            item["replica_id"]: item["replica_driver_pin"] for item in replica_map
+        }
+        planned_placements: list[dict[str, Any]] = []
+        actual_placements: list[dict[str, Any]] = []
+        property_rows: list[dict[str, Any]] = []
+        grouped_sink_proofs = [
+            {
+                "group_id": "original",
+                "status": "proven",
+                "driver": f"{source_cell}/O",
+                "sink_logical_pins": ["top/sink_a/D"],
+            }
+        ]
+        reassignment = {f"{source_cell}/O": ["top/sink_a/D"]}
+        replica_sink_groups = [
+            ["top/sink_b/D"],
+            ["top/sink_c/D"],
+        ]
+        if len(replica_ids) == 1:
+            replica_sink_groups = [["top/sink_b/D", "top/sink_c/D"]]
+        for index, replica_id in enumerate(replica_ids):
+            mid_cell = mid_by_replica[replica_id]
+            root_cell = root_by_replica[replica_id]
+            mid_site = f"SLICE_X{40 + index * 2}Y12"
+            root_site = f"SLICE_X{41 + index * 2}Y12"
+            planned_placements.extend(
+                [
+                    {
+                        "replica_id": replica_id,
+                        "source_cell": "top/cone_mid",
+                        "site": mid_site,
+                        "bel": "A6LUT",
+                    },
+                    {
+                        "replica_id": replica_id,
+                        "source_cell": source_cell,
+                        "site": root_site,
+                        "bel": "B6LUT",
+                    },
+                ]
+            )
+            actual_placements.extend(
+                [
+                    {
+                        "replica_id": replica_id,
+                        "source_cell": "top/cone_mid",
+                        "replica_cell": mid_cell,
+                        "site": mid_site,
+                        "bel": "A6LUT",
+                    },
+                    {
+                        "replica_id": replica_id,
+                        "source_cell": source_cell,
+                        "replica_cell": root_cell,
+                        "site": root_site,
+                        "bel": "B6LUT",
+                    },
+                ]
+            )
+            property_rows.extend(
+                [
+                    {
+                        "source_cell": source_cell,
+                        "replica_cell": root_cell,
+                        "primitive_type": "LUT6",
+                        "properties": {
+                            "INIT": "64'h0123456789abcdef",
+                            "logical_pin_mapping": {"A1": "I0", "A2": "I1", "O6": "O"},
+                            "replica_logical_pin_mapping": {
+                                "A1": "I0",
+                                "A2": "I1",
+                                "O6": "O",
+                            },
+                        },
+                    },
+                    {
+                        "source_cell": "top/cone_mid",
+                        "replica_cell": mid_cell,
+                        "primitive_type": "LUT5",
+                        "properties": {
+                            "INIT": "32'h89abcdef",
+                            "logical_pin_mapping": {"B1": "B", "O5": "O"},
+                            "replica_logical_pin_mapping": {"B1": "B", "O5": "O"},
+                        },
+                    },
+                ]
+            )
+            sink_group = replica_sink_groups[index] if index < len(replica_sink_groups) else []
+            reassignment[root_output_driver_pin_by_copy[replica_id]] = sink_group
+            grouped_sink_proofs.append(
+                {
+                    "group_id": replica_id,
+                    "status": "proven",
+                    "driver": root_output_driver_pin_by_copy[replica_id],
+                    "sink_logical_pins": sink_group,
+                }
+            )
+        changed_cells = [cell for mapping in clone_mapping_by_copy.values() for cell in mapping.values()]
+        changed_nets = [
+            f"{source_cell}/fanout_net",
+            *root_output_net_by_copy.values(),
+            "top/cone_in_a",
+            "top/cone_mid_b",
+            *[
+                net
+                for mapping in internal_mapping_by_copy.values()
+                for net in mapping.values()
+            ],
+        ]
+        changed_sites = [item["site"] for item in actual_placements]
         return {
             "short_cone_clone": {
                 "bounded_cone_root": source_cell,
@@ -447,60 +620,41 @@ def _variant_proof(
                         "sink_pin": f"{source_cell}/I0",
                     }
                 ],
-                "internal_net_mapping": {
-                    "top/cone_mid_net": "top/cone_mid_rep0/cone_internal_0"
-                },
-                "cell_property_preservation": [
-                    {
-                        "source_cell": source_cell,
-                        "replica_cell": "top/cone_root_rep0",
-                        "primitive_type": "LUT6",
-                        "properties": {
-                            "INIT": "64'h0123456789abcdef",
-                            "logical_pin_mapping": {"A1": "I0", "A2": "I1", "O6": "O"},
-                            "replica_logical_pin_mapping": {
-                                "A1": "I0",
-                                "A2": "I1",
-                                "O6": "O",
-                            },
-                        },
-                    },
-                    {
-                        "source_cell": "top/cone_mid",
-                        "replica_cell": "top/cone_mid_rep0",
-                        "primitive_type": "LUT5",
-                        "properties": {
-                            "INIT": "32'h89abcdef",
-                            "logical_pin_mapping": {"B1": "B", "O5": "O"},
-                            "replica_logical_pin_mapping": {"B1": "B", "O5": "O"},
-                        },
-                    },
-                ],
+                "internal_net_mapping": internal_mapping_by_copy[replica_ids[0]],
+                "cell_property_preservation": property_rows,
                 "cone_boundary_inputs": [f"{source_cell}/I1", "top/cone_mid/B"],
                 "boundary_input_nets": {
                     f"{source_cell}/I1": "top/cone_in_a",
                     "top/cone_mid/B": "top/cone_mid_b",
                 },
-                "clone_mapping": {
-                    source_cell: "top/cone_root_rep0",
-                    "top/cone_mid": "top/cone_mid_rep0",
+                "planned_replica_count": len(replica_ids),
+                "planned_cone_copy_placements": planned_placements,
+                "clone_mapping": clone_mapping_by_copy[replica_ids[0]],
+                "actual_cone_copy_clone_mapping": clone_mapping_by_copy,
+                "replica_placements": actual_placements,
+                "actual_replica_placements": actual_placements,
+                "internal_net_mapping_by_copy": internal_mapping_by_copy,
+                "root_output_net_by_copy": root_output_net_by_copy,
+                "root_output_driver_pin_by_copy": root_output_driver_pin_by_copy,
+                "grouped_sink_proofs": grouped_sink_proofs,
+                "changed_objects": {
+                    "logical_cells": changed_cells,
+                    "logical_nets": changed_nets,
+                    "physical_cells": changed_cells,
+                    "physical_nets": changed_nets,
+                    "site_instances": changed_sites,
                 },
-                "replica_placements": [
-                    {
-                        "replica_id": "cone_cell_0",
-                        "source_cell": "top/cone_mid",
-                        "replica_cell": "top/cone_mid_rep0",
-                        "site": "SLICE_X40Y12",
-                        "bel": "A6LUT",
+                "topology_score_components": {
+                    "output_sink_count": 3,
+                    "moved_sink_count": 2,
+                    "planned_replica_count": len(replica_ids),
+                    "cone_cell_count": 2,
+                    "cone_depth": 2,
+                    "rw_timing_estimate": {
+                        "model_status": "not_requested_fixture",
+                        "not_signoff_truth": True,
                     },
-                    {
-                        "replica_id": "cone_cell_1",
-                        "source_cell": source_cell,
-                        "replica_cell": "top/cone_root_rep0",
-                        "site": "SLICE_X41Y12",
-                        "bel": "B6LUT",
-                    },
-                ],
+                },
                 "selected_sink_reassignment": reassignment,
             }
         }

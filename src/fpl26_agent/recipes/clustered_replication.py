@@ -320,13 +320,16 @@ class ClusteredReplicationPlan:
             cone_cells = self.selected_object.get("cone_cells")
             if isinstance(cone_cells, list) and cone_cells:
                 cone_cell_names = {cell for cell in cone_cells if isinstance(cell, str) and cell}
-                target_source_cells = {
-                    target.get("source_cell")
-                    for target in self.placement_targets
-                    if isinstance(target, Mapping)
-                }
-                if cone_cell_names != set(cone_cells) or not cone_cell_names.issubset(
-                    target_source_cells
+                target_counts: dict[str, int] = {}
+                for target in self.placement_targets:
+                    if not isinstance(target, Mapping):
+                        continue
+                    source_cell = target.get("source_cell")
+                    if isinstance(source_cell, str) and source_cell:
+                        target_counts[source_cell] = target_counts.get(source_cell, 0) + 1
+                if cone_cell_names != set(cone_cells) or any(
+                    target_counts.get(cone_cell, 0) < self.selected_replica_count
+                    for cone_cell in cone_cell_names
                 ):
                     raise ValueError(EMPTY_REPLICATION_PLAN)
         if self.selected_replica_count > self.normalized_params.max_replicas:
@@ -334,7 +337,7 @@ class ClusteredReplicationPlan:
         if len(self.sink_clusters) > self.normalized_params.max_sink_groups:
             raise ValueError(PLAN_OVER_CAP)
         required_placement_targets = (
-            self.selected_object["cone_cell_count"]
+            self.selected_replica_count * self.selected_object["cone_cell_count"]
             if self.replication_type == SHORT_CONE_REPLICATION
             else self.selected_replica_count
         )
