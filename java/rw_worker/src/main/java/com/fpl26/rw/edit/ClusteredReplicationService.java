@@ -156,6 +156,7 @@ public final class ClusteredReplicationService {
             "suppressed_scope_digests"
         );
         List<String> allowedReplicationTypes;
+        ReplicationActionParams actionParams;
         try {
             allowedReplicationTypes = JsonSupport.stringArrayField(
                 actionParamsJson,
@@ -168,6 +169,7 @@ public final class ClusteredReplicationService {
                 );
             }
             validateReplicationActionParams(actionParamsJson);
+            actionParams = ReplicationActionParams.fromJson(actionParamsJson);
         } catch (IllegalArgumentException exc) {
             return error("invalid_replication_params", exc.getMessage());
         }
@@ -232,6 +234,13 @@ public final class ClusteredReplicationService {
                 + jsonValue(plannerDiagnostics.ffSearchSummary(0, 0), false)
                 + ",\"lut_search_summary\":"
                 + jsonValue(plannerDiagnostics.lutSearchSummary(0, 0), false)
+                + ",\"short_cone_search_summary\":"
+                + jsonValue(shortConeSearchSummary(
+                    0,
+                    shortConeRejectedCandidateSummaries(plannerDiagnostics.rejectedCandidateSummaries),
+                    plannerDiagnostics,
+                    actionParams
+                ), false)
                 + ",\"rejected_candidate_summaries\":"
                 + jsonValue(plannerDiagnostics.rejectedCandidateSummaries, false)
         );
@@ -1964,6 +1973,24 @@ public final class ClusteredReplicationService {
             );
         }
         return summary;
+    }
+
+    private static List<Map<String, Object>> shortConeRejectedCandidateSummaries(
+        List<Map<String, Object>> rejectedCandidateSummaries
+    ) {
+        List<Map<String, Object>> shortConeSummaries = new ArrayList<>();
+        if (rejectedCandidateSummaries == null) {
+            return shortConeSummaries;
+        }
+        for (Map<String, Object> summary : rejectedCandidateSummaries) {
+            if (summary == null) {
+                continue;
+            }
+            if ("short_cone_clone".equals(summary.get("candidate_scope"))) {
+                shortConeSummaries.add(summary);
+            }
+        }
+        return shortConeSummaries;
     }
 
     private static Map<String, Object> shortConeSearchSummary(

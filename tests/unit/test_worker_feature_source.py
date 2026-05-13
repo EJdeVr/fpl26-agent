@@ -595,6 +595,10 @@ class WorkerFeatureSourceTests(unittest.TestCase):
             edit_source,
             "private static Map<String, Object> shortConeSearchSummary",
         )
+        plan_entry_source = function_body(
+            edit_source,
+            "public String plan",
+        )
 
         for counter in (
             '"sources_searched"',
@@ -641,6 +645,8 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("shortConeTimingPruningReason", scoring_source)
         self.assertIn("short_cone_timing_pruning_incomplete_estimate_not_pruned", scoring_source)
         self.assertIn("recordTimingSearchCounters", planner_source)
+        self.assertIn('\\"short_cone_search_summary\\"', plan_entry_source)
+        self.assertIn("shortConeRejectedCandidateSummaries", plan_entry_source)
         self.assertIn("_diagnose_short_cone_no_gain_rejection_reason", promotion_gate_source)
         self.assertIn("clean_short_cone_topology_no_fmax_gain", promotion_gate_source)
         self.assertNotIn("rw_timing", promotion_gate_source)
