@@ -1104,6 +1104,74 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn('"boundary_input_nets"', proof_source)
         self.assertIn('"clone_mapping"', proof_source)
 
+    def test_short_cone_discovery_uses_logical_net_index_hot_lookup(self) -> None:
+        builder_source = java_source("edit", "shortcone", "ShortConeBuilder.java")
+        index_source = java_source("edit", "LogicalNetIndex.java")
+        planner_source = function_body(
+            java_worker_sources(),
+            "private static String planClusteredReplicationCandidate",
+        )
+        lookup_source = function_body(index_source, "public DriverLookup driverForNet")
+        index_build_source = function_body(index_source, "private void indexDesign")
+
+        self.assertIn("public final class LogicalNetIndex", index_source)
+        self.assertIn("private final LogicalNetIndex logicalNetIndex", builder_source)
+        self.assertIn("LogicalNetIndex logicalNetIndex = LogicalNetIndex.build(design)", planner_source)
+        self.assertIn("logicalNetIndex.driverForNet(inputNet.getName())", builder_source)
+        self.assertNotIn("private static DriverLookup driverForNet", builder_source)
+        self.assertNotIn("design.getCells()", lookup_source)
+        self.assertIn("for (Cell cell : design.getCells())", index_build_source)
+
+    def test_short_cone_discovery_rejects_ambiguous_drivers_from_index(self) -> None:
+        builder_source = java_source("edit", "shortcone", "ShortConeBuilder.java")
+        index_source = java_source("edit", "LogicalNetIndex.java")
+
+        self.assertIn("ambiguityEvidenceByNet", index_source)
+        self.assertIn("DriverLookup.ambiguous", index_source)
+        self.assertIn("driver.ambiguous()", builder_source)
+        self.assertIn("ambiguous_logical_drivers", builder_source)
+        self.assertIn("short-cone input net has ambiguous drivers", builder_source)
+        self.assertIn("logical_output_drivers", builder_source)
+
+    def test_short_cone_unsupported_upstream_primitive_stays_boundary_semantics(self) -> None:
+        builder_source = java_source("edit", "shortcone", "ShortConeBuilder.java")
+        index_source = java_source("edit", "LogicalNetIndex.java")
+
+        self.assertIn("unsupportedBoundary", index_source)
+        self.assertIn("!driver.supportedLutDriver()", builder_source)
+        self.assertLess(
+            builder_source.index("if (!driver.supportedLutDriver())"),
+            builder_source.index("int upstreamDepth = visit(driver.driverCell())"),
+        )
+        self.assertIn("unsafeShortConeBoundaryNetReason", builder_source)
+        self.assertLess(
+            builder_source.index("String unsafeBoundaryReason = unsafeShortConeBoundaryNetReason"),
+            builder_source.index("boundaryInputNetByPin.put"),
+        )
+
+    def test_short_cone_selected_object_extras_carry_rich_discovery_evidence(self) -> None:
+        model_source = java_source("edit", "shortcone", "ShortConeModel.java")
+        index_source = java_source("edit", "LogicalNetIndex.java")
+        selected_object_source = function_body(
+            model_source,
+            "public Map<String, Object> selectedObjectExtras",
+        )
+
+        for field in (
+            '"cone_root_output_pin"',
+            '"cone_root_output_net"',
+            '"cone_boundary_input_pin_net_map"',
+            '"cone_internal_net_graph"',
+            '"cone_topological_order"',
+            '"cone_cell_summaries"',
+            '"cone_discovery_status"',
+            '"cone_discovery_rejection_evidence"',
+        ):
+            self.assertIn(field, selected_object_source)
+        self.assertIn('"supported_lut_output_pin_mapping"', index_source)
+        self.assertIn('"logical_pin_mapping"', index_source)
+        self.assertIn('"init"', index_source)
+
     def test_short_cone_boundary_nets_fail_closed_before_proof_or_connect(self) -> None:
         edit_source = java_worker_sources()
 

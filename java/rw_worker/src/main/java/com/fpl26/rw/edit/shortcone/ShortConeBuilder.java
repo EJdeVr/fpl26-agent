@@ -1,5 +1,6 @@
 package com.fpl26.rw.edit.shortcone;
 
+import com.fpl26.rw.edit.LogicalNetIndex;
 import com.fpl26.rw.edit.lut.LutCellReplication;
 import com.xilinx.rapidwright.design.Cell;
 import com.xilinx.rapidwright.design.Design;
@@ -19,6 +20,7 @@ public final class ShortConeBuilder {
     private final Design design;
     private final Cell rootCell;
     private final Net rootOutputNet;
+    private final LogicalNetIndex logicalNetIndex;
     private final int maxConeCells;
     private final int maxConeDepth;
     private final Map<String, Cell> coneCells = new LinkedHashMap<>();
@@ -28,6 +30,7 @@ public final class ShortConeBuilder {
     private final Set<String> coneNetNames = new LinkedHashSet<>();
     private final Set<String> visiting = new LinkedHashSet<>();
     private final Map<String, Integer> depthByCell = new LinkedHashMap<>();
+    private final Map<String, Object> rejectionEvidence = new LinkedHashMap<>();
     private String evidenceError;
 
     public ShortConeBuilder(
@@ -37,9 +40,30 @@ public final class ShortConeBuilder {
         int maxConeCells,
         int maxConeDepth
     ) {
+        this(
+            design,
+            rootCell,
+            rootOutputNet,
+            LogicalNetIndex.build(design),
+            maxConeCells,
+            maxConeDepth
+        );
+    }
+
+    public ShortConeBuilder(
+        Design design,
+        Cell rootCell,
+        Net rootOutputNet,
+        LogicalNetIndex logicalNetIndex,
+        int maxConeCells,
+        int maxConeDepth
+    ) {
         this.design = design;
         this.rootCell = rootCell;
         this.rootOutputNet = rootOutputNet;
+        this.logicalNetIndex = logicalNetIndex == null
+            ? LogicalNetIndex.build(design)
+            : logicalNetIndex;
         this.maxConeCells = maxConeCells;
         this.maxConeDepth = maxConeDepth;
     }
@@ -60,22 +84,56 @@ public final class ShortConeBuilder {
         ).discover();
     }
 
+    public static ShortConeModel discover(
+        Design design,
+        Cell rootCell,
+        Net rootOutputNet,
+        LogicalNetIndex logicalNetIndex,
+        int maxConeCells,
+        int maxConeDepth
+    ) {
+        return new ShortConeBuilder(
+            design,
+            rootCell,
+            rootOutputNet,
+            logicalNetIndex,
+            maxConeCells,
+            maxConeDepth
+        ).discover();
+    }
+
     public ShortConeModel discover() {
         if (!LutCellReplication.isSupportedLutCell(rootCell)) {
-            return ShortConeModel.error(rootCell == null ? "" : rootCell.getName(),
-                "short-cone root is not a supported LUT");
+            return error(
+                rootCell == null ? "" : rootCell.getName(),
+                "unsupported_root_primitive",
+                "short-cone root is not a supported LUT"
+            );
         }
         if (rootOutputNet == null || rootOutputNet.getName() == null) {
-            return ShortConeModel.error(rootCell.getName(),
-                "short-cone root output net is unavailable");
+            return error(
+                rootCell.getName(),
+                "missing_root_output_net",
+                "short-cone root output net is unavailable"
+            );
+        }
+        String rootOutputPin = logicalNetIndex.outputPinForCellNet(
+            rootCell.getName(),
+            rootOutputNet.getName()
+        );
+        if (rootOutputPin == null || rootOutputPin.isEmpty()) {
+            rootOutputPin = "O";
         }
         coneNetNames.add(rootOutputNet.getName());
         int depth = visit(rootCell);
         if (evidenceError == null && boundaryInputNetByPin.isEmpty()) {
-            evidenceError = "short-cone boundary input proof is unavailable";
+            reject(
+                "missing_boundary_input_proof",
+                "short-cone boundary input proof is unavailable"
+            );
         }
         if (evidenceError != null) {
-            return ShortConeModel.error(rootCell.getName(), evidenceError);
+            return ShortConeModel.error(rootCell.getName(), evidenceError, rejectionEvidence);
         }
         return new ShortConeModel(
             rootCell.getName(),
@@ -84,7 +142,12 @@ public final class ShortConeBuilder {
             internalEdges,
             boundaryInputNetByPin,
             coneNetNames,
-            depth
+            depth,
+            rootOutputPin,
+            rootOutputNet.getName(),
+            cellSummaries(),
+            "proven",
+            Map.of()
         );
     }
 
@@ -98,14 +161,17 @@ public final class ShortConeBuilder {
             return knownDepth;
         }
         if (visiting.contains(cellName)) {
-            evidenceError = "short-cone contains a combinational cycle at " + cellName;
+            reject(
+                "combinational_cycle",
+                "short-cone contains a combinational cycle at " + cellName
+            );
             return 0;
         }
         visiting.add(cellName);
         if (!coneCells.containsKey(cellName)) {
             coneCells.put(cellName, cell);
             if (coneCells.size() > maxConeCells) {
-                evidenceError = "short-cone exceeds max_cone_cells";
+                reject("max_cone_cells_exceeded", "short-cone exceeds max_cone_cells");
                 visiting.remove(cellName);
                 return 0;
             }
@@ -115,39 +181,49 @@ public final class ShortConeBuilder {
             String inputNetName = connectedNetNameStrict(design, cellName, pinName);
             Net inputNet = inputNetName == null ? null : design.getNet(inputNetName);
             if (inputNet == null) {
-                evidenceError = "short-cone input net is unavailable for "
-                    + cellName
-                    + "/"
-                    + pinName;
+                reject(
+                    "missing_input_net",
+                    "short-cone input net is unavailable for "
+                        + cellName
+                        + "/"
+                        + pinName
+                );
                 break;
             }
             coneNetNames.add(inputNet.getName());
-            DriverLookup driver = driverForNet(design, inputNet.getName());
-            if (driver.ambiguous) {
-                evidenceError = "short-cone input net has ambiguous drivers: "
-                    + inputNet.getName();
+            LogicalNetIndex.DriverLookup driver = logicalNetIndex.driverForNet(inputNet.getName());
+            if (driver.ambiguous()) {
+                Map<String, Object> evidence = new LinkedHashMap<>();
+                evidence.put("net", inputNet.getName());
+                evidence.put("logical_output_drivers", driver.ambiguityEvidence());
+                evidence.put("sink_pin", cellName + "/" + pinName);
+                reject(
+                    "ambiguous_logical_drivers",
+                    "short-cone input net has ambiguous drivers: " + inputNet.getName(),
+                    evidence
+                );
                 break;
             }
-            if (driver.driverCell == null) {
+            if (!driver.supportedLutDriver()) {
                 String unsafeBoundaryReason = unsafeShortConeBoundaryNetReason(
                     inputNet,
                     cellName + "/" + pinName
                 );
                 if (unsafeBoundaryReason != null) {
-                    evidenceError = unsafeBoundaryReason;
+                    reject("unsafe_boundary_net", unsafeBoundaryReason, driver.driverEvidence());
                     break;
                 }
                 boundaryInputNetByPin.put(cellName + "/" + pinName, inputNet.getName());
                 continue;
             }
-            int upstreamDepth = visit(driver.driverCell);
+            int upstreamDepth = visit(driver.driverCell());
             if (evidenceError != null) {
                 break;
             }
             maxInputDepth = Math.max(maxInputDepth, upstreamDepth);
             internalEdges.add(new ShortConeEdge(
-                driver.driverCell.getName(),
-                "O",
+                driver.driverCell().getName(),
+                driver.outputPinName(),
                 inputNet.getName(),
                 cellName,
                 pinName
@@ -156,7 +232,7 @@ public final class ShortConeBuilder {
         visiting.remove(cellName);
         int depth = maxInputDepth + 1;
         if (evidenceError == null && depth > maxConeDepth) {
-            evidenceError = "short-cone exceeds max_cone_depth";
+            reject("max_cone_depth_exceeded", "short-cone exceeds max_cone_depth");
         }
         depthByCell.put(cellName, depth);
         if (!topologicalOrder.contains(cellName)) {
@@ -165,51 +241,35 @@ public final class ShortConeBuilder {
         return depth;
     }
 
-    private static DriverLookup driverForNet(Design design, String netName) {
-        List<Cell> drivers = new ArrayList<>();
-        for (Cell candidate : design.getCells()) {
-            if (candidate == null || candidate.getName() == null) {
-                continue;
-            }
-            for (String outputPin : List.of("O", "Q")) {
-                String drivenNet = connectedNetNameStrict(design, candidate.getName(), outputPin);
-                if (netName.equals(drivenNet) && !drivers.contains(candidate)) {
-                    drivers.add(candidate);
-                }
+    private List<Map<String, Object>> cellSummaries() {
+        List<Map<String, Object>> summaries = new ArrayList<>();
+        for (String cellName : topologicalOrder) {
+            Cell cell = coneCells.get(cellName);
+            if (cell != null) {
+                summaries.add(logicalNetIndex.cellSummary(cell));
             }
         }
-        if (drivers.size() > 1) {
-            return DriverLookup.ambiguous();
-        }
-        if (drivers.isEmpty()) {
-            return DriverLookup.boundary();
-        }
-        Cell driver = drivers.get(0);
-        if (!LutCellReplication.isSupportedLutCell(driver)) {
-            return DriverLookup.boundary();
-        }
-        return DriverLookup.supported(driver);
+        return summaries;
     }
 
-    private static final class DriverLookup {
-        private final Cell driverCell;
-        private final boolean ambiguous;
+    private ShortConeModel error(String rootCellName, String reason, String message) {
+        reject(reason, message);
+        return ShortConeModel.error(rootCellName, message, rejectionEvidence);
+    }
 
-        private DriverLookup(Cell driverCell, boolean ambiguous) {
-            this.driverCell = driverCell;
-            this.ambiguous = ambiguous;
+    private void reject(String reason, String message) {
+        reject(reason, message, Map.of());
+    }
+
+    private void reject(String reason, String message, Map<String, Object> evidence) {
+        if (evidenceError == null) {
+            evidenceError = message;
         }
-
-        private static DriverLookup supported(Cell driverCell) {
-            return new DriverLookup(driverCell, false);
-        }
-
-        private static DriverLookup boundary() {
-            return new DriverLookup(null, false);
-        }
-
-        private static DriverLookup ambiguous() {
-            return new DriverLookup(null, true);
+        rejectionEvidence.putIfAbsent("status", "rejected");
+        rejectionEvidence.putIfAbsent("reason", reason);
+        rejectionEvidence.putIfAbsent("message", message);
+        if (evidence != null && !evidence.isEmpty()) {
+            rejectionEvidence.putIfAbsent("evidence", evidence);
         }
     }
 }

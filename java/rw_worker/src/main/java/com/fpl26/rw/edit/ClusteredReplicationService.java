@@ -985,6 +985,7 @@ public final class ClusteredReplicationService {
         Set<String> suppressedScopes = new LinkedHashSet<>(suppressedScopeDigests);
         List<FfReplicationPlanCandidate> ffCandidates = new ArrayList<>();
         List<LutReplicationPlanCandidate> lutCandidates = new ArrayList<>();
+        LogicalNetIndex logicalNetIndex = LogicalNetIndex.build(design);
         String firstNonFfPlan = "";
         for (String pathJson : criticalPathObjects) {
             for (CriticalNetEvidence evidence : CriticalNetEvidence.fromPathJson(pathJson)) {
@@ -1225,6 +1226,7 @@ public final class ClusteredReplicationService {
                         design,
                         sourceCell,
                         sourceNet,
+                        logicalNetIndex,
                         actionParams.maxConeCells,
                         actionParams.maxConeDepth
                     );

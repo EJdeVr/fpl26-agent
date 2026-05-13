@@ -1,5 +1,6 @@
 package com.fpl26.rw.edit.shortcone;
 
+import com.fpl26.rw.edit.LogicalNetIndex;
 import com.fpl26.rw.edit.PostMutationEvidence;
 import com.fpl26.rw.edit.ReplicationModels.LogicalPin;
 import com.fpl26.rw.edit.ReplicationModels.PlacementTarget;
@@ -310,8 +311,9 @@ public final class ShortConeReplication {
                 "short-cone root replica cell is unavailable after clone creation"
             );
         }
+        String rootOutputPin = cone.rootOutputPinName.isEmpty() ? "O" : cone.rootOutputPinName;
         Net replicaNet = design.createNet(rootClone.getName() + "/fanout_net");
-        ECOTools.connectNet(design, rootClone, "O", replicaNet);
+        ECOTools.connectNet(design, rootClone, rootOutputPin, replicaNet);
         changedNets.add(replicaNet.getName());
         Map<String, Map<String, String>> cloneMappingByCopy = new LinkedHashMap<>();
         cloneMappingByCopy.put("replica_0", cloneMapping);
@@ -320,12 +322,12 @@ public final class ShortConeReplication {
         Map<String, String> rootOutputNetByCopy = new LinkedHashMap<>();
         rootOutputNetByCopy.put("replica_0", replicaNet.getName());
         Map<String, String> rootOutputDriverPinByCopy = new LinkedHashMap<>();
-        rootOutputDriverPinByCopy.put("replica_0", rootClone.getName() + "/O");
+        rootOutputDriverPinByCopy.put("replica_0", rootClone.getName() + "/" + rootOutputPin);
 
         sinkGroupMover.move(design, sinkGroups, "replica_0", replicaNet.getName());
         Map<String, String> driverByGroup = new LinkedHashMap<>();
         driverByGroup.put("original", driverPin);
-        driverByGroup.put("replica_0", rootClone.getName() + "/O");
+        driverByGroup.put("replica_0", rootClone.getName() + "/" + rootOutputPin);
         PostMutationEvidence evidence = postMutationEvidenceForDrivers(
             design,
             recoveredOriginalSinks,
@@ -395,6 +397,24 @@ public final class ShortConeReplication {
             design,
             rootCell,
             rootOutputNet,
+            maxConeCells,
+            maxConeDepth
+        );
+    }
+
+    public static ShortConeModel discoverShortCone(
+        Design design,
+        Cell rootCell,
+        Net rootOutputNet,
+        LogicalNetIndex logicalNetIndex,
+        int maxConeCells,
+        int maxConeDepth
+    ) {
+        return ShortConeBuilder.discover(
+            design,
+            rootCell,
+            rootOutputNet,
+            logicalNetIndex,
             maxConeCells,
             maxConeDepth
         );
