@@ -40,7 +40,7 @@ public final class ShortConeBoundaryPlanner {
         if (targets != null) {
             for (PlacementTarget target : targets) {
                 if (target != null && !target.sourceCell.isEmpty()) {
-                    targetBySourceCell.put(target.sourceCell, target);
+                    targetBySourceCell.putIfAbsent(target.sourceCell, target);
                 }
             }
         }

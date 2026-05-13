@@ -1067,8 +1067,8 @@ class WorkerFeatureSourceTests(unittest.TestCase):
 
         self.assertIn("SHORT_CONE_REPLICATION", planner_source)
         self.assertIn("FF_DRIVER_FANOUT_REPLICATION", planner_source)
-        self.assertIn("findEmptyLutPlacementTargetsForCone", planner_source)
-        self.assertIn("SinkPartitionPlan.timingRegionBalanced", planner_source)
+        self.assertIn("findConePlacementTargetAlternativesNearSinkCluster", planner_source)
+        self.assertIn("SinkPartitionPlan.candidatePartitions", planner_source)
         self.assertIn('"cone_root"', selected_object_source)
         self.assertIn('"cone_cell_count"', selected_object_source)
         self.assertIn('"cone_depth"', selected_object_source)
@@ -1204,7 +1204,7 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("!shortConeSourceClass.isDataDriver()", planner_source)
         self.assertLess(
             planner_source.index("shortConeSourceClassEvidence"),
-            planner_source.index("findEmptyLutPlacementTargetsForCone"),
+            planner_source.index("findConePlacementTargetAlternativesNearSinkCluster"),
         )
 
     def test_short_cone_boundary_planner_records_every_boundary_input_net(self) -> None:
@@ -1290,9 +1290,37 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         ):
             self.assertIn(field, planner_source)
         self.assertIn("shortConePreApplyAdmission", plan_source)
-        self.assertIn("Map.of(\"short_cone_pre_apply_admission\", shortConeAdmission)", plan_source)
+        self.assertIn("plannerMetadata.put", plan_source)
+        self.assertIn('"short_cone_sink_cluster_placement_evidence"', plan_source)
         self.assertIn("sourceClass.toMap()", helper_source)
         self.assertIn("boundaryPlan.toMap()", helper_source)
+
+    def test_short_cone_planner_uses_shared_sink_partition_and_cluster_placement(self) -> None:
+        planner_source = function_body(
+            java_worker_sources(),
+            "private static String planClusteredReplicationCandidate",
+        )
+        placement_source = java_source("edit", "PlacementSearch.java")
+        model_source = java_source("edit", "ReplicationModels.java")
+        partition_source = java_source("edit", "SinkPartitioning.java")
+
+        self.assertIn("SinkPartitionPlan.candidatePartitions", planner_source)
+        self.assertIn("shortConePartition.replicaGroupPinSets.size()", planner_source)
+        self.assertIn("selectedReplicaCount * cone.cellCount()", planner_source)
+        self.assertIn(
+            "findConePlacementTargetAlternativesNearSinkCluster",
+            planner_source,
+        )
+        self.assertIn("short_cone_selected_partition_key", planner_source)
+        self.assertIn("short_cone_sink_cluster_placement_evidence", planner_source)
+        self.assertIn("shared_sink_partitioning_v1", planner_source)
+        self.assertIn("sink_cluster_cone_placement_v1", planner_source)
+        self.assertIn("findConeCopyPlacementTargetCandidatesNearSinkCluster", placement_source)
+        self.assertIn("conePlacementTargetsNearCentroid", placement_source)
+        self.assertIn("cone_copy_id", model_source)
+        self.assertIn("cone_cell_id", model_source)
+        self.assertIn("candidate.atomicPartitionError()", partition_source)
+        self.assertIn("destinations.size() > 1", partition_source)
 
     def test_short_cone_weak_certificate_remains_non_promotable(self) -> None:
         certificate_tests = (

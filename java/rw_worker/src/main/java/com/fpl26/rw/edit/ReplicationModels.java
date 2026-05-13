@@ -192,16 +192,31 @@ public final class ReplicationModels {
         public final String site;
         public final String bel;
         public final String sourceCell;
+        public final String coneCopyId;
+        public final String coneCellId;
 
         public PlacementTarget(String replicaId, String site, String bel) {
             this(replicaId, site, bel, "");
         }
 
         public PlacementTarget(String replicaId, String site, String bel, String sourceCell) {
+            this(replicaId, site, bel, sourceCell, "", "");
+        }
+
+        public PlacementTarget(
+            String replicaId,
+            String site,
+            String bel,
+            String sourceCell,
+            String coneCopyId,
+            String coneCellId
+        ) {
             this.replicaId = replicaId;
             this.site = site;
             this.bel = bel;
             this.sourceCell = sourceCell == null ? "" : sourceCell;
+            this.coneCopyId = coneCopyId == null ? "" : coneCopyId;
+            this.coneCellId = coneCellId == null ? "" : coneCellId;
         }
 
         public static PlacementTarget fromJson(String json, int index) {
@@ -213,12 +228,18 @@ public final class ReplicationModels {
                 replicaId,
                 JsonSupport.requiredStringField(json, "site"),
                 JsonSupport.requiredStringField(json, "bel"),
-                JsonSupport.optionalStringField(json, "source_cell")
+                JsonSupport.optionalStringField(json, "source_cell"),
+                JsonSupport.optionalStringField(json, "cone_copy_id"),
+                JsonSupport.optionalStringField(json, "cone_cell_id")
             );
         }
 
         public PlacementTarget forSourceCell(String sourceCell) {
-            return new PlacementTarget(replicaId, site, bel, sourceCell);
+            return new PlacementTarget(replicaId, site, bel, sourceCell, coneCopyId, coneCellId);
+        }
+
+        public PlacementTarget forConeCell(String coneCopyId, String coneCellId) {
+            return new PlacementTarget(replicaId, site, bel, sourceCell, coneCopyId, coneCellId);
         }
 
         public Site resolveSite(Design design) {
@@ -259,6 +280,12 @@ public final class ReplicationModels {
             values.put("replica_id", actualReplicaId);
             if (!sourceCell.isEmpty()) {
                 values.put("source_cell", sourceCell);
+            }
+            if (!coneCopyId.isEmpty()) {
+                values.put("cone_copy_id", coneCopyId);
+            }
+            if (!coneCellId.isEmpty()) {
+                values.put("cone_cell_id", coneCellId);
             }
             values.put("site", site);
             values.put("bel", bel);

@@ -318,17 +318,49 @@ class ClusteredReplicationPlan:
             if self.selected_object["cone_depth"] > self.normalized_params.max_cone_depth:
                 raise ValueError(PLAN_OVER_CAP)
             cone_cells = self.selected_object.get("cone_cells")
+            for target in self.placement_targets:
+                if not isinstance(target, Mapping):
+                    raise ValueError(EMPTY_REPLICATION_PLAN)
+                for field_name in (
+                    "replica_id",
+                    "cone_copy_id",
+                    "cone_cell_id",
+                    "source_cell",
+                    "site",
+                    "bel",
+                ):
+                    field_value = target.get(field_name)
+                    if not isinstance(field_value, str) or not field_value:
+                        raise ValueError(EMPTY_REPLICATION_PLAN)
+            expected_replica_ids = {
+                f"replica_{index}" for index in range(self.selected_replica_count)
+            }
+            for target in self.placement_targets:
+                replica_id = target.get("replica_id")
+                cone_copy_id = target.get("cone_copy_id")
+                if replica_id not in expected_replica_ids or cone_copy_id != replica_id:
+                    raise ValueError(EMPTY_REPLICATION_PLAN)
             if isinstance(cone_cells, list) and cone_cells:
                 cone_cell_names = {cell for cell in cone_cells if isinstance(cell, str) and cell}
                 target_counts: dict[str, int] = {}
+                target_pairs: set[tuple[str, str]] = set()
                 for target in self.placement_targets:
                     if not isinstance(target, Mapping):
                         continue
                     source_cell = target.get("source_cell")
                     if isinstance(source_cell, str) and source_cell:
                         target_counts[source_cell] = target_counts.get(source_cell, 0) + 1
+                        replica_id = target.get("replica_id")
+                        if isinstance(replica_id, str) and replica_id:
+                            target_pairs.add((replica_id, source_cell))
                 if cone_cell_names != set(cone_cells) or any(
                     target_counts.get(cone_cell, 0) < self.selected_replica_count
+                    for cone_cell in cone_cell_names
+                ):
+                    raise ValueError(EMPTY_REPLICATION_PLAN)
+                if any(
+                    (replica_id, cone_cell) not in target_pairs
+                    for replica_id in expected_replica_ids
                     for cone_cell in cone_cell_names
                 ):
                     raise ValueError(EMPTY_REPLICATION_PLAN)

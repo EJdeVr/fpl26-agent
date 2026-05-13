@@ -1039,16 +1039,44 @@ def _validate_clustered_replication_plan_payload(plan: Mapping[str, Any]) -> Non
             f"Clustered replication plan placement_targets must cover {requirement}"
         )
     if replication_type == "short_cone_replication_v1":
+        for item in placement_targets:
+            for field_name in (
+                "replica_id",
+                "cone_copy_id",
+                "cone_cell_id",
+                "source_cell",
+                "site",
+                "bel",
+            ):
+                field_value = item.get(field_name)
+                if not isinstance(field_value, str) or not field_value:
+                    raise RwWorkerClientError(
+                        "Clustered replication plan short-cone placement_targets "
+                        f"must include non-empty {field_name}"
+                    )
+        expected_replica_ids = {f"replica_{index}" for index in range(replica_count)}
+        for item in placement_targets:
+            replica_id = item.get("replica_id")
+            cone_copy_id = item.get("cone_copy_id")
+            if replica_id not in expected_replica_ids or cone_copy_id != replica_id:
+                raise RwWorkerClientError(
+                    "Clustered replication plan short-cone placement_targets must "
+                    "map each cone_copy_id to the matching selected replica_id"
+                )
         cone_cells = selected_object.get("cone_cells")
         if isinstance(cone_cells, list) and cone_cells:
             cone_cell_names = {cell for cell in cone_cells if isinstance(cell, str) and cell}
             target_counts: dict[str, int] = {}
+            target_pairs: set[tuple[str, str]] = set()
             for item in placement_targets:
                 if not isinstance(item, Mapping):
                     continue
                 source_cell = item.get("source_cell")
                 if isinstance(source_cell, str) and source_cell:
                     target_counts[source_cell] = target_counts.get(source_cell, 0) + 1
+                    replica_id = item.get("replica_id")
+                    if isinstance(replica_id, str) and replica_id:
+                        target_pairs.add((replica_id, source_cell))
             if cone_cell_names != set(cone_cells) or any(
                 target_counts.get(cell, 0) < replica_count
                 for cell in cone_cell_names
@@ -1056,6 +1084,15 @@ def _validate_clustered_replication_plan_payload(plan: Mapping[str, Any]) -> Non
                 raise RwWorkerClientError(
                     "Clustered replication plan placement_targets must include each "
                     "short-cone cone_cells source_cell for every selected replica"
+                )
+            if any(
+                (replica_id, cone_cell) not in target_pairs
+                for replica_id in expected_replica_ids
+                for cone_cell in cone_cell_names
+            ):
+                raise RwWorkerClientError(
+                    "Clustered replication plan placement_targets must include each "
+                    "short-cone cone_cells source_cell in every cone copy"
                 )
     partition_evidence = plan.get("partition_evidence")
     if not isinstance(partition_evidence, Mapping) or not partition_evidence:

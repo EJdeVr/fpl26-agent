@@ -652,6 +652,16 @@ class RwWorkerClientUnitTests(unittest.TestCase):
             "cone_depth": 1,
         }
         short_cone["replication_type"] = "short_cone_replication_v1"
+        short_cone["placement_targets"] = [
+            {
+                "replica_id": "replica_0",
+                "cone_copy_id": "replica_0",
+                "cone_cell_id": "cone_cell_0",
+                "source_cell": "u_cone_root",
+                "site": "SLICE_X10Y20",
+                "bel": "A6LUT",
+            }
+        ]
         short_cone["reason_tags"] = ["short_cone_clone_candidate", "timing_region_balanced_v1"]
         short_cone["plan_digest"] = clustered_replication_plan_payload_digest(short_cone)
         validate_clustered_replication_plan_response(
@@ -668,13 +678,17 @@ class RwWorkerClientUnitTests(unittest.TestCase):
         ]
         multi_cell_short_cone["placement_targets"] = [
             {
-                "replica_id": "cone_cell_0",
+                "replica_id": "replica_0",
+                "cone_copy_id": "replica_0",
+                "cone_cell_id": "cone_cell_0",
                 "source_cell": "u_cone_mid",
                 "site": "SLICE_X10Y20",
                 "bel": "A6LUT",
             },
             {
-                "replica_id": "cone_cell_1",
+                "replica_id": "replica_0",
+                "cone_copy_id": "replica_0",
+                "cone_cell_id": "cone_cell_1",
                 "source_cell": "u_cone_root",
                 "site": "SLICE_X10Y21",
                 "bel": "B6LUT",
@@ -699,24 +713,32 @@ class RwWorkerClientUnitTests(unittest.TestCase):
         two_copy_short_cone["placement_targets"] = [
             {
                 "replica_id": "replica_0",
+                "cone_copy_id": "replica_0",
+                "cone_cell_id": "cone_cell_0",
                 "source_cell": "u_cone_mid",
                 "site": "SLICE_X10Y20",
                 "bel": "A6LUT",
             },
             {
                 "replica_id": "replica_0",
+                "cone_copy_id": "replica_0",
+                "cone_cell_id": "cone_cell_1",
                 "source_cell": "u_cone_root",
                 "site": "SLICE_X10Y21",
                 "bel": "B6LUT",
             },
             {
                 "replica_id": "replica_1",
+                "cone_copy_id": "replica_1",
+                "cone_cell_id": "cone_cell_0",
                 "source_cell": "u_cone_mid",
                 "site": "SLICE_X11Y20",
                 "bel": "A6LUT",
             },
             {
                 "replica_id": "replica_1",
+                "cone_copy_id": "replica_1",
+                "cone_cell_id": "cone_cell_1",
                 "source_cell": "u_cone_root",
                 "site": "SLICE_X11Y21",
                 "bel": "B6LUT",
@@ -784,6 +806,22 @@ class RwWorkerClientUnitTests(unittest.TestCase):
         ):
             validate_clustered_replication_plan_response(
                 {"status": "ok", "replication_plan": missing_source_cell_short_cone}
+            )
+
+        missing_cone_copy_id = dict(multi_cell_short_cone)
+        missing_cone_copy_id["selected_object"] = dict(
+            multi_cell_short_cone["selected_object"]
+        )
+        missing_cone_copy_id["placement_targets"] = [
+            dict(item) for item in multi_cell_short_cone["placement_targets"]
+        ]
+        missing_cone_copy_id["placement_targets"][0].pop("cone_copy_id")
+        missing_cone_copy_id["plan_digest"] = clustered_replication_plan_payload_digest(
+            missing_cone_copy_id
+        )
+        with self.assertRaisesRegex(RwWorkerClientError, "cone_copy_id"):
+            validate_clustered_replication_plan_response(
+                {"status": "ok", "replication_plan": missing_cone_copy_id}
             )
 
         missing_cone_root = dict(short_cone)

@@ -275,6 +275,16 @@ class ClusteredReplicationPlanningTests(unittest.TestCase):
             },
             replication_type=SHORT_CONE_REPLICATION,
             selected_replica_count=1,
+            placement_targets=(
+                {
+                    "replica_id": "replica_0",
+                    "cone_copy_id": "replica_0",
+                    "cone_cell_id": "cone_cell_0",
+                    "source_cell": "u_cone_root",
+                    "site": "SLICE_X10Y20",
+                    "bel": "A6LUT",
+                },
+            ),
             reason_tags=("short_cone_clone_candidate", "timing_region_balanced_v1"),
         )
 
@@ -299,13 +309,17 @@ class ClusteredReplicationPlanningTests(unittest.TestCase):
             },
             placement_targets=(
                 {
-                    "replica_id": "cone_cell_0",
+                    "replica_id": "replica_0",
+                    "cone_copy_id": "replica_0",
+                    "cone_cell_id": "cone_cell_0",
                     "source_cell": "top/cone_mid",
                     "site": "SLICE_X10Y20",
                     "bel": "A6LUT",
                 },
                 {
-                    "replica_id": "cone_cell_1",
+                    "replica_id": "replica_0",
+                    "cone_copy_id": "replica_0",
+                    "cone_cell_id": "cone_cell_1",
                     "source_cell": "top/cone_root",
                     "site": "SLICE_X10Y21",
                     "bel": "B6LUT",
@@ -321,6 +335,8 @@ class ClusteredReplicationPlanningTests(unittest.TestCase):
             worker_plan["selected_object"]["cone_cells"],
             ["top/cone_mid", "top/cone_root"],
         )
+        self.assertEqual(worker_plan["placement_targets"][0]["cone_copy_id"], "replica_0")
+        self.assertEqual(worker_plan["placement_targets"][0]["cone_cell_id"], "cone_cell_0")
 
         two_copy_plan = _plan_for_replication_type(
             SHORT_CONE_REPLICATION,
@@ -345,24 +361,32 @@ class ClusteredReplicationPlanningTests(unittest.TestCase):
             placement_targets=(
                 {
                     "replica_id": "replica_0",
+                    "cone_copy_id": "replica_0",
+                    "cone_cell_id": "cone_cell_0",
                     "source_cell": "top/cone_mid",
                     "site": "SLICE_X10Y20",
                     "bel": "A6LUT",
                 },
                 {
                     "replica_id": "replica_0",
+                    "cone_copy_id": "replica_0",
+                    "cone_cell_id": "cone_cell_1",
                     "source_cell": "top/cone_root",
                     "site": "SLICE_X10Y21",
                     "bel": "B6LUT",
                 },
                 {
                     "replica_id": "replica_1",
+                    "cone_copy_id": "replica_1",
+                    "cone_cell_id": "cone_cell_0",
                     "source_cell": "top/cone_mid",
                     "site": "SLICE_X11Y20",
                     "bel": "A6LUT",
                 },
                 {
                     "replica_id": "replica_1",
+                    "cone_copy_id": "replica_1",
+                    "cone_cell_id": "cone_cell_1",
                     "source_cell": "top/cone_root",
                     "site": "SLICE_X11Y21",
                     "bel": "B6LUT",
@@ -370,7 +394,25 @@ class ClusteredReplicationPlanningTests(unittest.TestCase):
             ),
         )
 
-        self.assertEqual(len(two_copy_plan.to_worker_plan()["placement_targets"]), 4)
+        two_copy_worker_plan = two_copy_plan.to_worker_plan()
+        self.assertEqual(len(two_copy_worker_plan["placement_targets"]), 4)
+        self.assertEqual(
+            {
+                (
+                    target["replica_id"],
+                    target["cone_copy_id"],
+                    target["cone_cell_id"],
+                    target["source_cell"],
+                )
+                for target in two_copy_worker_plan["placement_targets"]
+            },
+            {
+                ("replica_0", "replica_0", "cone_cell_0", "top/cone_mid"),
+                ("replica_0", "replica_0", "cone_cell_1", "top/cone_root"),
+                ("replica_1", "replica_1", "cone_cell_0", "top/cone_mid"),
+                ("replica_1", "replica_1", "cone_cell_1", "top/cone_root"),
+            },
+        )
 
     def test_multicell_short_cone_plan_requires_target_per_cone_cell(self) -> None:
         selected_object = {
@@ -390,7 +432,9 @@ class ClusteredReplicationPlanningTests(unittest.TestCase):
                 selected_object=selected_object,
                 placement_targets=(
                     {
-                        "replica_id": "cone_cell_0",
+                        "replica_id": "replica_0",
+                        "cone_copy_id": "replica_0",
+                        "cone_cell_id": "cone_cell_0",
                         "source_cell": "top/cone_mid",
                         "site": "SLICE_X10Y20",
                         "bel": "A6LUT",
@@ -412,18 +456,24 @@ class ClusteredReplicationPlanningTests(unittest.TestCase):
                 placement_targets=(
                     {
                         "replica_id": "replica_0",
+                        "cone_copy_id": "replica_0",
+                        "cone_cell_id": "cone_cell_0",
                         "source_cell": "top/cone_mid",
                         "site": "SLICE_X10Y20",
                         "bel": "A6LUT",
                     },
                     {
                         "replica_id": "replica_0",
+                        "cone_copy_id": "replica_0",
+                        "cone_cell_id": "cone_cell_1",
                         "source_cell": "top/cone_root",
                         "site": "SLICE_X10Y21",
                         "bel": "B6LUT",
                     },
                     {
                         "replica_id": "replica_1",
+                        "cone_copy_id": "replica_1",
+                        "cone_cell_id": "cone_cell_0",
                         "source_cell": "top/cone_mid",
                         "site": "SLICE_X11Y20",
                         "bel": "A6LUT",
@@ -437,13 +487,17 @@ class ClusteredReplicationPlanningTests(unittest.TestCase):
                 selected_object=selected_object,
                 placement_targets=(
                     {
-                        "replica_id": "cone_cell_0",
+                        "replica_id": "replica_0",
+                        "cone_copy_id": "replica_0",
+                        "cone_cell_id": "cone_cell_0",
                         "source_cell": "top/cone_mid",
                         "site": "SLICE_X10Y20",
                         "bel": "A6LUT",
                     },
                     {
-                        "replica_id": "cone_cell_1",
+                        "replica_id": "replica_0",
+                        "cone_copy_id": "replica_0",
+                        "cone_cell_id": "cone_cell_1",
                         "source_cell": "top/unrelated",
                         "site": "SLICE_X10Y21",
                         "bel": "B6LUT",
@@ -1238,6 +1292,16 @@ def _plan_for_replication_type(replication_type: str, **overrides) -> ClusteredR
                     "replica_0": ["top/sink_b/D", "top/sink_c/D"],
                 },
             },
+            "placement_targets": (
+                {
+                    "replica_id": "replica_0",
+                    "cone_copy_id": "replica_0",
+                    "cone_cell_id": "cone_cell_0",
+                    "source_cell": "top/cone_root",
+                    "site": "SLICE_X10Y20",
+                    "bel": "A6LUT",
+                },
+            ),
             "reason_tags": ("short_cone_clone_candidate", "timing_region_balanced_v1"),
             **overrides,
         }

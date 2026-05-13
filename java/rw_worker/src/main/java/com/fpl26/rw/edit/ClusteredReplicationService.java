@@ -74,9 +74,9 @@ import static com.fpl26.rw.edit.SinkRecovery.recoverSourceNetSinks;
 import static com.fpl26.rw.edit.SinkRecovery.safeSitePinFromLogicalPin;
 import static com.fpl26.rw.edit.SinkRecovery.sitePinFromPhysicalMapping;
 import static com.fpl26.rw.edit.PlacementSearch.centroidPoint;
+import static com.fpl26.rw.edit.PlacementSearch.findConePlacementTargetAlternativesNearSinkCluster;
 import static com.fpl26.rw.edit.PlacementSearch.findEmptyCompatiblePlacementTarget;
 import static com.fpl26.rw.edit.PlacementSearch.findEmptyFlipFlopPlacementTarget;
-import static com.fpl26.rw.edit.PlacementSearch.findEmptyLutPlacementTargetsForCone;
 import static com.fpl26.rw.edit.PlacementSearch.findLutPlacementTargetAlternatives;
 import static com.fpl26.rw.edit.PlacementSearch.siteClockRegion;
 import static com.fpl26.rw.edit.NetSafety.clockLike;
@@ -1258,61 +1258,250 @@ public final class ClusteredReplicationService {
                             allowedReplicationTypes.contains(LUT_CELL_REPLICATION),
                             cone.evidenceError == null
                         )) {
-                        List<PlacementTarget> targets = findEmptyLutPlacementTargetsForCone(
-                            design,
-                            cone.topologicalCells(),
-                            actionParams.placementSearchRadiusTiles,
-                            actionParams.onlyUseEmptySites
+                        int shortConeReplicaLimit = Math.min(
+                            Math.max(1, actionParams.maxReplicas),
+                            Math.max(1, actionParams.maxSinkGroups - 1)
                         );
-                        if (targets.size() == cone.cellCount() && firstNonFfPlan.isEmpty()) {
-                            ShortConeBoundaryPlan boundaryPlan =
-                                ShortConeBoundaryPlanner.shortConeBoundaryEvidence(
-                                    design,
-                                    cone,
-                                    targets
-                                );
-                            if (!boundaryPlan.isAdmitted()) {
+                        if (actionParams.maxChangedCells > 0 && cone.cellCount() > 0) {
+                            shortConeReplicaLimit = Math.min(
+                                shortConeReplicaLimit,
+                                Math.max(1, actionParams.maxChangedCells / cone.cellCount())
+                            );
+                        }
+                        List<SinkPartitionPlan> shortConePartitions =
+                            SinkPartitionPlan.candidatePartitions(
+                                recovered,
+                                evidence.sinkPinName,
+                                actionParams.clusterPolicy,
+                                shortConeReplicaLimit,
+                                Math.max(1, actionParams.maxSinkGroups),
+                                sourceCell
+                            );
+                        if (shortConePartitions.isEmpty()) {
+                            diagnostics.reject(
+                                "pre_apply_shared_site_wire_partition_split",
+                                "all short-cone sink partitions split a recovered atomic site-wire sink group",
+                                evidence,
+                                sourceNet,
+                                sourceCell,
+                                recovered,
+                                Map.of(
+                                    "atomic_sink_groups",
+                                    recovered.atomicSinkGroups,
+                                    "atomic_sink_group_count",
+                                    recovered.atomicSinkGroups.size(),
+                                    "candidate_scope",
+                                    "short_cone_clone"
+                                )
+                            );
+                            continue;
+                        }
+                        String selectedShortConePlan = "";
+                        int selectedShortConeReplicaCount = 0;
+                        for (SinkPartitionPlan shortConePartition : shortConePartitions) {
+                            int selectedReplicaCount =
+                                shortConePartition.replicaGroupPinSets.size();
+                            int expectedPlacementTargetCount =
+                                selectedReplicaCount * cone.cellCount();
+                            if (
+                                actionParams.maxChangedCells > 0
+                                    && expectedPlacementTargetCount > actionParams.maxChangedCells
+                            ) {
                                 diagnostics.reject(
-                                    boundaryPlan.rejectionReason(),
-                                    boundaryPlan.message(),
+                                    "short_cone_changed_cell_cap_exceeded",
+                                    "short-cone cone copies exceed max_changed_cells",
                                     evidence,
                                     sourceNet,
                                     sourceCell,
                                     recovered,
-                                    boundaryPlan.toMap()
+                                    Map.of(
+                                        "short_cone_selected_replica_count",
+                                        selectedReplicaCount,
+                                        "cone_cell_count",
+                                        cone.cellCount(),
+                                        "expected_placement_target_count",
+                                        expectedPlacementTargetCount
+                                    )
                                 );
                                 continue;
                             }
-                            Map<String, Object> selectedObjectExtras = cone.selectedObjectExtras();
-                            Map<String, Object> shortConeAdmission = shortConePreApplyAdmission(
-                                shortConeSourceClass,
-                                boundaryPlan
-                            );
-                            selectedObjectExtras.put("short_cone_source_classification", shortConeSourceClass.classification);
-                            selectedObjectExtras.put("short_cone_pre_apply_admission", shortConeAdmission);
-                            firstNonFfPlan = clusteredReplicationPlanJson(
-                                actionId,
-                                sourceIdentity,
-                                actionParams,
-                                SHORT_CONE_REPLICATION,
-                                "short_cone",
-                                sourceCell.getName(),
-                                sourceNet.getName(),
-                                evidence.sourcePinName,
-                                1,
-                                partition,
-                                targets.stream().map(PlacementTarget::toMap).toList(),
-                                selectedObjectExtras,
-                                List.of(
-                                    "short_cone_clone_candidate",
-                                    cone.cellCount() > 1
-                                        ? "bounded_multi_cell_lut_cone"
-                                        : "bounded_single_lut_cone",
-                                    "timing_region_balanced_v1",
-                                    "rw_source_identity_revalidated"
-                                ),
-                                Map.of("short_cone_pre_apply_admission", shortConeAdmission)
-                            );
+                            List<List<PlacementTarget>> targetAlternatives =
+                                findConePlacementTargetAlternativesNearSinkCluster(
+                                    design,
+                                    cone.topologicalCells(),
+                                    sourceCell,
+                                    actionParams.placementSearchRadiusTiles,
+                                    actionParams.onlyUseEmptySites,
+                                    shortConePartition.replicaGroupPinSets,
+                                    recovered.sinkSiteEvidence,
+                                    Math.max(1, actionParams.maxCandidateObjects)
+                                );
+                            if (targetAlternatives.isEmpty()) {
+                                diagnostics.reject(
+                                    "short_cone_placement_target_unavailable",
+                                    "no complete legal short-cone placement target set near moved sink clusters",
+                                    evidence,
+                                    sourceNet,
+                                    sourceCell,
+                                    recovered,
+                                    Map.of(
+                                        "candidate_scope",
+                                        "short_cone_clone",
+                                        "short_cone_sink_partition_key",
+                                        shortConePartition.partitionKey(),
+                                        "short_cone_sink_partition_strategy",
+                                        "shared_sink_partitioning_v1",
+                                        "short_cone_placement_strategy",
+                                        "sink_cluster_cone_placement_v1",
+                                        "expected_placement_target_count",
+                                        expectedPlacementTargetCount
+                                    )
+                                );
+                                continue;
+                            }
+                            for (List<PlacementTarget> targets : targetAlternatives) {
+                                if (targets.size() != expectedPlacementTargetCount) {
+                                    diagnostics.reject(
+                                        "short_cone_placement_target_count_mismatch",
+                                        "short-cone placement target set does not cover selected_replica_count * cone_cell_count",
+                                        evidence,
+                                        sourceNet,
+                                        sourceCell,
+                                        recovered,
+                                        Map.of(
+                                            "expected_placement_target_count",
+                                            expectedPlacementTargetCount,
+                                            "actual_placement_target_count",
+                                            targets.size()
+                                        )
+                                    );
+                                    continue;
+                                }
+                                ShortConeBoundaryPlan boundaryPlan =
+                                    ShortConeBoundaryPlanner.shortConeBoundaryEvidence(
+                                        design,
+                                        cone,
+                                        targets
+                                    );
+                                if (!boundaryPlan.isAdmitted()) {
+                                    diagnostics.reject(
+                                        boundaryPlan.rejectionReason(),
+                                        boundaryPlan.message(),
+                                        evidence,
+                                        sourceNet,
+                                        sourceCell,
+                                        recovered,
+                                        boundaryPlan.toMap()
+                                    );
+                                    continue;
+                                }
+                                Map<String, Object> selectedObjectExtras = cone.selectedObjectExtras();
+                                List<Map<String, Object>> placementEvidence =
+                                    targets.stream().map(PlacementTarget::toMap).toList();
+                                Map<String, Object> shortConeAdmission = shortConePreApplyAdmission(
+                                    shortConeSourceClass,
+                                    boundaryPlan
+                                );
+                                selectedObjectExtras.put(
+                                    "short_cone_source_classification",
+                                    shortConeSourceClass.classification
+                                );
+                                selectedObjectExtras.put(
+                                    "short_cone_pre_apply_admission",
+                                    shortConeAdmission
+                                );
+                                selectedObjectExtras.put(
+                                    "short_cone_sink_partition_strategy",
+                                    "shared_sink_partitioning_v1"
+                                );
+                                selectedObjectExtras.put(
+                                    "short_cone_selected_partition_key",
+                                    shortConePartition.partitionKey()
+                                );
+                                selectedObjectExtras.put(
+                                    "short_cone_placement_strategy",
+                                    "sink_cluster_cone_placement_v1"
+                                );
+                                selectedObjectExtras.put(
+                                    "short_cone_selected_replica_count",
+                                    selectedReplicaCount
+                                );
+                                selectedObjectExtras.put(
+                                    "short_cone_selected_moved_sink_count",
+                                    shortConePartition.replicaGroupPins.size()
+                                );
+                                selectedObjectExtras.put(
+                                    "short_cone_expected_placement_target_count",
+                                    expectedPlacementTargetCount
+                                );
+                                selectedObjectExtras.put(
+                                    "short_cone_sink_cluster_placement_evidence",
+                                    placementEvidence
+                                );
+                                Map<String, Object> plannerMetadata = new LinkedHashMap<>();
+                                plannerMetadata.put(
+                                    "short_cone_pre_apply_admission",
+                                    shortConeAdmission
+                                );
+                                plannerMetadata.put(
+                                    "short_cone_sink_partition_strategy",
+                                    "shared_sink_partitioning_v1"
+                                );
+                                plannerMetadata.put(
+                                    "short_cone_selected_partition_key",
+                                    shortConePartition.partitionKey()
+                                );
+                                plannerMetadata.put(
+                                    "short_cone_placement_strategy",
+                                    "sink_cluster_cone_placement_v1"
+                                );
+                                plannerMetadata.put(
+                                    "short_cone_sink_cluster_placement_evidence",
+                                    placementEvidence
+                                );
+                                plannerMetadata.put(
+                                    "short_cone_expected_placement_target_count",
+                                    expectedPlacementTargetCount
+                                );
+                                String planJson = clusteredReplicationPlanJson(
+                                    actionId,
+                                    sourceIdentity,
+                                    actionParams,
+                                    SHORT_CONE_REPLICATION,
+                                    "short_cone",
+                                    sourceCell.getName(),
+                                    sourceNet.getName(),
+                                    evidence.sourcePinName,
+                                    selectedReplicaCount,
+                                    shortConePartition,
+                                    placementEvidence,
+                                    selectedObjectExtras,
+                                    List.of(
+                                        "short_cone_clone_candidate",
+                                        cone.cellCount() > 1
+                                            ? "bounded_multi_cell_lut_cone"
+                                            : "bounded_single_lut_cone",
+                                        "shared_sink_partitioning_v1",
+                                        "sink_cluster_cone_placement_v1",
+                                        "short_cone_pre_apply_admission_classified",
+                                        "rw_source_identity_revalidated"
+                                    ),
+                                    plannerMetadata
+                                );
+                                if (
+                                    firstNonFfPlan.isEmpty()
+                                        && (
+                                            selectedShortConePlan.isEmpty()
+                                                || selectedReplicaCount > selectedShortConeReplicaCount
+                                        )
+                                ) {
+                                    selectedShortConePlan = planJson;
+                                    selectedShortConeReplicaCount = selectedReplicaCount;
+                                }
+                            }
+                        }
+                        if (!selectedShortConePlan.isEmpty()) {
+                            firstNonFfPlan = selectedShortConePlan;
                             continue;
                         }
                         if (cone.cellCount() > 1) {
@@ -2398,6 +2587,24 @@ public final class ClusteredReplicationService {
             if (placementTargets.size() < requiredPlacementTargets) {
                 return "short-cone placement_targets must cover selected_replica_count * cone_cell_count";
             }
+            Set<String> expectedReplicaIds = new LinkedHashSet<>();
+            for (int index = 0; index < selectedReplicaCount; index++) {
+                expectedReplicaIds.add("replica_" + index);
+            }
+            for (PlacementTarget target : placementTargets) {
+                if (target.replicaId.isEmpty()
+                    || target.coneCopyId.isEmpty()
+                    || target.coneCellId.isEmpty()
+                    || target.sourceCell.isEmpty()
+                    || target.site.isEmpty()
+                    || target.bel.isEmpty()) {
+                    return "short-cone placement_targets must include replica_id, cone_copy_id, cone_cell_id, source_cell, site, and bel";
+                }
+                if (!expectedReplicaIds.contains(target.replicaId)
+                    || !target.replicaId.equals(target.coneCopyId)) {
+                    return "short-cone placement_targets cone_copy_id must match selected replica_id";
+                }
+            }
             if (!declaredConeCells.isEmpty()) {
                 if (declaredConeCells.size() != declaredConeCellCount) {
                     return "short-cone cone_cells length must match cone_cell_count";
@@ -2405,15 +2612,24 @@ public final class ClusteredReplicationService {
                 if (!declaredConeCells.contains(sourceCellName)) {
                     return "short-cone cone_cells must include cone_root";
                 }
+                Set<String> placementPairs = new LinkedHashSet<>();
                 for (String coneCell : declaredConeCells) {
                     int targetCount = 0;
                     for (PlacementTarget target : placementTargets) {
                         if (coneCell.equals(target.sourceCell)) {
                             targetCount++;
+                            placementPairs.add(target.replicaId + "\n" + coneCell);
                         }
                     }
                     if (targetCount < selectedReplicaCount) {
                         return "short-cone placement_targets must include each cone_cells source_cell for every selected replica";
+                    }
+                }
+                for (String replicaId : expectedReplicaIds) {
+                    for (String coneCell : declaredConeCells) {
+                        if (!placementPairs.contains(replicaId + "\n" + coneCell)) {
+                            return "short-cone placement_targets must include every cone cell in every selected cone copy";
+                        }
                     }
                 }
             }

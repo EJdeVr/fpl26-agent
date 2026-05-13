@@ -545,6 +545,10 @@ public final class ShortConeReplication {
     ) {
         Map<String, Object> placement = new LinkedHashMap<>();
         placement.put("replica_id", replicaId);
+        placement.put("cone_copy_id", target.coneCopyId.isEmpty() ? replicaId : target.coneCopyId);
+        if (!target.coneCellId.isEmpty()) {
+            placement.put("cone_cell_id", target.coneCellId);
+        }
         placement.put("source_cell", sourceCell);
         placement.put("site", target.site);
         placement.put("bel", target.bel);

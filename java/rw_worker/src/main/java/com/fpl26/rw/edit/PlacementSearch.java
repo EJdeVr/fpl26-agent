@@ -218,6 +218,29 @@ public final class PlacementSearch {
         if (targetRegion == null || targetRegion.isEmpty()) {
             return List.of();
         }
+        return findCompatiblePlacementTargetsNearCentroid(
+            design,
+            sourceCell,
+            targetRegion,
+            centroid,
+            onlyUseEmptySites,
+            replicaId,
+            maxTargets
+        );
+    }
+
+    public static List<PlacementTarget> findCompatiblePlacementTargetsNearCentroid(
+        Design design,
+        Cell sourceCell,
+        String targetRegion,
+        SiteCentroid centroid,
+        boolean onlyUseEmptySites,
+        String replicaId,
+        int maxTargets
+    ) {
+        if (maxTargets <= 0) {
+            return List.of();
+        }
         List<PlacementTargetDistance> scoredTargets = new ArrayList<>();
         Map<SiteTypeEnum, Set<String>> placements = compatiblePlacementsForPhysicalFamily(
             design,
@@ -232,7 +255,11 @@ public final class PlacementSearch {
                 continue;
             }
             String candidateRegion = siteClockRegion(candidateSite);
-            if (!targetRegion.equals(candidateRegion)) {
+            if (
+                targetRegion != null
+                    && !targetRegion.isEmpty()
+                    && !targetRegion.equals(candidateRegion)
+            ) {
                 continue;
             }
             for (String belName : belNames) {
@@ -240,7 +267,7 @@ public final class PlacementSearch {
                 if (!target.isUsableFor(design, onlyUseEmptySites)) {
                     continue;
                 }
-                double distance = centroid.hasValue()
+                double distance = centroid != null && centroid.hasValue()
                     ? centroid.distanceTo(candidateSite.getInstanceX(), candidateSite.getInstanceY())
                     : 0.0;
                 scoredTargets.add(new PlacementTargetDistance(target, distance));
@@ -519,6 +546,203 @@ public final class PlacementSearch {
             }
         }
         return alternatives;
+    }
+
+    public static List<List<PlacementTarget>> findConePlacementTargetAlternativesNearSinkCluster(
+        Design design,
+        List<Cell> coneCells,
+        Cell rootCell,
+        int searchRadius,
+        boolean onlyUseEmptySites,
+        List<List<String>> replicaGroupPinSets,
+        Map<String, SinkSiteEvidence> sinkSiteEvidence,
+        int maxAlternatives
+    ) {
+        int replicaCount = replicaGroupPinSets.size();
+        if (replicaCount <= 0 || coneCells.isEmpty() || maxAlternatives <= 0) {
+            return List.of();
+        }
+        int rootIndex = coneRootCellIndex(coneCells, rootCell);
+        List<List<List<PlacementTarget>>> targetsByReplicaCell = new ArrayList<>();
+        for (int replicaIndex = 0; replicaIndex < replicaCount; replicaIndex++) {
+            List<List<PlacementTarget>> copyTargets =
+                findConeCopyPlacementTargetCandidatesNearSinkCluster(
+                    design,
+                    coneCells,
+                    rootIndex,
+                    searchRadius,
+                    onlyUseEmptySites,
+                    replicaGroupPinSets.get(replicaIndex),
+                    sinkSiteEvidence,
+                    "replica_" + replicaIndex,
+                    maxAlternatives
+                );
+            if (copyTargets.size() != coneCells.size()) {
+                return List.of();
+            }
+            targetsByReplicaCell.add(copyTargets);
+        }
+        List<List<PlacementTarget>> alternatives = new ArrayList<>();
+        int expectedPlacementCount = replicaCount * coneCells.size();
+        for (int option = 0; option < maxAlternatives; option++) {
+            List<PlacementTarget> selected = new ArrayList<>();
+            Set<String> usedPlacements = new LinkedHashSet<>();
+            boolean complete = true;
+            for (List<List<PlacementTarget>> copyTargets : targetsByReplicaCell) {
+                for (List<PlacementTarget> cellTargets : copyTargets) {
+                    PlacementTarget chosen = chooseUnusedPlacementTarget(
+                        cellTargets,
+                        usedPlacements,
+                        option
+                    );
+                    if (chosen == null) {
+                        complete = false;
+                        break;
+                    }
+                    selected.add(chosen);
+                    usedPlacements.add(chosen.placementKey());
+                }
+                if (!complete) {
+                    break;
+                }
+            }
+            if (complete && selected.size() == expectedPlacementCount) {
+                alternatives.add(selected);
+            }
+        }
+        return alternatives;
+    }
+
+    private static List<List<PlacementTarget>> findConeCopyPlacementTargetCandidatesNearSinkCluster(
+        Design design,
+        List<Cell> coneCells,
+        int rootIndex,
+        int searchRadius,
+        boolean onlyUseEmptySites,
+        List<String> sinkPins,
+        Map<String, SinkSiteEvidence> sinkSiteEvidence,
+        String replicaId,
+        int maxAlternatives
+    ) {
+        int candidateBudget = Math.max(1, maxAlternatives + coneCells.size());
+        String targetRegion = dominantClockRegion(sinkPins, sinkSiteEvidence);
+        SiteCentroid sinkCentroid = centroidPoint(sinkPins, sinkSiteEvidence);
+        List<List<PlacementTarget>> targetsByCell = new ArrayList<>();
+        for (int index = 0; index < coneCells.size(); index++) {
+            targetsByCell.add(List.of());
+        }
+
+        Cell rootConeCell = coneCells.get(rootIndex);
+        List<PlacementTarget> rootTargets = conePlacementTargetsNearCentroid(
+            design,
+            rootConeCell,
+            targetRegion,
+            sinkCentroid,
+            searchRadius,
+            onlyUseEmptySites,
+            replicaId,
+            "cone_cell_" + rootIndex,
+            candidateBudget
+        );
+        if (rootTargets.isEmpty()) {
+            return List.of();
+        }
+        targetsByCell.set(rootIndex, rootTargets);
+
+        Site rootSite = rootTargets.get(0).resolveSite(design);
+        SiteCentroid upstreamAnchor = rootSite == null
+            ? sinkCentroid
+            : new SiteCentroid(rootSite.getInstanceX(), rootSite.getInstanceY());
+        for (int index = 0; index < coneCells.size(); index++) {
+            if (index == rootIndex) {
+                continue;
+            }
+            Cell coneCell = coneCells.get(index);
+            List<PlacementTarget> cellTargets = conePlacementTargetsNearCentroid(
+                design,
+                coneCell,
+                targetRegion,
+                upstreamAnchor,
+                searchRadius,
+                onlyUseEmptySites,
+                replicaId,
+                "cone_cell_" + index,
+                candidateBudget
+            );
+            if (cellTargets.isEmpty()) {
+                return List.of();
+            }
+            targetsByCell.set(index, cellTargets);
+        }
+        return targetsByCell;
+    }
+
+    private static List<PlacementTarget> conePlacementTargetsNearCentroid(
+        Design design,
+        Cell coneCell,
+        String targetRegion,
+        SiteCentroid centroid,
+        int searchRadius,
+        boolean onlyUseEmptySites,
+        String replicaId,
+        String coneCellId,
+        int maxTargets
+    ) {
+        List<PlacementTarget> targets = new ArrayList<>();
+        if (
+            (targetRegion != null && !targetRegion.isEmpty())
+                || (centroid != null && centroid.hasValue())
+        ) {
+            for (PlacementTarget target : findCompatiblePlacementTargetsNearCentroid(
+                design,
+                coneCell,
+                targetRegion,
+                centroid,
+                onlyUseEmptySites,
+                replicaId,
+                maxTargets
+            )) {
+                addUniquePlacementTarget(
+                    targets,
+                    target
+                        .forSourceCell(coneCell.getName())
+                        .forConeCell(replicaId, coneCellId),
+                    maxTargets
+                );
+            }
+        }
+        if (targets.size() < maxTargets) {
+            PlacementTarget fallback = findEmptyCompatiblePlacementTarget(
+                design,
+                coneCell,
+                searchRadius,
+                onlyUseEmptySites,
+                replicaId,
+                Set.of()
+            );
+            if (fallback != null) {
+                addUniquePlacementTarget(
+                    targets,
+                    fallback
+                        .forSourceCell(coneCell.getName())
+                        .forConeCell(replicaId, coneCellId),
+                    maxTargets
+                );
+            }
+        }
+        return targets;
+    }
+
+    private static int coneRootCellIndex(List<Cell> coneCells, Cell rootCell) {
+        if (rootCell != null) {
+            for (int index = 0; index < coneCells.size(); index++) {
+                Cell coneCell = coneCells.get(index);
+                if (coneCell != null && rootCell.getName().equals(coneCell.getName())) {
+                    return index;
+                }
+            }
+        }
+        return Math.max(0, coneCells.size() - 1);
     }
 
     public static List<PlacementTarget> findEmptyLutPlacementTargetsForCone(
