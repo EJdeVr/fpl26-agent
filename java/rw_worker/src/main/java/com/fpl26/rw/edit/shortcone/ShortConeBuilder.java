@@ -125,7 +125,7 @@ public final class ShortConeBuilder {
             rootOutputPin = "O";
         }
         coneNetNames.add(rootOutputNet.getName());
-        int depth = visit(rootCell);
+        int depth = visit(rootCell, 1);
         if (evidenceError == null && boundaryInputNetByPin.isEmpty()) {
             reject(
                 "missing_boundary_input_proof",
@@ -151,7 +151,7 @@ public final class ShortConeBuilder {
         );
     }
 
-    private int visit(Cell cell) {
+    private int visit(Cell cell, int currentDepth) {
         if (evidenceError != null) {
             return 0;
         }
@@ -216,13 +216,42 @@ public final class ShortConeBuilder {
                 boundaryInputNetByPin.put(cellName + "/" + pinName, inputNet.getName());
                 continue;
             }
-            int upstreamDepth = visit(driver.driverCell());
+            Cell upstreamCell = driver.driverCell();
+            if (visiting.contains(upstreamCell.getName())) {
+                reject(
+                    "combinational_cycle",
+                    "short-cone contains a combinational cycle at " + upstreamCell.getName()
+                );
+                break;
+            }
+            if (!coneCells.containsKey(upstreamCell.getName())
+                && coneCells.size() + 1 > maxConeCells) {
+                reject("max_cone_cells_exceeded", "short-cone exceeds max_cone_cells");
+                break;
+            }
+            int nextDepth = currentDepth + 1;
+            if (nextDepth > maxConeDepth) {
+                Map<String, Object> evidence = new LinkedHashMap<>();
+                evidence.put("current_cell", cellName);
+                evidence.put("sink_pin", cellName + "/" + pinName);
+                evidence.put("input_net", inputNet.getName());
+                evidence.put("upstream_cell", upstreamCell.getName());
+                evidence.put("next_depth", nextDepth);
+                evidence.put("max_cone_depth", maxConeDepth);
+                reject(
+                    "max_cone_depth_exceeded",
+                    "short-cone exceeds max_cone_depth",
+                    evidence
+                );
+                break;
+            }
+            int upstreamDepth = visit(upstreamCell, nextDepth);
             if (evidenceError != null) {
                 break;
             }
             maxInputDepth = Math.max(maxInputDepth, upstreamDepth);
             internalEdges.add(new ShortConeEdge(
-                driver.driverCell().getName(),
+                upstreamCell.getName(),
                 driver.outputPinName(),
                 inputNet.getName(),
                 cellName,

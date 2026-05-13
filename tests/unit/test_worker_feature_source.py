@@ -1854,13 +1854,57 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("!driver.supportedLutDriver()", builder_source)
         self.assertLess(
             builder_source.index("if (!driver.supportedLutDriver())"),
-            builder_source.index("int upstreamDepth = visit(driver.driverCell())"),
+            builder_source.index("int upstreamDepth = visit(upstreamCell, nextDepth)"),
         )
         self.assertIn("unsafeShortConeBoundaryNetReason", builder_source)
         self.assertLess(
             builder_source.index("String unsafeBoundaryReason = unsafeShortConeBoundaryNetReason"),
             builder_source.index("boundaryInputNetByPin.put"),
         )
+
+    def test_short_cone_discovery_checks_depth_before_upstream_recursion(self) -> None:
+        builder_source = java_source("edit", "shortcone", "ShortConeBuilder.java")
+        visit_source = function_body(builder_source, "private int visit")
+
+        self.assertIn("int depth = visit(rootCell, 1)", builder_source)
+        self.assertIn("private int visit(Cell cell, int currentDepth)", builder_source)
+        self.assertIn("int nextDepth = currentDepth + 1", visit_source)
+        self.assertIn("if (nextDepth > maxConeDepth)", visit_source)
+        self.assertIn('"max_cone_depth_exceeded"', visit_source)
+        self.assertIn("int upstreamDepth = visit(upstreamCell, nextDepth)", visit_source)
+        self.assertLess(
+            visit_source.index("if (nextDepth > maxConeDepth)"),
+            visit_source.index("int upstreamDepth = visit(upstreamCell, nextDepth)"),
+        )
+        self.assertIn('"current_cell"', visit_source)
+        self.assertIn('"sink_pin"', visit_source)
+        self.assertIn('"input_net"', visit_source)
+        self.assertIn('"upstream_cell"', visit_source)
+        self.assertIn('"next_depth"', visit_source)
+        self.assertIn('"max_cone_depth"', visit_source)
+
+        self.assertLess(
+            visit_source.index("if (driver.ambiguous())"),
+            visit_source.index("if (nextDepth > maxConeDepth)"),
+        )
+        self.assertLess(
+            visit_source.index("if (!driver.supportedLutDriver())"),
+            visit_source.index("if (nextDepth > maxConeDepth)"),
+        )
+        self.assertLess(
+            visit_source.index("if (visiting.contains(upstreamCell.getName()))"),
+            visit_source.index("if (nextDepth > maxConeDepth)"),
+        )
+        self.assertLess(
+            visit_source.index("coneCells.size() + 1 > maxConeCells"),
+            visit_source.index("if (nextDepth > maxConeDepth)"),
+        )
+        self.assertIn('"max_cone_cells_exceeded"', visit_source)
+        self.assertIn('"ambiguous_logical_drivers"', visit_source)
+        self.assertIn('"unsafe_boundary_net"', visit_source)
+        self.assertIn('"combinational_cycle"', visit_source)
+        self.assertIn("boundaryInputNetByPin.put", visit_source)
+        self.assertIn("if (evidenceError == null && depth > maxConeDepth)", visit_source)
 
     def test_short_cone_selected_object_extras_carry_rich_discovery_evidence(self) -> None:
         model_source = java_source("edit", "shortcone", "ShortConeModel.java")
