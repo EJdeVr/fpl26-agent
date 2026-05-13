@@ -763,19 +763,32 @@ def _short_cone_placement_targets(cone_cell_count: int) -> list[dict]:
     if cone_cell_count == 2:
         return [
             {
-                "replica_id": "cone_cell_0",
+                "replica_id": "replica_0",
+                "cone_copy_id": "replica_0",
+                "cone_cell_id": "cone_cell_0",
                 "source_cell": "top/cone_mid",
                 "site": "SLICE_X10Y20",
                 "bel": "A6LUT",
             },
             {
-                "replica_id": "cone_cell_1",
+                "replica_id": "replica_0",
+                "cone_copy_id": "replica_0",
+                "cone_cell_id": "cone_cell_1",
                 "source_cell": "top/cone_root",
                 "site": "SLICE_X10Y21",
                 "bel": "B6LUT",
             },
         ]
-    return [{"replica_id": "replica_0", "site": "SLICE_X10Y20", "bel": "A6LUT"}]
+    return [
+        {
+            "replica_id": "replica_0",
+            "cone_copy_id": "replica_0",
+            "cone_cell_id": "cone_cell_0",
+            "source_cell": "top/cone_root",
+            "site": "SLICE_X10Y20",
+            "bel": "A6LUT",
+        }
+    ]
 
 
 def _apply_request(

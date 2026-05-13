@@ -762,7 +762,7 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("sourcePrimitiveCanFeedAllowedReplication", planner_source)
         self.assertLess(
             planner_source.index("sourcePrimitiveCanFeedAllowedReplication"),
-            planner_source.index("recoverSourceNetSinks"),
+            planner_source.index("sinkRecoveryCache.recoveredSinks"),
         )
         self.assertIn("FfPlacementTargetIndex.forSource", ff_plan_source)
         self.assertIn("findFlipFlopPlacementTargetAlternatives", ff_plan_source)
@@ -1189,6 +1189,7 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         )
         cache_source = class_body(cluster_source, "private static final class LutSourceFactCache")
         facts_source = class_body(cluster_source, "private static final class LutSourceFacts")
+        sink_cache_source = class_body(cluster_source, "private static final class SinkRecoveryCache")
         lut_summary_source = function_body(
             cluster_source,
             "private Map<String, Object> lutSearchSummary",
@@ -1196,6 +1197,7 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         boundary_source = java_source("edit", "lut", "LutBoundaryPlanner.java")
 
         self.assertIn("LutSourceFactCache lutSourceFactCache = new LutSourceFactCache()", planner_source)
+        self.assertIn("SinkRecoveryCache sinkRecoveryCache = new SinkRecoveryCache()", planner_source)
         self.assertLess(
             planner_source.index("LutSourceFactCache lutSourceFactCache = new LutSourceFactCache()"),
             planner_source.index("for (String pathJson : criticalPathObjects)"),
@@ -1212,10 +1214,11 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("private RecoveredSinkSet recoveredSinks", facts_source)
         self.assertIn("private LutSourceClassEvidence recoveredSourceClass", facts_source)
         self.assertIn("private LutBoundaryPrecheck boundaryPrecheck", facts_source)
-        self.assertIn("if (!recoveredSinksComputed)", facts_source)
-        self.assertIn("recoverSourceNetSinks(", facts_source)
-        self.assertIn("diagnostics.recordSinkRecovery(sinkRecoveryStarted)", facts_source)
+        self.assertIn("sinkRecoveryCache.recoveredSinks(", facts_source)
+        self.assertIn("recoverSourceNetSinks(", sink_cache_source)
+        self.assertIn("diagnostics.recordSinkRecovery(sinkRecoveryStarted)", sink_cache_source)
         self.assertIn("lutSourceFacts.recoveredSinks(", planner_source)
+        self.assertIn("sinkRecoveryCache.recoveredSinks(", planner_source)
         self.assertIn("lutSourceFacts.nameOnlySourceClass(sourceNet, sourceCell)", planner_source)
         self.assertIn("lutSourceFacts.recoveredSourceClass(sourceNet, sourceCell, recovered)", planner_source)
         self.assertIn("lutSourceFacts.boundaryPrecheck(design, sourceCell)", planner_source)
@@ -1238,6 +1241,92 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         ):
             self.assertIn(field, lut_summary_source)
         self.assertNotIn("private final LutSourceFactCache", cluster_source)
+
+    def test_short_cone_planning_pass_caches_sink_recovery_and_discovery(self) -> None:
+        cluster_source = java_source("edit", "ClusteredReplicationService.java")
+        planner_source = function_body(
+            cluster_source,
+            "private static String planClusteredReplicationCandidate",
+        )
+        sink_cache_source = class_body(cluster_source, "private static final class SinkRecoveryCache")
+        cone_cache_source = class_body(
+            cluster_source,
+            "private static final class ShortConeDiscoveryCache",
+        )
+        diagnostics_source = class_body(cluster_source, "private static final class PlannerDiagnostics")
+        short_summary_source = function_body(
+            cluster_source,
+            "private static Map<String, Object> shortConeSearchSummary",
+        )
+        runtime_source = function_body(cluster_source, "private Map<String, Object> runtimeCounters")
+
+        for declaration in (
+            "SinkRecoveryCache sinkRecoveryCache = new SinkRecoveryCache()",
+            "ShortConeDiscoveryCache shortConeDiscoveryCache = new ShortConeDiscoveryCache()",
+        ):
+            self.assertIn(declaration, planner_source)
+            self.assertLess(
+                planner_source.index(declaration),
+                planner_source.index("for (String pathJson : criticalPathObjects)"),
+            )
+
+        self.assertIn("private final Map<String, RecoveredSinkSet> recoveredSinksByKey", sink_cache_source)
+        self.assertIn("sourceCellName + \"|\" + sourceNetName", sink_cache_source)
+        self.assertIn("recordSinkRecoveryCacheHit", sink_cache_source)
+        self.assertIn("recordSinkRecoveryCacheMiss", sink_cache_source)
+        self.assertIn("copyRecoveredSinkSet(cached)", sink_cache_source)
+        self.assertIn("RecoveredSinkSet.ok(", sink_cache_source)
+        self.assertIn("RecoveredSinkSet.error(", sink_cache_source)
+        self.assertIn("sinkRecoveryCache.recoveredSinks(", planner_source)
+
+        self.assertIn("private final Map<String, ShortConeModel> conesByKey", cone_cache_source)
+        self.assertIn("sourceCellName\n                + \"|\"\n                + sourceNetName", cone_cache_source)
+        self.assertIn("Math.max(0, maxConeCells)", cone_cache_source)
+        self.assertIn("Math.max(0, maxConeDepth)", cone_cache_source)
+        self.assertIn("recordShortConeDiscoveryCacheHit", cone_cache_source)
+        self.assertIn("recordShortConeDiscoveryCacheMiss", cone_cache_source)
+        self.assertIn("copyShortConeModel(cached)", cone_cache_source)
+        self.assertIn("new ShortConeModel(", cone_cache_source)
+        self.assertIn("ShortConeModel.error(", cone_cache_source)
+        self.assertIn("shortConeDiscoveryCache.discoverShortCone(", planner_source)
+        self.assertNotIn("ShortConeReplication.discoverShortCone(", planner_source)
+
+        for field in (
+            "sinkRecoveryCacheHits",
+            "sinkRecoveryCacheMisses",
+            "shortConeDiscoveryCacheHits",
+            "shortConeDiscoveryCacheMisses",
+            "shortConeDiscoveryCacheKeyCount",
+            "recordSinkRecoveryCacheHit",
+            "recordSinkRecoveryCacheMiss",
+            "recordShortConeDiscoveryCacheHit",
+            "recordShortConeDiscoveryCacheMiss",
+        ):
+            self.assertIn(field, diagnostics_source)
+
+        for counter in (
+            '"sink_recovery_cache_hits"',
+            '"sink_recovery_cache_misses"',
+            '"short_cone_discovery_cache_hits"',
+            '"short_cone_discovery_cache_misses"',
+            '"short_cone_discovery_cache_key_count"',
+        ):
+            self.assertIn(counter, short_summary_source)
+            self.assertIn(counter, runtime_source)
+
+        discovery_reject_block = planner_source[
+            planner_source.index("if (cone.evidenceError == null)") :
+            planner_source.index("if (cone.evidenceError == null && !shortConeSourceClass.isDataDriver())")
+        ]
+        self.assertIn('"short_cone_discovery_failed"', discovery_reject_block)
+        self.assertIn("cone.evidenceError", discovery_reject_block)
+        self.assertIn('"short_cone_discovery_error"', discovery_reject_block)
+        self.assertIn('"short_cone_source_control_like"', planner_source)
+        self.assertIn("ShortConeBoundaryPlanner.shortConeBoundaryEvidence", planner_source)
+        self.assertIn("scoreShortConeReplicationCandidate", planner_source)
+        self.assertNotIn("cache", function_body(cluster_source, "private String finalPlanningRejectionReason"))
+        self.assertNotIn("private final SinkRecoveryCache", cluster_source)
+        self.assertNotIn("private final ShortConeDiscoveryCache", cluster_source)
 
     def test_lut_replication_uses_shared_partitioning_and_cluster_placement(self) -> None:
         planner_source = java_source("edit", "ClusteredReplicationService.java")

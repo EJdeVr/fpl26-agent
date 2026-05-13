@@ -1010,6 +1010,8 @@ public final class ClusteredReplicationService {
         List<ShortConeReplicationPlanCandidate> shortConeCandidates = new ArrayList<>();
         List<Map<String, Object>> shortConeRejectedCandidateSummaries = new ArrayList<>();
         LogicalNetIndex logicalNetIndex = LogicalNetIndex.build(design);
+        SinkRecoveryCache sinkRecoveryCache = new SinkRecoveryCache();
+        ShortConeDiscoveryCache shortConeDiscoveryCache = new ShortConeDiscoveryCache();
         LutSourceFactCache lutSourceFactCache = new LutSourceFactCache();
         int remainingLutCandidateTopologyBudget = Math.max(1, actionParams.maxCandidateObjects);
         String firstNonFfPlan = "";
@@ -1113,19 +1115,21 @@ public final class ClusteredReplicationService {
                 }
                 RecoveredSinkSet recovered;
                 if (lutSourceFacts == null) {
-                    long sinkRecoveryStarted = System.nanoTime();
-                    recovered = recoverSourceNetSinks(
+                    recovered = sinkRecoveryCache.recoveredSinks(
                         design,
-                        sourceNet,
-                        evidence.netName
-                    );
-                    diagnostics.recordSinkRecovery(sinkRecoveryStarted);
-                } else {
-                    recovered = lutSourceFacts.recoveredSinks(
-                        design,
+                        sourceCell,
                         sourceNet,
                         evidence.netName,
                         diagnostics
+                    );
+                } else {
+                    recovered = lutSourceFacts.recoveredSinks(
+                        design,
+                        sourceCell,
+                        sourceNet,
+                        evidence.netName,
+                        diagnostics,
+                        sinkRecoveryCache
                     );
                 }
                 if (recovered.evidenceError != null || recovered.logicalPins.size() < 2) {
@@ -1275,13 +1279,14 @@ public final class ClusteredReplicationService {
                         && actionParams.maxConeDepth >= 1
                 ) {
                     diagnostics.recordShortConeSourceSearched(evidence, sourceNet, sourceCell, recovered);
-                    ShortConeModel cone = ShortConeReplication.discoverShortCone(
+                    ShortConeModel cone = shortConeDiscoveryCache.discoverShortCone(
                         design,
                         sourceCell,
                         sourceNet,
                         logicalNetIndex,
                         actionParams.maxConeCells,
-                        actionParams.maxConeDepth
+                        actionParams.maxConeDepth,
+                        diagnostics
                     );
                     ShortConeSourceClassEvidence shortConeSourceClass =
                         ShortConeSourceClassifier.shortConeSourceClassEvidence(
@@ -2208,6 +2213,11 @@ public final class ClusteredReplicationService {
         summary.put("cones_rejected_by_source_class", diagnostics == null ? 0 : diagnostics.shortConeRejectedBySourceClass);
         summary.put("cones_rejected_by_discovery", diagnostics == null ? 0 : diagnostics.shortConeRejectedByDiscovery);
         summary.put("cones_rejected_by_boundary", diagnostics == null ? 0 : diagnostics.shortConeRejectedByBoundary);
+        summary.put("sink_recovery_cache_hits", diagnostics == null ? 0 : diagnostics.sinkRecoveryCacheHits);
+        summary.put("sink_recovery_cache_misses", diagnostics == null ? 0 : diagnostics.sinkRecoveryCacheMisses);
+        summary.put("short_cone_discovery_cache_hits", diagnostics == null ? 0 : diagnostics.shortConeDiscoveryCacheHits);
+        summary.put("short_cone_discovery_cache_misses", diagnostics == null ? 0 : diagnostics.shortConeDiscoveryCacheMisses);
+        summary.put("short_cone_discovery_cache_key_count", diagnostics == null ? 0 : diagnostics.shortConeDiscoveryCacheKeyCount);
         summary.put("partitions_evaluated", diagnostics == null ? 0 : diagnostics.shortConePartitionsEvaluated);
         summary.put("placements_evaluated", diagnostics == null ? 0 : diagnostics.shortConePlacementsEvaluated);
         summary.put("timing_estimates_evaluated", 0);
@@ -3340,6 +3350,161 @@ public final class ClusteredReplicationService {
         }
     }
 
+    private static final class SinkRecoveryCache {
+        private final Map<String, RecoveredSinkSet> recoveredSinksByKey =
+            new LinkedHashMap<>();
+
+        private RecoveredSinkSet recoveredSinks(
+            Design design,
+            Cell sourceCell,
+            Net sourceNet,
+            String evidenceNetName,
+            PlannerDiagnostics diagnostics
+        ) {
+            String key = cacheKey(sourceCell, sourceNet);
+            RecoveredSinkSet cached = recoveredSinksByKey.get(key);
+            if (cached != null) {
+                if (diagnostics != null) {
+                    diagnostics.recordSinkRecoveryCacheHit(recoveredSinksByKey.size());
+                }
+                return copyRecoveredSinkSet(cached);
+            }
+            long sinkRecoveryStarted = System.nanoTime();
+            RecoveredSinkSet recovered = recoverSourceNetSinks(
+                design,
+                sourceNet,
+                evidenceNetName == null || evidenceNetName.isEmpty()
+                    ? sourceNetName(sourceNet)
+                    : evidenceNetName
+            );
+            if (diagnostics != null) {
+                diagnostics.recordSinkRecovery(sinkRecoveryStarted);
+            }
+            recoveredSinksByKey.put(key, copyRecoveredSinkSet(recovered));
+            if (diagnostics != null) {
+                diagnostics.recordSinkRecoveryCacheMiss(recoveredSinksByKey.size());
+            }
+            return copyRecoveredSinkSet(recovered);
+        }
+
+        private static String cacheKey(Cell sourceCell, Net sourceNet) {
+            String sourceCellName = sourceCell == null ? "" : safeString(sourceCell.getName());
+            String sourceNetName = sourceNetName(sourceNet);
+            return sourceCellName + "|" + sourceNetName;
+        }
+
+        private static String sourceNetName(Net sourceNet) {
+            return sourceNet == null ? "" : safeString(sourceNet.getName());
+        }
+
+        private static String safeString(String value) {
+            return value == null ? "" : value;
+        }
+
+        private static RecoveredSinkSet copyRecoveredSinkSet(RecoveredSinkSet recovered) {
+            if (recovered == null) {
+                return RecoveredSinkSet.error("sink recovery returned no evidence");
+            }
+            if (recovered.evidenceError != null) {
+                return RecoveredSinkSet.error(
+                    recovered.evidenceError,
+                    recovered.sinkRecoveryAmbiguity
+                );
+            }
+            return RecoveredSinkSet.ok(
+                recovered.logicalPins,
+                recovered.physicalSitePins,
+                recovered.sinkSiteEvidence,
+                recovered.groupedSinkProofs,
+                recovered.atomicSinkGroups
+            );
+        }
+    }
+
+    private static final class ShortConeDiscoveryCache {
+        private final Map<String, ShortConeModel> conesByKey = new LinkedHashMap<>();
+
+        private ShortConeModel discoverShortCone(
+            Design design,
+            Cell sourceCell,
+            Net sourceNet,
+            LogicalNetIndex logicalNetIndex,
+            int maxConeCells,
+            int maxConeDepth,
+            PlannerDiagnostics diagnostics
+        ) {
+            String key = cacheKey(sourceCell, sourceNet, maxConeCells, maxConeDepth);
+            ShortConeModel cached = conesByKey.get(key);
+            if (cached != null) {
+                if (diagnostics != null) {
+                    diagnostics.recordShortConeDiscoveryCacheHit(conesByKey.size());
+                }
+                return copyShortConeModel(cached);
+            }
+            ShortConeModel cone = ShortConeReplication.discoverShortCone(
+                design,
+                sourceCell,
+                sourceNet,
+                logicalNetIndex,
+                maxConeCells,
+                maxConeDepth
+            );
+            conesByKey.put(key, copyShortConeModel(cone));
+            if (diagnostics != null) {
+                diagnostics.recordShortConeDiscoveryCacheMiss(conesByKey.size());
+            }
+            return copyShortConeModel(cone);
+        }
+
+        private static String cacheKey(
+            Cell sourceCell,
+            Net sourceNet,
+            int maxConeCells,
+            int maxConeDepth
+        ) {
+            String sourceCellName = sourceCell == null ? "" : safeString(sourceCell.getName());
+            String sourceNetName = sourceNet == null ? "" : safeString(sourceNet.getName());
+            return sourceCellName
+                + "|"
+                + sourceNetName
+                + "|"
+                + Math.max(0, maxConeCells)
+                + "|"
+                + Math.max(0, maxConeDepth);
+        }
+
+        private static ShortConeModel copyShortConeModel(ShortConeModel cone) {
+            if (cone == null) {
+                return ShortConeModel.error("", "short-cone discovery returned no evidence");
+            }
+            if (cone.evidenceError != null) {
+                return ShortConeModel.error(
+                    cone.rootCellName,
+                    cone.evidenceError,
+                    cone.rejectionEvidence
+                );
+            }
+            return new ShortConeModel(
+                cone.rootCellName,
+                cone.cellsByName,
+                cone.topologicalOrder,
+                cone.internalEdges,
+                cone.boundaryInputNetByPin,
+                cone.coneNetNames,
+                cone.depth,
+                cone.rootOutputPinName,
+                cone.rootOutputNetName,
+                cone.cellSummaries,
+                cone.discoveryStatus,
+                cone.rejectionEvidence
+            );
+        }
+
+        private static String safeString(String value) {
+            return value == null ? "" : value;
+        }
+    }
+
     private static final class LutSourceFactCache {
         private final Map<String, LutSourceFacts> factsByKey = new LinkedHashMap<>();
 
@@ -3419,22 +3584,22 @@ public final class ClusteredReplicationService {
 
         private RecoveredSinkSet recoveredSinks(
             Design design,
+            Cell sourceCell,
             Net sourceNet,
             String evidenceNetName,
-            PlannerDiagnostics diagnostics
+            PlannerDiagnostics diagnostics,
+            SinkRecoveryCache sinkRecoveryCache
         ) {
-            if (!recoveredSinksComputed) {
-                long sinkRecoveryStarted = System.nanoTime();
-                recoveredSinks = recoverSourceNetSinks(
-                    design,
-                    sourceNet,
-                    evidenceNetName == null || evidenceNetName.isEmpty()
-                        ? sourceNetName
-                        : evidenceNetName
-                );
-                diagnostics.recordSinkRecovery(sinkRecoveryStarted);
-                recoveredSinksComputed = true;
-            }
+            recoveredSinks = sinkRecoveryCache.recoveredSinks(
+                design,
+                sourceCell,
+                sourceNet,
+                evidenceNetName == null || evidenceNetName.isEmpty()
+                    ? sourceNetName
+                    : evidenceNetName,
+                diagnostics
+            );
+            recoveredSinksComputed = true;
             return recoveredSinks;
         }
 
@@ -3593,6 +3758,11 @@ public final class ClusteredReplicationService {
         private int shortConeTimingPrunedCandidates = 0;
         private int sinkRecoveryCalls = 0;
         private long sinkRecoveryNanos = 0L;
+        private int sinkRecoveryCacheHits = 0;
+        private int sinkRecoveryCacheMisses = 0;
+        private int shortConeDiscoveryCacheHits = 0;
+        private int shortConeDiscoveryCacheMisses = 0;
+        private int shortConeDiscoveryCacheKeyCount = 0;
         private int placementIndexBuildCalls = 0;
         private int placementIndexTargetCount = 0;
         private long placementIndexBuildNanos = 0L;
@@ -3683,6 +3853,30 @@ public final class ClusteredReplicationService {
         private void recordSinkRecovery(long startedNanos) {
             sinkRecoveryCalls++;
             sinkRecoveryNanos += Math.max(0L, System.nanoTime() - startedNanos);
+        }
+
+        private void recordSinkRecoveryCacheHit(int cacheSize) {
+            sinkRecoveryCacheHits++;
+        }
+
+        private void recordSinkRecoveryCacheMiss(int cacheSize) {
+            sinkRecoveryCacheMisses++;
+        }
+
+        private void recordShortConeDiscoveryCacheHit(int cacheSize) {
+            shortConeDiscoveryCacheHits++;
+            shortConeDiscoveryCacheKeyCount = Math.max(
+                shortConeDiscoveryCacheKeyCount,
+                Math.max(0, cacheSize)
+            );
+        }
+
+        private void recordShortConeDiscoveryCacheMiss(int cacheSize) {
+            shortConeDiscoveryCacheMisses++;
+            shortConeDiscoveryCacheKeyCount = Math.max(
+                shortConeDiscoveryCacheKeyCount,
+                Math.max(0, cacheSize)
+            );
         }
 
         @Override
@@ -4248,6 +4442,11 @@ public final class ClusteredReplicationService {
             Map<String, Object> counters = new LinkedHashMap<>();
             counters.put("sink_recovery_calls", sinkRecoveryCalls);
             counters.put("sink_recovery_ms", roundedMetric(nanosToMillis(sinkRecoveryNanos)));
+            counters.put("sink_recovery_cache_hits", sinkRecoveryCacheHits);
+            counters.put("sink_recovery_cache_misses", sinkRecoveryCacheMisses);
+            counters.put("short_cone_discovery_cache_hits", shortConeDiscoveryCacheHits);
+            counters.put("short_cone_discovery_cache_misses", shortConeDiscoveryCacheMisses);
+            counters.put("short_cone_discovery_cache_key_count", shortConeDiscoveryCacheKeyCount);
             counters.put("placement_index_build_calls", placementIndexBuildCalls);
             counters.put("placement_index_target_count", placementIndexTargetCount);
             counters.put(
