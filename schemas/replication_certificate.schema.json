@@ -852,6 +852,10 @@
         "rw_timing_expected_effective_benefit_ps": { "type": ["number", "null"] },
         "rw_timing_candidate_ordering_score": { "type": ["number", "null"] },
         "rw_timing_rank_penalty_reason": { "type": "string" },
+        "equivalent_driver_post_rewire_sandbox_enabled": { "type": "boolean" },
+        "equivalent_driver_sandbox_status": { "type": "string" },
+        "equivalent_driver_sandbox_effective_benefit_ps": { "type": ["number", "null"] },
+        "equivalent_driver_sandbox_regression_detected": { "type": "boolean" },
         "rw_timing_not_post_route_signoff": { "const": true },
         "vivado_fmax_result": { "type": "string", "minLength": 1 },
         "final_truth": {
