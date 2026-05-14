@@ -139,7 +139,24 @@ public final class EquivalentDriverPostRewireSandboxTiming {
         try {
             RwRouteRepairEvidence routeEvidence =
                 RouteRepair.repairUnroutedPinsOnSelectedNetsWithRwRoute(sandbox, affectedNets);
-            evidence.put("equivalent_driver_sandbox_route_repair", routeEvidence.toMap());
+            Map<String, Object> routeEvidenceMap = routeEvidence.toMap();
+            evidence.put("equivalent_driver_sandbox_route_repair", routeEvidenceMap);
+            Object rawDiagnostics = routeEvidenceMap.get("diagnostics");
+            Map<String, Object> routeDiagnostics = rawDiagnostics instanceof Map<?, ?>
+                ? copyStringKeyMap((Map<?, ?>) rawDiagnostics)
+                : Map.of();
+            evidence.put(
+                "equivalent_driver_sandbox_route_diagnostics",
+                routeDiagnostics
+            );
+            evidence.put(
+                "equivalent_driver_sandbox_global_unrouted_pin_count_after_preprocess",
+                routeDiagnostics.getOrDefault("global_unrouted_pin_count_after_preprocess", 0)
+            );
+            evidence.put(
+                "equivalent_driver_sandbox_global_unrouted_pin_count_after_repair",
+                routeDiagnostics.getOrDefault("global_unrouted_pin_count_after_repair", 0)
+            );
             evidence.put(
                 "equivalent_driver_sandbox_selected_unrouted_pin_count_before",
                 routeEvidence.beforePins.size()
@@ -160,7 +177,7 @@ public final class EquivalentDriverPostRewireSandboxTiming {
                 evidence.put("equivalent_driver_sandbox_status", TimingEstimateModels.MODEL_STATUS_UNAVAILABLE);
                 evidence.put(
                     "equivalent_driver_sandbox_status_reason",
-                    "sandbox_selected_net_repair_incomplete"
+                    "sandbox_selected_net_repair_incomplete_non_blocking"
                 );
                 evidence.put("equivalent_driver_sandbox_regression_detected", false);
                 return evidence;
@@ -262,6 +279,9 @@ public final class EquivalentDriverPostRewireSandboxTiming {
         evidence.put("equivalent_driver_sandbox_route_status", "");
         evidence.put("equivalent_driver_sandbox_selected_unrouted_pin_count_before", 0);
         evidence.put("equivalent_driver_sandbox_selected_unrouted_pin_count_after", 0);
+        evidence.put("equivalent_driver_sandbox_global_unrouted_pin_count_after_preprocess", 0);
+        evidence.put("equivalent_driver_sandbox_global_unrouted_pin_count_after_repair", 0);
+        evidence.put("equivalent_driver_sandbox_route_diagnostics", Map.of());
         evidence.put("equivalent_driver_sandbox_status", TimingEstimateModels.MODEL_STATUS_UNAVAILABLE);
         evidence.put("equivalent_driver_sandbox_status_reason", "");
         evidence.put("equivalent_driver_sandbox_regression_detected", false);
@@ -307,6 +327,19 @@ public final class EquivalentDriverPostRewireSandboxTiming {
             diagnostics.add(item);
         }
         return diagnostics;
+    }
+
+    private static Map<String, Object> copyStringKeyMap(Map<?, ?> source) {
+        Map<String, Object> copy = new LinkedHashMap<>();
+        if (source == null) {
+            return copy;
+        }
+        for (Map.Entry<?, ?> entry : source.entrySet()) {
+            if (entry.getKey() != null) {
+                copy.put(String.valueOf(entry.getKey()), entry.getValue());
+            }
+        }
+        return copy;
     }
 
     private static DriverSplitTimingRequest sandboxRequest(

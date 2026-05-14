@@ -1,86 +1,98 @@
-# P6 Equivalent-Driver Sandbox Route Fix - 2026-05-14
+# P6 Equivalent-Driver Sandbox PartialRouter Fix - 2026-05-14
 
 ## Summary
 
-Fixed the equivalent-driver post-rewire sandbox route path so it no longer forcibly unroutes the source and alternative nets before sandbox timing. The sandbox now follows the real apply shape: load an independent RapidWright `Design`, apply equivalent-driver rewire, inspect only selected affected-net sink pins, repair only pins that are genuinely unrouted, and discard the sandbox.
+Fixed the equivalent-driver post-rewire sandbox route path so it uses the same topology shape as real equivalent-driver apply without touching the P5.5 checkpoint lifecycle:
 
-The planner also now spends the single sandbox check on the equivalent-driver rank leader, not on an earlier timing-allocation candidate. If the leader sandbox is unavailable or selected-net repair is incomplete, all equivalent-driver envelopes are pruned for that planning pass and forced equivalent-driver mode fails cleanly.
+1. Load an independent RapidWright `Design` from the current-best checkpoint with `Design.readCheckpoint(...)`.
+2. Apply the equivalent-driver rewire to that disposable design only.
+3. Call `PartialRouter.preprocess(design)` and `PartialRouter.getUnroutedPins(design)`.
+4. Filter canonical unrouted pins to the affected source/alternative nets.
+5. Run timing-driven `PartialRouter.routeDesignPartialTimingDriven(...)` only for those genuinely unrouted pins.
+6. Run TimingModel on the sandbox topology and discard the sandbox.
+
+The selected-net sandbox path no longer calls `Net.unroute()` and no longer uses `RWRoute.routeDesignFullTimingDriven(...)`. Sandbox unavailable/incomplete evidence is non-blocking: it does not reject or prune equivalent-driver candidates. Only a complete sandbox timing estimate with `equivalent_driver_sandbox_effective_benefit_ps <= 0.0` prunes equivalent-driver candidates for that planning pass.
+
+I also checked the other clustered replication methods. The direct `PartialRouter` use is centralized in `RouteRepair.java`: FF apply calls the global `repairFanoutUnroutedPinsWithRwRoute(...)` helper after controlled clone/fanout split, while LUT and short-cone apply build topology and rely on the normal Vivado repair/signoff path. Equivalent-driver sandbox is the only selected-net partial-route caller.
 
 ## Files Changed
 
 - `java/rw_worker/src/main/java/com/fpl26/rw/edit/RouteRepair.java`
-  - Added `repairUnroutedPinsOnSelectedNetsWithRwRoute(...)`.
-  - Removed selected-net `Net.unroute()` behavior by delegating the old helper to the new actual-unrouted-only helper.
-  - Uses selected affected-net `SitePinInst.isRouted()` state instead of ripping up nets.
-  - Converts selected-net PartialRouter failure into structured repair evidence instead of throwing a raw planner failure.
+  - Added selected-net repair over canonical `PartialRouter.getUnroutedPins(...)` output after preprocess.
+  - Removed selected-net net rip-up semantics.
+  - Removed full-design RWRoute fallback.
+  - Added bounded attempt diagnostics and selected/global unrouted pin counts.
+  - Treats `PartialRouter` exceptions that leave selected pins repaired as clean, but only after a successful post-repair inspection.
+  - Does not allow failed post-repair inspection to masquerade as clean.
 
 - `java/rw_worker/src/main/java/com/fpl26/rw/edit/equivalent/EquivalentDriverPostRewireSandboxTiming.java`
-  - Uses the new selected-unrouted-only helper.
-  - Emits affected-net diagnostics, selected unrouted pin counts, route status, and route exception fields.
-  - Marks sandbox timing unavailable when selected-net repair is failed/incomplete, preventing optimistic TimingModel evidence on unrepaired affected nets.
+  - Uses selected-net actual-unrouted repair.
+  - Emits route diagnostics, route status, global/selected pin counts, and lifecycle-isolation evidence.
+  - Marks incomplete selected-net repair as sandbox unavailable, but non-blocking.
 
 - `java/rw_worker/src/main/java/com/fpl26/rw/edit/ReplicationCandidateEnvelope.java`
-  - Defers equivalent-driver sandbox timing until an equivalent-driver candidate is the rank leader.
-  - Forces one sandbox check for that rank leader.
-  - Prunes all equivalent-driver candidates when the sandbox is complete-regressing or unavailable/incomplete.
-  - Adds bounded sandbox evidence fields to candidate envelopes.
+  - Removed `equivalent_driver_post_rewire_sandbox_unavailable` pruning.
+  - Keeps sandbox unavailable/incomplete as `equivalent_driver_sandbox_incomplete_non_blocking_fallback`.
+  - Prunes equivalent-driver only on complete sandbox regression.
 
 - `java/rw_worker/src/main/java/com/fpl26/rw/edit/ClusteredReplicationService.java`
-  - Defers non-leader equivalent-driver sandbox work with `deferred_until_equivalent_driver_rank_leader`.
-  - Surfaces `equivalent_driver_post_rewire_sandbox_unavailable` ahead of generic LUT/sink-recovery reasons when it prunes the equivalent-driver tactic.
+  - Removed sandbox unavailable as a final rejection reason.
+  - Fixed equivalent-driver existing alternative sink identity to use full site-pin identity, preventing same pin-name collisions like `H6`/`D3`.
+
+- `java/rw_worker/src/main/java/com/fpl26/rw/edit/ReplicationModels.java`
+  - Added optional route-repair diagnostics to `RwRouteRepairEvidence`.
 
 - `tests/unit/test_worker_feature_source.py`
-  - Added source guards for no selected-net `unroute()`, lifecycle isolation, rank-leader sandbox forcing, unavailable prune reason, and route-status diagnostics.
+  - Added source guards for lifecycle isolation, no selected-net unroute, no full RWRoute fallback, preprocess-before-getUnroutedPins, sandbox unavailable non-blocking behavior, and post-repair inspection-failure handling.
 
 ## Verification
 
 Unit/source tests:
 
 ```powershell
-python -m pytest tests/unit/test_worker_feature_source.py tests/unit/test_clustered_replication.py tests/unit/test_replication_certificates.py tests/unit/test_rw_worker_client.py -q
+python -m pytest tests/unit/test_worker_feature_source.py tests/unit/test_clustered_replication.py tests/unit/test_replication_certificates.py tests/unit/test_rw_worker_client.py tests/unit/test_action_presets.py -q
 ```
 
-Result: `205 passed, 63 subtests passed`.
+Result: `207 passed, 63 subtests passed`.
 
 Java compile:
 
 ```powershell
 $jar = python -c "from fpl26_agent.config import discover_rapidwright_jar; print(discover_rapidwright_jar())"
-$out = 'java/rw_worker/build/classes/java/main'
-New-Item -ItemType Directory -Force -Path $out | Out-Null
-$sources = Get-ChildItem java/rw_worker/src/main/java -Recurse -Filter *.java | ForEach-Object { $_.FullName }
-javac -cp $jar -d $out $sources
+$build = 'java/rw_worker/build/classes/java/main'
+New-Item -ItemType Directory -Force -Path $build | Out-Null
+$sources = Get-ChildItem -Path 'java/rw_worker/src/main/java' -Recurse -Filter '*.java' | ForEach-Object { $_.FullName }
+javac -cp $jar -d $build $sources
 ```
 
-Result: passed outside sandbox. Initial in-sandbox compile hit the known RapidWright jar `AccessDeniedException`; the outside-sandbox compile succeeded.
+Result: passed outside sandbox. The in-sandbox compile hit the known RapidWright jar `AccessDeniedException`.
 
-Focused benchmark smoke, outside sandbox:
+Focused equivalent-driver benchmarks run outside sandbox:
 
-```powershell
-python tools/phase6/run_recipe_portfolio_benchmark.py --scenarios replicate.clustered.medium --clustered-replication-algorithm equivalent_driver_rewire_v1 --filter rosetta_3d-rendering_2025.1 --max-dcps 1 --compile-worker always
-```
+1. `rosetta_3d-rendering_2025.1`
+   - Artifact: `tools/phase6/outputs/20260514T211335349293Z/rosetta_3d-rendering_2025.1/replicate.clustered.medium/`
+   - Forced equivalent-driver selected one candidate.
+   - Sandbox completed:
+     - `equivalent_driver_sandbox_status = complete`
+     - `equivalent_driver_sandbox_route_status = partial_repair_run`
+     - selected affected unrouted pins `29 -> 0`
+     - existing alternative sinks counted as `50` after full site-pin identity fix
+     - `equivalent_driver_sandbox_effective_benefit_ps = 189.8`
+   - Vivado remained final truth and rejected no-gain:
+     - Fmax `270.929287 -> 237.586125 MHz`
+     - delta `-33.343162 MHz`
+   - This proves the sandbox route path can produce complete routed TimingModel evidence, but also confirms TimingModel remains planner-only and can miss whole-design Fmax effects.
 
-Final artifact:
+2. `rosetta_digit-recognition_2025.1`
+   - Artifact: `tools/phase6/outputs/20260514T211648782470Z/rosetta_digit-recognition_2025.1/replicate.clustered.medium/`
+   - Forced equivalent-driver produced no apply/Vivado candidate after the top equivalent-driver sandbox showed complete regression.
+   - Planning failed cleanly with `equivalent_driver_post_rewire_sandbox_regression`.
+   - Deferred lower-ranked equivalent-driver candidates were pruned by the top-candidate regression rule; no second equivalent-driver sandbox was chased.
 
-- `tools/phase6/outputs/20260514T202301882463Z/rosetta_3d-rendering_2025.1/replicate.clustered.medium/logs/timeline.md`
-- `tools/phase6/outputs/20260514T202301882463Z/rosetta_3d-rendering_2025.1/replicate.clustered.medium/logs/rw_clustered_replication_plan_0001.json`
-- `tools/phase6/outputs/phase6_recipe_benchmark_20260514T202301882463Z.json`
+## Notes
 
-Result:
-
-- `Vivado opens: 1`, `RW reloads: 1`.
-- No candidate apply/Vivado roundtrip was consumed.
-- Top-level rejection: `equivalent_driver_post_rewire_sandbox_unavailable`.
-- Sandbox evidence:
-  - `equivalent_driver_sandbox_status = unavailable`
-  - `equivalent_driver_sandbox_status_reason = sandbox_selected_net_repair_incomplete`
-  - `equivalent_driver_sandbox_route_status = partial_repair_failed`
-  - `equivalent_driver_sandbox_selected_unrouted_pin_count_before = 127`
-  - `equivalent_driver_sandbox_selected_unrouted_pin_count_after = 127`
-  - affected nets are present, sourced, and have PIP evidence.
-- The old raw planner reason `sandbox_rwroute_failed: Index 0 out of bounds` is gone.
-
-## Remaining Notes
-
-This fix intentionally fails closed when equivalent-driver sandbox selected-net repair is incomplete. That avoids trusting positive TimingModel estimates on an unrepaired affected-net topology. A future improvement can investigate why this Rosetta equivalent-driver rewire creates 127 selected affected-net pins marked unrouted in the sandbox and whether the mutation helper should preserve route state differently.
+- RapidWright `PartialRouter` is still the only in-Java routing mechanism used here. Full RWRoute reroute is intentionally absent because it would reroute the whole design and would not match the bounded sandbox question.
+- The selected-net helper now follows RapidWright's documented call order: `PartialRouter.preprocess(design)`, `PartialRouter.getUnroutedPins(design)`, then partial routing.
+- The `Index 0 out of bounds` failure was observed in `PartialRouter` even when the selected pins were repaired. The helper now verifies the routed state afterward; it does not trust the exception or ignore it blindly.
+- LUT and short-cone do not currently call the Java PartialRouter repair helper in apply. They create topology and rely on Vivado route/hold/pulse/certificate gates. FF uses the global unrouted-pin helper, and this seam only added an after-route preprocess there.
 

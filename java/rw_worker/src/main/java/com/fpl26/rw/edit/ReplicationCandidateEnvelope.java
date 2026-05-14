@@ -11,8 +11,6 @@ public final class ReplicationCandidateEnvelope {
     private static final String EQUIVALENT_DRIVER_REWIRE = "equivalent_driver_rewire_v1";
     private static final String EQUIVALENT_DRIVER_SANDBOX_REGRESSION =
         "equivalent_driver_post_rewire_sandbox_regression";
-    private static final String EQUIVALENT_DRIVER_SANDBOX_UNAVAILABLE =
-        "equivalent_driver_post_rewire_sandbox_unavailable";
     private static final double DEFAULT_INCOMPLETE_TIMING_FALLBACK_PENALTY = 0.10;
     private static final double DEFAULT_MODEL_ELIGIBLE_RANK_PENALTY = 0.05;
     private static final double DEFAULT_CHANGED_CELL_RANK_PENALTY = 0.002;
@@ -456,32 +454,46 @@ public final class ReplicationCandidateEnvelope {
             false
         );
         boolean sandboxComplete = TimingEstimateModels.MODEL_STATUS_COMPLETE.equals(sandboxStatus);
-        String pruneReason = "";
-        String pruneMessage = "";
         if (sandboxEnabled && sandboxComplete && regressionDetected) {
-            pruneReason = EQUIVALENT_DRIVER_SANDBOX_REGRESSION;
-            pruneMessage =
+            String pruneReason = EQUIVALENT_DRIVER_SANDBOX_REGRESSION;
+            String pruneMessage =
                 "top equivalent-driver post-rewire sandbox timing showed no effective improvement";
-        } else if (sandboxEnabled && !sandboxComplete) {
-            pruneReason = EQUIVALENT_DRIVER_SANDBOX_UNAVAILABLE;
-            pruneMessage =
-                "top equivalent-driver post-rewire sandbox timing was unavailable or incomplete";
-        }
-        if (
-            pruneReason.isEmpty()
-        ) {
-            leader.tacticScoreComponents.put(
-                "equivalent_driver_sandbox_pruned_all_equivalent_driver_candidates",
-                false
+            return pruneEquivalentDriverCandidates(
+                envelopes,
+                ranked,
+                leader,
+                pruneReason,
+                pruneMessage,
+                prunedCandidateRecorder
             );
-            leader.tacticScoreComponents.put(
-                "equivalent_driver_sandbox_pruned_equivalent_driver_count",
-                0
-            );
-            leader.tacticScoreComponents.put("cross_tactic_rank_after_sandbox", 1);
-            return new EquivalentDriverSandboxPruneResult(ranked, false, 0);
         }
 
+        if (sandboxEnabled && !sandboxComplete) {
+            leader.tacticScoreComponents.put(
+                "equivalent_driver_sandbox_incomplete_non_blocking_fallback",
+                true
+            );
+        }
+        leader.tacticScoreComponents.put(
+            "equivalent_driver_sandbox_pruned_all_equivalent_driver_candidates",
+            false
+        );
+        leader.tacticScoreComponents.put(
+            "equivalent_driver_sandbox_pruned_equivalent_driver_count",
+            0
+        );
+        leader.tacticScoreComponents.put("cross_tactic_rank_after_sandbox", 1);
+        return new EquivalentDriverSandboxPruneResult(ranked, false, 0);
+    }
+
+    private static EquivalentDriverSandboxPruneResult pruneEquivalentDriverCandidates(
+        Collection<ReplicationCandidateEnvelope> envelopes,
+        List<ReplicationCandidateEnvelope> ranked,
+        ReplicationCandidateEnvelope leader,
+        String pruneReason,
+        String pruneMessage,
+        PrunedCandidateRecorder prunedCandidateRecorder
+    ) {
         int prunedCount = 0;
         if (envelopes != null) {
             for (ReplicationCandidateEnvelope envelope : envelopes) {

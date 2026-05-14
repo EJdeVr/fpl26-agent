@@ -616,6 +616,7 @@ public final class ReplicationModels {
         public final boolean softPreserve;
         public final List<String> beforePins;
         public final List<String> afterPins;
+        public final Map<String, Object> diagnostics;
 
         private RwRouteRepairEvidence(
             String status,
@@ -623,7 +624,8 @@ public final class ReplicationModels {
             boolean timingDriven,
             boolean softPreserve,
             List<String> beforePins,
-            List<String> afterPins
+            List<String> afterPins,
+            Map<String, Object> diagnostics
         ) {
             this.status = status;
             this.method = method;
@@ -631,10 +633,19 @@ public final class ReplicationModels {
             this.softPreserve = softPreserve;
             this.beforePins = beforePins;
             this.afterPins = afterPins;
+            this.diagnostics = diagnostics == null ? Map.of() : new LinkedHashMap<>(diagnostics);
         }
 
         public static RwRouteRepairEvidence notRun() {
-            return new RwRouteRepairEvidence("not_run", "none", false, false, List.of(), List.of());
+            return new RwRouteRepairEvidence(
+                "not_run",
+                "none",
+                false,
+                false,
+                List.of(),
+                List.of(),
+                Map.of()
+            );
         }
 
         public static RwRouteRepairEvidence ok(
@@ -652,13 +663,25 @@ public final class ReplicationModels {
             List<String> beforePins,
             List<String> afterPins
         ) {
+            return ok(method, timingDriven, softPreserve, beforePins, afterPins, Map.of());
+        }
+
+        public static RwRouteRepairEvidence ok(
+            String method,
+            boolean timingDriven,
+            boolean softPreserve,
+            List<String> beforePins,
+            List<String> afterPins,
+            Map<String, Object> diagnostics
+        ) {
             return new RwRouteRepairEvidence(
                 "ok",
                 method,
                 timingDriven,
                 softPreserve,
                 beforePins,
-                afterPins
+                afterPins,
+                diagnostics
             );
         }
 
@@ -672,6 +695,9 @@ public final class ReplicationModels {
             result.put("unrouted_pin_count_after", afterPins.size());
             result.put("unrouted_pins_before", beforePins);
             result.put("unrouted_pins_after", afterPins);
+            if (!diagnostics.isEmpty()) {
+                result.put("diagnostics", diagnostics);
+            }
             return result;
         }
     }

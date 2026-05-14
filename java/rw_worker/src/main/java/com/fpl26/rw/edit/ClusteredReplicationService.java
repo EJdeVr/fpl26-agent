@@ -3342,7 +3342,7 @@ public final class ClusteredReplicationService {
         List<String> pins = new ArrayList<>();
         Set<String> seen = new LinkedHashSet<>();
         for (SitePinInst sink : alternativeNet.getSinkPins()) {
-            String name = sink == null ? "" : sink.getName();
+            String name = RouteRepair.sitePinIdentity(sink);
             if (!name.isEmpty() && seen.add(name)) {
                 pins.add(name);
             }
@@ -6816,12 +6816,6 @@ public final class ClusteredReplicationService {
             ) > 0) {
                 return "equivalent_driver_post_rewire_sandbox_regression";
             }
-            if (rejectedCounts.getOrDefault(
-                "equivalent_driver_post_rewire_sandbox_unavailable",
-                0
-            ) > 0) {
-                return "equivalent_driver_post_rewire_sandbox_unavailable";
-            }
             String dominantLutReason = dominantLutRejectionReason();
             if (!dominantLutReason.isEmpty()) {
                 return dominantLutReason;
@@ -6855,8 +6849,7 @@ public final class ClusteredReplicationService {
                 "rw_timing_estimate_strongly_unfavorable",
                 "rw_timing_estimate_boundary_cost_exceeds_output_savings",
                 "rw_timing_estimate_no_marginal_replica_benefit",
-                "equivalent_driver_post_rewire_sandbox_regression",
-                "equivalent_driver_post_rewire_sandbox_unavailable"
+                "equivalent_driver_post_rewire_sandbox_regression"
             )) {
                 int count = rejectedCounts.getOrDefault(reason, 0);
                 if (count > dominantCount) {

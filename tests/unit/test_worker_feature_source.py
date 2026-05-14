@@ -776,6 +776,8 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("actionParams.timingEstimateMaxCandidates", cluster_source)
         self.assertIn("remainingEquivalentDriverCandidateBudget = Math.min", cluster_source)
         self.assertIn("alternativeExistingSinkPins", cluster_source)
+        self.assertIn("RouteRepair.sitePinIdentity(sink)", cluster_source)
+        self.assertNotIn("sink.getName();\n            if (!name.isEmpty() && seen.add(name))", cluster_source)
         self.assertIn("candidateNetForAssignment", service_source)
         self.assertIn("resolveReplicaDriverPin", service_source)
         self.assertIn("equivalent_driver_candidate_only", service_source)
@@ -812,12 +814,19 @@ class WorkerFeatureSourceTests(unittest.TestCase):
             '"equivalent_driver_post_rewire_sandbox_regression"',
             cluster_source,
         )
+        self.assertIn("PrunedCandidateRecorder", java_source("edit", "ReplicationCandidateEnvelope.java"))
         self.assertIn(
+            "equivalent_driver_sandbox_incomplete_non_blocking_fallback",
+            java_source("edit", "ReplicationCandidateEnvelope.java"),
+        )
+        self.assertNotIn(
             '"equivalent_driver_post_rewire_sandbox_unavailable"',
             java_source("edit", "ReplicationCandidateEnvelope.java"),
         )
-        self.assertIn("PrunedCandidateRecorder", java_source("edit", "ReplicationCandidateEnvelope.java"))
-        self.assertIn("!sandboxComplete", java_source("edit", "ReplicationCandidateEnvelope.java"))
+        self.assertNotIn(
+            '"equivalent_driver_post_rewire_sandbox_unavailable"',
+            cluster_source,
+        )
         self.assertNotIn("sourceNet.getDesign()", cluster_source)
         self.assertNotIn("rw_timing", promotion_gate_source)
         self.assertIn("REASON_NO_MARGINAL_REPLICA_BENEFIT", pruning_source)
@@ -840,16 +849,41 @@ class WorkerFeatureSourceTests(unittest.TestCase):
             route_repair_source,
             "public static RwRouteRepairEvidence repairUnroutedPinsOnSelectedNetsWithRwRoute",
         )
+        self.assertNotIn("routeDesignFullTimingDriven", route_repair_source)
+        self.assertNotIn("com.xilinx.rapidwright.rwroute.RWRoute", route_repair_source)
         self.assertNotIn(".unroute(", selected_repair_source)
         self.assertIn("selectedUnroutedPins", selected_repair_source)
+        self.assertLess(
+            selected_repair_source.index("PartialRouter.preprocess(design)"),
+            selected_repair_source.index("PartialRouter.getUnroutedPins(design)"),
+        )
+        self.assertLess(
+            selected_repair_source.index("PartialRouter.getUnroutedPins(design)"),
+            selected_repair_source.index("selectedUnroutedPins(globalBeforePins"),
+        )
         self.assertIn(
             "partial_router_timing_driven_selected_unrouted_pins_clean_v1",
             selected_repair_source,
         )
+        self.assertIn("all_global_unrouted_null_timing_driven", route_repair_source)
+        self.assertIn("per_net_timing_driven", route_repair_source)
+        self.assertIn("per_pin_timing_driven", route_repair_source)
+        self.assertIn("partial_route_attempts", route_repair_source)
+        self.assertIn("selected_unrouted_pin_examples_before", route_repair_source)
+        self.assertIn("global_unrouted_pin_count_after_preprocess", selected_repair_source)
+        self.assertIn("selected_unrouted_pins_source", route_repair_source)
+        self.assertIn("inspection_failed", route_repair_source)
+        self.assertIn("partial_route_post_repair_inspection_failed", route_repair_source)
+        self.assertIn("selected_unrouted_pin_count_after_repair_known", route_repair_source)
+        self.assertIn("!currentState.inspectionFailed && currentState.selectedUnroutedPins.isEmpty()", route_repair_source)
         self.assertIn("equivalent_driver_sandbox_route_status", sandbox_source)
         self.assertIn("clean_no_unrouted_pins", sandbox_source)
         self.assertIn("partial_repair_run", sandbox_source)
         self.assertIn("partial_repair_failed", sandbox_source)
+        self.assertIn(
+            "sandbox_selected_net_repair_incomplete_non_blocking",
+            sandbox_source,
+        )
 
     def test_short_cone_diagnostics_surface_rejection_proof_and_thresholds(self) -> None:
         edit_source = java_source("edit", "ClusteredReplicationService.java")
