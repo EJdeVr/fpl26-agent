@@ -755,6 +755,62 @@
         "type": ["number", "integer", "string", "boolean", "null"]
       }
     },
+    "equivalentDriverScoreComponents": {
+      "type": "object",
+      "minProperties": 1,
+      "additionalProperties": {
+        "type": ["number", "integer", "string", "boolean", "null"]
+      },
+      "properties": {
+        "equivalent_driver_no_gain_diagnosis": {
+          "$ref": "#/$defs/equivalentDriverNoGainDiagnosis"
+        }
+      }
+    },
+    "equivalentDriverNoGainDiagnosis": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "diagnosis_schema",
+        "diagnosis_scope",
+        "source_fanout_relief",
+        "source_route_span_reduction",
+        "alternative_driver_distance_benefit",
+        "alternative_net_fanout_before",
+        "alternative_net_fanout_growth_count",
+        "alternative_net_fanout_growth_penalty",
+        "critical_sink_moved_to_alternative",
+        "rw_timing_model_status",
+        "rw_timing_output_model_status",
+        "rw_timing_expected_effective_benefit_ps",
+        "rw_timing_candidate_ordering_score",
+        "rw_timing_rank_penalty_reason",
+        "rw_timing_not_post_route_signoff",
+        "vivado_fmax_result",
+        "final_truth"
+      ],
+      "properties": {
+        "diagnosis_schema": { "const": "equivalent_driver_no_gain_diagnosis_v1" },
+        "diagnosis_scope": { "const": "pre_vivado_candidate_expectation" },
+        "source_fanout_relief": { "type": "number" },
+        "source_route_span_reduction": { "type": "number" },
+        "alternative_driver_distance_benefit": { "type": "number" },
+        "alternative_net_fanout_before": { "type": "integer", "minimum": 0 },
+        "alternative_net_fanout_growth_count": { "type": "integer", "minimum": 0 },
+        "alternative_net_fanout_growth_penalty": { "type": "number", "minimum": 0 },
+        "critical_sink_moved_to_alternative": { "type": "boolean" },
+        "rw_timing_model_status": { "type": "string" },
+        "rw_timing_output_model_status": { "type": "string" },
+        "rw_timing_expected_effective_benefit_ps": { "type": ["number", "null"] },
+        "rw_timing_candidate_ordering_score": { "type": ["number", "null"] },
+        "rw_timing_rank_penalty_reason": { "type": "string" },
+        "rw_timing_not_post_route_signoff": { "const": true },
+        "vivado_fmax_result": { "type": "string", "minLength": 1 },
+        "final_truth": {
+          "const": "vivado_promotion_gate_contest_fmax_route_hold_pulse_equivalence"
+        }
+      }
+    },
     "equivalentDriverRewireProof": {
       "type": "object",
       "additionalProperties": false,
@@ -821,7 +877,9 @@
         },
         "changed_objects": { "$ref": "#/$defs/changedObjects" },
         "vivado_repair_scope": { "$ref": "#/$defs/vivadoRepairScope" },
-        "topology_score_components": { "$ref": "#/$defs/scoreComponents" },
+        "topology_score_components": {
+          "$ref": "#/$defs/equivalentDriverScoreComponents"
+        },
         "no_state_divergence_proof": {
           "$ref": "#/$defs/equivalentNoStateDivergenceProof"
         }

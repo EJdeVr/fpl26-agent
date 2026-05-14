@@ -656,6 +656,40 @@ class ReplicationCertificateValidationTests(unittest.TestCase):
 
         self.assertTrue(result.ok, result.detail)
 
+    def test_equivalent_driver_certificate_accepts_structured_no_gain_diagnosis(self) -> None:
+        certificate = replication_certificate(
+            self.before,
+            self.after,
+            replication_type="equivalent_driver_rewire_v1",
+        )
+        topology = certificate["variant_proof"]["equivalent_driver_rewire"][
+            "topology_score_components"
+        ]
+        topology["equivalent_driver_no_gain_diagnosis"] = {
+            "diagnosis_schema": "equivalent_driver_no_gain_diagnosis_v1",
+            "diagnosis_scope": "pre_vivado_candidate_expectation",
+            "source_fanout_relief": 0.125,
+            "source_route_span_reduction": 0.25,
+            "alternative_driver_distance_benefit": 0.5,
+            "alternative_net_fanout_before": 8,
+            "alternative_net_fanout_growth_count": 2,
+            "alternative_net_fanout_growth_penalty": 0.2,
+            "critical_sink_moved_to_alternative": True,
+            "rw_timing_model_status": "complete",
+            "rw_timing_output_model_status": "complete",
+            "rw_timing_expected_effective_benefit_ps": 42.0,
+            "rw_timing_candidate_ordering_score": 0.375,
+            "rw_timing_rank_penalty_reason": "",
+            "rw_timing_not_post_route_signoff": True,
+            "vivado_fmax_result": "pending_promotion_gate",
+            "final_truth": "vivado_promotion_gate_contest_fmax_route_hold_pulse_equivalence",
+        }
+        refresh_digest(certificate)
+
+        result = self._validate(certificate)
+
+        self.assertTrue(result.ok, result.detail)
+
     def test_equivalent_driver_certificate_rejects_over_cap_moved_group(self) -> None:
         certificate = replication_certificate(
             self.before,

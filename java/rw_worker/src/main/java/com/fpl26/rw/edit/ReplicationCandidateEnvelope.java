@@ -398,6 +398,7 @@ public final class ReplicationCandidateEnvelope {
         Map<String, Integer> modelEligibleByTactic = new LinkedHashMap<>();
         Map<String, Integer> vivadoEligibleByTactic = new LinkedHashMap<>();
         Map<String, Integer> timingEstimatedByTactic = new LinkedHashMap<>();
+        Map<String, Integer> timingSkippedByTactic = new LinkedHashMap<>();
         Map<String, Integer> timingPrunedByTactic = new LinkedHashMap<>();
         Map<String, Integer> selectableByTactic = new LinkedHashMap<>();
         int totalGenerated = 0;
@@ -405,6 +406,7 @@ public final class ReplicationCandidateEnvelope {
         int totalModelEligible = 0;
         int totalVivadoEligible = 0;
         int totalTimingEstimated = 0;
+        int totalTimingSkipped = 0;
         int totalTimingPruned = 0;
         if (envelopes != null) {
             for (ReplicationCandidateEnvelope envelope : envelopes) {
@@ -426,9 +428,13 @@ public final class ReplicationCandidateEnvelope {
                     totalVivadoEligible++;
                     increment(vivadoEligibleByTactic, tactic);
                 }
-                if (envelope.timingEstimateRequested()) {
+                if (envelope.timingEstimateAttempted()) {
                     totalTimingEstimated++;
                     increment(timingEstimatedByTactic, tactic);
+                }
+                if (envelope.timingEstimateSkipped()) {
+                    totalTimingSkipped++;
+                    increment(timingSkippedByTactic, tactic);
                 }
                 if (envelope.timingPruned) {
                     totalTimingPruned++;
@@ -453,6 +459,7 @@ public final class ReplicationCandidateEnvelope {
         counters.put("model_eligible_per_tactic", modelEligibleByTactic);
         counters.put("vivado_eligible_per_tactic", vivadoEligibleByTactic);
         counters.put("timing_estimated_per_tactic", timingEstimatedByTactic);
+        counters.put("timing_skipped_per_tactic", timingSkippedByTactic);
         counters.put("timing_pruned_per_tactic", timingPrunedByTactic);
         counters.put("selectable_per_tactic", selectableByTactic);
         counters.put("total_generated_candidates", totalGenerated);
@@ -460,6 +467,7 @@ public final class ReplicationCandidateEnvelope {
         counters.put("total_model_eligible_candidates", totalModelEligible);
         counters.put("total_vivado_eligible_candidates", totalVivadoEligible);
         counters.put("total_timing_estimated_candidates", totalTimingEstimated);
+        counters.put("total_timing_skipped_candidates", totalTimingSkipped);
         counters.put("total_timing_pruned_candidates", totalTimingPruned);
         counters.put("total_selectable_candidates", ranked == null ? 0 : ranked.size());
         counters.put("vivado_attempt_policy", "first_non_suppressed_ranked_candidate_only");
@@ -488,6 +496,18 @@ public final class ReplicationCandidateEnvelope {
         return tacticScoreComponents.containsKey("rw_timing_candidate_rank");
     }
 
+    private boolean timingEstimateSkipped() {
+        return booleanComponent(
+            tacticScoreComponents,
+            "cross_tactic_timing_estimate_skipped",
+            false
+        );
+    }
+
+    private boolean timingEstimateAttempted() {
+        return timingEstimateRequested() && !timingEstimateSkipped();
+    }
+
     private boolean canRequestTimingEstimate() {
         return timingEstimateMaxCandidates > 0 && timingEvidenceEstimator != null;
     }
@@ -511,6 +531,11 @@ public final class ReplicationCandidateEnvelope {
             return;
         }
         timingEvidenceSkipper.skip(timingCandidateRank, reason);
+        tacticScoreComponents.put("cross_tactic_timing_estimate_skipped", true);
+        tacticScoreComponents.put(
+            "cross_tactic_timing_estimate_skip_reason",
+            stringOrEmpty(reason)
+        );
         tacticScoreComponents.put("cross_tactic_timing_estimate_allocation", "global_pool_v1");
         refreshFromComponents();
         recordTimingPrunedIfNeeded();
