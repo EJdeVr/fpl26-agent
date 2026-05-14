@@ -719,7 +719,11 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("FfDriverFanoutReplication.candidateEnvelopes", planner_source)
         self.assertIn("equivalentDriverCandidates", planner_source)
         self.assertIn("equivalentDriverEnvelope", cluster_source)
-        self.assertIn("neutral_zero_change_envelope", cluster_source)
+        self.assertIn("buildEquivalentDriverIndex", cluster_source)
+        self.assertIn("collectEquivalentDriverCandidateEnvelopes", cluster_source)
+        self.assertIn("bounded_scored_equivalent_driver_v1", cluster_source)
+        self.assertIn("equivalent_driver_moved_group_exceeds_max_candidate_sinks", cluster_source)
+        self.assertIn("equivalent_driver_sink_proof_exceeds_runtime_cap", cluster_source)
         self.assertIn("ShortConeReplicationPlanner.candidateEnvelopes", planner_source)
         self.assertIn("LutCellReplicationPlanner.candidateEnvelopes", planner_source)
         self.assertIn("ReplicationCandidateEnvelope.selectPlanJson", planner_source)
@@ -1218,6 +1222,14 @@ class WorkerFeatureSourceTests(unittest.TestCase):
             apply_source.index("equivalentStructuralProof"),
             apply_source.index("sinkGroupMover.move"),
         )
+        self.assertIn("public static EquivalentDriverIndex buildEquivalentDriverIndex", edit_source)
+        self.assertIn("candidatesByStructuralKey", edit_source)
+        self.assertIn("structuralKey(design, cell)", edit_source)
+        self.assertIn("EquivalentDriverScore scoreCandidate", edit_source)
+        self.assertIn("source_fanout_reduction", edit_source)
+        self.assertIn("source_route_span_reduction", edit_source)
+        self.assertIn("alternative_driver_distance_benefit", edit_source)
+        self.assertIn("alternative_net_fanout_growth_penalty", edit_source)
 
     def test_ecotools_precondition_guard_runs_before_seam5_mutation(self) -> None:
         edit_source = java_worker_sources()

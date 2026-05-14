@@ -1,10 +1,15 @@
 package com.fpl26.rw.edit.equivalent;
 
 import com.fpl26.rw.edit.PostMutationEvidence;
+import com.fpl26.rw.edit.PlacementSearch.SiteCentroid;
+import com.fpl26.rw.edit.PlacementSearch.SitePoint;
 import com.fpl26.rw.edit.ReplicationModels.LogicalPin;
+import com.fpl26.rw.edit.ReplicationModels.PlannerAdmissionTier;
 import com.fpl26.rw.edit.ReplicationModels.RecoveredSinkSet;
 import com.fpl26.rw.edit.ReplicationModels.SinkGroup;
+import com.fpl26.rw.edit.ReplicationModels.SinkSiteEvidence;
 import com.fpl26.rw.edit.ReplicationModels.TacticMutationResult;
+import com.fpl26.rw.edit.SinkPartitioning.SinkPartitionPlan;
 import com.fpl26.rw.edit.lut.LutCellReplication;
 import com.xilinx.rapidwright.design.Cell;
 import com.xilinx.rapidwright.design.Design;
@@ -24,9 +29,11 @@ import static com.fpl26.rw.edit.NetSafety.clockLike;
 import static com.fpl26.rw.edit.NetSafety.controlLike;
 import static com.fpl26.rw.edit.NetSafety.routeFixed;
 import static com.fpl26.rw.edit.NetSafety.staticLike;
+import static com.fpl26.rw.edit.PlacementSearch.centroidPoint;
 import static com.fpl26.rw.edit.PostMutationEvidence.connectedNetNameStrict;
 import static com.fpl26.rw.edit.PostMutationEvidence.postMutationEvidenceForDrivers;
 import static com.fpl26.rw.edit.ReplicationCertificateBuilder.prefixedSha256;
+import static com.fpl26.rw.edit.ReplicationModels.putPlannerAdmissionEvidence;
 import static com.fpl26.rw.edit.lut.LutCellReplication.connectedLutInputPins;
 import static com.fpl26.rw.edit.lut.LutCellReplication.lutInit;
 import static com.fpl26.rw.edit.lut.LutCellReplication.sourcePhysicalDriverPin;
@@ -182,6 +189,10 @@ public final class EquivalentDriverRewire {
         );
     }
 
+    public static EquivalentDriverIndex buildEquivalentDriverIndex(Design design) {
+        return EquivalentDriverIndex.build(design);
+    }
+
     public static EquivalentDriverCandidate findEquivalentDriver(
         Design design,
         Cell sourceCell,
@@ -211,6 +222,123 @@ public final class EquivalentDriverRewire {
             );
         }
         return null;
+    }
+
+    public static EquivalentDriverScore scoreCandidate(
+        Cell sourceCell,
+        Net sourceNet,
+        RecoveredSinkSet recovered,
+        String criticalSinkPin,
+        EquivalentDriverCandidate equivalent,
+        SinkPartitionPlan partition,
+        int maxChangedNets
+    ) {
+        int recoveredFanout = recovered == null ? 0 : recovered.logicalPins.size();
+        int physicalFanout = sourceNet == null || sourceNet.getSinkPins() == null
+            ? 0
+            : sourceNet.getSinkPins().size();
+        int sourceFanout = Math.max(1, Math.max(recoveredFanout, physicalFanout));
+        int movedSinkCount = partition == null ? 0 : partition.replicaGroupPins.size();
+        boolean criticalSinkMoved = partition != null && partition.criticalSinkMovedToReplica();
+        double sourceFanoutReduction = boundedRatio(movedSinkCount, sourceFanout);
+        SitePoint sourcePoint = SitePoint.fromCell(sourceCell);
+        SitePoint alternativePoint = SitePoint.fromCell(
+            equivalent == null ? null : equivalent.alternativeCell
+        );
+        SiteCentroid movedCentroid = centroidPoint(
+            partition == null ? List.of() : partition.replicaGroupPins,
+            recovered == null ? Map.of() : recovered.sinkSiteEvidence
+        );
+        SitePoint criticalPoint = criticalSinkPoint(recovered, criticalSinkPin);
+        double sourceRouteSpanReduction = sourceRouteSpanReduction(
+            sourcePoint,
+            alternativePoint,
+            recovered,
+            partition
+        );
+        double alternativeDriverDistanceBenefit = criticalSinkMoved
+            ? distanceReductionBenefit(sourcePoint, alternativePoint, criticalPoint)
+            : 0.0;
+        double movedClusterDistanceBenefit = movedCentroid.hasValue()
+            ? distanceReductionBenefit(sourcePoint, alternativePoint, movedCentroid)
+            : 0.0;
+        int alternativeFanoutBefore = equivalent == null || equivalent.alternativeNet == null
+            || equivalent.alternativeNet.getSinkPins() == null
+                ? 0
+                : equivalent.alternativeNet.getSinkPins().size();
+        double alternativeNetFanoutGrowthPenalty = boundedRatio(
+            movedSinkCount,
+            Math.max(1, alternativeFanoutBefore + movedSinkCount)
+        );
+        double changedNetCost = boundedRatio(2, Math.max(1, maxChangedNets));
+        double structuralProofTier = 1.0;
+        List<String> softFlags = new ArrayList<>();
+        if (!criticalSinkMoved) {
+            softFlags.add("critical_sink_not_moved_load_relief_only");
+        }
+        if (criticalSinkMoved && alternativeDriverDistanceBenefit <= 0.0) {
+            softFlags.add("alternative_driver_not_closer_to_critical_sink");
+        }
+        if (alternativeNetFanoutGrowthPenalty >= 0.5) {
+            softFlags.add("alternative_net_fanout_growth_high");
+        }
+        double score =
+            0.22 * sourceFanoutReduction
+                + 0.20 * Math.max(0.0, sourceRouteSpanReduction)
+                + 0.18 * (criticalSinkMoved ? 1.0 : 0.0)
+                + 0.18 * Math.max(0.0, alternativeDriverDistanceBenefit)
+                + 0.08 * Math.max(0.0, movedClusterDistanceBenefit)
+                + 0.10 * structuralProofTier
+                - 0.12 * alternativeNetFanoutGrowthPenalty
+                - 0.04 * changedNetCost;
+        score = roundedScore(score);
+        Map<String, Object> components = new LinkedHashMap<>();
+        putPlannerAdmissionEvidence(
+            components,
+            softFlags.isEmpty() ? PlannerAdmissionTier.VIVADO_ELIGIBLE : PlannerAdmissionTier.MODEL_ELIGIBLE,
+            "",
+            softFlags,
+            softFlags.isEmpty() ? "" : "equivalent_driver_soft_scored_candidate"
+        );
+        components.put("planner_score", score);
+        components.put("equivalent_driver_ranker_policy", "bounded_scored_equivalent_driver_v1");
+        components.put("equivalent_driver_source_fanout", sourceFanout);
+        components.put("equivalent_driver_recovered_logical_sink_count", recoveredFanout);
+        components.put("source_fanout_reduction", roundedScore(sourceFanoutReduction));
+        components.put("source_route_span_reduction", roundedScore(sourceRouteSpanReduction));
+        components.put("critical_sink_moved_to_alternative", criticalSinkMoved);
+        components.put("critical_sink_moved_to_replica", criticalSinkMoved);
+        components.put(
+            "alternative_driver_distance_benefit",
+            roundedScore(alternativeDriverDistanceBenefit)
+        );
+        components.put(
+            "moved_cluster_distance_benefit",
+            roundedScore(movedClusterDistanceBenefit)
+        );
+        components.put("alternative_net_fanout_before", alternativeFanoutBefore);
+        components.put("alternative_net_fanout_growth_count", movedSinkCount);
+        components.put(
+            "alternative_net_fanout_growth_penalty",
+            roundedScore(alternativeNetFanoutGrowthPenalty)
+        );
+        components.put("changed_net_cost", roundedScore(changedNetCost));
+        components.put("structural_proof_tier", structuralProofTier);
+        components.put("structural_proof_method", "same_lut_init_and_inputs_v1");
+        components.put("moved_sink_count", movedSinkCount);
+        components.put("selected_replica_count", 0);
+        components.put(
+            "equivalent_driver_partition_key",
+            partition == null ? "" : partition.partitionKey()
+        );
+        components.put("changed_cell_count", 0);
+        components.put("changed_net_count", 2);
+        return new EquivalentDriverScore(
+            score,
+            criticalSinkMoved,
+            movedSinkCount,
+            components
+        );
     }
 
     public static EquivalentDriverCandidate resolveEquivalentDriverCandidate(
@@ -592,6 +720,228 @@ public final class EquivalentDriverRewire {
         return value == null ? "" : value;
     }
 
+    private static SitePoint criticalSinkPoint(
+        RecoveredSinkSet recovered,
+        String criticalSinkPin
+    ) {
+        if (recovered == null || criticalSinkPin == null || criticalSinkPin.isEmpty()) {
+            return SitePoint.empty();
+        }
+        return SitePoint.fromEvidence(recovered.sinkSiteEvidence.get(criticalSinkPin));
+    }
+
+    private static double sourceRouteSpanReduction(
+        SitePoint sourcePoint,
+        SitePoint alternativePoint,
+        RecoveredSinkSet recovered,
+        SinkPartitionPlan partition
+    ) {
+        if (recovered == null || partition == null || !sourcePoint.hasValue()) {
+            return 0.0;
+        }
+        double before = maxDistanceToPins(sourcePoint, recovered.logicalPins, recovered.sinkSiteEvidence);
+        if (before <= 0.0) {
+            return 0.0;
+        }
+        double originalAfter = maxDistanceToPins(
+            sourcePoint,
+            partition.originalGroupPins,
+            recovered.sinkSiteEvidence
+        );
+        double movedAfter = alternativePoint.hasValue()
+            ? maxDistanceToPins(alternativePoint, partition.replicaGroupPins, recovered.sinkSiteEvidence)
+            : before;
+        double after = Math.max(originalAfter, movedAfter);
+        return (before - after) / before;
+    }
+
+    private static double maxDistanceToPins(
+        SitePoint point,
+        List<String> pins,
+        Map<String, SinkSiteEvidence> sinkSiteEvidence
+    ) {
+        if (!point.hasValue() || pins == null || sinkSiteEvidence == null) {
+            return 0.0;
+        }
+        double maxDistance = 0.0;
+        for (String pin : pins) {
+            SinkSiteEvidence evidence = sinkSiteEvidence.get(pin);
+            SitePoint sinkPoint = SitePoint.fromEvidence(evidence);
+            if (sinkPoint.hasValue()) {
+                maxDistance = Math.max(maxDistance, point.distanceTo(sinkPoint));
+            }
+        }
+        return maxDistance;
+    }
+
+    private static double distanceReductionBenefit(
+        SitePoint sourcePoint,
+        SitePoint alternativePoint,
+        SitePoint sinkPoint
+    ) {
+        if (!sourcePoint.hasValue() || !alternativePoint.hasValue() || !sinkPoint.hasValue()) {
+            return 0.0;
+        }
+        double sourceDistance = sourcePoint.distanceTo(sinkPoint);
+        if (sourceDistance <= 0.0) {
+            return 0.0;
+        }
+        double alternativeDistance = alternativePoint.distanceTo(sinkPoint);
+        return (sourceDistance - alternativeDistance) / sourceDistance;
+    }
+
+    private static double distanceReductionBenefit(
+        SitePoint sourcePoint,
+        SitePoint alternativePoint,
+        SiteCentroid sinkPoint
+    ) {
+        if (!sourcePoint.hasValue() || !alternativePoint.hasValue() || !sinkPoint.hasValue()) {
+            return 0.0;
+        }
+        double sourceDistance = sourcePoint.distanceTo(sinkPoint.x, sinkPoint.y);
+        if (sourceDistance <= 0.0) {
+            return 0.0;
+        }
+        double alternativeDistance = alternativePoint.distanceTo(sinkPoint.x, sinkPoint.y);
+        return (sourceDistance - alternativeDistance) / sourceDistance;
+    }
+
+    private static double boundedRatio(double numerator, double denominator) {
+        if (!Double.isFinite(numerator) || !Double.isFinite(denominator) || denominator <= 0.0) {
+            return 0.0;
+        }
+        return Math.max(0.0, Math.min(1.0, numerator / denominator));
+    }
+
+    private static double roundedScore(double value) {
+        if (!Double.isFinite(value)) {
+            return 0.0;
+        }
+        return Math.round(value * 1000000.0) / 1000000.0;
+    }
+
+    private static String structuralKey(Design design, Cell cell) {
+        if (design == null || cell == null || !LutCellReplication.isSupportedLutCell(cell)) {
+            return "";
+        }
+        String init = lutInit(cell);
+        if (init == null || init.isEmpty()) {
+            return "";
+        }
+        Map<String, String> inputNetByPin = connectedLutInputNetByPin(design, cell);
+        if (inputNetByPin.isEmpty()) {
+            return "";
+        }
+        return structuralKey(cell.getType(), init, inputNetByPin);
+    }
+
+    private static String structuralKey(
+        String primitiveType,
+        String init,
+        Map<String, String> inputNetByPin
+    ) {
+        List<String> entries = new ArrayList<>();
+        for (Map.Entry<String, String> entry : inputNetByPin.entrySet()) {
+            entries.add(entry.getKey() + "=" + entry.getValue());
+        }
+        entries.sort(String::compareTo);
+        return primitiveType + "|" + init + "|" + String.join(";", entries);
+    }
+
+    public static final class EquivalentDriverIndex {
+        private final Map<String, List<EquivalentDriverCandidate>> candidatesByStructuralKey;
+
+        private EquivalentDriverIndex(
+            Map<String, List<EquivalentDriverCandidate>> candidatesByStructuralKey
+        ) {
+            this.candidatesByStructuralKey = candidatesByStructuralKey == null
+                ? Map.of()
+                : candidatesByStructuralKey;
+        }
+
+        public static EquivalentDriverIndex build(Design design) {
+            Map<String, List<EquivalentDriverCandidate>> byKey = new LinkedHashMap<>();
+            if (design == null) {
+                return new EquivalentDriverIndex(byKey);
+            }
+            for (Cell cell : design.getCells()) {
+                if (cell == null || !LutCellReplication.isSupportedLutCell(cell)) {
+                    continue;
+                }
+                String key = structuralKey(design, cell);
+                if (key.isEmpty()) {
+                    continue;
+                }
+                String outputPin = "O";
+                String netName = connectedNetNameStrict(design, cell.getName(), outputPin);
+                Net outputNet = netName == null ? null : design.getNet(netName);
+                if (outputNet == null) {
+                    continue;
+                }
+                byKey.computeIfAbsent(key, ignored -> new ArrayList<>()).add(
+                    new EquivalentDriverCandidate(cell, outputNet, cell.getName() + "/" + outputPin)
+                );
+            }
+            for (List<EquivalentDriverCandidate> candidates : byKey.values()) {
+                candidates.sort(EquivalentDriverCandidate::compareDeterministic);
+            }
+            return new EquivalentDriverIndex(byKey);
+        }
+
+        public List<EquivalentDriverCandidate> candidatesFor(
+            Design design,
+            Cell sourceCell,
+            Net sourceNet,
+            int maxCandidates
+        ) {
+            String key = structuralKey(design, sourceCell);
+            if (key.isEmpty()) {
+                return List.of();
+            }
+            List<EquivalentDriverCandidate> indexed = candidatesByStructuralKey.get(key);
+            if (indexed == null || indexed.isEmpty()) {
+                return List.of();
+            }
+            int limit = Math.max(1, maxCandidates);
+            List<EquivalentDriverCandidate> candidates = new ArrayList<>();
+            for (EquivalentDriverCandidate candidate : indexed) {
+                if (candidate == null || candidate.alternativeCell == null) {
+                    continue;
+                }
+                if (sourceCell != null && candidate.alternativeCell.getName().equals(sourceCell.getName())) {
+                    continue;
+                }
+                if (equivalentAlternativeNetSafetyError(sourceNet, candidate.alternativeNet) != null) {
+                    continue;
+                }
+                candidates.add(candidate);
+                if (candidates.size() >= limit) {
+                    break;
+                }
+            }
+            return candidates;
+        }
+    }
+
+    public static final class EquivalentDriverScore {
+        public final double plannerScore;
+        public final boolean criticalSinkMoved;
+        public final int movedSinkCount;
+        public final Map<String, Object> components;
+
+        private EquivalentDriverScore(
+            double plannerScore,
+            boolean criticalSinkMoved,
+            int movedSinkCount,
+            Map<String, Object> components
+        ) {
+            this.plannerScore = plannerScore;
+            this.criticalSinkMoved = criticalSinkMoved;
+            this.movedSinkCount = movedSinkCount;
+            this.components = components == null ? Map.of() : components;
+        }
+    }
+
     public static final class EquivalentDriverCandidate {
         public final Cell alternativeCell;
         public final Net alternativeNet;
@@ -601,6 +951,24 @@ public final class EquivalentDriverRewire {
             this.alternativeCell = alternativeCell;
             this.alternativeNet = alternativeNet;
             this.driverPin = driverPin;
+        }
+
+        private static int compareDeterministic(
+            EquivalentDriverCandidate left,
+            EquivalentDriverCandidate right
+        ) {
+            int cellCompare = stringOrEmpty(left.alternativeCell.getName()).compareTo(
+                stringOrEmpty(right.alternativeCell.getName())
+            );
+            if (cellCompare != 0) {
+                return cellCompare;
+            }
+            int netCompare = stringOrEmpty(left.alternativeNet.getName()).compareTo(
+                stringOrEmpty(right.alternativeNet.getName())
+            );
+            return netCompare != 0
+                ? netCompare
+                : stringOrEmpty(left.driverPin).compareTo(stringOrEmpty(right.driverPin));
         }
     }
 }

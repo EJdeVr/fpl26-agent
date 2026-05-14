@@ -18,6 +18,8 @@ import com.fpl26.rw.edit.ReplicationCertificateBuilder;
 import com.fpl26.rw.edit.ReplicationContracts;
 import com.fpl26.rw.edit.equivalent.EquivalentDriverRewire;
 import com.fpl26.rw.edit.equivalent.EquivalentDriverRewire.EquivalentDriverCandidate;
+import com.fpl26.rw.edit.equivalent.EquivalentDriverRewire.EquivalentDriverIndex;
+import com.fpl26.rw.edit.equivalent.EquivalentDriverRewire.EquivalentDriverScore;
 import com.fpl26.rw.edit.ff.FfControlledCloneApplier;
 import com.fpl26.rw.edit.ff.FfControlledCloneApplier.ControlledFfCloneResult;
 import com.fpl26.rw.edit.ff.FfDriverFanoutReplication;
@@ -1120,7 +1122,13 @@ public final class ClusteredReplicationService {
         SinkRecoveryCache sinkRecoveryCache = new SinkRecoveryCache();
         ShortConeDiscoveryCache shortConeDiscoveryCache = new ShortConeDiscoveryCache();
         LutSourceFactCache lutSourceFactCache = new LutSourceFactCache();
+        EquivalentDriverIndex equivalentDriverIndex =
+            allowedReplicationTypes.contains(EQUIVALENT_DRIVER_REWIRE)
+                ? EquivalentDriverRewire.buildEquivalentDriverIndex(design)
+                : null;
         int remainingLutCandidateTopologyBudget = Math.max(1, actionParams.maxCandidateObjects);
+        int remainingEquivalentDriverCandidateBudget =
+            Math.max(1, actionParams.maxCandidateObjects);
         for (String pathJson : criticalPathObjects) {
             for (CriticalNetEvidence evidence : CriticalNetEvidence.fromPathJson(pathJson)) {
                 Net sourceNet = design.getNet(evidence.netName);
@@ -1157,7 +1165,8 @@ public final class ClusteredReplicationService {
                 }
                 LutSourceFacts lutSourceFacts = null;
                 if (
-                    allowedReplicationTypes.contains(LUT_CELL_REPLICATION)
+                    (allowedReplicationTypes.contains(LUT_CELL_REPLICATION)
+                        || allowedReplicationTypes.contains(EQUIVALENT_DRIVER_REWIRE))
                         && isSupportedLutCell(sourceCell)
                 ) {
                     lutSourceFacts = lutSourceFactCache.factsFor(
@@ -1188,7 +1197,8 @@ public final class ClusteredReplicationService {
                 }
                 LutSourceClassEvidence lutSourceClass = null;
                 if (
-                    allowedReplicationTypes.contains(LUT_CELL_REPLICATION)
+                    (allowedReplicationTypes.contains(LUT_CELL_REPLICATION)
+                        || allowedReplicationTypes.contains(EQUIVALENT_DRIVER_REWIRE))
                         && isSupportedLutCell(sourceCell)
                 ) {
                     lutSourceClass = lutSourceFacts == null
@@ -1308,7 +1318,8 @@ public final class ClusteredReplicationService {
                     }
                 }
                 if (
-                    allowedReplicationTypes.contains(LUT_CELL_REPLICATION)
+                    (allowedReplicationTypes.contains(LUT_CELL_REPLICATION)
+                        || allowedReplicationTypes.contains(EQUIVALENT_DRIVER_REWIRE))
                         && isSupportedLutCell(sourceCell)
                 ) {
                     lutSourceClass = lutSourceFacts == null
@@ -1378,37 +1389,26 @@ public final class ClusteredReplicationService {
                     allowedReplicationTypes.contains(EQUIVALENT_DRIVER_REWIRE)
                         && actionParams.maxReplicas >= 0
                         && isSupportedLutCell(sourceCell)
+                        && remainingEquivalentDriverCandidateBudget > 0
                 ) {
-                    EquivalentDriverCandidate equivalent = EquivalentDriverRewire.findEquivalentDriver(
-                        design,
-                        sourceCell,
-                        sourceNet
-                    );
-                    if (equivalent != null) {
-                        Map<String, Object> selectedObjectExtras = Map.of(
-                            "alternative_driver",
-                            equivalent.alternativeCell.getName(),
-                            "alternative_net",
-                            equivalent.alternativeNet.getName(),
-                            "alternative_driver_pin",
-                            equivalent.driverPin
-                        );
-                        List<String> reasonTags = List.of(
-                            "equivalent_driver_structural_match",
-                            "rw_source_identity_revalidated"
-                        );
-                        equivalentDriverCandidates.add(equivalentDriverEnvelope(
+                    int beforeEquivalentCandidateCount = equivalentDriverCandidates.size();
+                    remainingEquivalentDriverCandidateBudget =
+                        collectEquivalentDriverCandidateEnvelopes(
+                            design,
                             actionId,
                             sourceIdentity,
                             actionParams,
-                            sourceCell.getName(),
-                            sourceNet.getName(),
-                            evidence.sourcePinName,
-                            partition,
-                            selectedObjectExtras,
-                            reasonTags
-                        ));
-                        continue;
+                            equivalentDriverIndex,
+                            evidence,
+                            sourceNet,
+                            sourceCell,
+                            recovered,
+                            diagnostics,
+                            equivalentDriverCandidates,
+                            remainingEquivalentDriverCandidateBudget
+                        );
+                    if (equivalentDriverCandidates.size() > beforeEquivalentCandidateCount) {
+                        diagnostics.recordCandidate(evidence, sourceNet, sourceCell, recovered);
                     }
                 }
                 if (
@@ -2284,6 +2284,190 @@ public final class ClusteredReplicationService {
         );
     }
 
+    private static int collectEquivalentDriverCandidateEnvelopes(
+        Design design,
+        String actionId,
+        CheckpointIdentityRequest sourceIdentity,
+        ReplicationActionParams actionParams,
+        EquivalentDriverIndex equivalentDriverIndex,
+        CriticalNetEvidence evidence,
+        Net sourceNet,
+        Cell sourceCell,
+        RecoveredSinkSet recovered,
+        PlannerDiagnostics diagnostics,
+        List<ReplicationCandidateEnvelope> equivalentDriverCandidates,
+        int remainingBudget
+    ) {
+        if (equivalentDriverIndex == null || remainingBudget <= 0) {
+            return remainingBudget;
+        }
+        int fullSinkProofCap = Math.max(1, actionParams.maxCandidateSinks)
+            * Math.max(1, actionParams.maxSinkGroups);
+        Map<String, Object> capEvidence = Map.of(
+            "max_candidate_sinks",
+            actionParams.maxCandidateSinks,
+            "max_sink_groups",
+            actionParams.maxSinkGroups,
+            "full_sink_proof_cap",
+            fullSinkProofCap,
+            "logical_sink_count",
+            recovered.logicalPins.size()
+        );
+        if (recovered.logicalPins.size() > fullSinkProofCap) {
+            diagnostics.reject(
+                "equivalent_driver_sink_proof_exceeds_runtime_cap",
+                "equivalent-driver source net sink count exceeds bounded full-sink proof cap: logical_sinks="
+                    + recovered.logicalPins.size()
+                    + " full_sink_proof_cap="
+                    + fullSinkProofCap,
+                evidence,
+                sourceNet,
+                sourceCell,
+                recovered,
+                capEvidence
+            );
+            return remainingBudget;
+        }
+        List<EquivalentDriverCandidate> alternatives = equivalentDriverIndex.candidatesFor(
+            design,
+            sourceCell,
+            sourceNet,
+            Math.max(1, actionParams.maxCandidateObjects)
+        );
+        if (alternatives.isEmpty()) {
+            return remainingBudget;
+        }
+        List<SinkPartitionPlan> partitions = SinkPartitionPlan.candidatePartitions(
+            recovered,
+            evidence.sinkPinName,
+            actionParams.clusterPolicy,
+            1,
+            Math.max(1, actionParams.maxSinkGroups),
+            sourceCell
+        );
+        if (partitions.isEmpty()) {
+            diagnostics.reject(
+                "equivalent_driver_no_sink_partition",
+                "equivalent-driver source has no valid sink partition",
+                evidence,
+                sourceNet,
+                sourceCell,
+                recovered,
+                capEvidence
+            );
+            return remainingBudget;
+        }
+        List<EquivalentDriverPlanCandidate> planCandidates = new ArrayList<>();
+        for (EquivalentDriverCandidate alternative : alternatives) {
+            for (SinkPartitionPlan candidatePartition : partitions) {
+                String atomicError = candidatePartition.atomicPartitionError();
+                if (atomicError != null) {
+                    diagnostics.reject(
+                        "pre_apply_shared_site_wire_partition_split",
+                        atomicError,
+                        evidence,
+                        sourceNet,
+                        sourceCell,
+                        recovered,
+                        Map.of(
+                            "replication_type",
+                            EQUIVALENT_DRIVER_REWIRE,
+                            "atomic_sink_groups",
+                            recovered.atomicSinkGroups
+                        )
+                    );
+                    continue;
+                }
+                if (candidatePartition.maxReplicaGroupSize() > actionParams.maxCandidateSinks) {
+                    diagnostics.reject(
+                        "equivalent_driver_moved_group_exceeds_max_candidate_sinks",
+                        "equivalent-driver moved sink group exceeds max_candidate_sinks: moved_group_sinks="
+                            + candidatePartition.maxReplicaGroupSize()
+                            + " max_candidate_sinks="
+                            + actionParams.maxCandidateSinks,
+                        evidence,
+                        sourceNet,
+                        sourceCell,
+                        recovered,
+                        Map.of(
+                            "replication_type",
+                            EQUIVALENT_DRIVER_REWIRE,
+                            "moved_group_sink_count",
+                            candidatePartition.maxReplicaGroupSize(),
+                            "max_candidate_sinks",
+                            actionParams.maxCandidateSinks,
+                            "partition_key",
+                            candidatePartition.partitionKey()
+                        )
+                    );
+                    continue;
+                }
+                EquivalentDriverScore score = EquivalentDriverRewire.scoreCandidate(
+                    sourceCell,
+                    sourceNet,
+                    recovered,
+                    evidence.sinkPinName,
+                    alternative,
+                    candidatePartition,
+                    actionParams.maxChangedNets
+                );
+                planCandidates.add(
+                    new EquivalentDriverPlanCandidate(alternative, candidatePartition, score)
+                );
+            }
+        }
+        if (planCandidates.isEmpty()) {
+            diagnostics.reject(
+                "equivalent_driver_no_cap_safe_partition",
+                "equivalent-driver alternatives exist, but no sink partition fits planner/apply caps",
+                evidence,
+                sourceNet,
+                sourceCell,
+                recovered,
+                capEvidence
+            );
+            return remainingBudget;
+        }
+        planCandidates.sort(EquivalentDriverPlanCandidate::compareRanked);
+        int remaining = remainingBudget;
+        for (EquivalentDriverPlanCandidate candidate : planCandidates) {
+            if (remaining <= 0) {
+                break;
+            }
+            EquivalentDriverCandidate alternative = candidate.alternative;
+            Map<String, Object> selectedObjectExtras = Map.of(
+                "alternative_driver",
+                alternative.alternativeCell.getName(),
+                "alternative_net",
+                alternative.alternativeNet.getName(),
+                "alternative_driver_pin",
+                alternative.driverPin
+            );
+            List<String> reasonTags = new ArrayList<>(List.of(
+                "equivalent_driver_structural_match",
+                "equivalent_driver_cap_safe_partition",
+                "rw_source_identity_revalidated"
+            ));
+            if (candidate.score.criticalSinkMoved) {
+                reasonTags.add("critical_timing_sink_moved_to_alternative");
+            }
+            equivalentDriverCandidates.add(equivalentDriverEnvelope(
+                actionId,
+                sourceIdentity,
+                actionParams,
+                sourceCell.getName(),
+                sourceNet.getName(),
+                evidence.sourcePinName,
+                candidate.partition,
+                selectedObjectExtras,
+                reasonTags,
+                candidate.score
+            ));
+            remaining--;
+        }
+        return remaining;
+    }
+
     private static ReplicationCandidateEnvelope equivalentDriverEnvelope(
         String actionId,
         CheckpointIdentityRequest sourceIdentity,
@@ -2293,38 +2477,55 @@ public final class ClusteredReplicationService {
         String driverPin,
         SinkPartitionPlan partition,
         Map<String, Object> selectedObjectExtras,
-        List<String> reasonTags
+        List<String> reasonTags,
+        EquivalentDriverScore score
     ) {
-        Map<String, Object> components = new LinkedHashMap<>();
-        ReplicationModels.putPlannerAdmissionEvidence(
-            components,
-            ReplicationModels.PlannerAdmissionTier.VIVADO_ELIGIBLE,
-            "",
-            List.of(),
-            ""
+        Map<String, Object> components = new LinkedHashMap<>(
+            score == null ? Map.of() : score.components
         );
-        components.put("planner_score", 0.0);
-        components.put("critical_sink_moved_to_replica", false);
-        components.put("moved_sink_count", partition.replicaGroupPins.size());
+        if (!components.containsKey("planner_admission_tier")) {
+            ReplicationModels.putPlannerAdmissionEvidence(
+                components,
+                ReplicationModels.PlannerAdmissionTier.VIVADO_ELIGIBLE,
+                "",
+                List.of(),
+                ""
+            );
+        }
+        double plannerScore = score == null ? 0.0 : score.plannerScore;
+        boolean criticalSinkMoved = score != null && score.criticalSinkMoved;
+        int movedSinkCount = score == null
+            ? partition.replicaGroupPins.size()
+            : score.movedSinkCount;
+        components.put("planner_score", plannerScore);
+        components.put("critical_sink_moved_to_replica", criticalSinkMoved);
+        components.put("moved_sink_count", movedSinkCount);
         components.put("selected_replica_count", 0);
         components.put("rw_timing_model_status", "");
         components.put("rw_timing_candidate_ordering_score", null);
         components.put("rw_timing_effective_benefit_ps", null);
         components.put("rw_timing_pruned", false);
-        components.put("equivalent_driver_ranker_policy", "neutral_zero_change_envelope");
+        components.put("equivalent_driver_ranker_policy", "bounded_scored_equivalent_driver_v1");
+        components.put("equivalent_driver_partition_key", partition.partitionKey());
+        components.put("equivalent_driver_changed_cell_count", 0);
+        components.put("equivalent_driver_changed_net_count", 2);
+        components.put("equivalent_driver_max_moved_group_sink_count", partition.maxReplicaGroupSize());
         String tieBreaker = sourceCellName + "|" + sourceNetName + "|" + partition.partitionKey();
         return new ReplicationCandidateEnvelope(
             EQUIVALENT_DRIVER_REWIRE,
             sourceCellName,
             sourceNetName,
             driverPin,
-            0.0,
-            ReplicationModels.PlannerAdmissionTier.VIVADO_ELIGIBLE.name(),
-            false,
-            partition.replicaGroupPins.size(),
+            plannerScore,
+            String.valueOf(components.getOrDefault(
+                "planner_admission_tier",
+                ReplicationModels.PlannerAdmissionTier.VIVADO_ELIGIBLE.name()
+            )),
+            criticalSinkMoved,
+            movedSinkCount,
             0,
             0,
-            0,
+            2,
             "",
             -Double.MAX_VALUE,
             null,
@@ -2336,12 +2537,12 @@ public final class ClusteredReplicationService {
                 components.put("cross_tactic_final_rank", finalRank);
                 components.put("cross_tactic_ranked_candidate_count", rankedCandidateCount);
                 Map<String, Object> metadata = new LinkedHashMap<>();
-                metadata.put("planner_score", 0.0);
+                metadata.put("planner_score", plannerScore);
                 metadata.put("candidate_rank", finalRank);
                 metadata.put("final_selected_rank", finalRank);
                 metadata.put("ranked_candidate_count", rankedCandidateCount);
                 metadata.put("planner_score_components", components);
-                metadata.put("equivalent_driver_search", "ranked_equivalent_driver_rewire_v1");
+                metadata.put("equivalent_driver_search", "bounded_ranked_equivalent_driver_rewire_v2");
                 List<String> rankedReasonTags = new ArrayList<>(reasonTags);
                 addUnique(rankedReasonTags, "ranked_cross_tactic_candidate");
                 return clusteredReplicationPlanJson(
@@ -2362,6 +2563,79 @@ public final class ClusteredReplicationService {
                 );
             }
         );
+    }
+
+    private static final class EquivalentDriverPlanCandidate {
+        private final EquivalentDriverCandidate alternative;
+        private final SinkPartitionPlan partition;
+        private final EquivalentDriverScore score;
+
+        private EquivalentDriverPlanCandidate(
+            EquivalentDriverCandidate alternative,
+            SinkPartitionPlan partition,
+            EquivalentDriverScore score
+        ) {
+            this.alternative = alternative;
+            this.partition = partition;
+            this.score = score;
+        }
+
+        private static int compareRanked(
+            EquivalentDriverPlanCandidate left,
+            EquivalentDriverPlanCandidate right
+        ) {
+            int scoreCompare = Double.compare(
+                right.score == null ? 0.0 : right.score.plannerScore,
+                left.score == null ? 0.0 : left.score.plannerScore
+            );
+            if (scoreCompare != 0) {
+                return scoreCompare;
+            }
+            boolean leftCritical = left.score != null && left.score.criticalSinkMoved;
+            boolean rightCritical = right.score != null && right.score.criticalSinkMoved;
+            if (leftCritical != rightCritical) {
+                return leftCritical ? -1 : 1;
+            }
+            int movedCompare = Integer.compare(
+                right.score == null ? 0 : right.score.movedSinkCount,
+                left.score == null ? 0 : left.score.movedSinkCount
+            );
+            if (movedCompare != 0) {
+                return movedCompare;
+            }
+            int alternativeCellCompare = safeEquivalentString(
+                left.alternative == null || left.alternative.alternativeCell == null
+                    ? ""
+                    : left.alternative.alternativeCell.getName()
+            ).compareTo(safeEquivalentString(
+                right.alternative == null || right.alternative.alternativeCell == null
+                    ? ""
+                    : right.alternative.alternativeCell.getName()
+            ));
+            if (alternativeCellCompare != 0) {
+                return alternativeCellCompare;
+            }
+            int alternativeNetCompare = safeEquivalentString(
+                left.alternative == null || left.alternative.alternativeNet == null
+                    ? ""
+                    : left.alternative.alternativeNet.getName()
+            ).compareTo(safeEquivalentString(
+                right.alternative == null || right.alternative.alternativeNet == null
+                    ? ""
+                    : right.alternative.alternativeNet.getName()
+            ));
+            if (alternativeNetCompare != 0) {
+                return alternativeNetCompare;
+            }
+            return safeEquivalentString(left.partition == null ? "" : left.partition.partitionKey())
+                .compareTo(safeEquivalentString(
+                    right.partition == null ? "" : right.partition.partitionKey()
+                ));
+        }
+
+        private static String safeEquivalentString(String value) {
+            return value == null ? "" : value;
+        }
     }
 
     private static int lutPlacementAlternativesPerPartition(
@@ -5684,11 +5958,22 @@ public final class ClusteredReplicationService {
             ReplicationApplyPlan plan,
             ReplicationActionParams actionParams
         ) {
-            if (!FF_DRIVER_FANOUT_REPLICATION.equals(replicationType)) {
+            if (
+                !FF_DRIVER_FANOUT_REPLICATION.equals(replicationType)
+                    && !EQUIVALENT_DRIVER_REWIRE.equals(replicationType)
+            ) {
                 return false;
             }
-            Object mode = plan.plannerScoreComponents.get("large_fanout_mode");
-            if (!(mode instanceof String modeText) || modeText.isEmpty()) {
+            if (FF_DRIVER_FANOUT_REPLICATION.equals(replicationType)) {
+                Object mode = plan.plannerScoreComponents.get("large_fanout_mode");
+                if (!(mode instanceof String modeText) || modeText.isEmpty()) {
+                    return false;
+                }
+            }
+            if (EQUIVALENT_DRIVER_REWIRE.equals(replicationType)
+                && !"bounded_scored_equivalent_driver_v1".equals(
+                    plan.plannerScoreComponents.get("equivalent_driver_ranker_policy")
+                )) {
                 return false;
             }
             int movedSinkCount = plannedMovedSinkCount(plan);
