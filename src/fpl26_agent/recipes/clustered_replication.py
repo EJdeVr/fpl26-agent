@@ -199,6 +199,10 @@ _SCORING_THRESHOLD_FIELDS = (
     "short_cone_benefit_gate_mode",
     "short_cone_min_marginal_benefit_per_replica",
     "timing_estimate_pruning_mode",
+    "load_relief_path_impact_enabled",
+    "load_relief_min_route_span_reduction",
+    "load_relief_min_fanout_drop",
+    "load_relief_requires_timing_model",
     "cross_tactic_incomplete_timing_fallback_penalty",
     "cross_tactic_model_eligible_rank_penalty",
     "cross_tactic_changed_cell_rank_penalty",
@@ -239,6 +243,10 @@ class ClusteredReplicationNormalizedParams:
     short_cone_benefit_gate_mode: str
     short_cone_min_marginal_benefit_per_replica: float
     timing_estimate_pruning_mode: str
+    load_relief_path_impact_enabled: bool
+    load_relief_min_route_span_reduction: float
+    load_relief_min_fanout_drop: int
+    load_relief_requires_timing_model: bool
     cross_tactic_incomplete_timing_fallback_penalty: float
     cross_tactic_model_eligible_rank_penalty: float
     cross_tactic_changed_cell_rank_penalty: float
@@ -304,6 +312,12 @@ class ClusteredReplicationNormalizedParams:
                 self.short_cone_min_marginal_benefit_per_replica
             ),
             "timing_estimate_pruning_mode": self.timing_estimate_pruning_mode,
+            "load_relief_path_impact_enabled": self.load_relief_path_impact_enabled,
+            "load_relief_min_route_span_reduction": (
+                self.load_relief_min_route_span_reduction
+            ),
+            "load_relief_min_fanout_drop": self.load_relief_min_fanout_drop,
+            "load_relief_requires_timing_model": self.load_relief_requires_timing_model,
             "cross_tactic_incomplete_timing_fallback_penalty": (
                 self.cross_tactic_incomplete_timing_fallback_penalty
             ),
@@ -635,6 +649,22 @@ def normalize_clustered_replication_params(
         SUPPORTED_TIMING_ESTIMATE_PRUNING_MODES,
         UNSUPPORTED_REPLICATION_PARAM,
     )
+    load_relief_path_impact_enabled = _required_bool(
+        params.get("load_relief_path_impact_enabled"),
+        UNSUPPORTED_REPLICATION_PARAM,
+    )
+    load_relief_min_route_span_reduction = _finite_nonnegative_number(
+        params.get("load_relief_min_route_span_reduction"),
+        INVALID_REPLICATION_LIMIT,
+    )
+    load_relief_min_fanout_drop = _positive_int(
+        params.get("load_relief_min_fanout_drop"),
+        INVALID_REPLICATION_LIMIT,
+    )
+    load_relief_requires_timing_model = _required_bool(
+        params.get("load_relief_requires_timing_model"),
+        UNSUPPORTED_REPLICATION_PARAM,
+    )
     cross_tactic_incomplete_timing_fallback_penalty = _finite_nonnegative_number(
         params.get("cross_tactic_incomplete_timing_fallback_penalty"),
         INVALID_REPLICATION_LIMIT,
@@ -671,6 +701,10 @@ def normalize_clustered_replication_params(
         short_cone_benefit_gate_mode=short_cone_benefit_gate_mode,
         short_cone_min_marginal_benefit_per_replica=short_cone_min_marginal_benefit_per_replica,
         timing_estimate_pruning_mode=timing_estimate_pruning_mode,
+        load_relief_path_impact_enabled=load_relief_path_impact_enabled,
+        load_relief_min_route_span_reduction=load_relief_min_route_span_reduction,
+        load_relief_min_fanout_drop=load_relief_min_fanout_drop,
+        load_relief_requires_timing_model=load_relief_requires_timing_model,
         cross_tactic_incomplete_timing_fallback_penalty=(
             cross_tactic_incomplete_timing_fallback_penalty
         ),

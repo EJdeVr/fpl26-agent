@@ -1011,6 +1011,37 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("timingPrunedCandidateRecorder", short_select_source)
         self.assertNotIn("rw_timing", promotion_gate_source)
 
+    def test_load_relief_path_impact_proof_is_strict_and_timing_gated(self) -> None:
+        helper_source = java_source("edit", "LoadReliefPathImpact.java")
+        lut_scoring_source = java_source("edit", "lut", "LutReplicationScoring.java")
+        ff_scoring_source = java_source("edit", "ff", "FfReplicationScoring.java")
+        short_scoring_source = java_source(
+            "edit", "shortcone", "ShortConeReplicationScoring.java"
+        )
+        envelope_source = java_source("edit", "ReplicationCandidateEnvelope.java")
+
+        for token in (
+            "loadReliefPathImpactEnabled",
+            "loadReliefMinRouteSpanReduction",
+            "loadReliefMinFanoutDrop",
+            "loadReliefRequiresTimingModel",
+            "KIND_LOAD_RELIEF_PENDING_TIMING_MODEL",
+            "rw_timing_critical_sink_improvement_ps",
+            "rw_timing_estimate_no_load_relief_path_impact",
+            '"load_relief_timing_estimated_benefit_ps"',
+        ):
+            self.assertIn(token, helper_source)
+        self.assertIn("routeSpanReduction >= minRouteSpanReduction", helper_source)
+        self.assertIn("fanoutDrop(partition) >= minFanoutDrop", helper_source)
+        self.assertIn("boundaryClean", helper_source)
+        self.assertIn("benefit != null && benefit > 0.0", helper_source)
+        self.assertIn("recordTimingPrunedIfNeeded();", envelope_source)
+        for source in (lut_scoring_source, ff_scoring_source, short_scoring_source):
+            self.assertIn("LoadReliefPathImpact.strictPreTimingEligible", source)
+            self.assertIn('"path_impact_proof_kind"', source)
+            self.assertIn('"load_relief_route_span_reduction"', source)
+            self.assertIn('"load_relief_fanout_drop"', source)
+
     def test_post_apply_route_repair_never_uses_rw_timing_baseline(self) -> None:
         route_repair_source = java_source("edit", "RouteRepair.java")
         clustered_source = java_source("edit", "ClusteredReplicationService.java")
@@ -2179,7 +2210,9 @@ class WorkerFeatureSourceTests(unittest.TestCase):
             '"borderline_geometry"',
         ):
             self.assertIn(soft_flag, lut_scoring_source)
-        self.assertIn("loadReliefPathImpact", lut_scoring_source)
+        self.assertIn("LoadReliefPathImpact", lut_scoring_source)
+        self.assertIn('"path_impact_proof_kind"', lut_scoring_source)
+        self.assertIn('"load_relief_pending_timing_model"', lut_scoring_source)
         self.assertIn('"lut_path_impact_proof_status"', lut_scoring_source)
         self.assertIn('"lut_load_relief_evidence"', lut_scoring_source)
         self.assertIn("model_eligible_lut_clone_candidate", lut_scoring_source)
@@ -3005,6 +3038,8 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("critical_sink_replica_not_closer", rejection_source)
         self.assertIn("clone_count_overhead_too_high", rejection_source)
         self.assertIn("large_fanout_load_relief_without_critical_sink_move", rejection_source)
+        self.assertIn("path_impact_proof_kind", rejection_source)
+        self.assertIn("KIND_MISSING", rejection_source)
         self.assertIn("large_fanout_borderline_geometry", rejection_source)
         self.assertIn("large_fanout_clone_count_overhead", rejection_source)
         self.assertIn("markPhysicalBenefitSoftFlag", rejection_source)
@@ -3087,6 +3122,10 @@ class WorkerFeatureSourceTests(unittest.TestCase):
             "ff_large_fanout_benefit_gate_mode",
             "short_cone_benefit_gate_mode",
             "short_cone_min_marginal_benefit_per_replica",
+            "load_relief_path_impact_enabled",
+            "load_relief_min_route_span_reduction",
+            "load_relief_min_fanout_drop",
+            "load_relief_requires_timing_model",
             "cross_tactic_incomplete_timing_fallback_penalty",
             "cross_tactic_model_eligible_rank_penalty",
             "cross_tactic_changed_cell_rank_penalty",
@@ -3099,6 +3138,7 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("lutMinMovedSinkFraction", model_source)
         self.assertIn("ffGreenFanoutThreshold", model_source)
         self.assertIn("shortConeMinMarginalBenefitPerReplica", model_source)
+        self.assertIn("loadReliefPathImpactEnabled", model_source)
         self.assertIn("JsonSupport.requiredDoubleField", model_source)
         self.assertIn("Double.isFinite", validate_source)
         self.assertIn('List.of("strong_only", "boundary_hard", "score_only")', validate_source)

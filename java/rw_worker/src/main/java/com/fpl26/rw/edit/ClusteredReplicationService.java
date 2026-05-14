@@ -651,7 +651,8 @@ public final class ClusteredReplicationService {
             "timing_estimate_max_candidates",
             "lut_min_moved_sinks_per_replica",
             "ff_green_fanout_threshold",
-            "ff_model_eligible_min_fanout"
+            "ff_model_eligible_min_fanout",
+            "load_relief_min_fanout_drop"
         )) {
             int value = JsonSupport.requiredIntField(actionParamsJson, fieldName);
             if (value <= 0) {
@@ -664,6 +665,8 @@ public final class ClusteredReplicationService {
         JsonSupport.requiredBooleanField(actionParamsJson, "timing_estimate_enabled");
         JsonSupport.requiredBooleanField(actionParamsJson, "timing_estimate_use_for_ranking");
         JsonSupport.requiredBooleanField(actionParamsJson, "timing_estimate_use_for_pruning");
+        JsonSupport.requiredBooleanField(actionParamsJson, "load_relief_path_impact_enabled");
+        JsonSupport.requiredBooleanField(actionParamsJson, "load_relief_requires_timing_model");
         double strongUnfavorableMarginPs = JsonSupport.requiredDoubleField(
             actionParamsJson,
             "timing_estimate_strong_unfavorable_margin_ps"
@@ -707,6 +710,16 @@ public final class ClusteredReplicationService {
         if (!Double.isFinite(shortConeMinMarginalBenefit) || shortConeMinMarginalBenefit < 0.0) {
             throw new IllegalArgumentException(
                 "short_cone_min_marginal_benefit_per_replica must be non-negative"
+            );
+        }
+        double loadReliefMinRouteSpanReduction = JsonSupport.requiredDoubleField(
+            actionParamsJson,
+            "load_relief_min_route_span_reduction"
+        );
+        if (!Double.isFinite(loadReliefMinRouteSpanReduction)
+            || loadReliefMinRouteSpanReduction < 0.0) {
+            throw new IllegalArgumentException(
+                "load_relief_min_route_span_reduction must be non-negative"
             );
         }
         for (String fieldName : List.of(
@@ -924,6 +937,10 @@ public final class ClusteredReplicationService {
             + "\"short_cone_benefit_gate_mode\":\"timing_prune_only\","
             + "\"short_cone_min_marginal_benefit_per_replica\":0.01,"
             + "\"timing_estimate_pruning_mode\":\"strong_only\","
+            + "\"load_relief_path_impact_enabled\":true,"
+            + "\"load_relief_min_route_span_reduction\":0.02,"
+            + "\"load_relief_min_fanout_drop\":1,"
+            + "\"load_relief_requires_timing_model\":true,"
             + "\"cross_tactic_incomplete_timing_fallback_penalty\":0.10,"
             + "\"cross_tactic_model_eligible_rank_penalty\":0.05,"
             + "\"cross_tactic_changed_cell_rank_penalty\":0.002,"
@@ -3531,6 +3548,22 @@ public final class ClusteredReplicationService {
             "timing_estimate_pruning_mode",
             actionParams == null ? "strong_only" : actionParams.timingEstimatePruningMode
         );
+        params.put(
+            "load_relief_path_impact_enabled",
+            actionParams != null && actionParams.loadReliefPathImpactEnabled
+        );
+        params.put(
+            "load_relief_min_route_span_reduction",
+            actionParams == null ? 0.02 : actionParams.loadReliefMinRouteSpanReduction
+        );
+        params.put(
+            "load_relief_min_fanout_drop",
+            actionParams == null ? 1 : actionParams.loadReliefMinFanoutDrop
+        );
+        params.put(
+            "load_relief_requires_timing_model",
+            actionParams == null || actionParams.loadReliefRequiresTimingModel
+        );
         return params;
     }
 
@@ -3573,6 +3606,22 @@ public final class ClusteredReplicationService {
         thresholds.put(
             "timing_estimate_pruning_mode",
             actionParams == null ? "strong_only" : actionParams.timingEstimatePruningMode
+        );
+        thresholds.put(
+            "load_relief_path_impact_enabled",
+            actionParams != null && actionParams.loadReliefPathImpactEnabled
+        );
+        thresholds.put(
+            "load_relief_min_route_span_reduction",
+            actionParams == null ? 0.02 : actionParams.loadReliefMinRouteSpanReduction
+        );
+        thresholds.put(
+            "load_relief_min_fanout_drop",
+            actionParams == null ? 1 : actionParams.loadReliefMinFanoutDrop
+        );
+        thresholds.put(
+            "load_relief_requires_timing_model",
+            actionParams == null || actionParams.loadReliefRequiresTimingModel
         );
         thresholds.put(
             "cross_tactic_incomplete_timing_fallback_penalty",

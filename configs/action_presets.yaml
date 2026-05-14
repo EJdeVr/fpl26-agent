@@ -67,6 +67,10 @@ presets:
       short_cone_benefit_gate_mode: timing_prune_only
       short_cone_min_marginal_benefit_per_replica: 0.01
       timing_estimate_pruning_mode: strong_only
+      load_relief_path_impact_enabled: true
+      load_relief_min_route_span_reduction: 0.02
+      load_relief_min_fanout_drop: 1
+      load_relief_requires_timing_model: true
       cross_tactic_incomplete_timing_fallback_penalty: 0.10
       cross_tactic_model_eligible_rank_penalty: 0.05
       cross_tactic_changed_cell_rank_penalty: 0.002
@@ -111,6 +115,10 @@ presets:
       short_cone_benefit_gate_mode: timing_prune_only
       short_cone_min_marginal_benefit_per_replica: 0.01
       timing_estimate_pruning_mode: strong_only
+      load_relief_path_impact_enabled: true
+      load_relief_min_route_span_reduction: 0.02
+      load_relief_min_fanout_drop: 1
+      load_relief_requires_timing_model: true
       cross_tactic_incomplete_timing_fallback_penalty: 0.10
       cross_tactic_model_eligible_rank_penalty: 0.05
       cross_tactic_changed_cell_rank_penalty: 0.002

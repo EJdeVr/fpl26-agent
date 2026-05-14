@@ -2,6 +2,7 @@ package com.fpl26.rw.edit.lut;
 
 import com.fpl26.rw.edit.PlacementSearch.SiteCentroid;
 import com.fpl26.rw.edit.PlacementSearch.SitePoint;
+import com.fpl26.rw.edit.LoadReliefPathImpact;
 import com.fpl26.rw.edit.ReplicationModels;
 import com.fpl26.rw.edit.ReplicationModels.PlacementTarget;
 import com.fpl26.rw.edit.ReplicationModels.RecoveredSinkSet;
@@ -258,28 +259,50 @@ public final class LutReplicationScoring {
             replicaOverhead > MAX_REPLICA_COUNT_OVERHEAD_WITH_LOW_BENEFIT
                 && outputBenefit < MIN_OUTPUT_BENEFIT_FOR_HIGH_REPLICA_OVERHEAD;
         boolean borderlineGeometry = criticalSinkMoved && criticalSinkDistanceReduction < 0.0;
-        boolean loadReliefPathImpact = loadReliefPathImpact(
+        boolean boundaryClean = boundarySummary.controlLikeInputCount == 0
+            && boundarySummary.unresolvedInputCount == 0
+            && boundarySummary.unsafeRepairInputCount == 0
+            && controlRisk <= MAX_CONTROL_LIKE_INPUT_RISK;
+        boolean loadReliefPreTimingEligible = LoadReliefPathImpact.strictPreTimingEligible(
+            actionParams,
             partition,
-            outputFanoutReduction,
-            outputRouteReduction
+            criticalSinkMoved,
+            outputRouteReduction,
+            boundaryClean
         );
-        boolean pathImpactProof = criticalSinkMoved || loadReliefPathImpact;
+        boolean pathImpactAdmission = LoadReliefPathImpact.preTimingAdmission(
+            actionParams,
+            criticalSinkMoved,
+            loadReliefPreTimingEligible
+        );
+        boolean pathImpactProof = LoadReliefPathImpact.provenBeforeTiming(
+            actionParams,
+            criticalSinkMoved,
+            loadReliefPreTimingEligible
+        );
+        String pathImpactProofKind = LoadReliefPathImpact.preTimingProofKind(
+            actionParams,
+            criticalSinkMoved,
+            loadReliefPreTimingEligible
+        );
         List<String> softScoringFlags = softScoringFlags(
             smallMovedGroup,
             boundaryCostDominatesGeometry,
             highReplicaOverheadLowGeometryBenefit,
             borderlineGeometry
         );
+        if (LoadReliefPathImpact.KIND_LOAD_RELIEF_PENDING_TIMING_MODEL.equals(pathImpactProofKind)) {
+            softScoringFlags.add("load_relief_pending_timing_model");
+        }
         components.put("lut_path_impact_proof", pathImpactProof);
+        components.put("path_impact_proof_kind", pathImpactProofKind);
         components.put(
             "lut_path_impact_proof_status",
             criticalSinkMoved
                 ? "critical_sink_moved"
-                : loadReliefPathImpact
-                    ? "load_relief_on_original_critical_net"
-                    : "missing_path_impact_proof"
+                : pathImpactProofKind
         );
-        components.put("lut_load_relief_path_impact", loadReliefPathImpact);
+        components.put("lut_load_relief_path_impact", loadReliefPreTimingEligible);
         components.put("lut_soft_scoring_flag_count", softScoringFlags.size());
         components.put("lut_soft_scoring_flags", softScoringFlags);
         components.put(
@@ -294,15 +317,28 @@ public final class LutReplicationScoring {
                 outputFanoutReduction,
                 outputRouteReduction,
                 movedSinkCount,
-                replicaCount
+                replicaCount,
+                actionParams,
+                boundaryClean,
+                pathImpactProofKind
             )
+        );
+        LoadReliefPathImpact.putCommonEvidence(
+            components,
+            actionParams,
+            partition,
+            criticalSinkMoved,
+            outputRouteReduction,
+            boundaryClean,
+            pathImpactProofKind,
+            null
         );
         String rejectionReason = hardRejectionReason(
             partition,
             targets,
             boundarySummary,
             controlRisk,
-            pathImpactProof
+            pathImpactAdmission
         );
         String rejectionMessage = rejectionMessage(rejectionReason);
         putPlannerAdmissionEvidence(components, rejectionReason, softScoringFlags);
@@ -508,6 +544,7 @@ public final class LutReplicationScoring {
         );
         components.put("rw_timing_unresolved_count", unresolvedCount);
         TimingEstimatePruning.addDecision(actionParams, components);
+        finalizeLutLoadReliefTimingProof(components, actionParams);
     }
 
     private static void addRwTimingEstimateUnavailable(
@@ -567,6 +604,23 @@ public final class LutReplicationScoring {
         components.put("rw_timing_rank_penalty_score", 0.0);
         components.put("rw_timing_rank_penalty_applied", false);
         components.put("rw_timing_rank_penalty_message", "");
+        finalizeLutLoadReliefTimingProof(components, actionParams);
+    }
+
+    private static void finalizeLutLoadReliefTimingProof(
+        Map<String, Object> components,
+        ReplicationActionParams actionParams
+    ) {
+        if (components != null && components.containsKey("short_cone_candidate_score")) {
+            return;
+        }
+        LoadReliefPathImpact.finalizeTimingProof(
+            components,
+            actionParams,
+            "lut",
+            "lut_planner_decision",
+            "lut_no_path_impact_proof"
+        );
     }
 
     private static void addRwTimingDesignStateEvidence(
@@ -693,28 +747,16 @@ public final class LutReplicationScoring {
         return reasons;
     }
 
-    private static boolean loadReliefPathImpact(
-        SinkPartitionPlan partition,
-        double outputFanoutReduction,
-        double outputRouteReduction
-    ) {
-        return partition != null
-            && !partition.criticalSinkMovedToReplica()
-            && partition.criticalSinkPin != null
-            && !partition.criticalSinkPin.isEmpty()
-            && partition.originalGroupPins.contains(partition.criticalSinkPin)
-            && !partition.replicaGroupPins.isEmpty()
-            && outputFanoutReduction > 0.0
-            && outputRouteReduction > 0.0;
-    }
-
     private static Map<String, Object> loadReliefEvidence(
         SinkPartitionPlan partition,
         boolean criticalSinkMoved,
         double outputFanoutReduction,
         double outputRouteReduction,
         int movedSinkCount,
-        int replicaCount
+        int replicaCount,
+        ReplicationActionParams actionParams,
+        boolean boundaryClean,
+        String pathImpactProofKind
     ) {
         Map<String, Object> evidence = new LinkedHashMap<>();
         evidence.put("critical_sink_pin", partition == null ? "" : partition.criticalSinkPin);
@@ -729,9 +771,29 @@ public final class LutReplicationScoring {
         evidence.put("replica_count", replicaCount);
         evidence.put("output_fanout_reduction", roundedScore(outputFanoutReduction));
         evidence.put("output_route_span_reduction", roundedScore(outputRouteReduction));
+        evidence.put("load_relief_path_impact_enabled", LoadReliefPathImpact.enabled(actionParams));
+        evidence.put(
+            "load_relief_requires_timing_model",
+            LoadReliefPathImpact.requiresTimingModel(actionParams)
+        );
+        evidence.put(
+            "load_relief_min_route_span_reduction",
+            roundedScore(LoadReliefPathImpact.minRouteSpanReduction(actionParams))
+        );
+        evidence.put("load_relief_min_fanout_drop", LoadReliefPathImpact.minFanoutDrop(actionParams));
+        evidence.put("load_relief_route_span_reduction", roundedScore(outputRouteReduction));
+        evidence.put("load_relief_fanout_drop", LoadReliefPathImpact.fanoutDrop(partition));
+        evidence.put("load_relief_boundary_clean", boundaryClean);
+        evidence.put("path_impact_proof_kind", pathImpactProofKind);
         evidence.put(
             "load_relief_path_impact",
-            loadReliefPathImpact(partition, outputFanoutReduction, outputRouteReduction)
+            LoadReliefPathImpact.strictPreTimingEligible(
+                actionParams,
+                partition,
+                criticalSinkMoved,
+                outputRouteReduction,
+                boundaryClean
+            )
         );
         return evidence;
     }
@@ -891,6 +953,13 @@ public final class LutReplicationScoring {
             actionParams.timingEstimateGeometrySlackRatio
         );
         thresholds.put("timing_estimate_pruning_mode", actionParams.timingEstimatePruningMode);
+        thresholds.put("load_relief_path_impact_enabled", actionParams.loadReliefPathImpactEnabled);
+        thresholds.put(
+            "load_relief_min_route_span_reduction",
+            actionParams.loadReliefMinRouteSpanReduction
+        );
+        thresholds.put("load_relief_min_fanout_drop", actionParams.loadReliefMinFanoutDrop);
+        thresholds.put("load_relief_requires_timing_model", actionParams.loadReliefRequiresTimingModel);
         return thresholds;
     }
 

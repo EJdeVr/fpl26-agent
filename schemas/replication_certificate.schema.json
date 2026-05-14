@@ -139,6 +139,10 @@
         "short_cone_benefit_gate_mode",
         "short_cone_min_marginal_benefit_per_replica",
         "timing_estimate_pruning_mode",
+        "load_relief_path_impact_enabled",
+        "load_relief_min_route_span_reduction",
+        "load_relief_min_fanout_drop",
+        "load_relief_requires_timing_model",
         "cross_tactic_incomplete_timing_fallback_penalty",
         "cross_tactic_model_eligible_rank_penalty",
         "cross_tactic_changed_cell_rank_penalty",
@@ -219,6 +223,16 @@
         "timing_estimate_pruning_mode": {
           "enum": ["strong_only", "boundary_hard", "score_only"]
         },
+        "load_relief_path_impact_enabled": { "type": "boolean" },
+        "load_relief_min_route_span_reduction": {
+          "type": "number",
+          "minimum": 0
+        },
+        "load_relief_min_fanout_drop": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "load_relief_requires_timing_model": { "type": "boolean" },
         "cross_tactic_incomplete_timing_fallback_penalty": {
           "type": "number",
           "minimum": 0

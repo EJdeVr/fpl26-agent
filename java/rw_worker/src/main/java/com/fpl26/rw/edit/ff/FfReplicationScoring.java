@@ -2,6 +2,7 @@ package com.fpl26.rw.edit.ff;
 
 import com.fpl26.rw.edit.PlacementSearch.SiteCentroid;
 import com.fpl26.rw.edit.PlacementSearch.SitePoint;
+import com.fpl26.rw.edit.LoadReliefPathImpact;
 import com.fpl26.rw.edit.ReplicationModels;
 import com.fpl26.rw.edit.ReplicationModels.PlacementTarget;
 import com.fpl26.rw.edit.ReplicationModels.RecoveredSinkSet;
@@ -212,22 +213,40 @@ public final class FfReplicationScoring {
             : 0.0;
         double boundaryDominance = bounded(averageBoundaryCost - routeReduction);
         double tinyReplicaPenalty = partition.replicaGroupPins.size() < 2 ? 0.08 : 0.0;
-        boolean loadReliefPathImpact = loadReliefPathImpact(
+        boolean boundaryClean = "proven".equals(String.valueOf(
+            components.getOrDefault("pre_apply_admission_status", "")
+        ));
+        boolean loadReliefPreTimingEligible = LoadReliefPathImpact.strictPreTimingEligible(
+            actionParams,
             partition,
+            criticalSinkMoved,
             routeReduction,
-            movedSinkFraction
+            boundaryClean
         );
-        boolean pathImpactProof = criticalSinkMoved || loadReliefPathImpact;
+        boolean pathImpactProof = LoadReliefPathImpact.provenBeforeTiming(
+            actionParams,
+            criticalSinkMoved,
+            loadReliefPreTimingEligible
+        );
+        boolean pathImpactAdmission = LoadReliefPathImpact.preTimingAdmission(
+            actionParams,
+            criticalSinkMoved,
+            loadReliefPreTimingEligible
+        );
+        String pathImpactProofKind = LoadReliefPathImpact.preTimingProofKind(
+            actionParams,
+            criticalSinkMoved,
+            loadReliefPreTimingEligible
+        );
         components.put("ff_path_impact_proof", pathImpactProof);
+        components.put("path_impact_proof_kind", pathImpactProofKind);
         components.put(
             "ff_path_impact_proof_status",
             criticalSinkMoved
                 ? "critical_sink_moved"
-                : loadReliefPathImpact
-                    ? "load_relief_on_original_critical_net"
-                    : "missing_path_impact_proof"
+                : pathImpactProofKind
         );
-        components.put("ff_load_relief_path_impact", loadReliefPathImpact);
+        components.put("ff_load_relief_path_impact", loadReliefPreTimingEligible);
         components.put(
             "ff_load_relief_evidence",
             loadReliefEvidence(
@@ -235,9 +254,25 @@ public final class FfReplicationScoring {
                 criticalSinkMoved,
                 routeReduction,
                 movedSinkFraction,
-                targets.size()
+                targets.size(),
+                actionParams,
+                boundaryClean,
+                pathImpactProofKind
             )
         );
+        LoadReliefPathImpact.putCommonEvidence(
+            components,
+            actionParams,
+            partition,
+            criticalSinkMoved,
+            routeReduction,
+            boundaryClean,
+            pathImpactProofKind,
+            null
+        );
+        if (LoadReliefPathImpact.KIND_LOAD_RELIEF_PENDING_TIMING_MODEL.equals(pathImpactProofKind)) {
+            addSoftScoringFlag(components, "load_relief_pending_timing_model");
+        }
         double score = bounded(
             (0.20 * routeReduction)
                 + (0.14 * separability)
@@ -261,7 +296,12 @@ public final class FfReplicationScoring {
         components.put("boundary_dominance_over_q_savings", roundedScore(boundaryDominance));
         components.put("tiny_replica_group_penalty", roundedScore(tinyReplicaPenalty));
         components.put("full_topology_score", roundedScore(score));
-        putFfPlannerAdmissionEvidence(components, "");
+        String hardRejectionReason = pathImpactAdmission ? "" : "ff_no_path_impact_proof";
+        if (!hardRejectionReason.isEmpty()) {
+            components.put("ff_driver_planner_decision", hardRejectionReason);
+            components.put("pre_apply_admission_status", "rejected");
+        }
+        putFfPlannerAdmissionEvidence(components, hardRejectionReason);
         return new FfCandidateScore(roundedScore(score), components);
     }
 
@@ -446,6 +486,13 @@ public final class FfReplicationScoring {
         );
         components.put("rw_timing_unresolved_count", unresolvedCount);
         TimingEstimatePruning.addDecision(actionParams, components);
+        LoadReliefPathImpact.finalizeTimingProof(
+            components,
+            actionParams,
+            "ff",
+            "ff_driver_planner_decision",
+            "ff_no_path_impact_proof"
+        );
     }
 
     private static void addRwTimingEstimateUnavailable(
@@ -505,6 +552,13 @@ public final class FfReplicationScoring {
         components.put("rw_timing_rank_penalty_score", 0.0);
         components.put("rw_timing_rank_penalty_applied", false);
         components.put("rw_timing_rank_penalty_message", "");
+        LoadReliefPathImpact.finalizeTimingProof(
+            components,
+            actionParams,
+            "ff",
+            "ff_driver_planner_decision",
+            "ff_no_path_impact_proof"
+        );
     }
 
     private static void addRwTimingDesignStateEvidence(
@@ -575,7 +629,11 @@ public final class FfReplicationScoring {
                     + numericComponent(components, "control_boundary_route_cost");
         }
         if (!criticalSinkMoved) {
-            if (!Boolean.TRUE.equals(components.get("ff_path_impact_proof"))) {
+            String pathImpactKind = String.valueOf(
+                components.getOrDefault("path_impact_proof_kind", "")
+            );
+            if (LoadReliefPathImpact.KIND_MISSING.equals(pathImpactKind)
+                || pathImpactKind.isEmpty()) {
                 markHardPhysicalReject(
                     components,
                     "ff_no_path_impact_proof",
@@ -715,27 +773,15 @@ public final class FfReplicationScoring {
         );
     }
 
-    private static boolean loadReliefPathImpact(
-        SinkPartitionPlan partition,
-        double routeReduction,
-        double movedSinkFraction
-    ) {
-        return partition != null
-            && !partition.criticalSinkMovedToReplica()
-            && partition.criticalSinkPin != null
-            && !partition.criticalSinkPin.isEmpty()
-            && partition.originalGroupPins.contains(partition.criticalSinkPin)
-            && !partition.replicaGroupPins.isEmpty()
-            && movedSinkFraction > 0.0
-            && routeReduction > 0.0;
-    }
-
     private static Map<String, Object> loadReliefEvidence(
         SinkPartitionPlan partition,
         boolean criticalSinkMoved,
         double routeReduction,
         double movedSinkFraction,
-        int replicaCount
+        int replicaCount,
+        ReplicationActionParams actionParams,
+        boolean boundaryClean,
+        String pathImpactProofKind
     ) {
         Map<String, Object> evidence = new LinkedHashMap<>();
         evidence.put("critical_sink_pin", partition == null ? "" : partition.criticalSinkPin);
@@ -757,9 +803,29 @@ public final class FfReplicationScoring {
         evidence.put("replica_count", replicaCount);
         evidence.put("route_span_reduction", roundedScore(routeReduction));
         evidence.put("moved_sink_fraction", roundedScore(movedSinkFraction));
+        evidence.put("load_relief_path_impact_enabled", LoadReliefPathImpact.enabled(actionParams));
+        evidence.put(
+            "load_relief_requires_timing_model",
+            LoadReliefPathImpact.requiresTimingModel(actionParams)
+        );
+        evidence.put(
+            "load_relief_min_route_span_reduction",
+            roundedScore(LoadReliefPathImpact.minRouteSpanReduction(actionParams))
+        );
+        evidence.put("load_relief_min_fanout_drop", LoadReliefPathImpact.minFanoutDrop(actionParams));
+        evidence.put("load_relief_route_span_reduction", roundedScore(routeReduction));
+        evidence.put("load_relief_fanout_drop", LoadReliefPathImpact.fanoutDrop(partition));
+        evidence.put("load_relief_boundary_clean", boundaryClean);
+        evidence.put("path_impact_proof_kind", pathImpactProofKind);
         evidence.put(
             "load_relief_path_impact",
-            loadReliefPathImpact(partition, routeReduction, movedSinkFraction)
+            LoadReliefPathImpact.strictPreTimingEligible(
+                actionParams,
+                partition,
+                criticalSinkMoved,
+                routeReduction,
+                boundaryClean
+            )
         );
         return evidence;
     }
@@ -1104,6 +1170,13 @@ public final class FfReplicationScoring {
             actionParams.timingEstimateGeometrySlackRatio
         );
         thresholds.put("timing_estimate_pruning_mode", actionParams.timingEstimatePruningMode);
+        thresholds.put("load_relief_path_impact_enabled", actionParams.loadReliefPathImpactEnabled);
+        thresholds.put(
+            "load_relief_min_route_span_reduction",
+            actionParams.loadReliefMinRouteSpanReduction
+        );
+        thresholds.put("load_relief_min_fanout_drop", actionParams.loadReliefMinFanoutDrop);
+        thresholds.put("load_relief_requires_timing_model", actionParams.loadReliefRequiresTimingModel);
         return thresholds;
     }
 

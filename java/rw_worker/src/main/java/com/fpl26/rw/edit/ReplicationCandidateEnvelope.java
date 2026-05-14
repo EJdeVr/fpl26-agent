@@ -313,6 +313,7 @@ public final class ReplicationCandidateEnvelope {
         timingEvidenceSkipper.skip(timingCandidateRank, reason);
         tacticScoreComponents.put("cross_tactic_timing_estimate_allocation", "global_pool_v1");
         refreshFromComponents();
+        recordTimingPrunedIfNeeded();
     }
 
     private void recordTimingPrunedIfNeeded() {

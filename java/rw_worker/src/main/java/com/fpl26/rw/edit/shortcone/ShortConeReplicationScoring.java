@@ -2,6 +2,7 @@ package com.fpl26.rw.edit.shortcone;
 
 import com.fpl26.rw.edit.PlacementSearch.SiteCentroid;
 import com.fpl26.rw.edit.PlacementSearch.SitePoint;
+import com.fpl26.rw.edit.LoadReliefPathImpact;
 import com.fpl26.rw.edit.ReplicationModels;
 import com.fpl26.rw.edit.ReplicationModels.PlacementTarget;
 import com.fpl26.rw.edit.ReplicationModels.RecoveredSinkSet;
@@ -136,12 +137,37 @@ public final class ShortConeReplicationScoring {
                 && outputBenefit < SHORT_CONE_MIN_OUTPUT_BENEFIT_FOR_INTERNAL_COST;
         boolean cloneCountHasNoMarginalBenefit = selectedReplicaCount > 1
             && replicaCountMarginalBenefit < minMarginalBenefitPerReplica;
-        boolean loadReliefPathImpact = loadReliefPathImpact(
+        boolean boundaryClean = sourceClass != null
+            && sourceClass.isDataDriver()
+            && boundarySummary.unresolvedInputCount == 0
+            && boundarySummary.fixedInputCount == 0
+            && boundarySummary.hardUnextendableInputCount == 0
+            && boundarySummary.controlLikeInputCount == 0
+            && boundarySummary.broadControlInputCount == 0
+            && boundarySummary.siteLocalOrUnroutedInputCount == 0
+            && boundarySummary.unsafeRepairInputCount == 0;
+        boolean loadReliefPreTimingEligible = LoadReliefPathImpact.strictPreTimingEligible(
+            actionParams,
             partition,
-            outputFanoutReduction,
-            outputRouteReduction
+            criticalSinkMoved,
+            outputRouteReduction,
+            boundaryClean
         );
-        boolean pathImpactProof = criticalSinkMoved || loadReliefPathImpact;
+        boolean pathImpactAdmission = LoadReliefPathImpact.preTimingAdmission(
+            actionParams,
+            criticalSinkMoved,
+            loadReliefPreTimingEligible
+        );
+        boolean pathImpactProof = LoadReliefPathImpact.provenBeforeTiming(
+            actionParams,
+            criticalSinkMoved,
+            loadReliefPreTimingEligible
+        );
+        String pathImpactProofKind = LoadReliefPathImpact.preTimingProofKind(
+            actionParams,
+            criticalSinkMoved,
+            loadReliefPreTimingEligible
+        );
         boolean borderlineGeometry =
             criticalSinkMoved
                 && criticalSinkDistanceReduction < -geometrySlackRatio(actionParams);
@@ -150,8 +176,11 @@ public final class ShortConeReplicationScoring {
             internalCostDominatesOutputSavings,
             cloneCountHasNoMarginalBenefit,
             borderlineGeometry,
-            !criticalSinkMoved && loadReliefPathImpact
+            !criticalSinkMoved && loadReliefPreTimingEligible
         );
+        if (LoadReliefPathImpact.KIND_LOAD_RELIEF_PENDING_TIMING_MODEL.equals(pathImpactProofKind)) {
+            softScoringFlags.add("load_relief_pending_timing_model");
+        }
         double score = bounded(
             0.18 * outputFanoutReduction
                 + 0.18 * outputRouteReduction
@@ -220,15 +249,14 @@ public final class ShortConeReplicationScoring {
         components.put("source_control_risk", roundedScore(sourceControlRisk));
         components.put("short_cone_clone_count_no_marginal_benefit", cloneCountHasNoMarginalBenefit);
         components.put("short_cone_path_impact_proof", pathImpactProof);
+        components.put("path_impact_proof_kind", pathImpactProofKind);
         components.put(
             "short_cone_path_impact_proof_status",
             criticalSinkMoved
                 ? "critical_sink_moved"
-                : loadReliefPathImpact
-                    ? "load_relief_on_original_critical_net"
-                    : "missing_path_impact_proof"
+                : pathImpactProofKind
         );
-        components.put("short_cone_load_relief_path_impact", loadReliefPathImpact);
+        components.put("short_cone_load_relief_path_impact", loadReliefPreTimingEligible);
         components.put(
             "short_cone_load_relief_evidence",
             loadReliefEvidence(
@@ -237,8 +265,21 @@ public final class ShortConeReplicationScoring {
                 outputFanoutReduction,
                 outputRouteReduction,
                 movedSinkCount,
-                selectedReplicaCount
+                selectedReplicaCount,
+                actionParams,
+                boundaryClean,
+                pathImpactProofKind
             )
+        );
+        LoadReliefPathImpact.putCommonEvidence(
+            components,
+            actionParams,
+            partition,
+            criticalSinkMoved,
+            outputRouteReduction,
+            boundaryClean,
+            pathImpactProofKind,
+            null
         );
         components.put("short_cone_soft_scoring_flags", softScoringFlags);
         components.put("short_cone_soft_scoring_flag_count", softScoringFlags.size());
@@ -311,7 +352,7 @@ public final class ShortConeReplicationScoring {
             criticalSinkDistanceReduction,
             actionParams,
             expectedPlacementTargetCount,
-            pathImpactProof
+            pathImpactAdmission
         );
         String rejectionMessage = rejectionMessage(rejectionReason);
         putPlannerAdmissionEvidence(
@@ -397,6 +438,13 @@ public final class ShortConeReplicationScoring {
         components.put("timing_model_evidence_scope", TimingEstimateModels.MODEL_SCOPE);
         components.put("timing_model_evidence_kind", "planner_evidence_only");
         components.put("not_signoff_truth", true);
+        LoadReliefPathImpact.finalizeTimingProof(
+            components,
+            actionParams,
+            "short_cone",
+            "short_cone_planner_decision",
+            "short_cone_no_path_impact_proof"
+        );
         addShortConeTimingAliases(components);
     }
 
@@ -418,6 +466,13 @@ public final class ShortConeReplicationScoring {
         components.put("timing_model_evidence_scope", TimingEstimateModels.MODEL_SCOPE);
         components.put("timing_model_evidence_kind", "planner_evidence_only");
         components.put("not_signoff_truth", true);
+        LoadReliefPathImpact.finalizeTimingProof(
+            components,
+            actionParams,
+            "short_cone",
+            "short_cone_planner_decision",
+            "short_cone_no_path_impact_proof"
+        );
         addShortConeTimingAliases(components);
     }
 
@@ -812,28 +867,16 @@ public final class ShortConeReplicationScoring {
         return reasons;
     }
 
-    private static boolean loadReliefPathImpact(
-        SinkPartitionPlan partition,
-        double outputFanoutReduction,
-        double outputRouteReduction
-    ) {
-        return partition != null
-            && !partition.criticalSinkMovedToReplica()
-            && partition.criticalSinkPin != null
-            && !partition.criticalSinkPin.isEmpty()
-            && partition.originalGroupPins.contains(partition.criticalSinkPin)
-            && !partition.replicaGroupPins.isEmpty()
-            && outputFanoutReduction > 0.0
-            && outputRouteReduction > 0.0;
-    }
-
     private static Map<String, Object> loadReliefEvidence(
         SinkPartitionPlan partition,
         boolean criticalSinkMoved,
         double outputFanoutReduction,
         double outputRouteReduction,
         int movedSinkCount,
-        int replicaCount
+        int replicaCount,
+        ReplicationActionParams actionParams,
+        boolean boundaryClean,
+        String pathImpactProofKind
     ) {
         Map<String, Object> evidence = new LinkedHashMap<>();
         evidence.put("critical_sink_pin", partition == null ? "" : partition.criticalSinkPin);
@@ -852,9 +895,29 @@ public final class ShortConeReplicationScoring {
         evidence.put("replica_count", replicaCount);
         evidence.put("output_fanout_reduction", roundedScore(outputFanoutReduction));
         evidence.put("output_route_span_reduction", roundedScore(outputRouteReduction));
+        evidence.put("load_relief_path_impact_enabled", LoadReliefPathImpact.enabled(actionParams));
+        evidence.put(
+            "load_relief_requires_timing_model",
+            LoadReliefPathImpact.requiresTimingModel(actionParams)
+        );
+        evidence.put(
+            "load_relief_min_route_span_reduction",
+            roundedScore(LoadReliefPathImpact.minRouteSpanReduction(actionParams))
+        );
+        evidence.put("load_relief_min_fanout_drop", LoadReliefPathImpact.minFanoutDrop(actionParams));
+        evidence.put("load_relief_route_span_reduction", roundedScore(outputRouteReduction));
+        evidence.put("load_relief_fanout_drop", LoadReliefPathImpact.fanoutDrop(partition));
+        evidence.put("load_relief_boundary_clean", boundaryClean);
+        evidence.put("path_impact_proof_kind", pathImpactProofKind);
         evidence.put(
             "load_relief_path_impact",
-            loadReliefPathImpact(partition, outputFanoutReduction, outputRouteReduction)
+            LoadReliefPathImpact.strictPreTimingEligible(
+                actionParams,
+                partition,
+                criticalSinkMoved,
+                outputRouteReduction,
+                boundaryClean
+            )
         );
         return evidence;
     }
@@ -979,6 +1042,22 @@ public final class ShortConeReplicationScoring {
             "short_cone_benefit_gate_mode",
             actionParams == null ? "timing_prune_only" : actionParams.shortConeBenefitGateMode
         );
+        thresholds.put(
+            "load_relief_path_impact_enabled",
+            actionParams != null && actionParams.loadReliefPathImpactEnabled
+        );
+        thresholds.put(
+            "load_relief_min_route_span_reduction",
+            actionParams == null ? 0.02 : actionParams.loadReliefMinRouteSpanReduction
+        );
+        thresholds.put(
+            "load_relief_min_fanout_drop",
+            actionParams == null ? 1 : actionParams.loadReliefMinFanoutDrop
+        );
+        thresholds.put(
+            "load_relief_requires_timing_model",
+            actionParams == null || actionParams.loadReliefRequiresTimingModel
+        );
         return thresholds;
     }
 
@@ -1023,6 +1102,22 @@ public final class ShortConeReplicationScoring {
         params.put(
             "timing_estimate_pruning_mode",
             actionParams == null ? "strong_only" : actionParams.timingEstimatePruningMode
+        );
+        params.put(
+            "load_relief_path_impact_enabled",
+            actionParams != null && actionParams.loadReliefPathImpactEnabled
+        );
+        params.put(
+            "load_relief_min_route_span_reduction",
+            actionParams == null ? 0.02 : actionParams.loadReliefMinRouteSpanReduction
+        );
+        params.put(
+            "load_relief_min_fanout_drop",
+            actionParams == null ? 1 : actionParams.loadReliefMinFanoutDrop
+        );
+        params.put(
+            "load_relief_requires_timing_model",
+            actionParams == null || actionParams.loadReliefRequiresTimingModel
         );
         return params;
     }

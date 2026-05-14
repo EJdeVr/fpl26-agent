@@ -80,6 +80,10 @@ public final class ReplicationModels {
         public final String shortConeBenefitGateMode;
         public final double shortConeMinMarginalBenefitPerReplica;
         public final String timingEstimatePruningMode;
+        public final boolean loadReliefPathImpactEnabled;
+        public final double loadReliefMinRouteSpanReduction;
+        public final int loadReliefMinFanoutDrop;
+        public final boolean loadReliefRequiresTimingModel;
         public final double crossTacticIncompleteTimingFallbackPenalty;
         public final double crossTacticModelEligibleRankPenalty;
         public final double crossTacticChangedCellRankPenalty;
@@ -117,6 +121,10 @@ public final class ReplicationModels {
             String shortConeBenefitGateMode,
             double shortConeMinMarginalBenefitPerReplica,
             String timingEstimatePruningMode,
+            boolean loadReliefPathImpactEnabled,
+            double loadReliefMinRouteSpanReduction,
+            int loadReliefMinFanoutDrop,
+            boolean loadReliefRequiresTimingModel,
             double crossTacticIncompleteTimingFallbackPenalty,
             double crossTacticModelEligibleRankPenalty,
             double crossTacticChangedCellRankPenalty,
@@ -153,6 +161,10 @@ public final class ReplicationModels {
             this.shortConeBenefitGateMode = shortConeBenefitGateMode;
             this.shortConeMinMarginalBenefitPerReplica = shortConeMinMarginalBenefitPerReplica;
             this.timingEstimatePruningMode = timingEstimatePruningMode;
+            this.loadReliefPathImpactEnabled = loadReliefPathImpactEnabled;
+            this.loadReliefMinRouteSpanReduction = loadReliefMinRouteSpanReduction;
+            this.loadReliefMinFanoutDrop = loadReliefMinFanoutDrop;
+            this.loadReliefRequiresTimingModel = loadReliefRequiresTimingModel;
             this.crossTacticIncompleteTimingFallbackPenalty =
                 crossTacticIncompleteTimingFallbackPenalty;
             this.crossTacticModelEligibleRankPenalty = crossTacticModelEligibleRankPenalty;
@@ -193,6 +205,10 @@ public final class ReplicationModels {
                 JsonSupport.requiredStringField(json, "short_cone_benefit_gate_mode"),
                 JsonSupport.requiredDoubleField(json, "short_cone_min_marginal_benefit_per_replica"),
                 JsonSupport.requiredStringField(json, "timing_estimate_pruning_mode"),
+                JsonSupport.requiredBooleanField(json, "load_relief_path_impact_enabled"),
+                JsonSupport.requiredDoubleField(json, "load_relief_min_route_span_reduction"),
+                JsonSupport.requiredIntField(json, "load_relief_min_fanout_drop"),
+                JsonSupport.requiredBooleanField(json, "load_relief_requires_timing_model"),
                 JsonSupport.requiredDoubleField(
                     json,
                     "cross_tactic_incomplete_timing_fallback_penalty"
@@ -248,6 +264,13 @@ public final class ReplicationModels {
                 shortConeMinMarginalBenefitPerReplica
             );
             values.put("timing_estimate_pruning_mode", timingEstimatePruningMode);
+            values.put("load_relief_path_impact_enabled", loadReliefPathImpactEnabled);
+            values.put(
+                "load_relief_min_route_span_reduction",
+                loadReliefMinRouteSpanReduction
+            );
+            values.put("load_relief_min_fanout_drop", loadReliefMinFanoutDrop);
+            values.put("load_relief_requires_timing_model", loadReliefRequiresTimingModel);
             values.put(
                 "cross_tactic_incomplete_timing_fallback_penalty",
                 crossTacticIncompleteTimingFallbackPenalty
