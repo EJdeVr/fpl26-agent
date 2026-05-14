@@ -109,6 +109,18 @@ public final class TimingEstimatePruning {
         evidence.put("approximate_planner_evidence", true);
         evidence.put("model_status", modelStatus(components));
         evidence.put(
+            "output_model_status",
+            components.getOrDefault("rw_timing_output_model_status", modelStatus(components))
+        );
+        evidence.put(
+            "boundary_model_status",
+            components.getOrDefault("rw_timing_boundary_model_status", modelStatus(components))
+        );
+        evidence.put(
+            "timing_confidence",
+            components.getOrDefault("rw_timing_confidence", "")
+        );
+        evidence.put(
             "pruning_mode",
             components.getOrDefault("rw_timing_pruning_mode", PRUNING_MODE_STRONG_ONLY)
         );
@@ -187,6 +199,10 @@ public final class TimingEstimatePruning {
             "rw_timing_baseline_status",
             TimingEstimateModels.BASELINE_STATUS_NOT_RUN
         );
+        components.putIfAbsent("rw_timing_output_model_status", modelStatus(components));
+        components.putIfAbsent("rw_timing_boundary_model_status", modelStatus(components));
+        components.putIfAbsent("rw_timing_confidence", "");
+        components.putIfAbsent("rw_timing_calc_failure_samples", List.of());
     }
 
     private static void ensureEffectiveBenefitFields(Map<String, Object> components) {

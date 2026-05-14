@@ -85,6 +85,9 @@ public final class TimingEstimateModels {
         public final String baselineStatus;
         public final String modelStatus;
         public final String modelStatusReason;
+        public final String outputModelStatus;
+        public final String boundaryModelStatus;
+        public final String timingConfidence;
         public final String designPart;
         public final String deviceName;
         public final String timingModelCacheKey;
@@ -103,11 +106,15 @@ public final class TimingEstimateModels {
         public final BoundaryInputTimingEvidence boundaryInputEvidence;
         public final List<DriverSplitSinkTimingEstimate> sinkEstimates;
         public final List<DriverSplitNetTimingEstimate> netEstimates;
+        public final List<TimingCalculationFailureSample> timingCalculationFailureSamples;
 
         public DriverSplitTimingEstimate(
             String modelStatus,
             String modelStatusReason,
             String baselineStatus,
+            String outputModelStatus,
+            String boundaryModelStatus,
+            String timingConfidence,
             String designPart,
             String deviceName,
             String timingModelCacheKey,
@@ -125,7 +132,8 @@ public final class TimingEstimateModels {
             int duplicateMovedSinkCount,
             BoundaryInputTimingEvidence boundaryInputEvidence,
             List<DriverSplitSinkTimingEstimate> sinkEstimates,
-            List<DriverSplitNetTimingEstimate> netEstimates
+            List<DriverSplitNetTimingEstimate> netEstimates,
+            List<TimingCalculationFailureSample> timingCalculationFailureSamples
         ) {
             this.estimateMethod = ESTIMATE_METHOD;
             this.modelScope = MODEL_SCOPE;
@@ -135,6 +143,9 @@ public final class TimingEstimateModels {
             this.baselineStatus = safeString(baselineStatus);
             this.modelStatus = safeString(modelStatus);
             this.modelStatusReason = safeString(modelStatusReason);
+            this.outputModelStatus = safeString(outputModelStatus);
+            this.boundaryModelStatus = safeString(boundaryModelStatus);
+            this.timingConfidence = safeString(timingConfidence);
             this.designPart = safeString(designPart);
             this.deviceName = safeString(deviceName);
             this.timingModelCacheKey = safeString(timingModelCacheKey);
@@ -155,6 +166,9 @@ public final class TimingEstimateModels {
                 : boundaryInputEvidence;
             this.sinkEstimates = sinkEstimates == null ? List.of() : List.copyOf(sinkEstimates);
             this.netEstimates = netEstimates == null ? List.of() : List.copyOf(netEstimates);
+            this.timingCalculationFailureSamples = timingCalculationFailureSamples == null
+                ? List.of()
+                : List.copyOf(timingCalculationFailureSamples);
         }
 
         public Map<String, Object> toMap() {
@@ -167,6 +181,9 @@ public final class TimingEstimateModels {
             result.put("baseline_status", baselineStatus);
             result.put("model_status", modelStatus);
             result.put("model_status_reason", modelStatusReason);
+            result.put("output_model_status", outputModelStatus);
+            result.put("boundary_model_status", boundaryModelStatus);
+            result.put("timing_confidence", timingConfidence);
             result.put("design_part", designPart);
             result.put("device_name", deviceName);
             result.put("timing_model_cache_key", timingModelCacheKey);
@@ -193,6 +210,46 @@ public final class TimingEstimateModels {
             result.put("boundary_input_evidence", boundaryInputEvidence.toMap());
             result.put("sink_estimates", sinkEstimateMaps(sinkEstimates));
             result.put("net_estimates", netEstimateMaps(netEstimates));
+            result.put(
+                "timing_model_calc_failure_samples",
+                timingCalculationFailureSampleMaps(timingCalculationFailureSamples)
+            );
+            return result;
+        }
+    }
+
+    public static final class TimingCalculationFailureSample {
+        public final String scope;
+        public final String sourceSitePin;
+        public final String sinkSitePin;
+        public final String exceptionClass;
+        public final String exceptionMessage;
+        public final String statusReason;
+
+        public TimingCalculationFailureSample(
+            String scope,
+            String sourceSitePin,
+            String sinkSitePin,
+            String exceptionClass,
+            String exceptionMessage,
+            String statusReason
+        ) {
+            this.scope = safeString(scope);
+            this.sourceSitePin = safeString(sourceSitePin);
+            this.sinkSitePin = safeString(sinkSitePin);
+            this.exceptionClass = safeString(exceptionClass);
+            this.exceptionMessage = safeString(exceptionMessage);
+            this.statusReason = safeString(statusReason);
+        }
+
+        public Map<String, Object> toMap() {
+            Map<String, Object> result = new LinkedHashMap<>();
+            result.put("scope", scope);
+            result.put("source_site_pin", sourceSitePin);
+            result.put("sink_site_pin", sinkSitePin);
+            result.put("exception_class", exceptionClass);
+            result.put("exception_message", exceptionMessage);
+            result.put("status_reason", statusReason);
             return result;
         }
     }
@@ -475,6 +532,16 @@ public final class TimingEstimateModels {
         List<Map<String, Object>> values = new ArrayList<>();
         for (BoundaryInputDelayEstimate estimate : estimates) {
             values.add(estimate.toMap());
+        }
+        return values;
+    }
+
+    private static List<Map<String, Object>> timingCalculationFailureSampleMaps(
+        List<TimingCalculationFailureSample> samples
+    ) {
+        List<Map<String, Object>> values = new ArrayList<>();
+        for (TimingCalculationFailureSample sample : samples) {
+            values.add(sample.toMap());
         }
         return values;
     }

@@ -8,6 +8,11 @@ import java.util.List;
 import java.util.Map;
 
 public final class ReplicationCandidateEnvelope {
+    private static final double INCOMPLETE_TIMING_FALLBACK_PENALTY = 0.10;
+    private static final double MODEL_ELIGIBLE_RANK_PENALTY = 0.05;
+    private static final double CHANGED_CELL_RANK_PENALTY = 0.002;
+    private static final double CHANGED_NET_RANK_PENALTY = 0.001;
+
     @FunctionalInterface
     public interface PlanJsonFactory {
         String buildPlanJson(int finalSelectedRank, int rankedCandidateCount);
@@ -35,6 +40,7 @@ public final class ReplicationCandidateEnvelope {
     public final boolean timingPruned;
     public final Map<String, Object> tacticScoreComponents;
     public final String tieBreaker;
+    public final double crossTacticEffectiveRankScore;
     private final PlanJsonFactory planJsonFactory;
 
     public ReplicationCandidateEnvelope(
@@ -72,6 +78,17 @@ public final class ReplicationCandidateEnvelope {
         this.rwTimingCandidateOrderingScore = rwTimingCandidateOrderingScore;
         this.rwTimingEffectiveBenefitPs = rwTimingEffectiveBenefitPs;
         this.timingPruned = timingPruned;
+        RankEvidence rankEvidence = computeRankEvidence(
+            plannerScore,
+            this.admissionTier,
+            this.rwTimingModelStatus,
+            rwTimingCandidateOrderingScore,
+            this.changedCellCount,
+            this.changedNetCount,
+            tacticScoreComponents
+        );
+        this.crossTacticEffectiveRankScore = rankEvidence.effectiveRankScore;
+        putCrossTacticRankEvidence(tacticScoreComponents, rankEvidence);
         this.tacticScoreComponents = new LinkedHashMap<>(
             tacticScoreComponents == null ? Map.of() : tacticScoreComponents
         );
@@ -109,6 +126,22 @@ public final class ReplicationCandidateEnvelope {
         evidence.put("rw_timing_effective_benefit_ps", rwTimingEffectiveBenefitPs);
         evidence.put("timing_pruned", timingPruned);
         evidence.put("tie_breaker", tieBreaker);
+        evidence.put("cross_tactic_effective_rank_score", crossTacticEffectiveRankScore);
+        evidence.put(
+            "cross_tactic_rank_score_source",
+            tacticScoreComponents.getOrDefault("cross_tactic_rank_score_source", "")
+        );
+        evidence.put(
+            "cross_tactic_incomplete_timing_fallback_used",
+            tacticScoreComponents.getOrDefault(
+                "cross_tactic_incomplete_timing_fallback_used",
+                false
+            )
+        );
+        evidence.put(
+            "cross_tactic_rank_penalties",
+            tacticScoreComponents.getOrDefault("cross_tactic_rank_penalties", Map.of())
+        );
         return evidence;
     }
 
@@ -160,17 +193,9 @@ public final class ReplicationCandidateEnvelope {
 
     private static final Comparator<ReplicationCandidateEnvelope> COMPARATOR =
         Comparator
-            .comparingInt(ReplicationCandidateEnvelope::admissionTierRank)
-            .thenComparing(
-                Comparator.comparing(
-                    ReplicationCandidateEnvelope::timingEstimateComplete
-                ).reversed()
-            )
-            .thenComparing(
-                Comparator.comparingDouble(
-                    ReplicationCandidateEnvelope::timingOrderingScoreForRank
-                ).reversed()
-            )
+            .comparingDouble(
+                (ReplicationCandidateEnvelope envelope) -> envelope.crossTacticEffectiveRankScore
+            ).reversed()
             .thenComparing(
                 Comparator.comparingDouble(
                     (ReplicationCandidateEnvelope envelope) -> envelope.plannerScore
@@ -181,6 +206,11 @@ public final class ReplicationCandidateEnvelope {
                     (ReplicationCandidateEnvelope envelope) -> envelope.criticalSinkMoved
                 ).reversed()
             )
+            .thenComparing(
+                Comparator.comparing(
+                    ReplicationCandidateEnvelope::timingEstimateComplete
+                ).reversed()
+            )
             .thenComparingInt(envelope -> envelope.changedCellCount)
             .thenComparingInt(envelope -> envelope.changedNetCount)
             .thenComparing(envelope -> envelope.replicationType)
@@ -188,20 +218,6 @@ public final class ReplicationCandidateEnvelope {
             .thenComparing(envelope -> envelope.sourceNetName)
             .thenComparing(envelope -> envelope.driverPin)
             .thenComparing(envelope -> envelope.tieBreaker);
-
-    private int admissionTierRank() {
-        if (ReplicationModels.PlannerAdmissionTier.VIVADO_ELIGIBLE.name().equals(admissionTier)) {
-            return 0;
-        }
-        if (ReplicationModels.PlannerAdmissionTier.MODEL_ELIGIBLE.name().equals(admissionTier)) {
-            return 1;
-        }
-        return 2;
-    }
-
-    private double timingOrderingScoreForRank() {
-        return rwTimingCandidateOrderingScore;
-    }
 
     public static String optionalStringField(String json, String fieldName) {
         if (json == null || json.isEmpty()) {
@@ -278,7 +294,130 @@ public final class ReplicationCandidateEnvelope {
         return value == null ? "" : String.valueOf(value);
     }
 
+    private static RankEvidence computeRankEvidence(
+        double plannerScore,
+        String admissionTier,
+        String rwTimingModelStatus,
+        double rwTimingCandidateOrderingScore,
+        int changedCellCount,
+        int changedNetCount,
+        Map<String, Object> components
+    ) {
+        String outputModelStatus = stringComponent(components, "rw_timing_output_model_status");
+        boolean outputTimingComplete =
+            TimingEstimateModels.MODEL_STATUS_COMPLETE.equals(outputModelStatus);
+        boolean overallTimingComplete =
+            TimingEstimateModels.MODEL_STATUS_COMPLETE.equals(rwTimingModelStatus);
+        boolean usefulTimingScore = Double.isFinite(rwTimingCandidateOrderingScore)
+            && rwTimingCandidateOrderingScore != -Double.MAX_VALUE;
+        double baseScore;
+        String scoreSource;
+        boolean fallbackUsed = false;
+        if (usefulTimingScore && (overallTimingComplete || outputTimingComplete)) {
+            baseScore = rwTimingCandidateOrderingScore;
+            scoreSource = outputTimingComplete && !overallTimingComplete
+                ? "rw_timing_output_model_score"
+                : "rw_timing_candidate_ordering_score";
+        } else if (usefulTimingScore && !TimingEstimateModels.MODEL_STATUS_UNAVAILABLE.equals(
+            rwTimingModelStatus
+        )) {
+            baseScore = rwTimingCandidateOrderingScore;
+            scoreSource = "rw_timing_partial_candidate_ordering_score";
+        } else {
+            baseScore = plannerScore - INCOMPLETE_TIMING_FALLBACK_PENALTY;
+            scoreSource = "planner_score_incomplete_timing_fallback";
+            fallbackUsed = true;
+        }
+        Map<String, Object> penalties = new LinkedHashMap<>();
+        double admissionPenalty = admissionTierPenalty(admissionTier);
+        double changedCellPenalty = Math.max(0, changedCellCount) * CHANGED_CELL_RANK_PENALTY;
+        double changedNetPenalty = Math.max(0, changedNetCount) * CHANGED_NET_RANK_PENALTY;
+        penalties.put("admission_tier_penalty", roundedRankMetric(admissionPenalty));
+        penalties.put("changed_cell_penalty", roundedRankMetric(changedCellPenalty));
+        penalties.put("changed_net_penalty", roundedRankMetric(changedNetPenalty));
+        penalties.put(
+            "incomplete_timing_fallback_penalty",
+            fallbackUsed ? INCOMPLETE_TIMING_FALLBACK_PENALTY : 0.0
+        );
+        penalties.put("admission_tier", admissionTier);
+        penalties.put("changed_cell_count", changedCellCount);
+        penalties.put("changed_net_count", changedNetCount);
+        double effective = baseScore - admissionPenalty - changedCellPenalty - changedNetPenalty;
+        return new RankEvidence(
+            roundedRankMetric(effective),
+            scoreSource,
+            fallbackUsed,
+            penalties
+        );
+    }
+
+    private static void putCrossTacticRankEvidence(
+        Map<String, Object> components,
+        RankEvidence evidence
+    ) {
+        if (components == null || evidence == null) {
+            return;
+        }
+        components.put(
+            "cross_tactic_ranker_policy",
+            "effective_timing_value_before_completeness_v2"
+        );
+        components.put("cross_tactic_effective_rank_score", evidence.effectiveRankScore);
+        components.put("cross_tactic_rank_score_source", evidence.scoreSource);
+        components.put(
+            "cross_tactic_incomplete_timing_fallback_used",
+            evidence.incompleteTimingFallbackUsed
+        );
+        components.put("cross_tactic_rank_penalties", evidence.penalties);
+        components.put(
+            "cross_tactic_rank_active_defaults",
+            Map.of(
+                "incomplete_timing_fallback_penalty",
+                INCOMPLETE_TIMING_FALLBACK_PENALTY,
+                "model_eligible_rank_penalty",
+                MODEL_ELIGIBLE_RANK_PENALTY,
+                "changed_cell_rank_penalty",
+                CHANGED_CELL_RANK_PENALTY,
+                "changed_net_rank_penalty",
+                CHANGED_NET_RANK_PENALTY
+            )
+        );
+    }
+
+    private static double admissionTierPenalty(String admissionTier) {
+        if (ReplicationModels.PlannerAdmissionTier.MODEL_ELIGIBLE.name().equals(admissionTier)) {
+            return MODEL_ELIGIBLE_RANK_PENALTY;
+        }
+        return 0.0;
+    }
+
+    private static double roundedRankMetric(double value) {
+        if (!Double.isFinite(value)) {
+            return value;
+        }
+        return Math.round(value * 1000000.0) / 1000000.0;
+    }
+
     private static String stringOrEmpty(String value) {
         return value == null ? "" : value;
+    }
+
+    private static final class RankEvidence {
+        private final double effectiveRankScore;
+        private final String scoreSource;
+        private final boolean incompleteTimingFallbackUsed;
+        private final Map<String, Object> penalties;
+
+        private RankEvidence(
+            double effectiveRankScore,
+            String scoreSource,
+            boolean incompleteTimingFallbackUsed,
+            Map<String, Object> penalties
+        ) {
+            this.effectiveRankScore = effectiveRankScore;
+            this.scoreSource = scoreSource;
+            this.incompleteTimingFallbackUsed = incompleteTimingFallbackUsed;
+            this.penalties = penalties == null ? Map.of() : new LinkedHashMap<>(penalties);
+        }
     }
 }

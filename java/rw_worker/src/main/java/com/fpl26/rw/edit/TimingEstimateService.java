@@ -9,6 +9,7 @@ import com.fpl26.rw.edit.TimingEstimateModels.DriverSplitNetTimingEstimate;
 import com.fpl26.rw.edit.TimingEstimateModels.DriverSplitSinkTimingEstimate;
 import com.fpl26.rw.edit.TimingEstimateModels.DriverSplitTimingEstimate;
 import com.fpl26.rw.edit.TimingEstimateModels.DriverSplitTimingRequest;
+import com.fpl26.rw.edit.TimingEstimateModels.TimingCalculationFailureSample;
 import com.xilinx.rapidwright.design.Cell;
 import com.xilinx.rapidwright.design.Design;
 import com.xilinx.rapidwright.design.Net;
@@ -80,13 +81,13 @@ public final class TimingEstimateService {
         SitePinInst originalDriver = resolveOriginalDriverPin(request);
         if (request.sourceNet == null) {
             state.unresolvedSourceNetCount++;
-            state.addReason("source_net_unresolved");
+            state.addOutputReason("source_net_unresolved");
         }
         if (originalDriver == null) {
-            state.addReason("source_driver_pin_unresolved");
+            state.addOutputReason("source_driver_pin_unresolved");
         }
         if (request.originalSinkPins.isEmpty()) {
-            state.addReason("original_sink_pins_empty");
+            state.addOutputReason("original_sink_pins_empty");
         }
 
         Map<String, MovedSinkAssignment> movedAssignments =
@@ -105,6 +106,7 @@ public final class TimingEstimateService {
             if (originalDriver == null || sinkPin == null) {
                 state.unresolvedOriginalPinCount++;
                 addMissingPinReason(sinkReasons, originalDriver, sinkPin, "original");
+                state.addOutputReason(firstReason(sinkReasons));
             } else {
                 originalDelay = calcDelay(
                     timingModel,
@@ -127,6 +129,7 @@ public final class TimingEstimateService {
             if (candidateDriver == null || sinkPin == null) {
                 state.unresolvedCandidatePinCount++;
                 addMissingPinReason(sinkReasons, candidateDriver, sinkPin, "candidate");
+                state.addOutputReason(firstReason(sinkReasons));
             } else {
                 candidateDelay = calcDelay(
                     timingModel,
@@ -178,6 +181,9 @@ public final class TimingEstimateService {
             modelStatus,
             modelStatusReason,
             baselineStatus(request, originalDriver, state),
+            state.outputModelStatus(),
+            state.boundaryModelStatus(),
+            state.timingConfidence(),
             safePartName(design),
             safeDeviceName(design),
             cacheKey,
@@ -195,7 +201,8 @@ public final class TimingEstimateService {
             state.duplicateMovedSinkCount,
             state.boundaryEvidence,
             state.sinkEstimates,
-            state.netEstimates
+            state.netEstimates,
+            state.timingCalculationFailureSamples
         );
     }
 
@@ -244,6 +251,11 @@ public final class TimingEstimateService {
             modelStatus,
             safeString(reason),
             TimingEstimateModels.BASELINE_STATUS_NOT_RUN,
+            TimingEstimateModels.MODEL_STATUS_INCOMPLETE,
+            boundaryEvidence.unresolvedNetCount > 0
+                ? TimingEstimateModels.MODEL_STATUS_INCOMPLETE
+                : TimingEstimateModels.MODEL_STATUS_COMPLETE,
+            "unavailable",
             safePartName(design),
             safeDeviceName(design),
             timingModelCacheKey(design),
@@ -260,6 +272,7 @@ public final class TimingEstimateService {
             0,
             0,
             boundaryEvidence,
+            List.of(),
             List.of(),
             List.of()
         );
@@ -278,7 +291,7 @@ public final class TimingEstimateService {
                 || state == null
                 || state.unresolvedSourceNetCount > 0
                 || state.unresolvedOriginalPinCount > 0
-                || state.timingCalculationFailureCount > 0
+                || state.originalTimingCalculationFailureCount > 0
         ) {
             return TimingEstimateModels.BASELINE_STATUS_PRE_APPLY_BASELINE_INCOMPLETE;
         }
@@ -311,7 +324,7 @@ public final class TimingEstimateService {
         }
         if (!duplicates.isEmpty()) {
             state.duplicateMovedSinkCount += duplicates.size();
-            state.addReason("duplicate_moved_sink_pin");
+            state.addOutputReason("duplicate_moved_sink_pin");
         }
         return assignments;
     }
@@ -339,14 +352,26 @@ public final class TimingEstimateService {
                 }
             }
             if (!Float.isFinite(delay) || delay < 0.0f) {
-                state.timingCalculationFailureCount++;
-                state.addReason(scope + "_delay_non_finite");
+                state.recordTimingCalculationFailure(
+                    scope,
+                    startPin,
+                    endPin,
+                    "",
+                    "",
+                    scope + "_delay_non_finite"
+                );
                 return null;
             }
             return roundedMetric((double) delay);
         } catch (RuntimeException exc) {
-            state.timingCalculationFailureCount++;
-            state.addReason(scope + "_timing_model_calc_failed");
+            state.recordTimingCalculationFailure(
+                scope,
+                startPin,
+                endPin,
+                exc.getClass().getName(),
+                safeString(exc.getMessage()),
+                scope + "_timing_model_calc_failed"
+            );
             return null;
         }
     }
@@ -538,8 +563,7 @@ public final class TimingEstimateService {
             List<PlacementTarget> targets = boundaryTargets(request, item);
             if (targets.isEmpty()) {
                 accumulator.addUnresolvedNetIfNeeded(!unresolvedByEvidence);
-                state.addReason("boundary_target_unresolved");
-                state.timingCalculationFailureCount++;
+                state.addBoundaryReason("boundary_target_unresolved");
                 accumulator.addEstimate(new BoundaryInputDelayEstimate(
                     pinName,
                     netName,
@@ -593,8 +617,7 @@ public final class TimingEstimateService {
                         reasons.add("boundary_input_delay_unavailable");
                     }
                 } else {
-                    state.timingCalculationFailureCount++;
-                    state.addReason(firstReason(reasons));
+                    state.addBoundaryReason(firstReason(reasons));
                 }
                 boolean estimated = delay != null;
                 accumulator.addEstimate(new BoundaryInputDelayEstimate(
@@ -940,20 +963,28 @@ public final class TimingEstimateService {
     }
 
     private static final class EstimateState {
+        private static final int MAX_FAILURE_SAMPLES = 8;
         private BoundaryInputTimingEvidence boundaryEvidence;
         private final List<DriverSplitSinkTimingEstimate> sinkEstimates = new ArrayList<>();
         private final List<DriverSplitNetTimingEstimate> netEstimates = new ArrayList<>();
         private final Set<String> reasons = new LinkedHashSet<>();
+        private final Set<String> outputReasons = new LinkedHashSet<>();
+        private final Set<String> boundaryReasons = new LinkedHashSet<>();
+        private final List<TimingCalculationFailureSample> timingCalculationFailureSamples =
+            new ArrayList<>();
         private int unresolvedSourceNetCount = 0;
         private int unresolvedOriginalPinCount = 0;
         private int unresolvedCandidatePinCount = 0;
         private int timingCalculationFailureCount = 0;
+        private int originalTimingCalculationFailureCount = 0;
+        private int outputTimingCalculationFailureCount = 0;
+        private int boundaryTimingCalculationFailureCount = 0;
         private int duplicateMovedSinkCount = 0;
 
         private EstimateState(BoundaryInputTimingEvidence boundaryEvidence) {
             this.boundaryEvidence = boundaryEvidence;
             if (boundaryEvidence.unresolvedNetCount > 0) {
-                addReason("boundary_net_unresolved");
+                addBoundaryReason("boundary_net_unresolved");
             }
         }
 
@@ -961,6 +992,94 @@ public final class TimingEstimateService {
             if (reason != null && !reason.isEmpty()) {
                 reasons.add(reason);
             }
+        }
+
+        private void addOutputReason(String reason) {
+            if (reason != null && !reason.isEmpty()) {
+                outputReasons.add(reason);
+                addReason(reason);
+            }
+        }
+
+        private void addBoundaryReason(String reason) {
+            if (reason != null && !reason.isEmpty()) {
+                boundaryReasons.add(reason);
+                addReason(reason);
+            }
+        }
+
+        private void recordTimingCalculationFailure(
+            String scope,
+            SitePinInst startPin,
+            SitePinInst endPin,
+            String exceptionClass,
+            String exceptionMessage,
+            String reason
+        ) {
+            String safeScope = safeString(scope);
+            timingCalculationFailureCount++;
+            if ("boundary_input".equals(safeScope) || safeScope.startsWith("boundary")) {
+                boundaryTimingCalculationFailureCount++;
+                addBoundaryReason(reason);
+            } else {
+                outputTimingCalculationFailureCount++;
+                if ("original".equals(safeScope)) {
+                    originalTimingCalculationFailureCount++;
+                }
+                addOutputReason(reason);
+            }
+            if (timingCalculationFailureSamples.size() < MAX_FAILURE_SAMPLES) {
+                timingCalculationFailureSamples.add(new TimingCalculationFailureSample(
+                    safeScope,
+                    sitePinIdentity(startPin),
+                    sitePinIdentity(endPin),
+                    exceptionClass,
+                    exceptionMessage,
+                    reason
+                ));
+            }
+        }
+
+        private String outputModelStatus() {
+            if (
+                unresolvedSourceNetCount > 0
+                    || unresolvedOriginalPinCount > 0
+                    || unresolvedCandidatePinCount > 0
+                    || outputTimingCalculationFailureCount > 0
+                    || duplicateMovedSinkCount > 0
+                    || !outputReasons.isEmpty()
+                    || sinkEstimates.isEmpty()
+            ) {
+                return TimingEstimateModels.MODEL_STATUS_INCOMPLETE;
+            }
+            return TimingEstimateModels.MODEL_STATUS_COMPLETE;
+        }
+
+        private String boundaryModelStatus() {
+            if (
+                boundaryEvidence.unresolvedNetCount > 0
+                    || boundaryTimingCalculationFailureCount > 0
+                    || !boundaryReasons.isEmpty()
+            ) {
+                return TimingEstimateModels.MODEL_STATUS_INCOMPLETE;
+            }
+            return TimingEstimateModels.MODEL_STATUS_COMPLETE;
+        }
+
+        private String timingConfidence() {
+            if (
+                TimingEstimateModels.MODEL_STATUS_COMPLETE.equals(outputModelStatus())
+                    && TimingEstimateModels.MODEL_STATUS_COMPLETE.equals(boundaryModelStatus())
+            ) {
+                return "complete_output_and_boundary";
+            }
+            if (TimingEstimateModels.MODEL_STATUS_COMPLETE.equals(outputModelStatus())) {
+                return "output_complete_boundary_incomplete";
+            }
+            if (TimingEstimateModels.MODEL_STATUS_COMPLETE.equals(boundaryModelStatus())) {
+                return "output_incomplete_boundary_complete";
+            }
+            return "output_and_boundary_incomplete";
         }
 
         private String modelStatus() {

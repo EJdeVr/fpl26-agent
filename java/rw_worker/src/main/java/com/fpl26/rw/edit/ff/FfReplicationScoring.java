@@ -398,6 +398,16 @@ public final class FfReplicationScoring {
         components.put("rw_timing_estimate", estimate.toMap());
         addRwTimingDesignStateEvidence(components, estimate.baselineStatus);
         components.put("rw_timing_model_status", estimate.modelStatus);
+        components.put("rw_timing_output_model_status", estimate.outputModelStatus);
+        components.put("rw_timing_boundary_model_status", estimate.boundaryModelStatus);
+        components.put("rw_timing_baseline_status", estimate.baselineStatus);
+        components.put("rw_timing_confidence", estimate.timingConfidence);
+        components.put(
+            "rw_timing_calc_failure_samples",
+            estimate.timingCalculationFailureSamples.stream()
+                .map(TimingEstimateModels.TimingCalculationFailureSample::toMap)
+                .toList()
+        );
         components.put("rw_timing_output_before_ps", outputBeforePs);
         components.put("rw_timing_output_after_ps", outputAfterPs);
         components.put("rw_timing_output_improvement_ps", outputImprovementPs);
@@ -453,12 +463,20 @@ public final class FfReplicationScoring {
         estimate.put("baseline_status", TimingEstimateModels.BASELINE_STATUS_NOT_RUN);
         estimate.put("model_status", modelStatus);
         estimate.put("model_status_reason", reason == null ? "" : reason);
+        estimate.put("output_model_status", TimingEstimateModels.MODEL_STATUS_INCOMPLETE);
+        estimate.put("boundary_model_status", TimingEstimateModels.MODEL_STATUS_UNAVAILABLE);
+        estimate.put("timing_confidence", "unavailable");
         components.put("rw_timing_estimate", estimate);
         addRwTimingDesignStateEvidence(
             components,
             TimingEstimateModels.BASELINE_STATUS_NOT_RUN
         );
         components.put("rw_timing_model_status", modelStatus);
+        components.put("rw_timing_output_model_status", TimingEstimateModels.MODEL_STATUS_INCOMPLETE);
+        components.put("rw_timing_boundary_model_status", TimingEstimateModels.MODEL_STATUS_UNAVAILABLE);
+        components.put("rw_timing_baseline_status", TimingEstimateModels.BASELINE_STATUS_NOT_RUN);
+        components.put("rw_timing_confidence", "unavailable");
+        components.put("rw_timing_calc_failure_samples", List.of());
         components.put("rw_timing_output_before_ps", null);
         components.put("rw_timing_output_after_ps", null);
         components.put("rw_timing_output_improvement_ps", null);
