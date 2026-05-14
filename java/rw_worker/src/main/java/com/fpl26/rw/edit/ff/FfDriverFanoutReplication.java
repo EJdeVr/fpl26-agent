@@ -52,7 +52,8 @@ public final class FfDriverFanoutReplication {
     private static final String LUT_CELL_REPLICATION = "lut_cell_replication_v1";
     private static final String EQUIVALENT_DRIVER_REWIRE = "equivalent_driver_rewire_v1";
     private static final String SHORT_CONE_REPLICATION = "short_cone_replication_v1";
-    private static final int MIN_FF_DRIVER_FANOUT_FOR_REPLICATION = 4;
+    private static final int DEFAULT_FF_GREEN_FANOUT_THRESHOLD = 4;
+    private static final int DEFAULT_FF_MODEL_ELIGIBLE_MIN_FANOUT = 2;
 
     private FfDriverFanoutReplication() {
     }
@@ -483,9 +484,7 @@ public final class FfDriverFanoutReplication {
                     recovered,
                     evidence.sinkPinName()
                 ));
-                diagnostics.recordControlledFfCandidateAccepted(
-                    assessment.components
-                );
+                diagnostics.recordControlledFfCandidateAccepted(score.components);
             }
         }
         if (
@@ -635,19 +634,23 @@ public final class FfDriverFanoutReplication {
         int physicalFanout = sourceNet.getFanOut();
         int sinkPinFanout = sourceNet.getSinkPins() == null ? 0 : sourceNet.getSinkPins().size();
         int observedFanout = Math.max(physicalFanout, sinkPinFanout);
-        int minFanout = actionParams == null
-            ? MIN_FF_DRIVER_FANOUT_FOR_REPLICATION
+        int greenFanout = actionParams == null
+            ? DEFAULT_FF_GREEN_FANOUT_THRESHOLD
             : Math.max(1, actionParams.ffGreenFanoutThreshold);
+        int minFanout = actionParams == null
+            ? DEFAULT_FF_MODEL_ELIGIBLE_MIN_FANOUT
+            : Math.max(DEFAULT_FF_MODEL_ELIGIBLE_MIN_FANOUT, actionParams.ffModelEligibleMinFanout);
         if (
             logicalFanout < minFanout
-                || observedFanout < minFanout
         ) {
             return "FF-driver fanout below replication threshold: logical_sinks="
                 + logicalFanout
                 + " physical_fanout="
                 + observedFanout
                 + " min="
-                + minFanout;
+                + minFanout
+                + " green_threshold="
+                + greenFanout;
         }
         String siteEvidenceError = recoveredOriginalSinks.siteEvidenceError();
         if (siteEvidenceError != null) {

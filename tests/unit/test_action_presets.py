@@ -64,7 +64,10 @@ class ActionPresetConfigTests(unittest.TestCase):
         self.assertEqual(small_params["lut_boundary_benefit_gate_mode"], "timing_prune_only")
         self.assertEqual(small_params["ff_green_fanout_threshold"], 4)
         self.assertEqual(small_params["ff_model_eligible_min_fanout"], 2)
-        self.assertEqual(small_params["ff_large_fanout_benefit_gate_mode"], "hard")
+        self.assertEqual(
+            small_params["ff_large_fanout_benefit_gate_mode"],
+            "timing_prune_only",
+        )
         self.assertEqual(small_params["short_cone_benefit_gate_mode"], "hard")
         self.assertEqual(small_params["short_cone_min_marginal_benefit_per_replica"], 0.01)
         self.assertEqual(small_params["timing_estimate_pruning_mode"], "strong_only")

@@ -2506,7 +2506,7 @@ public final class ClusteredReplicationService {
         );
         thresholds.put(
             "ff_large_fanout_benefit_gate_mode",
-            actionParams == null ? "hard" : actionParams.ffLargeFanoutBenefitGateMode
+            actionParams == null ? "timing_prune_only" : actionParams.ffLargeFanoutBenefitGateMode
         );
         thresholds.put(
             "short_cone_benefit_gate_mode",
@@ -4945,8 +4945,8 @@ public final class ClusteredReplicationService {
             if (rejectedCounts.getOrDefault("large_fanout_sink_proof_exceeds_runtime_cap", 0) > 0) {
                 return "fallback_not_safe_without_bounded_large_fanout_sink_proof";
             }
-            if (rejectedCounts.getOrDefault("large_fanout_boundary_cost_dominates_q_savings", 0) > 0) {
-                return "fallback_suppressed_for_non_beneficial_large_fanout_partition";
+            if (rejectedCounts.getOrDefault("ff_no_path_impact_proof", 0) > 0) {
+                return "fallback_suppressed_for_missing_ff_path_impact_proof";
             }
             if (rejectedCounts.getOrDefault("unsafe_replication_source_net", 0) > 0) {
                 return "fallback_not_safe_for_control_or_valid_source";
@@ -5010,10 +5010,10 @@ public final class ClusteredReplicationService {
                 return timingPruningReason;
             }
             if (
-                rejectedCounts.getOrDefault("large_fanout_boundary_cost_dominates_q_savings", 0) > 0
+                rejectedCounts.getOrDefault("ff_no_path_impact_proof", 0) > 0
                     && controlledFfCandidatesAccepted == 0
             ) {
-                return "large_fanout_boundary_cost_dominates_q_savings";
+                return "ff_no_path_impact_proof";
             }
             if (
                 rejectedCounts.getOrDefault("large_fanout_sink_proof_exceeds_runtime_cap", 0) > 0

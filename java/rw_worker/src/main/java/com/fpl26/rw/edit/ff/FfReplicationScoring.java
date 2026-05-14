@@ -133,6 +133,18 @@ public final class FfReplicationScoring {
         components.put("threshold_ff_green_fanout_threshold", actionParams.ffGreenFanoutThreshold);
         components.put("threshold_ff_model_eligible_min_fanout", actionParams.ffModelEligibleMinFanout);
         components.put("ff_large_fanout_benefit_gate_mode", actionParams.ffLargeFanoutBenefitGateMode);
+        boolean lowFanoutModelEligible =
+            recovered.logicalPins.size() < Math.max(1, actionParams.ffGreenFanoutThreshold)
+                && recovered.logicalPins.size()
+                    >= Math.max(2, actionParams.ffModelEligibleMinFanout);
+        components.put(
+            "ff_fanout_admission_status",
+            lowFanoutModelEligible ? "model_eligible_low_fanout" : "green_fanout"
+        );
+        components.put("ff_low_fanout_model_eligible", lowFanoutModelEligible);
+        if (lowFanoutModelEligible) {
+            addSoftScoringFlag(components, "low_fanout_model_eligible");
+        }
         if (recovered.logicalPins.size() > actionParams.maxCandidateSinks) {
             components.put("large_fanout_mode", "bounded_full_partition_proof");
             components.put("large_fanout_full_sink_count", recovered.logicalPins.size());
@@ -200,6 +212,32 @@ public final class FfReplicationScoring {
             : 0.0;
         double boundaryDominance = bounded(averageBoundaryCost - routeReduction);
         double tinyReplicaPenalty = partition.replicaGroupPins.size() < 2 ? 0.08 : 0.0;
+        boolean loadReliefPathImpact = loadReliefPathImpact(
+            partition,
+            routeReduction,
+            movedSinkFraction
+        );
+        boolean pathImpactProof = criticalSinkMoved || loadReliefPathImpact;
+        components.put("ff_path_impact_proof", pathImpactProof);
+        components.put(
+            "ff_path_impact_proof_status",
+            criticalSinkMoved
+                ? "critical_sink_moved"
+                : loadReliefPathImpact
+                    ? "load_relief_on_original_critical_net"
+                    : "missing_path_impact_proof"
+        );
+        components.put("ff_load_relief_path_impact", loadReliefPathImpact);
+        components.put(
+            "ff_load_relief_evidence",
+            loadReliefEvidence(
+                partition,
+                criticalSinkMoved,
+                routeReduction,
+                movedSinkFraction,
+                targets.size()
+            )
+        );
         double score = bounded(
             (0.20 * routeReduction)
                 + (0.14 * separability)
@@ -223,13 +261,7 @@ public final class FfReplicationScoring {
         components.put("boundary_dominance_over_q_savings", roundedScore(boundaryDominance));
         components.put("tiny_replica_group_penalty", roundedScore(tinyReplicaPenalty));
         components.put("full_topology_score", roundedScore(score));
-        ReplicationModels.putPlannerAdmissionEvidence(
-            components,
-            ReplicationModels.PlannerAdmissionTier.VIVADO_ELIGIBLE,
-            "",
-            List.of(),
-            ""
-        );
+        putFfPlannerAdmissionEvidence(components, "");
         return new FfCandidateScore(roundedScore(score), components);
     }
 
@@ -525,61 +557,43 @@ public final class FfReplicationScoring {
                     + numericComponent(components, "control_boundary_route_cost");
         }
         if (!criticalSinkMoved) {
-            components.put(
-                "ff_driver_planner_decision",
-                "critical_sink_not_moved_for_large_fanout"
-            );
-            components.put("pre_apply_admission", "rejected_physical_cost");
-            components.put("pre_apply_admission_status", "rejected");
-            components.put("physical_benefit_rejection_reason",
-                "critical_sink_not_moved_for_large_fanout");
-            markModelEligiblePhysicalReject(
+            if (!Boolean.TRUE.equals(components.get("ff_path_impact_proof"))) {
+                markHardPhysicalReject(
+                    components,
+                    "ff_no_path_impact_proof",
+                    "critical_sink_not_moved_for_large_fanout"
+                );
+                return "ff_no_path_impact_proof";
+            }
+            markPhysicalBenefitSoftFlag(
                 components,
+                "large_fanout_load_relief_without_critical_sink_move",
                 "critical_sink_not_moved_for_large_fanout"
             );
-            return "critical_sink_not_moved_for_large_fanout";
         }
         if (
             criticalSinkDistanceReduction < -geometrySlackRatio
                 && routeReduction < averageBoundaryCost
         ) {
-            components.put(
-                "ff_driver_planner_decision",
+            markPhysicalBenefitSoftFlag(
+                components,
+                "large_fanout_borderline_geometry",
                 "critical_sink_replica_not_closer"
             );
-            components.put("pre_apply_admission", "rejected_physical_cost");
-            components.put("pre_apply_admission_status", "rejected");
-            components.put("physical_benefit_rejection_reason",
-                "critical_sink_replica_not_closer");
-            markModelEligiblePhysicalReject(components, "critical_sink_replica_not_closer");
-            return "critical_sink_replica_not_closer";
         }
         if (replicaCount > 1.0 && marginalRouteReduction < averageBoundaryCost / replicaCount) {
-            components.put(
-                "ff_driver_planner_decision",
+            markPhysicalBenefitSoftFlag(
+                components,
+                "large_fanout_clone_count_overhead",
                 "clone_count_overhead_too_high"
             );
-            components.put("pre_apply_admission", "rejected_physical_cost");
-            components.put("pre_apply_admission_status", "rejected");
-            components.put("physical_benefit_rejection_reason",
-                "clone_count_overhead_too_high");
-            markModelEligiblePhysicalReject(components, "clone_count_overhead_too_high");
-            return "clone_count_overhead_too_high";
         }
         if (routeReduction < averageBoundaryCost * movedFraction) {
-            components.put(
-                "ff_driver_planner_decision",
-                "large_fanout_boundary_cost_dominates_q_savings"
-            );
-            components.put("pre_apply_admission", "rejected_physical_cost");
-            components.put("pre_apply_admission_status", "rejected");
-            components.put("physical_benefit_rejection_reason",
-                "large_fanout_boundary_cost_dominates_q_savings");
-            markModelEligiblePhysicalReject(
+            markPhysicalBenefitSoftFlag(
                 components,
+                "large_fanout_boundary_cost_dominates_q_savings",
                 "large_fanout_boundary_cost_dominates_q_savings"
             );
-            return "large_fanout_boundary_cost_dominates_q_savings";
         }
         if (
             movedFraction <= 0.05
@@ -587,40 +601,193 @@ public final class FfReplicationScoring {
                 && fullScore < 0.08
                 && boundaryCost >= 1.25
         ) {
-            components.put(
-                "ff_driver_planner_decision",
-                "large_fanout_boundary_cost_dominates_q_savings"
-            );
-            components.put("pre_apply_admission", "rejected_physical_cost");
-            components.put("pre_apply_admission_status", "rejected");
-            components.put("physical_benefit_rejection_reason",
-                "large_fanout_boundary_cost_dominates_q_savings");
-            markModelEligiblePhysicalReject(
+            markPhysicalBenefitSoftFlag(
                 components,
+                "large_fanout_boundary_cost_dominates_q_savings",
                 "large_fanout_boundary_cost_dominates_q_savings"
             );
-            return "large_fanout_boundary_cost_dominates_q_savings";
         }
         return null;
     }
 
-    private static void markModelEligiblePhysicalReject(
+    private static void markHardPhysicalReject(
         Map<String, Object> components,
-        String reason
+        String hardReason,
+        String legacyReason
     ) {
+        components.put("ff_driver_planner_decision", hardReason);
+        components.put("pre_apply_admission", "rejected_physical_cost");
+        components.put("pre_apply_admission_status", "rejected");
+        components.put("physical_benefit_rejection_reason", hardReason);
+        components.put("legacy_ff_physical_rejection_reason", legacyReason);
+        putFfPlannerAdmissionEvidence(components, hardReason);
+    }
+
+    private static void markPhysicalBenefitSoftFlag(
+        Map<String, Object> components,
+        String softFlag,
+        String legacyReason
+    ) {
+        addSoftScoringFlag(components, softFlag);
+        List<String> legacyReasons = stringListComponent(
+            components,
+            "legacy_ff_soft_rejection_reasons"
+        );
+        if (legacyReason != null
+            && !legacyReason.isEmpty()
+            && !legacyReasons.contains(legacyReason)) {
+            legacyReasons.add(legacyReason);
+        }
+        components.put("legacy_ff_soft_rejection_reasons", legacyReasons);
+        components.put("physical_benefit_soft_flag_count", legacyReasons.size());
+        components.put("physical_benefit_soft_rejection_reasons", legacyReasons);
+        components.put("physical_benefit_rejection_reason", "");
+        putFfPlannerAdmissionEvidence(components, "");
+    }
+
+    private static void addSoftScoringFlag(
+        Map<String, Object> components,
+        String softFlag
+    ) {
+        if (components == null || softFlag == null || softFlag.isEmpty()) {
+            return;
+        }
+        List<String> flags = stringListComponent(components, "ff_soft_scoring_flags");
+        if (!flags.contains(softFlag)) {
+            flags.add(softFlag);
+        }
+        components.put("ff_soft_scoring_flags", flags);
+        components.put("ff_soft_scoring_flag_count", flags.size());
+    }
+
+    private static void putFfPlannerAdmissionEvidence(
+        Map<String, Object> components,
+        String hardRejectionReason
+    ) {
+        if (components == null) {
+            return;
+        }
+        if (hardRejectionReason != null && !hardRejectionReason.isEmpty()) {
+            ReplicationModels.putPlannerAdmissionEvidence(
+                components,
+                ReplicationModels.PlannerAdmissionTier.HARD_REJECT,
+                hardRejectionReason,
+                List.of(),
+                ""
+            );
+            return;
+        }
+        List<String> softFlags = stringListComponent(components, "ff_soft_scoring_flags");
+        if (!softFlags.isEmpty()) {
+            ReplicationModels.putPlannerAdmissionEvidence(
+                components,
+                ReplicationModels.PlannerAdmissionTier.MODEL_ELIGIBLE,
+                "",
+                softFlags,
+                String.join(",", softFlags)
+            );
+            return;
+        }
         ReplicationModels.putPlannerAdmissionEvidence(
             components,
-            ReplicationModels.PlannerAdmissionTier.MODEL_ELIGIBLE,
+            ReplicationModels.PlannerAdmissionTier.VIVADO_ELIGIBLE,
             "",
-            List.of(reason),
-            reason
+            List.of(),
+            ""
         );
+    }
+
+    private static boolean loadReliefPathImpact(
+        SinkPartitionPlan partition,
+        double routeReduction,
+        double movedSinkFraction
+    ) {
+        return partition != null
+            && !partition.criticalSinkMovedToReplica()
+            && partition.criticalSinkPin != null
+            && !partition.criticalSinkPin.isEmpty()
+            && partition.originalGroupPins.contains(partition.criticalSinkPin)
+            && !partition.replicaGroupPins.isEmpty()
+            && movedSinkFraction > 0.0
+            && routeReduction > 0.0;
+    }
+
+    private static Map<String, Object> loadReliefEvidence(
+        SinkPartitionPlan partition,
+        boolean criticalSinkMoved,
+        double routeReduction,
+        double movedSinkFraction,
+        int replicaCount
+    ) {
+        Map<String, Object> evidence = new LinkedHashMap<>();
+        evidence.put("critical_sink_pin", partition == null ? "" : partition.criticalSinkPin);
+        evidence.put("critical_sink_moved_to_replica", criticalSinkMoved);
+        evidence.put(
+            "critical_sink_remains_on_original_net",
+            partition != null
+                && partition.criticalSinkPin != null
+                && partition.originalGroupPins.contains(partition.criticalSinkPin)
+        );
+        evidence.put(
+            "moved_sink_count",
+            partition == null ? 0 : partition.replicaGroupPins.size()
+        );
+        evidence.put(
+            "original_sink_count",
+            partition == null ? 0 : partition.originalGroupPins.size()
+        );
+        evidence.put("replica_count", replicaCount);
+        evidence.put("route_span_reduction", roundedScore(routeReduction));
+        evidence.put("moved_sink_fraction", roundedScore(movedSinkFraction));
+        evidence.put(
+            "load_relief_path_impact",
+            loadReliefPathImpact(partition, routeReduction, movedSinkFraction)
+        );
+        return evidence;
+    }
+
+    private static List<String> stringListComponent(
+        Map<String, Object> components,
+        String key
+    ) {
+        List<String> values = new ArrayList<>();
+        if (components == null || key == null || key.isEmpty()) {
+            return values;
+        }
+        Object value = components.get(key);
+        if (value instanceof Collection<?> collection) {
+            for (Object item : collection) {
+                if (item == null) {
+                    continue;
+                }
+                String text = String.valueOf(item);
+                if (!text.isEmpty() && !values.contains(text)) {
+                    values.add(text);
+                }
+            }
+        } else if (value instanceof String text && !text.isEmpty()) {
+            values.add(text);
+        }
+        return values;
     }
 
     public static String controlledFfPhysicalBenefitRejectionMessage(
         String reason,
         FfCandidateScore score
     ) {
+        if ("ff_no_path_impact_proof".equals(reason)) {
+            Map<String, Object> components = score.components;
+            return "large fanout FF clone has no explicit path-impact proof: critical_sink="
+                + components.getOrDefault("critical_sink_pin", "")
+                + " moved="
+                + components.getOrDefault("large_fanout_moved_sink_count", "")
+                + " total="
+                + components.getOrDefault("large_fanout_full_sink_count", "")
+                + " route_reduction="
+                + components.getOrDefault("predicted_route_span_reduction", "")
+                + " path_impact_status="
+                + components.getOrDefault("ff_path_impact_proof_status", "");
+        }
         if ("critical_sink_not_moved_for_large_fanout".equals(reason)) {
             Map<String, Object> components = score.components;
             return "large fanout FF clone does not move the timing-critical sink "
@@ -683,6 +850,9 @@ public final class FfReplicationScoring {
         }
         if (reason.equals("large_fanout_boundary_cost_dominates_q_savings")) {
             return "large_fanout_boundary_cost_dominates_q_savings";
+        }
+        if (reason.equals("ff_no_path_impact_proof")) {
+            return "ff_no_path_impact_proof";
         }
         if (reason.equals("critical_sink_not_moved_for_large_fanout")) {
             return "critical_sink_not_moved_for_large_fanout";

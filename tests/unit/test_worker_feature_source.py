@@ -2679,6 +2679,11 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("PartialRouter.routeDesignPartialNonTimingDriven", route_repair_source)
         self.assertIn("RwRouteRepairMode.TIMING_DRIVEN", route_repair_file_source)
         self.assertIn("ffGreenFanoutThreshold", ff_source)
+        self.assertIn("DEFAULT_FF_GREEN_FANOUT_THRESHOLD = 4", ff_source)
+        self.assertIn("DEFAULT_FF_MODEL_ELIGIBLE_MIN_FANOUT = 2", ff_source)
+        self.assertIn("ffModelEligibleMinFanout", precondition_source)
+        self.assertIn("green_threshold=", precondition_source)
+        self.assertNotIn("observedFanout < minFanout", precondition_source)
         self.assertIn("unsupportedReplicationPrimitiveReason(plan, sourceCell)", apply_source)
         self.assertIn("unsafeReplicationSourceNet(sourceNet)", apply_source)
         self.assertIn("siteEvidenceError", precondition_source)
@@ -2733,7 +2738,7 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn('"full_topology_score"', pre_apply_source)
         self.assertIn('"large_fanout_moved_sink_count"', pre_apply_source)
 
-    def test_large_fanout_boundary_cost_rejects_tiny_low_benefit_partition(self) -> None:
+    def test_large_fanout_benefit_concerns_are_soft_without_path_gap(self) -> None:
         edit_source = java_worker_sources()
 
         planner_start = edit_source.index("String physicalBenefitRejection")
@@ -2755,6 +2760,20 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("critical_sink_not_moved_for_large_fanout", rejection_source)
         self.assertIn("critical_sink_replica_not_closer", rejection_source)
         self.assertIn("clone_count_overhead_too_high", rejection_source)
+        self.assertIn("large_fanout_load_relief_without_critical_sink_move", rejection_source)
+        self.assertIn("large_fanout_borderline_geometry", rejection_source)
+        self.assertIn("large_fanout_clone_count_overhead", rejection_source)
+        self.assertIn("markPhysicalBenefitSoftFlag", rejection_source)
+        self.assertIn("legacy_ff_soft_rejection_reasons", edit_source)
+        self.assertIn('"ff_no_path_impact_proof"', rejection_source)
+        self.assertIn('return "ff_no_path_impact_proof"', rejection_source)
+        for softened_reason in (
+            "critical_sink_not_moved_for_large_fanout",
+            "critical_sink_replica_not_closer",
+            "clone_count_overhead_too_high",
+            "large_fanout_boundary_cost_dominates_q_savings",
+        ):
+            self.assertNotIn(f'return "{softened_reason}"', rejection_source)
         self.assertIn("critical_sink_moved_to_replica", rejection_source)
         self.assertIn("marginal_route_reduction_per_replica", message_source)
         self.assertIn('"bounded_full_partition_proof"', rejection_source)
@@ -2763,6 +2782,9 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("fullScore < 0.08", rejection_source)
         self.assertIn("boundaryCost >= 1.25", rejection_source)
         self.assertIn("large_fanout_full_sink_count", message_source)
+        self.assertIn("PlannerAdmissionTier.MODEL_ELIGIBLE", edit_source)
+        self.assertIn("PlannerAdmissionTier.HARD_REJECT", edit_source)
+        self.assertIn("candidate.addTimingEstimateEvidence", edit_source)
 
     def test_clustered_replication_apply_proves_source_driver_pin_before_mutation(self) -> None:
         edit_source = java_worker_sources()
