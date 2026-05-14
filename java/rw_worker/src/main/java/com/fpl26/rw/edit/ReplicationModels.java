@@ -389,6 +389,8 @@ public final class ReplicationModels {
         public final String sourceCell;
         public final String coneCopyId;
         public final String coneCellId;
+        public final Double belLocalPlacementQualityScore;
+        public final Map<String, Object> belLocalPlacementQualityEvidence;
 
         public PlacementTarget(String replicaId, String site, String bel) {
             this(replicaId, site, bel, "");
@@ -406,12 +408,33 @@ public final class ReplicationModels {
             String coneCopyId,
             String coneCellId
         ) {
+            this(replicaId, site, bel, sourceCell, coneCopyId, coneCellId, null, Map.of());
+        }
+
+        public PlacementTarget(
+            String replicaId,
+            String site,
+            String bel,
+            String sourceCell,
+            String coneCopyId,
+            String coneCellId,
+            Double belLocalPlacementQualityScore,
+            Map<String, Object> belLocalPlacementQualityEvidence
+        ) {
             this.replicaId = replicaId;
             this.site = site;
             this.bel = bel;
             this.sourceCell = sourceCell == null ? "" : sourceCell;
             this.coneCopyId = coneCopyId == null ? "" : coneCopyId;
             this.coneCellId = coneCellId == null ? "" : coneCellId;
+            this.belLocalPlacementQualityScore =
+                belLocalPlacementQualityScore == null
+                    ? null
+                    : Math.max(0.0, Math.min(1.0, belLocalPlacementQualityScore));
+            this.belLocalPlacementQualityEvidence =
+                belLocalPlacementQualityEvidence == null
+                    ? Map.of()
+                    : new LinkedHashMap<>(belLocalPlacementQualityEvidence);
         }
 
         public static PlacementTarget fromJson(String json, int index) {
@@ -430,11 +453,45 @@ public final class ReplicationModels {
         }
 
         public PlacementTarget forSourceCell(String sourceCell) {
-            return new PlacementTarget(replicaId, site, bel, sourceCell, coneCopyId, coneCellId);
+            return new PlacementTarget(
+                replicaId,
+                site,
+                bel,
+                sourceCell,
+                coneCopyId,
+                coneCellId,
+                belLocalPlacementQualityScore,
+                belLocalPlacementQualityEvidence
+            );
         }
 
         public PlacementTarget forConeCell(String coneCopyId, String coneCellId) {
-            return new PlacementTarget(replicaId, site, bel, sourceCell, coneCopyId, coneCellId);
+            return new PlacementTarget(
+                replicaId,
+                site,
+                bel,
+                sourceCell,
+                coneCopyId,
+                coneCellId,
+                belLocalPlacementQualityScore,
+                belLocalPlacementQualityEvidence
+            );
+        }
+
+        public PlacementTarget withBelLocalPlacementQuality(
+            double score,
+            Map<String, Object> evidence
+        ) {
+            return new PlacementTarget(
+                replicaId,
+                site,
+                bel,
+                sourceCell,
+                coneCopyId,
+                coneCellId,
+                score,
+                evidence
+            );
         }
 
         public Site resolveSite(Design design) {
@@ -484,6 +541,20 @@ public final class ReplicationModels {
             }
             values.put("site", site);
             values.put("bel", bel);
+            if (belLocalPlacementQualityScore != null) {
+                values.put("placement_quality_score", belLocalPlacementQualityScore);
+                values.put("bel_local_placement_quality_score", belLocalPlacementQualityScore);
+            }
+            if (!belLocalPlacementQualityEvidence.isEmpty()) {
+                values.put(
+                    "placement_quality_evidence",
+                    new LinkedHashMap<>(belLocalPlacementQualityEvidence)
+                );
+                values.put(
+                    "bel_local_placement_quality_evidence",
+                    new LinkedHashMap<>(belLocalPlacementQualityEvidence)
+                );
+            }
             return values;
         }
     }

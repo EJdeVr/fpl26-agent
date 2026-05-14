@@ -249,6 +249,29 @@ public final class ReplicationCandidateEnvelope {
             tacticScoreComponents.getOrDefault("rw_timing_rank_penalty_score", 0.0)
         );
         evidence.put(
+            "placement_quality_score",
+            tacticScoreComponents.getOrDefault(
+                "placement_quality_score",
+                tacticScoreComponents.get("placement_target_quality")
+            )
+        );
+        evidence.put(
+            "bel_local_placement_quality_score",
+            tacticScoreComponents.get("bel_local_placement_quality_score")
+        );
+        evidence.put(
+            "placement_quality_model",
+            tacticScoreComponents.getOrDefault("placement_quality_model", "")
+        );
+        evidence.put(
+            "placement_quality_evidence",
+            tacticScoreComponents.getOrDefault("placement_quality_evidence", List.of())
+        );
+        evidence.put(
+            "placement_quality_rw_timing_output_estimate_ps",
+            tacticScoreComponents.get("rw_timing_output_after_ps")
+        );
+        evidence.put(
             "equivalent_driver_post_rewire_sandbox_enabled",
             tacticScoreComponents.getOrDefault(
                 "equivalent_driver_post_rewire_sandbox_enabled",

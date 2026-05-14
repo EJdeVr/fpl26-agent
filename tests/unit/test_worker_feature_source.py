@@ -2153,9 +2153,14 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         ):
             self.assertIn(needle, index_source)
         self.assertIn("Double.compare(distance, other.distance)", indexed_distance_source)
+        self.assertIn("belLocalPlacementQualityScore()", indexed_distance_source)
         self.assertIn("target.placementKey().compareTo(other.target.placementKey())", indexed_distance_source)
         self.assertLess(
             indexed_distance_source.index("Double.compare(distance, other.distance)"),
+            indexed_distance_source.index("belLocalPlacementQualityScore()"),
+        )
+        self.assertLess(
+            indexed_distance_source.index("belLocalPlacementQualityScore()"),
             indexed_distance_source.index("target.placementKey().compareTo"),
         )
         self.assertIn("if (!target.isUsableFor(design, onlyUseEmptySites))", lut_apply_source)
@@ -2168,6 +2173,60 @@ class WorkerFeatureSourceTests(unittest.TestCase):
             lut_apply_source.index("PlacementSearch.lutOutputSitePinAvailable"),
             lut_apply_source.index("design.createAndPlaceCell"),
         )
+
+    def test_bel_local_placement_quality_breaks_same_site_ff_bel_ties(self) -> None:
+        placement_source = java_source("edit", "PlacementSearch.java")
+        model_source = java_source("edit", "ReplicationModels.java")
+        envelope_source = java_source("edit", "ReplicationCandidateEnvelope.java")
+        ff_scoring_source = java_source("edit", "ff", "FfReplicationScoring.java")
+        lut_scoring_source = java_source("edit", "lut", "LutReplicationScoring.java")
+        short_scoring_source = java_source("edit", "shortcone", "ShortConeReplicationScoring.java")
+        indexed_distance_source = class_body(
+            placement_source,
+            "private static final class IndexedPlacementTargetDistance",
+        )
+
+        for needle in (
+            "belLocalPlacementQualityEvidence",
+            "bel_local_placement_quality_score",
+            "occupied_site_status",
+            "free_bel_proof",
+            "output_site_wire_pin_mapping_cost",
+            "boundary_input_route_cost",
+            "ff_control_set_control_pin_cost",
+            "rw_timing_output_estimate_ps",
+            "deterministic_before_placement_key",
+            "withBelLocalPlacementQuality",
+            "ffSecondaryVariantCost",
+        ):
+            self.assertIn(needle, placement_source + model_source)
+        self.assertIn('"placement_quality_evidence"', envelope_source)
+        self.assertIn('"placement_quality_rw_timing_output_estimate_ps"', envelope_source)
+
+        self.assertGreater(ff_bel_local_output_score("AFF"), ff_bel_local_output_score("AFF2"))
+        self.assertLess(
+            placement_source.index("belLocalPlacementQualityScore(right.target)"),
+            placement_source.index("left.target.placementKey().compareTo(right.target.placementKey())"),
+        )
+        self.assertLess(
+            indexed_distance_source.index("other.target.belLocalPlacementQualityScore()"),
+            indexed_distance_source.index("target.placementKey().compareTo(other.target.placementKey())"),
+        )
+        fallback_source = function_body(
+            placement_source,
+            "private static PlacementTarget findEmptyCompatiblePlacementTarget",
+        )
+        self.assertIn("siteTargets.sort", fallback_source)
+        self.assertLess(
+            fallback_source.index("belLocalPlacementQualityScore(right)"),
+            fallback_source.index("left.placementKey().compareTo(right.placementKey())"),
+        )
+
+        for scoring_source in (ff_scoring_source, lut_scoring_source, short_scoring_source):
+            self.assertIn("belLocalPlacementQualityScore", scoring_source)
+            self.assertIn("(0.88 * geometryScore) + (0.12 * belLocalScore)", scoring_source)
+            self.assertIn("putPlacementQualityEvidence", scoring_source)
+            self.assertIn('"placement_quality_score"', scoring_source)
 
     def test_lut_output_site_pin_availability_filters_lut_paths_only(self) -> None:
         placement_source = java_source("edit", "PlacementSearch.java")
@@ -4239,6 +4298,29 @@ def congestion_score(
 
 def bounded(value: float) -> float:
     return max(0.0, min(1.0, value))
+
+
+def ff_bel_local_output_score(bel_name: str) -> float:
+    return bounded(1.0 - (0.48 * ff_bel_variant_cost(bel_name)))
+
+
+def ff_bel_variant_cost(value: str) -> float:
+    suffix = trailing_integer(value)
+    if suffix <= 1:
+        return 0.0
+    upper = value.upper()
+    if "FF" not in upper and not upper.endswith(f"Q{suffix}"):
+        return 0.0
+    return bounded(min(0.30, (suffix - 1) * 0.08))
+
+
+def trailing_integer(value: str) -> int:
+    suffix = []
+    for char in reversed(value):
+        if not char.isdigit():
+            break
+        suffix.append(char)
+    return int("".join(reversed(suffix))) if suffix else 0
 
 
 if __name__ == "__main__":

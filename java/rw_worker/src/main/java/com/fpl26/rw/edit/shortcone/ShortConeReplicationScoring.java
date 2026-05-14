@@ -22,9 +22,11 @@ import java.util.List;
 import java.util.Map;
 
 import static com.fpl26.rw.edit.PlacementSearch.centroidPoint;
+import static com.fpl26.rw.edit.PlacementSearch.belLocalPlacementQualityScore;
 import static com.fpl26.rw.edit.PlacementSearch.dominantClockRegion;
 import static com.fpl26.rw.edit.PlacementSearch.meanDistance;
 import static com.fpl26.rw.edit.PlacementSearch.placementTargetMaps;
+import static com.fpl26.rw.edit.PlacementSearch.putPlacementQualityEvidence;
 import static com.fpl26.rw.edit.PlacementSearch.sinkBoundingSpan;
 import static com.fpl26.rw.edit.PlacementSearch.targetClockRegion;
 import static com.fpl26.rw.edit.PlacementSearch.totalDistance;
@@ -227,6 +229,7 @@ public final class ShortConeReplicationScoring {
         components.put("cluster_separability", roundedScore(clusterSeparability));
         components.put("placement_quality", roundedScore(placementQuality));
         components.put("placement_target_quality", roundedScore(placementQuality));
+        components.put("placement_quality_score", roundedScore(placementQuality));
         components.put("boundary_input_timing_cost", roundedScore(boundaryInputTimingCost));
         components.put("total_short_cone_boundary_cost", roundedScore(boundarySummary.totalRouteCost));
         components.put("short_cone_boundary_cost_unfavorable", boundaryCostUnfavorable);
@@ -326,6 +329,7 @@ public final class ShortConeReplicationScoring {
         }
         components.put("placement_targets", placementTargetMaps(targets == null ? List.of() : targets));
         components.put("root_placement_targets", placementTargetMaps(rootTargets));
+        putPlacementQualityEvidence(components, rootTargets, boundaryInputTimingCost, null);
         components.put("grouped_sink_proof_count", recovered == null ? 0 : recovered.groupedSinkProofs.size());
         components.put("unresolved_timing_estimate_count", 0);
         components.put("timing_model_evidence_scope", TimingEstimateModels.MODEL_SCOPE);
@@ -433,6 +437,12 @@ public final class ShortConeReplicationScoring {
             components.get("rw_timing_boundary_added_ps"),
             components.get("boundary_input_timing_cost")
         ));
+        putPlacementQualityEvidence(
+            components,
+            rootTargets,
+            doubleValue(components.get("boundary_input_timing_cost")),
+            numberOrNull(components.get("rw_timing_output_after_ps"))
+        );
         components.put("unresolved_timing_estimate_count",
             components.getOrDefault("rw_timing_unresolved_count", 0));
         components.put("timing_model_evidence_scope", TimingEstimateModels.MODEL_SCOPE);
@@ -781,7 +791,9 @@ public final class ShortConeReplicationScoring {
                 : List.of();
             SitePoint targetPoint = SitePoint.fromTarget(design, rootTargets.get(index));
             double meanDistance = meanDistance(targetPoint, pins, recovered.sinkSiteEvidence);
-            quality += 1.0 - bounded(meanDistance / Math.max(1.0, span));
+            double geometryScore = 1.0 - bounded(meanDistance / Math.max(1.0, span));
+            double belLocalScore = belLocalPlacementQualityScore(rootTargets.get(index));
+            quality += bounded((0.88 * geometryScore) + (0.12 * belLocalScore));
             count++;
         }
         return count == 0 ? 0.0 : bounded(quality / (double) count);

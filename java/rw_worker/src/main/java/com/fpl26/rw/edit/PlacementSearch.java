@@ -17,6 +17,7 @@ import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 
@@ -269,7 +270,12 @@ public final class PlacementSearch {
                 continue;
             }
             for (String belName : belNames) {
-                PlacementTarget target = new PlacementTarget(replicaId, candidateSite.getName(), belName);
+                PlacementTarget target = withBelLocalPlacementQuality(
+                    design,
+                    sourceCell,
+                    new PlacementTarget(replicaId, candidateSite.getName(), belName),
+                    onlyUseEmptySites
+                );
                 if (!target.isUsableFor(design, onlyUseEmptySites)) {
                     continue;
                 }
@@ -283,6 +289,13 @@ public final class PlacementSearch {
             int distanceCompare = Double.compare(left.distance, right.distance);
             if (distanceCompare != 0) {
                 return distanceCompare;
+            }
+            int qualityCompare = Double.compare(
+                belLocalPlacementQualityScore(right.target),
+                belLocalPlacementQualityScore(left.target)
+            );
+            if (qualityCompare != 0) {
+                return qualityCompare;
             }
             return left.target.placementKey().compareTo(right.target.placementKey());
         });
@@ -439,6 +452,200 @@ public final class PlacementSearch {
         return site == null || site.getClockRegion() == null
             ? ""
             : String.valueOf(site.getClockRegion());
+    }
+
+    public static PlacementTarget withBelLocalPlacementQuality(
+        Design design,
+        Cell sourceCell,
+        PlacementTarget target,
+        boolean onlyUseEmptySites
+    ) {
+        if (target == null) {
+            return null;
+        }
+        Map<String, Object> evidence = belLocalPlacementQualityEvidence(
+            design,
+            sourceCell,
+            target,
+            onlyUseEmptySites
+        );
+        return target.withBelLocalPlacementQuality(
+            doubleFromMap(evidence, "bel_local_placement_quality_score", 1.0),
+            evidence
+        );
+    }
+
+    public static double belLocalPlacementQualityScore(PlacementTarget target) {
+        if (target == null || target.belLocalPlacementQualityScore == null) {
+            return 1.0;
+        }
+        return bounded(target.belLocalPlacementQualityScore);
+    }
+
+    public static double meanBelLocalPlacementQuality(List<PlacementTarget> targets) {
+        if (targets == null || targets.isEmpty()) {
+            return 0.0;
+        }
+        double total = 0.0;
+        int count = 0;
+        for (PlacementTarget target : targets) {
+            if (target == null) {
+                continue;
+            }
+            total += belLocalPlacementQualityScore(target);
+            count++;
+        }
+        return count == 0 ? 0.0 : bounded(total / (double) count);
+    }
+
+    public static List<Map<String, Object>> placementQualityEvidence(
+        List<PlacementTarget> targets,
+        double boundaryInputRouteCost,
+        Double rwTimingOutputEstimatePs
+    ) {
+        List<Map<String, Object>> result = new ArrayList<>();
+        if (targets == null) {
+            return result;
+        }
+        for (PlacementTarget target : targets) {
+            if (target == null) {
+                continue;
+            }
+            Map<String, Object> evidence = new LinkedHashMap<>(
+                target.belLocalPlacementQualityEvidence == null
+                    ? Map.of()
+                    : target.belLocalPlacementQualityEvidence
+            );
+            if (evidence.isEmpty()) {
+                evidence.put("site", target.site);
+                evidence.put("bel", target.bel);
+                evidence.put("bel_local_placement_quality_score",
+                    roundedScore(belLocalPlacementQualityScore(target)));
+                evidence.put("quality_model", "bel_local_placement_quality_v1");
+            }
+            evidence.put("boundary_input_route_cost", roundedScore(boundaryInputRouteCost));
+            evidence.put(
+                "boundary_input_route_cost_status",
+                boundaryInputRouteCost > 0.0 ? "estimated_from_boundary_evidence" : "not_available"
+            );
+            evidence.put(
+                "rw_timing_output_estimate_ps",
+                rwTimingOutputEstimatePs == null ? null : roundedMetric(rwTimingOutputEstimatePs)
+            );
+            evidence.put(
+                "rw_timing_output_estimate_status",
+                rwTimingOutputEstimatePs == null ? "not_run" : "available"
+            );
+            result.add(evidence);
+        }
+        return result;
+    }
+
+    public static void putPlacementQualityEvidence(
+        Map<String, Object> components,
+        List<PlacementTarget> targets,
+        double boundaryInputRouteCost,
+        Double rwTimingOutputEstimatePs
+    ) {
+        if (components == null) {
+            return;
+        }
+        double belLocalScore = meanBelLocalPlacementQuality(targets);
+        components.put("bel_local_placement_quality_score", roundedScore(belLocalScore));
+        components.putIfAbsent("placement_quality_score", roundedScore(belLocalScore));
+        components.put("placement_quality_model", "bel_local_placement_quality_v1");
+        components.put(
+            "placement_quality_evidence",
+            placementQualityEvidence(targets, boundaryInputRouteCost, rwTimingOutputEstimatePs)
+        );
+    }
+
+    public static Map<String, Object> belLocalPlacementQualityEvidence(
+        Design design,
+        Cell sourceCell,
+        PlacementTarget target,
+        boolean onlyUseEmptySites
+    ) {
+        Map<String, Object> evidence = new LinkedHashMap<>();
+        evidence.put("quality_model", "bel_local_placement_quality_v1");
+        evidence.put("site", target == null ? "" : target.site);
+        evidence.put("bel", target == null ? "" : target.bel);
+        evidence.put("source_cell", sourceCell == null ? "" : sourceCell.getName());
+        evidence.put("source_type", sourceCell == null ? "" : sourceCell.getType());
+        evidence.put("only_use_empty_sites", onlyUseEmptySites);
+        if (design == null || sourceCell == null || target == null) {
+            evidence.put("occupied_site_status", "unresolved_target");
+            evidence.put("free_bel", false);
+            evidence.put("free_bel_proof", "target_unresolved");
+            evidence.put("output_site_wire_pin_mapping_cost", 1.0);
+            evidence.put("ff_control_set_control_pin_cost", 0.0);
+            evidence.put("ff_control_set_control_pin_status", "not_applicable");
+            evidence.put("boundary_input_route_cost", 0.0);
+            evidence.put("boundary_input_route_cost_status", "not_available");
+            evidence.put("bel_local_placement_quality_score", 0.0);
+            return evidence;
+        }
+        Site site = target.resolveSite(design);
+        BEL bel = target.resolveBel(design);
+        SiteInst siteInst = site == null ? null : design.getSiteInstFromSite(site);
+        boolean freeBel = false;
+        String freeBelProof = "target_unresolved";
+        String occupiedStatus = "unresolved_target";
+        int siteCellCount = 0;
+        if (site != null && bel != null) {
+            if (siteInst == null) {
+                freeBel = true;
+                freeBelProof = "no_site_inst_for_target_site";
+                occupiedStatus = "empty_site";
+            } else {
+                try {
+                    siteCellCount = siteInst.getCells().size();
+                } catch (RuntimeException ignored) {
+                    siteCellCount = 1;
+                }
+                Cell occupant = null;
+                try {
+                    occupant = siteInst.getCell(bel);
+                } catch (RuntimeException ignored) {
+                    occupant = sourceCell;
+                }
+                freeBel = occupant == null;
+                freeBelProof = freeBel ? "site_inst_getCell_bel_null" : "site_inst_getCell_bel_occupied";
+                occupiedStatus = siteCellCount <= 0 ? "site_inst_without_cells" : "occupied_site";
+                if (freeBel && siteCellCount > 0) {
+                    occupiedStatus = "occupied_site_free_bel";
+                }
+            }
+        }
+        PinCost outputCost = outputPinMappingCost(sourceCell, site, bel, siteInst);
+        PinCost controlCost = ffControlPinMappingCost(sourceCell, site, bel, siteInst);
+        double occupancyCost = freeBel ? 0.0 : 1.0;
+        if (onlyUseEmptySites && siteCellCount > 0) {
+            occupancyCost = 1.0;
+        }
+        double score = bounded(
+            1.0
+                - (
+                    0.48 * outputCost.cost
+                        + 0.30 * controlCost.cost
+                        + 0.22 * occupancyCost
+                )
+        );
+        evidence.put("occupied_site_status", occupiedStatus);
+        evidence.put("site_cell_count", siteCellCount);
+        evidence.put("free_bel", freeBel);
+        evidence.put("free_bel_proof", freeBelProof);
+        evidence.put("output_site_wire_pin_mapping_cost", roundedScore(outputCost.cost));
+        evidence.put("output_site_wire_pin_mapping_status", outputCost.status);
+        evidence.put("output_pin_evidence", outputCost.evidence);
+        evidence.put("ff_control_set_control_pin_cost", roundedScore(controlCost.cost));
+        evidence.put("ff_control_set_control_pin_status", controlCost.status);
+        evidence.put("ff_control_pin_evidence", controlCost.evidence);
+        evidence.put("boundary_input_route_cost", 0.0);
+        evidence.put("boundary_input_route_cost_status", "not_available");
+        evidence.put("bel_local_placement_quality_score", roundedScore(score));
+        evidence.put("deterministic_before_placement_key", true);
+        return evidence;
     }
 
     public static PlacementTarget findEmptyLutPlacementTarget(
@@ -921,8 +1128,14 @@ public final class PlacementSearch {
                     if (compatibleBels == null || compatibleBels.isEmpty()) {
                         continue;
                     }
+                    List<PlacementTarget> siteTargets = new ArrayList<>();
                     for (String belName : compatibleBels) {
-                        PlacementTarget target = new PlacementTarget(replicaId, candidateSite.getName(), belName);
+                        PlacementTarget target = withBelLocalPlacementQuality(
+                            design,
+                            sourceCell,
+                            new PlacementTarget(replicaId, candidateSite.getName(), belName),
+                            onlyUseEmptySites
+                        );
                         if (
                             !reservedPlacements.contains(target.placementKey())
                                 && target.isUsableFor(design, onlyUseEmptySites)
@@ -934,8 +1147,21 @@ public final class PlacementSearch {
                                         )
                                 )
                         ) {
-                            return target;
+                            siteTargets.add(target);
                         }
+                    }
+                    siteTargets.sort((left, right) -> {
+                        int qualityCompare = Double.compare(
+                            belLocalPlacementQualityScore(right),
+                            belLocalPlacementQualityScore(left)
+                        );
+                        if (qualityCompare != 0) {
+                            return qualityCompare;
+                        }
+                        return left.placementKey().compareTo(right.placementKey());
+                    });
+                    if (!siteTargets.isEmpty()) {
+                        return siteTargets.get(0);
                     }
                 }
             }
@@ -1176,7 +1402,12 @@ public final class PlacementSearch {
                 continue;
             }
             for (String belName : belNames) {
-                PlacementTarget target = new PlacementTarget(replicaId, candidateSite.getName(), belName);
+                PlacementTarget target = withBelLocalPlacementQuality(
+                    design,
+                    sourceCell,
+                    new PlacementTarget(replicaId, candidateSite.getName(), belName),
+                    onlyUseEmptySites
+                );
                 if (
                     !target.isUsableFor(design, onlyUseEmptySites)
                         || !lutBelSupportsSourcePinMappings(design, sourceCell, target)
@@ -1194,6 +1425,13 @@ public final class PlacementSearch {
             int distanceCompare = Double.compare(left.distance, right.distance);
             if (distanceCompare != 0) {
                 return distanceCompare;
+            }
+            int qualityCompare = Double.compare(
+                belLocalPlacementQualityScore(right.target),
+                belLocalPlacementQualityScore(left.target)
+            );
+            if (qualityCompare != 0) {
+                return qualityCompare;
             }
             return left.target.placementKey().compareTo(right.target.placementKey());
         });
@@ -1213,6 +1451,260 @@ public final class PlacementSearch {
             values.add(target.toMap());
         }
         return values;
+    }
+
+    private static PinCost outputPinMappingCost(
+        Cell sourceCell,
+        Site site,
+        BEL bel,
+        SiteInst siteInst
+    ) {
+        List<String> physicalPins = outputPhysicalPinCandidates(sourceCell, bel);
+        return aggregatePinCost("output", physicalPins, site, bel, siteInst, bel != null && bel.isFF());
+    }
+
+    private static PinCost ffControlPinMappingCost(
+        Cell sourceCell,
+        Site site,
+        BEL bel,
+        SiteInst siteInst
+    ) {
+        if (sourceCell == null || bel == null || !bel.isFF()) {
+            return PinCost.notApplicable("not_applicable");
+        }
+        List<String> physicalPins = new ArrayList<>();
+        for (String logicalPin : ffControlLogicalPins(sourceCell.getType())) {
+            List<String> mapped = physicalPinsForLogicalPin(sourceCell, logicalPin);
+            if (mapped.isEmpty()) {
+                mapped.add(logicalPin);
+            }
+            physicalPins.addAll(mapped);
+        }
+        return aggregatePinCost("ff_control", uniqueStrings(physicalPins), site, bel, siteInst, true);
+    }
+
+    private static PinCost aggregatePinCost(
+        String scope,
+        List<String> physicalPins,
+        Site site,
+        BEL bel,
+        SiteInst siteInst,
+        boolean ffVariantSensitive
+    ) {
+        if (physicalPins == null || physicalPins.isEmpty()) {
+            return PinCost.notApplicable(scope + "_pin_mapping_not_available");
+        }
+        double total = 0.0;
+        int count = 0;
+        List<Map<String, Object>> evidence = new ArrayList<>();
+        for (String physicalPin : uniqueStrings(physicalPins)) {
+            PinCost item = singlePinCost(scope, physicalPin, site, bel, siteInst, ffVariantSensitive);
+            total += item.cost;
+            count++;
+            evidence.addAll(item.evidence);
+        }
+        if (count == 0) {
+            return PinCost.notApplicable(scope + "_pin_mapping_not_available");
+        }
+        double cost = bounded(total / (double) count);
+        return new PinCost(
+            cost,
+            cost >= 1.0 ? scope + "_pin_unavailable" : scope + "_pin_available",
+            evidence
+        );
+    }
+
+    private static PinCost singlePinCost(
+        String scope,
+        String physicalPin,
+        Site site,
+        BEL bel,
+        SiteInst siteInst,
+        boolean ffVariantSensitive
+    ) {
+        Map<String, Object> evidence = new LinkedHashMap<>();
+        evidence.put("scope", scope);
+        evidence.put("physical_pin", physicalPin == null ? "" : physicalPin);
+        evidence.put("site", site == null ? "" : site.getName());
+        evidence.put("bel", bel == null ? "" : bel.getName());
+        if (site == null || bel == null || physicalPin == null || physicalPin.isEmpty()) {
+            evidence.put("status", "target_pin_unresolved");
+            return new PinCost(1.0, "target_pin_unresolved", List.of(evidence));
+        }
+        BELPin belPin = targetBelPin(site, bel, physicalPin);
+        if (belPin == null) {
+            evidence.put("status", "target_bel_pin_missing");
+            return new PinCost(1.0, "target_bel_pin_missing", List.of(evidence));
+        }
+        String siteWire = safeString(belPin.getSiteWireName());
+        String sitePin = safeString(belPin.getConnectedSitePinName());
+        boolean siteWireFree = siteInst == null || siteWireAvailable(siteInst, siteWire);
+        boolean sitePinFree = siteInst == null || sitePinAvailable(siteInst, sitePin);
+        double variantCost = ffVariantSensitive
+            ? ffSecondaryVariantCost(bel.getName(), siteWire, sitePin)
+            : 0.0;
+        double occupancyCost = 0.0;
+        if (!siteWireFree) {
+            occupancyCost += 0.40;
+        }
+        if (!sitePinFree) {
+            occupancyCost += 0.40;
+        }
+        double missingSitePinCost = sitePin.isEmpty() ? 0.10 : 0.0;
+        double cost = bounded(variantCost + occupancyCost + missingSitePinCost);
+        evidence.put("status", cost >= 1.0 ? "target_pin_blocked" : "target_pin_available");
+        evidence.put("bel_pin", belPin.getName());
+        evidence.put("site_wire", siteWire);
+        evidence.put("connected_site_pin", sitePin);
+        evidence.put("site_wire_free", siteWireFree);
+        evidence.put("site_pin_free", sitePinFree);
+        evidence.put("ff_secondary_variant_cost", roundedScore(variantCost));
+        evidence.put("site_wire_pin_occupancy_cost", roundedScore(occupancyCost));
+        evidence.put("pin_mapping_cost", roundedScore(cost));
+        return new PinCost(cost, String.valueOf(evidence.get("status")), List.of(evidence));
+    }
+
+    private static List<String> outputPhysicalPinCandidates(Cell sourceCell, BEL targetBel) {
+        List<String> pins = new ArrayList<>();
+        if (sourceCell != null) {
+            try {
+                for (Map.Entry<String, Set<String>> entry : sourceCell.getPinMappingsL2P().entrySet()) {
+                    if (pinLooksLikeOutputDriver(entry.getKey())) {
+                        pins.addAll(entry.getValue());
+                    }
+                }
+            } catch (RuntimeException ignored) {
+                // Fall through to physical-to-logical mappings and primitive defaults.
+            }
+            try {
+                for (Map.Entry<String, String> entry : sourceCell.getPinMappingsP2L().entrySet()) {
+                    if (
+                        pinLooksLikeOutputDriver(entry.getKey())
+                            || pinLooksLikeOutputDriver(entry.getValue())
+                    ) {
+                        pins.add(entry.getKey());
+                    }
+                }
+            } catch (RuntimeException ignored) {
+                // Fall through to primitive defaults.
+            }
+        }
+        pins = uniqueStrings(pins);
+        if (!pins.isEmpty()) {
+            return pins;
+        }
+        if (targetBel != null && targetBel.isFF()) {
+            return List.of("Q");
+        }
+        return List.of("O6", "O5", "O");
+    }
+
+    private static List<String> physicalPinsForLogicalPin(Cell sourceCell, String logicalPin) {
+        List<String> pins = new ArrayList<>();
+        if (sourceCell == null || logicalPin == null || logicalPin.isEmpty()) {
+            return pins;
+        }
+        try {
+            Set<String> mapped = sourceCell.getPinMappingsL2P().get(logicalPin);
+            if (mapped != null) {
+                pins.addAll(mapped);
+            }
+        } catch (RuntimeException ignored) {
+            // Fall through to physical-to-logical mappings.
+        }
+        try {
+            for (Map.Entry<String, String> entry : sourceCell.getPinMappingsP2L().entrySet()) {
+                if (logicalPin.equals(entry.getValue())) {
+                    pins.add(entry.getKey());
+                }
+            }
+        } catch (RuntimeException ignored) {
+            // Leave the caller's logical-pin fallback in place.
+        }
+        return uniqueStrings(pins);
+    }
+
+    private static List<String> ffControlLogicalPins(String primitiveType) {
+        List<String> pins = new ArrayList<>();
+        pins.add("C");
+        pins.add("CE");
+        if (primitiveType != null) {
+            switch (primitiveType) {
+                case "FDRE" -> pins.add("R");
+                case "FDSE" -> pins.add("S");
+                case "FDCE" -> pins.add("CLR");
+                case "FDPE" -> pins.add("PRE");
+                default -> {
+                    // Non-FD primitives are handled by the not-applicable path.
+                }
+            }
+        }
+        return uniqueStrings(pins);
+    }
+
+    private static double ffSecondaryVariantCost(String belName, String siteWire, String sitePin) {
+        int variantIndex = Math.max(
+            ffVariantIndex(belName),
+            Math.max(ffVariantIndex(siteWire), ffVariantIndex(sitePin))
+        );
+        if (variantIndex <= 1) {
+            return 0.0;
+        }
+        return bounded(Math.min(0.30, (variantIndex - 1) * 0.08));
+    }
+
+    private static int ffVariantIndex(String value) {
+        if (value == null || value.isEmpty()) {
+            return 1;
+        }
+        String upper = value.toUpperCase(Locale.ROOT);
+        int suffix = trailingInteger(upper);
+        if (suffix <= 1) {
+            return 1;
+        }
+        if (upper.contains("FF") || upper.matches(".*[A-H]Q[0-9]+$")) {
+            return suffix;
+        }
+        return 1;
+    }
+
+    private static int trailingInteger(String value) {
+        if (value == null || value.isEmpty()) {
+            return 0;
+        }
+        int end = value.length();
+        int start = end;
+        while (start > 0 && Character.isDigit(value.charAt(start - 1))) {
+            start--;
+        }
+        if (start == end) {
+            return 0;
+        }
+        try {
+            return Integer.parseInt(value.substring(start, end));
+        } catch (NumberFormatException ignored) {
+            return 0;
+        }
+    }
+
+    private static double doubleFromMap(
+        Map<String, Object> values,
+        String key,
+        double fallback
+    ) {
+        Object value = values == null ? null : values.get(key);
+        return value instanceof Number number ? number.doubleValue() : fallback;
+    }
+
+    private static double roundedScore(double value) {
+        return Math.round(bounded(value) * 1000000.0) / 1000000.0;
+    }
+
+    private static double roundedMetric(double value) {
+        if (!Double.isFinite(value)) {
+            return 0.0;
+        }
+        return Math.round(value * 1000.0) / 1000.0;
     }
 
     private static void addUniquePlacementTarget(
@@ -1250,6 +1742,30 @@ public final class PlacementSearch {
             return 0.0;
         }
         return Math.max(0.0, Math.min(1.0, value));
+    }
+
+    private static String safeString(String value) {
+        return value == null ? "" : value;
+    }
+
+    private static final class PinCost {
+        private final double cost;
+        private final String status;
+        private final List<Map<String, Object>> evidence;
+
+        private PinCost(
+            double cost,
+            String status,
+            List<Map<String, Object>> evidence
+        ) {
+            this.cost = bounded(cost);
+            this.status = safeString(status);
+            this.evidence = evidence == null ? List.of() : evidence;
+        }
+
+        private static PinCost notApplicable(String status) {
+            return new PinCost(0.0, status, List.of());
+        }
     }
 
     private static final class PlacementTargetDistance {
@@ -1296,10 +1812,15 @@ public final class PlacementSearch {
                     continue;
                 }
                 for (String belName : belNames) {
-                    PlacementTarget target = new PlacementTarget(
-                        "replica_0",
-                        candidateSite.getName(),
-                        belName
+                    PlacementTarget target = withBelLocalPlacementQuality(
+                        design,
+                        sourceCell,
+                        new PlacementTarget(
+                            "replica_0",
+                            candidateSite.getName(),
+                            belName
+                        ),
+                        onlyUseEmptySites
                     );
                     if (!target.isUsableFor(design, onlyUseEmptySites)) {
                         continue;
@@ -1309,7 +1830,9 @@ public final class PlacementSearch {
                             candidateSite.getName(),
                             belName,
                             candidateSite.getInstanceX(),
-                            candidateSite.getInstanceY()
+                            candidateSite.getInstanceY(),
+                            target.belLocalPlacementQualityScore,
+                            target.belLocalPlacementQualityEvidence
                         )
                     );
                 }
@@ -1409,10 +1932,15 @@ public final class PlacementSearch {
                     continue;
                 }
                 for (String belName : belNames) {
-                    PlacementTarget target = new PlacementTarget(
-                        "replica_0",
-                        candidateSite.getName(),
-                        belName
+                    PlacementTarget target = withBelLocalPlacementQuality(
+                        design,
+                        sourceCell,
+                        new PlacementTarget(
+                            "replica_0",
+                            candidateSite.getName(),
+                            belName
+                        ),
+                        onlyUseEmptySites
                     );
                     if (!target.isUsableFor(design, onlyUseEmptySites)) {
                         continue;
@@ -1431,7 +1959,9 @@ public final class PlacementSearch {
                             candidateSite.getName(),
                             belName,
                             candidateSite.getInstanceX(),
-                            candidateSite.getInstanceY()
+                            candidateSite.getInstanceY(),
+                            target.belLocalPlacementQualityScore,
+                            target.belLocalPlacementQualityEvidence
                         )
                     );
                 }
@@ -1505,20 +2035,49 @@ public final class PlacementSearch {
         private final String bel;
         private final int x;
         private final int y;
+        private final Double belLocalPlacementQualityScore;
+        private final Map<String, Object> belLocalPlacementQualityEvidence;
 
-        private IndexedPlacementTarget(String site, String bel, int x, int y) {
+        private IndexedPlacementTarget(
+            String site,
+            String bel,
+            int x,
+            int y,
+            Double belLocalPlacementQualityScore,
+            Map<String, Object> belLocalPlacementQualityEvidence
+        ) {
             this.site = site;
             this.bel = bel;
             this.x = x;
             this.y = y;
+            this.belLocalPlacementQualityScore = belLocalPlacementQualityScore;
+            this.belLocalPlacementQualityEvidence =
+                belLocalPlacementQualityEvidence == null
+                    ? Map.of()
+                    : new LinkedHashMap<>(belLocalPlacementQualityEvidence);
         }
 
         private PlacementTarget toPlacementTarget(String replicaId) {
-            return new PlacementTarget(replicaId, site, bel);
+            return new PlacementTarget(
+                replicaId,
+                site,
+                bel,
+                "",
+                "",
+                "",
+                belLocalPlacementQualityScore,
+                belLocalPlacementQualityEvidence
+            );
         }
 
         private String placementKey() {
             return site + "/" + bel;
+        }
+
+        private double belLocalPlacementQualityScore() {
+            return belLocalPlacementQualityScore == null
+                ? 1.0
+                : belLocalPlacementQualityScore;
         }
     }
 
@@ -1540,6 +2099,13 @@ public final class PlacementSearch {
             int distanceCompare = Double.compare(distance, other.distance);
             if (distanceCompare != 0) {
                 return distanceCompare;
+            }
+            int qualityCompare = Double.compare(
+                other.target.belLocalPlacementQualityScore(),
+                target.belLocalPlacementQualityScore()
+            );
+            if (qualityCompare != 0) {
+                return qualityCompare;
             }
             return target.placementKey().compareTo(other.target.placementKey());
         }

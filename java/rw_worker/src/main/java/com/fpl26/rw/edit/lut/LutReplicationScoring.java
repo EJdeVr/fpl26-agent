@@ -26,9 +26,11 @@ import java.util.List;
 import java.util.Map;
 
 import static com.fpl26.rw.edit.PlacementSearch.centroidPoint;
+import static com.fpl26.rw.edit.PlacementSearch.belLocalPlacementQualityScore;
 import static com.fpl26.rw.edit.PlacementSearch.dominantClockRegion;
 import static com.fpl26.rw.edit.PlacementSearch.meanDistance;
 import static com.fpl26.rw.edit.PlacementSearch.placementTargetMaps;
+import static com.fpl26.rw.edit.PlacementSearch.putPlacementQualityEvidence;
 import static com.fpl26.rw.edit.PlacementSearch.sinkBoundingSpan;
 import static com.fpl26.rw.edit.PlacementSearch.targetClockRegion;
 import static com.fpl26.rw.edit.PlacementSearch.totalDistance;
@@ -165,6 +167,7 @@ public final class LutReplicationScoring {
         components.put("moved_sink_fraction", roundedScore(movedSinkFraction));
         components.put("cluster_separability", roundedScore(clusterSeparability));
         components.put("placement_target_quality", roundedScore(placementQuality));
+        components.put("placement_quality_score", roundedScore(placementQuality));
         components.put("total_lut_input_boundary_cost", roundedScore(boundaryCost));
         components.put("raw_total_lut_input_boundary_route_cost",
             roundedMetric(boundarySummary.totalRouteCost));
@@ -193,6 +196,7 @@ public final class LutReplicationScoring {
             components.put("target_clock_region", targetClockRegion(design, targets.get(0)));
         }
         components.put("placement_targets", placementTargetMaps(targets));
+        putPlacementQualityEvidence(components, targets, boundaryCost, null);
         components.put("grouped_sink_proof_count", recovered.groupedSinkProofs.size());
         components.put(
             "threshold_lut_min_critical_sink_distance_reduction",
@@ -412,6 +416,12 @@ public final class LutReplicationScoring {
             DriverSplitTimingEstimate estimate =
                 timingEstimateService.estimateDriverSplit(design, request);
             addRwTimingEstimateMetrics(components, estimate, actionParams);
+            putPlacementQualityEvidence(
+                components,
+                targets,
+                doubleValue(components.get("total_lut_input_boundary_cost")),
+                numberOrNull(components.get("rw_timing_output_after_ps"))
+            );
         } catch (RuntimeException exc) {
             addRwTimingEstimateUnavailable(
                 actionParams,
@@ -891,7 +901,9 @@ public final class LutReplicationScoring {
                 : List.of();
             SitePoint targetPoint = SitePoint.fromTarget(design, targets.get(index));
             double meanDistance = meanDistance(targetPoint, pins, recovered.sinkSiteEvidence);
-            quality += 1.0 - bounded(meanDistance / Math.max(1.0, span));
+            double geometryScore = 1.0 - bounded(meanDistance / Math.max(1.0, span));
+            double belLocalScore = belLocalPlacementQualityScore(targets.get(index));
+            quality += bounded((0.88 * geometryScore) + (0.12 * belLocalScore));
             count++;
         }
         return count == 0 ? 0.0 : bounded(quality / (double) count);

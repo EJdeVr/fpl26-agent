@@ -28,9 +28,11 @@ import java.util.List;
 import java.util.Map;
 
 import static com.fpl26.rw.edit.PlacementSearch.centroidPoint;
+import static com.fpl26.rw.edit.PlacementSearch.belLocalPlacementQualityScore;
 import static com.fpl26.rw.edit.PlacementSearch.dominantClockRegion;
 import static com.fpl26.rw.edit.PlacementSearch.meanDistance;
 import static com.fpl26.rw.edit.PlacementSearch.placementTargetMaps;
+import static com.fpl26.rw.edit.PlacementSearch.putPlacementQualityEvidence;
 import static com.fpl26.rw.edit.PlacementSearch.sinkBoundingSpan;
 import static com.fpl26.rw.edit.PlacementSearch.targetClockRegion;
 import static com.fpl26.rw.edit.PlacementSearch.totalDistance;
@@ -127,6 +129,7 @@ public final class FfReplicationScoring {
         components.put("critical_sink_replica_group_sink_count", criticalSinkReplicaGroupSize);
         components.put("moved_sink_fraction", roundedScore(movedSinkFraction));
         components.put("placement_target_quality", roundedScore(placementQuality));
+        components.put("placement_quality_score", roundedScore(placementQuality));
         components.put("control_sink_safety", roundedScore(controlSafety));
         components.put("source_fanout", sourceNet.getFanOut());
         components.put("logical_sink_count", recovered.logicalPins.size());
@@ -200,6 +203,7 @@ public final class FfReplicationScoring {
             components.put("raw_total_boundary_route_cost",
                 roundedMetric(rawTotalBoundaryCost));
         }
+        putPlacementQualityEvidence(components, targets, averageBoundaryCost, null);
         double marginalRouteReductionPerReplica =
             routeReduction / (double) Math.max(1, targets.size());
         double marginalMovedFractionPerReplica =
@@ -354,6 +358,12 @@ public final class FfReplicationScoring {
             DriverSplitTimingEstimate estimate =
                 timingEstimateService.estimateDriverSplit(design, request);
             addRwTimingEstimateMetrics(components, estimate, actionParams);
+            putPlacementQualityEvidence(
+                components,
+                targets,
+                numericComponent(components, "average_boundary_route_cost_per_replica"),
+                numberOrNull(components.get("rw_timing_output_after_ps"))
+            );
         } catch (RuntimeException exc) {
             addRwTimingEstimateUnavailable(
                 actionParams,
@@ -1667,7 +1677,9 @@ public final class FfReplicationScoring {
         if (targetPoint.hasValue() && replicaCentroid.hasValue()) {
             distanceScore = 1.0 - bounded(replicaCentroid.distanceTo(targetPoint) / Math.max(1.0, span));
         }
-        return bounded((0.65 * regionScore) + (0.35 * distanceScore));
+        double geometryScore = bounded((0.65 * regionScore) + (0.35 * distanceScore));
+        double belLocalScore = belLocalPlacementQualityScore(target);
+        return bounded((0.88 * geometryScore) + (0.12 * belLocalScore));
     }
 
     private static int countControlLogicalSinkPins(Collection<String> logicalPins) {
