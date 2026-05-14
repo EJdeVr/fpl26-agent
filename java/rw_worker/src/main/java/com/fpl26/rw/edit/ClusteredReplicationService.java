@@ -198,6 +198,7 @@ public final class ClusteredReplicationService {
             return error("rapidwright_checkpoint_identity_mismatch", exc.getMessage());
         }
         PlannerDiagnostics plannerDiagnostics = new PlannerDiagnostics();
+        plannerDiagnostics.setActionParams(actionParams);
         try {
             String plan = planClusteredReplicationCandidate(
                 design,
@@ -428,7 +429,8 @@ public final class ClusteredReplicationService {
                 design,
                 sourceNet,
                 sourceCell,
-                recoveredOriginalSinks
+                recoveredOriginalSinks,
+                actionParams
             );
             if (ffPrecondition != null) {
                 return error("unsupported_replication_driver", ffPrecondition);
@@ -640,7 +642,10 @@ public final class ClusteredReplicationService {
             "max_changed_nets",
             "placement_search_radius_tiles",
             "timeout_sec",
-            "timing_estimate_max_candidates"
+            "timing_estimate_max_candidates",
+            "lut_min_moved_sinks_per_replica",
+            "ff_green_fanout_threshold",
+            "ff_model_eligible_min_fanout"
         )) {
             int value = JsonSupport.requiredIntField(actionParamsJson, fieldName);
             if (value <= 0) {
@@ -679,6 +684,68 @@ public final class ClusteredReplicationService {
             throw new IllegalArgumentException(
                 "timing_estimate_geometry_slack_ratio must be non-negative"
             );
+        }
+        double lutMinMovedSinkFraction = JsonSupport.requiredDoubleField(
+            actionParamsJson,
+            "lut_min_moved_sink_fraction"
+        );
+        if (!Double.isFinite(lutMinMovedSinkFraction) || lutMinMovedSinkFraction < 0.0) {
+            throw new IllegalArgumentException(
+                "lut_min_moved_sink_fraction must be non-negative"
+            );
+        }
+        double shortConeMinMarginalBenefit = JsonSupport.requiredDoubleField(
+            actionParamsJson,
+            "short_cone_min_marginal_benefit_per_replica"
+        );
+        if (!Double.isFinite(shortConeMinMarginalBenefit) || shortConeMinMarginalBenefit < 0.0) {
+            throw new IllegalArgumentException(
+                "short_cone_min_marginal_benefit_per_replica must be non-negative"
+            );
+        }
+        int ffGreenFanoutThreshold = JsonSupport.requiredIntField(
+            actionParamsJson,
+            "ff_green_fanout_threshold"
+        );
+        int ffModelEligibleMinFanout = JsonSupport.requiredIntField(
+            actionParamsJson,
+            "ff_model_eligible_min_fanout"
+        );
+        if (ffModelEligibleMinFanout > ffGreenFanoutThreshold) {
+            throw new IllegalArgumentException(
+                "ff_model_eligible_min_fanout must be <= ff_green_fanout_threshold"
+            );
+        }
+        validateRequiredMode(
+            actionParamsJson,
+            "lut_boundary_benefit_gate_mode",
+            List.of("hard", "timing_prune_only", "score_only")
+        );
+        validateRequiredMode(
+            actionParamsJson,
+            "ff_large_fanout_benefit_gate_mode",
+            List.of("hard", "timing_prune_only", "score_only")
+        );
+        validateRequiredMode(
+            actionParamsJson,
+            "short_cone_benefit_gate_mode",
+            List.of("hard", "timing_prune_only", "score_only")
+        );
+        validateRequiredMode(
+            actionParamsJson,
+            "timing_estimate_pruning_mode",
+            List.of("hard", "rank_only", "artifact_only")
+        );
+    }
+
+    private static void validateRequiredMode(
+        String json,
+        String fieldName,
+        List<String> allowedValues
+    ) {
+        String value = JsonSupport.requiredStringField(json, fieldName);
+        if (!allowedValues.contains(value)) {
+            throw new IllegalArgumentException(fieldName + " has unsupported mode");
         }
     }
 
@@ -751,7 +818,18 @@ public final class ClusteredReplicationService {
                 "timing_estimate_use_for_pruning",
                 "timing_estimate_strong_unfavorable_margin_ps",
                 "timing_estimate_max_boundary_to_output_ratio",
-                "timing_estimate_geometry_slack_ratio"
+                "timing_estimate_geometry_slack_ratio",
+                "timing_estimate_pruning_mode"
+            ))
+            + ",\"scoring_threshold_param_fields\":" + stringArrayJson(List.of(
+                "lut_min_moved_sink_fraction",
+                "lut_min_moved_sinks_per_replica",
+                "lut_boundary_benefit_gate_mode",
+                "ff_green_fanout_threshold",
+                "ff_model_eligible_min_fanout",
+                "ff_large_fanout_benefit_gate_mode",
+                "short_cone_benefit_gate_mode",
+                "short_cone_min_marginal_benefit_per_replica"
             ))
             + ",\"candidate_object_pool_count\":" + diagnostics.candidateObjectPoolCount
             + ",\"rejected_counts_by_reason\":" + intMapJson(diagnostics.rejectedCounts)
@@ -2366,6 +2444,7 @@ public final class ClusteredReplicationService {
             diagnostics == null ? Map.of() : diagnostics.rejectedCounts
         );
         summary.put("timing_estimate_params", shortConeTimingParams(actionParams));
+        summary.put("active_scoring_thresholds", activeScoringThresholds(actionParams));
         summary.put("short_cone_active_caps", shortConeActiveCaps(actionParams));
         if (rejectedCount > 0) {
             summary.put(
@@ -2394,7 +2473,54 @@ public final class ClusteredReplicationService {
             "timing_estimate_geometry_slack_ratio",
             actionParams == null ? 0.0 : actionParams.timingEstimateGeometrySlackRatio
         );
+        params.put(
+            "timing_estimate_pruning_mode",
+            actionParams == null ? "hard" : actionParams.timingEstimatePruningMode
+        );
         return params;
+    }
+
+    private static Map<String, Object> activeScoringThresholds(
+        ReplicationActionParams actionParams
+    ) {
+        Map<String, Object> thresholds = new LinkedHashMap<>();
+        thresholds.put(
+            "lut_min_moved_sink_fraction",
+            actionParams == null ? 0.05 : actionParams.lutMinMovedSinkFraction
+        );
+        thresholds.put(
+            "lut_min_moved_sinks_per_replica",
+            actionParams == null ? 2 : actionParams.lutMinMovedSinksPerReplica
+        );
+        thresholds.put(
+            "lut_boundary_benefit_gate_mode",
+            actionParams == null ? "hard" : actionParams.lutBoundaryBenefitGateMode
+        );
+        thresholds.put(
+            "ff_green_fanout_threshold",
+            actionParams == null ? 4 : actionParams.ffGreenFanoutThreshold
+        );
+        thresholds.put(
+            "ff_model_eligible_min_fanout",
+            actionParams == null ? 2 : actionParams.ffModelEligibleMinFanout
+        );
+        thresholds.put(
+            "ff_large_fanout_benefit_gate_mode",
+            actionParams == null ? "hard" : actionParams.ffLargeFanoutBenefitGateMode
+        );
+        thresholds.put(
+            "short_cone_benefit_gate_mode",
+            actionParams == null ? "hard" : actionParams.shortConeBenefitGateMode
+        );
+        thresholds.put(
+            "short_cone_min_marginal_benefit_per_replica",
+            actionParams == null ? 0.01 : actionParams.shortConeMinMarginalBenefitPerReplica
+        );
+        thresholds.put(
+            "timing_estimate_pruning_mode",
+            actionParams == null ? "hard" : actionParams.timingEstimatePruningMode
+        );
+        return thresholds;
     }
 
     private static Map<String, Object> shortConeActiveCaps(ReplicationActionParams actionParams) {
@@ -3849,6 +3975,8 @@ public final class ClusteredReplicationService {
         private int candidateObjectPoolCount = 0;
         private final Map<String, Integer> rejectedCounts = new LinkedHashMap<>();
         private final Map<String, Integer> plannerDecisionCounts = new LinkedHashMap<>();
+        private Map<String, Object> timingEstimateParams = Map.of();
+        private Map<String, Object> activeScoringThresholds = Map.of();
         private final Map<String, Map<String, Object>> candidateSummariesByKey =
             new LinkedHashMap<>();
         private final Set<String> rejectedSummaryKeys = new LinkedHashSet<>();
@@ -3940,6 +4068,11 @@ public final class ClusteredReplicationService {
         private long placementAlternativeSearchNanos = 0L;
         private int controlledFfAssessmentCalls = 0;
         private long controlledFfAssessmentNanos = 0L;
+
+        private void setActionParams(ReplicationActionParams actionParams) {
+            timingEstimateParams = shortConeTimingParams(actionParams);
+            activeScoringThresholds = activeScoringThresholds(actionParams);
+        }
 
         private void recordCandidate(
             CriticalNetEvidenceView evidence,
@@ -4509,6 +4642,8 @@ public final class ClusteredReplicationService {
             summary.put("accepted_plan_candidate_count", acceptedPlanCandidates);
             summary.put("ranked_plan_candidate_count", rankedPlanCandidates);
             summary.put("rejected_counts_by_reason", rejectedCounts);
+            summary.put("timing_estimate_params", timingEstimateParams);
+            summary.put("active_scoring_thresholds", activeScoringThresholds);
             summary.put("planner_decision_counts", plannerDecisionCounts);
             summary.put("runtime_counters", runtimeCounters());
             summary.put(
@@ -4654,6 +4789,8 @@ public final class ClusteredReplicationService {
             summary.put("rejected_by_sink_proof", lutRejectedBySinkProof);
             summary.put("rejected_by_boundary_topology", lutRejectedByBoundaryTopology);
             summary.put("rejected_by_score_diagnosis", lutRejectedByScoreDiagnosis);
+            summary.put("timing_estimate_params", timingEstimateParams);
+            summary.put("active_scoring_thresholds", activeScoringThresholds);
             summary.put("accepted_plan_candidate_count", acceptedPlanCandidates);
             summary.put("ranked_plan_candidate_count", rankedPlanCandidates);
             summary.put("applied", 0);

@@ -2,6 +2,7 @@ package com.fpl26.rw.edit.shortcone;
 
 import com.fpl26.rw.edit.PlacementSearch.SiteCentroid;
 import com.fpl26.rw.edit.PlacementSearch.SitePoint;
+import com.fpl26.rw.edit.ReplicationModels;
 import com.fpl26.rw.edit.ReplicationModels.PlacementTarget;
 import com.fpl26.rw.edit.ReplicationModels.RecoveredSinkSet;
 import com.fpl26.rw.edit.ReplicationModels.ReplicationActionParams;
@@ -123,6 +124,9 @@ public final class ShortConeReplicationScoring {
             : bounded(movedSinkFraction / (double) selectedReplicaCount);
         double outputBenefit = bounded(outputFanoutReduction + outputRouteReduction + criticalSinkBenefit);
         double sourceControlRisk = sourceClass == null || sourceClass.isDataDriver() ? 0.0 : 1.0;
+        double minMarginalBenefitPerReplica = actionParams == null
+            ? SHORT_CONE_MIN_MARGINAL_BENEFIT_PER_REPLICA
+            : Math.max(0.0, actionParams.shortConeMinMarginalBenefitPerReplica);
         boolean boundaryCostUnfavorable = boundaryInputTimingCost >= outputBenefit
             * SHORT_CONE_BOUNDARY_COST_DOMINANCE_MULTIPLIER
             && outputRouteReduction < SHORT_CONE_MIN_ROUTE_REDUCTION_WHEN_BOUNDARY_DOMINATES;
@@ -131,7 +135,7 @@ public final class ShortConeReplicationScoring {
                 * SHORT_CONE_INTERNAL_COST_DOMINANCE_MULTIPLIER
                 && outputBenefit < SHORT_CONE_MIN_OUTPUT_BENEFIT_FOR_INTERNAL_COST;
         boolean cloneCountHasNoMarginalBenefit = selectedReplicaCount > 1
-            && replicaCountMarginalBenefit < SHORT_CONE_MIN_MARGINAL_BENEFIT_PER_REPLICA;
+            && replicaCountMarginalBenefit < minMarginalBenefitPerReplica;
         double score = bounded(
             0.18 * outputFanoutReduction
                 + 0.18 * outputRouteReduction
@@ -239,7 +243,7 @@ public final class ShortConeReplicationScoring {
         components.put("timing_model_evidence_scope", TimingEstimateModels.MODEL_SCOPE);
         components.put("timing_model_evidence_kind", "planner_evidence_only");
         components.put("not_signoff_truth", true);
-        components.put("short_cone_topology_thresholds", shortConeTopologyThresholds());
+        components.put("short_cone_topology_thresholds", shortConeTopologyThresholds(actionParams));
         components.put("short_cone_active_caps", shortConeActiveCaps(actionParams, maxConeCells, maxConeDepth));
         components.put("timing_estimate_params", timingEstimateParams(actionParams));
         components.put("short_cone_timing_estimate_thresholds", timingEstimateParams(actionParams));
@@ -265,6 +269,17 @@ public final class ShortConeReplicationScoring {
             cloneCountHasNoMarginalBenefit
         );
         String rejectionMessage = rejectionMessage(rejectionReason);
+        putPlannerAdmissionEvidence(
+            components,
+            rejectionReason,
+            partition,
+            cone,
+            targets,
+            rootTargets,
+            boundarySummary,
+            sourceClass,
+            expectedPlacementTargetCount
+        );
         components.put("short_cone_rejection_reason", rejectionReason);
         components.put("short_cone_rejection_message", rejectionMessage);
         components.put(
@@ -683,6 +698,99 @@ public final class ShortConeReplicationScoring {
         };
     }
 
+    private static void putPlannerAdmissionEvidence(
+        Map<String, Object> components,
+        String rejectionReason,
+        SinkPartitionPlan partition,
+        ShortConeModel cone,
+        List<PlacementTarget> targets,
+        List<PlacementTarget> rootTargets,
+        BoundarySummary boundarySummary,
+        ShortConeSourceClassEvidence sourceClass,
+        int expectedPlacementTargetCount
+    ) {
+        if (rejectionReason == null || rejectionReason.isEmpty()) {
+            ReplicationModels.putPlannerAdmissionEvidence(
+                components,
+                ReplicationModels.PlannerAdmissionTier.VIVADO_ELIGIBLE,
+                "",
+                List.of(),
+                ""
+            );
+            return;
+        }
+        if (
+            isSoftPlannerRejection(
+                rejectionReason,
+                partition,
+                cone,
+                targets,
+                rootTargets,
+                boundarySummary,
+                sourceClass,
+                expectedPlacementTargetCount
+            )
+        ) {
+            ReplicationModels.putPlannerAdmissionEvidence(
+                components,
+                ReplicationModels.PlannerAdmissionTier.MODEL_ELIGIBLE,
+                "",
+                List.of(rejectionReason),
+                rejectionReason
+            );
+            return;
+        }
+        ReplicationModels.putPlannerAdmissionEvidence(
+            components,
+            ReplicationModels.PlannerAdmissionTier.HARD_REJECT,
+            rejectionReason,
+            List.of(),
+            ""
+        );
+    }
+
+    private static boolean isSoftPlannerRejection(
+        String rejectionReason,
+        SinkPartitionPlan partition,
+        ShortConeModel cone,
+        List<PlacementTarget> targets,
+        List<PlacementTarget> rootTargets,
+        BoundarySummary boundarySummary,
+        ShortConeSourceClassEvidence sourceClass,
+        int expectedPlacementTargetCount
+    ) {
+        if (
+            !"short_cone_boundary_cost_unfavorable".equals(rejectionReason)
+                && !"short_cone_internal_cost_dominates_output_savings".equals(rejectionReason)
+                && !"short_cone_clone_count_no_marginal_benefit".equals(rejectionReason)
+        ) {
+            return false;
+        }
+        if (sourceClass == null || !sourceClass.isDataDriver()) {
+            return false;
+        }
+        if (cone == null || cone.evidenceError != null || cone.cellCount() <= 0) {
+            return false;
+        }
+        if (partition == null || partition.replicaGroupPins.isEmpty()) {
+            return false;
+        }
+        if (
+            targets == null
+                || targets.size() != expectedPlacementTargetCount
+                || rootTargets.size() != partition.replicaGroupPinSets.size()
+        ) {
+            return false;
+        }
+        return boundarySummary.unresolvedInputCount <= 0
+            && boundarySummary.fixedInputCount <= 0
+            && boundarySummary.hardUnextendableInputCount <= 0
+            && boundarySummary.controlLikeInputCount <= 0
+            && boundarySummary.broadControlInputCount <= 0
+            && boundarySummary.siteLocalOrUnroutedInputCount <= 0
+            && boundarySummary.unsafeRepairInputCount <= 0;
+    }
+
     private static void addShortConeTimingAliases(Map<String, Object> components) {
         if (components == null) {
             return;
@@ -765,7 +873,9 @@ public final class ShortConeReplicationScoring {
         return admission;
     }
 
-    private static Map<String, Object> shortConeTopologyThresholds() {
+    private static Map<String, Object> shortConeTopologyThresholds(
+        ReplicationActionParams actionParams
+    ) {
         Map<String, Object> thresholds = new LinkedHashMap<>();
         thresholds.put(
             "short_cone_boundary_cost_dominance_multiplier",
@@ -785,7 +895,13 @@ public final class ShortConeReplicationScoring {
         );
         thresholds.put(
             "short_cone_min_marginal_benefit_per_replica",
-            SHORT_CONE_MIN_MARGINAL_BENEFIT_PER_REPLICA
+            actionParams == null
+                ? SHORT_CONE_MIN_MARGINAL_BENEFIT_PER_REPLICA
+                : actionParams.shortConeMinMarginalBenefitPerReplica
+        );
+        thresholds.put(
+            "short_cone_benefit_gate_mode",
+            actionParams == null ? "hard" : actionParams.shortConeBenefitGateMode
         );
         return thresholds;
     }
@@ -827,6 +943,10 @@ public final class ShortConeReplicationScoring {
         params.put(
             "timing_estimate_geometry_slack_ratio",
             actionParams == null ? 0.0 : actionParams.timingEstimateGeometrySlackRatio
+        );
+        params.put(
+            "timing_estimate_pruning_mode",
+            actionParams == null ? "hard" : actionParams.timingEstimatePruningMode
         );
         return params;
     }

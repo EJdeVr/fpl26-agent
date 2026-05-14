@@ -2,6 +2,7 @@ package com.fpl26.rw.edit.ff;
 
 import com.fpl26.rw.edit.PlacementSearch.SiteCentroid;
 import com.fpl26.rw.edit.PlacementSearch.SitePoint;
+import com.fpl26.rw.edit.ReplicationModels;
 import com.fpl26.rw.edit.ReplicationModels.PlacementTarget;
 import com.fpl26.rw.edit.ReplicationModels.RecoveredSinkSet;
 import com.fpl26.rw.edit.ReplicationModels.ReplicationActionParams;
@@ -129,6 +130,9 @@ public final class FfReplicationScoring {
         components.put("source_fanout", sourceNet.getFanOut());
         components.put("logical_sink_count", recovered.logicalPins.size());
         components.put("selected_replica_count", targets.size());
+        components.put("threshold_ff_green_fanout_threshold", actionParams.ffGreenFanoutThreshold);
+        components.put("threshold_ff_model_eligible_min_fanout", actionParams.ffModelEligibleMinFanout);
+        components.put("ff_large_fanout_benefit_gate_mode", actionParams.ffLargeFanoutBenefitGateMode);
         if (recovered.logicalPins.size() > actionParams.maxCandidateSinks) {
             components.put("large_fanout_mode", "bounded_full_partition_proof");
             components.put("large_fanout_full_sink_count", recovered.logicalPins.size());
@@ -219,6 +223,13 @@ public final class FfReplicationScoring {
         components.put("boundary_dominance_over_q_savings", roundedScore(boundaryDominance));
         components.put("tiny_replica_group_penalty", roundedScore(tinyReplicaPenalty));
         components.put("full_topology_score", roundedScore(score));
+        ReplicationModels.putPlannerAdmissionEvidence(
+            components,
+            ReplicationModels.PlannerAdmissionTier.VIVADO_ELIGIBLE,
+            "",
+            List.of(),
+            ""
+        );
         return new FfCandidateScore(roundedScore(score), components);
     }
 
@@ -510,6 +521,10 @@ public final class FfReplicationScoring {
             components.put("pre_apply_admission_status", "rejected");
             components.put("physical_benefit_rejection_reason",
                 "critical_sink_not_moved_for_large_fanout");
+            markModelEligiblePhysicalReject(
+                components,
+                "critical_sink_not_moved_for_large_fanout"
+            );
             return "critical_sink_not_moved_for_large_fanout";
         }
         if (
@@ -524,6 +539,7 @@ public final class FfReplicationScoring {
             components.put("pre_apply_admission_status", "rejected");
             components.put("physical_benefit_rejection_reason",
                 "critical_sink_replica_not_closer");
+            markModelEligiblePhysicalReject(components, "critical_sink_replica_not_closer");
             return "critical_sink_replica_not_closer";
         }
         if (replicaCount > 1.0 && marginalRouteReduction < averageBoundaryCost / replicaCount) {
@@ -535,6 +551,7 @@ public final class FfReplicationScoring {
             components.put("pre_apply_admission_status", "rejected");
             components.put("physical_benefit_rejection_reason",
                 "clone_count_overhead_too_high");
+            markModelEligiblePhysicalReject(components, "clone_count_overhead_too_high");
             return "clone_count_overhead_too_high";
         }
         if (routeReduction < averageBoundaryCost * movedFraction) {
@@ -546,6 +563,10 @@ public final class FfReplicationScoring {
             components.put("pre_apply_admission_status", "rejected");
             components.put("physical_benefit_rejection_reason",
                 "large_fanout_boundary_cost_dominates_q_savings");
+            markModelEligiblePhysicalReject(
+                components,
+                "large_fanout_boundary_cost_dominates_q_savings"
+            );
             return "large_fanout_boundary_cost_dominates_q_savings";
         }
         if (
@@ -562,9 +583,26 @@ public final class FfReplicationScoring {
             components.put("pre_apply_admission_status", "rejected");
             components.put("physical_benefit_rejection_reason",
                 "large_fanout_boundary_cost_dominates_q_savings");
+            markModelEligiblePhysicalReject(
+                components,
+                "large_fanout_boundary_cost_dominates_q_savings"
+            );
             return "large_fanout_boundary_cost_dominates_q_savings";
         }
         return null;
+    }
+
+    private static void markModelEligiblePhysicalReject(
+        Map<String, Object> components,
+        String reason
+    ) {
+        ReplicationModels.putPlannerAdmissionEvidence(
+            components,
+            ReplicationModels.PlannerAdmissionTier.MODEL_ELIGIBLE,
+            "",
+            List.of(reason),
+            reason
+        );
     }
 
     public static String controlledFfPhysicalBenefitRejectionMessage(
@@ -865,6 +903,7 @@ public final class FfReplicationScoring {
             "timing_estimate_geometry_slack_ratio",
             actionParams.timingEstimateGeometrySlackRatio
         );
+        thresholds.put("timing_estimate_pruning_mode", actionParams.timingEstimatePruningMode);
         return thresholds;
     }
 

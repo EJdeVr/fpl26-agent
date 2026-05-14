@@ -2,6 +2,7 @@ package com.fpl26.rw.edit.lut;
 
 import com.fpl26.rw.edit.PlacementSearch.SiteCentroid;
 import com.fpl26.rw.edit.PlacementSearch.SitePoint;
+import com.fpl26.rw.edit.ReplicationModels;
 import com.fpl26.rw.edit.ReplicationModels.PlacementTarget;
 import com.fpl26.rw.edit.ReplicationModels.RecoveredSinkSet;
 import com.fpl26.rw.edit.ReplicationModels.ReplicationActionParams;
@@ -103,14 +104,24 @@ public final class LutReplicationScoring {
             (boundarySummary.controlLikeInputCount + boundarySummary.unsafeRepairInputCount)
                 / (double) Math.max(1, boundarySummary.boundaryInputEvidenceCount)
         );
+        double minMovedSinkFraction = actionParams == null
+            ? MIN_MOVED_SINK_FRACTION
+            : Math.max(0.0, actionParams.lutMinMovedSinkFraction);
+        int minMovedSinksPerReplica = actionParams == null
+            ? MIN_MOVED_SINKS_PER_REPLICA
+            : Math.max(1, actionParams.lutMinMovedSinksPerReplica);
         double replicaOverhead = bounded(
             targets.size() / (double) Math.max(1, actionParams.maxSinkGroups)
         );
         double smallMovedGroupPenalty = bounded(
             targets.isEmpty()
                 ? 1.0
-                : Math.max(0.0, targets.size() * 2.0 - partition.replicaGroupPins.size())
-                    / (double) Math.max(1, targets.size() * 2)
+                : Math.max(
+                    0.0,
+                    targets.size() * (double) minMovedSinksPerReplica
+                        - partition.replicaGroupPins.size()
+                )
+                    / (double) Math.max(1, targets.size() * minMovedSinksPerReplica)
         );
         double outputFanoutReduction = bounded(
             partition.replicaGroupPins.size()
@@ -202,11 +213,15 @@ public final class LutReplicationScoring {
         );
         components.put(
             "threshold_lut_min_moved_sink_fraction",
-            roundedMetric(MIN_MOVED_SINK_FRACTION)
+            roundedMetric(minMovedSinkFraction)
         );
         components.put(
             "threshold_lut_min_moved_sinks_per_replica",
-            MIN_MOVED_SINKS_PER_REPLICA
+            minMovedSinksPerReplica
+        );
+        components.put(
+            "lut_boundary_benefit_gate_mode",
+            actionParams == null ? "hard" : actionParams.lutBoundaryBenefitGateMode
         );
         components.put(
             "threshold_lut_max_control_like_input_risk",
@@ -242,9 +257,12 @@ public final class LutReplicationScoring {
             movedSinkFraction,
             boundaryCost,
             controlRisk,
-            replicaOverhead
+            replicaOverhead,
+            minMovedSinkFraction,
+            minMovedSinksPerReplica
         );
         String rejectionMessage = rejectionMessage(rejectionReason);
+        putPlannerAdmissionEvidence(components, rejectionReason);
         components.put(
             "lut_planner_decision",
             rejectionReason.isEmpty() ? "ranked_lut_clone_candidate" : rejectionReason
@@ -503,7 +521,9 @@ public final class LutReplicationScoring {
         double movedSinkFraction,
         double boundaryCost,
         double controlRisk,
-        double replicaOverhead
+        double replicaOverhead,
+        double minMovedSinkFraction,
+        int minMovedSinksPerReplica
     ) {
         if (partition.replicaGroupPins.isEmpty()) {
             return "lut_candidate_no_moved_sinks";
@@ -540,8 +560,8 @@ public final class LutReplicationScoring {
         int movedSinkCount = partition.replicaGroupPins.size();
         int replicaCount = Math.max(1, targets.size());
         if (
-            movedSinkFraction < MIN_MOVED_SINK_FRACTION
-                || movedSinkCount < replicaCount * MIN_MOVED_SINKS_PER_REPLICA
+            movedSinkFraction < minMovedSinkFraction
+                || movedSinkCount < replicaCount * minMovedSinksPerReplica
         ) {
             return "selected_moved_group_too_small_to_matter";
         }
@@ -552,6 +572,50 @@ public final class LutReplicationScoring {
             return "clone_count_overhead_too_high";
         }
         return "";
+    }
+
+    private static void putPlannerAdmissionEvidence(
+        Map<String, Object> components,
+        String rejectionReason
+    ) {
+        if (rejectionReason == null || rejectionReason.isEmpty()) {
+            ReplicationModels.putPlannerAdmissionEvidence(
+                components,
+                ReplicationModels.PlannerAdmissionTier.VIVADO_ELIGIBLE,
+                "",
+                List.of(),
+                ""
+            );
+            return;
+        }
+        if (isSoftPlannerRejection(rejectionReason)) {
+            ReplicationModels.putPlannerAdmissionEvidence(
+                components,
+                ReplicationModels.PlannerAdmissionTier.MODEL_ELIGIBLE,
+                "",
+                List.of(rejectionReason),
+                rejectionReason
+            );
+            return;
+        }
+        ReplicationModels.putPlannerAdmissionEvidence(
+            components,
+            ReplicationModels.PlannerAdmissionTier.HARD_REJECT,
+            rejectionReason,
+            List.of(),
+            ""
+        );
+    }
+
+    private static boolean isSoftPlannerRejection(String rejectionReason) {
+        return switch (rejectionReason) {
+            case "critical_sink_not_moved",
+                "replica_not_closer_to_critical_sink",
+                "input_boundary_cost_dominates_output_savings",
+                "selected_moved_group_too_small_to_matter",
+                "clone_count_overhead_too_high" -> true;
+            default -> false;
+        };
     }
 
     private static String rejectionMessage(String rejectionReason) {
@@ -706,6 +770,7 @@ public final class LutReplicationScoring {
             "timing_estimate_geometry_slack_ratio",
             actionParams.timingEstimateGeometrySlackRatio
         );
+        thresholds.put("timing_estimate_pruning_mode", actionParams.timingEstimatePruningMode);
         return thresholds;
     }
 

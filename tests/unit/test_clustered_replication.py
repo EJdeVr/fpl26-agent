@@ -76,7 +76,18 @@ class ClusteredReplicationPlanningTests(unittest.TestCase):
         self.assertTrue(small.timing_estimate_use_for_ranking)
         self.assertFalse(small.timing_estimate_use_for_pruning)
         self.assertEqual(small.timing_estimate_geometry_slack_ratio, 0.10)
+        self.assertEqual(small.lut_min_moved_sink_fraction, 0.05)
+        self.assertEqual(small.lut_min_moved_sinks_per_replica, 2)
+        self.assertEqual(small.lut_boundary_benefit_gate_mode, "hard")
+        self.assertEqual(small.ff_green_fanout_threshold, 4)
+        self.assertEqual(small.ff_model_eligible_min_fanout, 2)
+        self.assertEqual(small.ff_large_fanout_benefit_gate_mode, "hard")
+        self.assertEqual(small.short_cone_benefit_gate_mode, "hard")
+        self.assertEqual(small.short_cone_min_marginal_benefit_per_replica, 0.01)
+        self.assertEqual(small.timing_estimate_pruning_mode, "hard")
         self.assertIn("timing_estimate_enabled", small.to_action_params())
+        self.assertIn("lut_min_moved_sink_fraction", small.to_action_params())
+        self.assertIn("timing_estimate_pruning_mode", small.to_action_params())
         self.assertIn("timing_estimate_enabled", small.selected_planner_caps())
         self.assertLessEqual(small.max_replicas, medium.max_replicas)
         self.assertLessEqual(small.max_sink_groups, medium.max_sink_groups)
@@ -138,6 +149,20 @@ class ClusteredReplicationPlanningTests(unittest.TestCase):
             normalize_clustered_replication_params(
                 action_id=ActionId.REPLICATE_CLUSTERED_SMALL.value,
                 params={**_base_params(), "max_replicas": 0},
+            )
+        with self.assertRaisesRegex(ValueError, "unsupported_replication_param"):
+            normalize_clustered_replication_params(
+                action_id=ActionId.REPLICATE_CLUSTERED_SMALL.value,
+                params={**_base_params(), "lut_boundary_benefit_gate_mode": "surprise"},
+            )
+        with self.assertRaisesRegex(ValueError, "invalid_replication_limit"):
+            normalize_clustered_replication_params(
+                action_id=ActionId.REPLICATE_CLUSTERED_SMALL.value,
+                params={
+                    **_base_params(),
+                    "ff_model_eligible_min_fanout": 5,
+                    "ff_green_fanout_threshold": 4,
+                },
             )
 
     def test_plan_request_requires_source_identity_and_fresh_paths(self) -> None:
@@ -1127,6 +1152,15 @@ def _base_params() -> dict:
         "timing_estimate_strong_unfavorable_margin_ps": 150.0,
         "timing_estimate_max_boundary_to_output_ratio": 1.5,
         "timing_estimate_geometry_slack_ratio": 0.10,
+        "lut_min_moved_sink_fraction": 0.05,
+        "lut_min_moved_sinks_per_replica": 2,
+        "lut_boundary_benefit_gate_mode": "hard",
+        "ff_green_fanout_threshold": 4,
+        "ff_model_eligible_min_fanout": 2,
+        "ff_large_fanout_benefit_gate_mode": "hard",
+        "short_cone_benefit_gate_mode": "hard",
+        "short_cone_min_marginal_benefit_per_replica": 0.01,
+        "timing_estimate_pruning_mode": "hard",
     }
 
 

@@ -2602,10 +2602,7 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         ).read_text(encoding="utf-8")
 
         apply_source = function_body(cluster_source, "public String apply")
-        precondition_source = function_body(
-            ff_source,
-            "public static String ffDriverFanoutPlanPreconditionError",
-        )
+        precondition_source = ff_source
         route_repair_source = function_body(
             route_repair_file_source,
             "public static RwRouteRepairEvidence repairUnroutedPinsWithRwRoute",
@@ -2629,7 +2626,7 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("PartialRouter.routeDesignPartialTimingDriven", route_repair_source)
         self.assertIn("PartialRouter.routeDesignPartialNonTimingDriven", route_repair_source)
         self.assertIn("RwRouteRepairMode.TIMING_DRIVEN", route_repair_file_source)
-        self.assertIn("MIN_FF_DRIVER_FANOUT_FOR_REPLICATION", precondition_source)
+        self.assertIn("ffGreenFanoutThreshold", ff_source)
         self.assertIn("unsupportedReplicationPrimitiveReason(plan, sourceCell)", apply_source)
         self.assertIn("unsafeReplicationSourceNet(sourceNet)", apply_source)
         self.assertIn("siteEvidenceError", precondition_source)
@@ -2763,14 +2760,52 @@ class WorkerFeatureSourceTests(unittest.TestCase):
             "timing_estimate_strong_unfavorable_margin_ps",
             "timing_estimate_max_boundary_to_output_ratio",
             "timing_estimate_geometry_slack_ratio",
+            "timing_estimate_pruning_mode",
+            "lut_min_moved_sink_fraction",
+            "lut_min_moved_sinks_per_replica",
+            "lut_boundary_benefit_gate_mode",
+            "ff_green_fanout_threshold",
+            "ff_model_eligible_min_fanout",
+            "ff_large_fanout_benefit_gate_mode",
+            "short_cone_benefit_gate_mode",
+            "short_cone_min_marginal_benefit_per_replica",
         ):
             self.assertIn(field, model_source)
             self.assertIn(field, validate_source)
 
         self.assertIn("timingEstimateEnabled", model_source)
+        self.assertIn("lutMinMovedSinkFraction", model_source)
+        self.assertIn("ffGreenFanoutThreshold", model_source)
+        self.assertIn("shortConeMinMarginalBenefitPerReplica", model_source)
         self.assertIn("JsonSupport.requiredDoubleField", model_source)
         self.assertIn("Double.isFinite", validate_source)
         self.assertIn("timing_estimate_param_fields", edit_source)
+        self.assertIn("scoring_threshold_param_fields", edit_source)
+
+    def test_java_candidate_score_components_include_admission_tier_fields(self) -> None:
+        model_source = java_source("edit", "ReplicationModels.java")
+        lut_scoring_source = java_source("edit", "lut", "LutReplicationScoring.java")
+        ff_scoring_source = java_source("edit", "ff", "FfReplicationScoring.java")
+        short_cone_scoring_source = java_source(
+            "edit",
+            "shortcone",
+            "ShortConeReplicationScoring.java",
+        )
+
+        for field in (
+            '"planner_admission_tier"',
+            '"hard_rejection_reason"',
+            '"soft_scoring_flags"',
+            '"model_eligible_reason"',
+        ):
+            self.assertIn(field, model_source)
+        self.assertIn("PlannerAdmissionTier.HARD_REJECT", model_source)
+        self.assertIn("PlannerAdmissionTier.MODEL_ELIGIBLE", lut_scoring_source)
+        self.assertIn("PlannerAdmissionTier.VIVADO_ELIGIBLE", lut_scoring_source)
+        self.assertIn("PlannerAdmissionTier.MODEL_ELIGIBLE", ff_scoring_source)
+        self.assertIn("PlannerAdmissionTier.VIVADO_ELIGIBLE", ff_scoring_source)
+        self.assertIn("PlannerAdmissionTier.MODEL_ELIGIBLE", short_cone_scoring_source)
+        self.assertIn("PlannerAdmissionTier.VIVADO_ELIGIBLE", short_cone_scoring_source)
 
     def test_java_replication_recovery_verifies_reloaded_checkpoint_identity(self) -> None:
         edit_source = java_worker_sources()

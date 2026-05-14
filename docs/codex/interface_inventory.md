@@ -128,6 +128,7 @@ A boundary is not “done” when code compiles. It is done when all mirrors agr
 - all benchmark-specific exceptions live in `public_benchmarks.yaml`
 - action presets, estimated risk, and estimated runtime metadata live in `action_presets.yaml`
 - active threshold values must be logged into the run record
+- P6 clustered replication action params now include config-governed FF/LUT/short-cone benefit thresholds plus shared admission-tier vocabulary fields. Defaults preserve the existing hard behavior until a later scoring seam changes gate modes.
 
 ### P1 seam 1 concrete default keys
 - `schema_version`

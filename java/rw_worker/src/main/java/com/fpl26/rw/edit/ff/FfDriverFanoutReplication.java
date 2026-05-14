@@ -235,7 +235,8 @@ public final class FfDriverFanoutReplication {
             design,
             sourceNet,
             sourceCell,
-            recovered
+            recovered,
+            actionParams
         );
         if (ffPrecondition != null) {
             diagnostics.reject(
@@ -614,20 +615,39 @@ public final class FfDriverFanoutReplication {
         Cell sourceCell,
         RecoveredSinkSet recoveredOriginalSinks
     ) {
+        return ffDriverFanoutPlanPreconditionError(
+            design,
+            sourceNet,
+            sourceCell,
+            recoveredOriginalSinks,
+            null
+        );
+    }
+
+    public static String ffDriverFanoutPlanPreconditionError(
+        Design design,
+        Net sourceNet,
+        Cell sourceCell,
+        RecoveredSinkSet recoveredOriginalSinks,
+        ReplicationActionParams actionParams
+    ) {
         int logicalFanout = recoveredOriginalSinks.logicalPins.size();
         int physicalFanout = sourceNet.getFanOut();
         int sinkPinFanout = sourceNet.getSinkPins() == null ? 0 : sourceNet.getSinkPins().size();
         int observedFanout = Math.max(physicalFanout, sinkPinFanout);
+        int minFanout = actionParams == null
+            ? MIN_FF_DRIVER_FANOUT_FOR_REPLICATION
+            : Math.max(1, actionParams.ffGreenFanoutThreshold);
         if (
-            logicalFanout < MIN_FF_DRIVER_FANOUT_FOR_REPLICATION
-                || observedFanout < MIN_FF_DRIVER_FANOUT_FOR_REPLICATION
+            logicalFanout < minFanout
+                || observedFanout < minFanout
         ) {
             return "FF-driver fanout below replication threshold: logical_sinks="
                 + logicalFanout
                 + " physical_fanout="
                 + observedFanout
                 + " min="
-                + MIN_FF_DRIVER_FANOUT_FOR_REPLICATION;
+                + minFanout;
         }
         String siteEvidenceError = recoveredOriginalSinks.siteEvidenceError();
         if (siteEvidenceError != null) {

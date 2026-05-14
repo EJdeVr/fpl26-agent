@@ -49,6 +49,22 @@ CLUSTER_POLICY_TIMING_REGION_BALANCED = "timing_region_balanced_v1"
 SUPPORTED_CLUSTER_POLICIES = {CLUSTER_POLICY_TIMING_REGION_BALANCED}
 REPAIR_MODE_TARGETED_NETS_DELAY = "targeted_nets_delay"
 SUPPORTED_REPAIR_MODES = {REPAIR_MODE_TARGETED_NETS_DELAY}
+BENEFIT_GATE_MODE_HARD = "hard"
+BENEFIT_GATE_MODE_TIMING_PRUNE_ONLY = "timing_prune_only"
+BENEFIT_GATE_MODE_SCORE_ONLY = "score_only"
+SUPPORTED_BENEFIT_GATE_MODES = {
+    BENEFIT_GATE_MODE_HARD,
+    BENEFIT_GATE_MODE_TIMING_PRUNE_ONLY,
+    BENEFIT_GATE_MODE_SCORE_ONLY,
+}
+TIMING_ESTIMATE_PRUNING_MODE_HARD = "hard"
+TIMING_ESTIMATE_PRUNING_MODE_RANK_ONLY = "rank_only"
+TIMING_ESTIMATE_PRUNING_MODE_ARTIFACT_ONLY = "artifact_only"
+SUPPORTED_TIMING_ESTIMATE_PRUNING_MODES = {
+    TIMING_ESTIMATE_PRUNING_MODE_HARD,
+    TIMING_ESTIMATE_PRUNING_MODE_RANK_ONLY,
+    TIMING_ESTIMATE_PRUNING_MODE_ARTIFACT_ONLY,
+}
 
 UNSUPPORTED_REPLICATION_ACTION = "unsupported_replication_action"
 UNSUPPORTED_REPLICATION_PARAM = "unsupported_replication_param"
@@ -173,6 +189,17 @@ _TIMING_ESTIMATE_FIELDS = (
     "timing_estimate_max_boundary_to_output_ratio",
     "timing_estimate_geometry_slack_ratio",
 )
+_SCORING_THRESHOLD_FIELDS = (
+    "lut_min_moved_sink_fraction",
+    "lut_min_moved_sinks_per_replica",
+    "lut_boundary_benefit_gate_mode",
+    "ff_green_fanout_threshold",
+    "ff_model_eligible_min_fanout",
+    "ff_large_fanout_benefit_gate_mode",
+    "short_cone_benefit_gate_mode",
+    "short_cone_min_marginal_benefit_per_replica",
+    "timing_estimate_pruning_mode",
+)
 
 
 @dataclass(frozen=True)
@@ -199,6 +226,15 @@ class ClusteredReplicationNormalizedParams:
     timing_estimate_strong_unfavorable_margin_ps: float
     timing_estimate_max_boundary_to_output_ratio: float
     timing_estimate_geometry_slack_ratio: float
+    lut_min_moved_sink_fraction: float
+    lut_min_moved_sinks_per_replica: int
+    lut_boundary_benefit_gate_mode: str
+    ff_green_fanout_threshold: int
+    ff_model_eligible_min_fanout: int
+    ff_large_fanout_benefit_gate_mode: str
+    short_cone_benefit_gate_mode: str
+    short_cone_min_marginal_benefit_per_replica: float
+    timing_estimate_pruning_mode: str
     action_id: str
     requested_caps: Mapping[str, int]
 
@@ -247,6 +283,19 @@ class ClusteredReplicationNormalizedParams:
             "timing_estimate_geometry_slack_ratio": (
                 self.timing_estimate_geometry_slack_ratio
             ),
+            "lut_min_moved_sink_fraction": self.lut_min_moved_sink_fraction,
+            "lut_min_moved_sinks_per_replica": self.lut_min_moved_sinks_per_replica,
+            "lut_boundary_benefit_gate_mode": self.lut_boundary_benefit_gate_mode,
+            "ff_green_fanout_threshold": self.ff_green_fanout_threshold,
+            "ff_model_eligible_min_fanout": self.ff_model_eligible_min_fanout,
+            "ff_large_fanout_benefit_gate_mode": (
+                self.ff_large_fanout_benefit_gate_mode
+            ),
+            "short_cone_benefit_gate_mode": self.short_cone_benefit_gate_mode,
+            "short_cone_min_marginal_benefit_per_replica": (
+                self.short_cone_min_marginal_benefit_per_replica
+            ),
+            "timing_estimate_pruning_mode": self.timing_estimate_pruning_mode,
         }
 
     def cap_reason_tags(self) -> tuple[str, ...]:
@@ -461,6 +510,7 @@ def normalize_clustered_replication_params(
         "repair_mode",
         "timeout_sec",
         *_TIMING_ESTIMATE_FIELDS,
+        *_SCORING_THRESHOLD_FIELDS,
     }
     if set(params) - allowed_fields:
         raise ValueError(UNSUPPORTED_REPLICATION_PARAM)
@@ -523,6 +573,48 @@ def normalize_clustered_replication_params(
         params.get("timing_estimate_geometry_slack_ratio"),
         INVALID_REPLICATION_LIMIT,
     )
+    lut_min_moved_sink_fraction = _finite_nonnegative_number(
+        params.get("lut_min_moved_sink_fraction"),
+        INVALID_REPLICATION_LIMIT,
+    )
+    lut_min_moved_sinks_per_replica = _positive_int(
+        params.get("lut_min_moved_sinks_per_replica"),
+        INVALID_REPLICATION_LIMIT,
+    )
+    lut_boundary_benefit_gate_mode = _required_choice(
+        params.get("lut_boundary_benefit_gate_mode"),
+        SUPPORTED_BENEFIT_GATE_MODES,
+        UNSUPPORTED_REPLICATION_PARAM,
+    )
+    ff_green_fanout_threshold = _positive_int(
+        params.get("ff_green_fanout_threshold"),
+        INVALID_REPLICATION_LIMIT,
+    )
+    ff_model_eligible_min_fanout = _positive_int(
+        params.get("ff_model_eligible_min_fanout"),
+        INVALID_REPLICATION_LIMIT,
+    )
+    if ff_model_eligible_min_fanout > ff_green_fanout_threshold:
+        raise ValueError(INVALID_REPLICATION_LIMIT)
+    ff_large_fanout_benefit_gate_mode = _required_choice(
+        params.get("ff_large_fanout_benefit_gate_mode"),
+        SUPPORTED_BENEFIT_GATE_MODES,
+        UNSUPPORTED_REPLICATION_PARAM,
+    )
+    short_cone_benefit_gate_mode = _required_choice(
+        params.get("short_cone_benefit_gate_mode"),
+        SUPPORTED_BENEFIT_GATE_MODES,
+        UNSUPPORTED_REPLICATION_PARAM,
+    )
+    short_cone_min_marginal_benefit_per_replica = _finite_nonnegative_number(
+        params.get("short_cone_min_marginal_benefit_per_replica"),
+        INVALID_REPLICATION_LIMIT,
+    )
+    timing_estimate_pruning_mode = _required_choice(
+        params.get("timing_estimate_pruning_mode"),
+        SUPPORTED_TIMING_ESTIMATE_PRUNING_MODES,
+        UNSUPPORTED_REPLICATION_PARAM,
+    )
     return ClusteredReplicationNormalizedParams(
         allowed_replication_types=allowed_types,
         cluster_policy=cluster_policy,
@@ -534,6 +626,15 @@ def normalize_clustered_replication_params(
         timing_estimate_strong_unfavorable_margin_ps=timing_estimate_strong_unfavorable_margin_ps,
         timing_estimate_max_boundary_to_output_ratio=timing_estimate_max_boundary_to_output_ratio,
         timing_estimate_geometry_slack_ratio=timing_estimate_geometry_slack_ratio,
+        lut_min_moved_sink_fraction=lut_min_moved_sink_fraction,
+        lut_min_moved_sinks_per_replica=lut_min_moved_sinks_per_replica,
+        lut_boundary_benefit_gate_mode=lut_boundary_benefit_gate_mode,
+        ff_green_fanout_threshold=ff_green_fanout_threshold,
+        ff_model_eligible_min_fanout=ff_model_eligible_min_fanout,
+        ff_large_fanout_benefit_gate_mode=ff_large_fanout_benefit_gate_mode,
+        short_cone_benefit_gate_mode=short_cone_benefit_gate_mode,
+        short_cone_min_marginal_benefit_per_replica=short_cone_min_marginal_benefit_per_replica,
+        timing_estimate_pruning_mode=timing_estimate_pruning_mode,
         action_id=action_id,
         requested_caps=requested_caps,
         **normalized_caps,
@@ -1422,6 +1523,12 @@ def _positive_int(value: Any, reason_code: str) -> int:
 
 def _required_bool(value: Any, reason_code: str) -> bool:
     if not isinstance(value, bool):
+        raise ValueError(reason_code)
+    return value
+
+
+def _required_choice(value: Any, choices: set[str], reason_code: str) -> str:
+    if not isinstance(value, str) or value not in choices:
         raise ValueError(reason_code)
     return value
 

@@ -47,6 +47,15 @@ _CLUSTERED_REPLICATION_ACTION_PARAM_FIELDS = (
     "timing_estimate_strong_unfavorable_margin_ps",
     "timing_estimate_max_boundary_to_output_ratio",
     "timing_estimate_geometry_slack_ratio",
+    "lut_min_moved_sink_fraction",
+    "lut_min_moved_sinks_per_replica",
+    "lut_boundary_benefit_gate_mode",
+    "ff_green_fanout_threshold",
+    "ff_model_eligible_min_fanout",
+    "ff_large_fanout_benefit_gate_mode",
+    "short_cone_benefit_gate_mode",
+    "short_cone_min_marginal_benefit_per_replica",
+    "timing_estimate_pruning_mode",
 )
 _CLUSTERED_REPLICATION_INT_PARAM_FIELDS = (
     "max_candidate_objects",
@@ -61,6 +70,9 @@ _CLUSTERED_REPLICATION_INT_PARAM_FIELDS = (
     "placement_search_radius_tiles",
     "timeout_sec",
     "timing_estimate_max_candidates",
+    "lut_min_moved_sinks_per_replica",
+    "ff_green_fanout_threshold",
+    "ff_model_eligible_min_fanout",
 )
 _CLUSTERED_REPLICATION_BOOL_PARAM_FIELDS = (
     "only_use_empty_sites",
@@ -72,7 +84,24 @@ _CLUSTERED_REPLICATION_NUMBER_PARAM_FIELDS = (
     "timing_estimate_strong_unfavorable_margin_ps",
     "timing_estimate_max_boundary_to_output_ratio",
     "timing_estimate_geometry_slack_ratio",
+    "lut_min_moved_sink_fraction",
+    "short_cone_min_marginal_benefit_per_replica",
 )
+_CLUSTERED_REPLICATION_MODE_PARAM_FIELDS = (
+    "lut_boundary_benefit_gate_mode",
+    "ff_large_fanout_benefit_gate_mode",
+    "short_cone_benefit_gate_mode",
+)
+_CLUSTERED_REPLICATION_BENEFIT_GATE_MODES = {
+    "hard",
+    "timing_prune_only",
+    "score_only",
+}
+_CLUSTERED_REPLICATION_TIMING_PRUNING_MODES = {
+    "hard",
+    "rank_only",
+    "artifact_only",
+}
 
 
 @dataclass(frozen=True)
@@ -1186,6 +1215,27 @@ def _validate_clustered_replication_action_params(
     if float(values["timing_estimate_geometry_slack_ratio"]) < 0.0:
         raise RwWorkerClientError(
             f"{context}.timing_estimate_geometry_slack_ratio must be non-negative"
+        )
+    if float(values["lut_min_moved_sink_fraction"]) < 0.0:
+        raise RwWorkerClientError(
+            f"{context}.lut_min_moved_sink_fraction must be non-negative"
+        )
+    if float(values["short_cone_min_marginal_benefit_per_replica"]) < 0.0:
+        raise RwWorkerClientError(
+            f"{context}.short_cone_min_marginal_benefit_per_replica must be non-negative"
+        )
+    if int(values["ff_model_eligible_min_fanout"]) > int(values["ff_green_fanout_threshold"]):
+        raise RwWorkerClientError(
+            f"{context}.ff_model_eligible_min_fanout must be <= ff_green_fanout_threshold"
+        )
+    for field_name in _CLUSTERED_REPLICATION_MODE_PARAM_FIELDS:
+        if values.get(field_name) not in _CLUSTERED_REPLICATION_BENEFIT_GATE_MODES:
+            raise RwWorkerClientError(f"{context}.{field_name} has unsupported mode")
+    if values.get("timing_estimate_pruning_mode") not in (
+        _CLUSTERED_REPLICATION_TIMING_PRUNING_MODES
+    ):
+        raise RwWorkerClientError(
+            f"{context}.timing_estimate_pruning_mode has unsupported mode"
         )
     for field_name in ("cluster_policy", "repair_mode"):
         if not isinstance(values.get(field_name), str) or not values.get(field_name):

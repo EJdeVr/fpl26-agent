@@ -129,7 +129,16 @@
         "timing_estimate_use_for_pruning",
         "timing_estimate_strong_unfavorable_margin_ps",
         "timing_estimate_max_boundary_to_output_ratio",
-        "timing_estimate_geometry_slack_ratio"
+        "timing_estimate_geometry_slack_ratio",
+        "lut_min_moved_sink_fraction",
+        "lut_min_moved_sinks_per_replica",
+        "lut_boundary_benefit_gate_mode",
+        "ff_green_fanout_threshold",
+        "ff_model_eligible_min_fanout",
+        "ff_large_fanout_benefit_gate_mode",
+        "short_cone_benefit_gate_mode",
+        "short_cone_min_marginal_benefit_per_replica",
+        "timing_estimate_pruning_mode"
       ],
       "properties": {
         "allowed_replication_types": {
@@ -173,6 +182,38 @@
         "timing_estimate_geometry_slack_ratio": {
           "type": "number",
           "minimum": 0
+        },
+        "lut_min_moved_sink_fraction": {
+          "type": "number",
+          "minimum": 0
+        },
+        "lut_min_moved_sinks_per_replica": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "lut_boundary_benefit_gate_mode": {
+          "enum": ["hard", "timing_prune_only", "score_only"]
+        },
+        "ff_green_fanout_threshold": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "ff_model_eligible_min_fanout": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "ff_large_fanout_benefit_gate_mode": {
+          "enum": ["hard", "timing_prune_only", "score_only"]
+        },
+        "short_cone_benefit_gate_mode": {
+          "enum": ["hard", "timing_prune_only", "score_only"]
+        },
+        "short_cone_min_marginal_benefit_per_replica": {
+          "type": "number",
+          "minimum": 0
+        },
+        "timing_estimate_pruning_mode": {
+          "enum": ["hard", "rank_only", "artifact_only"]
         }
       }
     },

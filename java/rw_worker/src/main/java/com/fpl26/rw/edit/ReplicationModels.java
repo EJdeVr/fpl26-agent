@@ -20,6 +20,34 @@ public final class ReplicationModels {
     private ReplicationModels() {
     }
 
+    public enum PlannerAdmissionTier {
+        HARD_REJECT,
+        MODEL_ELIGIBLE,
+        VIVADO_ELIGIBLE
+    }
+
+    public static void putPlannerAdmissionEvidence(
+        Map<String, Object> components,
+        PlannerAdmissionTier tier,
+        String hardRejectionReason,
+        Collection<String> softScoringFlags,
+        String modelEligibleReason
+    ) {
+        if (components == null) {
+            return;
+        }
+        components.put(
+            "planner_admission_tier",
+            tier == null ? PlannerAdmissionTier.HARD_REJECT.name() : tier.name()
+        );
+        components.put("hard_rejection_reason", hardRejectionReason == null ? "" : hardRejectionReason);
+        components.put(
+            "soft_scoring_flags",
+            softScoringFlags == null ? List.of() : List.copyOf(softScoringFlags)
+        );
+        components.put("model_eligible_reason", modelEligibleReason == null ? "" : modelEligibleReason);
+    }
+
     public static final class ReplicationActionParams {
         public final List<String> allowedReplicationTypes;
         public final int maxCandidateObjects;
@@ -43,6 +71,15 @@ public final class ReplicationModels {
         public final double timingEstimateStrongUnfavorableMarginPs;
         public final double timingEstimateMaxBoundaryToOutputRatio;
         public final double timingEstimateGeometrySlackRatio;
+        public final double lutMinMovedSinkFraction;
+        public final int lutMinMovedSinksPerReplica;
+        public final String lutBoundaryBenefitGateMode;
+        public final int ffGreenFanoutThreshold;
+        public final int ffModelEligibleMinFanout;
+        public final String ffLargeFanoutBenefitGateMode;
+        public final String shortConeBenefitGateMode;
+        public final double shortConeMinMarginalBenefitPerReplica;
+        public final String timingEstimatePruningMode;
 
         private ReplicationActionParams(
             List<String> allowedReplicationTypes,
@@ -66,7 +103,16 @@ public final class ReplicationModels {
             boolean timingEstimateUseForPruning,
             double timingEstimateStrongUnfavorableMarginPs,
             double timingEstimateMaxBoundaryToOutputRatio,
-            double timingEstimateGeometrySlackRatio
+            double timingEstimateGeometrySlackRatio,
+            double lutMinMovedSinkFraction,
+            int lutMinMovedSinksPerReplica,
+            String lutBoundaryBenefitGateMode,
+            int ffGreenFanoutThreshold,
+            int ffModelEligibleMinFanout,
+            String ffLargeFanoutBenefitGateMode,
+            String shortConeBenefitGateMode,
+            double shortConeMinMarginalBenefitPerReplica,
+            String timingEstimatePruningMode
         ) {
             this.allowedReplicationTypes = allowedReplicationTypes;
             this.maxCandidateObjects = maxCandidateObjects;
@@ -90,6 +136,15 @@ public final class ReplicationModels {
             this.timingEstimateStrongUnfavorableMarginPs = timingEstimateStrongUnfavorableMarginPs;
             this.timingEstimateMaxBoundaryToOutputRatio = timingEstimateMaxBoundaryToOutputRatio;
             this.timingEstimateGeometrySlackRatio = timingEstimateGeometrySlackRatio;
+            this.lutMinMovedSinkFraction = lutMinMovedSinkFraction;
+            this.lutMinMovedSinksPerReplica = lutMinMovedSinksPerReplica;
+            this.lutBoundaryBenefitGateMode = lutBoundaryBenefitGateMode;
+            this.ffGreenFanoutThreshold = ffGreenFanoutThreshold;
+            this.ffModelEligibleMinFanout = ffModelEligibleMinFanout;
+            this.ffLargeFanoutBenefitGateMode = ffLargeFanoutBenefitGateMode;
+            this.shortConeBenefitGateMode = shortConeBenefitGateMode;
+            this.shortConeMinMarginalBenefitPerReplica = shortConeMinMarginalBenefitPerReplica;
+            this.timingEstimatePruningMode = timingEstimatePruningMode;
         }
 
         public static ReplicationActionParams fromJson(String json) {
@@ -115,7 +170,16 @@ public final class ReplicationModels {
                 JsonSupport.requiredBooleanField(json, "timing_estimate_use_for_pruning"),
                 JsonSupport.requiredDoubleField(json, "timing_estimate_strong_unfavorable_margin_ps"),
                 JsonSupport.requiredDoubleField(json, "timing_estimate_max_boundary_to_output_ratio"),
-                JsonSupport.requiredDoubleField(json, "timing_estimate_geometry_slack_ratio")
+                JsonSupport.requiredDoubleField(json, "timing_estimate_geometry_slack_ratio"),
+                JsonSupport.requiredDoubleField(json, "lut_min_moved_sink_fraction"),
+                JsonSupport.requiredIntField(json, "lut_min_moved_sinks_per_replica"),
+                JsonSupport.requiredStringField(json, "lut_boundary_benefit_gate_mode"),
+                JsonSupport.requiredIntField(json, "ff_green_fanout_threshold"),
+                JsonSupport.requiredIntField(json, "ff_model_eligible_min_fanout"),
+                JsonSupport.requiredStringField(json, "ff_large_fanout_benefit_gate_mode"),
+                JsonSupport.requiredStringField(json, "short_cone_benefit_gate_mode"),
+                JsonSupport.requiredDoubleField(json, "short_cone_min_marginal_benefit_per_replica"),
+                JsonSupport.requiredStringField(json, "timing_estimate_pruning_mode")
             );
         }
 
@@ -152,6 +216,18 @@ public final class ReplicationModels {
                 "timing_estimate_geometry_slack_ratio",
                 timingEstimateGeometrySlackRatio
             );
+            values.put("lut_min_moved_sink_fraction", lutMinMovedSinkFraction);
+            values.put("lut_min_moved_sinks_per_replica", lutMinMovedSinksPerReplica);
+            values.put("lut_boundary_benefit_gate_mode", lutBoundaryBenefitGateMode);
+            values.put("ff_green_fanout_threshold", ffGreenFanoutThreshold);
+            values.put("ff_model_eligible_min_fanout", ffModelEligibleMinFanout);
+            values.put("ff_large_fanout_benefit_gate_mode", ffLargeFanoutBenefitGateMode);
+            values.put("short_cone_benefit_gate_mode", shortConeBenefitGateMode);
+            values.put(
+                "short_cone_min_marginal_benefit_per_replica",
+                shortConeMinMarginalBenefitPerReplica
+            );
+            values.put("timing_estimate_pruning_mode", timingEstimatePruningMode);
             return values;
         }
 
