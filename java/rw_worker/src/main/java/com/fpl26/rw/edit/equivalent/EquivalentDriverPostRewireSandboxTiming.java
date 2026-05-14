@@ -166,6 +166,7 @@ public final class EquivalentDriverPostRewireSandboxTiming {
                 routeEvidence.afterPins.size()
             );
             String routeStatus = sandboxRouteStatus(routeEvidence);
+            routeDiagnostics.put("route_status", routeStatus);
             evidence.put(
                 "equivalent_driver_sandbox_route_status",
                 routeStatus
@@ -177,12 +178,21 @@ public final class EquivalentDriverPostRewireSandboxTiming {
                 evidence.put("equivalent_driver_sandbox_status", TimingEstimateModels.MODEL_STATUS_UNAVAILABLE);
                 evidence.put(
                     "equivalent_driver_sandbox_status_reason",
-                    "sandbox_selected_net_repair_incomplete_non_blocking"
+                    "sandbox_selected_net_repair_incomplete"
                 );
                 evidence.put("equivalent_driver_sandbox_regression_detected", false);
                 return evidence;
             }
         } catch (RuntimeException exc) {
+            Map<String, Object> routeDiagnostics = new LinkedHashMap<>();
+            routeDiagnostics.put("route_status", "partial_repair_failed");
+            routeDiagnostics.put("route_exception_class", exc.getClass().getName());
+            routeDiagnostics.put("route_exception_message", safeString(exc.getMessage()));
+            routeDiagnostics.put(
+                "affected_net_diagnostics",
+                affectedNetDiagnostics(sandbox, affectedNets)
+            );
+            evidence.put("equivalent_driver_sandbox_route_diagnostics", routeDiagnostics);
             evidence.put("equivalent_driver_sandbox_status", TimingEstimateModels.MODEL_STATUS_UNAVAILABLE);
             evidence.put("equivalent_driver_sandbox_status_reason", "sandbox_partial_repair_failed");
             evidence.put("equivalent_driver_sandbox_route_status", "partial_repair_failed");

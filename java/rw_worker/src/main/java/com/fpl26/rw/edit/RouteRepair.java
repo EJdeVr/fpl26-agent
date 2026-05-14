@@ -129,6 +129,16 @@ public final class RouteRepair {
                 List.of()
             );
             if (beforePins.isEmpty()) {
+                diagnostics.put("selected_net_repair_route_status", "clean_no_unrouted_pins");
+                putAffectedNetDiagnostics(
+                    diagnostics,
+                    design,
+                    affectedNets,
+                    beforePins,
+                    List.of(),
+                    "clean_no_unrouted_pins",
+                    null
+                );
                 return RwRouteRepairEvidence.ok(
                     "partial_router_timing_driven_selected_unrouted_pins_clean_v1",
                     RwRouteRepairMode.TIMING_DRIVEN.timingDriven,
@@ -163,6 +173,19 @@ public final class RouteRepair {
             diagnostics.put("selected_unrouted_pin_examples_after_repair", boundedPinIdentities(afterPins, 16));
             diagnostics.put("selected_unrouted_pin_net_counts_before", pinCountsByNet(beforePins));
             diagnostics.put("selected_unrouted_pin_net_counts_after", pinCountsByNet(afterPins));
+            String selectedNetRepairStatus = afterPins.isEmpty()
+                ? "partial_repair_run"
+                : "partial_repair_incomplete";
+            diagnostics.put("selected_net_repair_route_status", selectedNetRepairStatus);
+            putAffectedNetDiagnostics(
+                diagnostics,
+                design,
+                affectedNets,
+                beforePins,
+                afterPins,
+                selectedNetRepairStatus,
+                null
+            );
             return RwRouteRepairEvidence.ok(
                 "partial_router_timing_driven_selected_unrouted_pins_v1",
                 RwRouteRepairMode.TIMING_DRIVEN.timingDriven,
@@ -200,6 +223,16 @@ public final class RouteRepair {
                 diagnostics.put("selected_unrouted_pin_examples_after_repair", List.of());
                 diagnostics.put("selected_unrouted_pin_net_counts_before", pinCountsByNet(beforePins));
                 diagnostics.put("selected_unrouted_pin_net_counts_after", Map.of());
+                diagnostics.put("selected_net_repair_route_status", "partial_repair_run");
+                putAffectedNetDiagnostics(
+                    diagnostics,
+                    design,
+                    affectedNets,
+                    beforePins,
+                    List.of(),
+                    "partial_repair_run",
+                    exc
+                );
                 return RwRouteRepairEvidence.ok(
                     "partial_router_timing_driven_selected_unrouted_pins_exception_clean_v1",
                     RwRouteRepairMode.TIMING_DRIVEN.timingDriven,
@@ -245,6 +278,20 @@ public final class RouteRepair {
             diagnostics.put(
                 "selected_unrouted_pin_net_counts_after",
                 pinCountsByNet(currentState.selectedUnroutedPins)
+            );
+            String selectedNetRepairStatus =
+                !currentState.inspectionFailed && currentState.selectedUnroutedPins.isEmpty()
+                    ? "partial_repair_run"
+                    : "partial_repair_failed";
+            diagnostics.put("selected_net_repair_route_status", selectedNetRepairStatus);
+            putAffectedNetDiagnostics(
+                diagnostics,
+                design,
+                affectedNets,
+                beforePins,
+                currentState.selectedUnroutedPins,
+                selectedNetRepairStatus,
+                exc
             );
             if (!currentState.inspectionFailed && currentState.selectedUnroutedPins.isEmpty()) {
                 return RwRouteRepairEvidence.ok(
@@ -605,18 +652,59 @@ public final class RouteRepair {
             "selected_unrouted_pin_count_after_repair",
             selectedAfterPins == null ? 0 : selectedAfterPins.size()
         );
-        diagnostics.put("affected_net_diagnostics", affectedNetDiagnostics(design, affectedNetNames));
+        putAffectedNetDiagnostics(
+            diagnostics,
+            design,
+            affectedNetNames,
+            selectedBeforePins,
+            selectedAfterPins,
+            "not_run",
+            null
+        );
         return diagnostics;
+    }
+
+    private static void putAffectedNetDiagnostics(
+        Map<String, Object> diagnostics,
+        Design design,
+        Set<String> affectedNetNames,
+        Collection<SitePinInst> selectedBeforePins,
+        Collection<SitePinInst> selectedAfterPins,
+        String routeStatus,
+        RuntimeException routeException
+    ) {
+        if (diagnostics == null) {
+            return;
+        }
+        diagnostics.put(
+            "affected_net_diagnostics",
+            affectedNetDiagnostics(
+                design,
+                affectedNetNames,
+                selectedBeforePins,
+                selectedAfterPins,
+                routeStatus,
+                routeException
+            )
+        );
     }
 
     private static List<Map<String, Object>> affectedNetDiagnostics(
         Design design,
-        Set<String> affectedNetNames
+        Set<String> affectedNetNames,
+        Collection<SitePinInst> selectedBeforePins,
+        Collection<SitePinInst> selectedAfterPins,
+        String routeStatus,
+        RuntimeException routeException
     ) {
         List<Map<String, Object>> diagnostics = new ArrayList<>();
         if (design == null || affectedNetNames == null) {
             return diagnostics;
         }
+        Map<String, Integer> beforeCounts = pinCountsByNet(selectedBeforePins);
+        Map<String, Integer> afterCounts = pinCountsByNet(selectedAfterPins);
+        Map<String, List<SitePinInst>> beforePinsByNet = pinsByNet(selectedBeforePins);
+        Map<String, List<SitePinInst>> afterPinsByNet = pinsByNet(selectedAfterPins);
         for (String netName : affectedNetNames) {
             Net net = design.getNet(netName);
             Map<String, Object> item = new LinkedHashMap<>();
@@ -628,6 +716,30 @@ public final class RouteRepair {
                 net == null || net.getSinkPins() == null ? 0 : net.getSinkPins().size()
             );
             item.put("pip_count", net == null || net.getPIPs() == null ? 0 : net.getPIPs().size());
+            item.put(
+                "selected_unrouted_pin_count_before",
+                beforeCounts.getOrDefault(netName, 0)
+            );
+            item.put(
+                "selected_unrouted_pin_count_after",
+                afterCounts.getOrDefault(netName, 0)
+            );
+            item.put(
+                "selected_unrouted_pin_examples_before",
+                boundedPinIdentities(beforePinsByNet.get(netName), 8)
+            );
+            item.put(
+                "selected_unrouted_pin_examples_after",
+                boundedPinIdentities(afterPinsByNet.get(netName), 8)
+            );
+            item.put("route_status", routeStatus == null ? "" : routeStatus);
+            if (routeException != null) {
+                item.put("exception_class", routeException.getClass().getName());
+                item.put(
+                    "exception_message",
+                    routeException.getMessage() == null ? "" : routeException.getMessage()
+                );
+            }
             diagnostics.add(item);
         }
         return diagnostics;

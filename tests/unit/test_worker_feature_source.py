@@ -820,8 +820,30 @@ class WorkerFeatureSourceTests(unittest.TestCase):
             '"equivalent_driver_post_rewire_sandbox_regression"',
             cluster_source,
         )
+        self.assertIn(
+            '"equivalent_driver_post_rewire_sandbox_confidence_incomplete"',
+            cluster_source,
+        )
         self.assertIn("PrunedCandidateRecorder", java_source("edit", "ReplicationCandidateEnvelope.java"))
         self.assertIn(
+            "equivalent_driver_sandbox_confidence_required",
+            java_source("edit", "ReplicationCandidateEnvelope.java"),
+        )
+        self.assertIn(
+            "equivalent_driver_sandbox_confidence_failure_kind",
+            java_source("edit", "ReplicationCandidateEnvelope.java"),
+        )
+        sandbox_prune_source = function_body(
+            java_source("edit", "ReplicationCandidateEnvelope.java"),
+            "private static EquivalentDriverSandboxPruneResult applyEquivalentDriverSandboxPrune",
+        )
+        self.assertIn("sandboxEnabled && !sandboxComplete", sandbox_prune_source)
+        self.assertIn(
+            "EQUIVALENT_DRIVER_SANDBOX_CONFIDENCE_INCOMPLETE",
+            sandbox_prune_source,
+        )
+        self.assertIn("pruneEquivalentDriverCandidates(", sandbox_prune_source)
+        self.assertNotIn(
             "equivalent_driver_sandbox_incomplete_non_blocking_fallback",
             java_source("edit", "ReplicationCandidateEnvelope.java"),
         )
@@ -832,6 +854,22 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertNotIn(
             '"equivalent_driver_post_rewire_sandbox_unavailable"',
             cluster_source,
+        )
+        final_rejection_source = function_body(
+            cluster_source,
+            "private String finalPlanningRejectionReason",
+        )
+        self.assertIn(
+            "EQUIVALENT_DRIVER_SANDBOX_CONFIDENCE_INCOMPLETE",
+            final_rejection_source,
+        )
+        timing_prune_source = function_body(
+            cluster_source,
+            "private String dominantTimingPruningReason",
+        )
+        self.assertIn(
+            "EQUIVALENT_DRIVER_SANDBOX_CONFIDENCE_INCOMPLETE",
+            timing_prune_source,
         )
         self.assertNotIn("sourceNet.getDesign()", cluster_source)
         self.assertNotIn("rw_timing", promotion_gate_source)
@@ -915,12 +953,19 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("partial_route_post_repair_inspection_failed", route_repair_source)
         self.assertIn("selected_unrouted_pin_count_after_repair_known", route_repair_source)
         self.assertIn("!currentState.inspectionFailed && currentState.selectedUnroutedPins.isEmpty()", route_repair_source)
+        self.assertIn("affected_net_diagnostics", route_repair_source)
+        self.assertIn("selected_unrouted_pin_count_before", route_repair_source)
+        self.assertIn("selected_unrouted_pin_count_after", route_repair_source)
+        self.assertIn("selected_net_repair_route_status", route_repair_source)
+        self.assertIn("exception_class", route_repair_source)
+        self.assertIn("exception_message", route_repair_source)
         self.assertIn("equivalent_driver_sandbox_route_status", sandbox_source)
+        self.assertIn("equivalent_driver_sandbox_route_diagnostics", sandbox_source)
         self.assertIn("clean_no_unrouted_pins", sandbox_source)
         self.assertIn("partial_repair_run", sandbox_source)
         self.assertIn("partial_repair_failed", sandbox_source)
         self.assertIn(
-            "sandbox_selected_net_repair_incomplete_non_blocking",
+            "sandbox_selected_net_repair_incomplete",
             sandbox_source,
         )
 
