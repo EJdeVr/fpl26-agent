@@ -15,13 +15,29 @@ public final class ReplicationCandidateEnvelope {
         "equivalent_driver_post_rewire_sandbox_regression";
     private static final String EQUIVALENT_DRIVER_SANDBOX_CONFIDENCE_INCOMPLETE =
         "equivalent_driver_post_rewire_sandbox_confidence_incomplete";
-    private static final double DEFAULT_INCOMPLETE_TIMING_FALLBACK_PENALTY = 0.10;
-    private static final double DEFAULT_MODEL_ELIGIBLE_RANK_PENALTY = 0.05;
-    private static final double DEFAULT_CHANGED_CELL_RANK_PENALTY = 0.002;
-    private static final double DEFAULT_CHANGED_NET_RANK_PENALTY = 0.001;
+    private static final double DEFAULT_INCOMPLETE_TIMING_FALLBACK_PENALTY = 0.15;
+    private static final double DEFAULT_MODEL_ELIGIBLE_RANK_PENALTY = 0.02;
+    private static final double DEFAULT_CHANGED_CELL_RANK_PENALTY = 0.0;
+    private static final double DEFAULT_CHANGED_NET_RANK_PENALTY = 0.0;
     private static final int CROSS_TACTIC_RANKED_SUMMARY_LIMIT = 8;
     private static final String TIMING_ALLOCATION_POLICY_DIVERSITY =
         "diversity_global_tactic_source_fill_v1";
+    private static final String CROSS_TACTIC_RANKER_POLICY =
+        "normalized_timing_benefit_with_confidence_tiebreak_v3";
+    private static final String CROSS_TACTIC_RANK_SCORE_UNITS =
+        "normalized_timing_benefit_dimensionless";
+    private static final List<String> CROSS_TACTIC_RANK_TIE_BREAKERS = List.of(
+        "timing_confidence_bucket",
+        "critical_sink_moved",
+        "planner_score_only_for_planner_fallback",
+        "changed_cell_count",
+        "changed_net_count",
+        "replication_type",
+        "source_cell",
+        "source_net",
+        "driver_pin",
+        "placement_tie_breaker"
+    );
 
     @FunctionalInterface
     public interface PlanJsonFactory {
@@ -208,8 +224,28 @@ public final class ReplicationCandidateEnvelope {
         evidence.put("tie_breaker", tieBreaker);
         evidence.put("cross_tactic_effective_rank_score", crossTacticEffectiveRankScore);
         evidence.put(
+            "cross_tactic_ranker_policy",
+            tacticScoreComponents.getOrDefault("cross_tactic_ranker_policy", "")
+        );
+        evidence.put(
+            "cross_tactic_rank_score_units",
+            tacticScoreComponents.getOrDefault("cross_tactic_rank_score_units", "")
+        );
+        evidence.put(
+            "cross_tactic_rank_primary_signal",
+            tacticScoreComponents.getOrDefault("cross_tactic_rank_primary_signal", "")
+        );
+        evidence.put(
             "cross_tactic_rank_score_source",
             tacticScoreComponents.getOrDefault("cross_tactic_rank_score_source", "")
+        );
+        evidence.put(
+            "cross_tactic_rank_confidence_bucket",
+            tacticScoreComponents.getOrDefault("cross_tactic_rank_confidence_bucket", 0)
+        );
+        evidence.put(
+            "cross_tactic_rank_confidence_label",
+            tacticScoreComponents.getOrDefault("cross_tactic_rank_confidence_label", "")
         );
         evidence.put(
             "cross_tactic_incomplete_timing_fallback_used",
@@ -221,6 +257,17 @@ public final class ReplicationCandidateEnvelope {
         evidence.put(
             "cross_tactic_rank_penalties",
             tacticScoreComponents.getOrDefault("cross_tactic_rank_penalties", Map.of())
+        );
+        evidence.put(
+            "cross_tactic_rank_active_config",
+            tacticScoreComponents.getOrDefault("cross_tactic_rank_active_config", Map.of())
+        );
+        evidence.put(
+            "cross_tactic_rank_tie_breakers",
+            tacticScoreComponents.getOrDefault(
+                "cross_tactic_rank_tie_breakers",
+                CROSS_TACTIC_RANK_TIE_BREAKERS
+            )
         );
         evidence.put(
             "cross_tactic_pre_timing_rank",
@@ -1205,6 +1252,19 @@ public final class ReplicationCandidateEnvelope {
         counters.put("vivado_attempt_policy", "first_non_suppressed_ranked_candidate_only");
         counters.put("planned_vivado_attempts_from_ranker", ranked == null || ranked.isEmpty() ? 0 : 1);
         counters.put("ranked_summary_limit", CROSS_TACTIC_RANKED_SUMMARY_LIMIT);
+        RankerPolicy rankerPolicy = rankerPolicyForSummary(envelopes);
+        counters.put("ranker_policy", CROSS_TACTIC_RANKER_POLICY);
+        counters.put("ranker_score_units", CROSS_TACTIC_RANK_SCORE_UNITS);
+        counters.put(
+            "ranker_primary_signal",
+            "rw_timing_candidate_ordering_score when TimingModel evidence is valid; planner_score fallback otherwise"
+        );
+        counters.put(
+            "ranker_confidence_tiebreak",
+            "complete_timing > partial_timing > planner_fallback"
+        );
+        counters.put("ranker_tie_breakers", CROSS_TACTIC_RANK_TIE_BREAKERS);
+        counters.put("ranker_active_config", rankerPolicy.toMap());
         return counters;
     }
 
@@ -1641,8 +1701,8 @@ public final class ReplicationCandidateEnvelope {
                 (ReplicationCandidateEnvelope envelope) -> envelope.crossTacticEffectiveRankScore
             ).reversed()
             .thenComparing(
-                Comparator.comparingDouble(
-                    (ReplicationCandidateEnvelope envelope) -> envelope.plannerScore
+                Comparator.comparingInt(
+                    ReplicationCandidateEnvelope::rankConfidenceBucket
                 ).reversed()
             )
             .thenComparing(
@@ -1651,8 +1711,8 @@ public final class ReplicationCandidateEnvelope {
                 ).reversed()
             )
             .thenComparing(
-                Comparator.comparing(
-                    ReplicationCandidateEnvelope::timingEstimateComplete
+                Comparator.comparingDouble(
+                    ReplicationCandidateEnvelope::plannerFallbackTieBreaker
                 ).reversed()
             )
             .thenComparingInt(envelope -> envelope.changedCellCount)
@@ -1758,20 +1818,28 @@ public final class ReplicationCandidateEnvelope {
         double baseScore;
         String scoreSource;
         boolean fallbackUsed = false;
+        int confidenceBucket;
+        String confidenceLabel;
         if (usefulTimingScore && (overallTimingComplete || outputTimingComplete)) {
             baseScore = rwTimingCandidateOrderingScore;
             scoreSource = outputTimingComplete && !overallTimingComplete
-                ? "rw_timing_output_model_score"
-                : "rw_timing_candidate_ordering_score";
+                ? "rw_timing_output_model_normalized_benefit"
+                : "rw_timing_complete_normalized_benefit";
+            confidenceBucket = 3;
+            confidenceLabel = "complete_timing";
         } else if (usefulTimingScore && !TimingEstimateModels.MODEL_STATUS_UNAVAILABLE.equals(
             rwTimingModelStatus
         )) {
             baseScore = rwTimingCandidateOrderingScore;
-            scoreSource = "rw_timing_partial_candidate_ordering_score";
+            scoreSource = "rw_timing_partial_normalized_benefit";
+            confidenceBucket = 2;
+            confidenceLabel = "partial_timing";
         } else {
             baseScore = plannerScore - policy.incompleteTimingFallbackPenalty;
-            scoreSource = "planner_score_incomplete_timing_fallback";
+            scoreSource = "planner_score_fallback_no_timing_model";
             fallbackUsed = true;
+            confidenceBucket = 1;
+            confidenceLabel = "planner_fallback";
         }
         Map<String, Object> penalties = new LinkedHashMap<>();
         double admissionPenalty = admissionTierPenalty(admissionTier, policy);
@@ -1791,6 +1859,8 @@ public final class ReplicationCandidateEnvelope {
         return new RankEvidence(
             roundedRankMetric(effective),
             scoreSource,
+            confidenceBucket,
+            confidenceLabel,
             fallbackUsed,
             penalties,
             policy
@@ -1804,30 +1874,26 @@ public final class ReplicationCandidateEnvelope {
         if (components == null || evidence == null) {
             return;
         }
+        components.put("cross_tactic_ranker_policy", CROSS_TACTIC_RANKER_POLICY);
+        components.put("cross_tactic_rank_score_units", CROSS_TACTIC_RANK_SCORE_UNITS);
         components.put(
-            "cross_tactic_ranker_policy",
-            "effective_timing_value_before_completeness_v2"
+            "cross_tactic_rank_primary_signal",
+            evidence.incompleteTimingFallbackUsed
+                ? "planner_score"
+                : "rw_timing_candidate_ordering_score"
         );
         components.put("cross_tactic_effective_rank_score", evidence.effectiveRankScore);
         components.put("cross_tactic_rank_score_source", evidence.scoreSource);
+        components.put("cross_tactic_rank_confidence_bucket", evidence.confidenceBucket);
+        components.put("cross_tactic_rank_confidence_label", evidence.confidenceLabel);
         components.put(
             "cross_tactic_incomplete_timing_fallback_used",
             evidence.incompleteTimingFallbackUsed
         );
         components.put("cross_tactic_rank_penalties", evidence.penalties);
-        components.put(
-            "cross_tactic_rank_active_defaults",
-            Map.of(
-                "incomplete_timing_fallback_penalty",
-                evidence.policy.incompleteTimingFallbackPenalty,
-                "model_eligible_rank_penalty",
-                evidence.policy.modelEligiblePenalty,
-                "changed_cell_rank_penalty",
-                evidence.policy.changedCellPenalty,
-                "changed_net_rank_penalty",
-                evidence.policy.changedNetPenalty
-            )
-        );
+        components.put("cross_tactic_rank_active_config", evidence.policy.toMap());
+        components.put("cross_tactic_rank_active_defaults", evidence.policy.toMap());
+        components.put("cross_tactic_rank_tie_breakers", CROSS_TACTIC_RANK_TIE_BREAKERS);
     }
 
     private static double admissionTierPenalty(String admissionTier, RankerPolicy policy) {
@@ -1862,6 +1928,32 @@ public final class ReplicationCandidateEnvelope {
         );
     }
 
+    private static RankerPolicy rankerPolicyForSummary(
+        Collection<ReplicationCandidateEnvelope> envelopes
+    ) {
+        if (envelopes != null) {
+            for (ReplicationCandidateEnvelope envelope : envelopes) {
+                if (envelope != null) {
+                    return rankerPolicy(envelope.tacticScoreComponents);
+                }
+            }
+        }
+        return rankerPolicy(Map.of());
+    }
+
+    private int rankConfidenceBucket() {
+        return intComponent(
+            tacticScoreComponents,
+            "cross_tactic_rank_confidence_bucket",
+            0
+        );
+    }
+
+    private double plannerFallbackTieBreaker() {
+        String source = stringComponent(tacticScoreComponents, "cross_tactic_rank_score_source");
+        return source.startsWith("planner_score_fallback") ? plannerScore : 0.0;
+    }
+
     private static double nonNegativeDoubleComponent(
         Map<String, Object> components,
         String key,
@@ -1885,6 +1977,8 @@ public final class ReplicationCandidateEnvelope {
     private static final class RankEvidence {
         private final double effectiveRankScore;
         private final String scoreSource;
+        private final int confidenceBucket;
+        private final String confidenceLabel;
         private final boolean incompleteTimingFallbackUsed;
         private final Map<String, Object> penalties;
         private final RankerPolicy policy;
@@ -1892,12 +1986,16 @@ public final class ReplicationCandidateEnvelope {
         private RankEvidence(
             double effectiveRankScore,
             String scoreSource,
+            int confidenceBucket,
+            String confidenceLabel,
             boolean incompleteTimingFallbackUsed,
             Map<String, Object> penalties,
             RankerPolicy policy
         ) {
             this.effectiveRankScore = effectiveRankScore;
             this.scoreSource = scoreSource;
+            this.confidenceBucket = Math.max(0, confidenceBucket);
+            this.confidenceLabel = stringOrEmpty(confidenceLabel);
             this.incompleteTimingFallbackUsed = incompleteTimingFallbackUsed;
             this.penalties = penalties == null ? Map.of() : new LinkedHashMap<>(penalties);
             this.policy = policy == null ? rankerPolicy(Map.of()) : policy;
@@ -1936,6 +2034,18 @@ public final class ReplicationCandidateEnvelope {
             this.modelEligiblePenalty = modelEligiblePenalty;
             this.changedCellPenalty = changedCellPenalty;
             this.changedNetPenalty = changedNetPenalty;
+        }
+
+        private Map<String, Object> toMap() {
+            Map<String, Object> config = new LinkedHashMap<>();
+            config.put(
+                "incomplete_timing_fallback_penalty",
+                incompleteTimingFallbackPenalty
+            );
+            config.put("model_eligible_rank_penalty", modelEligiblePenalty);
+            config.put("changed_cell_rank_penalty", changedCellPenalty);
+            config.put("changed_net_rank_penalty", changedNetPenalty);
+            return config;
         }
     }
 }

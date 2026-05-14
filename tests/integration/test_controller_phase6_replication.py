@@ -759,8 +759,8 @@ def _replication_params(*, medium: bool = False) -> dict[str, Any]:
     if medium:
         params.update(
             {
-                "max_candidate_objects": 24,
-                "max_paths_scanned": 24,
+                "max_candidate_objects": 32,
+                "max_paths_scanned": 32,
                 "max_candidate_sinks": 96,
                 "max_sink_groups": 5,
                 "max_replicas": 4,

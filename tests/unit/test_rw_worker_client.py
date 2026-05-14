@@ -989,10 +989,10 @@ def clustered_replication_params():
         "short_cone_model_positive_cap_bump_max_extra_replicas": 1,
         "short_cone_model_positive_cap_bump_min_benefit_ps": 50.0,
         "short_cone_model_positive_cap_bump_max_candidates": 1,
-        "cross_tactic_incomplete_timing_fallback_penalty": 0.10,
-        "cross_tactic_model_eligible_rank_penalty": 0.05,
-        "cross_tactic_changed_cell_rank_penalty": 0.002,
-        "cross_tactic_changed_net_rank_penalty": 0.001,
+        "cross_tactic_incomplete_timing_fallback_penalty": 0.15,
+        "cross_tactic_model_eligible_rank_penalty": 0.02,
+        "cross_tactic_changed_cell_rank_penalty": 0.0,
+        "cross_tactic_changed_net_rank_penalty": 0.0,
         "equivalent_driver_post_rewire_sandbox_enabled": True,
     }
 

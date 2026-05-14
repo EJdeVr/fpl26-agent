@@ -96,10 +96,10 @@ class ClusteredReplicationPlanningTests(unittest.TestCase):
         self.assertEqual(small.short_cone_model_positive_cap_bump_max_extra_replicas, 1)
         self.assertEqual(small.short_cone_model_positive_cap_bump_min_benefit_ps, 50.0)
         self.assertEqual(small.short_cone_model_positive_cap_bump_max_candidates, 1)
-        self.assertEqual(small.cross_tactic_incomplete_timing_fallback_penalty, 0.10)
-        self.assertEqual(small.cross_tactic_model_eligible_rank_penalty, 0.05)
-        self.assertEqual(small.cross_tactic_changed_cell_rank_penalty, 0.002)
-        self.assertEqual(small.cross_tactic_changed_net_rank_penalty, 0.001)
+        self.assertEqual(small.cross_tactic_incomplete_timing_fallback_penalty, 0.15)
+        self.assertEqual(small.cross_tactic_model_eligible_rank_penalty, 0.02)
+        self.assertEqual(small.cross_tactic_changed_cell_rank_penalty, 0.0)
+        self.assertEqual(small.cross_tactic_changed_net_rank_penalty, 0.0)
         self.assertTrue(small.equivalent_driver_post_rewire_sandbox_enabled)
         self.assertIn("timing_estimate_enabled", small.to_action_params())
         self.assertIn("lut_min_moved_sink_fraction", small.to_action_params())
@@ -1193,10 +1193,10 @@ def _base_params() -> dict:
         "short_cone_model_positive_cap_bump_max_extra_replicas": 1,
         "short_cone_model_positive_cap_bump_min_benefit_ps": 50.0,
         "short_cone_model_positive_cap_bump_max_candidates": 1,
-        "cross_tactic_incomplete_timing_fallback_penalty": 0.10,
-        "cross_tactic_model_eligible_rank_penalty": 0.05,
-        "cross_tactic_changed_cell_rank_penalty": 0.002,
-        "cross_tactic_changed_net_rank_penalty": 0.001,
+        "cross_tactic_incomplete_timing_fallback_penalty": 0.15,
+        "cross_tactic_model_eligible_rank_penalty": 0.02,
+        "cross_tactic_changed_cell_rank_penalty": 0.0,
+        "cross_tactic_changed_net_rank_penalty": 0.0,
         "equivalent_driver_post_rewire_sandbox_enabled": True,
     }
 
@@ -1204,8 +1204,8 @@ def _base_params() -> dict:
 def _medium_params() -> dict:
     return {
         **_base_params(),
-        "max_candidate_objects": 24,
-        "max_paths_scanned": 24,
+        "max_candidate_objects": 32,
+        "max_paths_scanned": 32,
         "max_candidate_sinks": 96,
         "max_sink_groups": 19,
         "max_replicas": 18,

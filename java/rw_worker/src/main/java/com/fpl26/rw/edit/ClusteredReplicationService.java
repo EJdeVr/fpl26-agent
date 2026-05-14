@@ -996,10 +996,10 @@ public final class ClusteredReplicationService {
             + "\"short_cone_model_positive_cap_bump_max_extra_replicas\":1,"
             + "\"short_cone_model_positive_cap_bump_min_benefit_ps\":50.0,"
             + "\"short_cone_model_positive_cap_bump_max_candidates\":1,"
-            + "\"cross_tactic_incomplete_timing_fallback_penalty\":0.10,"
-            + "\"cross_tactic_model_eligible_rank_penalty\":0.05,"
-            + "\"cross_tactic_changed_cell_rank_penalty\":0.002,"
-            + "\"cross_tactic_changed_net_rank_penalty\":0.001,"
+            + "\"cross_tactic_incomplete_timing_fallback_penalty\":0.15,"
+            + "\"cross_tactic_model_eligible_rank_penalty\":0.02,"
+            + "\"cross_tactic_changed_cell_rank_penalty\":0.0,"
+            + "\"cross_tactic_changed_net_rank_penalty\":0.0,"
             + "\"equivalent_driver_post_rewire_sandbox_enabled\":true"
             + "}";
         ReplicationActionParams actionParams = ReplicationActionParams.fromJson(paramsJson);
@@ -4248,19 +4248,19 @@ public final class ClusteredReplicationService {
         );
         thresholds.put(
             "cross_tactic_incomplete_timing_fallback_penalty",
-            actionParams == null ? 0.10 : actionParams.crossTacticIncompleteTimingFallbackPenalty
+            actionParams == null ? 0.15 : actionParams.crossTacticIncompleteTimingFallbackPenalty
         );
         thresholds.put(
             "cross_tactic_model_eligible_rank_penalty",
-            actionParams == null ? 0.05 : actionParams.crossTacticModelEligibleRankPenalty
+            actionParams == null ? 0.02 : actionParams.crossTacticModelEligibleRankPenalty
         );
         thresholds.put(
             "cross_tactic_changed_cell_rank_penalty",
-            actionParams == null ? 0.002 : actionParams.crossTacticChangedCellRankPenalty
+            actionParams == null ? 0.0 : actionParams.crossTacticChangedCellRankPenalty
         );
         thresholds.put(
             "cross_tactic_changed_net_rank_penalty",
-            actionParams == null ? 0.001 : actionParams.crossTacticChangedNetRankPenalty
+            actionParams == null ? 0.0 : actionParams.crossTacticChangedNetRankPenalty
         );
         return thresholds;
     }
