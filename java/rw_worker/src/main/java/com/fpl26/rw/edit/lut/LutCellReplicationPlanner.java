@@ -1,5 +1,6 @@
 package com.fpl26.rw.edit.lut;
 
+import com.fpl26.rw.edit.ReplicationCandidateEnvelope;
 import com.fpl26.rw.edit.ReplicationModels.PlacementTarget;
 import com.fpl26.rw.edit.ReplicationModels.RecoveredSinkSet;
 import com.fpl26.rw.edit.ReplicationModels.ReplicationActionParams;
@@ -60,8 +61,28 @@ public final class LutCellReplicationPlanner {
         PlanJsonBuilder builder,
         TimingPrunedCandidateRecorder timingPrunedCandidateRecorder
     ) {
+        return ReplicationCandidateEnvelope.selectPlanJson(
+            candidateEnvelopes(
+                candidates,
+                searchSummary,
+                timingEstimateService,
+                builder,
+                timingPrunedCandidateRecorder
+            ),
+            suppressedScopes,
+            null
+        );
+    }
+
+    public static List<ReplicationCandidateEnvelope> candidateEnvelopes(
+        List<LutReplicationPlanCandidate> candidates,
+        Map<String, Object> searchSummary,
+        TimingEstimateService timingEstimateService,
+        PlanJsonBuilder builder,
+        TimingPrunedCandidateRecorder timingPrunedCandidateRecorder
+    ) {
         if (candidates == null || candidates.isEmpty()) {
-            return "";
+            return List.of();
         }
         List<LutReplicationPlanCandidate> geometryRanked =
             LutReplicationPlanCandidate.ranked(candidates);
@@ -93,6 +114,7 @@ public final class LutCellReplicationPlanner {
         }
         int rank = 0;
         List<Map<String, Object>> timingPrunedCandidates = new ArrayList<>();
+        List<ReplicationCandidateEnvelope> envelopes = new ArrayList<>();
         for (LutReplicationPlanCandidate candidate : ranked) {
             rank++;
             candidate.setFinalSelectedRank(rank);
@@ -109,19 +131,77 @@ public final class LutCellReplicationPlanner {
                 }
                 continue;
             }
-            String planJson = candidate.toPlanJson(
+            envelopes.add(lutEnvelope(
+                candidate,
                 builder,
-                rank,
                 ranked.size(),
                 timingPrunedSearchSummary(searchSummary, timingPrunedCandidates)
-            );
-            String scopeDigest = optionalStringField(planJson, "scope_digest");
-            if (suppressedScopes != null && suppressedScopes.contains(scopeDigest)) {
-                continue;
-            }
-            return planJson;
+            ));
         }
-        return "";
+        return envelopes;
+    }
+
+    private static ReplicationCandidateEnvelope lutEnvelope(
+        LutReplicationPlanCandidate candidate,
+        PlanJsonBuilder builder,
+        int localRankedCandidateCount,
+        Map<String, Object> searchSummary
+    ) {
+        Map<String, Object> components = candidate.score.components;
+        int changedCells = Math.max(1, candidate.placementTargets.size());
+        int changedNets = Math.max(1, candidate.placementTargets.size());
+        String tieBreaker = candidate.sourceCellName
+            + "|"
+            + candidate.sourceNetName
+            + "|"
+            + candidate.partition.partitionKey();
+        return new ReplicationCandidateEnvelope(
+            "lut_cell_replication_v1",
+            candidate.sourceCellName,
+            candidate.sourceNetName,
+            candidate.driverPin,
+            candidate.score.score,
+            ReplicationCandidateEnvelope.stringComponent(
+                components,
+                "planner_admission_tier"
+            ),
+            ReplicationCandidateEnvelope.booleanComponent(
+                components,
+                "critical_sink_moved_to_replica",
+                candidate.partition.criticalSinkMovedToReplica()
+            ),
+            candidate.partition.replicaGroupPins.size(),
+            candidate.placementTargets.size(),
+            changedCells,
+            changedNets,
+            ReplicationCandidateEnvelope.stringComponent(
+                components,
+                "rw_timing_model_status"
+            ),
+            ReplicationCandidateEnvelope.doubleComponent(
+                components,
+                "rw_timing_candidate_ordering_score",
+                -Double.MAX_VALUE
+            ),
+            ReplicationCandidateEnvelope.optionalDoubleComponent(
+                components,
+                "rw_timing_effective_benefit_ps"
+            ),
+            candidate.timingPruned(),
+            components,
+            tieBreaker,
+            (finalRank, rankedCandidateCount) -> {
+                components.put("cross_tactic_candidate_ranker", "replication_candidate_envelope_v1");
+                components.put("cross_tactic_final_rank", finalRank);
+                components.put("cross_tactic_ranked_candidate_count", rankedCandidateCount);
+                return candidate.toPlanJson(
+                    builder,
+                    finalRank,
+                    localRankedCandidateCount,
+                    searchSummary
+                );
+            }
+        );
     }
 
     private static Map<String, Object> timingPrunedSearchSummary(

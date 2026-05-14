@@ -316,6 +316,10 @@ class WorkerFeatureSourceTests(unittest.TestCase):
             ff_driver_source,
             "public static String selectPlanJson",
         )
+        envelope_source = function_body(
+            ff_driver_source,
+            "public static List<ReplicationCandidateEnvelope> candidateEnvelopes",
+        )
         timing_rank_source = function_body(
             ff_driver_source,
             "public static List<FfReplicationPlanCandidate> timingRankedIfEnabled",
@@ -358,14 +362,16 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         ):
             self.assertIn(field, ff_scoring_source + ff_driver_source)
 
-        self.assertIn("timingEstimateMaxCandidates", select_source)
+        self.assertIn("ReplicationCandidateEnvelope.selectPlanJson", select_source)
+        self.assertIn("candidateEnvelopes(ffCandidates", select_source)
+        self.assertIn("timingEstimateMaxCandidates", envelope_source)
         self.assertLess(
-            select_source.index("FfReplicationPlanCandidate.ranked"),
-            select_source.index("addTimingEstimateEvidence"),
+            envelope_source.index("FfReplicationPlanCandidate.ranked"),
+            envelope_source.index("addTimingEstimateEvidence"),
         )
         self.assertLess(
-            select_source.index("addTimingEstimateEvidence"),
-            select_source.index("timingRankedIfEnabled"),
+            envelope_source.index("addTimingEstimateEvidence"),
+            envelope_source.index("timingRankedIfEnabled"),
         )
         self.assertIn("timingEstimateUseForRanking", timing_rank_source)
         self.assertIn("!geometryRanked.get(0).timingEstimateUseForRanking()", timing_rank_source)
@@ -399,6 +405,10 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         select_source = function_body(
             lut_planner_source,
             "public static String selectPlanJson",
+        )
+        envelope_source = function_body(
+            lut_planner_source,
+            "public static List<ReplicationCandidateEnvelope> candidateEnvelopes",
         )
         timing_rank_source = function_body(
             lut_planner_source,
@@ -443,14 +453,16 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         ):
             self.assertIn(field, lut_scoring_source + lut_planner_source)
 
-        self.assertIn("timingEstimateMaxCandidates", select_source)
+        self.assertIn("ReplicationCandidateEnvelope.selectPlanJson", select_source)
+        self.assertIn("candidateEnvelopes(", select_source)
+        self.assertIn("timingEstimateMaxCandidates", envelope_source)
         self.assertLess(
-            select_source.index("LutReplicationPlanCandidate.ranked"),
-            select_source.index("addTimingEstimateEvidence"),
+            envelope_source.index("LutReplicationPlanCandidate.ranked"),
+            envelope_source.index("addTimingEstimateEvidence"),
         )
         self.assertLess(
-            select_source.index("addTimingEstimateEvidence"),
-            select_source.index("timingRankedIfEnabled"),
+            envelope_source.index("addTimingEstimateEvidence"),
+            envelope_source.index("timingRankedIfEnabled"),
         )
         self.assertIn("timingEstimateUseForRanking", timing_rank_source)
         self.assertIn("!geometryRanked.get(0).timingEstimateUseForRanking()", timing_rank_source)
@@ -467,7 +479,7 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn('"within_geometry_slack"', lut_scoring_source)
         self.assertLess(
             planner_source.index('"broad_control_replication_scope"'),
-            planner_source.index("LutCellReplicationPlanner.selectPlanJson"),
+            planner_source.index("LutCellReplicationPlanner.candidateEnvelopes"),
         )
         self.assertLess(
             planner_source.index("if (!score.accepted())"),
@@ -495,6 +507,10 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         select_source = function_body(
             short_planner_source,
             "public static String selectPlanJson",
+        )
+        envelope_source = function_body(
+            short_planner_source,
+            "public static List<ReplicationCandidateEnvelope> candidateEnvelopes",
         )
         timing_rank_source = function_body(
             short_planner_source,
@@ -550,14 +566,16 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         ):
             self.assertIn(field, short_scoring_source + short_planner_source + edit_source + model_source)
 
-        self.assertIn("timingEstimateMaxCandidates", select_source)
+        self.assertIn("ReplicationCandidateEnvelope.selectPlanJson", select_source)
+        self.assertIn("candidateEnvelopes(", select_source)
+        self.assertIn("timingEstimateMaxCandidates", envelope_source)
         self.assertLess(
-            select_source.index("ShortConeReplicationPlanCandidate.ranked"),
-            select_source.index("addTimingEstimateEvidence"),
+            envelope_source.index("ShortConeReplicationPlanCandidate.ranked"),
+            envelope_source.index("addTimingEstimateEvidence"),
         )
         self.assertLess(
-            select_source.index("addTimingEstimateEvidence"),
-            select_source.index("timingRankedIfEnabled"),
+            envelope_source.index("addTimingEstimateEvidence"),
+            envelope_source.index("timingRankedIfEnabled"),
         )
         self.assertIn("timingEstimateUseForRanking", timing_rank_source)
         self.assertIn("!geometryRanked.get(0).timingEstimateUseForRanking()", timing_rank_source)
@@ -569,7 +587,7 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("MODEL_STATUS_COMPLETE", short_planner_source)
         self.assertIn("criticalSinkDistanceReduction < -geometrySlackRatio", short_scoring_source)
         self.assertIn('"within_geometry_slack"', short_scoring_source)
-        self.assertIn("ShortConeReplicationPlanner.selectPlanJson", planner_source)
+        self.assertIn("ShortConeReplicationPlanner.candidateEnvelopes", planner_source)
         self.assertIn("scoreShortConeReplicationCandidate", planner_source)
         rejection_block = planner_source[
             planner_source.index("if (!score.accepted())") :
@@ -589,6 +607,91 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertNotIn("rw_timing_", score_source)
         self.assertNotIn("timingEstimateUseForRanking", score_source)
         self.assertNotIn("timingEstimateUseForPruning", score_source)
+
+    def test_replication_candidate_envelope_ranks_tactics_together(self) -> None:
+        envelope_source = java_source("edit", "ReplicationCandidateEnvelope.java")
+        cluster_source = java_source("edit", "ClusteredReplicationService.java")
+        ff_source = java_source("edit", "ff", "FfDriverFanoutReplication.java")
+        lut_source = java_source("edit", "lut", "LutCellReplicationPlanner.java")
+        short_source = java_source("edit", "shortcone", "ShortConeReplicationPlanner.java")
+        planner_source = function_body(
+            cluster_source,
+            "private static String planClusteredReplicationCandidate",
+        )
+        comparator_source = function_body(
+            envelope_source,
+            "public static List<ReplicationCandidateEnvelope> ranked",
+        )
+        selector_source = function_body(
+            envelope_source,
+            "public static String selectPlanJson",
+        )
+
+        self.assertIn("public final class ReplicationCandidateEnvelope", envelope_source)
+        for field in (
+            "replicationType",
+            "sourceCellName",
+            "sourceNetName",
+            "driverPin",
+            "plannerScore",
+            "admissionTier",
+            "criticalSinkMoved",
+            "movedSinkCount",
+            "replicaCount",
+            "changedCellCount",
+            "changedNetCount",
+            "rwTimingModelStatus",
+            "rwTimingCandidateOrderingScore",
+            "rwTimingEffectiveBenefitPs",
+            "timingPruned",
+            "tacticScoreComponents",
+            "PlanJsonFactory",
+        ):
+            self.assertIn(field, envelope_source)
+
+        self.assertIn("!timingPruned", envelope_source)
+        self.assertIn("PlannerAdmissionTier.HARD_REJECT", envelope_source)
+        self.assertIn("PlannerAdmissionTier.VIVADO_ELIGIBLE", envelope_source)
+        self.assertIn("PlannerAdmissionTier.MODEL_ELIGIBLE", envelope_source)
+        self.assertIn("MODEL_STATUS_COMPLETE", envelope_source)
+        self.assertIn("rwTimingCandidateOrderingScore", envelope_source)
+        self.assertIn("plannerScore", envelope_source)
+        self.assertIn("criticalSinkMoved", envelope_source)
+        self.assertIn("changedCellCount", envelope_source)
+        self.assertIn("changedNetCount", envelope_source)
+        self.assertIn("thenComparing(envelope -> envelope.replicationType)", envelope_source)
+        self.assertIn("thenComparing(envelope -> envelope.sourceCellName)", envelope_source)
+        self.assertIn("thenComparing(envelope -> envelope.tieBreaker)", envelope_source)
+        self.assertIn("isSelectable()", comparator_source)
+        self.assertIn("buildPlanJson(rank, ranked.size())", selector_source)
+        self.assertIn("suppressedScopes", selector_source)
+        self.assertIn("cross_tactic_candidate_ranker", ff_source)
+        self.assertIn("cross_tactic_candidate_ranker", lut_source)
+        self.assertIn("cross_tactic_candidate_ranker", short_source)
+        self.assertIn("cross_tactic_candidate_ranker", cluster_source)
+        self.assertIn("cross_tactic_final_rank", ff_source)
+        self.assertIn("cross_tactic_ranked_candidate_count", lut_source)
+
+        self.assertIn("public static List<ReplicationCandidateEnvelope> candidateEnvelopes", ff_source)
+        self.assertIn("public static List<ReplicationCandidateEnvelope> candidateEnvelopes", lut_source)
+        self.assertIn("public static List<ReplicationCandidateEnvelope> candidateEnvelopes", short_source)
+        for tactic_source in (ff_source, lut_source, short_source):
+            wrapper = function_body(tactic_source, "public static String selectPlanJson")
+            self.assertIn("ReplicationCandidateEnvelope.selectPlanJson", wrapper)
+            self.assertIn("candidateEnvelopes(", wrapper)
+
+        self.assertIn("List<ReplicationCandidateEnvelope> candidateEnvelopes", planner_source)
+        self.assertIn("FfDriverFanoutReplication.candidateEnvelopes", planner_source)
+        self.assertIn("equivalentDriverCandidates", planner_source)
+        self.assertIn("equivalentDriverEnvelope", cluster_source)
+        self.assertIn("neutral_zero_change_envelope", cluster_source)
+        self.assertIn("ShortConeReplicationPlanner.candidateEnvelopes", planner_source)
+        self.assertIn("LutCellReplicationPlanner.candidateEnvelopes", planner_source)
+        self.assertIn("ReplicationCandidateEnvelope.selectPlanJson", planner_source)
+        self.assertNotIn("firstNonFfPlan", planner_source)
+        self.assertNotIn("return ffPlan", planner_source)
+        self.assertNotIn("return shortConePlan", planner_source)
+        self.assertNotIn("return lutPlan", planner_source)
 
     def test_short_cone_diagnostics_surface_rejection_proof_and_thresholds(self) -> None:
         edit_source = java_source("edit", "ClusteredReplicationService.java")
@@ -804,15 +907,15 @@ class WorkerFeatureSourceTests(unittest.TestCase):
 
         ff_select_source = function_body(
             ff_driver_source,
-            "public static String selectPlanJson",
+            "public static List<ReplicationCandidateEnvelope> candidateEnvelopes",
         )
         lut_select_source = function_body(
             lut_planner_source,
-            "public static String selectPlanJson",
+            "public static List<ReplicationCandidateEnvelope> candidateEnvelopes",
         )
         short_select_source = function_body(
             short_planner_source,
-            "public static String selectPlanJson",
+            "public static List<ReplicationCandidateEnvelope> candidateEnvelopes",
         )
         for select_source in (ff_select_source, lut_select_source, short_select_source):
             self.assertIn("timingPruned()", select_source)
@@ -1901,13 +2004,14 @@ class WorkerFeatureSourceTests(unittest.TestCase):
 
         self.assertIn("List<LutReplicationPlanCandidate> lutCandidates", planner_source)
         self.assertIn("lutCandidates.add(new LutReplicationPlanCandidate", planner_source)
-        self.assertIn("LutCellReplicationPlanner.selectPlanJson", planner_source)
+        self.assertIn("LutCellReplicationPlanner.candidateEnvelopes", planner_source)
         self.assertIn("scoreLutReplicationCandidate", planner_source)
         self.assertIn("score.rejectionReason", planner_source)
         self.assertIn("continue;", planner_source)
         self.assertIn("public static final class LutReplicationPlanCandidate", lut_planner_source)
         self.assertIn("public static String selectPlanJson", lut_planner_source)
-        self.assertIn("suppressedScopes.contains(scopeDigest)", lut_planner_source)
+        self.assertIn("ReplicationCandidateEnvelope.selectPlanJson", lut_planner_source)
+        self.assertIn("public static List<ReplicationCandidateEnvelope> candidateEnvelopes", lut_planner_source)
         self.assertIn("lut_candidate_rank", lut_planner_source)
         self.assertIn("lut_candidate_score_components", lut_planner_source)
         self.assertIn("ranked_lut_candidate_search_v1", lut_planner_source)

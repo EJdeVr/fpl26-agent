@@ -1095,13 +1095,13 @@ public final class ClusteredReplicationService {
         List<FfReplicationPlanCandidate> ffCandidates = new ArrayList<>();
         List<LutReplicationPlanCandidate> lutCandidates = new ArrayList<>();
         List<ShortConeReplicationPlanCandidate> shortConeCandidates = new ArrayList<>();
+        List<ReplicationCandidateEnvelope> equivalentDriverCandidates = new ArrayList<>();
         List<Map<String, Object>> shortConeRejectedCandidateSummaries = new ArrayList<>();
         LogicalNetIndex logicalNetIndex = LogicalNetIndex.build(design);
         SinkRecoveryCache sinkRecoveryCache = new SinkRecoveryCache();
         ShortConeDiscoveryCache shortConeDiscoveryCache = new ShortConeDiscoveryCache();
         LutSourceFactCache lutSourceFactCache = new LutSourceFactCache();
         int remainingLutCandidateTopologyBudget = Math.max(1, actionParams.maxCandidateObjects);
-        String firstNonFfPlan = "";
         for (String pathJson : criticalPathObjects) {
             for (CriticalNetEvidence evidence : CriticalNetEvidence.fromPathJson(pathJson)) {
                 Net sourceNet = design.getNet(evidence.netName);
@@ -1365,32 +1365,30 @@ public final class ClusteredReplicationService {
                         sourceCell,
                         sourceNet
                     );
-                    if (equivalent != null && firstNonFfPlan.isEmpty()) {
-                        firstNonFfPlan = clusteredReplicationPlanJson(
+                    if (equivalent != null) {
+                        Map<String, Object> selectedObjectExtras = Map.of(
+                            "alternative_driver",
+                            equivalent.alternativeCell.getName(),
+                            "alternative_net",
+                            equivalent.alternativeNet.getName(),
+                            "alternative_driver_pin",
+                            equivalent.driverPin
+                        );
+                        List<String> reasonTags = List.of(
+                            "equivalent_driver_structural_match",
+                            "rw_source_identity_revalidated"
+                        );
+                        equivalentDriverCandidates.add(equivalentDriverEnvelope(
                             actionId,
                             sourceIdentity,
                             actionParams,
-                            EQUIVALENT_DRIVER_REWIRE,
-                            "equivalent_driver",
                             sourceCell.getName(),
                             sourceNet.getName(),
                             evidence.sourcePinName,
-                            0,
                             partition,
-                            List.of(),
-                            Map.of(
-                                "alternative_driver",
-                                equivalent.alternativeCell.getName(),
-                                "alternative_net",
-                                equivalent.alternativeNet.getName(),
-                                "alternative_driver_pin",
-                                equivalent.driverPin
-                            ),
-                            List.of(
-                                "equivalent_driver_structural_match",
-                                "rw_source_identity_revalidated"
-                            )
-                        );
+                            selectedObjectExtras,
+                            reasonTags
+                        ));
                         continue;
                     }
                 }
@@ -2152,9 +2150,9 @@ public final class ClusteredReplicationService {
                 }
             }
         }
-        String ffPlan = FfDriverFanoutReplication.selectPlanJson(
+        List<ReplicationCandidateEnvelope> candidateEnvelopes = new ArrayList<>();
+        candidateEnvelopes.addAll(FfDriverFanoutReplication.candidateEnvelopes(
             ffCandidates,
-            suppressedScopes,
             diagnostics,
             timingEstimateService,
             (
@@ -2183,16 +2181,10 @@ public final class ClusteredReplicationService {
                 reasonTags,
                 plannerMetadata
             )
-        );
-        if (!ffPlan.isEmpty()) {
-            return ffPlan;
-        }
-        if (!firstNonFfPlan.isEmpty()) {
-            return firstNonFfPlan;
-        }
-        String shortConePlan = ShortConeReplicationPlanner.selectPlanJson(
+        ));
+        candidateEnvelopes.addAll(equivalentDriverCandidates);
+        candidateEnvelopes.addAll(ShortConeReplicationPlanner.candidateEnvelopes(
             shortConeCandidates,
-            suppressedScopes,
             shortConeSearchSummary(
                 shortConeCandidates.size(),
                 shortConeRejectedCandidateSummaries,
@@ -2227,13 +2219,9 @@ public final class ClusteredReplicationService {
                 plannerMetadata
             ),
             diagnostics::rejectSynthetic
-        );
-        if (!shortConePlan.isEmpty()) {
-            return shortConePlan;
-        }
-        String lutPlan = LutCellReplicationPlanner.selectPlanJson(
+        ));
+        candidateEnvelopes.addAll(LutCellReplicationPlanner.candidateEnvelopes(
             lutCandidates,
-            suppressedScopes,
             diagnostics.lutSearchSummary(lutCandidates.size(), lutCandidates.size()),
             timingEstimateService,
             (
@@ -2263,11 +2251,98 @@ public final class ClusteredReplicationService {
                 plannerMetadata
             ),
             diagnostics::rejectSynthetic
+        ));
+        return ReplicationCandidateEnvelope.selectPlanJson(
+            candidateEnvelopes,
+            suppressedScopes,
+            (candidate, scopeDigest) -> diagnostics.rejectSynthetic(
+                "suppressed_replication_scope",
+                "ranked replication scope was already attempted in this run: " + scopeDigest,
+                candidate.sourceCellName,
+                candidate.sourceNetName,
+                Map.of("candidate_envelope", candidate.toEvidenceMap())
+            )
         );
-        if (!lutPlan.isEmpty()) {
-            return lutPlan;
-        }
-        return "";
+    }
+
+    private static ReplicationCandidateEnvelope equivalentDriverEnvelope(
+        String actionId,
+        CheckpointIdentityRequest sourceIdentity,
+        ReplicationActionParams actionParams,
+        String sourceCellName,
+        String sourceNetName,
+        String driverPin,
+        SinkPartitionPlan partition,
+        Map<String, Object> selectedObjectExtras,
+        List<String> reasonTags
+    ) {
+        Map<String, Object> components = new LinkedHashMap<>();
+        ReplicationModels.putPlannerAdmissionEvidence(
+            components,
+            ReplicationModels.PlannerAdmissionTier.VIVADO_ELIGIBLE,
+            "",
+            List.of(),
+            ""
+        );
+        components.put("planner_score", 0.0);
+        components.put("critical_sink_moved_to_replica", false);
+        components.put("moved_sink_count", partition.replicaGroupPins.size());
+        components.put("selected_replica_count", 0);
+        components.put("rw_timing_model_status", "");
+        components.put("rw_timing_candidate_ordering_score", null);
+        components.put("rw_timing_effective_benefit_ps", null);
+        components.put("rw_timing_pruned", false);
+        components.put("equivalent_driver_ranker_policy", "neutral_zero_change_envelope");
+        String tieBreaker = sourceCellName + "|" + sourceNetName + "|" + partition.partitionKey();
+        return new ReplicationCandidateEnvelope(
+            EQUIVALENT_DRIVER_REWIRE,
+            sourceCellName,
+            sourceNetName,
+            driverPin,
+            0.0,
+            ReplicationModels.PlannerAdmissionTier.VIVADO_ELIGIBLE.name(),
+            false,
+            partition.replicaGroupPins.size(),
+            0,
+            0,
+            0,
+            "",
+            -Double.MAX_VALUE,
+            null,
+            false,
+            components,
+            tieBreaker,
+            (finalRank, rankedCandidateCount) -> {
+                components.put("cross_tactic_candidate_ranker", "replication_candidate_envelope_v1");
+                components.put("cross_tactic_final_rank", finalRank);
+                components.put("cross_tactic_ranked_candidate_count", rankedCandidateCount);
+                Map<String, Object> metadata = new LinkedHashMap<>();
+                metadata.put("planner_score", 0.0);
+                metadata.put("candidate_rank", finalRank);
+                metadata.put("final_selected_rank", finalRank);
+                metadata.put("ranked_candidate_count", rankedCandidateCount);
+                metadata.put("planner_score_components", components);
+                metadata.put("equivalent_driver_search", "ranked_equivalent_driver_rewire_v1");
+                List<String> rankedReasonTags = new ArrayList<>(reasonTags);
+                addUnique(rankedReasonTags, "ranked_cross_tactic_candidate");
+                return clusteredReplicationPlanJson(
+                    actionId,
+                    sourceIdentity,
+                    actionParams,
+                    EQUIVALENT_DRIVER_REWIRE,
+                    "equivalent_driver",
+                    sourceCellName,
+                    sourceNetName,
+                    driverPin,
+                    0,
+                    partition,
+                    List.of(),
+                    selectedObjectExtras,
+                    rankedReasonTags,
+                    metadata
+                );
+            }
+        );
     }
 
     private static int lutPlacementAlternativesPerPartition(
@@ -2286,6 +2361,12 @@ public final class ClusteredReplicationService {
         int budgetedAlternatives =
             (int) Math.ceil(actionParams.maxCandidateObjects / (double) partitions);
         return Math.max(1, Math.min(defaultAlternatives, budgetedAlternatives));
+    }
+
+    private static void addUnique(List<String> values, String value) {
+        if (value != null && !value.isEmpty() && !values.contains(value)) {
+            values.add(value);
+        }
     }
 
     private static Map<String, Object> shortConeCandidateRejectionSummary(

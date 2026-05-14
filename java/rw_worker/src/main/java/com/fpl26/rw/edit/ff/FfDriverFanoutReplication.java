@@ -1,6 +1,7 @@
 package com.fpl26.rw.edit.ff;
 
 import com.fpl26.rw.edit.PlacementSearch.FfPlacementTargetIndex;
+import com.fpl26.rw.edit.ReplicationCandidateEnvelope;
 import com.fpl26.rw.edit.ReplicationModels.PlacementTarget;
 import com.fpl26.rw.edit.ReplicationModels.RecoveredSinkSet;
 import com.fpl26.rw.edit.ReplicationModels.ReplicationActionParams;
@@ -504,8 +505,27 @@ public final class FfDriverFanoutReplication {
         TimingEstimateService timingEstimateService,
         PlanJsonBuilder builder
     ) {
+        return ReplicationCandidateEnvelope.selectPlanJson(
+            candidateEnvelopes(ffCandidates, diagnostics, timingEstimateService, builder),
+            suppressedScopes,
+            (candidate, scopeDigest) -> diagnostics.rejectSynthetic(
+                "suppressed_replication_scope",
+                "ranked replication scope was already attempted in this run: " + scopeDigest,
+                candidate.sourceCellName,
+                candidate.sourceNetName,
+                Map.of("candidate_envelope", candidate.toEvidenceMap())
+            )
+        );
+    }
+
+    public static List<ReplicationCandidateEnvelope> candidateEnvelopes(
+        List<FfReplicationPlanCandidate> ffCandidates,
+        Diagnostics diagnostics,
+        TimingEstimateService timingEstimateService,
+        PlanJsonBuilder builder
+    ) {
         if (ffCandidates == null || ffCandidates.isEmpty()) {
-            return "";
+            return List.of();
         }
         List<FfReplicationPlanCandidate> geometryRanked =
             FfReplicationPlanCandidate.ranked(ffCandidates);
@@ -536,6 +556,7 @@ public final class FfDriverFanoutReplication {
             ranked.get(index).setRwTimingRank(index + 1);
         }
         List<Map<String, Object>> timingPrunedCandidates = new ArrayList<>();
+        List<ReplicationCandidateEnvelope> envelopes = new ArrayList<>();
         for (int index = 0; index < ranked.size(); index++) {
             FfReplicationPlanCandidate candidate = ranked.get(index);
             candidate.setFinalSelectedRank(index + 1);
@@ -550,28 +571,80 @@ public final class FfDriverFanoutReplication {
                 );
                 continue;
             }
-            String planJson = candidate.toPlanJson(
+            envelopes.add(ffEnvelope(
+                candidate,
+                diagnostics,
                 builder,
-                index + 1,
-                diagnostics.candidateObjectPoolCount(),
                 timingPrunedSearchSummary(
                     diagnostics.ffSearchSummary(ffCandidates.size(), ranked.size()),
                     timingPrunedCandidates
                 )
-            );
-            String scopeDigest = optionalStringField(planJson, "scope_digest");
-            if (suppressedScopes.contains(scopeDigest)) {
-                diagnostics.rejectSynthetic(
-                    "suppressed_replication_scope",
-                    "ranked FF-driver scope was already attempted in this run: " + scopeDigest,
-                    candidate.sourceCellName,
-                    candidate.sourceNetName
-                );
-                continue;
-            }
-            return planJson;
+            ));
         }
-        return "";
+        return envelopes;
+    }
+
+    private static ReplicationCandidateEnvelope ffEnvelope(
+        FfReplicationPlanCandidate candidate,
+        Diagnostics diagnostics,
+        PlanJsonBuilder builder,
+        Map<String, Object> searchSummary
+    ) {
+        Map<String, Object> components = candidate.score.components;
+        int changedCells = Math.max(1, candidate.placementTargets.size());
+        int changedNets = Math.max(1, candidate.placementTargets.size());
+        String tieBreaker = candidate.sourceCellName
+            + "|"
+            + candidate.sourceNetName
+            + "|"
+            + candidate.partition.partitionKey();
+        return new ReplicationCandidateEnvelope(
+            "ff_driver_fanout_replication_v1",
+            candidate.sourceCellName,
+            candidate.sourceNetName,
+            candidate.driverPin,
+            candidate.score.score,
+            ReplicationCandidateEnvelope.stringComponent(
+                components,
+                "planner_admission_tier"
+            ),
+            ReplicationCandidateEnvelope.booleanComponent(
+                components,
+                "critical_sink_moved_to_replica",
+                candidate.partition.criticalSinkMovedToReplica()
+            ),
+            candidate.partition.replicaGroupPins.size(),
+            candidate.placementTargets.size(),
+            changedCells,
+            changedNets,
+            ReplicationCandidateEnvelope.stringComponent(
+                components,
+                "rw_timing_model_status"
+            ),
+            ReplicationCandidateEnvelope.doubleComponent(
+                components,
+                "rw_timing_candidate_ordering_score",
+                -Double.MAX_VALUE
+            ),
+            ReplicationCandidateEnvelope.optionalDoubleComponent(
+                components,
+                "rw_timing_effective_benefit_ps"
+            ),
+            candidate.timingPruned(),
+            components,
+            tieBreaker,
+            (finalRank, rankedCandidateCount) -> {
+                components.put("cross_tactic_candidate_ranker", "replication_candidate_envelope_v1");
+                components.put("cross_tactic_final_rank", finalRank);
+                components.put("cross_tactic_ranked_candidate_count", rankedCandidateCount);
+                return candidate.toPlanJson(
+                    builder,
+                    finalRank,
+                    diagnostics.candidateObjectPoolCount(),
+                    searchSummary
+                );
+            }
+        );
     }
 
     private static Map<String, Object> timingPrunedSearchSummary(
