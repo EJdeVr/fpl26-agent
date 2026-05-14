@@ -2281,7 +2281,7 @@ class WorkerFeatureSourceTests(unittest.TestCase):
             "compatiblePlacementsForPhysicalFamily(design, sourceCell)",
             "placements.get(candidateSite.getSiteTypeEnum())",
             "siteClockRegion(candidateSite)",
-            "target.isUsableFor(design, onlyUseEmptySites)",
+            "placementTargetHasLegalBelSiteWireProof",
             "seenPlacementKeys.add(target.placementKey())",
             "targetCount()",
             "regionCount()",
@@ -2298,9 +2298,9 @@ class WorkerFeatureSourceTests(unittest.TestCase):
             indexed_distance_source.index("belLocalPlacementQualityScore()"),
             indexed_distance_source.index("target.placementKey().compareTo"),
         )
-        self.assertIn("if (!target.isUsableFor(design, onlyUseEmptySites))", lut_apply_source)
+        self.assertIn("placementTargetLegalityRejectionReason", lut_apply_source)
         self.assertLess(
-            lut_apply_source.index("target.isUsableFor(design, onlyUseEmptySites)"),
+            lut_apply_source.index("placementTargetLegalityRejectionReason"),
             lut_apply_source.index("design.createAndPlaceCell"),
         )
         self.assertIn("PlacementSearch.lutOutputSitePinAvailable(design, sourceCell, target)", lut_apply_source)
@@ -2326,6 +2326,16 @@ class WorkerFeatureSourceTests(unittest.TestCase):
             "bel_local_placement_quality_score",
             "occupied_site_status",
             "free_bel_proof",
+            "target_bel_free",
+            "placement_legality_model",
+            "placement_legality_status",
+            "placement_legality_rejection_reason",
+            "occupied_site_legality_status",
+            "required_site_wires_available",
+            "required_site_wire_proof_status",
+            "ff_control_set_compatible",
+            "ff_control_set_proof_status",
+            "boundary_route_proof_status",
             "output_site_wire_pin_mapping_cost",
             "boundary_input_route_cost",
             "ff_control_set_control_pin_cost",
@@ -2362,6 +2372,43 @@ class WorkerFeatureSourceTests(unittest.TestCase):
             self.assertIn("(0.88 * geometryScore) + (0.12 * belLocalScore)", scoring_source)
             self.assertIn("putPlacementQualityEvidence", scoring_source)
             self.assertIn('"placement_quality_score"', scoring_source)
+            self.assertIn("placement_boundary_route_proof_clean", scoring_source)
+
+    def test_occupied_site_bel_legality_uses_site_wire_and_control_set_proof(self) -> None:
+        placement_source = java_source("edit", "PlacementSearch.java")
+        ff_source = java_source("edit", "ff", "FfDriverFanoutReplication.java")
+        lut_apply_source = function_body(
+            java_source("edit", "lut", "LutCellReplication.java"),
+            "public static TacticMutationResult applyLutCellReplication",
+        )
+        short_cone_source = java_source("edit", "shortcone", "ShortConeReplication.java")
+        short_precondition_source = function_body(
+            short_cone_source,
+            "private static String shortConePlacementPreconditionError",
+        )
+
+        for needle in (
+            "placementTargetHasLegalBelSiteWireProof",
+            "placementTargetLegalityRejectionReason",
+            "placementLegalityProof",
+            "occupied_site_rejected_by_empty_site_policy",
+            "occupied_site_free_bel_site_wires_legal",
+            "target_bel_occupied",
+            "required_site_wire_conflict",
+            "ff_control_set_conflict",
+            "netFreeOrSame",
+            "sameNetName",
+            "empty_site_preferred",
+            "occupied_site_allowed_by_policy",
+        ):
+            self.assertIn(needle, placement_source)
+        self.assertIn("placementTargetLegalityRejectionReason", ff_source)
+        self.assertIn("placementTargetLegalityRejectionReason", lut_apply_source)
+        self.assertIn("placementTargetLegalityRejectionReason", short_precondition_source)
+        self.assertLess(
+            short_precondition_source.index("placementTargetLegalityRejectionReason"),
+            short_precondition_source.index("usedPlacements.add(target.placementKey())"),
+        )
 
     def test_lut_output_site_pin_availability_filters_lut_paths_only(self) -> None:
         placement_source = java_source("edit", "PlacementSearch.java")

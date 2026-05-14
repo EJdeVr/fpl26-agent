@@ -120,10 +120,20 @@ public final class LutCellReplication {
         List<Map<String, Object>> actualReplicas = new ArrayList<>();
         for (int index = 0; index < selectedReplicaCount; index++) {
             PlacementTarget target = placementTargets.get(index);
-            if (!target.isUsableFor(design, onlyUseEmptySites)) {
+            String placementLegalityRejection =
+                PlacementSearch.placementTargetLegalityRejectionReason(
+                    design,
+                    sourceCell,
+                    target,
+                    onlyUseEmptySites
+                );
+            if (!placementLegalityRejection.isEmpty()) {
                 evidenceError = firstEvidenceError(
                     evidenceError,
-                    "LUT replica placement target is unavailable or occupied: " + target.site
+                    "LUT replica placement target is unavailable or occupied: "
+                        + target.site
+                        + " "
+                        + placementLegalityRejection
                 );
                 continue;
             }

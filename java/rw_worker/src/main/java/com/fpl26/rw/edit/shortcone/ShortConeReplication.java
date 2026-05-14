@@ -180,13 +180,23 @@ public final class ShortConeReplication {
                     copyIndex,
                     cone.cellCount()
                 );
-                if (target == null || !target.isUsableFor(design, onlyUseEmptySites)) {
+                String placementLegalityRejection = target == null
+                    ? "placement_target_missing"
+                    : PlacementSearch.placementTargetLegalityRejectionReason(
+                        design,
+                        coneCell,
+                        target,
+                        onlyUseEmptySites
+                    );
+                if (target == null || !placementLegalityRejection.isEmpty()) {
                     evidenceError = firstEvidenceError(
                         evidenceError,
                         "post_apply_short_cone_placement_mismatch: replica placement target is unavailable or occupied for "
                             + replicaId
                             + " "
                             + coneCell.getName()
+                            + " "
+                            + placementLegalityRejection
                     );
                     continue;
                 }
@@ -682,11 +692,20 @@ public final class ShortConeReplication {
                         + " "
                         + coneCell.getName();
                 }
-                if (!target.isUsableFor(design, onlyUseEmptySites)) {
+                String placementLegalityRejection =
+                    PlacementSearch.placementTargetLegalityRejectionReason(
+                        design,
+                        coneCell,
+                        target,
+                        onlyUseEmptySites
+                    );
+                if (!placementLegalityRejection.isEmpty()) {
                     return "short-cone replica placement target is unavailable or occupied for "
                         + replicaId
                         + " "
-                        + coneCell.getName();
+                        + coneCell.getName()
+                        + " "
+                        + placementLegalityRejection;
                 }
                 if (!PlacementSearch.lutBelSupportsSourcePinMappings(design, coneCell, target)) {
                     return "short-cone replica placement target does not support source pin mapping for "

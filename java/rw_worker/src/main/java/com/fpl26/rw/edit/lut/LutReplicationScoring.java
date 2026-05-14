@@ -268,6 +268,7 @@ public final class LutReplicationScoring {
             && boundarySummary.unresolvedInputCount == 0
             && boundarySummary.unsafeRepairInputCount == 0
             && controlRisk <= MAX_CONTROL_LIKE_INPUT_RISK;
+        components.put("placement_boundary_route_proof_clean", boundaryClean);
         boolean loadReliefPreTimingEligible = LoadReliefPathImpact.strictPreTimingEligible(
             actionParams,
             partition,

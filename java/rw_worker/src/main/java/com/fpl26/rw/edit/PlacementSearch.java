@@ -22,6 +22,7 @@ import java.util.Map;
 import java.util.Set;
 
 import static com.fpl26.rw.edit.BoundaryEvidence.pinLooksLikeOutputDriver;
+import static com.fpl26.rw.edit.PostMutationEvidence.connectedNetNameStrict;
 
 public final class PlacementSearch {
     private PlacementSearch() {
@@ -276,7 +277,14 @@ public final class PlacementSearch {
                     new PlacementTarget(replicaId, candidateSite.getName(), belName),
                     onlyUseEmptySites
                 );
-                if (!target.isUsableFor(design, onlyUseEmptySites)) {
+                if (
+                    !placementTargetHasLegalBelSiteWireProof(
+                        design,
+                        sourceCell,
+                        target,
+                        onlyUseEmptySites
+                    )
+                ) {
                     continue;
                 }
                 double distance = centroid != null && centroid.hasValue()
@@ -498,6 +506,37 @@ public final class PlacementSearch {
         return count == 0 ? 0.0 : bounded(total / (double) count);
     }
 
+    public static boolean placementTargetHasLegalBelSiteWireProof(
+        Design design,
+        Cell sourceCell,
+        PlacementTarget target,
+        boolean onlyUseEmptySites
+    ) {
+        Map<String, Object> evidence = belLocalPlacementQualityEvidence(
+            design,
+            sourceCell,
+            target,
+            onlyUseEmptySites
+        );
+        return "legal".equals(evidence.get("placement_legality_status"));
+    }
+
+    public static String placementTargetLegalityRejectionReason(
+        Design design,
+        Cell sourceCell,
+        PlacementTarget target,
+        boolean onlyUseEmptySites
+    ) {
+        Map<String, Object> evidence = belLocalPlacementQualityEvidence(
+            design,
+            sourceCell,
+            target,
+            onlyUseEmptySites
+        );
+        Object reason = evidence.get("placement_legality_rejection_reason");
+        return reason instanceof String text ? text : "";
+    }
+
     public static List<Map<String, Object>> placementQualityEvidence(
         List<PlacementTarget> targets,
         double boundaryInputRouteCost,
@@ -577,6 +616,23 @@ public final class PlacementSearch {
             evidence.put("occupied_site_status", "unresolved_target");
             evidence.put("free_bel", false);
             evidence.put("free_bel_proof", "target_unresolved");
+            evidence.put("target_bel_free", false);
+            evidence.put("target_bel_free_proof", "target_unresolved");
+            evidence.put("empty_site_preferred", true);
+            evidence.put("occupied_site_allowed_by_policy", !onlyUseEmptySites);
+            evidence.put("occupied_site_legality_status", "unresolved_target");
+            evidence.put("placement_legality_model", "bel_site_wire_control_set_v1");
+            evidence.put("placement_legality_status", "rejected");
+            evidence.put("placement_legality_rejection_reason", "placement_target_unresolved");
+            evidence.put("no_existing_placed_cell_conflict", false);
+            evidence.put("required_site_wires_available", false);
+            evidence.put("required_site_wire_proof_status", "target_unresolved");
+            evidence.put("required_site_wire_evidence", List.of());
+            evidence.put("ff_control_set_compatible", false);
+            evidence.put("ff_control_set_proof_status", "target_unresolved");
+            evidence.put("ff_control_set_evidence", List.of());
+            evidence.put("boundary_route_proof_required", true);
+            evidence.put("boundary_route_proof_status", "not_evaluated");
             evidence.put("output_site_wire_pin_mapping_cost", 1.0);
             evidence.put("ff_control_set_control_pin_cost", 0.0);
             evidence.put("ff_control_set_control_pin_status", "not_applicable");
@@ -619,7 +675,17 @@ public final class PlacementSearch {
         }
         PinCost outputCost = outputPinMappingCost(sourceCell, site, bel, siteInst);
         PinCost controlCost = ffControlPinMappingCost(sourceCell, site, bel, siteInst);
-        double occupancyCost = freeBel ? 0.0 : 1.0;
+        PlacementLegalityProof legality = placementLegalityProof(
+            design,
+            sourceCell,
+            site,
+            bel,
+            siteInst,
+            onlyUseEmptySites,
+            freeBel,
+            siteCellCount
+        );
+        double occupancyCost = freeBel ? (siteCellCount > 0 ? 0.25 : 0.0) : 1.0;
         if (onlyUseEmptySites && siteCellCount > 0) {
             occupancyCost = 1.0;
         }
@@ -635,6 +701,23 @@ public final class PlacementSearch {
         evidence.put("site_cell_count", siteCellCount);
         evidence.put("free_bel", freeBel);
         evidence.put("free_bel_proof", freeBelProof);
+        evidence.put("target_bel_free", freeBel);
+        evidence.put("target_bel_free_proof", freeBelProof);
+        evidence.put("empty_site_preferred", true);
+        evidence.put("occupied_site_allowed_by_policy", !onlyUseEmptySites);
+        evidence.put("occupied_site_legality_status", legality.occupiedSiteStatus);
+        evidence.put("placement_legality_model", "bel_site_wire_control_set_v1");
+        evidence.put("placement_legality_status", legality.legal ? "legal" : "rejected");
+        evidence.put("placement_legality_rejection_reason", legality.rejectionReason);
+        evidence.put("no_existing_placed_cell_conflict", legality.noExistingPlacedCellConflict);
+        evidence.put("required_site_wires_available", legality.requiredSiteWiresAvailable);
+        evidence.put("required_site_wire_proof_status", legality.requiredSiteWireStatus);
+        evidence.put("required_site_wire_evidence", legality.requiredSiteWireEvidence);
+        evidence.put("ff_control_set_compatible", legality.ffControlSetCompatible);
+        evidence.put("ff_control_set_proof_status", legality.ffControlSetStatus);
+        evidence.put("ff_control_set_evidence", legality.ffControlSetEvidence);
+        evidence.put("boundary_route_proof_required", true);
+        evidence.put("boundary_route_proof_status", "checked_by_tactic_boundary_planner");
         evidence.put("output_site_wire_pin_mapping_cost", roundedScore(outputCost.cost));
         evidence.put("output_site_wire_pin_mapping_status", outputCost.status);
         evidence.put("output_pin_evidence", outputCost.evidence);
@@ -1138,7 +1221,12 @@ public final class PlacementSearch {
                         );
                         if (
                             !reservedPlacements.contains(target.placementKey())
-                                && target.isUsableFor(design, onlyUseEmptySites)
+                                && placementTargetHasLegalBelSiteWireProof(
+                                    design,
+                                    sourceCell,
+                                    target,
+                                    onlyUseEmptySites
+                                )
                                 && (
                                     !requireLutOutputSitePinAvailable
                                         || (
@@ -1409,7 +1497,12 @@ public final class PlacementSearch {
                     onlyUseEmptySites
                 );
                 if (
-                    !target.isUsableFor(design, onlyUseEmptySites)
+                    !placementTargetHasLegalBelSiteWireProof(
+                        design,
+                        sourceCell,
+                        target,
+                        onlyUseEmptySites
+                    )
                         || !lutBelSupportsSourcePinMappings(design, sourceCell, target)
                         || !lutOutputSitePinAvailable(design, sourceCell, target)
                 ) {
@@ -1642,6 +1735,381 @@ public final class PlacementSearch {
         return uniqueStrings(pins);
     }
 
+    private static PlacementLegalityProof placementLegalityProof(
+        Design design,
+        Cell sourceCell,
+        Site site,
+        BEL bel,
+        SiteInst siteInst,
+        boolean onlyUseEmptySites,
+        boolean freeBel,
+        int siteCellCount
+    ) {
+        boolean siteOccupied = siteCellCount > 0;
+        PinAvailability requiredSiteWires = requiredSiteWireAvailability(
+            design,
+            sourceCell,
+            site,
+            bel,
+            siteInst,
+            siteOccupied
+        );
+        PinAvailability ffControlSet = ffControlSetCompatibility(
+            design,
+            sourceCell,
+            site,
+            bel,
+            siteInst
+        );
+        boolean resolved = design != null && sourceCell != null && site != null && bel != null;
+        String rejectionReason = "";
+        if (!resolved) {
+            rejectionReason = "placement_target_unresolved";
+        } else if (!freeBel) {
+            rejectionReason = "target_bel_occupied";
+        } else if (onlyUseEmptySites && siteOccupied) {
+            rejectionReason = "occupied_site_rejected_by_empty_site_policy";
+        } else if (!requiredSiteWires.compatible) {
+            rejectionReason = "required_site_wire_conflict";
+        } else if (!ffControlSet.compatible) {
+            rejectionReason = "ff_control_set_conflict";
+        }
+        boolean legal = rejectionReason.isEmpty();
+        String occupiedSiteStatus;
+        if (!resolved) {
+            occupiedSiteStatus = "unresolved_target";
+        } else if (!siteOccupied) {
+            occupiedSiteStatus = legal ? "empty_site_legal" : "empty_site_rejected";
+        } else if (onlyUseEmptySites) {
+            occupiedSiteStatus = "occupied_site_rejected_by_empty_site_policy";
+        } else if (legal) {
+            occupiedSiteStatus = "occupied_site_free_bel_site_wires_legal";
+        } else {
+            occupiedSiteStatus = "occupied_site_rejected_" + rejectionReason;
+        }
+        return new PlacementLegalityProof(
+            legal,
+            rejectionReason,
+            occupiedSiteStatus,
+            resolved && freeBel,
+            requiredSiteWires.compatible,
+            requiredSiteWires.status,
+            requiredSiteWires.evidence,
+            ffControlSet.compatible,
+            ffControlSet.status,
+            ffControlSet.evidence
+        );
+    }
+
+    private static PinAvailability requiredSiteWireAvailability(
+        Design design,
+        Cell sourceCell,
+        Site site,
+        BEL bel,
+        SiteInst siteInst,
+        boolean siteOccupied
+    ) {
+        List<PinRequirement> requirements = placementPinRequirements(sourceCell, bel);
+        if (requirements.isEmpty()) {
+            return new PinAvailability(
+                !siteOccupied,
+                siteOccupied
+                    ? "required_site_wire_proof_unavailable_for_occupied_site"
+                    : "empty_site_no_required_site_wire_proof_needed",
+                List.of()
+            );
+        }
+        return aggregatePinAvailability(
+            design,
+            sourceCell,
+            site,
+            bel,
+            siteInst,
+            requirements,
+            "required_site_wire"
+        );
+    }
+
+    private static PinAvailability ffControlSetCompatibility(
+        Design design,
+        Cell sourceCell,
+        Site site,
+        BEL bel,
+        SiteInst siteInst
+    ) {
+        if (sourceCell == null || bel == null || !bel.isFF()) {
+            return new PinAvailability(true, "not_applicable", List.of());
+        }
+        List<PinRequirement> controls = new ArrayList<>();
+        for (String logicalPin : ffControlLogicalPins(sourceCell.getType())) {
+            List<String> physicalPins = physicalPinsForLogicalPin(sourceCell, logicalPin);
+            if (physicalPins.isEmpty()) {
+                physicalPins = List.of(logicalPin);
+            }
+            for (String physicalPin : physicalPins) {
+                controls.add(new PinRequirement(
+                    logicalPin,
+                    physicalPin,
+                    false,
+                    true,
+                    false
+                ));
+            }
+        }
+        if (controls.isEmpty()) {
+            return new PinAvailability(false, "ff_control_set_proof_unavailable", List.of());
+        }
+        return aggregatePinAvailability(
+            design,
+            sourceCell,
+            site,
+            bel,
+            siteInst,
+            controls,
+            "ff_control_set"
+        );
+    }
+
+    private static PinAvailability aggregatePinAvailability(
+        Design design,
+        Cell sourceCell,
+        Site site,
+        BEL bel,
+        SiteInst siteInst,
+        List<PinRequirement> requirements,
+        String scope
+    ) {
+        List<Map<String, Object>> evidence = new ArrayList<>();
+        boolean compatible = true;
+        for (PinRequirement requirement : dedupPinRequirements(requirements)) {
+            Map<String, Object> item = pinAvailabilityEvidence(
+                design,
+                sourceCell,
+                site,
+                bel,
+                siteInst,
+                requirement,
+                scope
+            );
+            evidence.add(item);
+            if (!Boolean.TRUE.equals(item.get("compatible"))) {
+                compatible = false;
+            }
+        }
+        return new PinAvailability(
+            compatible,
+            compatible ? scope + "_compatible" : scope + "_conflict",
+            evidence
+        );
+    }
+
+    private static Map<String, Object> pinAvailabilityEvidence(
+        Design design,
+        Cell sourceCell,
+        Site site,
+        BEL bel,
+        SiteInst siteInst,
+        PinRequirement requirement,
+        String scope
+    ) {
+        Map<String, Object> evidence = new LinkedHashMap<>();
+        evidence.put("scope", scope);
+        evidence.put("logical_pin", requirement.logicalPin);
+        evidence.put("physical_pin", requirement.physicalPin);
+        evidence.put("site", site == null ? "" : site.getName());
+        evidence.put("bel", bel == null ? "" : bel.getName());
+        evidence.put("requires_free_wire", requirement.outputPin);
+        evidence.put("ff_control_pin", requirement.ffControlPin);
+        String sourceNetName = requirement.outputPin
+            ? ""
+            : logicalPinNetName(design, sourceCell, requirement.logicalPin);
+        evidence.put("source_boundary_net", sourceNetName);
+        if (site == null || bel == null || requirement.physicalPin.isEmpty()) {
+            evidence.put("status", "target_pin_unresolved");
+            evidence.put("compatible", false);
+            return evidence;
+        }
+        BELPin belPin = targetBelPin(site, bel, requirement.physicalPin);
+        if (belPin == null && requirement.optionalIfMissing) {
+            evidence.put("status", "optional_target_bel_pin_missing");
+            evidence.put("compatible", true);
+            return evidence;
+        }
+        if (belPin == null) {
+            evidence.put("status", "target_bel_pin_missing");
+            evidence.put("compatible", false);
+            return evidence;
+        }
+        String siteWire = safeString(belPin.getSiteWireName());
+        String connectedSitePin = safeString(belPin.getConnectedSitePinName());
+        Net siteWireNet = siteInst == null ? null : netFromSiteWire(siteInst, siteWire);
+        Net sitePinNet = siteInst == null ? null : netFromSitePin(siteInst, connectedSitePin);
+        boolean siteWireCompatible = requirement.outputPin
+            ? siteWireNet == null
+            : netFreeOrSame(siteWireNet, sourceNetName);
+        boolean sitePinCompatible = requirement.outputPin
+            ? sitePinNet == null
+            : netFreeOrSame(sitePinNet, sourceNetName);
+        boolean compatible = siteWireCompatible && sitePinCompatible;
+        evidence.put("bel_pin", belPin.getName());
+        evidence.put("site_wire", siteWire);
+        evidence.put("connected_site_pin", connectedSitePin);
+        evidence.put("site_wire_net", siteWireNet == null ? "" : siteWireNet.getName());
+        evidence.put("site_pin_net", sitePinNet == null ? "" : sitePinNet.getName());
+        evidence.put("site_wire_free", siteWireNet == null);
+        evidence.put("site_pin_free", sitePinNet == null);
+        evidence.put("site_wire_same_net", sameNetName(siteWireNet, sourceNetName));
+        evidence.put("site_pin_same_net", sameNetName(sitePinNet, sourceNetName));
+        evidence.put("compatible", compatible);
+        evidence.put(
+            "status",
+            compatible
+                ? (siteWireNet == null && sitePinNet == null ? "free" : "same_net")
+                : "conflict"
+        );
+        return evidence;
+    }
+
+    private static List<PinRequirement> placementPinRequirements(Cell sourceCell, BEL bel) {
+        List<PinRequirement> requirements = new ArrayList<>();
+        if (sourceCell == null) {
+            return requirements;
+        }
+        try {
+            for (Map.Entry<String, String> entry : sourceCell.getPinMappingsP2L().entrySet()) {
+                String physicalPin = safeString(entry.getKey());
+                String logicalPin = safeString(entry.getValue());
+                if (physicalPin.isEmpty()) {
+                    continue;
+                }
+                requirements.add(new PinRequirement(
+                    logicalPin,
+                    physicalPin,
+                    pinLooksLikeOutputDriver(physicalPin) || pinLooksLikeOutputDriver(logicalPin),
+                    false,
+                    false
+                ));
+            }
+        } catch (RuntimeException ignored) {
+            // Fall through to output/control defaults below.
+        }
+        boolean targetIsFf = bel != null && bel.isFF();
+        for (String physicalPin : outputPhysicalPinCandidates(sourceCell, bel)) {
+            requirements.add(new PinRequirement(
+                targetIsFf ? "Q" : "O",
+                physicalPin,
+                true,
+                false,
+                !targetIsFf
+            ));
+        }
+        if (targetIsFf) {
+            for (String logicalPin : uniqueStrings(withDataPin(ffControlLogicalPins(sourceCell.getType())))) {
+                List<String> physicalPins = physicalPinsForLogicalPin(sourceCell, logicalPin);
+                if (physicalPins.isEmpty()) {
+                    physicalPins = List.of(logicalPin);
+                }
+                for (String physicalPin : physicalPins) {
+                    requirements.add(new PinRequirement(
+                        logicalPin,
+                        physicalPin,
+                        false,
+                        !"D".equals(logicalPin),
+                        false
+                    ));
+                }
+            }
+        }
+        return dedupPinRequirements(requirements);
+    }
+
+    private static List<String> withDataPin(List<String> controls) {
+        List<String> pins = new ArrayList<>();
+        pins.add("D");
+        if (controls != null) {
+            pins.addAll(controls);
+        }
+        return uniqueStrings(pins);
+    }
+
+    private static List<PinRequirement> dedupPinRequirements(
+        Collection<PinRequirement> requirements
+    ) {
+        List<PinRequirement> unique = new ArrayList<>();
+        Set<String> seen = new LinkedHashSet<>();
+        if (requirements == null) {
+            return unique;
+        }
+        for (PinRequirement requirement : requirements) {
+            if (requirement == null || requirement.physicalPin.isEmpty()) {
+                continue;
+            }
+            String key = requirement.logicalPin
+                + "|"
+                + requirement.physicalPin
+                + "|"
+                + requirement.outputPin
+                + "|"
+                + requirement.ffControlPin
+                + "|"
+                + requirement.optionalIfMissing;
+            if (seen.add(key)) {
+                unique.add(requirement);
+            }
+        }
+        return unique;
+    }
+
+    private static String logicalPinNetName(
+        Design design,
+        Cell sourceCell,
+        String logicalPin
+    ) {
+        if (design == null || sourceCell == null || logicalPin == null || logicalPin.isEmpty()) {
+            return "";
+        }
+        try {
+            String netName = connectedNetNameStrict(design, sourceCell.getName(), logicalPin);
+            return netName == null ? "" : netName;
+        } catch (RuntimeException ignored) {
+            return "";
+        }
+    }
+
+    private static Net netFromSiteWire(SiteInst siteInst, String siteWireName) {
+        if (siteInst == null || siteWireName == null || siteWireName.isEmpty()) {
+            return null;
+        }
+        try {
+            return siteInst.getNetFromSiteWire(siteWireName);
+        } catch (RuntimeException ignored) {
+            return null;
+        }
+    }
+
+    private static Net netFromSitePin(SiteInst siteInst, String sitePinName) {
+        if (siteInst == null || sitePinName == null || sitePinName.isEmpty()) {
+            return null;
+        }
+        try {
+            SitePinInst sitePin = siteInst.getSitePinInst(sitePinName);
+            return sitePin == null ? null : sitePin.getNet();
+        } catch (RuntimeException ignored) {
+            return null;
+        }
+    }
+
+    private static boolean netFreeOrSame(Net existingNet, String sourceNetName) {
+        return existingNet == null || sameNetName(existingNet, sourceNetName);
+    }
+
+    private static boolean sameNetName(Net existingNet, String sourceNetName) {
+        return existingNet != null
+            && sourceNetName != null
+            && !sourceNetName.isEmpty()
+            && sourceNetName.equals(existingNet.getName());
+    }
+
     private static double ffSecondaryVariantCost(String belName, String siteWire, String sitePin) {
         int variantIndex = Math.max(
             ffVariantIndex(belName),
@@ -1748,6 +2216,85 @@ public final class PlacementSearch {
         return value == null ? "" : value;
     }
 
+    private static final class PlacementLegalityProof {
+        private final boolean legal;
+        private final String rejectionReason;
+        private final String occupiedSiteStatus;
+        private final boolean noExistingPlacedCellConflict;
+        private final boolean requiredSiteWiresAvailable;
+        private final String requiredSiteWireStatus;
+        private final List<Map<String, Object>> requiredSiteWireEvidence;
+        private final boolean ffControlSetCompatible;
+        private final String ffControlSetStatus;
+        private final List<Map<String, Object>> ffControlSetEvidence;
+
+        private PlacementLegalityProof(
+            boolean legal,
+            String rejectionReason,
+            String occupiedSiteStatus,
+            boolean noExistingPlacedCellConflict,
+            boolean requiredSiteWiresAvailable,
+            String requiredSiteWireStatus,
+            List<Map<String, Object>> requiredSiteWireEvidence,
+            boolean ffControlSetCompatible,
+            String ffControlSetStatus,
+            List<Map<String, Object>> ffControlSetEvidence
+        ) {
+            this.legal = legal;
+            this.rejectionReason = safeString(rejectionReason);
+            this.occupiedSiteStatus = safeString(occupiedSiteStatus);
+            this.noExistingPlacedCellConflict = noExistingPlacedCellConflict;
+            this.requiredSiteWiresAvailable = requiredSiteWiresAvailable;
+            this.requiredSiteWireStatus = safeString(requiredSiteWireStatus);
+            this.requiredSiteWireEvidence = requiredSiteWireEvidence == null
+                ? List.of()
+                : requiredSiteWireEvidence;
+            this.ffControlSetCompatible = ffControlSetCompatible;
+            this.ffControlSetStatus = safeString(ffControlSetStatus);
+            this.ffControlSetEvidence = ffControlSetEvidence == null
+                ? List.of()
+                : ffControlSetEvidence;
+        }
+    }
+
+    private static final class PinAvailability {
+        private final boolean compatible;
+        private final String status;
+        private final List<Map<String, Object>> evidence;
+
+        private PinAvailability(
+            boolean compatible,
+            String status,
+            List<Map<String, Object>> evidence
+        ) {
+            this.compatible = compatible;
+            this.status = safeString(status);
+            this.evidence = evidence == null ? List.of() : evidence;
+        }
+    }
+
+    private static final class PinRequirement {
+        private final String logicalPin;
+        private final String physicalPin;
+        private final boolean outputPin;
+        private final boolean ffControlPin;
+        private final boolean optionalIfMissing;
+
+        private PinRequirement(
+            String logicalPin,
+            String physicalPin,
+            boolean outputPin,
+            boolean ffControlPin,
+            boolean optionalIfMissing
+        ) {
+            this.logicalPin = safeString(logicalPin);
+            this.physicalPin = safeString(physicalPin);
+            this.outputPin = outputPin;
+            this.ffControlPin = ffControlPin;
+            this.optionalIfMissing = optionalIfMissing;
+        }
+    }
+
     private static final class PinCost {
         private final double cost;
         private final String status;
@@ -1822,7 +2369,14 @@ public final class PlacementSearch {
                         ),
                         onlyUseEmptySites
                     );
-                    if (!target.isUsableFor(design, onlyUseEmptySites)) {
+                    if (
+                        !placementTargetHasLegalBelSiteWireProof(
+                            design,
+                            sourceCell,
+                            target,
+                            onlyUseEmptySites
+                        )
+                    ) {
                         continue;
                     }
                     byRegion.computeIfAbsent(region, ignored -> new ArrayList<>()).add(
@@ -1942,7 +2496,14 @@ public final class PlacementSearch {
                         ),
                         onlyUseEmptySites
                     );
-                    if (!target.isUsableFor(design, onlyUseEmptySites)) {
+                    if (
+                        !placementTargetHasLegalBelSiteWireProof(
+                            design,
+                            sourceCell,
+                            target,
+                            onlyUseEmptySites
+                        )
+                    ) {
                         continue;
                     }
                     if (!lutBelSupportsSourcePinMappings(design, sourceCell, target)) {

@@ -208,6 +208,7 @@ public final class ShortConeReplicationScoring {
                 - 0.20 * sourceControlRisk
         );
         Map<String, Object> components = new LinkedHashMap<>();
+        components.put("placement_boundary_route_proof_clean", boundaryClean);
         components.put("planner_score", roundedScore(score));
         components.put("short_cone_candidate_score", roundedScore(score));
         components.put("output_fanout_reduction", roundedScore(outputFanoutReduction));

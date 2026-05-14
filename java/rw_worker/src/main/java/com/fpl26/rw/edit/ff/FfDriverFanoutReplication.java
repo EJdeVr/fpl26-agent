@@ -30,6 +30,7 @@ import static com.fpl26.rw.edit.PlacementSearch.compatiblePlacementsForPhysicalF
 import static com.fpl26.rw.edit.PlacementSearch.dominantClockRegion;
 import static com.fpl26.rw.edit.PlacementSearch.findFlipFlopPlacementTargetAlternatives;
 import static com.fpl26.rw.edit.PlacementSearch.isFabricSliceSite;
+import static com.fpl26.rw.edit.PlacementSearch.placementTargetLegalityRejectionReason;
 import static com.fpl26.rw.edit.PlacementSearch.placementTargetMaps;
 import static com.fpl26.rw.edit.PlacementSearch.siteClockRegion;
 import static com.fpl26.rw.edit.PostMutationEvidence.connectedNetNameStrict;
@@ -823,11 +824,20 @@ public final class FfDriverFanoutReplication {
         if (!targetBel.isFF()) {
             return "controlled FF clone target BEL is not a flip-flop BEL: " + target.bel;
         }
-        if (!target.isUsableFor(design, actionParams.onlyUseEmptySites)) {
+        boolean onlyUseEmptySites = actionParams != null && actionParams.onlyUseEmptySites;
+        String placementLegalityRejection = placementTargetLegalityRejectionReason(
+            design,
+            sourceCell,
+            target,
+            onlyUseEmptySites
+        );
+        if (!placementLegalityRejection.isEmpty()) {
             return "controlled FF clone target BEL/site is not available: "
                 + target.site
                 + "/"
-                + target.bel;
+                + target.bel
+                + " "
+                + placementLegalityRejection;
         }
         Map<SiteTypeEnum, Set<String>> compatiblePlacements =
             compatiblePlacementsForPhysicalFamily(design, sourceCell);

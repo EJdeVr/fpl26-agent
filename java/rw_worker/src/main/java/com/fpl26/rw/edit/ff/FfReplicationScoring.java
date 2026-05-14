@@ -220,6 +220,7 @@ public final class FfReplicationScoring {
         boolean boundaryClean = "proven".equals(String.valueOf(
             components.getOrDefault("pre_apply_admission_status", "")
         ));
+        components.put("placement_boundary_route_proof_clean", boundaryClean);
         boolean loadReliefPreTimingEligible = LoadReliefPathImpact.strictPreTimingEligible(
             actionParams,
             partition,

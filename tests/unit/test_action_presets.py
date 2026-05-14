@@ -53,6 +53,8 @@ class ActionPresetConfigTests(unittest.TestCase):
         self.assertEqual(small.repair_mode, "targeted_nets_delay")
         self.assertTrue(small_params["timing_estimate_enabled"])
         self.assertTrue(medium_params["timing_estimate_enabled"])
+        self.assertTrue(small_params["only_use_empty_sites"])
+        self.assertFalse(medium_params["only_use_empty_sites"])
         self.assertEqual(small_params["timing_estimate_max_candidates"], 4)
         self.assertEqual(medium_params["timing_estimate_max_candidates"], 12)
         self.assertTrue(small_params["timing_estimate_use_for_ranking"])
