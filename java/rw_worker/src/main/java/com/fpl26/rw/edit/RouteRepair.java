@@ -77,25 +77,105 @@ public final class RouteRepair {
         Design design,
         Collection<String> affectedNetNames
     ) {
+        return repairUnroutedPinsOnSelectedNetsWithRwRoute(design, affectedNetNames);
+    }
+
+    public static RwRouteRepairEvidence repairUnroutedPinsOnSelectedNetsWithRwRoute(
+        Design design,
+        Collection<String> affectedNetNames
+    ) {
         if (design == null || affectedNetNames == null || affectedNetNames.isEmpty()) {
             return RwRouteRepairEvidence.ok(
-                RwRouteRepairMode.TIMING_DRIVEN.evidenceMethod,
+                "partial_router_timing_driven_selected_unrouted_pins_v1",
                 RwRouteRepairMode.TIMING_DRIVEN.timingDriven,
                 false,
                 List.of(),
                 List.of()
             );
         }
+        Set<String> affectedNets = new LinkedHashSet<>();
         for (String netName : affectedNetNames) {
-            if (netName == null || netName.isEmpty()) {
-                continue;
-            }
-            Net net = design.getNet(netName);
-            if (net != null) {
-                net.unroute();
+            if (netName != null && !netName.isEmpty()) {
+                affectedNets.add(netName);
             }
         }
-        return repairUnroutedPinsWithRwRoute(design, RwRouteRepairMode.TIMING_DRIVEN);
+        if (affectedNets.isEmpty()) {
+            return RwRouteRepairEvidence.ok(
+                "partial_router_timing_driven_selected_unrouted_pins_v1",
+                RwRouteRepairMode.TIMING_DRIVEN.timingDriven,
+                false,
+                List.of(),
+                List.of()
+            );
+        }
+        boolean softPreserve = false;
+        List<SitePinInst> beforePins = List.of();
+        try {
+            beforePins = selectedUnroutedPins(design, affectedNets);
+            if (beforePins.isEmpty()) {
+                return RwRouteRepairEvidence.ok(
+                    "partial_router_timing_driven_selected_unrouted_pins_clean_v1",
+                    RwRouteRepairMode.TIMING_DRIVEN.timingDriven,
+                    softPreserve,
+                    List.of(),
+                    List.of()
+                );
+            }
+            PartialRouter.preprocess(design);
+            Design routedDesign =
+                PartialRouter.routeDesignPartialTimingDriven(design, beforePins, softPreserve);
+            List<SitePinInst> afterPins = selectedUnroutedPins(routedDesign, affectedNets);
+            return RwRouteRepairEvidence.ok(
+                "partial_router_timing_driven_selected_unrouted_pins_v1",
+                RwRouteRepairMode.TIMING_DRIVEN.timingDriven,
+                softPreserve,
+                sitePinEvidenceNames(beforePins),
+                sitePinEvidenceNames(afterPins)
+            );
+        } catch (RuntimeException exc) {
+            return RwRouteRepairEvidence.ok(
+                "partial_router_timing_driven_selected_unrouted_pins_failed_v1",
+                RwRouteRepairMode.TIMING_DRIVEN.timingDriven,
+                softPreserve,
+                sitePinEvidenceNames(beforePins),
+                sitePinEvidenceNames(beforePins)
+            );
+        }
+    }
+
+    private static List<SitePinInst> selectedUnroutedPins(
+        Design design,
+        Set<String> affectedNetNames
+    ) {
+        List<SitePinInst> selected = new ArrayList<>();
+        if (design == null || affectedNetNames == null || affectedNetNames.isEmpty()) {
+            return selected;
+        }
+        for (String netName : affectedNetNames) {
+            try {
+                Net net = design.getNet(netName);
+                if (net == null || net.getSinkPins() == null) {
+                    continue;
+                }
+                for (SitePinInst pin : net.getSinkPins()) {
+                    if (pin == null) {
+                        continue;
+                    }
+                    try {
+                        if (!pin.isOutPin() && !pin.isRouted()) {
+                            selected.add(pin);
+                        }
+                    } catch (RuntimeException ignored) {
+                        // Treat uninspectable sandbox pins as already-routed for planner evidence.
+                        // Vivado remains the final route truth if the candidate reaches apply.
+                        continue;
+                    }
+                }
+            } catch (RuntimeException ignored) {
+                continue;
+            }
+        }
+        return selected;
     }
 
     public static List<String> sitePinEvidenceNames(Collection<SitePinInst> pins) {

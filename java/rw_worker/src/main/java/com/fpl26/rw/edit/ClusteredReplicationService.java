@@ -2466,7 +2466,7 @@ public final class ClusteredReplicationService {
             ),
             (candidate, reason) -> diagnostics.rejectSynthetic(
                 reason,
-                "top equivalent-driver post-rewire sandbox timing showed regression; pruning equivalent-driver tactic for this planning pass",
+                "top equivalent-driver post-rewire sandbox timing did not provide trusted rank evidence; pruning equivalent-driver tactic for this planning pass",
                 candidate.sourceCellName,
                 candidate.sourceNetName,
                 Map.of("candidate_envelope", candidate.toEvidenceMap())
@@ -2955,6 +2955,25 @@ public final class ClusteredReplicationService {
         Map<String, Object> sandboxEvidence;
         if (!actionParams.equivalentDriverPostRewireSandboxEnabled) {
             sandboxEvidence = EquivalentDriverPostRewireSandboxTiming.disabledEvidence();
+        } else if (
+            !ReplicationCandidateEnvelope.booleanComponent(
+                components,
+                "equivalent_driver_force_post_rewire_sandbox_timing",
+                false
+            )
+        ) {
+            sandboxEvidence = new LinkedHashMap<>(
+                EquivalentDriverPostRewireSandboxTiming.disabledEvidence()
+            );
+            sandboxEvidence.put("equivalent_driver_post_rewire_sandbox_enabled", true);
+            sandboxEvidence.put(
+                "equivalent_driver_sandbox_status",
+                "deferred_until_equivalent_driver_rank_leader"
+            );
+            sandboxEvidence.put(
+                "equivalent_driver_sandbox_status_reason",
+                "fixed_sandbox_candidate_budget_1"
+            );
         } else if (
             equivalentDriverSandboxTimingUsed != null
                 && !equivalentDriverSandboxTimingUsed.compareAndSet(false, true)
@@ -6791,6 +6810,18 @@ public final class ClusteredReplicationService {
                     return shortConeReason;
                 }
             }
+            if (rejectedCounts.getOrDefault(
+                "equivalent_driver_post_rewire_sandbox_regression",
+                0
+            ) > 0) {
+                return "equivalent_driver_post_rewire_sandbox_regression";
+            }
+            if (rejectedCounts.getOrDefault(
+                "equivalent_driver_post_rewire_sandbox_unavailable",
+                0
+            ) > 0) {
+                return "equivalent_driver_post_rewire_sandbox_unavailable";
+            }
             String dominantLutReason = dominantLutRejectionReason();
             if (!dominantLutReason.isEmpty()) {
                 return dominantLutReason;
@@ -6798,12 +6829,6 @@ public final class ClusteredReplicationService {
             String timingPruningReason = dominantTimingPruningReason();
             if (!timingPruningReason.isEmpty()) {
                 return timingPruningReason;
-            }
-            if (rejectedCounts.getOrDefault(
-                "equivalent_driver_post_rewire_sandbox_regression",
-                0
-            ) > 0) {
-                return "equivalent_driver_post_rewire_sandbox_regression";
             }
             if (
                 rejectedCounts.getOrDefault("ff_no_path_impact_proof", 0) > 0
@@ -6829,7 +6854,9 @@ public final class ClusteredReplicationService {
                 "short_cone_clone_count_no_marginal_benefit",
                 "rw_timing_estimate_strongly_unfavorable",
                 "rw_timing_estimate_boundary_cost_exceeds_output_savings",
-                "rw_timing_estimate_no_marginal_replica_benefit"
+                "rw_timing_estimate_no_marginal_replica_benefit",
+                "equivalent_driver_post_rewire_sandbox_regression",
+                "equivalent_driver_post_rewire_sandbox_unavailable"
             )) {
                 int count = rejectedCounts.getOrDefault(reason, 0);
                 if (count > dominantCount) {

@@ -788,10 +788,22 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("pre_vivado_planner_sandbox", java_source("edit", "equivalent", "EquivalentDriverPostRewireSandboxTiming.java"))
         self.assertIn("Design.readCheckpoint(checkpointPath)", java_source("edit", "equivalent", "EquivalentDriverPostRewireSandboxTiming.java"))
         self.assertIn("store.requireCurrentForIdentity", java_source("edit", "equivalent", "EquivalentDriverPostRewireSandboxTiming.java"))
-        self.assertIn("repairSelectedNetsWithRwRoute", java_source("edit", "RouteRepair.java"))
+        self.assertIn(
+            "repairUnroutedPinsOnSelectedNetsWithRwRoute",
+            java_source("edit", "RouteRepair.java"),
+        )
+        self.assertIn(
+            "repairUnroutedPinsOnSelectedNetsWithRwRoute",
+            java_source("edit", "equivalent", "EquivalentDriverPostRewireSandboxTiming.java"),
+        )
         self.assertIn("equivalent_driver_sandbox_effective_benefit_ps", java_source("edit", "equivalent", "EquivalentDriverPostRewireSandboxTiming.java"))
         self.assertIn("AtomicBoolean equivalentDriverSandboxTimingUsed", cluster_source)
         self.assertIn("fixed_sandbox_candidate_budget_1", cluster_source)
+        self.assertIn("deferred_until_equivalent_driver_rank_leader", cluster_source)
+        self.assertIn(
+            "equivalent_driver_force_post_rewire_sandbox_timing",
+            java_source("edit", "ReplicationCandidateEnvelope.java"),
+        )
         self.assertIn("equivalent_driver_no_gain_diagnosis", cluster_source)
         self.assertIn("equivalent_driver_no_gain_diagnosis", java_source("edit", "equivalent", "EquivalentDriverRewire.java"))
         self.assertIn("_diagnose_equivalent_driver_no_gain_rejection_reason", promotion_gate_source)
@@ -800,8 +812,12 @@ class WorkerFeatureSourceTests(unittest.TestCase):
             '"equivalent_driver_post_rewire_sandbox_regression"',
             cluster_source,
         )
+        self.assertIn(
+            '"equivalent_driver_post_rewire_sandbox_unavailable"',
+            java_source("edit", "ReplicationCandidateEnvelope.java"),
+        )
         self.assertIn("PrunedCandidateRecorder", java_source("edit", "ReplicationCandidateEnvelope.java"))
-        self.assertIn("MODEL_STATUS_COMPLETE.equals(sandboxStatus)", java_source("edit", "ReplicationCandidateEnvelope.java"))
+        self.assertIn("!sandboxComplete", java_source("edit", "ReplicationCandidateEnvelope.java"))
         self.assertNotIn("sourceNet.getDesign()", cluster_source)
         self.assertNotIn("rw_timing", promotion_gate_source)
         self.assertIn("REASON_NO_MARGINAL_REPLICA_BENEFIT", pruning_source)
@@ -819,6 +835,21 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertNotIn("reloadFrom", sandbox_source)
         self.assertNotIn("cloneToScratch", sandbox_source)
         self.assertNotIn("scratch_", sandbox_source)
+        route_repair_source = java_source("edit", "RouteRepair.java")
+        selected_repair_source = function_body(
+            route_repair_source,
+            "public static RwRouteRepairEvidence repairUnroutedPinsOnSelectedNetsWithRwRoute",
+        )
+        self.assertNotIn(".unroute(", selected_repair_source)
+        self.assertIn("selectedUnroutedPins", selected_repair_source)
+        self.assertIn(
+            "partial_router_timing_driven_selected_unrouted_pins_clean_v1",
+            selected_repair_source,
+        )
+        self.assertIn("equivalent_driver_sandbox_route_status", sandbox_source)
+        self.assertIn("clean_no_unrouted_pins", sandbox_source)
+        self.assertIn("partial_repair_run", sandbox_source)
+        self.assertIn("partial_repair_failed", sandbox_source)
 
     def test_short_cone_diagnostics_surface_rejection_proof_and_thresholds(self) -> None:
         edit_source = java_source("edit", "ClusteredReplicationService.java")

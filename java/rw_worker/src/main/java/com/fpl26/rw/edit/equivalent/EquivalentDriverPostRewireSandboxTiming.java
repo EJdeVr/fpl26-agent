@@ -132,14 +132,57 @@ public final class EquivalentDriverPostRewireSandboxTiming {
             planData.alternativeNetName
         ));
         evidence.put("equivalent_driver_sandbox_affected_nets", affectedNets);
+        evidence.put(
+            "equivalent_driver_sandbox_affected_net_diagnostics",
+            affectedNetDiagnostics(sandbox, affectedNets)
+        );
         try {
             RwRouteRepairEvidence routeEvidence =
-                RouteRepair.repairSelectedNetsWithRwRoute(sandbox, affectedNets);
+                RouteRepair.repairUnroutedPinsOnSelectedNetsWithRwRoute(sandbox, affectedNets);
             evidence.put("equivalent_driver_sandbox_route_repair", routeEvidence.toMap());
+            evidence.put(
+                "equivalent_driver_sandbox_selected_unrouted_pin_count_before",
+                routeEvidence.beforePins.size()
+            );
+            evidence.put(
+                "equivalent_driver_sandbox_selected_unrouted_pin_count_after",
+                routeEvidence.afterPins.size()
+            );
+            String routeStatus = sandboxRouteStatus(routeEvidence);
+            evidence.put(
+                "equivalent_driver_sandbox_route_status",
+                routeStatus
+            );
+            if (
+                "partial_repair_failed".equals(routeStatus)
+                    || "partial_repair_incomplete".equals(routeStatus)
+            ) {
+                evidence.put("equivalent_driver_sandbox_status", TimingEstimateModels.MODEL_STATUS_UNAVAILABLE);
+                evidence.put(
+                    "equivalent_driver_sandbox_status_reason",
+                    "sandbox_selected_net_repair_incomplete"
+                );
+                evidence.put("equivalent_driver_sandbox_regression_detected", false);
+                return evidence;
+            }
         } catch (RuntimeException exc) {
             evidence.put("equivalent_driver_sandbox_status", TimingEstimateModels.MODEL_STATUS_UNAVAILABLE);
-            evidence.put("equivalent_driver_sandbox_status_reason", "sandbox_rwroute_failed: "
-                + safeString(exc.getMessage()));
+            evidence.put("equivalent_driver_sandbox_status_reason", "sandbox_partial_repair_failed");
+            evidence.put("equivalent_driver_sandbox_route_status", "partial_repair_failed");
+            evidence.put(
+                "equivalent_driver_sandbox_route_exception_class",
+                exc.getClass().getName()
+            );
+            evidence.put(
+                "equivalent_driver_sandbox_route_exception_message",
+                safeString(exc.getMessage())
+            );
+            evidence.put(
+                "equivalent_driver_sandbox_route_exception_cause",
+                exc.getCause() == null
+                    ? ""
+                    : exc.getCause().getClass().getName() + ": " + safeString(exc.getCause().getMessage())
+            );
             evidence.put("equivalent_driver_sandbox_regression_detected", false);
             return evidence;
         }
@@ -213,12 +256,57 @@ public final class EquivalentDriverPostRewireSandboxTiming {
         evidence.put("equivalent_driver_sandbox_written_checkpoint", false);
         evidence.put("equivalent_driver_sandbox_checkpoint_read_ms", null);
         evidence.put("equivalent_driver_sandbox_affected_nets", List.of());
+        evidence.put("equivalent_driver_sandbox_affected_net_diagnostics", List.of());
         evidence.put("equivalent_driver_sandbox_rwroute_mode", RWROUTE_MODE);
         evidence.put("equivalent_driver_sandbox_route_repair", Map.of());
+        evidence.put("equivalent_driver_sandbox_route_status", "");
+        evidence.put("equivalent_driver_sandbox_selected_unrouted_pin_count_before", 0);
+        evidence.put("equivalent_driver_sandbox_selected_unrouted_pin_count_after", 0);
         evidence.put("equivalent_driver_sandbox_status", TimingEstimateModels.MODEL_STATUS_UNAVAILABLE);
         evidence.put("equivalent_driver_sandbox_status_reason", "");
         evidence.put("equivalent_driver_sandbox_regression_detected", false);
         return evidence;
+    }
+
+    private static String sandboxRouteStatus(RwRouteRepairEvidence routeEvidence) {
+        if (routeEvidence == null) {
+            return "not_run";
+        }
+        if (routeEvidence.method != null && routeEvidence.method.contains("_failed")) {
+            return "partial_repair_failed";
+        }
+        if (routeEvidence.beforePins.isEmpty()) {
+            return "clean_no_unrouted_pins";
+        }
+        if (routeEvidence.afterPins.isEmpty()) {
+            return "partial_repair_run";
+        }
+        return "partial_repair_incomplete";
+    }
+
+    private static List<Map<String, Object>> affectedNetDiagnostics(
+        Design design,
+        Collection<String> affectedNetNames
+    ) {
+        List<Map<String, Object>> diagnostics = new ArrayList<>();
+        if (design == null || affectedNetNames == null) {
+            return diagnostics;
+        }
+        for (String netName : uniqueStrings(affectedNetNames)) {
+            Net net = design.getNet(netName);
+            Map<String, Object> item = new LinkedHashMap<>();
+            item.put("net", netName);
+            item.put("present", net != null);
+            item.put("source_present", net != null && net.getSource() != null);
+            item.put("sink_count", net == null || net.getSinkPins() == null
+                ? 0
+                : net.getSinkPins().size());
+            item.put("pip_count", net == null || net.getPIPs() == null
+                ? 0
+                : net.getPIPs().size());
+            diagnostics.add(item);
+        }
+        return diagnostics;
     }
 
     private static DriverSplitTimingRequest sandboxRequest(
