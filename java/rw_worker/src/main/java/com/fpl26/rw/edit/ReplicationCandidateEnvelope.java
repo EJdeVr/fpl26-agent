@@ -8,6 +8,9 @@ import java.util.List;
 import java.util.Map;
 
 public final class ReplicationCandidateEnvelope {
+    private static final String EQUIVALENT_DRIVER_REWIRE = "equivalent_driver_rewire_v1";
+    private static final String EQUIVALENT_DRIVER_SANDBOX_REGRESSION =
+        "equivalent_driver_post_rewire_sandbox_regression";
     private static final double DEFAULT_INCOMPLETE_TIMING_FALLBACK_PENALTY = 0.10;
     private static final double DEFAULT_MODEL_ELIGIBLE_RANK_PENALTY = 0.05;
     private static final double DEFAULT_CHANGED_CELL_RANK_PENALTY = 0.002;
@@ -22,6 +25,11 @@ public final class ReplicationCandidateEnvelope {
     @FunctionalInterface
     public interface SuppressedCandidateRecorder {
         void record(ReplicationCandidateEnvelope candidate, String scopeDigest);
+    }
+
+    @FunctionalInterface
+    public interface PrunedCandidateRecorder {
+        void record(ReplicationCandidateEnvelope candidate, String reason);
     }
 
     @FunctionalInterface
@@ -291,11 +299,36 @@ public final class ReplicationCandidateEnvelope {
         Collection<String> suppressedScopes,
         SuppressedCandidateRecorder suppressedCandidateRecorder
     ) {
+        return selectPlanJson(
+            envelopes,
+            suppressedScopes,
+            suppressedCandidateRecorder,
+            null
+        );
+    }
+
+    public static String selectPlanJson(
+        Collection<ReplicationCandidateEnvelope> envelopes,
+        Collection<String> suppressedScopes,
+        SuppressedCandidateRecorder suppressedCandidateRecorder,
+        PrunedCandidateRecorder prunedCandidateRecorder
+    ) {
         allocateGlobalTimingEstimates(envelopes);
         List<ReplicationCandidateEnvelope> ranked = ranked(envelopes);
+        EquivalentDriverSandboxPruneResult pruneResult =
+            applyEquivalentDriverSandboxPrune(envelopes, ranked, prunedCandidateRecorder);
+        ranked = pruneResult.rankedAfterPrune;
         Map<String, Object> crossTacticCounters = crossTacticSummaryCounters(
             envelopes,
             ranked
+        );
+        crossTacticCounters.put(
+            "equivalent_driver_sandbox_pruned_all_equivalent_driver_candidates",
+            pruneResult.prunedAllEquivalentDrivers
+        );
+        crossTacticCounters.put(
+            "equivalent_driver_sandbox_pruned_equivalent_driver_count",
+            pruneResult.prunedEquivalentDriverCount
         );
         int rank = 0;
         for (ReplicationCandidateEnvelope envelope : ranked) {
@@ -320,6 +353,113 @@ public final class ReplicationCandidateEnvelope {
             return planJson;
         }
         return "";
+    }
+
+    private static EquivalentDriverSandboxPruneResult applyEquivalentDriverSandboxPrune(
+        Collection<ReplicationCandidateEnvelope> envelopes,
+        List<ReplicationCandidateEnvelope> ranked,
+        PrunedCandidateRecorder prunedCandidateRecorder
+    ) {
+        if (ranked == null || ranked.isEmpty()) {
+            return new EquivalentDriverSandboxPruneResult(ranked, false, 0);
+        }
+        ReplicationCandidateEnvelope leader = ranked.get(0);
+        if (!EQUIVALENT_DRIVER_REWIRE.equals(leader.replicationType)) {
+            return new EquivalentDriverSandboxPruneResult(ranked, false, 0);
+        }
+        leader.tacticScoreComponents.put("equivalent_driver_sandbox_candidate_checked", true);
+        leader.tacticScoreComponents.put("cross_tactic_rank_before_sandbox", 1);
+        boolean sandboxEnabled = booleanComponent(
+            leader.tacticScoreComponents,
+            "equivalent_driver_post_rewire_sandbox_enabled",
+            false
+        );
+        String sandboxStatus = stringComponent(
+            leader.tacticScoreComponents,
+            "equivalent_driver_sandbox_status"
+        );
+        boolean regressionDetected = booleanComponent(
+            leader.tacticScoreComponents,
+            "equivalent_driver_sandbox_regression_detected",
+            false
+        );
+        if (
+            !sandboxEnabled
+                || !TimingEstimateModels.MODEL_STATUS_COMPLETE.equals(sandboxStatus)
+                || !regressionDetected
+        ) {
+            leader.tacticScoreComponents.put(
+                "equivalent_driver_sandbox_pruned_all_equivalent_driver_candidates",
+                false
+            );
+            leader.tacticScoreComponents.put(
+                "equivalent_driver_sandbox_pruned_equivalent_driver_count",
+                0
+            );
+            leader.tacticScoreComponents.put("cross_tactic_rank_after_sandbox", 1);
+            return new EquivalentDriverSandboxPruneResult(ranked, false, 0);
+        }
+
+        int prunedCount = 0;
+        if (envelopes != null) {
+            for (ReplicationCandidateEnvelope envelope : envelopes) {
+                if (envelope == null || !EQUIVALENT_DRIVER_REWIRE.equals(envelope.replicationType)) {
+                    continue;
+                }
+                if (!envelope.timingPruned) {
+                    prunedCount++;
+                }
+                envelope.markEquivalentDriverSandboxPruned(leader, prunedCount);
+                if (prunedCandidateRecorder != null) {
+                    prunedCandidateRecorder.record(envelope, EQUIVALENT_DRIVER_SANDBOX_REGRESSION);
+                }
+            }
+        }
+        List<ReplicationCandidateEnvelope> reranked = ranked(envelopes);
+        for (int index = 0; index < reranked.size(); index++) {
+            reranked.get(index).tacticScoreComponents.put(
+                "cross_tactic_rank_after_sandbox",
+                index + 1
+            );
+        }
+        leader.tacticScoreComponents.put("cross_tactic_rank_after_sandbox", "pruned");
+        leader.tacticScoreComponents.put(
+            "equivalent_driver_sandbox_pruned_all_equivalent_driver_candidates",
+            true
+        );
+        leader.tacticScoreComponents.put(
+            "equivalent_driver_sandbox_pruned_equivalent_driver_count",
+            prunedCount
+        );
+        return new EquivalentDriverSandboxPruneResult(reranked, true, prunedCount);
+    }
+
+    private void markEquivalentDriverSandboxPruned(
+        ReplicationCandidateEnvelope leader,
+        int prunedIndex
+    ) {
+        this.timingPruned = true;
+        tacticScoreComponents.put("rw_timing_pruned", true);
+        tacticScoreComponents.put("rw_timing_pruning_reason", EQUIVALENT_DRIVER_SANDBOX_REGRESSION);
+        tacticScoreComponents.put(
+            "rw_timing_pruning_message",
+            "top equivalent-driver post-rewire sandbox timing showed no effective improvement"
+        );
+        tacticScoreComponents.put("equivalent_driver_sandbox_pruned", true);
+        tacticScoreComponents.put(
+            "equivalent_driver_sandbox_prune_reason",
+            EQUIVALENT_DRIVER_SANDBOX_REGRESSION
+        );
+        tacticScoreComponents.put(
+            "equivalent_driver_sandbox_pruned_all_equivalent_driver_candidates",
+            true
+        );
+        tacticScoreComponents.put("equivalent_driver_sandbox_pruned_index", prunedIndex);
+        tacticScoreComponents.put(
+            "equivalent_driver_sandbox_leader_evidence",
+            leader == null ? Map.of() : leader.toEvidenceMap()
+        );
+        refreshFromComponents();
     }
 
     private void attachCrossTacticSelectionDiagnostics(
@@ -913,6 +1053,22 @@ public final class ReplicationCandidateEnvelope {
             this.incompleteTimingFallbackUsed = incompleteTimingFallbackUsed;
             this.penalties = penalties == null ? Map.of() : new LinkedHashMap<>(penalties);
             this.policy = policy == null ? rankerPolicy(Map.of()) : policy;
+        }
+    }
+
+    private static final class EquivalentDriverSandboxPruneResult {
+        private final List<ReplicationCandidateEnvelope> rankedAfterPrune;
+        private final boolean prunedAllEquivalentDrivers;
+        private final int prunedEquivalentDriverCount;
+
+        private EquivalentDriverSandboxPruneResult(
+            List<ReplicationCandidateEnvelope> rankedAfterPrune,
+            boolean prunedAllEquivalentDrivers,
+            int prunedEquivalentDriverCount
+        ) {
+            this.rankedAfterPrune = rankedAfterPrune == null ? List.of() : rankedAfterPrune;
+            this.prunedAllEquivalentDrivers = prunedAllEquivalentDrivers;
+            this.prunedEquivalentDriverCount = Math.max(0, prunedEquivalentDriverCount);
         }
     }
 

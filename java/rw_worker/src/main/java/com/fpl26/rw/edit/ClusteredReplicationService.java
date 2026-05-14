@@ -2463,6 +2463,13 @@ public final class ClusteredReplicationService {
                 candidate.sourceCellName,
                 candidate.sourceNetName,
                 Map.of("candidate_envelope", candidate.toEvidenceMap())
+            ),
+            (candidate, reason) -> diagnostics.rejectSynthetic(
+                reason,
+                "top equivalent-driver post-rewire sandbox timing showed regression; pruning equivalent-driver tactic for this planning pass",
+                candidate.sourceCellName,
+                candidate.sourceNetName,
+                Map.of("candidate_envelope", candidate.toEvidenceMap())
             )
         );
     }
@@ -6791,6 +6798,12 @@ public final class ClusteredReplicationService {
             String timingPruningReason = dominantTimingPruningReason();
             if (!timingPruningReason.isEmpty()) {
                 return timingPruningReason;
+            }
+            if (rejectedCounts.getOrDefault(
+                "equivalent_driver_post_rewire_sandbox_regression",
+                0
+            ) > 0) {
+                return "equivalent_driver_post_rewire_sandbox_regression";
             }
             if (
                 rejectedCounts.getOrDefault("ff_no_path_impact_proof", 0) > 0

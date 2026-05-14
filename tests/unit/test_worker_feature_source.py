@@ -695,7 +695,7 @@ class WorkerFeatureSourceTests(unittest.TestCase):
             envelope_source.index("timingEstimateComplete"),
         )
         self.assertIn("isSelectable()", comparator_source)
-        self.assertIn("buildPlanJson(rank, ranked.size())", selector_source)
+        self.assertIn("buildPlanJson(rank, ranked.size())", envelope_source)
         self.assertIn("suppressedScopes", selector_source)
         self.assertIn("cross_tactic_candidate_ranker", ff_source)
         self.assertIn("cross_tactic_candidate_ranker", lut_source)
@@ -715,6 +715,13 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("placementTieBreaker(candidate.placementTargets)", ff_source)
         self.assertIn("placementTieBreaker(candidate.placementTargets)", lut_source)
         self.assertIn("placementTieBreaker(candidate.placementTargets)", short_source)
+        self.assertIn("applyEquivalentDriverSandboxPrune", envelope_source)
+        self.assertIn("equivalent_driver_post_rewire_sandbox_regression", envelope_source)
+        self.assertIn("equivalent_driver_sandbox_candidate_checked", envelope_source)
+        self.assertIn("equivalent_driver_sandbox_pruned_all_equivalent_driver_candidates", envelope_source)
+        self.assertIn("equivalent_driver_sandbox_pruned_equivalent_driver_count", envelope_source)
+        self.assertIn("cross_tactic_rank_before_sandbox", envelope_source)
+        self.assertIn("cross_tactic_rank_after_sandbox", envelope_source)
 
         self.assertIn("public static List<ReplicationCandidateEnvelope> candidateEnvelopes", ff_source)
         self.assertIn("public static List<ReplicationCandidateEnvelope> candidateEnvelopes", lut_source)
@@ -783,10 +790,18 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("store.requireCurrentForIdentity", java_source("edit", "equivalent", "EquivalentDriverPostRewireSandboxTiming.java"))
         self.assertIn("repairSelectedNetsWithRwRoute", java_source("edit", "RouteRepair.java"))
         self.assertIn("equivalent_driver_sandbox_effective_benefit_ps", java_source("edit", "equivalent", "EquivalentDriverPostRewireSandboxTiming.java"))
+        self.assertIn("AtomicBoolean equivalentDriverSandboxTimingUsed", cluster_source)
+        self.assertIn("fixed_sandbox_candidate_budget_1", cluster_source)
         self.assertIn("equivalent_driver_no_gain_diagnosis", cluster_source)
         self.assertIn("equivalent_driver_no_gain_diagnosis", java_source("edit", "equivalent", "EquivalentDriverRewire.java"))
         self.assertIn("_diagnose_equivalent_driver_no_gain_rejection_reason", promotion_gate_source)
         self.assertIn("equivalent_driver_alternative_fanout_growth_dominates_source_relief", promotion_gate_source)
+        self.assertIn(
+            '"equivalent_driver_post_rewire_sandbox_regression"',
+            cluster_source,
+        )
+        self.assertIn("PrunedCandidateRecorder", java_source("edit", "ReplicationCandidateEnvelope.java"))
+        self.assertIn("MODEL_STATUS_COMPLETE.equals(sandboxStatus)", java_source("edit", "ReplicationCandidateEnvelope.java"))
         self.assertNotIn("sourceNet.getDesign()", cluster_source)
         self.assertNotIn("rw_timing", promotion_gate_source)
         self.assertIn("REASON_NO_MARGINAL_REPLICA_BENEFIT", pruning_source)
