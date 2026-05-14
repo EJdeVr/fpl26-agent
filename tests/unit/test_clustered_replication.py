@@ -75,6 +75,8 @@ class ClusteredReplicationPlanningTests(unittest.TestCase):
         self.assertTrue(small.timing_estimate_enabled)
         self.assertTrue(small.timing_estimate_use_for_ranking)
         self.assertFalse(small.timing_estimate_use_for_pruning)
+        self.assertEqual(small.timing_estimate_max_candidates, 4)
+        self.assertEqual(medium.timing_estimate_max_candidates, 12)
         self.assertEqual(small.timing_estimate_geometry_slack_ratio, 0.10)
         self.assertEqual(small.lut_min_moved_sink_fraction, 0.05)
         self.assertEqual(small.lut_min_moved_sinks_per_replica, 2)
@@ -145,11 +147,11 @@ class ClusteredReplicationPlanningTests(unittest.TestCase):
         self.assertEqual(small.max_replicas, 1)
         self.assertEqual(small.max_sink_groups, 2)
         self.assertEqual(small.timeout_sec, 240)
-        self.assertEqual(small.timing_estimate_max_candidates, 8)
+        self.assertEqual(small.timing_estimate_max_candidates, 4)
         self.assertEqual(medium.max_replicas, 32)
         self.assertEqual(medium.max_sink_groups, 33)
         self.assertEqual(medium.timeout_sec, 420)
-        self.assertEqual(medium.timing_estimate_max_candidates, 16)
+        self.assertEqual(medium.timing_estimate_max_candidates, 12)
         self.assertIn("max_replicas_capped", small.cap_reason_tags())
         self.assertIn("timeout_sec_capped", medium.cap_reason_tags())
         self.assertIn("timing_estimate_max_candidates_capped", small.cap_reason_tags())
@@ -1211,7 +1213,7 @@ def _medium_params() -> dict:
         "max_changed_nets": 24,
         "placement_search_radius_tiles": 30,
         "timeout_sec": 300,
-        "timing_estimate_max_candidates": 8,
+        "timing_estimate_max_candidates": 12,
     }
 
 

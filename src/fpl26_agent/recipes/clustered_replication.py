@@ -133,7 +133,7 @@ P6_REPLICATION_HARD_CAPS_BY_ACTION = {
         max_changed_nets=10,
         placement_search_radius_tiles=16,
         timeout_sec=240,
-        timing_estimate_max_candidates=8,
+        timing_estimate_max_candidates=4,
     ),
     REPLICATE_CLUSTERED_MEDIUM: ClusteredReplicationHardCaps(
         max_candidate_objects=48,
@@ -147,7 +147,7 @@ P6_REPLICATION_HARD_CAPS_BY_ACTION = {
         max_changed_nets=40,
         placement_search_radius_tiles=40,
         timeout_sec=420,
-        timing_estimate_max_candidates=16,
+        timing_estimate_max_candidates=12,
     ),
 }
 

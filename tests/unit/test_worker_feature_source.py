@@ -388,9 +388,21 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("allocateGlobalTimingEstimates", envelope_ranker_source)
         self.assertIn("candidate.timingEstimateMaxCandidates()", ff_driver_source)
         self.assertIn("cross_tactic_timing_estimate_allocation", envelope_ranker_source)
+        self.assertIn("diversity_global_tactic_source_fill_v1", envelope_ranker_source)
+        self.assertIn("top_global_rank", envelope_ranker_source)
+        self.assertIn("per_tactic_quota_source_scope_dedup", envelope_ranker_source)
+        self.assertIn("final_rank_fill", envelope_ranker_source)
+        self.assertIn("timing_allocation_requested_per_tactic", envelope_ranker_source)
+        self.assertIn(
+            "timing_allocation_skipped_duplicate_source_scope_count",
+            envelope_ranker_source,
+        )
+        self.assertIn("timing_allocation_selected_candidate_ranks", envelope_ranker_source)
+        self.assertIn("cross_tactic_timing_estimate_source_scope_key", envelope_ranker_source)
+        self.assertIn("firstDiverseCandidate", envelope_ranker_source)
         self.assertLess(
             envelope_ranker_source.index("List<ReplicationCandidateEnvelope> ranked = ranked(envelopes)"),
-            envelope_ranker_source.index("envelope.addTimingEstimate(candidateRank)"),
+            envelope_ranker_source.index("requestTimingEstimate("),
         )
         self.assertIn("timingEstimateUseForRanking", timing_rank_source)
         self.assertIn("!geometryRanked.get(0).timingEstimateUseForRanking()", timing_rank_source)
@@ -478,9 +490,21 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("allocateGlobalTimingEstimates", envelope_ranker_source)
         self.assertIn("candidate.timingEstimateMaxCandidates()", lut_planner_source)
         self.assertIn("cross_tactic_timing_estimate_allocation", envelope_ranker_source)
+        self.assertIn("diversity_global_tactic_source_fill_v1", envelope_ranker_source)
+        self.assertIn("top_global_rank", envelope_ranker_source)
+        self.assertIn("per_tactic_quota_source_scope_dedup", envelope_ranker_source)
+        self.assertIn("final_rank_fill", envelope_ranker_source)
+        self.assertIn("timing_allocation_requested_per_tactic", envelope_ranker_source)
+        self.assertIn(
+            "timing_allocation_skipped_duplicate_source_scope_count",
+            envelope_ranker_source,
+        )
+        self.assertIn("timing_allocation_selected_candidate_ranks", envelope_ranker_source)
+        self.assertIn("cross_tactic_timing_estimate_source_scope_key", envelope_ranker_source)
+        self.assertIn("firstDiverseCandidate", envelope_ranker_source)
         self.assertLess(
             envelope_ranker_source.index("List<ReplicationCandidateEnvelope> ranked = ranked(envelopes)"),
-            envelope_ranker_source.index("envelope.addTimingEstimate(candidateRank)"),
+            envelope_ranker_source.index("requestTimingEstimate("),
         )
         self.assertIn("timingEstimateUseForRanking", timing_rank_source)
         self.assertIn("!geometryRanked.get(0).timingEstimateUseForRanking()", timing_rank_source)
@@ -590,9 +614,21 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("allocateGlobalTimingEstimates", envelope_ranker_source)
         self.assertIn("candidate.timingEstimateMaxCandidates()", short_planner_source)
         self.assertIn("cross_tactic_timing_estimate_allocation", envelope_ranker_source)
+        self.assertIn("diversity_global_tactic_source_fill_v1", envelope_ranker_source)
+        self.assertIn("top_global_rank", envelope_ranker_source)
+        self.assertIn("per_tactic_quota_source_scope_dedup", envelope_ranker_source)
+        self.assertIn("final_rank_fill", envelope_ranker_source)
+        self.assertIn("timing_allocation_requested_per_tactic", envelope_ranker_source)
+        self.assertIn(
+            "timing_allocation_skipped_duplicate_source_scope_count",
+            envelope_ranker_source,
+        )
+        self.assertIn("timing_allocation_selected_candidate_ranks", envelope_ranker_source)
+        self.assertIn("cross_tactic_timing_estimate_source_scope_key", envelope_ranker_source)
+        self.assertIn("firstDiverseCandidate", envelope_ranker_source)
         self.assertLess(
             envelope_ranker_source.index("List<ReplicationCandidateEnvelope> ranked = ranked(envelopes)"),
-            envelope_ranker_source.index("envelope.addTimingEstimate(candidateRank)"),
+            envelope_ranker_source.index("requestTimingEstimate("),
         )
         self.assertIn("timingEstimateUseForRanking", timing_rank_source)
         self.assertIn("!geometryRanked.get(0).timingEstimateUseForRanking()", timing_rank_source)
