@@ -143,6 +143,10 @@
         "load_relief_min_route_span_reduction",
         "load_relief_min_fanout_drop",
         "load_relief_requires_timing_model",
+        "short_cone_model_positive_cap_bump_enabled",
+        "short_cone_model_positive_cap_bump_max_extra_replicas",
+        "short_cone_model_positive_cap_bump_min_benefit_ps",
+        "short_cone_model_positive_cap_bump_max_candidates",
         "cross_tactic_incomplete_timing_fallback_penalty",
         "cross_tactic_model_eligible_rank_penalty",
         "cross_tactic_changed_cell_rank_penalty",
@@ -233,6 +237,19 @@
           "minimum": 1
         },
         "load_relief_requires_timing_model": { "type": "boolean" },
+        "short_cone_model_positive_cap_bump_enabled": { "type": "boolean" },
+        "short_cone_model_positive_cap_bump_max_extra_replicas": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "short_cone_model_positive_cap_bump_min_benefit_ps": {
+          "type": "number",
+          "minimum": 0
+        },
+        "short_cone_model_positive_cap_bump_max_candidates": {
+          "type": "integer",
+          "minimum": 1
+        },
         "cross_tactic_incomplete_timing_fallback_penalty": {
           "type": "number",
           "minimum": 0

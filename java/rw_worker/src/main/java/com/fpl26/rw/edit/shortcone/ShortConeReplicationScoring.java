@@ -445,6 +445,7 @@ public final class ShortConeReplicationScoring {
             "short_cone_planner_decision",
             "short_cone_no_path_impact_proof"
         );
+        finalizeModelPositiveCapBumpCandidate(components, actionParams);
         addShortConeTimingAliases(components);
     }
 
@@ -473,11 +474,187 @@ public final class ShortConeReplicationScoring {
             "short_cone_planner_decision",
             "short_cone_no_path_impact_proof"
         );
+        finalizeModelPositiveCapBumpCandidate(components, actionParams);
         addShortConeTimingAliases(components);
+    }
+
+    public static void annotateModelPositiveCapBumpCandidate(
+        Map<String, Object> components,
+        ReplicationActionParams actionParams,
+        Map<String, Object> capBumpEvidence
+    ) {
+        if (components == null) {
+            return;
+        }
+        Map<String, Object> evidence = cleanEvidenceMap(capBumpEvidence);
+        evidence.put("status", "pending_timing_model");
+        evidence.put("requires_model_positive_timing", true);
+        evidence.put("not_signoff_truth", true);
+        components.put("short_cone_model_positive_cap_bump_candidate", true);
+        components.put("short_cone_model_positive_cap_bump_status", "pending_timing_model");
+        components.put("short_cone_model_positive_cap_bump_evidence", evidence);
+        components.put(
+            "short_cone_model_positive_cap_bump_min_benefit_ps",
+            actionParams == null ? 0.0 : actionParams.shortConeModelPositiveCapBumpMinBenefitPs
+        );
+        List<String> flags = componentStringList(
+            components,
+            "short_cone_soft_scoring_flags"
+        );
+        if (!flags.contains("short_cone_model_positive_cap_bump_pending")) {
+            flags.add("short_cone_model_positive_cap_bump_pending");
+        }
+        components.put("short_cone_soft_scoring_flags", flags);
+        components.put("short_cone_soft_scoring_flag_count", flags.size());
+        if (String.valueOf(components.getOrDefault("hard_rejection_reason", "")).isEmpty()) {
+            ReplicationModels.putPlannerAdmissionEvidence(
+                components,
+                ReplicationModels.PlannerAdmissionTier.MODEL_ELIGIBLE,
+                "",
+                flags,
+                "short_cone_model_positive_cap_bump_pending"
+            );
+            components.put(
+                "short_cone_planner_decision",
+                "model_eligible_short_cone_model_positive_cap_bump_candidate"
+            );
+            components.put("pre_apply_admission_status", "planned");
+        }
+    }
+
+    private static void finalizeModelPositiveCapBumpCandidate(
+        Map<String, Object> components,
+        ReplicationActionParams actionParams
+    ) {
+        if (
+            components == null
+                || !Boolean.TRUE.equals(
+                    components.get("short_cone_model_positive_cap_bump_candidate")
+                )
+        ) {
+            return;
+        }
+        double minBenefitPs = actionParams == null
+            ? 0.0
+            : Math.max(0.0, actionParams.shortConeModelPositiveCapBumpMinBenefitPs);
+        Double effectiveBenefitPs = numberOrNull(
+            components.get("rw_timing_effective_benefit_ps")
+        );
+        boolean timingUsable = TimingEstimateModels.MODEL_STATUS_COMPLETE.equals(
+            String.valueOf(components.getOrDefault("rw_timing_model_status", ""))
+        ) || TimingEstimateModels.MODEL_STATUS_COMPLETE.equals(
+            String.valueOf(components.getOrDefault("rw_timing_output_model_status", ""))
+        );
+        Map<String, Object> evidence = cleanEvidenceMap(
+            mapComponent(components, "short_cone_model_positive_cap_bump_evidence")
+        );
+        evidence.put("rw_timing_model_status", components.getOrDefault("rw_timing_model_status", ""));
+        evidence.put(
+            "rw_timing_output_model_status",
+            components.getOrDefault("rw_timing_output_model_status", "")
+        );
+        evidence.put("rw_timing_effective_benefit_ps", effectiveBenefitPs);
+        evidence.put("min_benefit_ps", minBenefitPs);
+        evidence.put("timing_usable", timingUsable);
+        if (timingUsable && effectiveBenefitPs != null && effectiveBenefitPs >= minBenefitPs) {
+            evidence.put("status", "model_positive");
+            components.put("short_cone_model_positive_cap_bump_status", "model_positive");
+            components.put("short_cone_model_positive_cap_bump_evidence", evidence);
+            return;
+        }
+        String reason = "short_cone_model_positive_cap_bump_not_model_positive";
+        evidence.put("status", "rejected");
+        evidence.put("rejection_reason", reason);
+        components.put("short_cone_model_positive_cap_bump_status", "rejected");
+        components.put("short_cone_model_positive_cap_bump_evidence", evidence);
+        components.put("short_cone_planner_decision", reason);
+        components.put("short_cone_rejection_reason", reason);
+        components.put("pre_apply_admission_status", "rejected");
+        ReplicationModels.putPlannerAdmissionEvidence(
+            components,
+            ReplicationModels.PlannerAdmissionTier.HARD_REJECT,
+            reason,
+            List.of(),
+            ""
+        );
+        components.put("rw_timing_pruned", true);
+        components.put("rw_timing_pruning_reason", reason);
+        components.put(
+            "rw_timing_pruning_message",
+            "Short-cone changed-cell cap bump requires complete or output-complete "
+                + "model-positive pre-apply TimingModel evidence."
+        );
+        components.put("planner_budget_rejection_reason", reason);
+        components.put(
+            "rw_timing_pruning_evidence",
+            Map.of(
+                "reason",
+                reason,
+                "not_signoff_truth",
+                true,
+                "approximate_planner_evidence",
+                true,
+                "short_cone_model_positive_cap_bump_evidence",
+                evidence
+            )
+        );
     }
 
     private static Object firstNonNull(Object first, Object second) {
         return first == null ? second : first;
+    }
+
+    private static Double numberOrNull(Object value) {
+        return value instanceof Number number ? number.doubleValue() : null;
+    }
+
+    private static Map<String, Object> mapComponent(
+        Map<String, Object> components,
+        String key
+    ) {
+        Object value = components == null ? null : components.get(key);
+        if (!(value instanceof Map<?, ?> source)) {
+            return Map.of();
+        }
+        Map<String, Object> result = new LinkedHashMap<>();
+        for (Map.Entry<?, ?> entry : source.entrySet()) {
+            if (entry.getKey() != null) {
+                result.put(String.valueOf(entry.getKey()), entry.getValue());
+            }
+        }
+        return result;
+    }
+
+    private static Map<String, Object> cleanEvidenceMap(Map<String, Object> source) {
+        Map<String, Object> result = new LinkedHashMap<>();
+        if (source == null) {
+            return result;
+        }
+        for (Map.Entry<String, Object> entry : source.entrySet()) {
+            if (!"partition".equals(entry.getKey())) {
+                result.put(entry.getKey(), entry.getValue());
+            }
+        }
+        return result;
+    }
+
+    private static List<String> componentStringList(
+        Map<String, Object> components,
+        String key
+    ) {
+        List<String> values = new ArrayList<>();
+        Object value = components == null ? null : components.get(key);
+        if (value instanceof Iterable<?> iterable) {
+            for (Object item : iterable) {
+                if (item != null) {
+                    String text = String.valueOf(item);
+                    if (!text.isEmpty() && !values.contains(text)) {
+                        values.add(text);
+                    }
+                }
+            }
+        }
+        return values;
     }
 
     private static Map<String, Object> criticalMovedSinkTimingEstimate(
@@ -1058,6 +1235,22 @@ public final class ShortConeReplicationScoring {
             "load_relief_requires_timing_model",
             actionParams == null || actionParams.loadReliefRequiresTimingModel
         );
+        thresholds.put(
+            "short_cone_model_positive_cap_bump_enabled",
+            actionParams != null && actionParams.shortConeModelPositiveCapBumpEnabled
+        );
+        thresholds.put(
+            "short_cone_model_positive_cap_bump_max_extra_replicas",
+            actionParams == null ? 1 : actionParams.shortConeModelPositiveCapBumpMaxExtraReplicas
+        );
+        thresholds.put(
+            "short_cone_model_positive_cap_bump_min_benefit_ps",
+            actionParams == null ? 50.0 : actionParams.shortConeModelPositiveCapBumpMinBenefitPs
+        );
+        thresholds.put(
+            "short_cone_model_positive_cap_bump_max_candidates",
+            actionParams == null ? 1 : actionParams.shortConeModelPositiveCapBumpMaxCandidates
+        );
         return thresholds;
     }
 
@@ -1074,6 +1267,19 @@ public final class ShortConeReplicationScoring {
         caps.put("max_cone_cells", maxConeCells);
         caps.put("max_cone_depth", maxConeDepth);
         caps.put("max_changed_cells", actionParams == null ? 0 : actionParams.maxChangedCells);
+        caps.put("max_changed_nets", actionParams == null ? 0 : actionParams.maxChangedNets);
+        caps.put(
+            "short_cone_model_positive_cap_bump_enabled",
+            actionParams != null && actionParams.shortConeModelPositiveCapBumpEnabled
+        );
+        caps.put(
+            "short_cone_model_positive_cap_bump_max_extra_replicas",
+            actionParams == null ? 1 : actionParams.shortConeModelPositiveCapBumpMaxExtraReplicas
+        );
+        caps.put(
+            "short_cone_model_positive_cap_bump_max_candidates",
+            actionParams == null ? 1 : actionParams.shortConeModelPositiveCapBumpMaxCandidates
+        );
         caps.put("placement_search_radius_tiles", actionParams == null ? 0 : actionParams.placementSearchRadiusTiles);
         caps.put("only_use_empty_sites", actionParams != null && actionParams.onlyUseEmptySites);
         return caps;
@@ -1118,6 +1324,22 @@ public final class ShortConeReplicationScoring {
         params.put(
             "load_relief_requires_timing_model",
             actionParams == null || actionParams.loadReliefRequiresTimingModel
+        );
+        params.put(
+            "short_cone_model_positive_cap_bump_enabled",
+            actionParams != null && actionParams.shortConeModelPositiveCapBumpEnabled
+        );
+        params.put(
+            "short_cone_model_positive_cap_bump_max_extra_replicas",
+            actionParams == null ? 1 : actionParams.shortConeModelPositiveCapBumpMaxExtraReplicas
+        );
+        params.put(
+            "short_cone_model_positive_cap_bump_min_benefit_ps",
+            actionParams == null ? 50.0 : actionParams.shortConeModelPositiveCapBumpMinBenefitPs
+        );
+        params.put(
+            "short_cone_model_positive_cap_bump_max_candidates",
+            actionParams == null ? 1 : actionParams.shortConeModelPositiveCapBumpMaxCandidates
         );
         return params;
     }

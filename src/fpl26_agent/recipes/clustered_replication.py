@@ -203,6 +203,10 @@ _SCORING_THRESHOLD_FIELDS = (
     "load_relief_min_route_span_reduction",
     "load_relief_min_fanout_drop",
     "load_relief_requires_timing_model",
+    "short_cone_model_positive_cap_bump_enabled",
+    "short_cone_model_positive_cap_bump_max_extra_replicas",
+    "short_cone_model_positive_cap_bump_min_benefit_ps",
+    "short_cone_model_positive_cap_bump_max_candidates",
     "cross_tactic_incomplete_timing_fallback_penalty",
     "cross_tactic_model_eligible_rank_penalty",
     "cross_tactic_changed_cell_rank_penalty",
@@ -247,6 +251,10 @@ class ClusteredReplicationNormalizedParams:
     load_relief_min_route_span_reduction: float
     load_relief_min_fanout_drop: int
     load_relief_requires_timing_model: bool
+    short_cone_model_positive_cap_bump_enabled: bool
+    short_cone_model_positive_cap_bump_max_extra_replicas: int
+    short_cone_model_positive_cap_bump_min_benefit_ps: float
+    short_cone_model_positive_cap_bump_max_candidates: int
     cross_tactic_incomplete_timing_fallback_penalty: float
     cross_tactic_model_eligible_rank_penalty: float
     cross_tactic_changed_cell_rank_penalty: float
@@ -318,6 +326,18 @@ class ClusteredReplicationNormalizedParams:
             ),
             "load_relief_min_fanout_drop": self.load_relief_min_fanout_drop,
             "load_relief_requires_timing_model": self.load_relief_requires_timing_model,
+            "short_cone_model_positive_cap_bump_enabled": (
+                self.short_cone_model_positive_cap_bump_enabled
+            ),
+            "short_cone_model_positive_cap_bump_max_extra_replicas": (
+                self.short_cone_model_positive_cap_bump_max_extra_replicas
+            ),
+            "short_cone_model_positive_cap_bump_min_benefit_ps": (
+                self.short_cone_model_positive_cap_bump_min_benefit_ps
+            ),
+            "short_cone_model_positive_cap_bump_max_candidates": (
+                self.short_cone_model_positive_cap_bump_max_candidates
+            ),
             "cross_tactic_incomplete_timing_fallback_penalty": (
                 self.cross_tactic_incomplete_timing_fallback_penalty
             ),
@@ -665,6 +685,22 @@ def normalize_clustered_replication_params(
         params.get("load_relief_requires_timing_model"),
         UNSUPPORTED_REPLICATION_PARAM,
     )
+    short_cone_model_positive_cap_bump_enabled = _required_bool(
+        params.get("short_cone_model_positive_cap_bump_enabled"),
+        UNSUPPORTED_REPLICATION_PARAM,
+    )
+    short_cone_model_positive_cap_bump_max_extra_replicas = _positive_int(
+        params.get("short_cone_model_positive_cap_bump_max_extra_replicas"),
+        INVALID_REPLICATION_LIMIT,
+    )
+    short_cone_model_positive_cap_bump_min_benefit_ps = _finite_nonnegative_number(
+        params.get("short_cone_model_positive_cap_bump_min_benefit_ps"),
+        INVALID_REPLICATION_LIMIT,
+    )
+    short_cone_model_positive_cap_bump_max_candidates = _positive_int(
+        params.get("short_cone_model_positive_cap_bump_max_candidates"),
+        INVALID_REPLICATION_LIMIT,
+    )
     cross_tactic_incomplete_timing_fallback_penalty = _finite_nonnegative_number(
         params.get("cross_tactic_incomplete_timing_fallback_penalty"),
         INVALID_REPLICATION_LIMIT,
@@ -705,6 +741,18 @@ def normalize_clustered_replication_params(
         load_relief_min_route_span_reduction=load_relief_min_route_span_reduction,
         load_relief_min_fanout_drop=load_relief_min_fanout_drop,
         load_relief_requires_timing_model=load_relief_requires_timing_model,
+        short_cone_model_positive_cap_bump_enabled=(
+            short_cone_model_positive_cap_bump_enabled
+        ),
+        short_cone_model_positive_cap_bump_max_extra_replicas=(
+            short_cone_model_positive_cap_bump_max_extra_replicas
+        ),
+        short_cone_model_positive_cap_bump_min_benefit_ps=(
+            short_cone_model_positive_cap_bump_min_benefit_ps
+        ),
+        short_cone_model_positive_cap_bump_max_candidates=(
+            short_cone_model_positive_cap_bump_max_candidates
+        ),
         cross_tactic_incomplete_timing_fallback_penalty=(
             cross_tactic_incomplete_timing_fallback_penalty
         ),

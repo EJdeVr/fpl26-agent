@@ -78,6 +78,19 @@ class ActionPresetConfigTests(unittest.TestCase):
         self.assertEqual(small_params["load_relief_min_route_span_reduction"], 0.02)
         self.assertEqual(small_params["load_relief_min_fanout_drop"], 1)
         self.assertTrue(small_params["load_relief_requires_timing_model"])
+        self.assertFalse(small_params["short_cone_model_positive_cap_bump_enabled"])
+        self.assertEqual(
+            small_params["short_cone_model_positive_cap_bump_max_extra_replicas"],
+            1,
+        )
+        self.assertEqual(
+            small_params["short_cone_model_positive_cap_bump_min_benefit_ps"],
+            50.0,
+        )
+        self.assertEqual(
+            small_params["short_cone_model_positive_cap_bump_max_candidates"],
+            1,
+        )
         self.assertEqual(small_params["cross_tactic_incomplete_timing_fallback_penalty"], 0.10)
         self.assertEqual(small_params["cross_tactic_model_eligible_rank_penalty"], 0.05)
         self.assertEqual(small_params["cross_tactic_changed_cell_rank_penalty"], 0.002)
@@ -86,6 +99,7 @@ class ActionPresetConfigTests(unittest.TestCase):
         self.assertEqual(medium_params["timing_estimate_pruning_mode"], "strong_only")
         self.assertTrue(medium_params["load_relief_path_impact_enabled"])
         self.assertEqual(medium_params["load_relief_min_route_span_reduction"], 0.02)
+        self.assertFalse(medium_params["short_cone_model_positive_cap_bump_enabled"])
         self.assertEqual(medium_params["cross_tactic_incomplete_timing_fallback_penalty"], 0.10)
         self.assertLessEqual(small.max_replicas, medium.max_replicas)
         self.assertLessEqual(small.max_sink_groups, medium.max_sink_groups)

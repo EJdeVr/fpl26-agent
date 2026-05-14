@@ -42,6 +42,7 @@ import com.fpl26.rw.edit.shortcone.ShortConeModel;
 import com.fpl26.rw.edit.shortcone.ShortConeReplication;
 import com.fpl26.rw.edit.shortcone.ShortConeReplicationPlanner;
 import com.fpl26.rw.edit.shortcone.ShortConeReplicationPlanner.ShortConeReplicationPlanCandidate;
+import com.fpl26.rw.edit.shortcone.ShortConeReplicationScoring;
 import com.fpl26.rw.edit.shortcone.ShortConeReplicationScoring.ShortConeCandidateScore;
 import com.fpl26.rw.edit.shortcone.ShortConeSourceClassifier;
 import com.fpl26.rw.edit.shortcone.ShortConeSourceClassifier.ShortConeSourceClassEvidence;
@@ -652,7 +653,9 @@ public final class ClusteredReplicationService {
             "lut_min_moved_sinks_per_replica",
             "ff_green_fanout_threshold",
             "ff_model_eligible_min_fanout",
-            "load_relief_min_fanout_drop"
+            "load_relief_min_fanout_drop",
+            "short_cone_model_positive_cap_bump_max_extra_replicas",
+            "short_cone_model_positive_cap_bump_max_candidates"
         )) {
             int value = JsonSupport.requiredIntField(actionParamsJson, fieldName);
             if (value <= 0) {
@@ -667,6 +670,10 @@ public final class ClusteredReplicationService {
         JsonSupport.requiredBooleanField(actionParamsJson, "timing_estimate_use_for_pruning");
         JsonSupport.requiredBooleanField(actionParamsJson, "load_relief_path_impact_enabled");
         JsonSupport.requiredBooleanField(actionParamsJson, "load_relief_requires_timing_model");
+        JsonSupport.requiredBooleanField(
+            actionParamsJson,
+            "short_cone_model_positive_cap_bump_enabled"
+        );
         double strongUnfavorableMarginPs = JsonSupport.requiredDoubleField(
             actionParamsJson,
             "timing_estimate_strong_unfavorable_margin_ps"
@@ -720,6 +727,16 @@ public final class ClusteredReplicationService {
             || loadReliefMinRouteSpanReduction < 0.0) {
             throw new IllegalArgumentException(
                 "load_relief_min_route_span_reduction must be non-negative"
+            );
+        }
+        double shortConeCapBumpMinBenefitPs = JsonSupport.requiredDoubleField(
+            actionParamsJson,
+            "short_cone_model_positive_cap_bump_min_benefit_ps"
+        );
+        if (!Double.isFinite(shortConeCapBumpMinBenefitPs)
+            || shortConeCapBumpMinBenefitPs < 0.0) {
+            throw new IllegalArgumentException(
+                "short_cone_model_positive_cap_bump_min_benefit_ps must be non-negative"
             );
         }
         for (String fieldName : List.of(
@@ -860,6 +877,14 @@ public final class ClusteredReplicationService {
                 "ff_large_fanout_benefit_gate_mode",
                 "short_cone_benefit_gate_mode",
                 "short_cone_min_marginal_benefit_per_replica",
+                "load_relief_path_impact_enabled",
+                "load_relief_min_route_span_reduction",
+                "load_relief_min_fanout_drop",
+                "load_relief_requires_timing_model",
+                "short_cone_model_positive_cap_bump_enabled",
+                "short_cone_model_positive_cap_bump_max_extra_replicas",
+                "short_cone_model_positive_cap_bump_min_benefit_ps",
+                "short_cone_model_positive_cap_bump_max_candidates",
                 "cross_tactic_incomplete_timing_fallback_penalty",
                 "cross_tactic_model_eligible_rank_penalty",
                 "cross_tactic_changed_cell_rank_penalty",
@@ -941,6 +966,10 @@ public final class ClusteredReplicationService {
             + "\"load_relief_min_route_span_reduction\":0.02,"
             + "\"load_relief_min_fanout_drop\":1,"
             + "\"load_relief_requires_timing_model\":true,"
+            + "\"short_cone_model_positive_cap_bump_enabled\":false,"
+            + "\"short_cone_model_positive_cap_bump_max_extra_replicas\":1,"
+            + "\"short_cone_model_positive_cap_bump_min_benefit_ps\":50.0,"
+            + "\"short_cone_model_positive_cap_bump_max_candidates\":1,"
             + "\"cross_tactic_incomplete_timing_fallback_penalty\":0.10,"
             + "\"cross_tactic_model_eligible_rank_penalty\":0.05,"
             + "\"cross_tactic_changed_cell_rank_penalty\":0.002,"
@@ -1541,10 +1570,11 @@ public final class ClusteredReplicationService {
                             allowedReplicationTypes.contains(LUT_CELL_REPLICATION),
                             cone.evidenceError == null
                         )) {
-                        int shortConeReplicaLimit = Math.min(
+                        int uncappedShortConeReplicaLimit = Math.min(
                             Math.max(1, actionParams.maxReplicas),
                             Math.max(1, actionParams.maxSinkGroups - 1)
                         );
+                        int shortConeReplicaLimit = uncappedShortConeReplicaLimit;
                         if (actionParams.maxChangedCells > 0 && cone.cellCount() > 0) {
                             shortConeReplicaLimit = Math.min(
                                 shortConeReplicaLimit,
@@ -1552,14 +1582,33 @@ public final class ClusteredReplicationService {
                             );
                         }
                         List<SinkPartitionPlan> shortConePartitions =
-                            SinkPartitionPlan.candidatePartitions(
+                            new ArrayList<>(SinkPartitionPlan.candidatePartitions(
                                 recovered,
                                 evidence.sinkPinName,
                                 actionParams.clusterPolicy,
                                 shortConeReplicaLimit,
                                 Math.max(1, actionParams.maxSinkGroups),
                                 sourceCell
+                            ));
+                        Map<String, Map<String, Object>> capBumpPartitionEvidence =
+                            shortConeModelPositiveCapBumpPartitions(
+                                actionParams,
+                                recovered,
+                                evidence,
+                                sourceCell,
+                                cone,
+                                shortConeReplicaLimit,
+                                uncappedShortConeReplicaLimit,
+                                shortConePartitions,
+                                diagnostics
                             );
+                        for (Map.Entry<String, Map<String, Object>> entry :
+                            capBumpPartitionEvidence.entrySet()) {
+                            Object partitionValue = entry.getValue().get("partition");
+                            if (partitionValue instanceof SinkPartitionPlan capPartition) {
+                                shortConePartitions.add(capPartition);
+                            }
+                        }
                         if (shortConePartitions.isEmpty()) {
                             diagnostics.reject(
                                 "pre_apply_shared_site_wire_partition_split",
@@ -1580,17 +1629,35 @@ public final class ClusteredReplicationService {
                             continue;
                         }
                         for (SinkPartitionPlan shortConePartition : shortConePartitions) {
+                            Map<String, Object> capBumpEvidence =
+                                capBumpPartitionEvidence.getOrDefault(
+                                    shortConePartition.partitionKey(),
+                                    Map.of()
+                                );
+                            boolean capBumpCandidate = !capBumpEvidence.isEmpty();
                             diagnostics.recordShortConePartitionEvaluated();
                             int selectedReplicaCount =
                                 shortConePartition.replicaGroupPinSets.size();
                             int expectedPlacementTargetCount =
                                 selectedReplicaCount * cone.cellCount();
+                            int estimatedChangedNetCount = shortConeEstimatedChangedNetCount(
+                                selectedReplicaCount,
+                                expectedPlacementTargetCount
+                            );
                             if (
                                 actionParams.maxChangedCells > 0
                                     && expectedPlacementTargetCount > actionParams.maxChangedCells
                             ) {
+                                if (capBumpCandidate) {
+                                    diagnostics.recordShortConeCapBumpRejected(
+                                        "short_cone_model_positive_cap_bump_changed_cell_cap_exceeded",
+                                        capBumpEvidence
+                                    );
+                                }
                                 diagnostics.reject(
-                                    "short_cone_changed_cell_cap_exceeded",
+                                    capBumpCandidate
+                                        ? "short_cone_model_positive_cap_bump_changed_cell_cap_exceeded"
+                                        : "short_cone_changed_cell_cap_exceeded",
                                     "short-cone cone copies exceed max_changed_cells",
                                     evidence,
                                     sourceNet,
@@ -1603,6 +1670,38 @@ public final class ClusteredReplicationService {
                                         cone.cellCount(),
                                         "expected_placement_target_count",
                                         expectedPlacementTargetCount
+                                    )
+                                );
+                                continue;
+                            }
+                            if (
+                                capBumpCandidate
+                                    && actionParams.maxChangedNets > 0
+                                    && estimatedChangedNetCount > actionParams.maxChangedNets
+                            ) {
+                                diagnostics.recordShortConeCapBumpRejected(
+                                    "short_cone_model_positive_cap_bump_changed_net_cap_exceeded",
+                                    capBumpEvidence
+                                );
+                                diagnostics.reject(
+                                    "short_cone_model_positive_cap_bump_changed_net_cap_exceeded",
+                                    "short-cone cap-bump estimated changed nets exceed max_changed_nets",
+                                    evidence,
+                                    sourceNet,
+                                    sourceCell,
+                                    recovered,
+                                    withCapBumpEvidence(
+                                        capBumpEvidence,
+                                        Map.of(
+                                            "short_cone_selected_replica_count",
+                                            selectedReplicaCount,
+                                            "cone_cell_count",
+                                            cone.cellCount(),
+                                            "expected_placement_target_count",
+                                            expectedPlacementTargetCount,
+                                            "estimated_changed_net_count",
+                                            estimatedChangedNetCount
+                                        )
                                     )
                                 );
                                 continue;
@@ -1733,6 +1832,12 @@ public final class ClusteredReplicationService {
                                     "short_cone_expected_placement_target_count",
                                     expectedPlacementTargetCount
                                 );
+                                if (capBumpCandidate) {
+                                    selectedObjectExtras.put(
+                                        "short_cone_model_positive_cap_bump",
+                                        capBumpEvidence
+                                    );
+                                }
                                 selectedObjectExtras.put(
                                     "short_cone_sink_cluster_placement_evidence",
                                     placementEvidence
@@ -1766,6 +1871,12 @@ public final class ClusteredReplicationService {
                                     "short_cone_expected_placement_target_count",
                                     expectedPlacementTargetCount
                                 );
+                                if (capBumpCandidate) {
+                                    plannerMetadata.put(
+                                        "short_cone_model_positive_cap_bump",
+                                        capBumpEvidence
+                                    );
+                                }
                                 ShortConeCandidateScore score =
                                     scoreShortConeReplicationCandidate(
                                         design,
@@ -1779,6 +1890,23 @@ public final class ClusteredReplicationService {
                                         boundaryPlan,
                                         shortConeSourceClass
                                     );
+                                if (capBumpCandidate) {
+                                    ShortConeReplicationScoring.annotateModelPositiveCapBumpCandidate(
+                                        score.components,
+                                        actionParams,
+                                        withCapBumpEvidence(
+                                            capBumpEvidence,
+                                            Map.of(
+                                                "actual_placement_target_count",
+                                                targets.size(),
+                                                "expected_placement_target_count",
+                                                expectedPlacementTargetCount,
+                                                "estimated_changed_net_count",
+                                                estimatedChangedNetCount
+                                            )
+                                        )
+                                    );
+                                }
                                 score.components.put(
                                     "source_classification_name_hits",
                                     shortConeSourceClass.toMap().getOrDefault(
@@ -1803,6 +1931,12 @@ public final class ClusteredReplicationService {
                                     score.components
                                 );
                                 if (!score.accepted()) {
+                                    if (capBumpCandidate) {
+                                        diagnostics.recordShortConeCapBumpRejected(
+                                            score.rejectionReason,
+                                            capBumpEvidence
+                                        );
+                                    }
                                     diagnostics.recordShortConeCandidateRejected(
                                         score.rejectionReason
                                     );
@@ -1827,6 +1961,9 @@ public final class ClusteredReplicationService {
                                         rejectionSummary
                                     );
                                     continue;
+                                }
+                                if (capBumpCandidate) {
+                                    diagnostics.recordShortConeCapBumpAccepted(capBumpEvidence);
                                 }
                                 diagnostics.recordShortConeCandidateAccepted();
                                 shortConeCandidates.add(new ShortConeReplicationPlanCandidate(
@@ -3344,6 +3481,167 @@ public final class ClusteredReplicationService {
         return Math.max(1, Math.min(defaultAlternatives, budgetedAlternatives));
     }
 
+    private static Map<String, Map<String, Object>> shortConeModelPositiveCapBumpPartitions(
+        ReplicationActionParams actionParams,
+        RecoveredSinkSet recovered,
+        CriticalNetEvidenceView evidence,
+        Cell sourceCell,
+        ShortConeModel cone,
+        int ordinaryReplicaLimit,
+        int uncappedReplicaLimit,
+        List<SinkPartitionPlan> ordinaryPartitions,
+        PlannerDiagnostics diagnostics
+    ) {
+        Map<String, Map<String, Object>> selected = new LinkedHashMap<>();
+        if (diagnostics != null) {
+            diagnostics.recordShortConeCapBumpConfigured(actionParams);
+        }
+        if (actionParams == null || !actionParams.shortConeModelPositiveCapBumpEnabled) {
+            return selected;
+        }
+        int coneCellCount = cone == null ? 0 : Math.max(1, cone.cellCount());
+        int bumpedReplicaLimit = Math.min(
+            Math.max(1, uncappedReplicaLimit),
+            Math.max(1, ordinaryReplicaLimit)
+                + Math.max(0, actionParams.shortConeModelPositiveCapBumpMaxExtraReplicas)
+        );
+        Map<String, Object> baseEvidence = shortConeCapBumpBaseEvidence(
+            actionParams,
+            coneCellCount,
+            ordinaryReplicaLimit,
+            uncappedReplicaLimit,
+            bumpedReplicaLimit
+        );
+        if (bumpedReplicaLimit <= ordinaryReplicaLimit) {
+            if (diagnostics != null) {
+                diagnostics.recordShortConeCapBumpRejected(
+                    "short_cone_model_positive_cap_bump_no_replica_headroom",
+                    baseEvidence
+                );
+            }
+            return selected;
+        }
+        Set<String> ordinaryKeys = new LinkedHashSet<>();
+        for (SinkPartitionPlan partition : ordinaryPartitions == null ? List.<SinkPartitionPlan>of() : ordinaryPartitions) {
+            if (partition != null) {
+                ordinaryKeys.add(partition.partitionKey());
+            }
+        }
+        List<SinkPartitionPlan> bumpedPartitions = SinkPartitionPlan.candidatePartitions(
+            recovered,
+            evidence == null ? "" : evidence.sinkPinName(),
+            actionParams.clusterPolicy,
+            bumpedReplicaLimit,
+            Math.max(1, actionParams.maxSinkGroups),
+            sourceCell
+        );
+        int maxCandidates = Math.max(
+            1,
+            actionParams.shortConeModelPositiveCapBumpMaxCandidates
+        );
+        for (SinkPartitionPlan partition : bumpedPartitions) {
+            if (partition == null) {
+                continue;
+            }
+            int selectedReplicaCount = partition.replicaGroupPinSets.size();
+            if (selectedReplicaCount <= ordinaryReplicaLimit
+                || ordinaryKeys.contains(partition.partitionKey())) {
+                continue;
+            }
+            int expectedPlacementTargetCount = selectedReplicaCount * coneCellCount;
+            int estimatedChangedNetCount = shortConeEstimatedChangedNetCount(
+                selectedReplicaCount,
+                expectedPlacementTargetCount
+            );
+            Map<String, Object> partitionEvidence = new LinkedHashMap<>(baseEvidence);
+            partitionEvidence.put("candidate_scope", "short_cone_clone");
+            partitionEvidence.put(
+                "cap_bump_stage",
+                "second_stage_model_positive_gate"
+            );
+            partitionEvidence.put("short_cone_sink_partition_key", partition.partitionKey());
+            partitionEvidence.put("short_cone_selected_replica_count", selectedReplicaCount);
+            partitionEvidence.put("moved_sink_count", partition.replicaGroupPins.size());
+            partitionEvidence.put("expected_placement_target_count", expectedPlacementTargetCount);
+            partitionEvidence.put("estimated_changed_net_count", estimatedChangedNetCount);
+            partitionEvidence.put("partition", partition);
+            if (diagnostics != null) {
+                diagnostics.recordShortConeCapBumpConsidered(partitionEvidence);
+            }
+            if (selected.size() >= maxCandidates) {
+                if (diagnostics != null) {
+                    diagnostics.recordShortConeCapBumpRejected(
+                        "short_cone_model_positive_cap_bump_candidate_budget_exhausted",
+                        partitionEvidence
+                    );
+                }
+                continue;
+            }
+            selected.put(partition.partitionKey(), partitionEvidence);
+        }
+        return selected;
+    }
+
+    private static Map<String, Object> shortConeCapBumpBaseEvidence(
+        ReplicationActionParams actionParams,
+        int coneCellCount,
+        int ordinaryReplicaLimit,
+        int uncappedReplicaLimit,
+        int bumpedReplicaLimit
+    ) {
+        Map<String, Object> evidence = new LinkedHashMap<>();
+        evidence.put(
+            "short_cone_model_positive_cap_bump_enabled",
+            actionParams != null && actionParams.shortConeModelPositiveCapBumpEnabled
+        );
+        evidence.put(
+            "short_cone_model_positive_cap_bump_max_extra_replicas",
+            actionParams == null ? 0 : actionParams.shortConeModelPositiveCapBumpMaxExtraReplicas
+        );
+        evidence.put(
+            "short_cone_model_positive_cap_bump_min_benefit_ps",
+            actionParams == null ? 0.0 : actionParams.shortConeModelPositiveCapBumpMinBenefitPs
+        );
+        evidence.put(
+            "short_cone_model_positive_cap_bump_max_candidates",
+            actionParams == null ? 0 : actionParams.shortConeModelPositiveCapBumpMaxCandidates
+        );
+        evidence.put("ordinary_replica_limit", ordinaryReplicaLimit);
+        evidence.put("uncapped_replica_limit", uncappedReplicaLimit);
+        evidence.put("bumped_replica_limit", bumpedReplicaLimit);
+        evidence.put("cone_cell_count", coneCellCount);
+        evidence.put("max_changed_cells", actionParams == null ? 0 : actionParams.maxChangedCells);
+        evidence.put("max_changed_nets", actionParams == null ? 0 : actionParams.maxChangedNets);
+        evidence.put("absolute_changed_caps_remain_hard", true);
+        evidence.put("not_signoff_truth", true);
+        return evidence;
+    }
+
+    private static int shortConeEstimatedChangedNetCount(
+        int selectedReplicaCount,
+        int expectedPlacementTargetCount
+    ) {
+        return Math.max(Math.max(0, selectedReplicaCount), Math.max(0, expectedPlacementTargetCount));
+    }
+
+    private static Map<String, Object> withCapBumpEvidence(
+        Map<String, Object> baseEvidence,
+        Map<String, Object> extraEvidence
+    ) {
+        Map<String, Object> evidence = new LinkedHashMap<>();
+        if (baseEvidence != null) {
+            for (Map.Entry<String, Object> entry : baseEvidence.entrySet()) {
+                if (!"partition".equals(entry.getKey())) {
+                    evidence.put(entry.getKey(), entry.getValue());
+                }
+            }
+        }
+        if (extraEvidence != null) {
+            evidence.putAll(extraEvidence);
+        }
+        return evidence;
+    }
+
     private static void addUnique(List<String> values, String value) {
         if (value != null && !value.isEmpty() && !values.contains(value)) {
             values.add(value);
@@ -3517,6 +3815,10 @@ public final class ClusteredReplicationService {
         summary.put("timing_estimate_params", shortConeTimingParams(actionParams));
         summary.put("active_scoring_thresholds", activeScoringThresholds(actionParams));
         summary.put("short_cone_active_caps", shortConeActiveCaps(actionParams));
+        summary.put(
+            "short_cone_model_positive_cap_bump_diagnostics",
+            diagnostics == null ? Map.of() : diagnostics.shortConeCapBumpDiagnostics(actionParams)
+        );
         if (rejectedCount > 0) {
             summary.put(
                 "short_cone_rejected_candidate_samples",
@@ -3563,6 +3865,22 @@ public final class ClusteredReplicationService {
         params.put(
             "load_relief_requires_timing_model",
             actionParams == null || actionParams.loadReliefRequiresTimingModel
+        );
+        params.put(
+            "short_cone_model_positive_cap_bump_enabled",
+            actionParams != null && actionParams.shortConeModelPositiveCapBumpEnabled
+        );
+        params.put(
+            "short_cone_model_positive_cap_bump_max_extra_replicas",
+            actionParams == null ? 1 : actionParams.shortConeModelPositiveCapBumpMaxExtraReplicas
+        );
+        params.put(
+            "short_cone_model_positive_cap_bump_min_benefit_ps",
+            actionParams == null ? 50.0 : actionParams.shortConeModelPositiveCapBumpMinBenefitPs
+        );
+        params.put(
+            "short_cone_model_positive_cap_bump_max_candidates",
+            actionParams == null ? 1 : actionParams.shortConeModelPositiveCapBumpMaxCandidates
         );
         return params;
     }
@@ -3624,6 +3942,22 @@ public final class ClusteredReplicationService {
             actionParams == null || actionParams.loadReliefRequiresTimingModel
         );
         thresholds.put(
+            "short_cone_model_positive_cap_bump_enabled",
+            actionParams != null && actionParams.shortConeModelPositiveCapBumpEnabled
+        );
+        thresholds.put(
+            "short_cone_model_positive_cap_bump_max_extra_replicas",
+            actionParams == null ? 1 : actionParams.shortConeModelPositiveCapBumpMaxExtraReplicas
+        );
+        thresholds.put(
+            "short_cone_model_positive_cap_bump_min_benefit_ps",
+            actionParams == null ? 50.0 : actionParams.shortConeModelPositiveCapBumpMinBenefitPs
+        );
+        thresholds.put(
+            "short_cone_model_positive_cap_bump_max_candidates",
+            actionParams == null ? 1 : actionParams.shortConeModelPositiveCapBumpMaxCandidates
+        );
+        thresholds.put(
             "cross_tactic_incomplete_timing_fallback_penalty",
             actionParams == null ? 0.10 : actionParams.crossTacticIncompleteTimingFallbackPenalty
         );
@@ -3652,6 +3986,18 @@ public final class ClusteredReplicationService {
         caps.put("max_cone_depth", actionParams == null ? 0 : actionParams.maxConeDepth);
         caps.put("max_changed_cells", actionParams == null ? 0 : actionParams.maxChangedCells);
         caps.put("max_changed_nets", actionParams == null ? 0 : actionParams.maxChangedNets);
+        caps.put(
+            "short_cone_model_positive_cap_bump_enabled",
+            actionParams != null && actionParams.shortConeModelPositiveCapBumpEnabled
+        );
+        caps.put(
+            "short_cone_model_positive_cap_bump_max_extra_replicas",
+            actionParams == null ? 1 : actionParams.shortConeModelPositiveCapBumpMaxExtraReplicas
+        );
+        caps.put(
+            "short_cone_model_positive_cap_bump_max_candidates",
+            actionParams == null ? 1 : actionParams.shortConeModelPositiveCapBumpMaxCandidates
+        );
         caps.put("placement_search_radius_tiles", actionParams == null ? 0 : actionParams.placementSearchRadiusTiles);
         caps.put("only_use_empty_sites", actionParams != null && actionParams.onlyUseEmptySites);
         return caps;
@@ -5159,6 +5505,13 @@ public final class ClusteredReplicationService {
         private int shortConeCandidatesAccepted = 0;
         private int shortConeCandidatesRejected = 0;
         private int shortConeTimingPrunedCandidates = 0;
+        private boolean shortConeCapBumpEnabled = false;
+        private int shortConeCapBumpConsidered = 0;
+        private int shortConeCapBumpAccepted = 0;
+        private int shortConeCapBumpRejected = 0;
+        private String shortConeCapBumpLastRejectionReason = "";
+        private final List<Map<String, Object>> shortConeCapBumpEvidence =
+            new ArrayList<>();
         private int shortConeDiscoveryCalls = 0;
         private long shortConeDiscoveryNanos = 0L;
         private int shortConeUniqueDiscoveryKeys = 0;
@@ -5596,6 +5949,91 @@ public final class ClusteredReplicationService {
                 || "short_cone_no_legal_cone_placement".equals(reason)) {
                 recordPlannerDecision(reason);
             }
+        }
+
+        private void recordShortConeCapBumpConfigured(ReplicationActionParams actionParams) {
+            shortConeCapBumpEnabled = actionParams != null
+                && actionParams.shortConeModelPositiveCapBumpEnabled;
+        }
+
+        private void recordShortConeCapBumpConsidered(Map<String, Object> evidence) {
+            shortConeCapBumpConsidered++;
+            recordShortConeCapBumpEvidence("considered", evidence);
+        }
+
+        private void recordShortConeCapBumpAccepted(Map<String, Object> evidence) {
+            shortConeCapBumpAccepted++;
+            recordShortConeCapBumpEvidence("accepted_for_timing_gate", evidence);
+        }
+
+        private void recordShortConeCapBumpRejected(
+            String reason,
+            Map<String, Object> evidence
+        ) {
+            shortConeCapBumpRejected++;
+            shortConeCapBumpLastRejectionReason = reason == null ? "" : reason;
+            recordPlannerDecision(shortConeCapBumpLastRejectionReason);
+            Map<String, Object> rejectedEvidence = new LinkedHashMap<>();
+            if (evidence != null) {
+                rejectedEvidence.putAll(evidence);
+            }
+            rejectedEvidence.put("rejection_reason", shortConeCapBumpLastRejectionReason);
+            recordShortConeCapBumpEvidence("rejected", rejectedEvidence);
+        }
+
+        private void recordShortConeCapBumpEvidence(
+            String status,
+            Map<String, Object> evidence
+        ) {
+            if (shortConeCapBumpEvidence.size() >= MAX_SUMMARIES) {
+                return;
+            }
+            Map<String, Object> item = new LinkedHashMap<>();
+            item.put("status", status == null ? "" : status);
+            if (evidence != null) {
+                for (Map.Entry<String, Object> entry : evidence.entrySet()) {
+                    if (!"partition".equals(entry.getKey())) {
+                        item.put(entry.getKey(), entry.getValue());
+                    }
+                }
+            }
+            shortConeCapBumpEvidence.add(item);
+        }
+
+        private Map<String, Object> shortConeCapBumpDiagnostics(
+            ReplicationActionParams actionParams
+        ) {
+            Map<String, Object> diagnostics = new LinkedHashMap<>();
+            diagnostics.put(
+                "short_cone_model_positive_cap_bump_enabled",
+                actionParams != null && actionParams.shortConeModelPositiveCapBumpEnabled
+            );
+            diagnostics.put(
+                "max_extra_replicas",
+                actionParams == null
+                    ? 0
+                    : actionParams.shortConeModelPositiveCapBumpMaxExtraReplicas
+            );
+            diagnostics.put(
+                "min_benefit_ps",
+                actionParams == null
+                    ? 0.0
+                    : actionParams.shortConeModelPositiveCapBumpMinBenefitPs
+            );
+            diagnostics.put(
+                "max_candidates",
+                actionParams == null
+                    ? 0
+                    : actionParams.shortConeModelPositiveCapBumpMaxCandidates
+            );
+            diagnostics.put("configured_enabled_seen", shortConeCapBumpEnabled);
+            diagnostics.put("considered", shortConeCapBumpConsidered);
+            diagnostics.put("accepted_for_timing_gate", shortConeCapBumpAccepted);
+            diagnostics.put("rejected", shortConeCapBumpRejected);
+            diagnostics.put("last_rejection_reason", shortConeCapBumpLastRejectionReason);
+            diagnostics.put("absolute_changed_caps_remain_hard", true);
+            diagnostics.put("evidence_samples", sampleMaps(shortConeCapBumpEvidence, 8));
+            return diagnostics;
         }
 
         @Override

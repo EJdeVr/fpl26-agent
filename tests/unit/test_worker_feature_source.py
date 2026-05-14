@@ -911,6 +911,34 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("candidate.addTimingEstimateEvidence", planner_source)
         self.assertIn("return coneEvidenceOk && coneCellCount >= 1;", clustered_source)
 
+    def test_short_cone_cap_bump_is_optional_model_positive_and_cap_safe(self) -> None:
+        scoring_source = java_source("edit", "shortcone", "ShortConeReplicationScoring.java")
+        clustered_source = java_source("edit", "ClusteredReplicationService.java")
+        model_source = java_source("edit", "ReplicationModels.java")
+
+        for field in (
+            "short_cone_model_positive_cap_bump_enabled",
+            "short_cone_model_positive_cap_bump_max_extra_replicas",
+            "short_cone_model_positive_cap_bump_min_benefit_ps",
+            "short_cone_model_positive_cap_bump_max_candidates",
+        ):
+            self.assertIn(field, clustered_source)
+            self.assertIn(field, model_source)
+
+        self.assertIn("shortConeModelPositiveCapBumpPartitions", clustered_source)
+        self.assertIn("short_cone_model_positive_cap_bump_changed_cell_cap_exceeded", clustered_source)
+        self.assertIn("short_cone_model_positive_cap_bump_changed_net_cap_exceeded", clustered_source)
+        self.assertIn("shortConeCapBumpDiagnostics", clustered_source)
+        self.assertIn("absolute_changed_caps_remain_hard", clustered_source)
+        self.assertIn("annotateModelPositiveCapBumpCandidate", scoring_source)
+        self.assertIn("finalizeModelPositiveCapBumpCandidate", scoring_source)
+        self.assertIn("timing_estimate_unavailable", java_source("edit", "shortcone", "ShortConeReplicationPlanner.java"))
+        self.assertIn("short_cone_model_positive_cap_bump_not_model_positive", scoring_source)
+        self.assertIn("rw_timing_effective_benefit_ps", scoring_source)
+        self.assertIn("rw_timing_output_model_status", scoring_source)
+        self.assertIn("PlannerAdmissionTier.MODEL_ELIGIBLE", scoring_source)
+        self.assertIn("PlannerAdmissionTier.HARD_REJECT", scoring_source)
+
     def test_rw_timing_pruning_is_config_gated_complete_and_approximate(self) -> None:
         pruning_source = java_source("edit", "TimingEstimatePruning.java")
         ff_scoring_source = java_source("edit", "ff", "FfReplicationScoring.java")
@@ -3126,6 +3154,10 @@ class WorkerFeatureSourceTests(unittest.TestCase):
             "load_relief_min_route_span_reduction",
             "load_relief_min_fanout_drop",
             "load_relief_requires_timing_model",
+            "short_cone_model_positive_cap_bump_enabled",
+            "short_cone_model_positive_cap_bump_max_extra_replicas",
+            "short_cone_model_positive_cap_bump_min_benefit_ps",
+            "short_cone_model_positive_cap_bump_max_candidates",
             "cross_tactic_incomplete_timing_fallback_penalty",
             "cross_tactic_model_eligible_rank_penalty",
             "cross_tactic_changed_cell_rank_penalty",
@@ -3139,6 +3171,7 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("ffGreenFanoutThreshold", model_source)
         self.assertIn("shortConeMinMarginalBenefitPerReplica", model_source)
         self.assertIn("loadReliefPathImpactEnabled", model_source)
+        self.assertIn("shortConeModelPositiveCapBumpEnabled", model_source)
         self.assertIn("JsonSupport.requiredDoubleField", model_source)
         self.assertIn("Double.isFinite", validate_source)
         self.assertIn('List.of("strong_only", "boundary_hard", "score_only")', validate_source)

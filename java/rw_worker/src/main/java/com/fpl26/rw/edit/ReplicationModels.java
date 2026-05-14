@@ -84,6 +84,10 @@ public final class ReplicationModels {
         public final double loadReliefMinRouteSpanReduction;
         public final int loadReliefMinFanoutDrop;
         public final boolean loadReliefRequiresTimingModel;
+        public final boolean shortConeModelPositiveCapBumpEnabled;
+        public final int shortConeModelPositiveCapBumpMaxExtraReplicas;
+        public final double shortConeModelPositiveCapBumpMinBenefitPs;
+        public final int shortConeModelPositiveCapBumpMaxCandidates;
         public final double crossTacticIncompleteTimingFallbackPenalty;
         public final double crossTacticModelEligibleRankPenalty;
         public final double crossTacticChangedCellRankPenalty;
@@ -125,6 +129,10 @@ public final class ReplicationModels {
             double loadReliefMinRouteSpanReduction,
             int loadReliefMinFanoutDrop,
             boolean loadReliefRequiresTimingModel,
+            boolean shortConeModelPositiveCapBumpEnabled,
+            int shortConeModelPositiveCapBumpMaxExtraReplicas,
+            double shortConeModelPositiveCapBumpMinBenefitPs,
+            int shortConeModelPositiveCapBumpMaxCandidates,
             double crossTacticIncompleteTimingFallbackPenalty,
             double crossTacticModelEligibleRankPenalty,
             double crossTacticChangedCellRankPenalty,
@@ -165,6 +173,14 @@ public final class ReplicationModels {
             this.loadReliefMinRouteSpanReduction = loadReliefMinRouteSpanReduction;
             this.loadReliefMinFanoutDrop = loadReliefMinFanoutDrop;
             this.loadReliefRequiresTimingModel = loadReliefRequiresTimingModel;
+            this.shortConeModelPositiveCapBumpEnabled =
+                shortConeModelPositiveCapBumpEnabled;
+            this.shortConeModelPositiveCapBumpMaxExtraReplicas =
+                shortConeModelPositiveCapBumpMaxExtraReplicas;
+            this.shortConeModelPositiveCapBumpMinBenefitPs =
+                shortConeModelPositiveCapBumpMinBenefitPs;
+            this.shortConeModelPositiveCapBumpMaxCandidates =
+                shortConeModelPositiveCapBumpMaxCandidates;
             this.crossTacticIncompleteTimingFallbackPenalty =
                 crossTacticIncompleteTimingFallbackPenalty;
             this.crossTacticModelEligibleRankPenalty = crossTacticModelEligibleRankPenalty;
@@ -209,6 +225,22 @@ public final class ReplicationModels {
                 JsonSupport.requiredDoubleField(json, "load_relief_min_route_span_reduction"),
                 JsonSupport.requiredIntField(json, "load_relief_min_fanout_drop"),
                 JsonSupport.requiredBooleanField(json, "load_relief_requires_timing_model"),
+                JsonSupport.requiredBooleanField(
+                    json,
+                    "short_cone_model_positive_cap_bump_enabled"
+                ),
+                JsonSupport.requiredIntField(
+                    json,
+                    "short_cone_model_positive_cap_bump_max_extra_replicas"
+                ),
+                JsonSupport.requiredDoubleField(
+                    json,
+                    "short_cone_model_positive_cap_bump_min_benefit_ps"
+                ),
+                JsonSupport.requiredIntField(
+                    json,
+                    "short_cone_model_positive_cap_bump_max_candidates"
+                ),
                 JsonSupport.requiredDoubleField(
                     json,
                     "cross_tactic_incomplete_timing_fallback_penalty"
@@ -271,6 +303,22 @@ public final class ReplicationModels {
             );
             values.put("load_relief_min_fanout_drop", loadReliefMinFanoutDrop);
             values.put("load_relief_requires_timing_model", loadReliefRequiresTimingModel);
+            values.put(
+                "short_cone_model_positive_cap_bump_enabled",
+                shortConeModelPositiveCapBumpEnabled
+            );
+            values.put(
+                "short_cone_model_positive_cap_bump_max_extra_replicas",
+                shortConeModelPositiveCapBumpMaxExtraReplicas
+            );
+            values.put(
+                "short_cone_model_positive_cap_bump_min_benefit_ps",
+                shortConeModelPositiveCapBumpMinBenefitPs
+            );
+            values.put(
+                "short_cone_model_positive_cap_bump_max_candidates",
+                shortConeModelPositiveCapBumpMaxCandidates
+            );
             values.put(
                 "cross_tactic_incomplete_timing_fallback_penalty",
                 crossTacticIncompleteTimingFallbackPenalty

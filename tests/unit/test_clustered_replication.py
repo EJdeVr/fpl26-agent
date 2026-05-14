@@ -89,6 +89,10 @@ class ClusteredReplicationPlanningTests(unittest.TestCase):
         self.assertEqual(small.load_relief_min_route_span_reduction, 0.02)
         self.assertEqual(small.load_relief_min_fanout_drop, 1)
         self.assertTrue(small.load_relief_requires_timing_model)
+        self.assertFalse(small.short_cone_model_positive_cap_bump_enabled)
+        self.assertEqual(small.short_cone_model_positive_cap_bump_max_extra_replicas, 1)
+        self.assertEqual(small.short_cone_model_positive_cap_bump_min_benefit_ps, 50.0)
+        self.assertEqual(small.short_cone_model_positive_cap_bump_max_candidates, 1)
         self.assertEqual(small.cross_tactic_incomplete_timing_fallback_penalty, 0.10)
         self.assertEqual(small.cross_tactic_model_eligible_rank_penalty, 0.05)
         self.assertEqual(small.cross_tactic_changed_cell_rank_penalty, 0.002)
@@ -97,6 +101,7 @@ class ClusteredReplicationPlanningTests(unittest.TestCase):
         self.assertIn("lut_min_moved_sink_fraction", small.to_action_params())
         self.assertIn("timing_estimate_pruning_mode", small.to_action_params())
         self.assertIn("load_relief_path_impact_enabled", small.to_action_params())
+        self.assertIn("short_cone_model_positive_cap_bump_enabled", small.to_action_params())
         self.assertIn("cross_tactic_incomplete_timing_fallback_penalty", small.to_action_params())
         self.assertIn("timing_estimate_enabled", small.selected_planner_caps())
         self.assertLessEqual(small.max_replicas, medium.max_replicas)
@@ -1175,6 +1180,10 @@ def _base_params() -> dict:
         "load_relief_min_route_span_reduction": 0.02,
         "load_relief_min_fanout_drop": 1,
         "load_relief_requires_timing_model": True,
+        "short_cone_model_positive_cap_bump_enabled": False,
+        "short_cone_model_positive_cap_bump_max_extra_replicas": 1,
+        "short_cone_model_positive_cap_bump_min_benefit_ps": 50.0,
+        "short_cone_model_positive_cap_bump_max_candidates": 1,
         "cross_tactic_incomplete_timing_fallback_penalty": 0.10,
         "cross_tactic_model_eligible_rank_penalty": 0.05,
         "cross_tactic_changed_cell_rank_penalty": 0.002,

@@ -137,6 +137,12 @@ public final class ShortConeReplicationPlanner {
         Map<String, Object> searchSummary
     ) {
         Map<String, Object> components = candidate.score.components;
+        if (
+            Boolean.TRUE.equals(components.get("short_cone_model_positive_cap_bump_candidate"))
+                && (!candidate.timingEstimateEnabled() || timingEstimateService == null)
+        ) {
+            candidate.addTimingEstimateSkipped(0, "timing_estimate_unavailable");
+        }
         putCrossTacticRankerPolicy(components, candidate.actionParams);
         int changedCells = Math.max(1, candidate.placementTargets.size());
         int replicaCount = candidate.partition.replicaGroupPinSets.size();

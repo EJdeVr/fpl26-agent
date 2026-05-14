@@ -60,6 +60,10 @@ _CLUSTERED_REPLICATION_ACTION_PARAM_FIELDS = (
     "load_relief_min_route_span_reduction",
     "load_relief_min_fanout_drop",
     "load_relief_requires_timing_model",
+    "short_cone_model_positive_cap_bump_enabled",
+    "short_cone_model_positive_cap_bump_max_extra_replicas",
+    "short_cone_model_positive_cap_bump_min_benefit_ps",
+    "short_cone_model_positive_cap_bump_max_candidates",
     "cross_tactic_incomplete_timing_fallback_penalty",
     "cross_tactic_model_eligible_rank_penalty",
     "cross_tactic_changed_cell_rank_penalty",
@@ -82,6 +86,8 @@ _CLUSTERED_REPLICATION_INT_PARAM_FIELDS = (
     "ff_green_fanout_threshold",
     "ff_model_eligible_min_fanout",
     "load_relief_min_fanout_drop",
+    "short_cone_model_positive_cap_bump_max_extra_replicas",
+    "short_cone_model_positive_cap_bump_max_candidates",
 )
 _CLUSTERED_REPLICATION_BOOL_PARAM_FIELDS = (
     "only_use_empty_sites",
@@ -90,6 +96,7 @@ _CLUSTERED_REPLICATION_BOOL_PARAM_FIELDS = (
     "timing_estimate_use_for_pruning",
     "load_relief_path_impact_enabled",
     "load_relief_requires_timing_model",
+    "short_cone_model_positive_cap_bump_enabled",
 )
 _CLUSTERED_REPLICATION_NUMBER_PARAM_FIELDS = (
     "timing_estimate_strong_unfavorable_margin_ps",
@@ -98,6 +105,7 @@ _CLUSTERED_REPLICATION_NUMBER_PARAM_FIELDS = (
     "lut_min_moved_sink_fraction",
     "short_cone_min_marginal_benefit_per_replica",
     "load_relief_min_route_span_reduction",
+    "short_cone_model_positive_cap_bump_min_benefit_ps",
     "cross_tactic_incomplete_timing_fallback_penalty",
     "cross_tactic_model_eligible_rank_penalty",
     "cross_tactic_changed_cell_rank_penalty",
@@ -1243,6 +1251,10 @@ def _validate_clustered_replication_action_params(
     if float(values["load_relief_min_route_span_reduction"]) < 0.0:
         raise RwWorkerClientError(
             f"{context}.load_relief_min_route_span_reduction must be non-negative"
+        )
+    if float(values["short_cone_model_positive_cap_bump_min_benefit_ps"]) < 0.0:
+        raise RwWorkerClientError(
+            f"{context}.short_cone_model_positive_cap_bump_min_benefit_ps must be non-negative"
         )
     for field_name in (
         "cross_tactic_incomplete_timing_fallback_penalty",
