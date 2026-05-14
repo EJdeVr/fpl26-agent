@@ -639,6 +639,62 @@ class ReplicationCertificateValidationTests(unittest.TestCase):
         self.assertFalse(result.ok)
         self.assertIn("alternative net existing sinks", result.detail)
 
+    def test_equivalent_driver_certificate_allows_large_full_proof_with_bounded_moved_group(self) -> None:
+        certificate = replication_certificate(
+            self.before,
+            self.after,
+            replication_type="equivalent_driver_rewire_v1",
+        )
+        self._replace_equivalent_driver_sink_groups(
+            certificate,
+            original_count=5,
+            moved_count=2,
+        )
+        refresh_digest(certificate)
+
+        result = self._validate(certificate)
+
+        self.assertTrue(result.ok, result.detail)
+
+    def test_equivalent_driver_certificate_rejects_over_cap_moved_group(self) -> None:
+        certificate = replication_certificate(
+            self.before,
+            self.after,
+            replication_type="equivalent_driver_rewire_v1",
+        )
+        self._replace_equivalent_driver_sink_groups(
+            certificate,
+            original_count=1,
+            moved_count=5,
+        )
+        refresh_digest(certificate)
+
+        result = self._validate(certificate)
+
+        self.assertFalse(result.ok)
+        self.assertIn("moved sink group exceeds max_candidate_sinks", result.detail)
+
+    def test_certificate_rejects_full_sink_proof_above_group_cap(self) -> None:
+        certificate = replication_certificate(
+            self.before,
+            self.after,
+            replication_type="equivalent_driver_rewire_v1",
+        )
+        self._replace_equivalent_driver_sink_groups(
+            certificate,
+            original_count=11,
+            moved_count=2,
+        )
+        refresh_digest(certificate)
+
+        result = self._validate(certificate)
+
+        self.assertFalse(result.ok)
+        self.assertIn(
+            "candidate sink count exceeds max_candidate_sinks times max_sink_groups",
+            result.detail,
+        )
+
     def test_broad_control_source_object_fails_closed(self) -> None:
         certificate = replication_certificate(self.before, self.after)
         certificate["source_object"]["is_broad_control"] = True
@@ -1430,3 +1486,56 @@ class ReplicationCertificateValidationTests(unittest.TestCase):
             int(certificate["selected_planner_caps"]["max_changed_nets"]),
             changed_net_count,
         )
+
+    def _replace_equivalent_driver_sink_groups(
+        self,
+        certificate: dict,
+        *,
+        original_count: int,
+        moved_count: int,
+    ) -> None:
+        source_pin = certificate["source_object"]["driver_pin"]
+        proof = certificate["variant_proof"]["equivalent_driver_rewire"]
+        alternative_pin = proof["alternative_driver"]["driver_pin"]
+        original_pins = [f"top/original_sink_{index}/D" for index in range(original_count)]
+        moved_pins = [f"top/moved_sink_{index}/D" for index in range(moved_count)]
+        all_pins = original_pins + moved_pins
+        certificate["original_sinks"] = [
+            {
+                "logical_pin": logical_pin,
+                "physical_site_pin": f"SLICE_X{index}Y{index}/A",
+            }
+            for index, logical_pin in enumerate(all_pins)
+        ]
+        certificate["selected_actual_values"]["candidate_sink_count"] = len(all_pins)
+        certificate["sink_partition"] = [
+            {
+                **certificate["sink_partition"][0],
+                "group_id": "original",
+                "driver": source_pin,
+                "sink_logical_pins": original_pins,
+            },
+            {
+                **certificate["sink_partition"][1],
+                "group_id": "alternative",
+                "driver": alternative_pin,
+                "sink_logical_pins": moved_pins,
+            },
+        ]
+        reassignment = {
+            source_pin: original_pins,
+            alternative_pin: moved_pins,
+        }
+        proof["planned_sink_reassignment"] = dict(reassignment)
+        proof["actual_sink_reassignment"] = dict(reassignment)
+        proof["selected_sink_reassignment"] = dict(reassignment)
+        proof["topology_score_components"]["moved_sink_count"] = moved_count
+        alt_net = proof["alternative_net_before_after"]
+        moved_site_pins = [
+            item["physical_site_pin"]
+            for item in certificate["original_sinks"][original_count:]
+        ]
+        alt_net["sink_site_pins_after"] = (
+            list(alt_net["existing_sink_site_pins_before"]) + moved_site_pins
+        )
+        alt_net["after_fanout"] = len(alt_net["sink_site_pins_after"])

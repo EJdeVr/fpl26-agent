@@ -384,16 +384,30 @@ def _validate_common_p6_certificate(
     if partition_pins.duplicates:
         errors.append("sink partition contains duplicate sinks")
     if isinstance(caps, Mapping) and isinstance(actual, Mapping):
+        max_candidate_sinks = _int(caps.get("max_candidate_sinks"))
+        max_sink_groups = _int(caps.get("max_sink_groups"))
+        full_sink_proof_cap = max_candidate_sinks * max(1, max_sink_groups)
         _expect(
             _int(actual.get("candidate_sink_count")) == len(original_pins),
             errors,
             "candidate_sink_count does not match original sink count",
         )
         _expect(
-            len(original_pins) <= _int(caps.get("max_candidate_sinks")),
+            len(original_pins) <= full_sink_proof_cap,
             errors,
-            "candidate sink count exceeds max_candidate_sinks",
+            "candidate sink count exceeds max_candidate_sinks times max_sink_groups",
         )
+        for sink_group in (sink_partition if isinstance(sink_partition, list) else ()):
+            if not isinstance(sink_group, Mapping):
+                continue
+            group_id = str(sink_group.get("group_id") or "")
+            if group_id == "original":
+                continue
+            _expect(
+                len(_string_list(sink_group.get("sink_logical_pins"))) <= max_candidate_sinks,
+                errors,
+                "moved sink group exceeds max_candidate_sinks",
+            )
         _expect(
             _int(actual.get("selected_sink_group_count"))
             == _list_len(sink_partition),
