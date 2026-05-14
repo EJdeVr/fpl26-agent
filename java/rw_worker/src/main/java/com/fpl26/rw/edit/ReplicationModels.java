@@ -83,6 +83,7 @@ public final class ReplicationModels {
         public final boolean loadReliefPathImpactEnabled;
         public final double loadReliefMinRouteSpanReduction;
         public final int loadReliefMinFanoutDrop;
+        public final double loadReliefMinMovedBranchOutlierScore;
         public final boolean loadReliefRequiresTimingModel;
         public final boolean shortConeModelPositiveCapBumpEnabled;
         public final int shortConeModelPositiveCapBumpMaxExtraReplicas;
@@ -129,6 +130,7 @@ public final class ReplicationModels {
             boolean loadReliefPathImpactEnabled,
             double loadReliefMinRouteSpanReduction,
             int loadReliefMinFanoutDrop,
+            double loadReliefMinMovedBranchOutlierScore,
             boolean loadReliefRequiresTimingModel,
             boolean shortConeModelPositiveCapBumpEnabled,
             int shortConeModelPositiveCapBumpMaxExtraReplicas,
@@ -174,6 +176,8 @@ public final class ReplicationModels {
             this.loadReliefPathImpactEnabled = loadReliefPathImpactEnabled;
             this.loadReliefMinRouteSpanReduction = loadReliefMinRouteSpanReduction;
             this.loadReliefMinFanoutDrop = loadReliefMinFanoutDrop;
+            this.loadReliefMinMovedBranchOutlierScore =
+                loadReliefMinMovedBranchOutlierScore;
             this.loadReliefRequiresTimingModel = loadReliefRequiresTimingModel;
             this.shortConeModelPositiveCapBumpEnabled =
                 shortConeModelPositiveCapBumpEnabled;
@@ -228,6 +232,10 @@ public final class ReplicationModels {
                 JsonSupport.requiredBooleanField(json, "load_relief_path_impact_enabled"),
                 JsonSupport.requiredDoubleField(json, "load_relief_min_route_span_reduction"),
                 JsonSupport.requiredIntField(json, "load_relief_min_fanout_drop"),
+                JsonSupport.requiredDoubleField(
+                    json,
+                    "load_relief_min_moved_branch_outlier_score"
+                ),
                 JsonSupport.requiredBooleanField(json, "load_relief_requires_timing_model"),
                 JsonSupport.requiredBooleanField(
                     json,
@@ -310,6 +318,10 @@ public final class ReplicationModels {
                 loadReliefMinRouteSpanReduction
             );
             values.put("load_relief_min_fanout_drop", loadReliefMinFanoutDrop);
+            values.put(
+                "load_relief_min_moved_branch_outlier_score",
+                loadReliefMinMovedBranchOutlierScore
+            );
             values.put("load_relief_requires_timing_model", loadReliefRequiresTimingModel);
             values.put(
                 "short_cone_model_positive_cap_bump_enabled",

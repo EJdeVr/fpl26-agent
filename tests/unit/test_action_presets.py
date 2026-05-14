@@ -79,7 +79,8 @@ class ActionPresetConfigTests(unittest.TestCase):
         self.assertTrue(small_params["load_relief_path_impact_enabled"])
         self.assertEqual(small_params["load_relief_min_route_span_reduction"], 0.02)
         self.assertEqual(small_params["load_relief_min_fanout_drop"], 1)
-        self.assertTrue(small_params["load_relief_requires_timing_model"])
+        self.assertEqual(small_params["load_relief_min_moved_branch_outlier_score"], 0.20)
+        self.assertFalse(small_params["load_relief_requires_timing_model"])
         self.assertFalse(small_params["short_cone_model_positive_cap_bump_enabled"])
         self.assertEqual(
             small_params["short_cone_model_positive_cap_bump_max_extra_replicas"],
@@ -102,6 +103,8 @@ class ActionPresetConfigTests(unittest.TestCase):
         self.assertEqual(medium_params["timing_estimate_pruning_mode"], "strong_only")
         self.assertTrue(medium_params["load_relief_path_impact_enabled"])
         self.assertEqual(medium_params["load_relief_min_route_span_reduction"], 0.02)
+        self.assertEqual(medium_params["load_relief_min_moved_branch_outlier_score"], 0.20)
+        self.assertFalse(medium_params["load_relief_requires_timing_model"])
         self.assertFalse(medium_params["short_cone_model_positive_cap_bump_enabled"])
         self.assertEqual(medium_params["cross_tactic_incomplete_timing_fallback_penalty"], 0.10)
         self.assertTrue(medium_params["equivalent_driver_post_rewire_sandbox_enabled"])

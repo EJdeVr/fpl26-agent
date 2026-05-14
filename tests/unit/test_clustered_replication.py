@@ -90,7 +90,8 @@ class ClusteredReplicationPlanningTests(unittest.TestCase):
         self.assertTrue(small.load_relief_path_impact_enabled)
         self.assertEqual(small.load_relief_min_route_span_reduction, 0.02)
         self.assertEqual(small.load_relief_min_fanout_drop, 1)
-        self.assertTrue(small.load_relief_requires_timing_model)
+        self.assertEqual(small.load_relief_min_moved_branch_outlier_score, 0.20)
+        self.assertFalse(small.load_relief_requires_timing_model)
         self.assertFalse(small.short_cone_model_positive_cap_bump_enabled)
         self.assertEqual(small.short_cone_model_positive_cap_bump_max_extra_replicas, 1)
         self.assertEqual(small.short_cone_model_positive_cap_bump_min_benefit_ps, 50.0)
@@ -1186,7 +1187,8 @@ def _base_params() -> dict:
         "load_relief_path_impact_enabled": True,
         "load_relief_min_route_span_reduction": 0.02,
         "load_relief_min_fanout_drop": 1,
-        "load_relief_requires_timing_model": True,
+        "load_relief_min_moved_branch_outlier_score": 0.20,
+        "load_relief_requires_timing_model": False,
         "short_cone_model_positive_cap_bump_enabled": False,
         "short_cone_model_positive_cap_bump_max_extra_replicas": 1,
         "short_cone_model_positive_cap_bump_min_benefit_ps": 50.0,

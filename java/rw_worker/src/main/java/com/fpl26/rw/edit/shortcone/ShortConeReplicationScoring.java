@@ -183,6 +183,9 @@ public final class ShortConeReplicationScoring {
         if (LoadReliefPathImpact.KIND_LOAD_RELIEF_PENDING_TIMING_MODEL.equals(pathImpactProofKind)) {
             softScoringFlags.add("load_relief_pending_timing_model");
         }
+        if (!criticalSinkMoved && loadReliefPreTimingEligible) {
+            softScoringFlags.add(LoadReliefPathImpact.FLAG_STRICT_GEOMETRIC_LOAD_RELIEF);
+        }
         double score = bounded(
             0.18 * outputFanoutReduction
                 + 0.18 * outputRouteReduction
@@ -1045,7 +1048,8 @@ public final class ShortConeReplicationScoring {
                 continue;
             }
             if ("short_cone_borderline_geometry".equals(flag)
-                || "short_cone_load_relief_without_critical_sink_move".equals(flag)) {
+                || "short_cone_load_relief_without_critical_sink_move".equals(flag)
+                || LoadReliefPathImpact.FLAG_STRICT_GEOMETRIC_LOAD_RELIEF.equals(flag)) {
                 if (!reasons.contains("short_cone_clone_count_no_marginal_benefit")) {
                     reasons.add("short_cone_clone_count_no_marginal_benefit");
                 }
@@ -1094,8 +1098,16 @@ public final class ShortConeReplicationScoring {
             roundedScore(LoadReliefPathImpact.minRouteSpanReduction(actionParams))
         );
         evidence.put("load_relief_min_fanout_drop", LoadReliefPathImpact.minFanoutDrop(actionParams));
+        evidence.put(
+            "load_relief_min_moved_branch_outlier_score",
+            roundedMetric(LoadReliefPathImpact.minMovedBranchOutlierScore(actionParams))
+        );
         evidence.put("load_relief_route_span_reduction", roundedScore(outputRouteReduction));
         evidence.put("load_relief_fanout_drop", LoadReliefPathImpact.fanoutDrop(partition));
+        evidence.put(
+            "load_relief_moved_branch_outlier_score",
+            roundedScore(LoadReliefPathImpact.movedBranchOutlierScore(partition))
+        );
         evidence.put("load_relief_boundary_clean", boundaryClean);
         evidence.put("path_impact_proof_kind", pathImpactProofKind);
         evidence.put(
@@ -1244,6 +1256,10 @@ public final class ShortConeReplicationScoring {
             actionParams == null ? 1 : actionParams.loadReliefMinFanoutDrop
         );
         thresholds.put(
+            "load_relief_min_moved_branch_outlier_score",
+            actionParams == null ? 0.20 : actionParams.loadReliefMinMovedBranchOutlierScore
+        );
+        thresholds.put(
             "load_relief_requires_timing_model",
             actionParams == null || actionParams.loadReliefRequiresTimingModel
         );
@@ -1332,6 +1348,10 @@ public final class ShortConeReplicationScoring {
         params.put(
             "load_relief_min_fanout_drop",
             actionParams == null ? 1 : actionParams.loadReliefMinFanoutDrop
+        );
+        params.put(
+            "load_relief_min_moved_branch_outlier_score",
+            actionParams == null ? 0.20 : actionParams.loadReliefMinMovedBranchOutlierScore
         );
         params.put(
             "load_relief_requires_timing_model",

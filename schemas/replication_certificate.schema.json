@@ -142,6 +142,7 @@
         "load_relief_path_impact_enabled",
         "load_relief_min_route_span_reduction",
         "load_relief_min_fanout_drop",
+        "load_relief_min_moved_branch_outlier_score",
         "load_relief_requires_timing_model",
         "short_cone_model_positive_cap_bump_enabled",
         "short_cone_model_positive_cap_bump_max_extra_replicas",
@@ -236,6 +237,10 @@
         "load_relief_min_fanout_drop": {
           "type": "integer",
           "minimum": 1
+        },
+        "load_relief_min_moved_branch_outlier_score": {
+          "type": "number",
+          "minimum": 0
         },
         "load_relief_requires_timing_model": { "type": "boolean" },
         "short_cone_model_positive_cap_bump_enabled": { "type": "boolean" },

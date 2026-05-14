@@ -298,6 +298,9 @@ public final class LutReplicationScoring {
         if (LoadReliefPathImpact.KIND_LOAD_RELIEF_PENDING_TIMING_MODEL.equals(pathImpactProofKind)) {
             softScoringFlags.add("load_relief_pending_timing_model");
         }
+        if (!criticalSinkMoved && loadReliefPreTimingEligible) {
+            softScoringFlags.add(LoadReliefPathImpact.FLAG_STRICT_GEOMETRIC_LOAD_RELIEF);
+        }
         components.put("lut_path_impact_proof", pathImpactProof);
         components.put("path_impact_proof_kind", pathImpactProofKind);
         components.put(
@@ -791,8 +794,16 @@ public final class LutReplicationScoring {
             roundedScore(LoadReliefPathImpact.minRouteSpanReduction(actionParams))
         );
         evidence.put("load_relief_min_fanout_drop", LoadReliefPathImpact.minFanoutDrop(actionParams));
+        evidence.put(
+            "load_relief_min_moved_branch_outlier_score",
+            roundedMetric(LoadReliefPathImpact.minMovedBranchOutlierScore(actionParams))
+        );
         evidence.put("load_relief_route_span_reduction", roundedScore(outputRouteReduction));
         evidence.put("load_relief_fanout_drop", LoadReliefPathImpact.fanoutDrop(partition));
+        evidence.put(
+            "load_relief_moved_branch_outlier_score",
+            roundedScore(LoadReliefPathImpact.movedBranchOutlierScore(partition))
+        );
         evidence.put("load_relief_boundary_clean", boundaryClean);
         evidence.put("path_impact_proof_kind", pathImpactProofKind);
         evidence.put(
@@ -971,6 +982,10 @@ public final class LutReplicationScoring {
             actionParams.loadReliefMinRouteSpanReduction
         );
         thresholds.put("load_relief_min_fanout_drop", actionParams.loadReliefMinFanoutDrop);
+        thresholds.put(
+            "load_relief_min_moved_branch_outlier_score",
+            actionParams.loadReliefMinMovedBranchOutlierScore
+        );
         thresholds.put("load_relief_requires_timing_model", actionParams.loadReliefRequiresTimingModel);
         return thresholds;
     }

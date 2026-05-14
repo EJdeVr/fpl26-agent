@@ -202,6 +202,7 @@ _SCORING_THRESHOLD_FIELDS = (
     "load_relief_path_impact_enabled",
     "load_relief_min_route_span_reduction",
     "load_relief_min_fanout_drop",
+    "load_relief_min_moved_branch_outlier_score",
     "load_relief_requires_timing_model",
     "short_cone_model_positive_cap_bump_enabled",
     "short_cone_model_positive_cap_bump_max_extra_replicas",
@@ -251,6 +252,7 @@ class ClusteredReplicationNormalizedParams:
     load_relief_path_impact_enabled: bool
     load_relief_min_route_span_reduction: float
     load_relief_min_fanout_drop: int
+    load_relief_min_moved_branch_outlier_score: float
     load_relief_requires_timing_model: bool
     short_cone_model_positive_cap_bump_enabled: bool
     short_cone_model_positive_cap_bump_max_extra_replicas: int
@@ -327,6 +329,9 @@ class ClusteredReplicationNormalizedParams:
                 self.load_relief_min_route_span_reduction
             ),
             "load_relief_min_fanout_drop": self.load_relief_min_fanout_drop,
+            "load_relief_min_moved_branch_outlier_score": (
+                self.load_relief_min_moved_branch_outlier_score
+            ),
             "load_relief_requires_timing_model": self.load_relief_requires_timing_model,
             "short_cone_model_positive_cap_bump_enabled": (
                 self.short_cone_model_positive_cap_bump_enabled
@@ -686,6 +691,10 @@ def normalize_clustered_replication_params(
         params.get("load_relief_min_fanout_drop"),
         INVALID_REPLICATION_LIMIT,
     )
+    load_relief_min_moved_branch_outlier_score = _finite_nonnegative_number(
+        params.get("load_relief_min_moved_branch_outlier_score"),
+        INVALID_REPLICATION_LIMIT,
+    )
     load_relief_requires_timing_model = _required_bool(
         params.get("load_relief_requires_timing_model"),
         UNSUPPORTED_REPLICATION_PARAM,
@@ -749,6 +758,9 @@ def normalize_clustered_replication_params(
         load_relief_path_impact_enabled=load_relief_path_impact_enabled,
         load_relief_min_route_span_reduction=load_relief_min_route_span_reduction,
         load_relief_min_fanout_drop=load_relief_min_fanout_drop,
+        load_relief_min_moved_branch_outlier_score=(
+            load_relief_min_moved_branch_outlier_score
+        ),
         load_relief_requires_timing_model=load_relief_requires_timing_model,
         short_cone_model_positive_cap_bump_enabled=(
             short_cone_model_positive_cap_bump_enabled

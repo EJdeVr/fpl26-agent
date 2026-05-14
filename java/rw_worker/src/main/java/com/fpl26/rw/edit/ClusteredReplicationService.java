@@ -741,6 +741,16 @@ public final class ClusteredReplicationService {
                 "load_relief_min_route_span_reduction must be non-negative"
             );
         }
+        double loadReliefMinMovedBranchOutlierScore = JsonSupport.requiredDoubleField(
+            actionParamsJson,
+            "load_relief_min_moved_branch_outlier_score"
+        );
+        if (!Double.isFinite(loadReliefMinMovedBranchOutlierScore)
+            || loadReliefMinMovedBranchOutlierScore < 0.0) {
+            throw new IllegalArgumentException(
+                "load_relief_min_moved_branch_outlier_score must be non-negative"
+            );
+        }
         double shortConeCapBumpMinBenefitPs = JsonSupport.requiredDoubleField(
             actionParamsJson,
             "short_cone_model_positive_cap_bump_min_benefit_ps"
@@ -892,6 +902,7 @@ public final class ClusteredReplicationService {
                 "load_relief_path_impact_enabled",
                 "load_relief_min_route_span_reduction",
                 "load_relief_min_fanout_drop",
+                "load_relief_min_moved_branch_outlier_score",
                 "load_relief_requires_timing_model",
                 "short_cone_model_positive_cap_bump_enabled",
                 "short_cone_model_positive_cap_bump_max_extra_replicas",
@@ -978,7 +989,8 @@ public final class ClusteredReplicationService {
             + "\"load_relief_path_impact_enabled\":true,"
             + "\"load_relief_min_route_span_reduction\":0.02,"
             + "\"load_relief_min_fanout_drop\":1,"
-            + "\"load_relief_requires_timing_model\":true,"
+            + "\"load_relief_min_moved_branch_outlier_score\":0.20,"
+            + "\"load_relief_requires_timing_model\":false,"
             + "\"short_cone_model_positive_cap_bump_enabled\":false,"
             + "\"short_cone_model_positive_cap_bump_max_extra_replicas\":1,"
             + "\"short_cone_model_positive_cap_bump_min_benefit_ps\":50.0,"
@@ -4124,6 +4136,10 @@ public final class ClusteredReplicationService {
             actionParams == null ? 1 : actionParams.loadReliefMinFanoutDrop
         );
         params.put(
+            "load_relief_min_moved_branch_outlier_score",
+            actionParams == null ? 0.20 : actionParams.loadReliefMinMovedBranchOutlierScore
+        );
+        params.put(
             "load_relief_requires_timing_model",
             actionParams == null || actionParams.loadReliefRequiresTimingModel
         );
@@ -4197,6 +4213,10 @@ public final class ClusteredReplicationService {
         thresholds.put(
             "load_relief_min_fanout_drop",
             actionParams == null ? 1 : actionParams.loadReliefMinFanoutDrop
+        );
+        thresholds.put(
+            "load_relief_min_moved_branch_outlier_score",
+            actionParams == null ? 0.20 : actionParams.loadReliefMinMovedBranchOutlierScore
         );
         thresholds.put(
             "load_relief_requires_timing_model",

@@ -121,7 +121,8 @@ public final class P6Seam5ContractHarness {
                     + "\"load_relief_path_impact_enabled\":true,"
                     + "\"load_relief_min_route_span_reduction\":0.02,"
                     + "\"load_relief_min_fanout_drop\":1,"
-                    + "\"load_relief_requires_timing_model\":true,"
+                    + "\"load_relief_min_moved_branch_outlier_score\":0.20,"
+                    + "\"load_relief_requires_timing_model\":false,"
                     + "\"short_cone_model_positive_cap_bump_enabled\":false,"
                     + "\"short_cone_model_positive_cap_bump_max_extra_replicas\":1,"
                     + "\"short_cone_model_positive_cap_bump_min_benefit_ps\":50.0,"
@@ -637,7 +638,8 @@ def _clustered_replication_params() -> dict:
         "load_relief_path_impact_enabled": True,
         "load_relief_min_route_span_reduction": 0.02,
         "load_relief_min_fanout_drop": 1,
-        "load_relief_requires_timing_model": True,
+        "load_relief_min_moved_branch_outlier_score": 0.20,
+        "load_relief_requires_timing_model": False,
         "short_cone_model_positive_cap_bump_enabled": False,
         "short_cone_model_positive_cap_bump_max_extra_replicas": 1,
         "short_cone_model_positive_cap_bump_min_benefit_ps": 50.0,
