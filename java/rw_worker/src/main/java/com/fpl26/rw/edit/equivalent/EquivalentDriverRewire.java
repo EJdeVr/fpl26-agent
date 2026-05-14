@@ -67,28 +67,81 @@ public final class EquivalentDriverRewire {
         Map<String, Object> plannerScoreComponents,
         SinkGroupMover sinkGroupMover
     ) {
-        if (ecotoolsPrecondition != null) {
-            return TacticMutationResult.incompleteEvidence(
+        EquivalentDriverMutationResult mutation = applyEquivalentDriverRewireToDesign(
+            design,
+            new EquivalentDriverPlanData(
+                replicationType,
+                sourceCell == null ? sourceCellName : sourceCell.getName(),
+                sourceNet == null ? "" : sourceNet.getName(),
+                driverPin,
+                alternativeDriverCellName,
+                alternativeNetName,
+                alternativeDriverPin,
+                sinkGroups,
+                clusterPolicy,
+                repairMode,
+                recoveredOriginalSinks,
+                sourceIsBroadControl,
+                ecotoolsPrecondition,
+                plannerScoreComponents
+            ),
+            sinkGroupMover
+        );
+        return mutation.tacticResult;
+    }
+
+    public static EquivalentDriverMutationResult applyEquivalentDriverRewireToDesign(
+        Design design,
+        EquivalentDriverPlanData planData,
+        SinkGroupMover sinkGroupMover
+    ) {
+        String replicationType = planData == null
+            ? "equivalent_driver_rewire_v1"
+            : planData.replicationType;
+        String sourceNetName = planData == null ? "" : planData.sourceNetName;
+        boolean sourceIsBroadControl = planData != null && planData.sourceIsBroadControl;
+        if (planData == null) {
+            return EquivalentDriverMutationResult.incompleteEvidence(
                 design,
                 replicationType,
-                sourceNet.getName(),
+                sourceNetName,
                 sourceIsBroadControl,
-                ecotoolsPrecondition
+                "equivalent-driver plan data unavailable"
+            );
+        }
+        if (planData.ecotoolsPrecondition != null) {
+            return EquivalentDriverMutationResult.incompleteEvidence(
+                design,
+                replicationType,
+                sourceNetName,
+                sourceIsBroadControl,
+                planData.ecotoolsPrecondition
+            );
+        }
+        Cell sourceCell = design == null ? null : design.getCell(planData.sourceCellName);
+        Net sourceNet = design == null ? null : design.getNet(planData.sourceNetName);
+        if (sourceCell == null || sourceNet == null) {
+            return EquivalentDriverMutationResult.incompleteEvidence(
+                design,
+                replicationType,
+                sourceNetName,
+                sourceIsBroadControl,
+                "equivalent-driver source cell/net unavailable in target design"
             );
         }
         EquivalentDriverCandidate equivalent = resolveEquivalentDriverCandidate(
             design,
             sourceCell,
             sourceNet,
-            alternativeDriverCellName,
-            alternativeNetName,
-            alternativeDriverPin
+            planData.alternativeDriverCellName,
+            planData.alternativeNetName,
+            planData.alternativeDriverPin
         );
         if (equivalent == null) {
-            return TacticMutationResult.incompleteEvidence(
+            return EquivalentDriverMutationResult.incompleteEvidence(
                 design,
                 replicationType,
-                sourceNet.getName(),
+                sourceNetName,
                 sourceIsBroadControl,
                 "equivalent-driver structural proof failed before reconnect"
             );
@@ -99,24 +152,34 @@ public final class EquivalentDriverRewire {
             equivalent.alternativeCell
         );
         if (structuralProof.isEmpty()) {
-            return TacticMutationResult.incompleteEvidence(
+            return EquivalentDriverMutationResult.incompleteEvidence(
                 design,
                 replicationType,
-                sourceNet.getName(),
+                sourceNetName,
                 sourceIsBroadControl,
                 "equivalent-driver proof became heuristic rather than structural"
             );
         }
+        List<String> sourceSinkPinsBefore = sitePinNames(sourceNet.getSinkPins());
         List<String> alternativeSinkPinsBefore = sitePinNames(equivalent.alternativeNet.getSinkPins());
         Map<String, List<String>> plannedReassignment = plannedEquivalentSinkReassignment(
-            sinkGroups,
-            driverPin,
+            planData.sinkGroups,
+            planData.driverPin,
             equivalent.driverPin
         );
-        sinkGroupMover.move(design, sinkGroups, "alternative", equivalent.alternativeNet.getName());
-        sinkGroupMover.move(design, sinkGroups, "replica_0", equivalent.alternativeNet.getName());
+        if (sinkGroupMover == null) {
+            return EquivalentDriverMutationResult.incompleteEvidence(
+                design,
+                replicationType,
+                sourceNetName,
+                sourceIsBroadControl,
+                "equivalent-driver sink group mover unavailable"
+            );
+        }
+        sinkGroupMover.move(design, planData.sinkGroups, "alternative", equivalent.alternativeNet.getName());
+        sinkGroupMover.move(design, planData.sinkGroups, "replica_0", equivalent.alternativeNet.getName());
         Map<String, String> driverByGroup = new LinkedHashMap<>();
-        driverByGroup.put("original", driverPin);
+        driverByGroup.put("original", planData.driverPin);
         driverByGroup.put("alternative", equivalent.driverPin);
         driverByGroup.put("replica_0", equivalent.driverPin);
         List<Map<String, Object>> boundaryPins = equivalentBoundaryPins(
@@ -126,20 +189,22 @@ public final class EquivalentDriverRewire {
         );
         PostMutationEvidence evidence = postMutationEvidenceForDrivers(
             design,
-            recoveredOriginalSinks,
+            planData.recoveredOriginalSinks,
             driverByGroup,
-            clusterPolicy,
+            planData.clusterPolicy,
             boundaryPins.isEmpty()
                 ? "equivalent-driver boundary input equivalence is unavailable"
                 : null
         );
+        List<String> sourceSinkPinsAfter = sitePinNames(sourceNet.getSinkPins());
         List<String> alternativeSinkPinsAfter = sitePinNames(equivalent.alternativeNet.getSinkPins());
+        List<String> changedNets = uniqueStrings(List.of(sourceNet.getName(), equivalent.alternativeNet.getName()));
         Map<String, Object> changedObjects = changedObjectScope(
             sourceNet.getName(),
             equivalent.alternativeNet.getName()
         );
         Map<String, Object> repairScope = repairScope(
-            repairMode,
+            planData.repairMode,
             sourceNet.getName(),
             equivalent.alternativeNet.getName()
         );
@@ -154,7 +219,7 @@ public final class EquivalentDriverRewire {
             equivalentDriverRewireProof(
                 sourceCell,
                 sourceNet,
-                driverPin,
+                planData.driverPin,
                 equivalent,
                 structuralProof,
                 boundaryPins,
@@ -164,10 +229,10 @@ public final class EquivalentDriverRewire {
                 alternativeSinkPinsAfter,
                 changedObjects,
                 repairScope,
-                plannerScoreComponents
+                planData.plannerScoreComponents
             )
         );
-        return new TacticMutationResult(
+        TacticMutationResult tacticResult = new TacticMutationResult(
             design,
             replicationType,
             "equivalent_driver_rewire_v1",
@@ -178,7 +243,7 @@ public final class EquivalentDriverRewire {
             List.of(),
             List.of(),
             List.of(),
-            uniqueStrings(List.of(sourceNet.getName(), equivalent.alternativeNet.getName())),
+            changedNets,
             evidence.originalSinks,
             evidence.sinkPartition,
             evidence.sinkRepartition,
@@ -186,6 +251,19 @@ public final class EquivalentDriverRewire {
             proof,
             "equivalent_driver",
             evidenceError
+        );
+        return new EquivalentDriverMutationResult(
+            tacticResult,
+            sourceSinkPinsBefore,
+            sourceSinkPinsAfter,
+            alternativeSinkPinsBefore,
+            alternativeSinkPinsAfter,
+            evidence.sinkRepartition,
+            planData.driverPin,
+            equivalent.driverPin,
+            changedNets,
+            List.of(),
+            originalSinkReassignmentProblem(planData.recoveredOriginalSinks, evidence.sinkRepartition)
         );
     }
 
@@ -721,8 +799,65 @@ public final class EquivalentDriverRewire {
         return current == null ? next : current;
     }
 
+    private static String originalSinkReassignmentProblem(
+        RecoveredSinkSet recoveredOriginalSinks,
+        Map<String, List<String>> sinkRepartition
+    ) {
+        if (recoveredOriginalSinks == null || recoveredOriginalSinks.logicalPins == null) {
+            return "equivalent-driver recovered original sinks unavailable";
+        }
+        Map<String, Integer> seen = new LinkedHashMap<>();
+        if (sinkRepartition != null) {
+            for (List<String> pins : sinkRepartition.values()) {
+                if (pins == null) {
+                    continue;
+                }
+                for (String pin : pins) {
+                    if (pin != null && !pin.isEmpty()) {
+                        seen.put(pin, seen.getOrDefault(pin, 0) + 1);
+                    }
+                }
+            }
+        }
+        for (String pin : recoveredOriginalSinks.logicalPins) {
+            int count = seen.getOrDefault(pin, 0);
+            if (count == 0) {
+                return "equivalent-driver original sink lost after rewire: " + pin;
+            }
+            if (count > 1) {
+                return "equivalent-driver original sink duplicated after rewire: " + pin;
+            }
+        }
+        return null;
+    }
+
     private static String stringOrEmpty(String value) {
         return value == null ? "" : value;
+    }
+
+    private static List<SinkGroup> copySinkGroups(List<SinkGroup> sinkGroups) {
+        if (sinkGroups == null) {
+            return List.of();
+        }
+        List<SinkGroup> copy = new ArrayList<>();
+        for (SinkGroup group : sinkGroups) {
+            if (group != null) {
+                copy.add(new SinkGroup(group.groupId, uniqueStrings(group.sinkPins)));
+            }
+        }
+        return copy;
+    }
+
+    private static List<String> preservedPins(List<String> before, List<String> after) {
+        List<String> beforePins = uniqueStrings(before);
+        List<String> afterPins = uniqueStrings(after);
+        List<String> preserved = new ArrayList<>();
+        for (String pin : beforePins) {
+            if (afterPins.contains(pin)) {
+                preserved.add(pin);
+            }
+        }
+        return preserved;
     }
 
     private static SitePoint criticalSinkPoint(
@@ -925,6 +1060,146 @@ public final class EquivalentDriverRewire {
                 }
             }
             return candidates;
+        }
+    }
+
+    public static final class EquivalentDriverPlanData {
+        public final String replicationType;
+        public final String sourceCellName;
+        public final String sourceNetName;
+        public final String driverPin;
+        public final String alternativeDriverCellName;
+        public final String alternativeNetName;
+        public final String alternativeDriverPin;
+        public final List<SinkGroup> sinkGroups;
+        public final String clusterPolicy;
+        public final String repairMode;
+        public final RecoveredSinkSet recoveredOriginalSinks;
+        public final boolean sourceIsBroadControl;
+        public final String ecotoolsPrecondition;
+        public final Map<String, Object> plannerScoreComponents;
+
+        public EquivalentDriverPlanData(
+            String replicationType,
+            String sourceCellName,
+            String sourceNetName,
+            String driverPin,
+            String alternativeDriverCellName,
+            String alternativeNetName,
+            String alternativeDriverPin,
+            List<SinkGroup> sinkGroups,
+            String clusterPolicy,
+            String repairMode,
+            RecoveredSinkSet recoveredOriginalSinks,
+            boolean sourceIsBroadControl,
+            String ecotoolsPrecondition,
+            Map<String, Object> plannerScoreComponents
+        ) {
+            this.replicationType = replicationType == null || replicationType.isEmpty()
+                ? "equivalent_driver_rewire_v1"
+                : replicationType;
+            this.sourceCellName = stringOrEmpty(sourceCellName);
+            this.sourceNetName = stringOrEmpty(sourceNetName);
+            this.driverPin = stringOrEmpty(driverPin);
+            this.alternativeDriverCellName = stringOrEmpty(alternativeDriverCellName);
+            this.alternativeNetName = stringOrEmpty(alternativeNetName);
+            this.alternativeDriverPin = stringOrEmpty(alternativeDriverPin);
+            this.sinkGroups = copySinkGroups(sinkGroups);
+            this.clusterPolicy = stringOrEmpty(clusterPolicy);
+            this.repairMode = stringOrEmpty(repairMode);
+            this.recoveredOriginalSinks = recoveredOriginalSinks;
+            this.sourceIsBroadControl = sourceIsBroadControl;
+            this.ecotoolsPrecondition = ecotoolsPrecondition;
+            this.plannerScoreComponents = plannerScoreComponents == null
+                ? Map.of()
+                : new LinkedHashMap<>(plannerScoreComponents);
+        }
+    }
+
+    public static final class EquivalentDriverMutationResult {
+        public final TacticMutationResult tacticResult;
+        public final List<String> sourceSinkPinsBefore;
+        public final List<String> sourceSinkPinsAfter;
+        public final List<String> alternativeSinkPinsBefore;
+        public final List<String> alternativeSinkPinsAfter;
+        public final List<String> movedSinksOnAlternativeNet;
+        public final List<String> unmovedSinksOnSourceNet;
+        public final List<String> preservedExistingAlternativeSinks;
+        public final boolean duplicateOrLostOriginalSink;
+        public final String duplicateOrLostOriginalSinkReason;
+        public final int sourceFanoutBefore;
+        public final int sourceFanoutAfter;
+        public final int alternativeFanoutBefore;
+        public final int alternativeFanoutAfter;
+        public final List<String> changedCells;
+        public final List<String> changedNets;
+
+        private EquivalentDriverMutationResult(
+            TacticMutationResult tacticResult,
+            List<String> sourceSinkPinsBefore,
+            List<String> sourceSinkPinsAfter,
+            List<String> alternativeSinkPinsBefore,
+            List<String> alternativeSinkPinsAfter,
+            Map<String, List<String>> actualSinkRepartition,
+            String sourceDriverPin,
+            String alternativeDriverPin,
+            List<String> changedNets,
+            List<String> changedCells,
+            String duplicateOrLostOriginalSinkReason
+        ) {
+            this.tacticResult = tacticResult;
+            this.sourceSinkPinsBefore = uniqueStrings(sourceSinkPinsBefore);
+            this.sourceSinkPinsAfter = uniqueStrings(sourceSinkPinsAfter);
+            this.alternativeSinkPinsBefore = uniqueStrings(alternativeSinkPinsBefore);
+            this.alternativeSinkPinsAfter = uniqueStrings(alternativeSinkPinsAfter);
+            this.movedSinksOnAlternativeNet = actualSinkRepartition == null
+                ? List.of()
+                : uniqueStrings(actualSinkRepartition.getOrDefault(alternativeDriverPin, List.of()));
+            this.unmovedSinksOnSourceNet = actualSinkRepartition == null
+                ? List.of()
+                : uniqueStrings(actualSinkRepartition.getOrDefault(sourceDriverPin, List.of()));
+            this.preservedExistingAlternativeSinks = preservedPins(
+                this.alternativeSinkPinsBefore,
+                this.alternativeSinkPinsAfter
+            );
+            this.duplicateOrLostOriginalSinkReason = duplicateOrLostOriginalSinkReason;
+            this.duplicateOrLostOriginalSink = duplicateOrLostOriginalSinkReason != null
+                && !duplicateOrLostOriginalSinkReason.isEmpty();
+            this.sourceFanoutBefore = this.sourceSinkPinsBefore.size();
+            this.sourceFanoutAfter = this.sourceSinkPinsAfter.size();
+            this.alternativeFanoutBefore = this.alternativeSinkPinsBefore.size();
+            this.alternativeFanoutAfter = this.alternativeSinkPinsAfter.size();
+            this.changedCells = uniqueStrings(changedCells);
+            this.changedNets = uniqueStrings(changedNets);
+        }
+
+        private static EquivalentDriverMutationResult incompleteEvidence(
+            Design design,
+            String replicationType,
+            String sourceNetName,
+            boolean sourceIsBroadControl,
+            String evidenceError
+        ) {
+            TacticMutationResult result = TacticMutationResult.incompleteEvidence(
+                design,
+                replicationType,
+                sourceNetName,
+                sourceIsBroadControl,
+                evidenceError
+            );
+            return new EquivalentDriverMutationResult(
+                result,
+                List.of(),
+                List.of(),
+                List.of(),
+                List.of(),
+                Map.of(),
+                "",
+                "",
+                List.of(sourceNetName),
+                List.of(),
+                evidenceError
+            );
         }
     }
 

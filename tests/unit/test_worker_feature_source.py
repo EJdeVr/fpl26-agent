@@ -1315,6 +1315,10 @@ class WorkerFeatureSourceTests(unittest.TestCase):
             edit_source,
             "private static ReplicationChangeSet applyEquivalentDriverRewire",
         )
+        rewire_helper_source = function_body(
+            edit_source,
+            "public static EquivalentDriverMutationResult applyEquivalentDriverRewireToDesign",
+        )
 
         self.assertIn("isSupportedLutCell(sourceCell)", proof_source)
         self.assertIn("isSupportedLutCell(alternativeCell)", proof_source)
@@ -1328,10 +1332,18 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn('semantic.put("primitive_type", sourceCell.getType())', proof_source)
         self.assertIn('semantic.put("init", sourceInit)', proof_source)
         self.assertIn('semantic.put("input_net_by_pin", inputNetByPin)', proof_source)
+        self.assertIn("applyEquivalentDriverRewireToDesign", apply_source)
+        self.assertIn("design.getCell(planData.sourceCellName)", rewire_helper_source)
+        self.assertIn("design.getNet(planData.sourceNetName)", rewire_helper_source)
         self.assertLess(
-            apply_source.index("equivalentStructuralProof"),
-            apply_source.index("sinkGroupMover.move"),
+            rewire_helper_source.index("equivalentStructuralProof"),
+            rewire_helper_source.index("sinkGroupMover.move"),
         )
+        self.assertIn("EquivalentDriverPlanData", edit_source)
+        self.assertIn("EquivalentDriverMutationResult", edit_source)
+        self.assertIn("sourceFanoutBefore", edit_source)
+        self.assertIn("alternativeFanoutAfter", edit_source)
+        self.assertIn("duplicateOrLostOriginalSink", edit_source)
         self.assertIn("public static EquivalentDriverIndex buildEquivalentDriverIndex", edit_source)
         self.assertIn("candidatesByStructuralKey", edit_source)
         self.assertIn("structuralKey(design, cell)", edit_source)
@@ -1352,6 +1364,10 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         equivalent_source = function_body(
             edit_source,
             "private static ReplicationChangeSet applyEquivalentDriverRewire",
+        )
+        equivalent_helper_source = function_body(
+            edit_source,
+            "public static EquivalentDriverMutationResult applyEquivalentDriverRewireToDesign",
         )
         short_cone_source = function_body(
             edit_source,
@@ -1379,9 +1395,10 @@ class WorkerFeatureSourceTests(unittest.TestCase):
             lut_source.index("connectLutBoundaryPin"),
         )
         self.assertLess(
-            equivalent_source.index("if (ecotoolsPrecondition != null)"),
-            equivalent_source.index("sinkGroupMover.move"),
+            equivalent_helper_source.index("if (planData.ecotoolsPrecondition != null)"),
+            equivalent_helper_source.index("sinkGroupMover.move"),
         )
+        self.assertIn("applyEquivalentDriverRewireToDesign", equivalent_source)
         self.assertLess(
             short_cone_source.index("if (ecotoolsPrecondition != null)"),
             short_cone_source.index("design.createAndPlaceCell"),
