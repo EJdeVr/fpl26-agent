@@ -720,6 +720,9 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("equivalent_driver_sandbox_candidate_checked", envelope_source)
         self.assertIn("equivalent_driver_sandbox_pruned_all_equivalent_driver_candidates", envelope_source)
         self.assertIn("equivalent_driver_sandbox_pruned_equivalent_driver_count", envelope_source)
+        self.assertIn("equivalent_driver_sandbox_pruned_index", envelope_source)
+        self.assertIn("equivalent_driver_sandbox_leader_evidence", envelope_source)
+        self.assertIn("equivalentDriverSandboxLeaderEvidence", envelope_source)
         self.assertIn("cross_tactic_rank_before_sandbox", envelope_source)
         self.assertIn("cross_tactic_rank_after_sandbox", envelope_source)
 
@@ -856,6 +859,16 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("equivalent_driver_sandbox_effective_benefit_formula", sandbox_source)
         self.assertIn("equivalent_driver_sandbox_worst_moved_sink_benefit_ps", envelope_source)
         self.assertIn("equivalent_driver_sandbox_moved_sink_regression_ps", envelope_source)
+        leader_evidence_source = function_body(
+            envelope_source,
+            "private static Map<String, Object> equivalentDriverSandboxLeaderEvidence",
+        )
+        self.assertIn("equivalent_driver_sandbox_candidate_checked", leader_evidence_source)
+        self.assertIn("equivalent_driver_sandbox_status", leader_evidence_source)
+        self.assertIn("equivalent_driver_sandbox_effective_benefit_ps", leader_evidence_source)
+        self.assertIn("equivalent_driver_sandbox_worst_moved_sink_benefit_ps", leader_evidence_source)
+        self.assertIn("equivalent_driver_sandbox_moved_sink_regression_ps", leader_evidence_source)
+        self.assertNotIn("leader.toEvidenceMap()", leader_evidence_source)
 
     def test_equivalent_driver_sandbox_timing_does_not_use_lifecycle_scratch(self) -> None:
         sandbox_source = java_source(

@@ -334,6 +334,26 @@ public final class ReplicationCandidateEnvelope {
             "equivalent_driver_sandbox_route_exception_cause",
             tacticScoreComponents.getOrDefault("equivalent_driver_sandbox_route_exception_cause", "")
         );
+        evidence.put(
+            "equivalent_driver_sandbox_candidate_checked",
+            tacticScoreComponents.getOrDefault("equivalent_driver_sandbox_candidate_checked", false)
+        );
+        evidence.put(
+            "equivalent_driver_sandbox_pruned",
+            tacticScoreComponents.getOrDefault("equivalent_driver_sandbox_pruned", false)
+        );
+        evidence.put(
+            "equivalent_driver_sandbox_prune_reason",
+            tacticScoreComponents.getOrDefault("equivalent_driver_sandbox_prune_reason", "")
+        );
+        evidence.put(
+            "equivalent_driver_sandbox_pruned_index",
+            tacticScoreComponents.getOrDefault("equivalent_driver_sandbox_pruned_index", 0)
+        );
+        evidence.put(
+            "equivalent_driver_sandbox_leader_evidence",
+            tacticScoreComponents.getOrDefault("equivalent_driver_sandbox_leader_evidence", Map.of())
+        );
         return evidence;
     }
 
@@ -580,9 +600,115 @@ public final class ReplicationCandidateEnvelope {
         tacticScoreComponents.put("equivalent_driver_sandbox_pruned_index", prunedIndex);
         tacticScoreComponents.put(
             "equivalent_driver_sandbox_leader_evidence",
-            leader == null ? Map.of() : leader.toEvidenceMap()
+            equivalentDriverSandboxLeaderEvidence(leader)
         );
         refreshFromComponents();
+    }
+
+    private static Map<String, Object> equivalentDriverSandboxLeaderEvidence(
+        ReplicationCandidateEnvelope leader
+    ) {
+        if (leader == null) {
+            return Map.of();
+        }
+        Map<String, Object> evidence = new LinkedHashMap<>();
+        evidence.put("replication_type", leader.replicationType);
+        evidence.put("source_cell", leader.sourceCellName);
+        evidence.put("source_net", leader.sourceNetName);
+        evidence.put("driver_pin", leader.driverPin);
+        evidence.put("planner_score", leader.plannerScore);
+        evidence.put("admission_tier", leader.admissionTier);
+        evidence.put("critical_sink_moved", leader.criticalSinkMoved);
+        evidence.put("moved_sink_count", leader.movedSinkCount);
+        evidence.put("rw_timing_model_status", leader.rwTimingModelStatus);
+        evidence.put(
+            "rw_timing_effective_benefit_ps",
+            leader.rwTimingEffectiveBenefitPs
+        );
+        evidence.put(
+            "rw_timing_candidate_ordering_score",
+            leader.rwTimingCandidateOrderingScore == -Double.MAX_VALUE
+                ? null
+                : leader.rwTimingCandidateOrderingScore
+        );
+        evidence.put(
+            "equivalent_driver_sandbox_candidate_checked",
+            booleanComponent(
+                leader.tacticScoreComponents,
+                "equivalent_driver_sandbox_candidate_checked",
+                false
+            )
+        );
+        evidence.put(
+            "equivalent_driver_sandbox_status",
+            stringComponent(leader.tacticScoreComponents, "equivalent_driver_sandbox_status")
+        );
+        evidence.put(
+            "equivalent_driver_sandbox_status_reason",
+            stringComponent(
+                leader.tacticScoreComponents,
+                "equivalent_driver_sandbox_status_reason"
+            )
+        );
+        evidence.put(
+            "equivalent_driver_sandbox_route_status",
+            stringComponent(leader.tacticScoreComponents, "equivalent_driver_sandbox_route_status")
+        );
+        evidence.put(
+            "equivalent_driver_sandbox_selected_unrouted_pin_count_before",
+            intComponent(
+                leader.tacticScoreComponents,
+                "equivalent_driver_sandbox_selected_unrouted_pin_count_before",
+                0
+            )
+        );
+        evidence.put(
+            "equivalent_driver_sandbox_selected_unrouted_pin_count_after",
+            intComponent(
+                leader.tacticScoreComponents,
+                "equivalent_driver_sandbox_selected_unrouted_pin_count_after",
+                0
+            )
+        );
+        evidence.put(
+            "equivalent_driver_sandbox_regression_detected",
+            booleanComponent(
+                leader.tacticScoreComponents,
+                "equivalent_driver_sandbox_regression_detected",
+                false
+            )
+        );
+        evidence.put(
+            "equivalent_driver_sandbox_effective_benefit_ps",
+            leader.tacticScoreComponents.get("equivalent_driver_sandbox_effective_benefit_ps")
+        );
+        evidence.put(
+            "equivalent_driver_sandbox_worst_moved_sink_benefit_ps",
+            leader.tacticScoreComponents.get("equivalent_driver_sandbox_worst_moved_sink_benefit_ps")
+        );
+        evidence.put(
+            "equivalent_driver_sandbox_worst_moved_sink",
+            leader.tacticScoreComponents.getOrDefault("equivalent_driver_sandbox_worst_moved_sink", "")
+        );
+        evidence.put(
+            "equivalent_driver_sandbox_moved_sink_regression_ps",
+            leader.tacticScoreComponents.get("equivalent_driver_sandbox_moved_sink_regression_ps")
+        );
+        evidence.put(
+            "equivalent_driver_sandbox_effective_benefit_formula",
+            leader.tacticScoreComponents.getOrDefault(
+                "equivalent_driver_sandbox_effective_benefit_formula",
+                ""
+            )
+        );
+        evidence.put(
+            "equivalent_driver_sandbox_affected_nets",
+            leader.tacticScoreComponents.getOrDefault(
+                "equivalent_driver_sandbox_affected_nets",
+                List.of()
+            )
+        );
+        return evidence;
     }
 
     private boolean equivalentDriverSandboxDeferred() {

@@ -170,4 +170,59 @@ Focused benchmark smokes outside sandbox:
    - Forced equivalent-driver still fails in planning before apply:
      `equivalent_driver_post_rewire_sandbox_regression`.
    - No candidate scratch open, no RW apply, no Vivado route repair.
-   - Remaining diagnostic debt: the top-level failure explains the tactic prune, but the rejected-candidate summary does not preserve the full leader sandbox delta fields for this design. That is evidence-quality work, not a safety blocker.
+   - Diagnostic debt found: the top-level failure explained the tactic prune, but the rejected-candidate summary could show a non-leader equivalent-driver envelope that was pruned by the leader sandbox result. That made the summary look like sandbox evidence was missing even though the checked leader had complete sandbox regression evidence.
+
+## Follow-up: Equivalent-Driver Sandbox Leader Evidence Diagnostics
+
+Fixed the diagnostic gap above without changing planner behavior.
+
+Root cause:
+
+- `ReplicationCandidateEnvelope.markEquivalentDriverSandboxPruned(...)` stored `equivalent_driver_sandbox_leader_evidence` internally when the checked leader pruned the whole equivalent-driver tactic.
+- `ReplicationCandidateEnvelope.toEvidenceMap()` did not emit that field.
+- If the bounded rejected-summary sample showed a non-leader equivalent-driver envelope, the public artifact showed `deferred_until_equivalent_driver_rank_leader` for that envelope and hid the checked leader's complete sandbox regression evidence.
+
+Fix:
+
+- `toEvidenceMap()` now emits:
+  - `equivalent_driver_sandbox_candidate_checked`
+  - `equivalent_driver_sandbox_pruned`
+  - `equivalent_driver_sandbox_prune_reason`
+  - `equivalent_driver_sandbox_pruned_index`
+  - `equivalent_driver_sandbox_leader_evidence`
+- The leader evidence is compact and non-recursive. It contains the checked leader's source/net, TimingModel status, sandbox route/status fields, effective benefit, worst moved-sink benefit, moved-sink regression, and affected nets.
+
+Verification:
+
+```powershell
+python -m pytest tests/unit/test_worker_feature_source.py -q
+python -m pytest tests/unit/test_clustered_replication.py tests/unit/test_worker_feature_source.py -q
+```
+
+Results:
+
+- `97 passed, 6 subtests passed`
+- `123 passed, 17 subtests passed`
+
+Direct Java compile:
+
+```powershell
+$jar = python -c "from fpl26_agent.config import discover_rapidwright_jar; print(discover_rapidwright_jar())"
+$build = 'java/rw_worker/build/classes/java/main'
+New-Item -ItemType Directory -Force -Path $build | Out-Null
+$sources = Get-ChildItem -Path 'java/rw_worker/src/main/java' -Recurse -Filter '*.java' | ForEach-Object { $_.FullName }
+javac -cp $jar -d $build $sources
+```
+
+Result: passed outside sandbox.
+
+Focused diagnostic benchmark:
+
+- Artifact: `tools/phase6/outputs/20260514T214657808969Z/rosetta_digit-recognition_2025.1/replicate.clustered.medium/`
+- Forced equivalent-driver still fails cleanly in planning:
+  `equivalent_driver_post_rewire_sandbox_regression`.
+- The rejected candidate summary now carries `equivalent_driver_sandbox_leader_evidence`:
+  - leader sandbox status `complete`
+  - leader sandbox effective benefit `-924.5 ps`
+  - leader worst moved-sink benefit `-924.5 ps`
+  - leader `equivalent_driver_sandbox_candidate_checked = true`
