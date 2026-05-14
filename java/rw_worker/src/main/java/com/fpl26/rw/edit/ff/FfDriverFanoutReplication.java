@@ -532,24 +532,6 @@ public final class FfDriverFanoutReplication {
         for (int index = 0; index < geometryRanked.size(); index++) {
             geometryRanked.get(index).setGeometryRank(index + 1);
         }
-        int timingEstimatesRequested = 0;
-        for (FfReplicationPlanCandidate candidate : geometryRanked) {
-            if (candidate.timingEstimateEnabled()) {
-                int maxTimingCandidates = candidate.timingEstimateMaxCandidates();
-                if (timingEstimatesRequested < maxTimingCandidates) {
-                    timingEstimatesRequested++;
-                    candidate.addTimingEstimateEvidence(
-                        timingEstimateService,
-                        timingEstimatesRequested
-                    );
-                } else {
-                    candidate.addTimingEstimateSkipped(
-                        timingEstimatesRequested + 1,
-                        "timing_estimate_max_candidates_exhausted"
-                    );
-                }
-            }
-        }
         List<FfReplicationPlanCandidate> ranked =
             FfReplicationPlanCandidate.timingRankedIfEnabled(geometryRanked);
         for (int index = 0; index < ranked.size(); index++) {
@@ -574,6 +556,7 @@ public final class FfDriverFanoutReplication {
             envelopes.add(ffEnvelope(
                 candidate,
                 diagnostics,
+                timingEstimateService,
                 builder,
                 timingPrunedSearchSummary(
                     diagnostics.ffSearchSummary(ffCandidates.size(), ranked.size()),
@@ -587,17 +570,21 @@ public final class FfDriverFanoutReplication {
     private static ReplicationCandidateEnvelope ffEnvelope(
         FfReplicationPlanCandidate candidate,
         Diagnostics diagnostics,
+        TimingEstimateService timingEstimateService,
         PlanJsonBuilder builder,
         Map<String, Object> searchSummary
     ) {
         Map<String, Object> components = candidate.score.components;
+        putCrossTacticRankerPolicy(components, candidate.actionParams);
         int changedCells = Math.max(1, candidate.placementTargets.size());
         int changedNets = Math.max(1, candidate.placementTargets.size());
         String tieBreaker = candidate.sourceCellName
             + "|"
             + candidate.sourceNetName
             + "|"
-            + candidate.partition.partitionKey();
+            + candidate.partition.partitionKey()
+            + "|"
+            + ReplicationCandidateEnvelope.placementTieBreaker(candidate.placementTargets);
         return new ReplicationCandidateEnvelope(
             "ff_driver_fanout_replication_v1",
             candidate.sourceCellName,
@@ -643,7 +630,48 @@ public final class FfDriverFanoutReplication {
                     diagnostics.candidateObjectPoolCount(),
                     searchSummary
                 );
-            }
+            },
+            candidate.timingEstimateEnabled() && timingEstimateService != null
+                ? candidate.timingEstimateMaxCandidates()
+                : 0,
+            candidate.timingEstimateEnabled() && timingEstimateService != null
+                ? timingRank -> candidate.addTimingEstimateEvidence(timingEstimateService, timingRank)
+                : null,
+            candidate.timingEstimateEnabled() && timingEstimateService != null
+                ? (timingRank, reason) -> candidate.addTimingEstimateSkipped(timingRank, reason)
+                : null,
+            () -> diagnostics.rejectSynthetic(
+                candidate.timingPruningReason(),
+                candidate.timingPruningMessage(),
+                candidate.sourceCellName,
+                candidate.sourceNetName,
+                candidate.timingPruningDiagnosticEvidence()
+            )
+        );
+    }
+
+    private static void putCrossTacticRankerPolicy(
+        Map<String, Object> components,
+        ReplicationActionParams actionParams
+    ) {
+        if (components == null || actionParams == null) {
+            return;
+        }
+        components.put(
+            "cross_tactic_incomplete_timing_fallback_penalty",
+            actionParams.crossTacticIncompleteTimingFallbackPenalty
+        );
+        components.put(
+            "cross_tactic_model_eligible_rank_penalty",
+            actionParams.crossTacticModelEligibleRankPenalty
+        );
+        components.put(
+            "cross_tactic_changed_cell_rank_penalty",
+            actionParams.crossTacticChangedCellRankPenalty
+        );
+        components.put(
+            "cross_tactic_changed_net_rank_penalty",
+            actionParams.crossTacticChangedNetRankPenalty
         );
     }
 

@@ -91,25 +91,7 @@ public final class ShortConeReplicationPlanner {
         for (int index = 0; index < geometryRanked.size(); index++) {
             geometryRanked.get(index).setGeometryRank(index + 1);
         }
-        int timingEstimatesRequested = 0;
-        for (ShortConeReplicationPlanCandidate candidate : geometryRanked) {
-            if (candidate.timingEstimateEnabled()) {
-                int maxTimingCandidates = candidate.timingEstimateMaxCandidates();
-                if (timingEstimatesRequested < maxTimingCandidates) {
-                    timingEstimatesRequested++;
-                    candidate.addTimingEstimateEvidence(
-                        timingEstimateService,
-                        timingEstimatesRequested
-                    );
-                } else {
-                    candidate.addTimingEstimateSkipped(
-                        timingEstimatesRequested + 1,
-                        "timing_estimate_max_candidates_exhausted"
-                    );
-                }
-            }
-        }
-        recordTimingSearchCounters(searchSummary, timingEstimatesRequested, geometryRanked.size());
+        recordTimingSearchCounters(searchSummary, 0, geometryRanked.size());
         List<ShortConeReplicationPlanCandidate> ranked =
             ShortConeReplicationPlanCandidate.timingRankedIfEnabled(geometryRanked);
         for (int index = 0; index < ranked.size(); index++) {
@@ -136,7 +118,9 @@ public final class ShortConeReplicationPlanner {
             }
             envelopes.add(shortConeEnvelope(
                 candidate,
+                timingEstimateService,
                 builder,
+                timingPrunedCandidateRecorder,
                 ranked.size(),
                 timingPrunedSearchSummary(searchSummary, timingPrunedCandidates)
             ));
@@ -146,11 +130,14 @@ public final class ShortConeReplicationPlanner {
 
     private static ReplicationCandidateEnvelope shortConeEnvelope(
         ShortConeReplicationPlanCandidate candidate,
+        TimingEstimateService timingEstimateService,
         PlanJsonBuilder builder,
+        TimingPrunedCandidateRecorder timingPrunedCandidateRecorder,
         int localRankedCandidateCount,
         Map<String, Object> searchSummary
     ) {
         Map<String, Object> components = candidate.score.components;
+        putCrossTacticRankerPolicy(components, candidate.actionParams);
         int changedCells = Math.max(1, candidate.placementTargets.size());
         int replicaCount = candidate.partition.replicaGroupPinSets.size();
         int coneCellCount = candidate.cone == null ? 1 : Math.max(1, candidate.cone.cellCount());
@@ -161,7 +148,9 @@ public final class ShortConeReplicationPlanner {
             + "|"
             + candidate.partition.partitionKey()
             + "|"
-            + coneCellCount;
+            + coneCellCount
+            + "|"
+            + ReplicationCandidateEnvelope.placementTieBreaker(candidate.placementTargets);
         return new ReplicationCandidateEnvelope(
             "short_cone_replication_v1",
             candidate.sourceCellName,
@@ -207,7 +196,50 @@ public final class ShortConeReplicationPlanner {
                     localRankedCandidateCount,
                     searchSummary
                 );
-            }
+            },
+            candidate.timingEstimateEnabled() && timingEstimateService != null
+                ? candidate.timingEstimateMaxCandidates()
+                : 0,
+            candidate.timingEstimateEnabled() && timingEstimateService != null
+                ? timingRank -> candidate.addTimingEstimateEvidence(timingEstimateService, timingRank)
+                : null,
+            candidate.timingEstimateEnabled() && timingEstimateService != null
+                ? (timingRank, reason) -> candidate.addTimingEstimateSkipped(timingRank, reason)
+                : null,
+            timingPrunedCandidateRecorder == null
+                ? null
+                : () -> timingPrunedCandidateRecorder.record(
+                    candidate.timingPruningReason(),
+                    candidate.timingPruningMessage(),
+                    candidate.sourceCellName,
+                    candidate.sourceNetName,
+                    candidate.timingPruningDiagnosticEvidence()
+                )
+        );
+    }
+
+    private static void putCrossTacticRankerPolicy(
+        Map<String, Object> components,
+        ReplicationActionParams actionParams
+    ) {
+        if (components == null || actionParams == null) {
+            return;
+        }
+        components.put(
+            "cross_tactic_incomplete_timing_fallback_penalty",
+            actionParams.crossTacticIncompleteTimingFallbackPenalty
+        );
+        components.put(
+            "cross_tactic_model_eligible_rank_penalty",
+            actionParams.crossTacticModelEligibleRankPenalty
+        );
+        components.put(
+            "cross_tactic_changed_cell_rank_penalty",
+            actionParams.crossTacticChangedCellRankPenalty
+        );
+        components.put(
+            "cross_tactic_changed_net_rank_penalty",
+            actionParams.crossTacticChangedNetRankPenalty
         );
     }
 

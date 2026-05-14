@@ -80,6 +80,10 @@ public final class ReplicationModels {
         public final String shortConeBenefitGateMode;
         public final double shortConeMinMarginalBenefitPerReplica;
         public final String timingEstimatePruningMode;
+        public final double crossTacticIncompleteTimingFallbackPenalty;
+        public final double crossTacticModelEligibleRankPenalty;
+        public final double crossTacticChangedCellRankPenalty;
+        public final double crossTacticChangedNetRankPenalty;
 
         private ReplicationActionParams(
             List<String> allowedReplicationTypes,
@@ -112,7 +116,11 @@ public final class ReplicationModels {
             String ffLargeFanoutBenefitGateMode,
             String shortConeBenefitGateMode,
             double shortConeMinMarginalBenefitPerReplica,
-            String timingEstimatePruningMode
+            String timingEstimatePruningMode,
+            double crossTacticIncompleteTimingFallbackPenalty,
+            double crossTacticModelEligibleRankPenalty,
+            double crossTacticChangedCellRankPenalty,
+            double crossTacticChangedNetRankPenalty
         ) {
             this.allowedReplicationTypes = allowedReplicationTypes;
             this.maxCandidateObjects = maxCandidateObjects;
@@ -145,6 +153,11 @@ public final class ReplicationModels {
             this.shortConeBenefitGateMode = shortConeBenefitGateMode;
             this.shortConeMinMarginalBenefitPerReplica = shortConeMinMarginalBenefitPerReplica;
             this.timingEstimatePruningMode = timingEstimatePruningMode;
+            this.crossTacticIncompleteTimingFallbackPenalty =
+                crossTacticIncompleteTimingFallbackPenalty;
+            this.crossTacticModelEligibleRankPenalty = crossTacticModelEligibleRankPenalty;
+            this.crossTacticChangedCellRankPenalty = crossTacticChangedCellRankPenalty;
+            this.crossTacticChangedNetRankPenalty = crossTacticChangedNetRankPenalty;
         }
 
         public static ReplicationActionParams fromJson(String json) {
@@ -179,7 +192,14 @@ public final class ReplicationModels {
                 JsonSupport.requiredStringField(json, "ff_large_fanout_benefit_gate_mode"),
                 JsonSupport.requiredStringField(json, "short_cone_benefit_gate_mode"),
                 JsonSupport.requiredDoubleField(json, "short_cone_min_marginal_benefit_per_replica"),
-                JsonSupport.requiredStringField(json, "timing_estimate_pruning_mode")
+                JsonSupport.requiredStringField(json, "timing_estimate_pruning_mode"),
+                JsonSupport.requiredDoubleField(
+                    json,
+                    "cross_tactic_incomplete_timing_fallback_penalty"
+                ),
+                JsonSupport.requiredDoubleField(json, "cross_tactic_model_eligible_rank_penalty"),
+                JsonSupport.requiredDoubleField(json, "cross_tactic_changed_cell_rank_penalty"),
+                JsonSupport.requiredDoubleField(json, "cross_tactic_changed_net_rank_penalty")
             );
         }
 
@@ -228,6 +248,22 @@ public final class ReplicationModels {
                 shortConeMinMarginalBenefitPerReplica
             );
             values.put("timing_estimate_pruning_mode", timingEstimatePruningMode);
+            values.put(
+                "cross_tactic_incomplete_timing_fallback_penalty",
+                crossTacticIncompleteTimingFallbackPenalty
+            );
+            values.put(
+                "cross_tactic_model_eligible_rank_penalty",
+                crossTacticModelEligibleRankPenalty
+            );
+            values.put(
+                "cross_tactic_changed_cell_rank_penalty",
+                crossTacticChangedCellRankPenalty
+            );
+            values.put(
+                "cross_tactic_changed_net_rank_penalty",
+                crossTacticChangedNetRankPenalty
+            );
             return values;
         }
 

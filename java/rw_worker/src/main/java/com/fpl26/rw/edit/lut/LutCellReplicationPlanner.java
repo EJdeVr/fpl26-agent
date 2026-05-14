@@ -89,24 +89,6 @@ public final class LutCellReplicationPlanner {
         for (int index = 0; index < geometryRanked.size(); index++) {
             geometryRanked.get(index).setGeometryRank(index + 1);
         }
-        int timingEstimatesRequested = 0;
-        for (LutReplicationPlanCandidate candidate : geometryRanked) {
-            if (candidate.timingEstimateEnabled()) {
-                int maxTimingCandidates = candidate.timingEstimateMaxCandidates();
-                if (timingEstimatesRequested < maxTimingCandidates) {
-                    timingEstimatesRequested++;
-                    candidate.addTimingEstimateEvidence(
-                        timingEstimateService,
-                        timingEstimatesRequested
-                    );
-                } else {
-                    candidate.addTimingEstimateSkipped(
-                        timingEstimatesRequested + 1,
-                        "timing_estimate_max_candidates_exhausted"
-                    );
-                }
-            }
-        }
         List<LutReplicationPlanCandidate> ranked =
             LutReplicationPlanCandidate.timingRankedIfEnabled(geometryRanked);
         for (int index = 0; index < ranked.size(); index++) {
@@ -133,7 +115,9 @@ public final class LutCellReplicationPlanner {
             }
             envelopes.add(lutEnvelope(
                 candidate,
+                timingEstimateService,
                 builder,
+                timingPrunedCandidateRecorder,
                 ranked.size(),
                 timingPrunedSearchSummary(searchSummary, timingPrunedCandidates)
             ));
@@ -143,18 +127,23 @@ public final class LutCellReplicationPlanner {
 
     private static ReplicationCandidateEnvelope lutEnvelope(
         LutReplicationPlanCandidate candidate,
+        TimingEstimateService timingEstimateService,
         PlanJsonBuilder builder,
+        TimingPrunedCandidateRecorder timingPrunedCandidateRecorder,
         int localRankedCandidateCount,
         Map<String, Object> searchSummary
     ) {
         Map<String, Object> components = candidate.score.components;
+        putCrossTacticRankerPolicy(components, candidate.actionParams);
         int changedCells = Math.max(1, candidate.placementTargets.size());
         int changedNets = Math.max(1, candidate.placementTargets.size());
         String tieBreaker = candidate.sourceCellName
             + "|"
             + candidate.sourceNetName
             + "|"
-            + candidate.partition.partitionKey();
+            + candidate.partition.partitionKey()
+            + "|"
+            + ReplicationCandidateEnvelope.placementTieBreaker(candidate.placementTargets);
         return new ReplicationCandidateEnvelope(
             "lut_cell_replication_v1",
             candidate.sourceCellName,
@@ -200,7 +189,50 @@ public final class LutCellReplicationPlanner {
                     localRankedCandidateCount,
                     searchSummary
                 );
-            }
+            },
+            candidate.timingEstimateEnabled() && timingEstimateService != null
+                ? candidate.timingEstimateMaxCandidates()
+                : 0,
+            candidate.timingEstimateEnabled() && timingEstimateService != null
+                ? timingRank -> candidate.addTimingEstimateEvidence(timingEstimateService, timingRank)
+                : null,
+            candidate.timingEstimateEnabled() && timingEstimateService != null
+                ? (timingRank, reason) -> candidate.addTimingEstimateSkipped(timingRank, reason)
+                : null,
+            timingPrunedCandidateRecorder == null
+                ? null
+                : () -> timingPrunedCandidateRecorder.record(
+                    candidate.timingPruningReason(),
+                    candidate.timingPruningMessage(),
+                    candidate.sourceCellName,
+                    candidate.sourceNetName,
+                    candidate.timingPruningDiagnosticEvidence()
+                )
+        );
+    }
+
+    private static void putCrossTacticRankerPolicy(
+        Map<String, Object> components,
+        ReplicationActionParams actionParams
+    ) {
+        if (components == null || actionParams == null) {
+            return;
+        }
+        components.put(
+            "cross_tactic_incomplete_timing_fallback_penalty",
+            actionParams.crossTacticIncompleteTimingFallbackPenalty
+        );
+        components.put(
+            "cross_tactic_model_eligible_rank_penalty",
+            actionParams.crossTacticModelEligibleRankPenalty
+        );
+        components.put(
+            "cross_tactic_changed_cell_rank_penalty",
+            actionParams.crossTacticChangedCellRankPenalty
+        );
+        components.put(
+            "cross_tactic_changed_net_rank_penalty",
+            actionParams.crossTacticChangedNetRankPenalty
         );
     }
 

@@ -199,6 +199,10 @@ _SCORING_THRESHOLD_FIELDS = (
     "short_cone_benefit_gate_mode",
     "short_cone_min_marginal_benefit_per_replica",
     "timing_estimate_pruning_mode",
+    "cross_tactic_incomplete_timing_fallback_penalty",
+    "cross_tactic_model_eligible_rank_penalty",
+    "cross_tactic_changed_cell_rank_penalty",
+    "cross_tactic_changed_net_rank_penalty",
 )
 
 
@@ -235,6 +239,10 @@ class ClusteredReplicationNormalizedParams:
     short_cone_benefit_gate_mode: str
     short_cone_min_marginal_benefit_per_replica: float
     timing_estimate_pruning_mode: str
+    cross_tactic_incomplete_timing_fallback_penalty: float
+    cross_tactic_model_eligible_rank_penalty: float
+    cross_tactic_changed_cell_rank_penalty: float
+    cross_tactic_changed_net_rank_penalty: float
     action_id: str
     requested_caps: Mapping[str, int]
 
@@ -296,6 +304,18 @@ class ClusteredReplicationNormalizedParams:
                 self.short_cone_min_marginal_benefit_per_replica
             ),
             "timing_estimate_pruning_mode": self.timing_estimate_pruning_mode,
+            "cross_tactic_incomplete_timing_fallback_penalty": (
+                self.cross_tactic_incomplete_timing_fallback_penalty
+            ),
+            "cross_tactic_model_eligible_rank_penalty": (
+                self.cross_tactic_model_eligible_rank_penalty
+            ),
+            "cross_tactic_changed_cell_rank_penalty": (
+                self.cross_tactic_changed_cell_rank_penalty
+            ),
+            "cross_tactic_changed_net_rank_penalty": (
+                self.cross_tactic_changed_net_rank_penalty
+            ),
         }
 
     def cap_reason_tags(self) -> tuple[str, ...]:
@@ -615,6 +635,22 @@ def normalize_clustered_replication_params(
         SUPPORTED_TIMING_ESTIMATE_PRUNING_MODES,
         UNSUPPORTED_REPLICATION_PARAM,
     )
+    cross_tactic_incomplete_timing_fallback_penalty = _finite_nonnegative_number(
+        params.get("cross_tactic_incomplete_timing_fallback_penalty"),
+        INVALID_REPLICATION_LIMIT,
+    )
+    cross_tactic_model_eligible_rank_penalty = _finite_nonnegative_number(
+        params.get("cross_tactic_model_eligible_rank_penalty"),
+        INVALID_REPLICATION_LIMIT,
+    )
+    cross_tactic_changed_cell_rank_penalty = _finite_nonnegative_number(
+        params.get("cross_tactic_changed_cell_rank_penalty"),
+        INVALID_REPLICATION_LIMIT,
+    )
+    cross_tactic_changed_net_rank_penalty = _finite_nonnegative_number(
+        params.get("cross_tactic_changed_net_rank_penalty"),
+        INVALID_REPLICATION_LIMIT,
+    )
     return ClusteredReplicationNormalizedParams(
         allowed_replication_types=allowed_types,
         cluster_policy=cluster_policy,
@@ -635,6 +671,12 @@ def normalize_clustered_replication_params(
         short_cone_benefit_gate_mode=short_cone_benefit_gate_mode,
         short_cone_min_marginal_benefit_per_replica=short_cone_min_marginal_benefit_per_replica,
         timing_estimate_pruning_mode=timing_estimate_pruning_mode,
+        cross_tactic_incomplete_timing_fallback_penalty=(
+            cross_tactic_incomplete_timing_fallback_penalty
+        ),
+        cross_tactic_model_eligible_rank_penalty=cross_tactic_model_eligible_rank_penalty,
+        cross_tactic_changed_cell_rank_penalty=cross_tactic_changed_cell_rank_penalty,
+        cross_tactic_changed_net_rank_penalty=cross_tactic_changed_net_rank_penalty,
         action_id=action_id,
         requested_caps=requested_caps,
         **normalized_caps,

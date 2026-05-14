@@ -703,6 +703,17 @@ public final class ClusteredReplicationService {
                 "short_cone_min_marginal_benefit_per_replica must be non-negative"
             );
         }
+        for (String fieldName : List.of(
+            "cross_tactic_incomplete_timing_fallback_penalty",
+            "cross_tactic_model_eligible_rank_penalty",
+            "cross_tactic_changed_cell_rank_penalty",
+            "cross_tactic_changed_net_rank_penalty"
+        )) {
+            double value = JsonSupport.requiredDoubleField(actionParamsJson, fieldName);
+            if (!Double.isFinite(value) || value < 0.0) {
+                throw new IllegalArgumentException(fieldName + " must be non-negative");
+            }
+        }
         int ffGreenFanoutThreshold = JsonSupport.requiredIntField(
             actionParamsJson,
             "ff_green_fanout_threshold"
@@ -829,7 +840,11 @@ public final class ClusteredReplicationService {
                 "ff_model_eligible_min_fanout",
                 "ff_large_fanout_benefit_gate_mode",
                 "short_cone_benefit_gate_mode",
-                "short_cone_min_marginal_benefit_per_replica"
+                "short_cone_min_marginal_benefit_per_replica",
+                "cross_tactic_incomplete_timing_fallback_penalty",
+                "cross_tactic_model_eligible_rank_penalty",
+                "cross_tactic_changed_cell_rank_penalty",
+                "cross_tactic_changed_net_rank_penalty"
             ))
             + ",\"candidate_object_pool_count\":" + diagnostics.candidateObjectPoolCount
             + ",\"rejected_counts_by_reason\":" + intMapJson(diagnostics.rejectedCounts)
@@ -902,7 +917,11 @@ public final class ClusteredReplicationService {
             + "\"ff_large_fanout_benefit_gate_mode\":\"timing_prune_only\","
             + "\"short_cone_benefit_gate_mode\":\"timing_prune_only\","
             + "\"short_cone_min_marginal_benefit_per_replica\":0.01,"
-            + "\"timing_estimate_pruning_mode\":\"strong_only\""
+            + "\"timing_estimate_pruning_mode\":\"strong_only\","
+            + "\"cross_tactic_incomplete_timing_fallback_penalty\":0.10,"
+            + "\"cross_tactic_model_eligible_rank_penalty\":0.05,"
+            + "\"cross_tactic_changed_cell_rank_penalty\":0.002,"
+            + "\"cross_tactic_changed_net_rank_penalty\":0.001"
             + "}";
         ReplicationActionParams actionParams = ReplicationActionParams.fromJson(paramsJson);
         CheckpointIdentityRequest sourceIdentity = CheckpointIdentityRequest.fromJson(identityJson);
@@ -2609,6 +2628,22 @@ public final class ClusteredReplicationService {
         thresholds.put(
             "timing_estimate_pruning_mode",
             actionParams == null ? "strong_only" : actionParams.timingEstimatePruningMode
+        );
+        thresholds.put(
+            "cross_tactic_incomplete_timing_fallback_penalty",
+            actionParams == null ? 0.10 : actionParams.crossTacticIncompleteTimingFallbackPenalty
+        );
+        thresholds.put(
+            "cross_tactic_model_eligible_rank_penalty",
+            actionParams == null ? 0.05 : actionParams.crossTacticModelEligibleRankPenalty
+        );
+        thresholds.put(
+            "cross_tactic_changed_cell_rank_penalty",
+            actionParams == null ? 0.002 : actionParams.crossTacticChangedCellRankPenalty
+        );
+        thresholds.put(
+            "cross_tactic_changed_net_rank_penalty",
+            actionParams == null ? 0.001 : actionParams.crossTacticChangedNetRankPenalty
         );
         return thresholds;
     }

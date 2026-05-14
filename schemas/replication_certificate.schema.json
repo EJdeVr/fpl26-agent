@@ -138,7 +138,11 @@
         "ff_large_fanout_benefit_gate_mode",
         "short_cone_benefit_gate_mode",
         "short_cone_min_marginal_benefit_per_replica",
-        "timing_estimate_pruning_mode"
+        "timing_estimate_pruning_mode",
+        "cross_tactic_incomplete_timing_fallback_penalty",
+        "cross_tactic_model_eligible_rank_penalty",
+        "cross_tactic_changed_cell_rank_penalty",
+        "cross_tactic_changed_net_rank_penalty"
       ],
       "properties": {
         "allowed_replication_types": {
@@ -214,6 +218,22 @@
         },
         "timing_estimate_pruning_mode": {
           "enum": ["strong_only", "boundary_hard", "score_only"]
+        },
+        "cross_tactic_incomplete_timing_fallback_penalty": {
+          "type": "number",
+          "minimum": 0
+        },
+        "cross_tactic_model_eligible_rank_penalty": {
+          "type": "number",
+          "minimum": 0
+        },
+        "cross_tactic_changed_cell_rank_penalty": {
+          "type": "number",
+          "minimum": 0
+        },
+        "cross_tactic_changed_net_rank_penalty": {
+          "type": "number",
+          "minimum": 0
         }
       }
     },

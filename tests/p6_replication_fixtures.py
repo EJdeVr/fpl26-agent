@@ -210,6 +210,10 @@ def replication_certificate(
             "short_cone_benefit_gate_mode": "timing_prune_only",
             "short_cone_min_marginal_benefit_per_replica": 0.01,
             "timing_estimate_pruning_mode": "strong_only",
+            "cross_tactic_incomplete_timing_fallback_penalty": 0.10,
+            "cross_tactic_model_eligible_rank_penalty": 0.05,
+            "cross_tactic_changed_cell_rank_penalty": 0.002,
+            "cross_tactic_changed_net_rank_penalty": 0.001,
         },
         "selected_planner_caps": {
             "allowed_replication_types": [replication_type],
@@ -243,6 +247,10 @@ def replication_certificate(
             "short_cone_benefit_gate_mode": "timing_prune_only",
             "short_cone_min_marginal_benefit_per_replica": 0.01,
             "timing_estimate_pruning_mode": "strong_only",
+            "cross_tactic_incomplete_timing_fallback_penalty": 0.10,
+            "cross_tactic_model_eligible_rank_penalty": 0.05,
+            "cross_tactic_changed_cell_rank_penalty": 0.002,
+            "cross_tactic_changed_net_rank_penalty": 0.001,
         },
         "selected_actual_values": {
             "selected_replica_count": replica_count,

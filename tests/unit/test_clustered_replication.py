@@ -85,9 +85,14 @@ class ClusteredReplicationPlanningTests(unittest.TestCase):
         self.assertEqual(small.short_cone_benefit_gate_mode, "timing_prune_only")
         self.assertEqual(small.short_cone_min_marginal_benefit_per_replica, 0.01)
         self.assertEqual(small.timing_estimate_pruning_mode, "strong_only")
+        self.assertEqual(small.cross_tactic_incomplete_timing_fallback_penalty, 0.10)
+        self.assertEqual(small.cross_tactic_model_eligible_rank_penalty, 0.05)
+        self.assertEqual(small.cross_tactic_changed_cell_rank_penalty, 0.002)
+        self.assertEqual(small.cross_tactic_changed_net_rank_penalty, 0.001)
         self.assertIn("timing_estimate_enabled", small.to_action_params())
         self.assertIn("lut_min_moved_sink_fraction", small.to_action_params())
         self.assertIn("timing_estimate_pruning_mode", small.to_action_params())
+        self.assertIn("cross_tactic_incomplete_timing_fallback_penalty", small.to_action_params())
         self.assertIn("timing_estimate_enabled", small.selected_planner_caps())
         self.assertLessEqual(small.max_replicas, medium.max_replicas)
         self.assertLessEqual(small.max_sink_groups, medium.max_sink_groups)
@@ -1161,6 +1166,10 @@ def _base_params() -> dict:
         "short_cone_benefit_gate_mode": "timing_prune_only",
         "short_cone_min_marginal_benefit_per_replica": 0.01,
         "timing_estimate_pruning_mode": "strong_only",
+        "cross_tactic_incomplete_timing_fallback_penalty": 0.10,
+        "cross_tactic_model_eligible_rank_penalty": 0.05,
+        "cross_tactic_changed_cell_rank_penalty": 0.002,
+        "cross_tactic_changed_net_rank_penalty": 0.001,
     }
 
 

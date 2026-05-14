@@ -384,14 +384,13 @@ class WorkerFeatureSourceTests(unittest.TestCase):
 
         self.assertIn("ReplicationCandidateEnvelope.selectPlanJson", select_source)
         self.assertIn("candidateEnvelopes(ffCandidates", select_source)
-        self.assertIn("timingEstimateMaxCandidates", envelope_source)
+        envelope_ranker_source = java_source("edit", "ReplicationCandidateEnvelope.java")
+        self.assertIn("allocateGlobalTimingEstimates", envelope_ranker_source)
+        self.assertIn("candidate.timingEstimateMaxCandidates()", ff_driver_source)
+        self.assertIn("cross_tactic_timing_estimate_allocation", envelope_ranker_source)
         self.assertLess(
-            envelope_source.index("FfReplicationPlanCandidate.ranked"),
-            envelope_source.index("addTimingEstimateEvidence"),
-        )
-        self.assertLess(
-            envelope_source.index("addTimingEstimateEvidence"),
-            envelope_source.index("timingRankedIfEnabled"),
+            envelope_ranker_source.index("List<ReplicationCandidateEnvelope> ranked = ranked(envelopes)"),
+            envelope_ranker_source.index("envelope.addTimingEstimate(candidateRank)"),
         )
         self.assertIn("timingEstimateUseForRanking", timing_rank_source)
         self.assertIn("!geometryRanked.get(0).timingEstimateUseForRanking()", timing_rank_source)
@@ -475,14 +474,13 @@ class WorkerFeatureSourceTests(unittest.TestCase):
 
         self.assertIn("ReplicationCandidateEnvelope.selectPlanJson", select_source)
         self.assertIn("candidateEnvelopes(", select_source)
-        self.assertIn("timingEstimateMaxCandidates", envelope_source)
+        envelope_ranker_source = java_source("edit", "ReplicationCandidateEnvelope.java")
+        self.assertIn("allocateGlobalTimingEstimates", envelope_ranker_source)
+        self.assertIn("candidate.timingEstimateMaxCandidates()", lut_planner_source)
+        self.assertIn("cross_tactic_timing_estimate_allocation", envelope_ranker_source)
         self.assertLess(
-            envelope_source.index("LutReplicationPlanCandidate.ranked"),
-            envelope_source.index("addTimingEstimateEvidence"),
-        )
-        self.assertLess(
-            envelope_source.index("addTimingEstimateEvidence"),
-            envelope_source.index("timingRankedIfEnabled"),
+            envelope_ranker_source.index("List<ReplicationCandidateEnvelope> ranked = ranked(envelopes)"),
+            envelope_ranker_source.index("envelope.addTimingEstimate(candidateRank)"),
         )
         self.assertIn("timingEstimateUseForRanking", timing_rank_source)
         self.assertIn("!geometryRanked.get(0).timingEstimateUseForRanking()", timing_rank_source)
@@ -588,14 +586,13 @@ class WorkerFeatureSourceTests(unittest.TestCase):
 
         self.assertIn("ReplicationCandidateEnvelope.selectPlanJson", select_source)
         self.assertIn("candidateEnvelopes(", select_source)
-        self.assertIn("timingEstimateMaxCandidates", envelope_source)
+        envelope_ranker_source = java_source("edit", "ReplicationCandidateEnvelope.java")
+        self.assertIn("allocateGlobalTimingEstimates", envelope_ranker_source)
+        self.assertIn("candidate.timingEstimateMaxCandidates()", short_planner_source)
+        self.assertIn("cross_tactic_timing_estimate_allocation", envelope_ranker_source)
         self.assertLess(
-            envelope_source.index("ShortConeReplicationPlanCandidate.ranked"),
-            envelope_source.index("addTimingEstimateEvidence"),
-        )
-        self.assertLess(
-            envelope_source.index("addTimingEstimateEvidence"),
-            envelope_source.index("timingRankedIfEnabled"),
+            envelope_ranker_source.index("List<ReplicationCandidateEnvelope> ranked = ranked(envelopes)"),
+            envelope_ranker_source.index("envelope.addTimingEstimate(candidateRank)"),
         )
         self.assertIn("timingEstimateUseForRanking", timing_rank_source)
         self.assertIn("!geometryRanked.get(0).timingEstimateUseForRanking()", timing_rank_source)
@@ -682,6 +679,8 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("cross_tactic_rank_penalties", envelope_source)
         self.assertIn("effective_timing_value_before_completeness_v2", envelope_source)
         self.assertIn("rw_timing_output_model_status", envelope_source)
+        self.assertIn("placementTieBreaker", envelope_source)
+        self.assertIn("target.placementKey()", envelope_source)
         self.assertIn("plannerScore", envelope_source)
         self.assertIn("criticalSinkMoved", envelope_source)
         self.assertIn("changedCellCount", envelope_source)
@@ -704,6 +703,9 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("cross_tactic_candidate_ranker", cluster_source)
         self.assertIn("cross_tactic_final_rank", ff_source)
         self.assertIn("cross_tactic_ranked_candidate_count", lut_source)
+        self.assertIn("placementTieBreaker(candidate.placementTargets)", ff_source)
+        self.assertIn("placementTieBreaker(candidate.placementTargets)", lut_source)
+        self.assertIn("placementTieBreaker(candidate.placementTargets)", short_source)
 
         self.assertIn("public static List<ReplicationCandidateEnvelope> candidateEnvelopes", ff_source)
         self.assertIn("public static List<ReplicationCandidateEnvelope> candidateEnvelopes", lut_source)
@@ -3035,6 +3037,10 @@ class WorkerFeatureSourceTests(unittest.TestCase):
             "ff_large_fanout_benefit_gate_mode",
             "short_cone_benefit_gate_mode",
             "short_cone_min_marginal_benefit_per_replica",
+            "cross_tactic_incomplete_timing_fallback_penalty",
+            "cross_tactic_model_eligible_rank_penalty",
+            "cross_tactic_changed_cell_rank_penalty",
+            "cross_tactic_changed_net_rank_penalty",
         ):
             self.assertIn(field, model_source)
             self.assertIn(field, validate_source)

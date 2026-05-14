@@ -56,6 +56,10 @@ _CLUSTERED_REPLICATION_ACTION_PARAM_FIELDS = (
     "short_cone_benefit_gate_mode",
     "short_cone_min_marginal_benefit_per_replica",
     "timing_estimate_pruning_mode",
+    "cross_tactic_incomplete_timing_fallback_penalty",
+    "cross_tactic_model_eligible_rank_penalty",
+    "cross_tactic_changed_cell_rank_penalty",
+    "cross_tactic_changed_net_rank_penalty",
 )
 _CLUSTERED_REPLICATION_INT_PARAM_FIELDS = (
     "max_candidate_objects",
@@ -86,6 +90,10 @@ _CLUSTERED_REPLICATION_NUMBER_PARAM_FIELDS = (
     "timing_estimate_geometry_slack_ratio",
     "lut_min_moved_sink_fraction",
     "short_cone_min_marginal_benefit_per_replica",
+    "cross_tactic_incomplete_timing_fallback_penalty",
+    "cross_tactic_model_eligible_rank_penalty",
+    "cross_tactic_changed_cell_rank_penalty",
+    "cross_tactic_changed_net_rank_penalty",
 )
 _CLUSTERED_REPLICATION_MODE_PARAM_FIELDS = (
     "lut_boundary_benefit_gate_mode",
@@ -1224,6 +1232,14 @@ def _validate_clustered_replication_action_params(
         raise RwWorkerClientError(
             f"{context}.short_cone_min_marginal_benefit_per_replica must be non-negative"
         )
+    for field_name in (
+        "cross_tactic_incomplete_timing_fallback_penalty",
+        "cross_tactic_model_eligible_rank_penalty",
+        "cross_tactic_changed_cell_rank_penalty",
+        "cross_tactic_changed_net_rank_penalty",
+    ):
+        if float(values[field_name]) < 0.0:
+            raise RwWorkerClientError(f"{context}.{field_name} must be non-negative")
     if int(values["ff_model_eligible_min_fanout"]) > int(values["ff_green_fanout_threshold"]):
         raise RwWorkerClientError(
             f"{context}.ff_model_eligible_min_fanout must be <= ff_green_fanout_threshold"

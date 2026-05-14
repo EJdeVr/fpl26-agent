@@ -8,10 +8,10 @@ import java.util.List;
 import java.util.Map;
 
 public final class ReplicationCandidateEnvelope {
-    private static final double INCOMPLETE_TIMING_FALLBACK_PENALTY = 0.10;
-    private static final double MODEL_ELIGIBLE_RANK_PENALTY = 0.05;
-    private static final double CHANGED_CELL_RANK_PENALTY = 0.002;
-    private static final double CHANGED_NET_RANK_PENALTY = 0.001;
+    private static final double DEFAULT_INCOMPLETE_TIMING_FALLBACK_PENALTY = 0.10;
+    private static final double DEFAULT_MODEL_ELIGIBLE_RANK_PENALTY = 0.05;
+    private static final double DEFAULT_CHANGED_CELL_RANK_PENALTY = 0.002;
+    private static final double DEFAULT_CHANGED_NET_RANK_PENALTY = 0.001;
 
     @FunctionalInterface
     public interface PlanJsonFactory {
@@ -21,6 +21,21 @@ public final class ReplicationCandidateEnvelope {
     @FunctionalInterface
     public interface SuppressedCandidateRecorder {
         void record(ReplicationCandidateEnvelope candidate, String scopeDigest);
+    }
+
+    @FunctionalInterface
+    public interface TimingEvidenceEstimator {
+        void estimate(int timingCandidateRank);
+    }
+
+    @FunctionalInterface
+    public interface TimingEvidenceSkipper {
+        void skip(int timingCandidateRank, String reason);
+    }
+
+    @FunctionalInterface
+    public interface TimingPrunedRecorder {
+        void record();
     }
 
     public final String replicationType;
@@ -34,14 +49,19 @@ public final class ReplicationCandidateEnvelope {
     public final int replicaCount;
     public final int changedCellCount;
     public final int changedNetCount;
-    public final String rwTimingModelStatus;
-    public final double rwTimingCandidateOrderingScore;
-    public final Double rwTimingEffectiveBenefitPs;
-    public final boolean timingPruned;
+    public String rwTimingModelStatus;
+    public double rwTimingCandidateOrderingScore;
+    public Double rwTimingEffectiveBenefitPs;
+    public boolean timingPruned;
     public final Map<String, Object> tacticScoreComponents;
     public final String tieBreaker;
-    public final double crossTacticEffectiveRankScore;
+    public double crossTacticEffectiveRankScore;
     private final PlanJsonFactory planJsonFactory;
+    private final int timingEstimateMaxCandidates;
+    private final TimingEvidenceEstimator timingEvidenceEstimator;
+    private final TimingEvidenceSkipper timingEvidenceSkipper;
+    private final TimingPrunedRecorder timingPrunedRecorder;
+    private boolean timingPrunedRecorded;
 
     public ReplicationCandidateEnvelope(
         String replicationType,
@@ -63,6 +83,56 @@ public final class ReplicationCandidateEnvelope {
         String tieBreaker,
         PlanJsonFactory planJsonFactory
     ) {
+        this(
+            replicationType,
+            sourceCellName,
+            sourceNetName,
+            driverPin,
+            plannerScore,
+            admissionTier,
+            criticalSinkMoved,
+            movedSinkCount,
+            replicaCount,
+            changedCellCount,
+            changedNetCount,
+            rwTimingModelStatus,
+            rwTimingCandidateOrderingScore,
+            rwTimingEffectiveBenefitPs,
+            timingPruned,
+            tacticScoreComponents,
+            tieBreaker,
+            planJsonFactory,
+            0,
+            null,
+            null,
+            null
+        );
+    }
+
+    public ReplicationCandidateEnvelope(
+        String replicationType,
+        String sourceCellName,
+        String sourceNetName,
+        String driverPin,
+        double plannerScore,
+        String admissionTier,
+        boolean criticalSinkMoved,
+        int movedSinkCount,
+        int replicaCount,
+        int changedCellCount,
+        int changedNetCount,
+        String rwTimingModelStatus,
+        double rwTimingCandidateOrderingScore,
+        Double rwTimingEffectiveBenefitPs,
+        boolean timingPruned,
+        Map<String, Object> tacticScoreComponents,
+        String tieBreaker,
+        PlanJsonFactory planJsonFactory,
+        int timingEstimateMaxCandidates,
+        TimingEvidenceEstimator timingEvidenceEstimator,
+        TimingEvidenceSkipper timingEvidenceSkipper,
+        TimingPrunedRecorder timingPrunedRecorder
+    ) {
         this.replicationType = stringOrEmpty(replicationType);
         this.sourceCellName = stringOrEmpty(sourceCellName);
         this.sourceNetName = stringOrEmpty(sourceNetName);
@@ -78,22 +148,17 @@ public final class ReplicationCandidateEnvelope {
         this.rwTimingCandidateOrderingScore = rwTimingCandidateOrderingScore;
         this.rwTimingEffectiveBenefitPs = rwTimingEffectiveBenefitPs;
         this.timingPruned = timingPruned;
-        RankEvidence rankEvidence = computeRankEvidence(
-            plannerScore,
-            this.admissionTier,
-            this.rwTimingModelStatus,
-            rwTimingCandidateOrderingScore,
-            this.changedCellCount,
-            this.changedNetCount,
-            tacticScoreComponents
-        );
-        this.crossTacticEffectiveRankScore = rankEvidence.effectiveRankScore;
-        putCrossTacticRankEvidence(tacticScoreComponents, rankEvidence);
-        this.tacticScoreComponents = new LinkedHashMap<>(
-            tacticScoreComponents == null ? Map.of() : tacticScoreComponents
-        );
+        this.tacticScoreComponents = tacticScoreComponents == null
+            ? new LinkedHashMap<>()
+            : tacticScoreComponents;
         this.tieBreaker = stringOrEmpty(tieBreaker);
         this.planJsonFactory = planJsonFactory;
+        this.timingEstimateMaxCandidates = Math.max(0, timingEstimateMaxCandidates);
+        this.timingEvidenceEstimator = timingEvidenceEstimator;
+        this.timingEvidenceSkipper = timingEvidenceSkipper;
+        this.timingPrunedRecorder = timingPrunedRecorder;
+        this.timingPrunedRecorded = false;
+        refreshFromComponents();
     }
 
     public String buildPlanJson(int finalSelectedRank, int rankedCandidateCount) {
@@ -145,6 +210,33 @@ public final class ReplicationCandidateEnvelope {
         return evidence;
     }
 
+    public static String placementTieBreaker(
+        Collection<ReplicationModels.PlacementTarget> targets
+    ) {
+        if (targets == null || targets.isEmpty()) {
+            return "";
+        }
+        List<String> keys = new ArrayList<>();
+        for (ReplicationModels.PlacementTarget target : targets) {
+            if (target == null) {
+                continue;
+            }
+            keys.add(
+                stringOrEmpty(target.replicaId)
+                    + "@"
+                    + stringOrEmpty(target.placementKey())
+                    + "@"
+                    + stringOrEmpty(target.sourceCell)
+                    + "@"
+                    + stringOrEmpty(target.coneCopyId)
+                    + "@"
+                    + stringOrEmpty(target.coneCellId)
+            );
+        }
+        keys.sort(String::compareTo);
+        return String.join(",", keys);
+    }
+
     public static List<ReplicationCandidateEnvelope> ranked(
         Collection<ReplicationCandidateEnvelope> envelopes
     ) {
@@ -166,6 +258,7 @@ public final class ReplicationCandidateEnvelope {
         Collection<String> suppressedScopes,
         SuppressedCandidateRecorder suppressedCandidateRecorder
     ) {
+        allocateGlobalTimingEstimates(envelopes);
         List<ReplicationCandidateEnvelope> ranked = ranked(envelopes);
         int rank = 0;
         for (ReplicationCandidateEnvelope envelope : ranked) {
@@ -189,6 +282,143 @@ public final class ReplicationCandidateEnvelope {
 
     private boolean timingEstimateComplete() {
         return TimingEstimateModels.MODEL_STATUS_COMPLETE.equals(rwTimingModelStatus);
+    }
+
+    private boolean timingEstimateRequested() {
+        return tacticScoreComponents.containsKey("rw_timing_candidate_rank");
+    }
+
+    private boolean canRequestTimingEstimate() {
+        return timingEstimateMaxCandidates > 0 && timingEvidenceEstimator != null;
+    }
+
+    private boolean needsTimingEstimate() {
+        return canRequestTimingEstimate() && !timingEstimateRequested();
+    }
+
+    private void addTimingEstimate(int timingCandidateRank) {
+        if (!canRequestTimingEstimate() || timingEstimateRequested()) {
+            return;
+        }
+        timingEvidenceEstimator.estimate(timingCandidateRank);
+        tacticScoreComponents.put("cross_tactic_timing_estimate_allocation", "global_pool_v1");
+        refreshFromComponents();
+        recordTimingPrunedIfNeeded();
+    }
+
+    private void addTimingEstimateSkipped(int timingCandidateRank, String reason) {
+        if (timingEstimateRequested() || timingEvidenceSkipper == null) {
+            return;
+        }
+        timingEvidenceSkipper.skip(timingCandidateRank, reason);
+        tacticScoreComponents.put("cross_tactic_timing_estimate_allocation", "global_pool_v1");
+        refreshFromComponents();
+    }
+
+    private void recordTimingPrunedIfNeeded() {
+        if (timingPruned && !timingPrunedRecorded && timingPrunedRecorder != null) {
+            timingPrunedRecorder.record();
+            timingPrunedRecorded = true;
+        }
+    }
+
+    private void refreshFromComponents() {
+        this.rwTimingModelStatus = stringComponent(
+            tacticScoreComponents,
+            "rw_timing_model_status"
+        );
+        this.rwTimingCandidateOrderingScore = doubleComponent(
+            tacticScoreComponents,
+            "rw_timing_candidate_ordering_score",
+            -Double.MAX_VALUE
+        );
+        this.rwTimingEffectiveBenefitPs = optionalDoubleComponent(
+            tacticScoreComponents,
+            "rw_timing_effective_benefit_ps"
+        );
+        this.timingPruned = booleanComponent(
+            tacticScoreComponents,
+            "rw_timing_pruned",
+            timingPruned
+        );
+        RankEvidence rankEvidence = computeRankEvidence(
+            plannerScore,
+            this.admissionTier,
+            this.rwTimingModelStatus,
+            this.rwTimingCandidateOrderingScore,
+            this.changedCellCount,
+            this.changedNetCount,
+            tacticScoreComponents
+        );
+        this.crossTacticEffectiveRankScore = rankEvidence.effectiveRankScore;
+        putCrossTacticRankEvidence(tacticScoreComponents, rankEvidence);
+    }
+
+    private static void allocateGlobalTimingEstimates(
+        Collection<ReplicationCandidateEnvelope> envelopes
+    ) {
+        if (envelopes == null || envelopes.isEmpty()) {
+            return;
+        }
+        int maxTimingCandidates = 0;
+        for (ReplicationCandidateEnvelope envelope : envelopes) {
+            if (envelope != null) {
+                maxTimingCandidates = Math.max(
+                    maxTimingCandidates,
+                    envelope.timingEstimateMaxCandidates
+                );
+            }
+        }
+        if (maxTimingCandidates <= 0) {
+            return;
+        }
+        List<ReplicationCandidateEnvelope> ranked = ranked(envelopes);
+        int requested = 0;
+        int candidateRank = 0;
+        for (ReplicationCandidateEnvelope envelope : ranked) {
+            if (!envelope.needsTimingEstimate()) {
+                continue;
+            }
+            candidateRank++;
+            if (requested < maxTimingCandidates) {
+                requested++;
+                envelope.addTimingEstimate(candidateRank);
+            }
+        }
+        int extraLeaderEstimates = 0;
+        int maxExtraLeaderEstimates = Math.max(1, Math.min(4, maxTimingCandidates));
+        while (extraLeaderEstimates < maxExtraLeaderEstimates) {
+            List<ReplicationCandidateEnvelope> reranked = ranked(envelopes);
+            if (reranked.isEmpty()) {
+                break;
+            }
+            ReplicationCandidateEnvelope leader = reranked.get(0);
+            if (!leader.needsTimingEstimate()) {
+                break;
+            }
+            requested++;
+            extraLeaderEstimates++;
+            leader.tacticScoreComponents.put(
+                "cross_tactic_timing_estimate_extra_final_leader",
+                true
+            );
+            leader.tacticScoreComponents.put(
+                "cross_tactic_timing_estimate_extra_final_leader_index",
+                extraLeaderEstimates
+            );
+            leader.addTimingEstimate(requested);
+        }
+        int skippedRank = requested;
+        for (ReplicationCandidateEnvelope envelope : ranked(envelopes)) {
+            if (!envelope.needsTimingEstimate()) {
+                continue;
+            }
+            skippedRank++;
+            envelope.addTimingEstimateSkipped(
+                skippedRank,
+                "timing_estimate_max_candidates_exhausted"
+            );
+        }
     }
 
     private static final Comparator<ReplicationCandidateEnvelope> COMPARATOR =
@@ -310,6 +540,7 @@ public final class ReplicationCandidateEnvelope {
             TimingEstimateModels.MODEL_STATUS_COMPLETE.equals(rwTimingModelStatus);
         boolean usefulTimingScore = Double.isFinite(rwTimingCandidateOrderingScore)
             && rwTimingCandidateOrderingScore != -Double.MAX_VALUE;
+        RankerPolicy policy = rankerPolicy(components);
         double baseScore;
         String scoreSource;
         boolean fallbackUsed = false;
@@ -324,20 +555,20 @@ public final class ReplicationCandidateEnvelope {
             baseScore = rwTimingCandidateOrderingScore;
             scoreSource = "rw_timing_partial_candidate_ordering_score";
         } else {
-            baseScore = plannerScore - INCOMPLETE_TIMING_FALLBACK_PENALTY;
+            baseScore = plannerScore - policy.incompleteTimingFallbackPenalty;
             scoreSource = "planner_score_incomplete_timing_fallback";
             fallbackUsed = true;
         }
         Map<String, Object> penalties = new LinkedHashMap<>();
-        double admissionPenalty = admissionTierPenalty(admissionTier);
-        double changedCellPenalty = Math.max(0, changedCellCount) * CHANGED_CELL_RANK_PENALTY;
-        double changedNetPenalty = Math.max(0, changedNetCount) * CHANGED_NET_RANK_PENALTY;
+        double admissionPenalty = admissionTierPenalty(admissionTier, policy);
+        double changedCellPenalty = Math.max(0, changedCellCount) * policy.changedCellPenalty;
+        double changedNetPenalty = Math.max(0, changedNetCount) * policy.changedNetPenalty;
         penalties.put("admission_tier_penalty", roundedRankMetric(admissionPenalty));
         penalties.put("changed_cell_penalty", roundedRankMetric(changedCellPenalty));
         penalties.put("changed_net_penalty", roundedRankMetric(changedNetPenalty));
         penalties.put(
             "incomplete_timing_fallback_penalty",
-            fallbackUsed ? INCOMPLETE_TIMING_FALLBACK_PENALTY : 0.0
+            fallbackUsed ? policy.incompleteTimingFallbackPenalty : 0.0
         );
         penalties.put("admission_tier", admissionTier);
         penalties.put("changed_cell_count", changedCellCount);
@@ -347,7 +578,8 @@ public final class ReplicationCandidateEnvelope {
             roundedRankMetric(effective),
             scoreSource,
             fallbackUsed,
-            penalties
+            penalties,
+            policy
         );
     }
 
@@ -373,22 +605,56 @@ public final class ReplicationCandidateEnvelope {
             "cross_tactic_rank_active_defaults",
             Map.of(
                 "incomplete_timing_fallback_penalty",
-                INCOMPLETE_TIMING_FALLBACK_PENALTY,
+                evidence.policy.incompleteTimingFallbackPenalty,
                 "model_eligible_rank_penalty",
-                MODEL_ELIGIBLE_RANK_PENALTY,
+                evidence.policy.modelEligiblePenalty,
                 "changed_cell_rank_penalty",
-                CHANGED_CELL_RANK_PENALTY,
+                evidence.policy.changedCellPenalty,
                 "changed_net_rank_penalty",
-                CHANGED_NET_RANK_PENALTY
+                evidence.policy.changedNetPenalty
             )
         );
     }
 
-    private static double admissionTierPenalty(String admissionTier) {
+    private static double admissionTierPenalty(String admissionTier, RankerPolicy policy) {
         if (ReplicationModels.PlannerAdmissionTier.MODEL_ELIGIBLE.name().equals(admissionTier)) {
-            return MODEL_ELIGIBLE_RANK_PENALTY;
+            return policy.modelEligiblePenalty;
         }
         return 0.0;
+    }
+
+    private static RankerPolicy rankerPolicy(Map<String, Object> components) {
+        return new RankerPolicy(
+            nonNegativeDoubleComponent(
+                components,
+                "cross_tactic_incomplete_timing_fallback_penalty",
+                DEFAULT_INCOMPLETE_TIMING_FALLBACK_PENALTY
+            ),
+            nonNegativeDoubleComponent(
+                components,
+                "cross_tactic_model_eligible_rank_penalty",
+                DEFAULT_MODEL_ELIGIBLE_RANK_PENALTY
+            ),
+            nonNegativeDoubleComponent(
+                components,
+                "cross_tactic_changed_cell_rank_penalty",
+                DEFAULT_CHANGED_CELL_RANK_PENALTY
+            ),
+            nonNegativeDoubleComponent(
+                components,
+                "cross_tactic_changed_net_rank_penalty",
+                DEFAULT_CHANGED_NET_RANK_PENALTY
+            )
+        );
+    }
+
+    private static double nonNegativeDoubleComponent(
+        Map<String, Object> components,
+        String key,
+        double fallback
+    ) {
+        double value = doubleComponent(components, key, fallback);
+        return Double.isFinite(value) && value >= 0.0 ? value : fallback;
     }
 
     private static double roundedRankMetric(double value) {
@@ -407,17 +673,39 @@ public final class ReplicationCandidateEnvelope {
         private final String scoreSource;
         private final boolean incompleteTimingFallbackUsed;
         private final Map<String, Object> penalties;
+        private final RankerPolicy policy;
 
         private RankEvidence(
             double effectiveRankScore,
             String scoreSource,
             boolean incompleteTimingFallbackUsed,
-            Map<String, Object> penalties
+            Map<String, Object> penalties,
+            RankerPolicy policy
         ) {
             this.effectiveRankScore = effectiveRankScore;
             this.scoreSource = scoreSource;
             this.incompleteTimingFallbackUsed = incompleteTimingFallbackUsed;
             this.penalties = penalties == null ? Map.of() : new LinkedHashMap<>(penalties);
+            this.policy = policy == null ? rankerPolicy(Map.of()) : policy;
+        }
+    }
+
+    private static final class RankerPolicy {
+        private final double incompleteTimingFallbackPenalty;
+        private final double modelEligiblePenalty;
+        private final double changedCellPenalty;
+        private final double changedNetPenalty;
+
+        private RankerPolicy(
+            double incompleteTimingFallbackPenalty,
+            double modelEligiblePenalty,
+            double changedCellPenalty,
+            double changedNetPenalty
+        ) {
+            this.incompleteTimingFallbackPenalty = incompleteTimingFallbackPenalty;
+            this.modelEligiblePenalty = modelEligiblePenalty;
+            this.changedCellPenalty = changedCellPenalty;
+            this.changedNetPenalty = changedNetPenalty;
         }
     }
 }
