@@ -17,6 +17,12 @@ public final class TimingEstimateModels {
     public static final String MODEL_STATUS_UNAVAILABLE = "unavailable";
     public static final String ESTIMATE_METHOD = "rapidwright_timing_model_driver_split_v1";
     public static final String MODEL_SCOPE = "comparative_pre_vivado_ranking_only";
+    public static final String DESIGN_STATE_PRE_APPLY_PLANNING = "pre_apply_planning";
+    public static final String BASELINE_STATUS_PRE_APPLY_CURRENT_TOPOLOGY =
+        "pre_apply_current_topology";
+    public static final String BASELINE_STATUS_PRE_APPLY_BASELINE_INCOMPLETE =
+        "pre_apply_baseline_incomplete";
+    public static final String BASELINE_STATUS_NOT_RUN = "not_run";
 
     private TimingEstimateModels() {
     }
@@ -60,6 +66,7 @@ public final class TimingEstimateModels {
             result.put("source_driver_cell", sourceDriverCell == null ? "" : sourceDriverCell.getName());
             result.put("source_driver_pin", sourceDriverPin);
             result.put("source_net", sourceNet == null ? "" : sourceNet.getName());
+            result.put("design_state", DESIGN_STATE_PRE_APPLY_PLANNING);
             result.put("original_sink_pins", originalSinkPins);
             result.put("moved_sink_groups", sinkGroupMaps(movedSinkGroups));
             result.put("replica_placement_targets", placementTargetMaps(replicaPlacementTargets));
@@ -73,6 +80,9 @@ public final class TimingEstimateModels {
         public final String estimateMethod;
         public final String modelScope;
         public final boolean notSignoffTruth;
+        public final String designState;
+        public final boolean notPostRouteSignoff;
+        public final String baselineStatus;
         public final String modelStatus;
         public final String modelStatusReason;
         public final String designPart;
@@ -97,6 +107,7 @@ public final class TimingEstimateModels {
         public DriverSplitTimingEstimate(
             String modelStatus,
             String modelStatusReason,
+            String baselineStatus,
             String designPart,
             String deviceName,
             String timingModelCacheKey,
@@ -119,6 +130,9 @@ public final class TimingEstimateModels {
             this.estimateMethod = ESTIMATE_METHOD;
             this.modelScope = MODEL_SCOPE;
             this.notSignoffTruth = true;
+            this.designState = DESIGN_STATE_PRE_APPLY_PLANNING;
+            this.notPostRouteSignoff = true;
+            this.baselineStatus = safeString(baselineStatus);
             this.modelStatus = safeString(modelStatus);
             this.modelStatusReason = safeString(modelStatusReason);
             this.designPart = safeString(designPart);
@@ -148,6 +162,9 @@ public final class TimingEstimateModels {
             result.put("estimate_method", estimateMethod);
             result.put("model_scope", modelScope);
             result.put("not_signoff_truth", notSignoffTruth);
+            result.put("design_state", designState);
+            result.put("not_post_route_signoff", notPostRouteSignoff);
+            result.put("baseline_status", baselineStatus);
             result.put("model_status", modelStatus);
             result.put("model_status_reason", modelStatusReason);
             result.put("design_part", designPart);

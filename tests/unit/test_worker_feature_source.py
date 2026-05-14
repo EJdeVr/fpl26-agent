@@ -271,7 +271,15 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn('"unresolved_pin_count"', model_source)
         self.assertIn('"unresolved_net_count"', model_source)
         self.assertIn("comparative_pre_vivado_ranking_only", model_source)
+        self.assertIn('DESIGN_STATE_PRE_APPLY_PLANNING = "pre_apply_planning"', model_source)
+        self.assertIn("BASELINE_STATUS_PRE_APPLY_CURRENT_TOPOLOGY", model_source)
+        self.assertIn("BASELINE_STATUS_PRE_APPLY_BASELINE_INCOMPLETE", model_source)
+        self.assertIn("BASELINE_STATUS_NOT_RUN", model_source)
+        self.assertIn('"design_state"', model_source)
+        self.assertIn('"not_post_route_signoff"', model_source)
+        self.assertIn('"baseline_status"', model_source)
         self.assertIn('"not_signoff_truth"', model_source)
+        self.assertIn("baselineStatus(", service_source)
         self.assertIn("BoundaryInputTimingEvidence", model_source)
         self.assertIn("boundaryInputNetEvidence", service_source)
         self.assertIn("detachedTimingSiteInst", service_source)
@@ -317,6 +325,9 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("timingEstimateService.estimateDriverSplit", ff_scoring_source)
         for field in (
             '"rw_timing_estimate"',
+            '"rw_timing_design_state"',
+            '"rw_timing_not_post_route_signoff"',
+            '"rw_timing_baseline_status"',
             '"rw_timing_model_status"',
             '"rw_timing_output_before_ps"',
             '"rw_timing_output_after_ps"',
@@ -402,6 +413,9 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("timingEstimateService.estimateDriverSplit", lut_scoring_source)
         for field in (
             '"rw_timing_estimate"',
+            '"rw_timing_design_state"',
+            '"rw_timing_not_post_route_signoff"',
+            '"rw_timing_baseline_status"',
             '"rw_timing_output_improvement_ps"',
             '"rw_timing_output_relative_improvement"',
             '"rw_timing_critical_sink_relative_improvement"',
@@ -495,6 +509,9 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("rootPlacementTargets", short_scoring_source)
         for field in (
             '"rw_timing_estimate"',
+            '"rw_timing_design_state"',
+            '"rw_timing_not_post_route_signoff"',
+            '"rw_timing_baseline_status"',
             '"output_side_timing_model_estimate_saved"',
             '"critical_moved_sink_timing_estimate"',
             '"rw_timing_output_improvement_ps"',
@@ -705,6 +722,12 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("!actionParams.timingEstimateUseForPruning", pruning_source)
         self.assertIn("MODEL_STATUS_COMPLETE.equals(modelStatus(components))", pruning_source)
         self.assertIn('"rw_timing_pruning_incomplete_estimate_not_pruned"', pruning_source)
+        self.assertIn('"rw_timing_design_state"', pruning_source)
+        self.assertIn('"rw_timing_not_post_route_signoff"', pruning_source)
+        self.assertIn('"rw_timing_baseline_status"', pruning_source)
+        self.assertIn('"design_state"', pruning_source)
+        self.assertIn('"not_post_route_signoff"', pruning_source)
+        self.assertIn('"baseline_status"', pruning_source)
         self.assertIn('"rw_timing_used_for_pruning"', pruning_source)
         self.assertIn('"rw_timing_pruned"', pruning_source)
         self.assertIn('"thresholds"', pruning_source)
@@ -743,6 +766,42 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("timingPrunedCandidateRecorder", lut_select_source)
         self.assertIn("timingPrunedCandidateRecorder", short_select_source)
         self.assertNotIn("rw_timing", promotion_gate_source)
+
+    def test_post_apply_route_repair_never_uses_rw_timing_baseline(self) -> None:
+        route_repair_source = java_source("edit", "RouteRepair.java")
+        clustered_source = java_source("edit", "ClusteredReplicationService.java")
+        recipe_source = (
+            REPO_ROOT
+            / "src"
+            / "fpl26_agent"
+            / "recipes"
+            / "clustered_replication.py"
+        ).read_text(encoding="utf-8")
+        promotion_gate_source = (
+            REPO_ROOT
+            / "src"
+            / "fpl26_agent"
+            / "validation"
+            / "promotion_gate.py"
+        ).read_text(encoding="utf-8")
+
+        for forbidden in (
+            "TimingEstimateService",
+            "estimateDriverSplit",
+            "TimingModel",
+            "original_delay_ps",
+            "candidate_delay_ps",
+            "rw_timing",
+        ):
+            self.assertNotIn(forbidden, route_repair_source)
+            self.assertNotIn(forbidden, recipe_source)
+            self.assertNotIn(forbidden, promotion_gate_source)
+
+        apply_source = function_body(clustered_source, "public String apply")
+        self.assertIn("repairFanoutUnroutedPinsWithRwRoute(design)", apply_source)
+        self.assertIn("RwRouteRepairEvidence", apply_source)
+        self.assertNotIn("timingEstimateService", apply_source)
+        self.assertNotIn("estimateDriverSplit", apply_source)
 
     def test_controller_passes_failed_replication_scopes_back_to_planner(self) -> None:
         controller_source = (

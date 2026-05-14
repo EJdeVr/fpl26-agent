@@ -811,6 +811,38 @@ class ReplicationCertificateValidationTests(unittest.TestCase):
         self.assertFalse(result.ok)
         self.assertIn("not_signoff_truth", result.detail)
 
+    def test_short_cone_timing_model_evidence_must_be_pre_apply_only(self) -> None:
+        certificate = replication_certificate(
+            self.before,
+            self.after,
+            replication_type="short_cone_replication_v1",
+        )
+        components = certificate["variant_proof"]["short_cone_clone"][
+            "topology_score_components"
+        ]
+        components["rw_timing_design_state"] = "post_apply_route_repair"
+        refresh_digest(certificate)
+
+        result = self._validate(certificate)
+
+        self.assertFalse(result.ok)
+        self.assertIn("not_signoff_truth", result.detail)
+
+        post_route = replication_certificate(
+            self.before,
+            self.after,
+            replication_type="short_cone_replication_v1",
+        )
+        post_route["variant_proof"]["short_cone_clone"]["topology_score_components"][
+            "rw_timing_estimate"
+        ]["not_post_route_signoff"] = False
+        refresh_digest(post_route)
+
+        result = self._validate(post_route)
+
+        self.assertFalse(result.ok)
+        self.assertIn("not_signoff_truth", result.detail)
+
     def test_short_cone_replica_map_must_drive_from_cloned_root(self) -> None:
         mid_driver = replication_certificate(
             self.before,

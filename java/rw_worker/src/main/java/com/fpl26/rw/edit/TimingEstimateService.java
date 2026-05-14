@@ -35,6 +35,9 @@ import static com.fpl26.rw.edit.SinkRecovery.sitePinFromPhysicalMapping;
 public final class TimingEstimateService {
     private final Map<String, TimingModel> timingModelByDevice = new ConcurrentHashMap<>();
 
+    /**
+     * Computes comparative TimingModel evidence for immutable pre-apply planner candidates.
+     */
     public DriverSplitTimingEstimate estimateDriverSplit(
         Design design,
         DriverSplitTimingRequest request
@@ -174,6 +177,7 @@ public final class TimingEstimateService {
         return new DriverSplitTimingEstimate(
             modelStatus,
             modelStatusReason,
+            baselineStatus(request, originalDriver, state),
             safePartName(design),
             safeDeviceName(design),
             cacheKey,
@@ -239,6 +243,7 @@ public final class TimingEstimateService {
         return new DriverSplitTimingEstimate(
             modelStatus,
             safeString(reason),
+            TimingEstimateModels.BASELINE_STATUS_NOT_RUN,
             safePartName(design),
             safeDeviceName(design),
             timingModelCacheKey(design),
@@ -258,6 +263,26 @@ public final class TimingEstimateService {
             List.of(),
             List.of()
         );
+    }
+
+    private static String baselineStatus(
+        DriverSplitTimingRequest request,
+        SitePinInst originalDriver,
+        EstimateState state
+    ) {
+        if (
+            request == null
+                || request.sourceNet == null
+                || originalDriver == null
+                || request.originalSinkPins.isEmpty()
+                || state == null
+                || state.unresolvedSourceNetCount > 0
+                || state.unresolvedOriginalPinCount > 0
+                || state.timingCalculationFailureCount > 0
+        ) {
+            return TimingEstimateModels.BASELINE_STATUS_PRE_APPLY_BASELINE_INCOMPLETE;
+        }
+        return TimingEstimateModels.BASELINE_STATUS_PRE_APPLY_CURRENT_TOPOLOGY;
     }
 
     private static Map<String, MovedSinkAssignment> movedSinkAssignments(

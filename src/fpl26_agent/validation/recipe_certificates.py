@@ -2566,9 +2566,19 @@ def _short_cone_timing_model_evidence_marked_not_signoff(value: object) -> bool:
     timing_keys = [key for key in value if str(key).startswith("rw_timing")]
     if not timing_keys:
         return True
+    if value.get("rw_timing_not_post_route_signoff") is False:
+        return False
+    design_state = value.get("rw_timing_design_state")
+    if design_state is not None and design_state != "pre_apply_planning":
+        return False
     estimate = value.get("rw_timing_estimate")
     if isinstance(estimate, Mapping):
-        return estimate.get("not_signoff_truth") is True
+        if estimate.get("not_signoff_truth") is not True:
+            return False
+        if estimate.get("not_post_route_signoff") is False:
+            return False
+        estimate_state = estimate.get("design_state")
+        return estimate_state is None or estimate_state == "pre_apply_planning"
     return value.get("not_signoff_truth") is True
 
 

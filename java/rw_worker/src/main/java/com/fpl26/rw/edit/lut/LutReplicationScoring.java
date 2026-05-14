@@ -390,6 +390,7 @@ public final class LutReplicationScoring {
             actionParams
         );
         components.put("rw_timing_estimate", estimate.toMap());
+        addRwTimingDesignStateEvidence(components, estimate.baselineStatus);
         components.put("rw_timing_model_status", estimate.modelStatus);
         components.put("rw_timing_output_before_ps", outputBeforePs);
         components.put("rw_timing_output_after_ps", outputAfterPs);
@@ -440,9 +441,16 @@ public final class LutReplicationScoring {
         estimate.put("estimate_method", TimingEstimateModels.ESTIMATE_METHOD);
         estimate.put("model_scope", TimingEstimateModels.MODEL_SCOPE);
         estimate.put("not_signoff_truth", true);
+        estimate.put("design_state", TimingEstimateModels.DESIGN_STATE_PRE_APPLY_PLANNING);
+        estimate.put("not_post_route_signoff", true);
+        estimate.put("baseline_status", TimingEstimateModels.BASELINE_STATUS_NOT_RUN);
         estimate.put("model_status", modelStatus);
         estimate.put("model_status_reason", reason == null ? "" : reason);
         components.put("rw_timing_estimate", estimate);
+        addRwTimingDesignStateEvidence(
+            components,
+            TimingEstimateModels.BASELINE_STATUS_NOT_RUN
+        );
         components.put("rw_timing_model_status", modelStatus);
         components.put("rw_timing_output_before_ps", null);
         components.put("rw_timing_output_after_ps", null);
@@ -464,6 +472,23 @@ public final class LutReplicationScoring {
         components.put("rw_timing_pruning_message", "");
         components.put("rw_timing_pruning_evidence", Map.of());
         components.put("rw_timing_pruning_incomplete_estimate_not_pruned", true);
+    }
+
+    private static void addRwTimingDesignStateEvidence(
+        Map<String, Object> components,
+        String baselineStatus
+    ) {
+        components.put(
+            "rw_timing_design_state",
+            TimingEstimateModels.DESIGN_STATE_PRE_APPLY_PLANNING
+        );
+        components.put("rw_timing_not_post_route_signoff", true);
+        components.put(
+            "rw_timing_baseline_status",
+            baselineStatus == null || baselineStatus.isEmpty()
+                ? TimingEstimateModels.BASELINE_STATUS_NOT_RUN
+                : baselineStatus
+        );
     }
 
     private static String rejectionReason(

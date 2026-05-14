@@ -671,7 +671,13 @@ def _variant_proof(
                     "rw_timing_estimate": {
                         "model_status": "not_requested_fixture",
                         "not_signoff_truth": True,
+                        "design_state": "pre_apply_planning",
+                        "not_post_route_signoff": True,
+                        "baseline_status": "not_run",
                     },
+                    "rw_timing_design_state": "pre_apply_planning",
+                    "rw_timing_not_post_route_signoff": True,
+                    "rw_timing_baseline_status": "not_run",
                 },
                 "short_cone_actual_topology": actual_topology,
                 "selected_sink_reassignment": reassignment,

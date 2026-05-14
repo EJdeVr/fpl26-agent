@@ -61,6 +61,24 @@ public final class TimingEstimatePruning {
         evidence.put("estimate_method", TimingEstimateModels.ESTIMATE_METHOD);
         evidence.put("model_scope", TimingEstimateModels.MODEL_SCOPE);
         evidence.put("not_signoff_truth", true);
+        evidence.put(
+            "design_state",
+            components.getOrDefault(
+                "rw_timing_design_state",
+                TimingEstimateModels.DESIGN_STATE_PRE_APPLY_PLANNING
+            )
+        );
+        evidence.put(
+            "not_post_route_signoff",
+            components.getOrDefault("rw_timing_not_post_route_signoff", true)
+        );
+        evidence.put(
+            "baseline_status",
+            components.getOrDefault(
+                "rw_timing_baseline_status",
+                TimingEstimateModels.BASELINE_STATUS_NOT_RUN
+            )
+        );
         evidence.put("approximate_planner_evidence", true);
         evidence.put("model_status", modelStatus(components));
         evidence.put("output_before_ps", components.get("rw_timing_output_before_ps"));
@@ -116,6 +134,15 @@ public final class TimingEstimatePruning {
         components.putIfAbsent("rw_timing_pruning_message", "");
         components.putIfAbsent("rw_timing_pruning_evidence", Map.of());
         components.putIfAbsent("rw_timing_pruning_incomplete_estimate_not_pruned", false);
+        components.putIfAbsent(
+            "rw_timing_design_state",
+            TimingEstimateModels.DESIGN_STATE_PRE_APPLY_PLANNING
+        );
+        components.putIfAbsent("rw_timing_not_post_route_signoff", true);
+        components.putIfAbsent(
+            "rw_timing_baseline_status",
+            TimingEstimateModels.BASELINE_STATUS_NOT_RUN
+        );
     }
 
     private static void ensureEffectiveBenefitFields(Map<String, Object> components) {
