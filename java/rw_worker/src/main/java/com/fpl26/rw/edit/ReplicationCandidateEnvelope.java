@@ -293,6 +293,25 @@ public final class ReplicationCandidateEnvelope {
             tacticScoreComponents.get("equivalent_driver_sandbox_effective_benefit_ps")
         );
         evidence.put(
+            "equivalent_driver_sandbox_worst_moved_sink_benefit_ps",
+            tacticScoreComponents.get("equivalent_driver_sandbox_worst_moved_sink_benefit_ps")
+        );
+        evidence.put(
+            "equivalent_driver_sandbox_worst_moved_sink",
+            tacticScoreComponents.getOrDefault("equivalent_driver_sandbox_worst_moved_sink", "")
+        );
+        evidence.put(
+            "equivalent_driver_sandbox_moved_sink_regression_ps",
+            tacticScoreComponents.get("equivalent_driver_sandbox_moved_sink_regression_ps")
+        );
+        evidence.put(
+            "equivalent_driver_sandbox_effective_benefit_formula",
+            tacticScoreComponents.getOrDefault(
+                "equivalent_driver_sandbox_effective_benefit_formula",
+                ""
+            )
+        );
+        evidence.put(
             "equivalent_driver_sandbox_affected_nets",
             tacticScoreComponents.getOrDefault("equivalent_driver_sandbox_affected_nets", List.of())
         );

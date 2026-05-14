@@ -799,6 +799,9 @@ class WorkerFeatureSourceTests(unittest.TestCase):
             java_source("edit", "equivalent", "EquivalentDriverPostRewireSandboxTiming.java"),
         )
         self.assertIn("equivalent_driver_sandbox_effective_benefit_ps", java_source("edit", "equivalent", "EquivalentDriverPostRewireSandboxTiming.java"))
+        self.assertIn("equivalent_driver_sandbox_worst_moved_sink_benefit_ps", java_source("edit", "equivalent", "EquivalentDriverPostRewireSandboxTiming.java"))
+        self.assertIn("equivalent_driver_sandbox_moved_sink_regression_ps", java_source("edit", "equivalent", "EquivalentDriverPostRewireSandboxTiming.java"))
+        self.assertIn("min_primary_and_worst_moved_minus_victim_v2", java_source("edit", "equivalent", "EquivalentDriverPostRewireSandboxTiming.java"))
         self.assertIn("AtomicBoolean equivalentDriverSandboxTimingUsed", cluster_source)
         self.assertIn("fixed_sandbox_candidate_budget_1", cluster_source)
         self.assertIn("deferred_until_equivalent_driver_rank_leader", cluster_source)
@@ -830,6 +833,29 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertNotIn("sourceNet.getDesign()", cluster_source)
         self.assertNotIn("rw_timing", promotion_gate_source)
         self.assertIn("REASON_NO_MARGINAL_REPLICA_BENEFIT", pruning_source)
+
+    def test_equivalent_driver_sandbox_effective_benefit_accounts_for_all_moved_sinks(self) -> None:
+        sandbox_source = java_source(
+            "edit",
+            "equivalent",
+            "EquivalentDriverPostRewireSandboxTiming.java",
+        )
+        envelope_source = java_source("edit", "ReplicationCandidateEnvelope.java")
+        delta_source = class_body(sandbox_source, "private static final class SandboxTimingDeltas")
+
+        self.assertIn("worstMovedSinkBenefitPs", delta_source)
+        self.assertIn("worstMovedSink", delta_source)
+        self.assertIn("movedSinkRegressionPs", delta_source)
+        self.assertIn("Math.min(primary, worstMovedBenefit)", delta_source)
+        self.assertIn("affectedMovedBenefit - Math.max(0.0, maxRegression)", delta_source)
+        self.assertIn("primary != null && worstMovedBenefit != null && missing == 0", delta_source)
+        self.assertNotIn("primary - Math.max(0.0, maxRegression)", delta_source)
+        self.assertIn("equivalent_driver_sandbox_worst_moved_sink_benefit_ps", sandbox_source)
+        self.assertIn("equivalent_driver_sandbox_worst_moved_sink", sandbox_source)
+        self.assertIn("equivalent_driver_sandbox_moved_sink_regression_ps", sandbox_source)
+        self.assertIn("equivalent_driver_sandbox_effective_benefit_formula", sandbox_source)
+        self.assertIn("equivalent_driver_sandbox_worst_moved_sink_benefit_ps", envelope_source)
+        self.assertIn("equivalent_driver_sandbox_moved_sink_regression_ps", envelope_source)
 
     def test_equivalent_driver_sandbox_timing_does_not_use_lifecycle_scratch(self) -> None:
         sandbox_source = java_source(

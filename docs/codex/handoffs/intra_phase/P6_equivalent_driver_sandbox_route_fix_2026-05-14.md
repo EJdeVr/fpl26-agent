@@ -96,3 +96,78 @@ Focused equivalent-driver benchmarks run outside sandbox:
 - The `Index 0 out of bounds` failure was observed in `PartialRouter` even when the selected pins were repaired. The helper now verifies the routed state afterward; it does not trust the exception or ignore it blindly.
 - LUT and short-cone do not currently call the Java PartialRouter repair helper in apply. They create topology and rely on Vivado route/hold/pulse/certificate gates. FF uses the global unrouted-pin helper, and this seam only added an after-route preprocess there.
 
+## Follow-up: Equivalent-Driver Sandbox Ground-Truth Mismatch Fix
+
+After the route fix, `rosetta_3d-rendering_2025.1` still exposed a real scoring bug:
+
+- Previous forced equivalent-driver artifact:
+  `tools/phase6/outputs/20260514T211335349293Z/rosetta_3d-rendering_2025.1/replicate.clustered.medium/`
+- Sandbox TimingModel was complete and claimed `equivalent_driver_sandbox_effective_benefit_ps = 189.8`.
+- Vivado rejected the candidate with a large Fmax regression:
+  `270.929287 -> 237.586125 MHz`, delta `-33.343162 MHz`.
+
+Diagnosis:
+
+- The sandbox estimate did contain the warning sign. The critical moved sink improved by `+189.8 ps`, but another moved sink regressed by `-526.4 ps`.
+- `EquivalentDriverPostRewireSandboxTiming.SandboxTimingDeltas` only used the critical moved sink as the primary benefit when the critical sink moved, then subtracted regressions from existing alternative sinks and remaining source sinks.
+- It did not account for regressions inside the moved sink group itself, so a bad moved group could pass the sandbox as positive.
+
+Fix:
+
+- `equivalent_driver_sandbox_effective_benefit_ps` now uses the full affected moved set:
+  `min(primary moved-sink benefit, worst moved-sink benefit) - max(0, victim regression)`.
+- Added evidence:
+  - `equivalent_driver_sandbox_worst_moved_sink_benefit_ps`
+  - `equivalent_driver_sandbox_worst_moved_sink`
+  - `equivalent_driver_sandbox_moved_sink_regression_ps`
+  - `equivalent_driver_sandbox_effective_benefit_formula = min_primary_and_worst_moved_minus_victim_v2`
+- The same `<= 0.0` complete-sandbox regression rule now catches this case before Vivado apply.
+
+Files changed in this follow-up:
+
+- `java/rw_worker/src/main/java/com/fpl26/rw/edit/equivalent/EquivalentDriverPostRewireSandboxTiming.java`
+- `java/rw_worker/src/main/java/com/fpl26/rw/edit/ReplicationCandidateEnvelope.java`
+- `tests/unit/test_worker_feature_source.py`
+
+Verification:
+
+```powershell
+python -m pytest tests/unit/test_worker_feature_source.py -q
+python -m pytest tests/unit/test_worker_feature_source.py tests/unit/test_clustered_replication.py tests/unit/test_replication_certificates.py tests/unit/test_rw_worker_client.py tests/unit/test_action_presets.py -q
+```
+
+Result: `208 passed, 63 subtests passed`.
+
+Direct Java compile:
+
+```powershell
+$jar = python -c "from fpl26_agent.config import discover_rapidwright_jar; print(discover_rapidwright_jar())"
+$build = 'java/rw_worker/build/classes/java/main'
+New-Item -ItemType Directory -Force -Path $build | Out-Null
+$sources = Get-ChildItem -Path 'java/rw_worker/src/main/java' -Recurse -Filter '*.java' | ForEach-Object { $_.FullName }
+javac -cp $jar -d $build $sources
+```
+
+Result: passed outside sandbox. The in-sandbox compile still hits the known RapidWright jar `AccessDeniedException`.
+
+Focused benchmark smokes outside sandbox:
+
+1. `rosetta_3d-rendering_2025.1`
+   - Artifact: `tools/phase6/outputs/20260514T212916472951Z/rosetta_3d-rendering_2025.1/replicate.clustered.medium/`
+   - Forced equivalent-driver now fails in planning before apply:
+     `equivalent_driver_post_rewire_sandbox_regression`.
+   - Sandbox evidence:
+     - status `complete`
+     - route status `partial_repair_run`
+     - selected unrouted pins `29 -> 0`
+     - preliminary RW score still positive: `rw_timing_effective_benefit_ps = 537.2`
+     - sandbox critical/primary benefit positive, but worst moved sink benefit `-526.4 ps`
+     - final sandbox effective benefit `-526.4 ps`
+   - No candidate scratch open, no RW apply, no Vivado route repair.
+
+2. `rosetta_digit-recognition_2025.1`
+   - Artifact: `tools/phase6/outputs/20260514T213033303401Z/rosetta_digit-recognition_2025.1/replicate.clustered.medium/`
+   - Forced equivalent-driver still fails in planning before apply:
+     `equivalent_driver_post_rewire_sandbox_regression`.
+   - No candidate scratch open, no RW apply, no Vivado route repair.
+   - Remaining diagnostic debt: the top-level failure explains the tactic prune, but the rejected-candidate summary does not preserve the full leader sandbox delta fields for this design. That is evidence-quality work, not a safety blocker.

@@ -229,12 +229,28 @@ public final class EquivalentDriverPostRewireSandboxTiming {
             roundedMetric(deltas.primaryBenefitPs)
         );
         evidence.put(
+            "equivalent_driver_sandbox_worst_moved_sink_benefit_ps",
+            roundedMetric(deltas.worstMovedSinkBenefitPs)
+        );
+        evidence.put(
+            "equivalent_driver_sandbox_worst_moved_sink",
+            deltas.worstMovedSink
+        );
+        evidence.put(
+            "equivalent_driver_sandbox_moved_sink_regression_ps",
+            roundedMetric(deltas.movedSinkRegressionPs)
+        );
+        evidence.put(
             "equivalent_driver_sandbox_victim_regression_ps",
             roundedMetric(deltas.victimRegressionPs)
         );
         evidence.put(
             "equivalent_driver_sandbox_effective_benefit_ps",
             roundedMetric(deltas.effectiveBenefitPs)
+        );
+        evidence.put(
+            "equivalent_driver_sandbox_effective_benefit_formula",
+            "min_primary_and_worst_moved_minus_victim_v2"
         );
         evidence.put("equivalent_driver_sandbox_moved_sink_count", deltas.movedSinkCount);
         evidence.put(
@@ -285,6 +301,13 @@ public final class EquivalentDriverPostRewireSandboxTiming {
         evidence.put("equivalent_driver_sandbox_status", TimingEstimateModels.MODEL_STATUS_UNAVAILABLE);
         evidence.put("equivalent_driver_sandbox_status_reason", "");
         evidence.put("equivalent_driver_sandbox_regression_detected", false);
+        evidence.put("equivalent_driver_sandbox_primary_benefit_ps", null);
+        evidence.put("equivalent_driver_sandbox_worst_moved_sink_benefit_ps", null);
+        evidence.put("equivalent_driver_sandbox_worst_moved_sink", "");
+        evidence.put("equivalent_driver_sandbox_moved_sink_regression_ps", null);
+        evidence.put("equivalent_driver_sandbox_victim_regression_ps", null);
+        evidence.put("equivalent_driver_sandbox_effective_benefit_ps", null);
+        evidence.put("equivalent_driver_sandbox_effective_benefit_formula", "");
         return evidence;
     }
 
@@ -376,6 +399,9 @@ public final class EquivalentDriverPostRewireSandboxTiming {
 
     private static final class SandboxTimingDeltas {
         private final Double primaryBenefitPs;
+        private final Double worstMovedSinkBenefitPs;
+        private final String worstMovedSink;
+        private final Double movedSinkRegressionPs;
         private final Double victimRegressionPs;
         private final Double effectiveBenefitPs;
         private final boolean complete;
@@ -386,6 +412,9 @@ public final class EquivalentDriverPostRewireSandboxTiming {
 
         private SandboxTimingDeltas(
             Double primaryBenefitPs,
+            Double worstMovedSinkBenefitPs,
+            String worstMovedSink,
+            Double movedSinkRegressionPs,
             Double victimRegressionPs,
             Double effectiveBenefitPs,
             boolean complete,
@@ -395,6 +424,9 @@ public final class EquivalentDriverPostRewireSandboxTiming {
             int missingDelayCount
         ) {
             this.primaryBenefitPs = primaryBenefitPs;
+            this.worstMovedSinkBenefitPs = worstMovedSinkBenefitPs;
+            this.worstMovedSink = worstMovedSink == null ? "" : worstMovedSink;
+            this.movedSinkRegressionPs = movedSinkRegressionPs;
             this.victimRegressionPs = victimRegressionPs;
             this.effectiveBenefitPs = effectiveBenefitPs;
             this.complete = complete;
@@ -420,6 +452,8 @@ public final class EquivalentDriverPostRewireSandboxTiming {
             Map<String, Double> afterAlternative = candidateOnlyDelayBySink(sandbox.sinkEstimates);
 
             List<Double> movedBenefits = new ArrayList<>();
+            Double worstMovedBenefit = null;
+            String worstMovedSink = "";
             int missing = 0;
             for (String sink : movedSinks) {
                 Double before = beforeOriginal.get(sink);
@@ -428,7 +462,12 @@ public final class EquivalentDriverPostRewireSandboxTiming {
                     missing++;
                     continue;
                 }
-                movedBenefits.add(before - after);
+                Double benefit = before - after;
+                movedBenefits.add(benefit);
+                if (worstMovedBenefit == null || benefit < worstMovedBenefit) {
+                    worstMovedBenefit = benefit;
+                    worstMovedSink = sink;
+                }
             }
             Double primary = primaryBenefit(
                 request.criticalSinkPin,
@@ -460,12 +499,23 @@ public final class EquivalentDriverPostRewireSandboxTiming {
                 }
                 maxRegression = Math.max(maxRegression, after - before);
             }
-            Double effective = primary == null
+            Double movedSinkRegression = worstMovedBenefit == null
                 ? null
-                : primary - Math.max(0.0, maxRegression);
-            boolean complete = primary != null && missing == 0;
+                : Math.max(0.0, -worstMovedBenefit);
+            Double affectedMovedBenefit = primary == null
+                ? null
+                : worstMovedBenefit == null
+                    ? primary
+                    : Math.min(primary, worstMovedBenefit);
+            Double effective = affectedMovedBenefit == null
+                ? null
+                : affectedMovedBenefit - Math.max(0.0, maxRegression);
+            boolean complete = primary != null && worstMovedBenefit != null && missing == 0;
             return new SandboxTimingDeltas(
                 primary,
+                worstMovedBenefit,
+                worstMovedSink,
+                movedSinkRegression,
                 maxRegression,
                 effective,
                 complete,
