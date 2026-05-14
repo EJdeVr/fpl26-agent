@@ -2494,7 +2494,7 @@ public final class ClusteredReplicationService {
         );
         thresholds.put(
             "lut_boundary_benefit_gate_mode",
-            actionParams == null ? "hard" : actionParams.lutBoundaryBenefitGateMode
+            actionParams == null ? "timing_prune_only" : actionParams.lutBoundaryBenefitGateMode
         );
         thresholds.put(
             "ff_green_fanout_threshold",
@@ -4925,6 +4925,7 @@ public final class ClusteredReplicationService {
                     || "input_boundary_cost_dominates_output_savings".equals(reason)
                     || "clone_count_overhead_too_high".equals(reason)
                     || "selected_moved_group_too_small_to_matter".equals(reason)
+                    || "lut_no_path_impact_proof".equals(reason)
             )) {
                 lutRejectedByScoreDiagnosis++;
             }
@@ -5067,6 +5068,7 @@ public final class ClusteredReplicationService {
                 "input_boundary_cost_dominates_output_savings",
                 "clone_count_overhead_too_high",
                 "selected_moved_group_too_small_to_matter",
+                "lut_no_path_impact_proof",
                 "control_like_input_risk_too_high"
             )) {
                 int count = rejectedCounts.getOrDefault(lutReason, 0);

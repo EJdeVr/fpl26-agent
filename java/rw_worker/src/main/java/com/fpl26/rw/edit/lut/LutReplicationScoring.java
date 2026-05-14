@@ -221,7 +221,7 @@ public final class LutReplicationScoring {
         );
         components.put(
             "lut_boundary_benefit_gate_mode",
-            actionParams == null ? "hard" : actionParams.lutBoundaryBenefitGateMode
+            actionParams == null ? "timing_prune_only" : actionParams.lutBoundaryBenefitGateMode
         );
         components.put(
             "threshold_lut_max_control_like_input_risk",
@@ -245,27 +245,74 @@ public final class LutReplicationScoring {
                 * BOUNDARY_COST_DOMINANCE_MULTIPLIER
                 && outputRouteReduction < MIN_ROUTE_REDUCTION_WHEN_BOUNDARY_DOMINATES
         );
-        String rejectionReason = rejectionReason(
+        int movedSinkCount = partition.replicaGroupPins.size();
+        int replicaCount = Math.max(1, targets.size());
+        double outputBenefit = outputFanoutReduction + outputRouteReduction;
+        boolean boundaryCostDominatesGeometry =
+            boundaryCost >= outputBenefit * BOUNDARY_COST_DOMINANCE_MULTIPLIER
+                && outputRouteReduction < MIN_ROUTE_REDUCTION_WHEN_BOUNDARY_DOMINATES;
+        boolean smallMovedGroup =
+            movedSinkFraction < minMovedSinkFraction
+                || movedSinkCount < replicaCount * minMovedSinksPerReplica;
+        boolean highReplicaOverheadLowGeometryBenefit =
+            replicaOverhead > MAX_REPLICA_COUNT_OVERHEAD_WITH_LOW_BENEFIT
+                && outputBenefit < MIN_OUTPUT_BENEFIT_FOR_HIGH_REPLICA_OVERHEAD;
+        boolean borderlineGeometry = criticalSinkMoved && criticalSinkDistanceReduction < 0.0;
+        boolean loadReliefPathImpact = loadReliefPathImpact(
+            partition,
+            outputFanoutReduction,
+            outputRouteReduction
+        );
+        boolean pathImpactProof = criticalSinkMoved || loadReliefPathImpact;
+        List<String> softScoringFlags = softScoringFlags(
+            smallMovedGroup,
+            boundaryCostDominatesGeometry,
+            highReplicaOverheadLowGeometryBenefit,
+            borderlineGeometry
+        );
+        components.put("lut_path_impact_proof", pathImpactProof);
+        components.put(
+            "lut_path_impact_proof_status",
+            criticalSinkMoved
+                ? "critical_sink_moved"
+                : loadReliefPathImpact
+                    ? "load_relief_on_original_critical_net"
+                    : "missing_path_impact_proof"
+        );
+        components.put("lut_load_relief_path_impact", loadReliefPathImpact);
+        components.put("lut_soft_scoring_flag_count", softScoringFlags.size());
+        components.put("lut_soft_scoring_flags", softScoringFlags);
+        components.put(
+            "legacy_lut_soft_rejection_reasons",
+            legacySoftRejectionReasons(softScoringFlags)
+        );
+        components.put(
+            "lut_load_relief_evidence",
+            loadReliefEvidence(
+                partition,
+                criticalSinkMoved,
+                outputFanoutReduction,
+                outputRouteReduction,
+                movedSinkCount,
+                replicaCount
+            )
+        );
+        String rejectionReason = hardRejectionReason(
             partition,
             targets,
             boundarySummary,
-            criticalSinkMoved,
-            criticalSinkDistanceReduction,
-            actionParams,
-            outputRouteReduction,
-            outputFanoutReduction,
-            movedSinkFraction,
-            boundaryCost,
             controlRisk,
-            replicaOverhead,
-            minMovedSinkFraction,
-            minMovedSinksPerReplica
+            pathImpactProof
         );
         String rejectionMessage = rejectionMessage(rejectionReason);
-        putPlannerAdmissionEvidence(components, rejectionReason);
+        putPlannerAdmissionEvidence(components, rejectionReason, softScoringFlags);
         components.put(
             "lut_planner_decision",
-            rejectionReason.isEmpty() ? "ranked_lut_clone_candidate" : rejectionReason
+            rejectionReason.isEmpty()
+                ? softScoringFlags.isEmpty()
+                    ? "ranked_lut_clone_candidate"
+                    : "model_eligible_lut_clone_candidate"
+                : rejectionReason
         );
         components.put(
             "pre_apply_admission_status",
@@ -521,21 +568,12 @@ public final class LutReplicationScoring {
         );
     }
 
-    private static String rejectionReason(
+    private static String hardRejectionReason(
         SinkPartitionPlan partition,
         List<PlacementTarget> targets,
         BoundarySummary boundarySummary,
-        boolean criticalSinkMoved,
-        double criticalSinkDistanceReduction,
-        ReplicationActionParams actionParams,
-        double outputRouteReduction,
-        double outputFanoutReduction,
-        double movedSinkFraction,
-        double boundaryCost,
         double controlRisk,
-        double replicaOverhead,
-        double minMovedSinkFraction,
-        int minMovedSinksPerReplica
+        boolean pathImpactProof
     ) {
         if (partition.replicaGroupPins.isEmpty()) {
             return "lut_candidate_no_moved_sinks";
@@ -555,58 +593,34 @@ public final class LutReplicationScoring {
         if (controlRisk > MAX_CONTROL_LIKE_INPUT_RISK) {
             return "control_like_input_risk_too_high";
         }
-        if (!criticalSinkMoved) {
-            return "critical_sink_not_moved";
-        }
-        double geometrySlackRatio = geometrySlackRatio(actionParams);
-        if (criticalSinkDistanceReduction < -geometrySlackRatio) {
-            return "replica_not_closer_to_critical_sink";
-        }
-        double outputBenefit = outputFanoutReduction + outputRouteReduction;
-        if (
-            boundaryCost >= outputBenefit * BOUNDARY_COST_DOMINANCE_MULTIPLIER
-                && outputRouteReduction < MIN_ROUTE_REDUCTION_WHEN_BOUNDARY_DOMINATES
-        ) {
-            return "input_boundary_cost_dominates_output_savings";
-        }
-        int movedSinkCount = partition.replicaGroupPins.size();
-        int replicaCount = Math.max(1, targets.size());
-        if (
-            movedSinkFraction < minMovedSinkFraction
-                || movedSinkCount < replicaCount * minMovedSinksPerReplica
-        ) {
-            return "selected_moved_group_too_small_to_matter";
-        }
-        if (
-            replicaOverhead > MAX_REPLICA_COUNT_OVERHEAD_WITH_LOW_BENEFIT
-                && outputBenefit < MIN_OUTPUT_BENEFIT_FOR_HIGH_REPLICA_OVERHEAD
-        ) {
-            return "clone_count_overhead_too_high";
+        if (!pathImpactProof) {
+            return "lut_no_path_impact_proof";
         }
         return "";
     }
 
     private static void putPlannerAdmissionEvidence(
         Map<String, Object> components,
-        String rejectionReason
+        String rejectionReason,
+        List<String> softScoringFlags
     ) {
         if (rejectionReason == null || rejectionReason.isEmpty()) {
+            if (softScoringFlags != null && !softScoringFlags.isEmpty()) {
+                ReplicationModels.putPlannerAdmissionEvidence(
+                    components,
+                    ReplicationModels.PlannerAdmissionTier.MODEL_ELIGIBLE,
+                    "",
+                    softScoringFlags,
+                    String.join(",", softScoringFlags)
+                );
+                return;
+            }
             ReplicationModels.putPlannerAdmissionEvidence(
                 components,
                 ReplicationModels.PlannerAdmissionTier.VIVADO_ELIGIBLE,
                 "",
                 List.of(),
                 ""
-            );
-            return;
-        }
-        if (isSoftPlannerRejection(rejectionReason)) {
-            ReplicationModels.putPlannerAdmissionEvidence(
-                components,
-                ReplicationModels.PlannerAdmissionTier.MODEL_ELIGIBLE,
-                "",
-                List.of(rejectionReason),
-                rejectionReason
             );
             return;
         }
@@ -619,15 +633,89 @@ public final class LutReplicationScoring {
         );
     }
 
-    private static boolean isSoftPlannerRejection(String rejectionReason) {
-        return switch (rejectionReason) {
-            case "critical_sink_not_moved",
-                "replica_not_closer_to_critical_sink",
-                "input_boundary_cost_dominates_output_savings",
-                "selected_moved_group_too_small_to_matter",
-                "clone_count_overhead_too_high" -> true;
-            default -> false;
-        };
+    private static List<String> softScoringFlags(
+        boolean smallMovedGroup,
+        boolean boundaryCostDominatesGeometry,
+        boolean highReplicaOverheadLowGeometryBenefit,
+        boolean borderlineGeometry
+    ) {
+        List<String> flags = new ArrayList<>();
+        if (smallMovedGroup) {
+            flags.add("small_moved_group");
+        }
+        if (boundaryCostDominatesGeometry) {
+            flags.add("boundary_cost_dominates_geometry");
+        }
+        if (highReplicaOverheadLowGeometryBenefit) {
+            flags.add("high_replica_overhead_low_geometry_benefit");
+        }
+        if (borderlineGeometry) {
+            flags.add("borderline_geometry");
+        }
+        return flags;
+    }
+
+    private static List<String> legacySoftRejectionReasons(List<String> softScoringFlags) {
+        List<String> reasons = new ArrayList<>();
+        if (softScoringFlags == null || softScoringFlags.isEmpty()) {
+            return reasons;
+        }
+        if (softScoringFlags.contains("small_moved_group")) {
+            reasons.add("selected_moved_group_too_small_to_matter");
+        }
+        if (softScoringFlags.contains("boundary_cost_dominates_geometry")) {
+            reasons.add("input_boundary_cost_dominates_output_savings");
+        }
+        if (softScoringFlags.contains("high_replica_overhead_low_geometry_benefit")) {
+            reasons.add("clone_count_overhead_too_high");
+        }
+        if (softScoringFlags.contains("borderline_geometry")) {
+            reasons.add("replica_not_closer_to_critical_sink");
+        }
+        return reasons;
+    }
+
+    private static boolean loadReliefPathImpact(
+        SinkPartitionPlan partition,
+        double outputFanoutReduction,
+        double outputRouteReduction
+    ) {
+        return partition != null
+            && !partition.criticalSinkMovedToReplica()
+            && partition.criticalSinkPin != null
+            && !partition.criticalSinkPin.isEmpty()
+            && partition.originalGroupPins.contains(partition.criticalSinkPin)
+            && !partition.replicaGroupPins.isEmpty()
+            && outputFanoutReduction > 0.0
+            && outputRouteReduction > 0.0;
+    }
+
+    private static Map<String, Object> loadReliefEvidence(
+        SinkPartitionPlan partition,
+        boolean criticalSinkMoved,
+        double outputFanoutReduction,
+        double outputRouteReduction,
+        int movedSinkCount,
+        int replicaCount
+    ) {
+        Map<String, Object> evidence = new LinkedHashMap<>();
+        evidence.put("critical_sink_pin", partition == null ? "" : partition.criticalSinkPin);
+        evidence.put("critical_sink_moved_to_replica", criticalSinkMoved);
+        evidence.put(
+            "critical_sink_remains_on_original_net",
+            partition != null
+                && partition.criticalSinkPin != null
+                && partition.originalGroupPins.contains(partition.criticalSinkPin)
+        );
+        evidence.put("moved_sink_count", movedSinkCount);
+        evidence.put("replica_count", replicaCount);
+        evidence.put("output_fanout_reduction", roundedScore(outputFanoutReduction));
+        evidence.put("output_route_span_reduction", roundedScore(outputRouteReduction));
+        evidence.put(
+            "load_relief_path_impact",
+            loadReliefPathImpact(partition, outputFanoutReduction, outputRouteReduction)
+        );
+        return evidence;
     }
 
     private static String rejectionMessage(String rejectionReason) {
@@ -642,6 +730,8 @@ public final class LutReplicationScoring {
                 "LUT candidate input boundary has unresolved net evidence";
             case "lut_input_boundary_unsafe_for_repair" ->
                 "LUT candidate input boundary includes nets unsafe for targeted repair";
+            case "lut_no_path_impact_proof" ->
+                "LUT candidate does not move the critical sink and has no explicit original-net load-relief proof";
             case "critical_sink_not_moved" ->
                 "LUT candidate does not move the critical sink into a replica group";
             case "replica_not_closer_to_critical_sink" ->

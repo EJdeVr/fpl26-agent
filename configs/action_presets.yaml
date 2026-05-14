@@ -60,7 +60,7 @@ presets:
       timing_estimate_geometry_slack_ratio: 0.10
       lut_min_moved_sink_fraction: 0.05
       lut_min_moved_sinks_per_replica: 2
-      lut_boundary_benefit_gate_mode: hard
+      lut_boundary_benefit_gate_mode: timing_prune_only
       ff_green_fanout_threshold: 4
       ff_model_eligible_min_fanout: 2
       ff_large_fanout_benefit_gate_mode: hard
@@ -100,7 +100,7 @@ presets:
       timing_estimate_geometry_slack_ratio: 0.10
       lut_min_moved_sink_fraction: 0.05
       lut_min_moved_sinks_per_replica: 2
-      lut_boundary_benefit_gate_mode: hard
+      lut_boundary_benefit_gate_mode: timing_prune_only
       ff_green_fanout_threshold: 4
       ff_model_eligible_min_fanout: 2
       ff_large_fanout_benefit_gate_mode: hard

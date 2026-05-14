@@ -61,7 +61,7 @@ class ActionPresetConfigTests(unittest.TestCase):
         self.assertEqual(small.timing_estimate_geometry_slack_ratio, 0.10)
         self.assertEqual(small_params["lut_min_moved_sink_fraction"], 0.05)
         self.assertEqual(small_params["lut_min_moved_sinks_per_replica"], 2)
-        self.assertEqual(small_params["lut_boundary_benefit_gate_mode"], "hard")
+        self.assertEqual(small_params["lut_boundary_benefit_gate_mode"], "timing_prune_only")
         self.assertEqual(small_params["ff_green_fanout_threshold"], 4)
         self.assertEqual(small_params["ff_model_eligible_min_fanout"], 2)
         self.assertEqual(small_params["ff_large_fanout_benefit_gate_mode"], "hard")

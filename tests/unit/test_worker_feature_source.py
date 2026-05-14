@@ -462,7 +462,8 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("geometryRank", timing_rank_source)
         self.assertIn("boundaryPressure", lut_scoring_source)
         self.assertIn("MODEL_STATUS_COMPLETE", lut_scoring_source)
-        self.assertIn("criticalSinkDistanceReduction < -geometrySlackRatio", lut_scoring_source)
+        self.assertIn("criticalSinkDistanceReduction < 0.0", lut_scoring_source)
+        self.assertIn('"borderline_geometry"', lut_scoring_source)
         self.assertIn('"within_geometry_slack"', lut_scoring_source)
         self.assertLess(
             planner_source.index('"broad_control_replication_scope"'),
@@ -1889,6 +1890,10 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         lut_planner_source = java_source("edit", "lut", "LutCellReplicationPlanner.java")
         lut_scoring_source = java_source("edit", "lut", "LutReplicationScoring.java")
         certificate_source = java_source("edit", "ReplicationCertificateBuilder.java")
+        hard_rejection_source = function_body(
+            lut_scoring_source,
+            "private static String hardRejectionReason",
+        )
 
         for reason in (
             "critical_sink_not_moved",
@@ -1896,6 +1901,7 @@ class WorkerFeatureSourceTests(unittest.TestCase):
             "input_boundary_cost_dominates_output_savings",
             "clone_count_overhead_too_high",
             "selected_moved_group_too_small_to_matter",
+            "lut_no_path_impact_proof",
             "control_like_input_risk_too_high",
         ):
             self.assertIn(reason, lut_scoring_source)
@@ -1912,6 +1918,37 @@ class WorkerFeatureSourceTests(unittest.TestCase):
             self.assertIn(threshold, lut_scoring_source)
             self.assertIn(threshold, certificate_source)
         self.assertIn("lut_boundary_cost_dominates_output_savings", lut_scoring_source)
+        for hard_reason in (
+            "lut_candidate_no_moved_sinks",
+            "lut_placement_target_unavailable",
+            "lut_input_boundary_control_like",
+            "lut_input_boundary_unresolved",
+            "lut_input_boundary_unsafe_for_repair",
+            "control_like_input_risk_too_high",
+            "lut_no_path_impact_proof",
+        ):
+            self.assertIn(hard_reason, hard_rejection_source)
+        for softened_reason in (
+            "selected_moved_group_too_small_to_matter",
+            "input_boundary_cost_dominates_output_savings",
+            "clone_count_overhead_too_high",
+            "replica_not_closer_to_critical_sink",
+        ):
+            self.assertNotIn(f'return "{softened_reason}"', hard_rejection_source)
+        for soft_flag in (
+            '"small_moved_group"',
+            '"boundary_cost_dominates_geometry"',
+            '"high_replica_overhead_low_geometry_benefit"',
+            '"borderline_geometry"',
+        ):
+            self.assertIn(soft_flag, lut_scoring_source)
+        self.assertIn("loadReliefPathImpact", lut_scoring_source)
+        self.assertIn('"lut_path_impact_proof_status"', lut_scoring_source)
+        self.assertIn('"lut_load_relief_evidence"', lut_scoring_source)
+        self.assertIn("model_eligible_lut_clone_candidate", lut_scoring_source)
+        self.assertIn("PlannerAdmissionTier.MODEL_ELIGIBLE", lut_scoring_source)
+        self.assertIn("TimingEstimatePruning.addDecision", lut_scoring_source)
+        self.assertIn("candidate.addTimingEstimateEvidence", lut_planner_source)
         self.assertIn("lut_search_summary", planner_source)
         self.assertIn("lutSearchSummary", planner_source)
         self.assertIn("dominantLutRejectionReason", planner_source)

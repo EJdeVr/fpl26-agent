@@ -78,7 +78,7 @@ class ClusteredReplicationPlanningTests(unittest.TestCase):
         self.assertEqual(small.timing_estimate_geometry_slack_ratio, 0.10)
         self.assertEqual(small.lut_min_moved_sink_fraction, 0.05)
         self.assertEqual(small.lut_min_moved_sinks_per_replica, 2)
-        self.assertEqual(small.lut_boundary_benefit_gate_mode, "hard")
+        self.assertEqual(small.lut_boundary_benefit_gate_mode, "timing_prune_only")
         self.assertEqual(small.ff_green_fanout_threshold, 4)
         self.assertEqual(small.ff_model_eligible_min_fanout, 2)
         self.assertEqual(small.ff_large_fanout_benefit_gate_mode, "hard")
@@ -1154,7 +1154,7 @@ def _base_params() -> dict:
         "timing_estimate_geometry_slack_ratio": 0.10,
         "lut_min_moved_sink_fraction": 0.05,
         "lut_min_moved_sinks_per_replica": 2,
-        "lut_boundary_benefit_gate_mode": "hard",
+        "lut_boundary_benefit_gate_mode": "timing_prune_only",
         "ff_green_fanout_threshold": 4,
         "ff_model_eligible_min_fanout": 2,
         "ff_large_fanout_benefit_gate_mode": "hard",
