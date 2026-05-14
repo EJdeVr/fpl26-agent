@@ -34,6 +34,8 @@ public final class TimingEstimateModels {
         public final List<String> originalSinkPins;
         public final List<SinkGroup> movedSinkGroups;
         public final List<PlacementTarget> replicaPlacementTargets;
+        public final Map<String, CandidateDriverEndpoint> candidateDriversByGroupId;
+        public final Map<String, List<String>> candidateOnlySinkPinsByGroupId;
         public final List<Map<String, Object>> boundaryInputNetEvidence;
         public final String criticalSinkPin;
 
@@ -47,6 +49,32 @@ public final class TimingEstimateModels {
             List<Map<String, Object>> boundaryInputNetEvidence,
             String criticalSinkPin
         ) {
+            this(
+                sourceDriverCell,
+                sourceDriverPin,
+                sourceNet,
+                originalSinkPins,
+                movedSinkGroups,
+                replicaPlacementTargets,
+                Map.of(),
+                Map.of(),
+                boundaryInputNetEvidence,
+                criticalSinkPin
+            );
+        }
+
+        public DriverSplitTimingRequest(
+            Cell sourceDriverCell,
+            String sourceDriverPin,
+            Net sourceNet,
+            List<String> originalSinkPins,
+            List<SinkGroup> movedSinkGroups,
+            List<PlacementTarget> replicaPlacementTargets,
+            Map<String, CandidateDriverEndpoint> candidateDriversByGroupId,
+            Map<String, List<String>> candidateOnlySinkPinsByGroupId,
+            List<Map<String, Object>> boundaryInputNetEvidence,
+            String criticalSinkPin
+        ) {
             this.sourceDriverCell = sourceDriverCell;
             this.sourceDriverPin = safeString(sourceDriverPin);
             this.sourceNet = sourceNet;
@@ -57,8 +85,28 @@ public final class TimingEstimateModels {
             this.replicaPlacementTargets = replicaPlacementTargets == null
                 ? List.of()
                 : List.copyOf(replicaPlacementTargets);
+            this.candidateDriversByGroupId = copyCandidateDrivers(candidateDriversByGroupId);
+            this.candidateOnlySinkPinsByGroupId = copyStringListMap(
+                candidateOnlySinkPinsByGroupId
+            );
             this.boundaryInputNetEvidence = copyMapList(boundaryInputNetEvidence);
             this.criticalSinkPin = safeString(criticalSinkPin);
+        }
+
+        public CandidateDriverEndpoint candidateDriverForGroup(
+            String groupId,
+            String replicaId
+        ) {
+            CandidateDriverEndpoint byGroup = candidateDriversByGroupId.get(safeString(groupId));
+            if (byGroup != null) {
+                return byGroup;
+            }
+            return candidateDriversByGroupId.get(safeString(replicaId));
+        }
+
+        public boolean hasEquivalentDriverEvidenceRequest() {
+            return !candidateDriversByGroupId.isEmpty()
+                || !candidateOnlySinkPinsByGroupId.isEmpty();
         }
 
         public Map<String, Object> toMap() {
@@ -70,8 +118,46 @@ public final class TimingEstimateModels {
             result.put("original_sink_pins", originalSinkPins);
             result.put("moved_sink_groups", sinkGroupMaps(movedSinkGroups));
             result.put("replica_placement_targets", placementTargetMaps(replicaPlacementTargets));
+            result.put(
+                "candidate_driver_endpoints",
+                candidateDriverEndpointMaps(candidateDriversByGroupId)
+            );
+            result.put(
+                "candidate_only_sink_pins_by_group",
+                candidateOnlySinkPinsByGroupId
+            );
             result.put("boundary_input_net_evidence_count", boundaryInputNetEvidence.size());
             result.put("critical_sink_pin", criticalSinkPin);
+            return result;
+        }
+    }
+
+    public static final class CandidateDriverEndpoint {
+        public final String groupId;
+        public final Cell driverCell;
+        public final String driverPin;
+        public final Net candidateNet;
+
+        public CandidateDriverEndpoint(
+            String groupId,
+            Cell driverCell,
+            String driverPin,
+            Net candidateNet
+        ) {
+            this.groupId = safeString(groupId);
+            this.driverCell = driverCell;
+            this.driverPin = safeString(driverPin);
+            this.candidateNet = candidateNet;
+        }
+
+        public Map<String, Object> toMap() {
+            Map<String, Object> result = new LinkedHashMap<>();
+            result.put("group_id", groupId);
+            result.put("driver_cell", driverCell == null ? "" : driverCell.getName());
+            result.put("driver_pin", driverPin);
+            result.put("candidate_net", candidateNet == null ? "" : candidateNet.getName());
+            result.put("driver_site", driverCell == null ? "" : safeString(driverCell.getSiteName()));
+            result.put("driver_bel", driverCell == null ? "" : safeString(driverCell.getBELName()));
             return result;
         }
     }
@@ -87,6 +173,7 @@ public final class TimingEstimateModels {
         public final String modelStatusReason;
         public final String outputModelStatus;
         public final String boundaryModelStatus;
+        public final String equivalentDriverStatus;
         public final String timingConfidence;
         public final String designPart;
         public final String deviceName;
@@ -114,6 +201,7 @@ public final class TimingEstimateModels {
             String baselineStatus,
             String outputModelStatus,
             String boundaryModelStatus,
+            String equivalentDriverStatus,
             String timingConfidence,
             String designPart,
             String deviceName,
@@ -145,6 +233,7 @@ public final class TimingEstimateModels {
             this.modelStatusReason = safeString(modelStatusReason);
             this.outputModelStatus = safeString(outputModelStatus);
             this.boundaryModelStatus = safeString(boundaryModelStatus);
+            this.equivalentDriverStatus = safeString(equivalentDriverStatus);
             this.timingConfidence = safeString(timingConfidence);
             this.designPart = safeString(designPart);
             this.deviceName = safeString(deviceName);
@@ -183,6 +272,7 @@ public final class TimingEstimateModels {
             result.put("model_status_reason", modelStatusReason);
             result.put("output_model_status", outputModelStatus);
             result.put("boundary_model_status", boundaryModelStatus);
+            result.put("equivalent_driver_status", equivalentDriverStatus);
             result.put("timing_confidence", timingConfidence);
             result.put("design_part", designPart);
             result.put("device_name", deviceName);
@@ -506,6 +596,21 @@ public final class TimingEstimateModels {
         return values;
     }
 
+    private static List<Map<String, Object>> candidateDriverEndpointMaps(
+        Map<String, CandidateDriverEndpoint> endpoints
+    ) {
+        List<Map<String, Object>> values = new ArrayList<>();
+        if (endpoints == null) {
+            return values;
+        }
+        for (CandidateDriverEndpoint endpoint : endpoints.values()) {
+            if (endpoint != null) {
+                values.add(endpoint.toMap());
+            }
+        }
+        return values;
+    }
+
     private static List<Map<String, Object>> sinkEstimateMaps(
         List<DriverSplitSinkTimingEstimate> estimates
     ) {
@@ -556,6 +661,39 @@ public final class TimingEstimateModels {
         for (Map<String, Object> value : values) {
             if (value != null) {
                 copy.add(new LinkedHashMap<>(value));
+            }
+        }
+        return copy;
+    }
+
+    private static Map<String, CandidateDriverEndpoint> copyCandidateDrivers(
+        Map<String, CandidateDriverEndpoint> values
+    ) {
+        if (values == null || values.isEmpty()) {
+            return Map.of();
+        }
+        Map<String, CandidateDriverEndpoint> copy = new LinkedHashMap<>();
+        for (Map.Entry<String, CandidateDriverEndpoint> entry : values.entrySet()) {
+            String key = safeString(entry.getKey());
+            CandidateDriverEndpoint endpoint = entry.getValue();
+            if (!key.isEmpty() && endpoint != null) {
+                copy.put(key, endpoint);
+            }
+        }
+        return copy;
+    }
+
+    private static Map<String, List<String>> copyStringListMap(
+        Map<String, List<String>> values
+    ) {
+        if (values == null || values.isEmpty()) {
+            return Map.of();
+        }
+        Map<String, List<String>> copy = new LinkedHashMap<>();
+        for (Map.Entry<String, List<String>> entry : values.entrySet()) {
+            String key = safeString(entry.getKey());
+            if (!key.isEmpty()) {
+                copy.put(key, uniqueStrings(entry.getValue()));
             }
         }
         return copy;

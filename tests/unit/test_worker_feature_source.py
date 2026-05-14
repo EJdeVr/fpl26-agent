@@ -732,6 +732,44 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertNotIn("return shortConePlan", planner_source)
         self.assertNotIn("return lutPlan", planner_source)
 
+    def test_equivalent_driver_uses_pre_apply_timing_model_ranking(self) -> None:
+        cluster_source = java_source("edit", "ClusteredReplicationService.java")
+        model_source = java_source("edit", "TimingEstimateModels.java")
+        service_source = java_source("edit", "TimingEstimateService.java")
+        pruning_source = java_source("edit", "TimingEstimatePruning.java")
+        promotion_gate_source = (
+            REPO_ROOT
+            / "src"
+            / "fpl26_agent"
+            / "validation"
+            / "promotion_gate.py"
+        ).read_text(encoding="utf-8")
+
+        self.assertIn("CandidateDriverEndpoint", model_source)
+        self.assertIn("candidateDriversByGroupId", model_source)
+        self.assertIn("candidateOnlySinkPinsByGroupId", model_source)
+        self.assertIn('"equivalent_driver_status"', model_source)
+        self.assertIn("rw_timing_equivalent_driver_status", cluster_source)
+        self.assertIn("pre_apply_existing_alternative_driver_v1", cluster_source)
+        self.assertIn("new CandidateDriverEndpoint", cluster_source)
+        self.assertIn("new DriverSplitTimingRequest", cluster_source)
+        self.assertIn("timingEstimateService.estimateDriverSplit(design, request)", cluster_source)
+        self.assertIn("TimingEstimatePruning.addDecision(actionParams, components)", cluster_source)
+        self.assertIn("equivalentTimingThresholds", cluster_source)
+        self.assertIn("equivalentDriverEmissionBudget", cluster_source)
+        self.assertIn("actionParams.timingEstimateMaxCandidates", cluster_source)
+        self.assertIn("remainingEquivalentDriverCandidateBudget = Math.min", cluster_source)
+        self.assertIn("alternativeExistingSinkPins", cluster_source)
+        self.assertIn("candidateNetForAssignment", service_source)
+        self.assertIn("resolveReplicaDriverPin", service_source)
+        self.assertIn("equivalent_driver_candidate_only", service_source)
+        self.assertIn("equivalentDriverStatus", service_source)
+        self.assertIn("rw_timing_not_post_route_signoff", cluster_source)
+        self.assertIn("DESIGN_STATE_PRE_APPLY_PLANNING", cluster_source)
+        self.assertNotIn("sourceNet.getDesign()", cluster_source)
+        self.assertNotIn("rw_timing", promotion_gate_source)
+        self.assertIn("REASON_NO_MARGINAL_REPLICA_BENEFIT", pruning_source)
+
     def test_short_cone_diagnostics_surface_rejection_proof_and_thresholds(self) -> None:
         edit_source = java_source("edit", "ClusteredReplicationService.java")
         scoring_source = java_source(
