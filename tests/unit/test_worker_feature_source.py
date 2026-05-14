@@ -379,6 +379,12 @@ class WorkerFeatureSourceTests(unittest.TestCase):
             '"geometry_rank"',
             '"rw_timing_rank"',
             '"final_selected_rank"',
+            '"ff_local_ranker_policy"',
+            '"ff_local_effective_rank_score"',
+            '"ff_local_rank_score_source"',
+            '"ff_local_timing_estimate_complete"',
+            '"ff_local_timing_confidence"',
+            '"ff_local_rank_penalties"',
         ):
             self.assertIn(field, ff_scoring_source + ff_driver_source)
 
@@ -407,9 +413,15 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("timingEstimateUseForRanking", timing_rank_source)
         self.assertIn("!geometryRanked.get(0).timingEstimateUseForRanking()", timing_rank_source)
         self.assertIn("timingEstimateComplete", timing_rank_source)
-        self.assertIn("timingOrderingScoreOrFloor", timing_rank_source)
-        self.assertIn("List<FfReplicationPlanCandidate> complete", timing_rank_source)
-        self.assertIn("ranked.addAll(incomplete)", timing_rank_source)
+        self.assertIn("timingOrderingScoreOrFloor", ff_driver_source)
+        self.assertIn("ffLocalEffectiveTimingRankScore", timing_rank_source)
+        self.assertIn("recordFfLocalEffectiveTimingRankEvidence", timing_rank_source)
+        self.assertNotIn("List<FfReplicationPlanCandidate> complete", timing_rank_source)
+        self.assertNotIn("ranked.addAll(incomplete)", timing_rank_source)
+        self.assertLess(
+            timing_rank_source.index("ffLocalEffectiveTimingRankScore()"),
+            timing_rank_source.index("timingEstimateComplete()"),
+        )
         self.assertIn("-Double.MAX_VALUE", ff_driver_source)
         self.assertIn("geometryRank", timing_rank_source)
         self.assertIn("MODEL_STATUS_COMPLETE", ff_scoring_source)
@@ -420,6 +432,36 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertNotIn("timingEstimateUseForPruning", score_source)
         self.assertNotIn("rw_timing_", ranked_source)
         self.assertNotIn("timingEstimate", ranked_source)
+
+    def test_ff_local_timing_ranker_uses_value_before_completeness(self) -> None:
+        ff_driver_source = java_source("edit", "ff", "FfDriverFanoutReplication.java")
+        envelope_source = java_source("edit", "ReplicationCandidateEnvelope.java")
+        timing_rank_source = function_body(
+            ff_driver_source,
+            "public static List<FfReplicationPlanCandidate> timingRankedIfEnabled",
+        )
+        evidence_source = function_body(
+            ff_driver_source,
+            "private FfLocalRankEvidence ffLocalRankEvidence",
+        )
+
+        self.assertIn("effective_timing_value_before_completeness_v1", ff_driver_source)
+        self.assertIn("ffLocalEffectiveTimingRankScore", timing_rank_source)
+        self.assertIn("plannerCompare", timing_rank_source)
+        self.assertIn("completenessCompare", timing_rank_source)
+        self.assertLess(
+            timing_rank_source.index("ffLocalEffectiveTimingRankScore()"),
+            timing_rank_source.index("completenessCompare"),
+        )
+        self.assertNotIn("List<FfReplicationPlanCandidate> complete", timing_rank_source)
+        self.assertNotIn("ranked.addAll(incomplete)", timing_rank_source)
+        self.assertIn("score.score - fallbackPenalty", evidence_source)
+        self.assertIn('"planner_score_incomplete_timing_fallback"', evidence_source)
+        self.assertIn('"rw_timing_candidate_ordering_score"', evidence_source)
+        self.assertIn('"rw_timing_partial_candidate_ordering_score"', evidence_source)
+        self.assertIn("ff_local_effective_rank_score", envelope_source)
+        self.assertIn("ff_local_rank_score_source", envelope_source)
+        self.assertIn("ff_local_timing_confidence", envelope_source)
 
     def test_lut_timing_estimate_evidence_can_rank_bounded_candidates(self) -> None:
         edit_source = java_worker_sources()

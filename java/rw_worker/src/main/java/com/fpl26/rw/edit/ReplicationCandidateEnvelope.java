@@ -304,6 +304,41 @@ public final class ReplicationCandidateEnvelope {
             tacticScoreComponents.getOrDefault("rw_timing_rank_penalty_score", 0.0)
         );
         evidence.put(
+            "ff_local_ranker_policy",
+            tacticScoreComponents.getOrDefault("ff_local_ranker_policy", "")
+        );
+        evidence.put(
+            "ff_local_effective_rank_score",
+            tacticScoreComponents.get("ff_local_effective_rank_score")
+        );
+        evidence.put(
+            "ff_local_rank_score_source",
+            tacticScoreComponents.getOrDefault("ff_local_rank_score_source", "")
+        );
+        evidence.put(
+            "ff_local_incomplete_timing_fallback_used",
+            tacticScoreComponents.getOrDefault("ff_local_incomplete_timing_fallback_used", false)
+        );
+        evidence.put(
+            "ff_local_timing_estimate_complete",
+            tacticScoreComponents.getOrDefault("ff_local_timing_estimate_complete", false)
+        );
+        evidence.put(
+            "ff_local_timing_output_estimate_complete",
+            tacticScoreComponents.getOrDefault(
+                "ff_local_timing_output_estimate_complete",
+                false
+            )
+        );
+        evidence.put(
+            "ff_local_timing_confidence",
+            tacticScoreComponents.getOrDefault("ff_local_timing_confidence", "")
+        );
+        evidence.put(
+            "ff_local_rank_penalties",
+            tacticScoreComponents.getOrDefault("ff_local_rank_penalties", Map.of())
+        );
+        evidence.put(
             "placement_quality_score",
             tacticScoreComponents.getOrDefault(
                 "placement_quality_score",

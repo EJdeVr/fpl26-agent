@@ -55,6 +55,7 @@ public final class FfDriverFanoutReplication {
     private static final String SHORT_CONE_REPLICATION = "short_cone_replication_v1";
     private static final int DEFAULT_FF_GREEN_FANOUT_THRESHOLD = 4;
     private static final int DEFAULT_FF_MODEL_ELIGIBLE_MIN_FANOUT = 2;
+    private static final double DEFAULT_FF_LOCAL_INCOMPLETE_TIMING_FALLBACK_PENALTY = 0.10;
 
     private FfDriverFanoutReplication() {
     }
@@ -1250,32 +1251,39 @@ public final class FfDriverFanoutReplication {
                 }
                 prefixSize++;
             }
-            if (prefixSize <= 1) {
+            if (prefixSize <= 0) {
                 return new ArrayList<>(geometryRanked);
             }
             List<FfReplicationPlanCandidate> prefix =
                 new ArrayList<>(geometryRanked.subList(0, prefixSize));
-            List<FfReplicationPlanCandidate> complete = new ArrayList<>();
-            List<FfReplicationPlanCandidate> incomplete = new ArrayList<>();
             for (FfReplicationPlanCandidate candidate : prefix) {
-                if (candidate.timingEstimateComplete()) {
-                    complete.add(candidate);
-                } else {
-                    incomplete.add(candidate);
-                }
+                candidate.recordFfLocalEffectiveTimingRankEvidence();
             }
-            complete.sort((left, right) -> {
+            if (prefixSize <= 1) {
+                return new ArrayList<>(geometryRanked);
+            }
+            prefix.sort((left, right) -> {
                 int scoreCompare = Double.compare(
-                    right.timingOrderingScoreOrFloor(),
-                    left.timingOrderingScoreOrFloor()
+                    right.ffLocalEffectiveTimingRankScore(),
+                    left.ffLocalEffectiveTimingRankScore()
                 );
                 if (scoreCompare != 0) {
                     return scoreCompare;
                 }
+                int plannerCompare = Double.compare(right.score.score, left.score.score);
+                if (plannerCompare != 0) {
+                    return plannerCompare;
+                }
+                int completenessCompare = Boolean.compare(
+                    right.timingEstimateComplete(),
+                    left.timingEstimateComplete()
+                );
+                if (completenessCompare != 0) {
+                    return completenessCompare;
+                }
                 return Integer.compare(left.geometryRank(), right.geometryRank());
             });
-            List<FfReplicationPlanCandidate> ranked = new ArrayList<>(complete);
-            ranked.addAll(incomplete);
+            List<FfReplicationPlanCandidate> ranked = new ArrayList<>(prefix);
             ranked.addAll(geometryRanked.subList(prefixSize, geometryRanked.size()));
             return ranked;
         }
@@ -1314,6 +1322,7 @@ public final class FfDriverFanoutReplication {
                 timingEstimateService,
                 timingCandidateRank
             );
+            recordFfLocalEffectiveTimingRankEvidence();
         }
 
         private void addTimingEstimateSkipped(int timingCandidateRank, String reason) {
@@ -1323,6 +1332,7 @@ public final class FfDriverFanoutReplication {
                 timingCandidateRank,
                 reason
             );
+            recordFfLocalEffectiveTimingRankEvidence();
         }
 
         private void setGeometryRank(int rank) {
@@ -1355,6 +1365,18 @@ public final class FfDriverFanoutReplication {
             ));
         }
 
+        private boolean outputTimingEstimateComplete() {
+            return "complete".equals(String.valueOf(
+                score.components.getOrDefault("rw_timing_output_model_status", "")
+            ));
+        }
+
+        private boolean timingEstimateUnavailable() {
+            return "unavailable".equals(String.valueOf(
+                score.components.getOrDefault("rw_timing_model_status", "")
+            ));
+        }
+
         private String timingModelStatusReason() {
             Object estimate = score.components.get("rw_timing_estimate");
             if (estimate instanceof Map<?, ?> map) {
@@ -1367,6 +1389,105 @@ public final class FfDriverFanoutReplication {
         private double timingOrderingScoreOrFloor() {
             Object value = score.components.get("rw_timing_candidate_ordering_score");
             return value instanceof Number number ? number.doubleValue() : -Double.MAX_VALUE;
+        }
+
+        private boolean hasUsefulTimingOrderingScore() {
+            double timingScore = timingOrderingScoreOrFloor();
+            return Double.isFinite(timingScore) && timingScore != -Double.MAX_VALUE;
+        }
+
+        private double ffLocalEffectiveTimingRankScore() {
+            Object value = score.components.get("ff_local_effective_rank_score");
+            if (value instanceof Number number) {
+                return number.doubleValue();
+            }
+            return ffLocalRankEvidence().effectiveRankScore;
+        }
+
+        private void recordFfLocalEffectiveTimingRankEvidence() {
+            FfLocalRankEvidence evidence = ffLocalRankEvidence();
+            score.components.put(
+                "ff_local_ranker_policy",
+                "effective_timing_value_before_completeness_v1"
+            );
+            score.components.put(
+                "ff_local_effective_rank_score",
+                evidence.effectiveRankScore
+            );
+            score.components.put("ff_local_rank_score_source", evidence.scoreSource);
+            score.components.put(
+                "ff_local_incomplete_timing_fallback_used",
+                evidence.incompleteTimingFallbackUsed
+            );
+            score.components.put(
+                "ff_local_timing_estimate_complete",
+                timingEstimateComplete()
+            );
+            score.components.put(
+                "ff_local_timing_output_estimate_complete",
+                outputTimingEstimateComplete()
+            );
+            score.components.put(
+                "ff_local_timing_confidence",
+                score.components.getOrDefault("rw_timing_confidence", "")
+            );
+            score.components.put("ff_local_rank_penalties", evidence.penalties);
+        }
+
+        private FfLocalRankEvidence ffLocalRankEvidence() {
+            boolean complete = timingEstimateComplete();
+            boolean outputComplete = outputTimingEstimateComplete();
+            boolean usefulTimingScore = hasUsefulTimingOrderingScore();
+            double fallbackPenalty = ffLocalIncompleteTimingFallbackPenalty();
+            double baseScore;
+            String scoreSource;
+            boolean fallbackUsed = false;
+            if (usefulTimingScore && (complete || outputComplete)) {
+                baseScore = timingOrderingScoreOrFloor();
+                scoreSource = outputComplete && !complete
+                    ? "rw_timing_output_model_score"
+                    : "rw_timing_candidate_ordering_score";
+            } else if (usefulTimingScore && !timingEstimateUnavailable()) {
+                baseScore = timingOrderingScoreOrFloor();
+                scoreSource = "rw_timing_partial_candidate_ordering_score";
+            } else {
+                baseScore = score.score - fallbackPenalty;
+                scoreSource = "planner_score_incomplete_timing_fallback";
+                fallbackUsed = true;
+            }
+            Map<String, Object> penalties = new LinkedHashMap<>();
+            penalties.put(
+                "incomplete_timing_fallback_penalty",
+                fallbackUsed ? fallbackPenalty : 0.0
+            );
+            penalties.put("planner_score", score.score);
+            penalties.put("timing_estimate_complete_tiebreak", complete);
+            penalties.put(
+                "timing_estimate_confidence",
+                score.components.getOrDefault("rw_timing_confidence", "")
+            );
+            return new FfLocalRankEvidence(
+                roundedRankMetric(baseScore),
+                scoreSource,
+                fallbackUsed,
+                penalties
+            );
+        }
+
+        private double ffLocalIncompleteTimingFallbackPenalty() {
+            double penalty = actionParams == null
+                ? DEFAULT_FF_LOCAL_INCOMPLETE_TIMING_FALLBACK_PENALTY
+                : actionParams.crossTacticIncompleteTimingFallbackPenalty;
+            return Double.isFinite(penalty) && penalty >= 0.0
+                ? penalty
+                : DEFAULT_FF_LOCAL_INCOMPLETE_TIMING_FALLBACK_PENALTY;
+        }
+
+        private static double roundedRankMetric(double value) {
+            if (!Double.isFinite(value)) {
+                return value;
+            }
+            return Math.round(value * 1000000.0) / 1000000.0;
         }
 
         private boolean timingPruned() {
@@ -1432,6 +1553,18 @@ public final class FfDriverFanoutReplication {
             metadata.put("geometry_rank", score.components.get("geometry_rank"));
             metadata.put("rw_timing_rank", score.components.get("rw_timing_rank"));
             metadata.put("final_selected_rank", candidateRank);
+            metadata.put(
+                "ff_local_effective_rank_score",
+                score.components.get("ff_local_effective_rank_score")
+            );
+            metadata.put(
+                "ff_local_rank_score_source",
+                score.components.getOrDefault("ff_local_rank_score_source", "")
+            );
+            metadata.put(
+                "ff_local_timing_confidence",
+                score.components.getOrDefault("ff_local_timing_confidence", "")
+            );
             metadata.put("candidate_object_pool_count", candidateObjectPoolCount);
             metadata.put("planner_score_components", score.components);
             metadata.put("ff_search_summary", ffSearchSummary);
@@ -1460,6 +1593,25 @@ public final class FfDriverFanoutReplication {
                 reasonTags,
                 metadata
             );
+        }
+
+        private static final class FfLocalRankEvidence {
+            private final double effectiveRankScore;
+            private final String scoreSource;
+            private final boolean incompleteTimingFallbackUsed;
+            private final Map<String, Object> penalties;
+
+            private FfLocalRankEvidence(
+                double effectiveRankScore,
+                String scoreSource,
+                boolean incompleteTimingFallbackUsed,
+                Map<String, Object> penalties
+            ) {
+                this.effectiveRankScore = effectiveRankScore;
+                this.scoreSource = scoreSource == null ? "" : scoreSource;
+                this.incompleteTimingFallbackUsed = incompleteTimingFallbackUsed;
+                this.penalties = penalties == null ? Map.of() : new LinkedHashMap<>(penalties);
+            }
         }
     }
 
