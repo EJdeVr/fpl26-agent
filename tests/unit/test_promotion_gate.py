@@ -352,6 +352,66 @@ class PromotionGateTests(unittest.TestCase):
         )
         self.assertIsNone(gate_result.equivalence_result)
 
+    def test_no_gain_uses_equivalent_driver_certificate_diagnosis(self) -> None:
+        scratch = self.manager.create_scratch(36)
+        certificate = WORK / "equivalent_driver_rewire_certificate.json"
+        certificate.write_text(
+            json.dumps(
+                {
+                    "replication_type": "equivalent_driver_rewire_v1",
+                    "worker_evidence": {
+                        "proof_stages": {
+                            "pre_apply_admission": {
+                                "replication_type": "equivalent_driver_rewire_v1",
+                            }
+                        }
+                    },
+                    "variant_proof": {
+                        "equivalent_driver_rewire": {
+                            "structural_equivalence_proof": {
+                                "method": "same_lut_init_and_inputs_v1",
+                                "digest": "equivalent-driver-structural-sha256:abc",
+                            },
+                            "no_state_divergence_proof": {
+                                "stateful_elements_proven_absent": True,
+                            },
+                            "actual_sink_reassignment": {
+                                "top/source/O": ["top/original/A"],
+                                "top/alt/O": ["top/moved/B"],
+                            },
+                            "alternative_net_before_after": {
+                                "preserved_existing_sinks": True,
+                            },
+                            "topology_score_components": {
+                                "critical_sink_moved_to_alternative": True,
+                                "source_fanout_reduction": 0.05,
+                                "source_route_span_reduction": 0.0,
+                                "alternative_net_fanout_growth_penalty": 0.50,
+                            },
+                        }
+                    },
+                }
+            ),
+            encoding="utf-8",
+        )
+        session = FakePromotionSession(
+            fast_gate=_fast_gate(),
+            contest_after=_metrics(wns=-0.30, fmax=232.558140),
+        )
+
+        gate_result = run_promotion_gate(
+            request=self._request(scratch.path, certificate_path=certificate),
+            vivado_session=session,
+            checkpoint_manager=self.manager,
+            rw_worker=FakeRwWorker(),
+        )
+
+        self.assertEqual(
+            gate_result.candidate_result.rejection_reason,
+            "equivalent_driver_alternative_fanout_growth_dominates_source_relief",
+        )
+        self.assertIsNone(gate_result.equivalence_result)
+
     def test_logical_hash_mismatch_blocks_promotion_even_with_gain(self) -> None:
         scratch = self.manager.create_scratch(3)
         scratch.path.write_text("candidate", encoding="utf-8")

@@ -528,6 +528,7 @@ def _diagnose_no_gain_rejection_reason(
         "ff_driver_fanout_replication_v1",
         "lut_cell_replication_v1",
         "short_cone_replication_v1",
+        "equivalent_driver_rewire_v1",
     }:
         return default_reason
     worker_evidence = certificate.get("worker_evidence")
@@ -549,6 +550,11 @@ def _diagnose_no_gain_rejection_reason(
             pre_apply=pre_apply,
             post_apply=proof_stages.get("post_apply_topology"),
             physical_repair=proof_stages.get("physical_repair"),
+        )
+    if replication_type == "equivalent_driver_rewire_v1":
+        return _diagnose_equivalent_driver_no_gain_rejection_reason(
+            certificate=certificate,
+            pre_apply=pre_apply,
         )
     source_class = str(pre_apply.get("ff_source_classification") or "")
     if source_class and source_class != "data_ff_driver":
@@ -573,6 +579,76 @@ def _diagnose_no_gain_rejection_reason(
     if _large_fanout_boundary_cost_dominates(pre_apply):
         return "large_fanout_boundary_cost_dominates_q_savings"
     return "clean_topology_no_fmax_gain"
+
+
+def _diagnose_equivalent_driver_no_gain_rejection_reason(
+    *,
+    certificate: Mapping[str, Any],
+    pre_apply: Mapping[str, Any],
+) -> str:
+    variant_proof = certificate.get("variant_proof")
+    if not isinstance(variant_proof, Mapping):
+        return "equivalent_driver_certificate_evidence_incomplete_no_fmax_gain"
+    proof = variant_proof.get("equivalent_driver_rewire")
+    if not isinstance(proof, Mapping):
+        return "equivalent_driver_certificate_evidence_incomplete_no_fmax_gain"
+
+    structural = proof.get("structural_equivalence_proof")
+    no_state = proof.get("no_state_divergence_proof")
+    if not isinstance(structural, Mapping) or not str(structural.get("digest") or ""):
+        return "equivalent_driver_structural_proof_incomplete_after_apply"
+    if (
+        isinstance(no_state, Mapping)
+        and no_state.get("stateful_elements_proven_absent") is not True
+    ):
+        return "equivalent_driver_structural_proof_incomplete_after_apply"
+
+    actual_reassignment = proof.get("actual_sink_reassignment")
+    if not isinstance(actual_reassignment, Mapping) or not any(
+        _string_list(value) for value in actual_reassignment.values()
+    ):
+        return "equivalent_driver_actual_reassignment_missing_no_fmax_gain"
+
+    alternative_net = proof.get("alternative_net_before_after")
+    if (
+        isinstance(alternative_net, Mapping)
+        and alternative_net.get("preserved_existing_sinks") is False
+    ):
+        return "equivalent_driver_alternative_existing_sinks_not_preserved"
+
+    topology = proof.get("topology_score_components")
+    if not isinstance(topology, Mapping):
+        topology = {}
+
+    critical_moved = _bool_evidence(
+        topology,
+        "critical_sink_moved_to_alternative",
+    ) or _bool_evidence(
+        pre_apply,
+        "critical_sink_moved_to_alternative",
+    )
+    source_fanout_reduction = max(
+        _numeric_evidence(topology, "source_fanout_reduction"),
+        _numeric_evidence(pre_apply, "source_fanout_reduction"),
+    )
+    source_route_span_reduction = max(
+        _numeric_evidence(topology, "source_route_span_reduction"),
+        _numeric_evidence(pre_apply, "source_route_span_reduction"),
+    )
+    alternative_fanout_growth_penalty = max(
+        _numeric_evidence(topology, "alternative_net_fanout_growth_penalty"),
+        _numeric_evidence(pre_apply, "alternative_net_fanout_growth_penalty"),
+    )
+    if alternative_fanout_growth_penalty >= max(
+        0.25,
+        source_fanout_reduction + max(0.0, source_route_span_reduction),
+    ):
+        return "equivalent_driver_alternative_fanout_growth_dominates_source_relief"
+    if not critical_moved and source_route_span_reduction <= 0.0:
+        return "equivalent_driver_critical_sink_not_moved"
+    if source_fanout_reduction > 0.0 or source_route_span_reduction > 0.0:
+        return "equivalent_driver_source_relief_no_fmax_gain"
+    return "clean_equivalent_driver_topology_no_fmax_gain"
 
 
 def _diagnose_lut_no_gain_rejection_reason(
@@ -831,6 +907,15 @@ def _numeric_evidence(mapping: Mapping[str, Any], key: str) -> float:
         except ValueError:
             return 0.0
     return 0.0
+
+
+def _bool_evidence(mapping: Mapping[str, Any], key: str) -> bool:
+    value = mapping.get(key)
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        return value.lower() == "true"
+    return False
 
 
 def _string_list(value: object) -> list[str]:

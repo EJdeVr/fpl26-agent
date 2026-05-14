@@ -2711,6 +2711,7 @@ public final class ClusteredReplicationService {
         components.put("equivalent_driver_changed_cell_count", 0);
         components.put("equivalent_driver_changed_net_count", 2);
         components.put("equivalent_driver_max_moved_group_sink_count", partition.maxReplicaGroupSize());
+        putEquivalentDriverNoGainDiagnosis(components);
         String tieBreaker = sourceCellName + "|" + sourceNetName + "|" + partition.partitionKey();
         return new ReplicationCandidateEnvelope(
             EQUIVALENT_DRIVER_REWIRE,
@@ -3003,6 +3004,7 @@ public final class ClusteredReplicationService {
         );
         components.put("rw_timing_unresolved_count", unresolvedCount);
         TimingEstimatePruning.addDecision(actionParams, components);
+        putEquivalentDriverNoGainDiagnosis(components);
     }
 
     private static void addEquivalentDriverTimingEstimateUnavailable(
@@ -3062,6 +3064,70 @@ public final class ClusteredReplicationService {
         components.put("rw_timing_rank_penalty_score", 0.0);
         components.put("rw_timing_rank_penalty_applied", false);
         components.put("rw_timing_rank_penalty_message", "");
+        putEquivalentDriverNoGainDiagnosis(components);
+    }
+
+    private static void putEquivalentDriverNoGainDiagnosis(
+        Map<String, Object> components
+    ) {
+        if (components == null) {
+            return;
+        }
+        Map<String, Object> diagnosis = new LinkedHashMap<>();
+        diagnosis.put("diagnosis_schema", "equivalent_driver_no_gain_diagnosis_v1");
+        diagnosis.put("diagnosis_scope", "pre_vivado_candidate_expectation");
+        diagnosis.put("source_fanout_relief", components.getOrDefault("source_fanout_reduction", 0.0));
+        diagnosis.put(
+            "source_route_span_reduction",
+            components.getOrDefault("source_route_span_reduction", 0.0)
+        );
+        diagnosis.put(
+            "alternative_driver_distance_benefit",
+            components.getOrDefault("alternative_driver_distance_benefit", 0.0)
+        );
+        diagnosis.put(
+            "alternative_net_fanout_before",
+            components.getOrDefault("alternative_net_fanout_before", 0)
+        );
+        diagnosis.put(
+            "alternative_net_fanout_growth_count",
+            components.getOrDefault("alternative_net_fanout_growth_count", 0)
+        );
+        diagnosis.put(
+            "alternative_net_fanout_growth_penalty",
+            components.getOrDefault("alternative_net_fanout_growth_penalty", 0.0)
+        );
+        diagnosis.put(
+            "critical_sink_moved_to_alternative",
+            components.getOrDefault("critical_sink_moved_to_alternative", false)
+        );
+        diagnosis.put(
+            "rw_timing_model_status",
+            components.getOrDefault("rw_timing_model_status", "")
+        );
+        diagnosis.put(
+            "rw_timing_output_model_status",
+            components.getOrDefault("rw_timing_output_model_status", "")
+        );
+        diagnosis.put(
+            "rw_timing_expected_effective_benefit_ps",
+            components.get("rw_timing_effective_benefit_ps")
+        );
+        diagnosis.put(
+            "rw_timing_candidate_ordering_score",
+            components.get("rw_timing_candidate_ordering_score")
+        );
+        diagnosis.put(
+            "rw_timing_rank_penalty_reason",
+            components.getOrDefault("rw_timing_rank_penalty_reason", "")
+        );
+        diagnosis.put("rw_timing_not_post_route_signoff", true);
+        diagnosis.put("vivado_fmax_result", "pending_promotion_gate");
+        diagnosis.put(
+            "final_truth",
+            "vivado_promotion_gate_contest_fmax_route_hold_pulse_equivalence"
+        );
+        components.put("equivalent_driver_no_gain_diagnosis", diagnosis);
     }
 
     private static Map<String, Object> equivalentTimingThresholds(

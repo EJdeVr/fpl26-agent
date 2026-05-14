@@ -693,6 +693,11 @@ public final class EquivalentDriverRewire {
                     || value instanceof Boolean
             ) {
                 components.put(entry.getKey(), value);
+            } else if (
+                "equivalent_driver_no_gain_diagnosis".equals(entry.getKey())
+                    && value instanceof Map<?, ?>
+            ) {
+                components.put(entry.getKey(), value);
             }
         }
         return components;

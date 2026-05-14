@@ -12,6 +12,7 @@ public final class ReplicationCandidateEnvelope {
     private static final double DEFAULT_MODEL_ELIGIBLE_RANK_PENALTY = 0.05;
     private static final double DEFAULT_CHANGED_CELL_RANK_PENALTY = 0.002;
     private static final double DEFAULT_CHANGED_NET_RANK_PENALTY = 0.001;
+    private static final int CROSS_TACTIC_RANKED_SUMMARY_LIMIT = 8;
 
     @FunctionalInterface
     public interface PlanJsonFactory {
@@ -207,6 +208,38 @@ public final class ReplicationCandidateEnvelope {
             "cross_tactic_rank_penalties",
             tacticScoreComponents.getOrDefault("cross_tactic_rank_penalties", Map.of())
         );
+        evidence.put(
+            "soft_scoring_flags",
+            tacticScoreComponents.getOrDefault("soft_scoring_flags", List.of())
+        );
+        evidence.put(
+            "hard_rejection_reason",
+            tacticScoreComponents.getOrDefault("hard_rejection_reason", "")
+        );
+        evidence.put(
+            "model_eligible_reason",
+            tacticScoreComponents.getOrDefault("model_eligible_reason", "")
+        );
+        evidence.put(
+            "rw_timing_output_model_status",
+            tacticScoreComponents.getOrDefault("rw_timing_output_model_status", "")
+        );
+        evidence.put(
+            "rw_timing_boundary_model_status",
+            tacticScoreComponents.getOrDefault("rw_timing_boundary_model_status", "")
+        );
+        evidence.put(
+            "rw_timing_baseline_status",
+            tacticScoreComponents.getOrDefault("rw_timing_baseline_status", "")
+        );
+        evidence.put(
+            "rw_timing_rank_penalty_reason",
+            tacticScoreComponents.getOrDefault("rw_timing_rank_penalty_reason", "")
+        );
+        evidence.put(
+            "rw_timing_rank_penalty_score",
+            tacticScoreComponents.getOrDefault("rw_timing_rank_penalty_score", 0.0)
+        );
         return evidence;
     }
 
@@ -260,9 +293,22 @@ public final class ReplicationCandidateEnvelope {
     ) {
         allocateGlobalTimingEstimates(envelopes);
         List<ReplicationCandidateEnvelope> ranked = ranked(envelopes);
+        Map<String, Object> crossTacticCounters = crossTacticSummaryCounters(
+            envelopes,
+            ranked
+        );
         int rank = 0;
         for (ReplicationCandidateEnvelope envelope : ranked) {
             rank++;
+            envelope.attachCrossTacticSelectionDiagnostics(
+                rankedCandidateSummary(
+                    ranked,
+                    CROSS_TACTIC_RANKED_SUMMARY_LIMIT,
+                    rank
+                ),
+                crossTacticCounters,
+                rank
+            );
             String planJson = envelope.buildPlanJson(rank, ranked.size());
             String scopeDigest = optionalStringField(planJson, "scope_digest");
             if (suppressedScopes != null && suppressedScopes.contains(scopeDigest)) {
@@ -274,6 +320,160 @@ public final class ReplicationCandidateEnvelope {
             return planJson;
         }
         return "";
+    }
+
+    private void attachCrossTacticSelectionDiagnostics(
+        List<Map<String, Object>> rankedSummary,
+        Map<String, Object> counters,
+        int finalSelectedRank
+    ) {
+        tacticScoreComponents.put(
+            "cross_tactic_ranked_candidate_summary",
+            rankedSummary == null ? List.of() : rankedSummary
+        );
+        tacticScoreComponents.put(
+            "cross_tactic_ranked_candidate_summary_limit",
+            CROSS_TACTIC_RANKED_SUMMARY_LIMIT
+        );
+        tacticScoreComponents.put("cross_tactic_selected_candidate_rank", finalSelectedRank);
+        tacticScoreComponents.put(
+            "cross_tactic_summary_counters",
+            counters == null ? Map.of() : counters
+        );
+        tacticScoreComponents.put(
+            "cross_tactic_selected_candidate_evidence",
+            toEvidenceMap()
+        );
+    }
+
+    private static List<Map<String, Object>> rankedCandidateSummary(
+        List<ReplicationCandidateEnvelope> ranked,
+        int maxItems,
+        int finalSelectedRank
+    ) {
+        List<Map<String, Object>> summary = new ArrayList<>();
+        if (ranked == null || ranked.isEmpty() || maxItems <= 0) {
+            return summary;
+        }
+        int limit = Math.min(maxItems, ranked.size());
+        for (int index = 0; index < limit; index++) {
+            summary.add(rankedCandidateSummaryItem(ranked.get(index), index + 1, finalSelectedRank));
+        }
+        if (finalSelectedRank > limit && finalSelectedRank <= ranked.size()) {
+            Map<String, Object> selected = rankedCandidateSummaryItem(
+                ranked.get(finalSelectedRank - 1),
+                finalSelectedRank,
+                finalSelectedRank
+            );
+            selected.put("outside_top_summary", true);
+            summary.add(selected);
+        }
+        return summary;
+    }
+
+    private static Map<String, Object> rankedCandidateSummaryItem(
+        ReplicationCandidateEnvelope envelope,
+        int rank,
+        int finalSelectedRank
+    ) {
+        Map<String, Object> item = envelope == null
+            ? new LinkedHashMap<>()
+            : envelope.toEvidenceMap();
+        item.put("rank", rank);
+        item.put("selected", rank == finalSelectedRank);
+        item.put(
+            "candidate_summary_schema",
+            "bounded_cross_tactic_ranked_candidate_summary_v1"
+        );
+        return item;
+    }
+
+    private static Map<String, Object> crossTacticSummaryCounters(
+        Collection<ReplicationCandidateEnvelope> envelopes,
+        List<ReplicationCandidateEnvelope> ranked
+    ) {
+        Map<String, Object> counters = new LinkedHashMap<>();
+        Map<String, Integer> generatedByTactic = new LinkedHashMap<>();
+        Map<String, Integer> hardRejectByTactic = new LinkedHashMap<>();
+        Map<String, Integer> modelEligibleByTactic = new LinkedHashMap<>();
+        Map<String, Integer> vivadoEligibleByTactic = new LinkedHashMap<>();
+        Map<String, Integer> timingEstimatedByTactic = new LinkedHashMap<>();
+        Map<String, Integer> timingPrunedByTactic = new LinkedHashMap<>();
+        Map<String, Integer> selectableByTactic = new LinkedHashMap<>();
+        int totalGenerated = 0;
+        int totalHardReject = 0;
+        int totalModelEligible = 0;
+        int totalVivadoEligible = 0;
+        int totalTimingEstimated = 0;
+        int totalTimingPruned = 0;
+        if (envelopes != null) {
+            for (ReplicationCandidateEnvelope envelope : envelopes) {
+                if (envelope == null) {
+                    continue;
+                }
+                totalGenerated++;
+                String tactic = envelope.replicationType;
+                increment(generatedByTactic, tactic);
+                if (ReplicationModels.PlannerAdmissionTier.HARD_REJECT.name().equals(envelope.admissionTier)) {
+                    totalHardReject++;
+                    increment(hardRejectByTactic, tactic);
+                }
+                if (ReplicationModels.PlannerAdmissionTier.MODEL_ELIGIBLE.name().equals(envelope.admissionTier)) {
+                    totalModelEligible++;
+                    increment(modelEligibleByTactic, tactic);
+                }
+                if (ReplicationModels.PlannerAdmissionTier.VIVADO_ELIGIBLE.name().equals(envelope.admissionTier)) {
+                    totalVivadoEligible++;
+                    increment(vivadoEligibleByTactic, tactic);
+                }
+                if (envelope.timingEstimateRequested()) {
+                    totalTimingEstimated++;
+                    increment(timingEstimatedByTactic, tactic);
+                }
+                if (envelope.timingPruned) {
+                    totalTimingPruned++;
+                    increment(timingPrunedByTactic, tactic);
+                }
+            }
+        }
+        if (ranked != null) {
+            for (ReplicationCandidateEnvelope envelope : ranked) {
+                if (envelope != null) {
+                    increment(selectableByTactic, envelope.replicationType);
+                }
+            }
+        }
+        counters.put("summary_schema", "bounded_cross_tactic_candidate_counters_v1");
+        counters.put("generated_per_tactic", generatedByTactic);
+        counters.put("hard_rejects_per_tactic", hardRejectByTactic);
+        counters.put(
+            "hard_rejects_per_tactic_scope",
+            "candidate_envelopes_only_pre_generation_rejects_remain_in_tactic_search_summaries"
+        );
+        counters.put("model_eligible_per_tactic", modelEligibleByTactic);
+        counters.put("vivado_eligible_per_tactic", vivadoEligibleByTactic);
+        counters.put("timing_estimated_per_tactic", timingEstimatedByTactic);
+        counters.put("timing_pruned_per_tactic", timingPrunedByTactic);
+        counters.put("selectable_per_tactic", selectableByTactic);
+        counters.put("total_generated_candidates", totalGenerated);
+        counters.put("total_hard_reject_candidates", totalHardReject);
+        counters.put("total_model_eligible_candidates", totalModelEligible);
+        counters.put("total_vivado_eligible_candidates", totalVivadoEligible);
+        counters.put("total_timing_estimated_candidates", totalTimingEstimated);
+        counters.put("total_timing_pruned_candidates", totalTimingPruned);
+        counters.put("total_selectable_candidates", ranked == null ? 0 : ranked.size());
+        counters.put("vivado_attempt_policy", "first_non_suppressed_ranked_candidate_only");
+        counters.put("planned_vivado_attempts_from_ranker", ranked == null || ranked.isEmpty() ? 0 : 1);
+        counters.put("ranked_summary_limit", CROSS_TACTIC_RANKED_SUMMARY_LIMIT);
+        return counters;
+    }
+
+    private static void increment(Map<String, Integer> counts, String key) {
+        if (counts == null) {
+            return;
+        }
+        String safeKey = key == null || key.isEmpty() ? "unknown" : key;
+        counts.put(safeKey, counts.getOrDefault(safeKey, 0) + 1);
     }
 
     private boolean isSelectable() {
