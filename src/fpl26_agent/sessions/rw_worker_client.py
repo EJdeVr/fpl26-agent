@@ -68,6 +68,7 @@ _CLUSTERED_REPLICATION_ACTION_PARAM_FIELDS = (
     "cross_tactic_model_eligible_rank_penalty",
     "cross_tactic_changed_cell_rank_penalty",
     "cross_tactic_changed_net_rank_penalty",
+    "equivalent_driver_post_rewire_sandbox_enabled",
 )
 _CLUSTERED_REPLICATION_INT_PARAM_FIELDS = (
     "max_candidate_objects",
@@ -97,6 +98,7 @@ _CLUSTERED_REPLICATION_BOOL_PARAM_FIELDS = (
     "load_relief_path_impact_enabled",
     "load_relief_requires_timing_model",
     "short_cone_model_positive_cap_bump_enabled",
+    "equivalent_driver_post_rewire_sandbox_enabled",
 )
 _CLUSTERED_REPLICATION_NUMBER_PARAM_FIELDS = (
     "timing_estimate_strong_unfavorable_margin_ps",

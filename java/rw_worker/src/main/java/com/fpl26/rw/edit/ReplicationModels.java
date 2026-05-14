@@ -92,6 +92,7 @@ public final class ReplicationModels {
         public final double crossTacticModelEligibleRankPenalty;
         public final double crossTacticChangedCellRankPenalty;
         public final double crossTacticChangedNetRankPenalty;
+        public final boolean equivalentDriverPostRewireSandboxEnabled;
 
         private ReplicationActionParams(
             List<String> allowedReplicationTypes,
@@ -136,7 +137,8 @@ public final class ReplicationModels {
             double crossTacticIncompleteTimingFallbackPenalty,
             double crossTacticModelEligibleRankPenalty,
             double crossTacticChangedCellRankPenalty,
-            double crossTacticChangedNetRankPenalty
+            double crossTacticChangedNetRankPenalty,
+            boolean equivalentDriverPostRewireSandboxEnabled
         ) {
             this.allowedReplicationTypes = allowedReplicationTypes;
             this.maxCandidateObjects = maxCandidateObjects;
@@ -186,6 +188,8 @@ public final class ReplicationModels {
             this.crossTacticModelEligibleRankPenalty = crossTacticModelEligibleRankPenalty;
             this.crossTacticChangedCellRankPenalty = crossTacticChangedCellRankPenalty;
             this.crossTacticChangedNetRankPenalty = crossTacticChangedNetRankPenalty;
+            this.equivalentDriverPostRewireSandboxEnabled =
+                equivalentDriverPostRewireSandboxEnabled;
         }
 
         public static ReplicationActionParams fromJson(String json) {
@@ -247,7 +251,11 @@ public final class ReplicationModels {
                 ),
                 JsonSupport.requiredDoubleField(json, "cross_tactic_model_eligible_rank_penalty"),
                 JsonSupport.requiredDoubleField(json, "cross_tactic_changed_cell_rank_penalty"),
-                JsonSupport.requiredDoubleField(json, "cross_tactic_changed_net_rank_penalty")
+                JsonSupport.requiredDoubleField(json, "cross_tactic_changed_net_rank_penalty"),
+                JsonSupport.requiredBooleanField(
+                    json,
+                    "equivalent_driver_post_rewire_sandbox_enabled"
+                )
             );
         }
 
@@ -334,6 +342,10 @@ public final class ReplicationModels {
             values.put(
                 "cross_tactic_changed_net_rank_penalty",
                 crossTacticChangedNetRankPenalty
+            );
+            values.put(
+                "equivalent_driver_post_rewire_sandbox_enabled",
+                equivalentDriverPostRewireSandboxEnabled
             );
             return values;
         }

@@ -97,12 +97,17 @@ class ClusteredReplicationPlanningTests(unittest.TestCase):
         self.assertEqual(small.cross_tactic_model_eligible_rank_penalty, 0.05)
         self.assertEqual(small.cross_tactic_changed_cell_rank_penalty, 0.002)
         self.assertEqual(small.cross_tactic_changed_net_rank_penalty, 0.001)
+        self.assertTrue(small.equivalent_driver_post_rewire_sandbox_enabled)
         self.assertIn("timing_estimate_enabled", small.to_action_params())
         self.assertIn("lut_min_moved_sink_fraction", small.to_action_params())
         self.assertIn("timing_estimate_pruning_mode", small.to_action_params())
         self.assertIn("load_relief_path_impact_enabled", small.to_action_params())
         self.assertIn("short_cone_model_positive_cap_bump_enabled", small.to_action_params())
         self.assertIn("cross_tactic_incomplete_timing_fallback_penalty", small.to_action_params())
+        self.assertIn(
+            "equivalent_driver_post_rewire_sandbox_enabled",
+            small.to_action_params(),
+        )
         self.assertIn("timing_estimate_enabled", small.selected_planner_caps())
         self.assertLessEqual(small.max_replicas, medium.max_replicas)
         self.assertLessEqual(small.max_sink_groups, medium.max_sink_groups)
@@ -1188,6 +1193,7 @@ def _base_params() -> dict:
         "cross_tactic_model_eligible_rank_penalty": 0.05,
         "cross_tactic_changed_cell_rank_penalty": 0.002,
         "cross_tactic_changed_net_rank_penalty": 0.001,
+        "equivalent_driver_post_rewire_sandbox_enabled": True,
     }
 
 

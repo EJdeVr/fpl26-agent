@@ -775,6 +775,14 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("equivalentDriverStatus", service_source)
         self.assertIn("rw_timing_not_post_route_signoff", cluster_source)
         self.assertIn("DESIGN_STATE_PRE_APPLY_PLANNING", cluster_source)
+        self.assertIn("EquivalentDriverPostRewireSandboxTiming", cluster_source)
+        self.assertIn("equivalent_driver_post_rewire_sandbox_enabled", cluster_source)
+        self.assertIn("equivalent_driver_sandbox_design_state", java_source("edit", "equivalent", "EquivalentDriverPostRewireSandboxTiming.java"))
+        self.assertIn("pre_vivado_planner_sandbox", java_source("edit", "equivalent", "EquivalentDriverPostRewireSandboxTiming.java"))
+        self.assertIn("Design.readCheckpoint(checkpointPath)", java_source("edit", "equivalent", "EquivalentDriverPostRewireSandboxTiming.java"))
+        self.assertIn("store.requireCurrentForIdentity", java_source("edit", "equivalent", "EquivalentDriverPostRewireSandboxTiming.java"))
+        self.assertIn("repairSelectedNetsWithRwRoute", java_source("edit", "RouteRepair.java"))
+        self.assertIn("equivalent_driver_sandbox_effective_benefit_ps", java_source("edit", "equivalent", "EquivalentDriverPostRewireSandboxTiming.java"))
         self.assertIn("equivalent_driver_no_gain_diagnosis", cluster_source)
         self.assertIn("equivalent_driver_no_gain_diagnosis", java_source("edit", "equivalent", "EquivalentDriverRewire.java"))
         self.assertIn("_diagnose_equivalent_driver_no_gain_rejection_reason", promotion_gate_source)
@@ -782,6 +790,20 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertNotIn("sourceNet.getDesign()", cluster_source)
         self.assertNotIn("rw_timing", promotion_gate_source)
         self.assertIn("REASON_NO_MARGINAL_REPLICA_BENEFIT", pruning_source)
+
+    def test_equivalent_driver_sandbox_timing_does_not_use_lifecycle_scratch(self) -> None:
+        sandbox_source = java_source(
+            "edit",
+            "equivalent",
+            "EquivalentDriverPostRewireSandboxTiming.java",
+        )
+
+        self.assertIn("equivalent_driver_sandbox_written_checkpoint", sandbox_source)
+        self.assertIn("false", sandbox_source)
+        self.assertNotIn("writeCurrent", sandbox_source)
+        self.assertNotIn("reloadFrom", sandbox_source)
+        self.assertNotIn("cloneToScratch", sandbox_source)
+        self.assertNotIn("scratch_", sandbox_source)
 
     def test_short_cone_diagnostics_surface_rejection_proof_and_thresholds(self) -> None:
         edit_source = java_source("edit", "ClusteredReplicationService.java")
@@ -3192,6 +3214,7 @@ class WorkerFeatureSourceTests(unittest.TestCase):
             "cross_tactic_model_eligible_rank_penalty",
             "cross_tactic_changed_cell_rank_penalty",
             "cross_tactic_changed_net_rank_penalty",
+            "equivalent_driver_post_rewire_sandbox_enabled",
         ):
             self.assertIn(field, model_source)
             self.assertIn(field, validate_source)
@@ -3202,6 +3225,7 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("shortConeMinMarginalBenefitPerReplica", model_source)
         self.assertIn("loadReliefPathImpactEnabled", model_source)
         self.assertIn("shortConeModelPositiveCapBumpEnabled", model_source)
+        self.assertIn("equivalentDriverPostRewireSandboxEnabled", model_source)
         self.assertIn("JsonSupport.requiredDoubleField", model_source)
         self.assertIn("Double.isFinite", validate_source)
         self.assertIn('List.of("strong_only", "boundary_hard", "score_only")', validate_source)

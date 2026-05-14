@@ -118,10 +118,19 @@ public final class P6Seam5ContractHarness {
                     + "\"short_cone_benefit_gate_mode\":\"timing_prune_only\","
                     + "\"short_cone_min_marginal_benefit_per_replica\":0.01,"
                     + "\"timing_estimate_pruning_mode\":\"strong_only\","
+                    + "\"load_relief_path_impact_enabled\":true,"
+                    + "\"load_relief_min_route_span_reduction\":0.02,"
+                    + "\"load_relief_min_fanout_drop\":1,"
+                    + "\"load_relief_requires_timing_model\":true,"
+                    + "\"short_cone_model_positive_cap_bump_enabled\":false,"
+                    + "\"short_cone_model_positive_cap_bump_max_extra_replicas\":1,"
+                    + "\"short_cone_model_positive_cap_bump_min_benefit_ps\":50.0,"
+                    + "\"short_cone_model_positive_cap_bump_max_candidates\":1,"
                     + "\"cross_tactic_incomplete_timing_fallback_penalty\":0.10,"
                     + "\"cross_tactic_model_eligible_rank_penalty\":0.05,"
                     + "\"cross_tactic_changed_cell_rank_penalty\":0.002,"
-                    + "\"cross_tactic_changed_net_rank_penalty\":0.001"
+                    + "\"cross_tactic_changed_net_rank_penalty\":0.001,"
+                    + "\"equivalent_driver_post_rewire_sandbox_enabled\":true"
                     + "}";
                 String plan = EditService.planClusteredReplicationCandidateFromFactsForTest(
                     "replicate.clustered.small",
@@ -625,10 +634,19 @@ def _clustered_replication_params() -> dict:
         "short_cone_benefit_gate_mode": "timing_prune_only",
         "short_cone_min_marginal_benefit_per_replica": 0.01,
         "timing_estimate_pruning_mode": "strong_only",
+        "load_relief_path_impact_enabled": True,
+        "load_relief_min_route_span_reduction": 0.02,
+        "load_relief_min_fanout_drop": 1,
+        "load_relief_requires_timing_model": True,
+        "short_cone_model_positive_cap_bump_enabled": False,
+        "short_cone_model_positive_cap_bump_max_extra_replicas": 1,
+        "short_cone_model_positive_cap_bump_min_benefit_ps": 50.0,
+        "short_cone_model_positive_cap_bump_max_candidates": 1,
         "cross_tactic_incomplete_timing_fallback_penalty": 0.10,
         "cross_tactic_model_eligible_rank_penalty": 0.05,
         "cross_tactic_changed_cell_rank_penalty": 0.002,
         "cross_tactic_changed_net_rank_penalty": 0.001,
+        "equivalent_driver_post_rewire_sandbox_enabled": True,
     }
 
 

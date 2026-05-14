@@ -2,6 +2,7 @@ package com.fpl26.rw.edit;
 
 import com.fpl26.rw.edit.ReplicationModels.RwRouteRepairEvidence;
 import com.xilinx.rapidwright.design.Design;
+import com.xilinx.rapidwright.design.Net;
 import com.xilinx.rapidwright.design.SitePinInst;
 import com.xilinx.rapidwright.rwroute.PartialRouter;
 
@@ -70,6 +71,31 @@ public final class RouteRepair {
                 exc
             );
         }
+    }
+
+    public static RwRouteRepairEvidence repairSelectedNetsWithRwRoute(
+        Design design,
+        Collection<String> affectedNetNames
+    ) {
+        if (design == null || affectedNetNames == null || affectedNetNames.isEmpty()) {
+            return RwRouteRepairEvidence.ok(
+                RwRouteRepairMode.TIMING_DRIVEN.evidenceMethod,
+                RwRouteRepairMode.TIMING_DRIVEN.timingDriven,
+                false,
+                List.of(),
+                List.of()
+            );
+        }
+        for (String netName : affectedNetNames) {
+            if (netName == null || netName.isEmpty()) {
+                continue;
+            }
+            Net net = design.getNet(netName);
+            if (net != null) {
+                net.unroute();
+            }
+        }
+        return repairUnroutedPinsWithRwRoute(design, RwRouteRepairMode.TIMING_DRIVEN);
     }
 
     public static List<String> sitePinEvidenceNames(Collection<SitePinInst> pins) {

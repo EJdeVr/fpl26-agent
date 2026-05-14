@@ -19,7 +19,9 @@ import com.fpl26.rw.edit.ReplicationContracts;
 import com.fpl26.rw.edit.equivalent.EquivalentDriverRewire;
 import com.fpl26.rw.edit.equivalent.EquivalentDriverRewire.EquivalentDriverCandidate;
 import com.fpl26.rw.edit.equivalent.EquivalentDriverRewire.EquivalentDriverIndex;
+import com.fpl26.rw.edit.equivalent.EquivalentDriverRewire.EquivalentDriverPlanData;
 import com.fpl26.rw.edit.equivalent.EquivalentDriverRewire.EquivalentDriverScore;
+import com.fpl26.rw.edit.equivalent.EquivalentDriverPostRewireSandboxTiming;
 import com.fpl26.rw.edit.TimingEstimateModels.CandidateDriverEndpoint;
 import com.fpl26.rw.edit.TimingEstimateModels.DriverSplitSinkTimingEstimate;
 import com.fpl26.rw.edit.TimingEstimateModels.DriverSplitTimingEstimate;
@@ -70,6 +72,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import static com.fpl26.rw.edit.EditErrors.error;
 import static com.fpl26.rw.edit.EditJson.intMapJson;
@@ -208,6 +211,7 @@ public final class ClusteredReplicationService {
         plannerDiagnostics.setActionParams(actionParams);
         try {
             String plan = planClusteredReplicationCandidate(
+                store,
                 design,
                 actionId,
                 sourceIdentity,
@@ -674,6 +678,10 @@ public final class ClusteredReplicationService {
             actionParamsJson,
             "short_cone_model_positive_cap_bump_enabled"
         );
+        JsonSupport.requiredBooleanField(
+            actionParamsJson,
+            "equivalent_driver_post_rewire_sandbox_enabled"
+        );
         double strongUnfavorableMarginPs = JsonSupport.requiredDoubleField(
             actionParamsJson,
             "timing_estimate_strong_unfavorable_margin_ps"
@@ -888,7 +896,8 @@ public final class ClusteredReplicationService {
                 "cross_tactic_incomplete_timing_fallback_penalty",
                 "cross_tactic_model_eligible_rank_penalty",
                 "cross_tactic_changed_cell_rank_penalty",
-                "cross_tactic_changed_net_rank_penalty"
+                "cross_tactic_changed_net_rank_penalty",
+                "equivalent_driver_post_rewire_sandbox_enabled"
             ))
             + ",\"candidate_object_pool_count\":" + diagnostics.candidateObjectPoolCount
             + ",\"rejected_counts_by_reason\":" + intMapJson(diagnostics.rejectedCounts)
@@ -973,7 +982,8 @@ public final class ClusteredReplicationService {
             + "\"cross_tactic_incomplete_timing_fallback_penalty\":0.10,"
             + "\"cross_tactic_model_eligible_rank_penalty\":0.05,"
             + "\"cross_tactic_changed_cell_rank_penalty\":0.002,"
-            + "\"cross_tactic_changed_net_rank_penalty\":0.001"
+            + "\"cross_tactic_changed_net_rank_penalty\":0.001,"
+            + "\"equivalent_driver_post_rewire_sandbox_enabled\":true"
             + "}";
         ReplicationActionParams actionParams = ReplicationActionParams.fromJson(paramsJson);
         CheckpointIdentityRequest sourceIdentity = CheckpointIdentityRequest.fromJson(identityJson);
@@ -1151,6 +1161,7 @@ public final class ClusteredReplicationService {
     }
 
     private static String planClusteredReplicationCandidate(
+        DcpStore store,
         Design design,
         String actionId,
         CheckpointIdentityRequest sourceIdentity,
@@ -1176,6 +1187,7 @@ public final class ClusteredReplicationService {
             allowedReplicationTypes.contains(EQUIVALENT_DRIVER_REWIRE)
                 ? EquivalentDriverRewire.buildEquivalentDriverIndex(design)
                 : null;
+        AtomicBoolean equivalentDriverSandboxTimingUsed = new AtomicBoolean(false);
         int remainingLutCandidateTopologyBudget = Math.max(1, actionParams.maxCandidateObjects);
         int remainingEquivalentDriverCandidateBudget =
             Math.max(1, actionParams.maxCandidateObjects);
@@ -1466,6 +1478,8 @@ public final class ClusteredReplicationService {
                             diagnostics,
                             equivalentDriverCandidates,
                             timingEstimateService,
+                            store,
+                            equivalentDriverSandboxTimingUsed,
                             remainingEquivalentDriverCandidateBudget
                         );
                     if (equivalentDriverCandidates.size() > beforeEquivalentCandidateCount) {
@@ -2466,6 +2480,8 @@ public final class ClusteredReplicationService {
         PlannerDiagnostics diagnostics,
         List<ReplicationCandidateEnvelope> equivalentDriverCandidates,
         TimingEstimateService timingEstimateService,
+        DcpStore store,
+        AtomicBoolean equivalentDriverSandboxTimingUsed,
         int remainingBudget
     ) {
         if (equivalentDriverIndex == null || remainingBudget <= 0) {
@@ -2639,7 +2655,9 @@ public final class ClusteredReplicationService {
                 evidence,
                 recovered,
                 candidate.alternative,
-                timingEstimateService
+                timingEstimateService,
+                store,
+                equivalentDriverSandboxTimingUsed
             ));
             remaining--;
         }
@@ -2678,7 +2696,9 @@ public final class ClusteredReplicationService {
         CriticalNetEvidence evidence,
         RecoveredSinkSet recovered,
         EquivalentDriverCandidate alternative,
-        TimingEstimateService timingEstimateService
+        TimingEstimateService timingEstimateService,
+        DcpStore store,
+        AtomicBoolean equivalentDriverSandboxTimingUsed
     ) {
         Map<String, Object> components = new LinkedHashMap<>(
             score == null ? Map.of() : score.components
@@ -2776,7 +2796,10 @@ public final class ClusteredReplicationService {
                 evidence,
                 recovered,
                 partition,
-                alternative
+                alternative,
+                store,
+                sourceIdentity,
+                equivalentDriverSandboxTimingUsed
             ),
             (timingRank, reason) -> addEquivalentDriverTimingEstimateSkipped(
                 actionParams,
@@ -2800,7 +2823,10 @@ public final class ClusteredReplicationService {
         CriticalNetEvidence evidence,
         RecoveredSinkSet recovered,
         SinkPartitionPlan partition,
-        EquivalentDriverCandidate alternative
+        EquivalentDriverCandidate alternative,
+        DcpStore store,
+        CheckpointIdentityRequest sourceIdentity,
+        AtomicBoolean equivalentDriverSandboxTimingUsed
     ) {
         if (
             actionParams == null
@@ -2815,6 +2841,10 @@ public final class ClusteredReplicationService {
         components.put("rw_timing_used_for_ranking", actionParams.timingEstimateUseForRanking);
         components.put("rw_timing_used_for_pruning", false);
         components.put("rw_timing_equivalent_driver_method", "pre_apply_existing_alternative_driver_v1");
+        components.put(
+            "equivalent_driver_post_rewire_sandbox_enabled",
+            actionParams.equivalentDriverPostRewireSandboxEnabled
+        );
         if (
             timingEstimateService == null
                 || sourceCell == null
@@ -2870,6 +2900,22 @@ public final class ClusteredReplicationService {
                 actionParams,
                 candidateOnlySinks.getOrDefault("replica_0", List.of()).size()
             );
+            addEquivalentDriverPostRewireSandboxEvidence(
+                components,
+                actionParams,
+                store,
+                sourceIdentity,
+                timingEstimateService,
+                request,
+                estimate,
+                sourceCell,
+                sourceNet,
+                evidence,
+                recovered,
+                partition,
+                alternative,
+                equivalentDriverSandboxTimingUsed
+            );
         } catch (RuntimeException exc) {
             addEquivalentDriverTimingEstimateUnavailable(
                 actionParams,
@@ -2878,6 +2924,95 @@ public final class ClusteredReplicationService {
                 "timing_estimate_exception: " + exc.getMessage()
             );
         }
+    }
+
+    private static void addEquivalentDriverPostRewireSandboxEvidence(
+        Map<String, Object> components,
+        ReplicationActionParams actionParams,
+        DcpStore store,
+        CheckpointIdentityRequest sourceIdentity,
+        TimingEstimateService timingEstimateService,
+        DriverSplitTimingRequest preliminaryRequest,
+        DriverSplitTimingEstimate preliminaryEstimate,
+        Cell sourceCell,
+        Net sourceNet,
+        CriticalNetEvidence evidence,
+        RecoveredSinkSet recovered,
+        SinkPartitionPlan partition,
+        EquivalentDriverCandidate alternative,
+        AtomicBoolean equivalentDriverSandboxTimingUsed
+    ) {
+        if (components == null || actionParams == null) {
+            return;
+        }
+        Map<String, Object> sandboxEvidence;
+        if (!actionParams.equivalentDriverPostRewireSandboxEnabled) {
+            sandboxEvidence = EquivalentDriverPostRewireSandboxTiming.disabledEvidence();
+        } else if (
+            equivalentDriverSandboxTimingUsed != null
+                && !equivalentDriverSandboxTimingUsed.compareAndSet(false, true)
+        ) {
+            sandboxEvidence = new LinkedHashMap<>(
+                EquivalentDriverPostRewireSandboxTiming.disabledEvidence()
+            );
+            sandboxEvidence.put("equivalent_driver_post_rewire_sandbox_enabled", true);
+            sandboxEvidence.put("equivalent_driver_sandbox_status", "skipped_candidate_budget_exhausted");
+            sandboxEvidence.put("equivalent_driver_sandbox_status_reason", "fixed_sandbox_candidate_budget_1");
+        } else {
+            String sourceDriverPin = evidence == null
+                || evidence.sourcePinName == null
+                || evidence.sourcePinName.isEmpty()
+                    ? sourceCell == null ? "" : sourceCell.getName() + "/O"
+                    : evidence.sourcePinName;
+            EquivalentDriverPlanData planData = new EquivalentDriverPlanData(
+                EQUIVALENT_DRIVER_REWIRE,
+                sourceCell == null ? "" : sourceCell.getName(),
+                sourceNet == null ? "" : sourceNet.getName(),
+                sourceDriverPin,
+                alternative == null || alternative.alternativeCell == null
+                    ? ""
+                    : alternative.alternativeCell.getName(),
+                alternative == null || alternative.alternativeNet == null
+                    ? ""
+                    : alternative.alternativeNet.getName(),
+                alternative == null ? "" : alternative.driverPin,
+                sinkGroupsForPartition(partition),
+                actionParams.clusterPolicy,
+                actionParams.repairMode,
+                recovered,
+                false,
+                null,
+                components
+            );
+            sandboxEvidence = EquivalentDriverPostRewireSandboxTiming.estimate(
+                store,
+                sourceIdentity == null ? null : sourceIdentity.path,
+                sourceIdentity == null ? -1L : sourceIdentity.byteCount,
+                sourceIdentity == null ? "" : sourceIdentity.sha256,
+                planData,
+                ClusteredReplicationService::moveSinkGroupToNet,
+                timingEstimateService,
+                preliminaryRequest,
+                preliminaryEstimate
+            );
+        }
+        components.put("equivalent_driver_post_rewire_sandbox_timing", sandboxEvidence);
+        for (Map.Entry<String, Object> entry : sandboxEvidence.entrySet()) {
+            components.put(entry.getKey(), entry.getValue());
+        }
+        putEquivalentDriverNoGainDiagnosis(components);
+    }
+
+    private static List<SinkGroup> sinkGroupsForPartition(SinkPartitionPlan partition) {
+        if (partition == null) {
+            return List.of();
+        }
+        List<SinkGroup> groups = new ArrayList<>();
+        groups.add(new SinkGroup("original", partition.originalGroupPins));
+        for (int index = 0; index < partition.replicaGroupPinSets.size(); index++) {
+            groups.add(new SinkGroup("replica_" + index, partition.replicaGroupPinSets.get(index)));
+        }
+        return groups;
     }
 
     private static void addEquivalentDriverTimingEstimateSkipped(
@@ -3121,6 +3256,22 @@ public final class ClusteredReplicationService {
             "rw_timing_rank_penalty_reason",
             components.getOrDefault("rw_timing_rank_penalty_reason", "")
         );
+        diagnosis.put(
+            "equivalent_driver_post_rewire_sandbox_enabled",
+            components.getOrDefault("equivalent_driver_post_rewire_sandbox_enabled", false)
+        );
+        diagnosis.put(
+            "equivalent_driver_sandbox_status",
+            components.getOrDefault("equivalent_driver_sandbox_status", "")
+        );
+        diagnosis.put(
+            "equivalent_driver_sandbox_effective_benefit_ps",
+            components.get("equivalent_driver_sandbox_effective_benefit_ps")
+        );
+        diagnosis.put(
+            "equivalent_driver_sandbox_regression_detected",
+            components.getOrDefault("equivalent_driver_sandbox_regression_detected", false)
+        );
         diagnosis.put("rw_timing_not_post_route_signoff", true);
         diagnosis.put("vivado_fmax_result", "pending_promotion_gate");
         diagnosis.put(
@@ -3150,6 +3301,10 @@ public final class ClusteredReplicationService {
         thresholds.put(
             "equivalent_driver_timing_model",
             "pre_apply_existing_alternative_driver_v1"
+        );
+        thresholds.put(
+            "equivalent_driver_post_rewire_sandbox_enabled",
+            actionParams.equivalentDriverPostRewireSandboxEnabled
         );
         return thresholds;
     }

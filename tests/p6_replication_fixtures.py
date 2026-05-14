@@ -222,6 +222,7 @@ def replication_certificate(
             "cross_tactic_model_eligible_rank_penalty": 0.05,
             "cross_tactic_changed_cell_rank_penalty": 0.002,
             "cross_tactic_changed_net_rank_penalty": 0.001,
+            "equivalent_driver_post_rewire_sandbox_enabled": True,
         },
         "selected_planner_caps": {
             "allowed_replication_types": [replication_type],
@@ -267,6 +268,7 @@ def replication_certificate(
             "cross_tactic_model_eligible_rank_penalty": 0.05,
             "cross_tactic_changed_cell_rank_penalty": 0.002,
             "cross_tactic_changed_net_rank_penalty": 0.001,
+            "equivalent_driver_post_rewire_sandbox_enabled": True,
         },
         "selected_actual_values": {
             "selected_replica_count": replica_count,

@@ -150,7 +150,8 @@
         "cross_tactic_incomplete_timing_fallback_penalty",
         "cross_tactic_model_eligible_rank_penalty",
         "cross_tactic_changed_cell_rank_penalty",
-        "cross_tactic_changed_net_rank_penalty"
+        "cross_tactic_changed_net_rank_penalty",
+        "equivalent_driver_post_rewire_sandbox_enabled"
       ],
       "properties": {
         "allowed_replication_types": {
@@ -265,6 +266,9 @@
         "cross_tactic_changed_net_rank_penalty": {
           "type": "number",
           "minimum": 0
+        },
+        "equivalent_driver_post_rewire_sandbox_enabled": {
+          "type": "boolean"
         }
       }
     },

@@ -211,6 +211,7 @@ _SCORING_THRESHOLD_FIELDS = (
     "cross_tactic_model_eligible_rank_penalty",
     "cross_tactic_changed_cell_rank_penalty",
     "cross_tactic_changed_net_rank_penalty",
+    "equivalent_driver_post_rewire_sandbox_enabled",
 )
 
 
@@ -259,6 +260,7 @@ class ClusteredReplicationNormalizedParams:
     cross_tactic_model_eligible_rank_penalty: float
     cross_tactic_changed_cell_rank_penalty: float
     cross_tactic_changed_net_rank_penalty: float
+    equivalent_driver_post_rewire_sandbox_enabled: bool
     action_id: str
     requested_caps: Mapping[str, int]
 
@@ -349,6 +351,9 @@ class ClusteredReplicationNormalizedParams:
             ),
             "cross_tactic_changed_net_rank_penalty": (
                 self.cross_tactic_changed_net_rank_penalty
+            ),
+            "equivalent_driver_post_rewire_sandbox_enabled": (
+                self.equivalent_driver_post_rewire_sandbox_enabled
             ),
         }
 
@@ -717,6 +722,10 @@ def normalize_clustered_replication_params(
         params.get("cross_tactic_changed_net_rank_penalty"),
         INVALID_REPLICATION_LIMIT,
     )
+    equivalent_driver_post_rewire_sandbox_enabled = _required_bool(
+        params.get("equivalent_driver_post_rewire_sandbox_enabled"),
+        "equivalent_driver_post_rewire_sandbox_enabled",
+    )
     return ClusteredReplicationNormalizedParams(
         allowed_replication_types=allowed_types,
         cluster_policy=cluster_policy,
@@ -759,6 +768,9 @@ def normalize_clustered_replication_params(
         cross_tactic_model_eligible_rank_penalty=cross_tactic_model_eligible_rank_penalty,
         cross_tactic_changed_cell_rank_penalty=cross_tactic_changed_cell_rank_penalty,
         cross_tactic_changed_net_rank_penalty=cross_tactic_changed_net_rank_penalty,
+        equivalent_driver_post_rewire_sandbox_enabled=(
+            equivalent_driver_post_rewire_sandbox_enabled
+        ),
         action_id=action_id,
         requested_caps=requested_caps,
         **normalized_caps,
