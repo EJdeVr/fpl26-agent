@@ -84,7 +84,7 @@ class ClusteredReplicationPlanningTests(unittest.TestCase):
         self.assertEqual(small.ff_large_fanout_benefit_gate_mode, "hard")
         self.assertEqual(small.short_cone_benefit_gate_mode, "hard")
         self.assertEqual(small.short_cone_min_marginal_benefit_per_replica, 0.01)
-        self.assertEqual(small.timing_estimate_pruning_mode, "hard")
+        self.assertEqual(small.timing_estimate_pruning_mode, "strong_only")
         self.assertIn("timing_estimate_enabled", small.to_action_params())
         self.assertIn("lut_min_moved_sink_fraction", small.to_action_params())
         self.assertIn("timing_estimate_pruning_mode", small.to_action_params())
@@ -1160,7 +1160,7 @@ def _base_params() -> dict:
         "ff_large_fanout_benefit_gate_mode": "hard",
         "short_cone_benefit_gate_mode": "hard",
         "short_cone_min_marginal_benefit_per_replica": 0.01,
-        "timing_estimate_pruning_mode": "hard",
+        "timing_estimate_pruning_mode": "strong_only",
     }
 
 

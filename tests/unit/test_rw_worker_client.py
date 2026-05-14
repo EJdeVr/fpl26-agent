@@ -979,7 +979,7 @@ def clustered_replication_params():
         "ff_large_fanout_benefit_gate_mode": "hard",
         "short_cone_benefit_gate_mode": "hard",
         "short_cone_min_marginal_benefit_per_replica": 0.01,
-        "timing_estimate_pruning_mode": "hard",
+        "timing_estimate_pruning_mode": "strong_only",
     }
 
 

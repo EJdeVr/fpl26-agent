@@ -7,6 +7,10 @@ import java.util.List;
 import java.util.Map;
 
 public final class TimingEstimatePruning {
+    public static final String PRUNING_MODE_STRONG_ONLY = "strong_only";
+    public static final String PRUNING_MODE_BOUNDARY_HARD = "boundary_hard";
+    public static final String PRUNING_MODE_SCORE_ONLY = "score_only";
+
     public static final String REASON_STRONGLY_UNFAVORABLE =
         "rw_timing_estimate_strongly_unfavorable";
     public static final String REASON_BOUNDARY_COST_EXCEEDS_OUTPUT_SAVINGS =
@@ -31,6 +35,8 @@ public final class TimingEstimatePruning {
         }
         ensureDefaults(components);
         ensureEffectiveBenefitFields(components);
+        String pruningMode = pruningMode(actionParams);
+        components.put("rw_timing_pruning_mode", pruningMode);
         if (
             actionParams == null
                 || !actionParams.timingEstimateEnabled
@@ -44,11 +50,32 @@ public final class TimingEstimatePruning {
             components.put("rw_timing_pruning_incomplete_estimate_not_pruned", true);
             return;
         }
-        components.put("rw_timing_used_for_pruning", true);
-        String reason = pruningReason(actionParams, components);
-        if (reason == null || reason.isEmpty()) {
+
+        boolean hardPruningEnabled = !PRUNING_MODE_SCORE_ONLY.equals(pruningMode);
+        components.put("rw_timing_used_for_pruning", hardPruningEnabled);
+
+        String strongReason = stronglyUnfavorableReason(actionParams, components);
+        if (strongReason != null && !strongReason.isEmpty()) {
+            if (hardPruningEnabled) {
+                addHardPruneDecision(components, strongReason);
+            } else {
+                addRankPenalty(components, strongReason);
+            }
             return;
         }
+
+        String softerReason = boundaryOrMarginalReason(actionParams, components);
+        if (softerReason == null || softerReason.isEmpty()) {
+            return;
+        }
+        if (PRUNING_MODE_BOUNDARY_HARD.equals(pruningMode)) {
+            addHardPruneDecision(components, softerReason);
+        } else {
+            addRankPenalty(components, softerReason);
+        }
+    }
+
+    private static void addHardPruneDecision(Map<String, Object> components, String reason) {
         components.put("rw_timing_pruned", true);
         components.put("rw_timing_pruning_reason", reason);
         components.put("rw_timing_pruning_message", pruningMessage(reason, components));
@@ -81,6 +108,18 @@ public final class TimingEstimatePruning {
         );
         evidence.put("approximate_planner_evidence", true);
         evidence.put("model_status", modelStatus(components));
+        evidence.put(
+            "pruning_mode",
+            components.getOrDefault("rw_timing_pruning_mode", PRUNING_MODE_STRONG_ONLY)
+        );
+        evidence.put(
+            "rank_penalty_reason",
+            components.getOrDefault("rw_timing_rank_penalty_reason", "")
+        );
+        evidence.put(
+            "rank_penalty_score",
+            components.getOrDefault("rw_timing_rank_penalty_score", 0.0)
+        );
         evidence.put("output_before_ps", components.get("rw_timing_output_before_ps"));
         evidence.put("output_after_ps", components.get("rw_timing_output_after_ps"));
         evidence.put(
@@ -134,6 +173,11 @@ public final class TimingEstimatePruning {
         components.putIfAbsent("rw_timing_pruning_message", "");
         components.putIfAbsent("rw_timing_pruning_evidence", Map.of());
         components.putIfAbsent("rw_timing_pruning_incomplete_estimate_not_pruned", false);
+        components.putIfAbsent("rw_timing_pruning_mode", PRUNING_MODE_STRONG_ONLY);
+        components.putIfAbsent("rw_timing_rank_penalty_reason", "");
+        components.putIfAbsent("rw_timing_rank_penalty_score", 0.0);
+        components.putIfAbsent("rw_timing_rank_penalty_applied", false);
+        components.putIfAbsent("rw_timing_rank_penalty_message", "");
         components.putIfAbsent(
             "rw_timing_design_state",
             TimingEstimateModels.DESIGN_STATE_PRE_APPLY_PLANNING
@@ -162,7 +206,7 @@ public final class TimingEstimatePruning {
         }
     }
 
-    private static String pruningReason(
+    private static String stronglyUnfavorableReason(
         ReplicationActionParams actionParams,
         Map<String, Object> components
     ) {
@@ -174,10 +218,17 @@ public final class TimingEstimatePruning {
         if (effectiveTimingBenefitPs != null && effectiveTimingBenefitPs <= -unfavorableMargin) {
             return REASON_STRONGLY_UNFAVORABLE;
         }
+        return null;
+    }
 
+    private static String boundaryOrMarginalReason(
+        ReplicationActionParams actionParams,
+        Map<String, Object> components
+    ) {
         Double boundaryAddedPs = numberOrNull(components.get("rw_timing_boundary_added_ps"));
         Double boundaryToEffectiveBenefitRatio =
             numberOrNull(components.get("rw_timing_boundary_to_effective_benefit_ratio"));
+        Double effectiveTimingBenefitPs = effectiveTimingBenefitPs(components);
         double maxBoundaryRatio = Math.max(
             0.001,
             actionParams.timingEstimateMaxBoundaryToOutputRatio
@@ -205,6 +256,82 @@ public final class TimingEstimatePruning {
             return REASON_NO_MARGINAL_REPLICA_BENEFIT;
         }
         return null;
+    }
+
+    private static void addRankPenalty(Map<String, Object> components, String reason) {
+        double penalty = rankPenaltyScore(reason, components);
+        components.put("rw_timing_rank_penalty_reason", reason);
+        components.put("rw_timing_rank_penalty_score", penalty);
+        components.put("rw_timing_rank_penalty_applied", penalty > 0.0);
+        components.put(
+            "rw_timing_rank_penalty_message",
+            "Approximate RapidWright TimingModel planner evidence lowered this "
+                + "candidate's ranking under the current pruning policy; this is not "
+                + "signoff timing, certificate proof, or a Vivado Fmax/WNS claim."
+        );
+        Object orderingScore = components.get("rw_timing_candidate_ordering_score");
+        if (orderingScore instanceof Number number && penalty > 0.0) {
+            double before = number.doubleValue();
+            components.putIfAbsent(
+                "rw_timing_candidate_ordering_score_before_rank_penalty",
+                before
+            );
+            components.put("rw_timing_candidate_ordering_score", before - penalty);
+            Object scoreComponents = components.get("rw_timing_candidate_ordering_score_components");
+            if (scoreComponents instanceof Map<?, ?> map) {
+                Map<String, Object> updated = new LinkedHashMap<>();
+                for (Map.Entry<?, ?> entry : map.entrySet()) {
+                    if (entry.getKey() != null) {
+                        updated.put(String.valueOf(entry.getKey()), entry.getValue());
+                    }
+                }
+                updated.put("score_before_rank_penalty", before);
+                updated.put("rank_penalty_reason", reason);
+                updated.put("rank_penalty_score", penalty);
+                updated.put("score_after_rank_penalty", before - penalty);
+                components.put("rw_timing_candidate_ordering_score_components", updated);
+            }
+        }
+    }
+
+    private static double rankPenaltyScore(String reason, Map<String, Object> components) {
+        if (REASON_STRONGLY_UNFAVORABLE.equals(reason)) {
+            return 1.0;
+        }
+        if (REASON_NO_MARGINAL_REPLICA_BENEFIT.equals(reason)) {
+            return 0.20;
+        }
+        if (REASON_BOUNDARY_COST_EXCEEDS_OUTPUT_SAVINGS.equals(reason)) {
+            Double ratio =
+                numberOrNull(components.get("rw_timing_boundary_to_effective_benefit_ratio"));
+            if (ratio != null && Double.isFinite(ratio) && ratio > 0.0) {
+                return Math.min(0.75, Math.max(0.25, 0.20 + Math.min(5.0, ratio) * 0.05));
+            }
+            Double boundaryAddedPs = numberOrNull(components.get("rw_timing_boundary_added_ps"));
+            Double effectiveTimingBenefitPs = effectiveTimingBenefitPs(components);
+            if (
+                boundaryAddedPs != null
+                    && boundaryAddedPs > 0.0
+                    && effectiveTimingBenefitPs != null
+                    && effectiveTimingBenefitPs <= 0.0
+            ) {
+                return 0.35;
+            }
+            return 0.30;
+        }
+        return 0.0;
+    }
+
+    private static String pruningMode(ReplicationActionParams actionParams) {
+        if (actionParams == null || actionParams.timingEstimatePruningMode == null) {
+            return PRUNING_MODE_STRONG_ONLY;
+        }
+        return switch (actionParams.timingEstimatePruningMode) {
+            case PRUNING_MODE_BOUNDARY_HARD,
+                PRUNING_MODE_SCORE_ONLY,
+                PRUNING_MODE_STRONG_ONLY -> actionParams.timingEstimatePruningMode;
+            default -> PRUNING_MODE_STRONG_ONLY;
+        };
     }
 
     private static boolean noMarginalReplicaBenefit(Map<String, Object> components) {

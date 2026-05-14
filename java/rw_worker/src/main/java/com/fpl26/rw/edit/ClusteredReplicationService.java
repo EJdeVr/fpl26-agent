@@ -734,7 +734,7 @@ public final class ClusteredReplicationService {
         validateRequiredMode(
             actionParamsJson,
             "timing_estimate_pruning_mode",
-            List.of("hard", "rank_only", "artifact_only")
+            List.of("strong_only", "boundary_hard", "score_only")
         );
     }
 
@@ -2475,7 +2475,7 @@ public final class ClusteredReplicationService {
         );
         params.put(
             "timing_estimate_pruning_mode",
-            actionParams == null ? "hard" : actionParams.timingEstimatePruningMode
+            actionParams == null ? "strong_only" : actionParams.timingEstimatePruningMode
         );
         return params;
     }
@@ -2518,7 +2518,7 @@ public final class ClusteredReplicationService {
         );
         thresholds.put(
             "timing_estimate_pruning_mode",
-            actionParams == null ? "hard" : actionParams.timingEstimatePruningMode
+            actionParams == null ? "strong_only" : actionParams.timingEstimatePruningMode
         );
         return thresholds;
     }

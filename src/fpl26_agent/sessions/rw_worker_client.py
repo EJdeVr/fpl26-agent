@@ -98,9 +98,9 @@ _CLUSTERED_REPLICATION_BENEFIT_GATE_MODES = {
     "score_only",
 }
 _CLUSTERED_REPLICATION_TIMING_PRUNING_MODES = {
-    "hard",
-    "rank_only",
-    "artifact_only",
+    "strong_only",
+    "boundary_hard",
+    "score_only",
 }
 
 

@@ -817,6 +817,14 @@ public final class ShortConeReplicationScoring {
             "short_cone_timing_pruning_incomplete_estimate_not_pruned",
             Boolean.TRUE.equals(components.get("rw_timing_pruning_incomplete_estimate_not_pruned"))
         );
+        components.put(
+            "short_cone_timing_rank_penalty_reason",
+            components.getOrDefault("rw_timing_rank_penalty_reason", "")
+        );
+        components.put(
+            "short_cone_timing_rank_penalty_score",
+            components.getOrDefault("rw_timing_rank_penalty_score", 0.0)
+        );
         if (Boolean.TRUE.equals(components.get("rw_timing_pruned"))) {
             String alias = shortConeTimingPruningReason(
                 String.valueOf(components.getOrDefault("rw_timing_pruning_reason", ""))
@@ -946,7 +954,7 @@ public final class ShortConeReplicationScoring {
         );
         params.put(
             "timing_estimate_pruning_mode",
-            actionParams == null ? "hard" : actionParams.timingEstimatePruningMode
+            actionParams == null ? "strong_only" : actionParams.timingEstimatePruningMode
         );
         return params;
     }

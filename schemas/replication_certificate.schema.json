@@ -213,7 +213,7 @@
           "minimum": 0
         },
         "timing_estimate_pruning_mode": {
-          "enum": ["hard", "rank_only", "artifact_only"]
+          "enum": ["strong_only", "boundary_hard", "score_only"]
         }
       }
     },

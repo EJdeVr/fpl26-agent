@@ -308,6 +308,7 @@ public final class LutReplicationScoring {
         components.put("rw_timing_used_for_pruning", false);
         if (timingEstimateService == null) {
             addRwTimingEstimateUnavailable(
+                actionParams,
                 components,
                 TimingEstimateModels.MODEL_STATUS_INCOMPLETE,
                 "timing_estimate_not_run"
@@ -330,6 +331,7 @@ public final class LutReplicationScoring {
             addRwTimingEstimateMetrics(components, estimate, actionParams);
         } catch (RuntimeException exc) {
             addRwTimingEstimateUnavailable(
+                actionParams,
                 components,
                 TimingEstimateModels.MODEL_STATUS_UNAVAILABLE,
                 "timing_estimate_exception: " + exc.getMessage()
@@ -356,6 +358,7 @@ public final class LutReplicationScoring {
         components.put("rw_timing_used_for_ranking", false);
         components.put("rw_timing_used_for_pruning", false);
         addRwTimingEstimateUnavailable(
+            actionParams,
             components,
             TimingEstimateModels.MODEL_STATUS_INCOMPLETE,
             reason
@@ -451,6 +454,7 @@ public final class LutReplicationScoring {
     }
 
     private static void addRwTimingEstimateUnavailable(
+        ReplicationActionParams actionParams,
         Map<String, Object> components,
         String modelStatus,
         String reason
@@ -490,6 +494,14 @@ public final class LutReplicationScoring {
         components.put("rw_timing_pruning_message", "");
         components.put("rw_timing_pruning_evidence", Map.of());
         components.put("rw_timing_pruning_incomplete_estimate_not_pruned", true);
+        components.put(
+            "rw_timing_pruning_mode",
+            actionParams == null ? "strong_only" : actionParams.timingEstimatePruningMode
+        );
+        components.put("rw_timing_rank_penalty_reason", "");
+        components.put("rw_timing_rank_penalty_score", 0.0);
+        components.put("rw_timing_rank_penalty_applied", false);
+        components.put("rw_timing_rank_penalty_message", "");
     }
 
     private static void addRwTimingDesignStateEvidence(

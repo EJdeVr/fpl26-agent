@@ -209,7 +209,7 @@ def replication_certificate(
             "ff_large_fanout_benefit_gate_mode": "hard",
             "short_cone_benefit_gate_mode": "hard",
             "short_cone_min_marginal_benefit_per_replica": 0.01,
-            "timing_estimate_pruning_mode": "hard",
+            "timing_estimate_pruning_mode": "strong_only",
         },
         "selected_planner_caps": {
             "allowed_replication_types": [replication_type],
@@ -242,7 +242,7 @@ def replication_certificate(
             "ff_large_fanout_benefit_gate_mode": "hard",
             "short_cone_benefit_gate_mode": "hard",
             "short_cone_min_marginal_benefit_per_replica": 0.01,
-            "timing_estimate_pruning_mode": "hard",
+            "timing_estimate_pruning_mode": "strong_only",
         },
         "selected_actual_values": {
             "selected_replica_count": replica_count,
