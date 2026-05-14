@@ -126,7 +126,11 @@ public final class ShortConeReplicationScoring {
             ? 0.0
             : bounded(movedSinkFraction / (double) selectedReplicaCount);
         double outputBenefit = bounded(outputFanoutReduction + outputRouteReduction + criticalSinkBenefit);
-        double sourceControlRisk = sourceClass == null || sourceClass.isDataDriver() ? 0.0 : 1.0;
+        double sourceControlRisk = sourceClass == null || sourceClass.isDataDriver()
+            ? 0.0
+            : sourceClass.isNameOnlySuspicion()
+                ? 0.15
+                : 1.0;
         double minMarginalBenefitPerReplica = actionParams == null
             ? SHORT_CONE_MIN_MARGINAL_BENEFIT_PER_REPLICA
             : Math.max(0.0, actionParams.shortConeMinMarginalBenefitPerReplica);
@@ -140,7 +144,7 @@ public final class ShortConeReplicationScoring {
         boolean cloneCountHasNoMarginalBenefit = selectedReplicaCount > 1
             && replicaCountMarginalBenefit < minMarginalBenefitPerReplica;
         boolean boundaryClean = sourceClass != null
-            && sourceClass.isDataDriver()
+            && sourceClass.structurallyAdmissibleDataPath()
             && boundarySummary.unresolvedInputCount == 0
             && boundarySummary.fixedInputCount == 0
             && boundarySummary.hardUnextendableInputCount == 0
@@ -185,6 +189,9 @@ public final class ShortConeReplicationScoring {
         }
         if (!criticalSinkMoved && loadReliefPreTimingEligible) {
             softScoringFlags.add(LoadReliefPathImpact.FLAG_STRICT_GEOMETRIC_LOAD_RELIEF);
+        }
+        if (sourceClass != null && sourceClass.isNameOnlySuspicion() && boundaryClean) {
+            softScoringFlags.add("name_only_control_suspicion");
         }
         double score = bounded(
             0.18 * outputFanoutReduction
@@ -299,6 +306,14 @@ public final class ShortConeReplicationScoring {
         );
         components.put("source_classification", sourceClass == null ? "" : sourceClass.classification);
         components.put("short_cone_source_classification", sourceClass == null ? "" : sourceClass.classification);
+        components.put(
+            "source_classification_name_only_suspicion",
+            sourceClass != null && sourceClass.isNameOnlySuspicion()
+        );
+        components.put(
+            "source_classification_structural_gate",
+            boundaryClean ? "clean_data_path" : "not_clean"
+        );
         components.put("short_cone_boundary_planner_decision", boundaryPlan == null ? "" : boundaryPlan.decision);
         components.put("short_cone_boundary_evidence", boundaryPlan == null ? Map.of() : boundaryPlan.toMap());
         components.put(
@@ -897,7 +912,7 @@ public final class ShortConeReplicationScoring {
         int expectedPlacementTargetCount,
         boolean pathImpactProof
     ) {
-        if (sourceClass == null || !sourceClass.isDataDriver()) {
+        if (sourceClass == null || !sourceClass.structurallyAdmissibleDataPath()) {
             return "short_cone_source_control_like";
         }
         if (cone == null || cone.evidenceError != null || cone.cellCount() <= 0) {
@@ -1055,6 +1070,10 @@ public final class ShortConeReplicationScoring {
                 }
                 continue;
             }
+            if ("name_only_control_suspicion".equals(flag)) {
+                reasons.add("name_only_control_suspicion");
+                continue;
+            }
             reasons.add(flag);
         }
         return reasons;
@@ -1204,7 +1223,7 @@ public final class ShortConeReplicationScoring {
             "status",
             boundaryPlan != null && boundaryPlan.isAdmitted()
                 && sourceClass != null
-                && sourceClass.isDataDriver()
+                && sourceClass.structurallyAdmissibleDataPath()
                 ? "proven"
                 : "rejected"
         );

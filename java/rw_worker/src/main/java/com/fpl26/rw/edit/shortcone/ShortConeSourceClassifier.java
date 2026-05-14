@@ -103,6 +103,7 @@ public final class ShortConeSourceClassifier {
         String classification = "data_short_cone_driver";
         String rejectionReason = "";
         String message = "";
+        boolean nameOnlySuspicion = false;
         if (
             sourceCell == null
                 || !isSupportedLutCell(sourceCell)
@@ -128,12 +129,22 @@ public final class ShortConeSourceClassifier {
             rejectionReason = "pre_apply_short_cone_state_or_fsm_source";
             message = "short-cone source appears to drive FSM/state fanout, not payload data: "
                 + sourceNetName;
+            nameOnlySuspicion = noStructuralControlEvidence(
+                ffControlSinkCount,
+                resetClockSinkNameCount,
+                netControlLike
+            );
         } else if (validReadyProtocolName(combinedName, tokens)
             || dominantNamedSinkClass(protocolSinkNameCount, totalSinks)) {
             classification = "valid_ready_protocol_short_cone_driver";
             rejectionReason = "pre_apply_short_cone_valid_protocol_source";
             message = "short-cone source appears to drive valid/ready/protocol fanout, not payload data: "
                 + sourceNetName;
+            nameOnlySuspicion = noStructuralControlEvidence(
+                ffControlSinkCount,
+                resetClockSinkNameCount,
+                netControlLike
+            );
         } else if (netControlLike
             || enableControlName(combinedName, tokens)
             || dominantNamedSinkClass(enableSinkNameCount, totalSinks)
@@ -142,6 +153,13 @@ public final class ShortConeSourceClassifier {
             rejectionReason = "pre_apply_short_cone_control_source";
             message = "short-cone source appears to drive enable/control fanout, not payload data: "
                 + sourceNetName;
+            nameOnlySuspicion = !netControlLike
+                && !dominantControlSinkMix(ffControlSinkCount, totalSinks)
+                && noStructuralControlEvidence(
+                    ffControlSinkCount,
+                    resetClockSinkNameCount,
+                    netControlLike
+                );
         } else if (
             requireConeEvidence
                 && totalSinks > 0
@@ -196,6 +214,13 @@ public final class ShortConeSourceClassifier {
         evidence.put("protocol_sink_name_count", protocolSinkNameCount);
         evidence.put("enable_sink_name_count", enableSinkNameCount);
         evidence.put("reset_clock_sink_name_count", resetClockSinkNameCount);
+        evidence.put("source_classification_name_only_suspicion", nameOnlySuspicion);
+        evidence.put("source_classification_structural_hard_reject",
+            !classification.equals("data_short_cone_driver") && !nameOnlySuspicion);
+        evidence.put(
+            "source_classification_structural_data_sink_proof",
+            totalSinks > 0 && ffControlSinkCount == 0
+        );
         evidence.put(
             "short_cone_source_planner_decision",
             classification.equals("data_short_cone_driver")
@@ -211,6 +236,7 @@ public final class ShortConeSourceClassifier {
             classification,
             rejectionReason,
             message,
+            nameOnlySuspicion,
             evidence
         );
     }
@@ -231,6 +257,14 @@ public final class ShortConeSourceClassifier {
 
     private static boolean dominantControlSinkMix(int controlSinkCount, int totalSinks) {
         return totalSinks > 0 && controlSinkCount > 0 && controlSinkCount * 2 >= totalSinks;
+    }
+
+    private static boolean noStructuralControlEvidence(
+        int controlSinkCount,
+        int resetClockSinkNameCount,
+        boolean netControlLike
+    ) {
+        return controlSinkCount == 0 && resetClockSinkNameCount == 0 && !netControlLike;
     }
 
     private static List<String> sourceClassNameHits(String text, Set<String> tokens) {
@@ -346,22 +380,37 @@ public final class ShortConeSourceClassifier {
         public final String classification;
         public final String rejectionReason;
         public final String message;
+        public final boolean nameOnlySuspicion;
         private final Map<String, Object> evidence;
 
         private ShortConeSourceClassEvidence(
             String classification,
             String rejectionReason,
             String message,
+            boolean nameOnlySuspicion,
             Map<String, Object> evidence
         ) {
             this.classification = classification;
             this.rejectionReason = rejectionReason;
             this.message = message;
+            this.nameOnlySuspicion = nameOnlySuspicion;
             this.evidence = new LinkedHashMap<>(evidence);
         }
 
         public boolean isDataDriver() {
             return "data_short_cone_driver".equals(classification);
+        }
+
+        public boolean isNameOnlySuspicion() {
+            return nameOnlySuspicion;
+        }
+
+        public boolean isStructuralHardReject() {
+            return !isDataDriver() && !nameOnlySuspicion;
+        }
+
+        public boolean structurallyAdmissibleDataPath() {
+            return isDataDriver() || nameOnlySuspicion;
         }
 
         public Map<String, Object> toMap() {

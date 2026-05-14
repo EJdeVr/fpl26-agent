@@ -439,6 +439,29 @@ public final class FfDriverFanoutReplication {
                     }
                     continue;
                 }
+                if (
+                    ffSourceClass != null
+                        && ffSourceClass.isNameOnlySuspicion()
+                        && !"proven".equals(String.valueOf(
+                            assessment.components.getOrDefault(
+                                "pre_apply_admission_status",
+                                ""
+                            )
+                        ))
+                ) {
+                    diagnostics.rejectControlledFfCandidate(
+                        ffSourceClass.rejectionReason,
+                        ffSourceClass.message,
+                        evidence,
+                        sourceNet,
+                        sourceCell,
+                        recovered,
+                        ffPartition,
+                        targets.isEmpty() ? null : targets.get(0),
+                        assessment.components
+                    );
+                    continue;
+                }
                 FfCandidateScore score = scoreFfDriverCandidate(
                     design,
                     sourceCell,

@@ -127,6 +127,7 @@ import static com.fpl26.rw.edit.lut.LutBoundaryPlanner.lutBoundaryEvidence;
 import static com.fpl26.rw.edit.lut.LutBoundaryPlanner.lutBoundaryPrecheck;
 import static com.fpl26.rw.edit.lut.LutCellReplication.connectedLutInputPinNames;
 import static com.fpl26.rw.edit.lut.LutCellReplication.isSupportedLutCell;
+import static com.fpl26.rw.edit.lut.LutReplicationScoring.addNameOnlySourceSuspicionEvidence;
 import static com.fpl26.rw.edit.lut.LutReplicationScoring.scoreLutReplicationCandidate;
 import static com.fpl26.rw.edit.lut.LutSourceClassifier.lutSourceClassEvidence;
 import static com.fpl26.rw.edit.shortcone.ShortConeReplicationScoring.scoreShortConeReplicationCandidate;
@@ -431,7 +432,7 @@ public final class ClusteredReplicationService {
                 sourceCell,
                 recoveredOriginalSinks
             );
-            if (!sourceClass.isDataDriver()) {
+            if (sourceClass.isStructuralHardReject()) {
                 return error(
                     "unsupported_replication_driver",
                     sourceClass.message
@@ -1270,7 +1271,7 @@ public final class ClusteredReplicationService {
                 ) {
                     FfSourceClassEvidence nameOnlySourceClass =
                         ffSourceClassEvidence(sourceNet, sourceCell, null);
-                    if (!nameOnlySourceClass.isDataDriver()) {
+                    if (nameOnlySourceClass.isStructuralHardReject()) {
                         diagnostics.reject(
                             nameOnlySourceClass.rejectionReason,
                             nameOnlySourceClass.message,
@@ -1292,7 +1293,7 @@ public final class ClusteredReplicationService {
                     lutSourceClass = lutSourceFacts == null
                         ? lutSourceClassEvidence(sourceNet, sourceCell, null)
                         : lutSourceFacts.nameOnlySourceClass(sourceNet, sourceCell);
-                    if (!lutSourceClass.isDataDriver()) {
+                    if (lutSourceClass.isStructuralHardReject()) {
                         diagnostics.reject(
                             lutSourceClass.rejectionReason,
                             lutSourceClass.message,
@@ -1319,7 +1320,7 @@ public final class ClusteredReplicationService {
                     diagnostics.recordShortConeSourceClassification(
                         preConeSourceClassificationStarted
                     );
-                    if (!sourceOnlyPreConeSourceClass.isDataDriver()) {
+                    if (sourceOnlyPreConeSourceClass.isStructuralHardReject()) {
                         diagnostics.recordShortConeSourceSearched(
                             evidence,
                             sourceNet,
@@ -1392,7 +1393,7 @@ public final class ClusteredReplicationService {
                         && isSupportedFlipFlop(sourceCell)
                 ) {
                     ffSourceClass = ffSourceClassEvidence(sourceNet, sourceCell, recovered);
-                    if (!ffSourceClass.isDataDriver()) {
+                    if (ffSourceClass.isStructuralHardReject()) {
                         diagnostics.reject(
                             ffSourceClass.rejectionReason,
                             ffSourceClass.message,
@@ -1413,7 +1414,7 @@ public final class ClusteredReplicationService {
                     lutSourceClass = lutSourceFacts == null
                         ? lutSourceClassEvidence(sourceNet, sourceCell, recovered)
                         : lutSourceFacts.recoveredSourceClass(sourceNet, sourceCell, recovered);
-                    if (!lutSourceClass.isDataDriver()) {
+                    if (lutSourceClass.isStructuralHardReject()) {
                         diagnostics.reject(
                             lutSourceClass.rejectionReason,
                             lutSourceClass.message,
@@ -1520,7 +1521,7 @@ public final class ClusteredReplicationService {
                     diagnostics.recordShortConeSourceClassification(
                         preConeSourceClassificationStarted
                     );
-                    if (!shortConePreConeSourceClass.isDataDriver()) {
+                    if (shortConePreConeSourceClass.isStructuralHardReject()) {
                         diagnostics.recordShortConePreConeRejected(shortConePreConeSourceClass);
                         diagnostics.reject(
                             "short_cone_source_control_like",
@@ -1574,7 +1575,10 @@ public final class ClusteredReplicationService {
                             )
                         );
                     }
-                    if (cone.evidenceError == null && !shortConeSourceClass.isDataDriver()) {
+                    if (
+                        cone.evidenceError == null
+                            && shortConeSourceClass.isStructuralHardReject()
+                    ) {
                         diagnostics.recordShortConeSourceClassRejected();
                         Map<String, Object> sourceClassEvidence = new LinkedHashMap<>(
                             shortConeSourceClass.toMap()
@@ -2255,6 +2259,10 @@ public final class ClusteredReplicationService {
                                     "source_classification_name_hits",
                                     List.of()
                                 )
+                            );
+                            addNameOnlySourceSuspicionEvidence(
+                                score.components,
+                                lutSourceClass
                             );
                             Map<String, Object> selectedObjectExtras = new LinkedHashMap<>();
                             selectedObjectExtras.put(
@@ -4318,7 +4326,7 @@ public final class ClusteredReplicationService {
             "status",
             boundaryPlan != null && boundaryPlan.isAdmitted()
                 && sourceClass != null
-                && sourceClass.isDataDriver()
+                && sourceClass.structurallyAdmissibleDataPath()
                 ? "proven"
                 : "rejected"
         );

@@ -696,7 +696,7 @@ class WorkerFeatureSourceTests(unittest.TestCase):
             planner_source.index("shortConeCandidates.add"),
         )
         self.assertLess(
-            planner_source.index("!shortConeSourceClass.isDataDriver()"),
+            planner_source.index("shortConeSourceClass.isStructuralHardReject()"),
             planner_source.index("findConePlacementTargetAlternativesNearSinkCluster"),
         )
         self.assertNotIn("rw_timing_", score_source)
@@ -2048,7 +2048,7 @@ class WorkerFeatureSourceTests(unittest.TestCase):
 
         discovery_reject_block = planner_source[
             planner_source.index("if (cone.evidenceError == null)") :
-            planner_source.index("if (cone.evidenceError == null && !shortConeSourceClass.isDataDriver())")
+            planner_source.index("shortConeSourceClass.isStructuralHardReject()")
         ]
         self.assertIn('"short_cone_discovery_failed"', discovery_reject_block)
         self.assertIn("cone.evidenceError", discovery_reject_block)
@@ -2952,8 +2952,9 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("isControlLogicalSinkPin", classifier_source)
         self.assertIn("dominantControlSinkMix", classifier_source)
         self.assertIn('classification.equals("data_short_cone_driver")', classifier_source)
+        self.assertIn("source_classification_structural_hard_reject", classifier_source)
         self.assertIn("shortConeSourceClassEvidence", planner_source)
-        self.assertIn("!shortConeSourceClass.isDataDriver()", planner_source)
+        self.assertIn("shortConeSourceClass.isStructuralHardReject()", planner_source)
         self.assertLess(
             planner_source.index("shortConeSourceClassEvidence"),
             planner_source.index("findConePlacementTargetAlternativesNearSinkCluster"),
@@ -3002,13 +3003,13 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertLess(recovered_precone, discovery)
         self.assertLess(discovery, full_classifier)
         self.assertLess(full_classifier, placement)
-        self.assertIn("if (!sourceOnlyPreConeSourceClass.isDataDriver())", planner_source)
-        self.assertIn("if (!shortConePreConeSourceClass.isDataDriver())", planner_source)
+        self.assertIn("if (sourceOnlyPreConeSourceClass.isStructuralHardReject())", planner_source)
+        self.assertIn("if (shortConePreConeSourceClass.isStructuralHardReject())", planner_source)
         self.assertIn("diagnostics.recordShortConePreConeRejected", planner_source)
         self.assertIn("shortConePreConeRejectionEvidence", planner_source)
         self.assertIn('"short_cone_pre_cone_status"', java_worker_sources())
         self.assertNotIn("return", planner_source[
-            planner_source.index("if (!shortConePreConeSourceClass.isDataDriver())") :
+            planner_source.index("if (shortConePreConeSourceClass.isStructuralHardReject())") :
             planner_source.index("ShortConeModel cone = shortConeDiscoveryCache.discoverShortCone(")
         ])
 
@@ -3230,6 +3231,35 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("ffSourceClassEvidence(", apply_source)
         self.assertIn('"ff_source_classification"', proof_source)
         self.assertIn('"source_classification_name_hits"', proof_source)
+
+    def test_name_only_source_suspicion_is_soft_when_structural_proof_is_clean(self) -> None:
+        cluster_source = java_source("edit", "ClusteredReplicationService.java")
+        ff_classifier = java_source("edit", "ff", "FfSourceClassifier.java")
+        lut_classifier = java_source("edit", "lut", "LutSourceClassifier.java")
+        short_classifier = java_source("edit", "shortcone", "ShortConeSourceClassifier.java")
+        ff_scoring = java_source("edit", "ff", "FfReplicationScoring.java")
+        lut_scoring = java_source("edit", "lut", "LutReplicationScoring.java")
+        short_scoring = java_source(
+            "edit", "shortcone", "ShortConeReplicationScoring.java"
+        )
+
+        for classifier_source in (ff_classifier, lut_classifier, short_classifier):
+            self.assertIn("source_classification_name_only_suspicion", classifier_source)
+            self.assertIn("source_classification_structural_hard_reject", classifier_source)
+            self.assertIn("isNameOnlySuspicion", classifier_source)
+            self.assertIn("isStructuralHardReject", classifier_source)
+            self.assertIn("structurallyAdmissibleDataPath", classifier_source)
+
+        for scoring_source in (ff_scoring, lut_scoring, short_scoring):
+            self.assertIn('"name_only_control_suspicion"', scoring_source)
+            self.assertIn('"source_classification_structural_gate"', scoring_source)
+            self.assertIn("PlannerAdmissionTier.MODEL_ELIGIBLE", scoring_source)
+
+        self.assertIn("addNameOnlySourceSuspicionEvidence", cluster_source)
+        self.assertIn("sourceClass.isStructuralHardReject()", cluster_source)
+        self.assertIn("lutSourceClass.isStructuralHardReject()", cluster_source)
+        self.assertIn("shortConeSourceClass.isStructuralHardReject()", cluster_source)
+        self.assertIn("structurallyAdmissibleDataPath()", cluster_source)
 
     def test_sink_recovery_can_group_multiple_logical_sinks_behind_one_site_pin(self) -> None:
         edit_source = java_worker_sources()

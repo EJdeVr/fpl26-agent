@@ -16,6 +16,7 @@ import com.fpl26.rw.edit.TimingEstimateModels.DriverSplitTimingEstimate;
 import com.fpl26.rw.edit.TimingEstimateModels.DriverSplitTimingRequest;
 import com.fpl26.rw.edit.TimingEstimatePruning;
 import com.fpl26.rw.edit.TimingEstimateService;
+import com.fpl26.rw.edit.lut.LutSourceClassifier.LutSourceClassEvidence;
 import com.xilinx.rapidwright.design.Cell;
 import com.xilinx.rapidwright.design.Design;
 import com.xilinx.rapidwright.design.Net;
@@ -461,6 +462,36 @@ public final class LutReplicationScoring {
         );
     }
 
+    public static void addNameOnlySourceSuspicionEvidence(
+        Map<String, Object> components,
+        LutSourceClassEvidence sourceClass
+    ) {
+        if (components == null || sourceClass == null || !sourceClass.isNameOnlySuspicion()) {
+            return;
+        }
+        components.put("source_classification_name_only_suspicion", true);
+        if (!lutBoundaryStructurallyClean(components)) {
+            components.put("source_classification_structural_gate", "not_clean");
+            return;
+        }
+        components.put("source_classification_structural_gate", "clean_data_path");
+        List<String> softScoringFlags = stringListComponent(
+            components,
+            "lut_soft_scoring_flags"
+        );
+        if (!softScoringFlags.contains("name_only_control_suspicion")) {
+            softScoringFlags.add("name_only_control_suspicion");
+        }
+        components.put("lut_soft_scoring_flags", softScoringFlags);
+        components.put("lut_soft_scoring_flag_count", softScoringFlags.size());
+        components.put(
+            "legacy_lut_soft_rejection_reasons",
+            legacySoftRejectionReasons(softScoringFlags)
+        );
+        putPlannerAdmissionEvidence(components, "", softScoringFlags);
+        components.put("lut_planner_decision", "model_eligible_lut_clone_candidate");
+    }
+
     private static void addRwTimingEstimateMetrics(
         Map<String, Object> components,
         DriverSplitTimingEstimate estimate,
@@ -757,7 +788,36 @@ public final class LutReplicationScoring {
         if (softScoringFlags.contains("borderline_geometry")) {
             reasons.add("replica_not_closer_to_critical_sink");
         }
+        if (softScoringFlags.contains("name_only_control_suspicion")) {
+            reasons.add("name_only_control_suspicion");
+        }
         return reasons;
+    }
+
+    private static boolean lutBoundaryStructurallyClean(Map<String, Object> components) {
+        return intValue(components.get("boundary_unresolved_input_count")) == 0
+            && intValue(components.get("boundary_control_like_input_count")) == 0
+            && intValue(components.get("boundary_unsafe_repair_input_count")) == 0
+            && doubleValue(components.get("control_like_input_sink_risk")) <= MAX_CONTROL_LIKE_INPUT_RISK;
+    }
+
+    private static List<String> stringListComponent(
+        Map<String, Object> components,
+        String key
+    ) {
+        List<String> values = new ArrayList<>();
+        if (components == null || key == null || key.isEmpty()) {
+            return values;
+        }
+        Object value = components.get(key);
+        if (value instanceof List<?> list) {
+            for (Object item : list) {
+                if (item != null) {
+                    values.add(String.valueOf(item));
+                }
+            }
+        }
+        return values;
     }
 
     private static Map<String, Object> loadReliefEvidence(

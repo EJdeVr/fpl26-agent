@@ -79,6 +79,7 @@ public final class LutSourceClassifier {
         String classification = "data_lut_driver";
         String rejectionReason = "";
         String message = "";
+        boolean nameOnlySuspicion = false;
         if (sourceCell == null || !isSupportedLutCell(sourceCell)) {
             classification = "unsupported_lut_source";
             rejectionReason = "pre_apply_unsupported_lut_source";
@@ -94,12 +95,22 @@ public final class LutSourceClassifier {
             rejectionReason = "pre_apply_lut_state_or_fsm_source";
             message = "LUT source appears to drive FSM/state fanout, not payload data: "
                 + sourceNetName;
+            nameOnlySuspicion = noStructuralControlEvidence(
+                ffControlSinkCount,
+                resetClockSinkNameCount,
+                netControlLike
+            );
         } else if (validReadyProtocolName(combinedName, tokens)
             || dominantNamedSinkClass(protocolSinkNameCount, totalSinks)) {
             classification = "valid_ready_protocol_lut_driver";
             rejectionReason = "pre_apply_lut_valid_protocol_source";
             message = "LUT source appears to drive valid/ready/protocol fanout, not payload data: "
                 + sourceNetName;
+            nameOnlySuspicion = noStructuralControlEvidence(
+                ffControlSinkCount,
+                resetClockSinkNameCount,
+                netControlLike
+            );
         } else if (netControlLike
             || enableControlName(combinedName, tokens)
             || dominantNamedSinkClass(enableSinkNameCount, totalSinks)
@@ -108,6 +119,13 @@ public final class LutSourceClassifier {
             rejectionReason = "pre_apply_lut_control_source";
             message = "LUT source appears to drive enable/control fanout, not payload data: "
                 + sourceNetName;
+            nameOnlySuspicion = !netControlLike
+                && !dominantControlSinkMix(ffControlSinkCount, totalSinks)
+                && noStructuralControlEvidence(
+                    ffControlSinkCount,
+                    resetClockSinkNameCount,
+                    netControlLike
+                );
         } else if (
             totalSinks > 0
                 && ffDataSinkCount == 0
@@ -138,6 +156,13 @@ public final class LutSourceClassifier {
         evidence.put("protocol_sink_name_count", protocolSinkNameCount);
         evidence.put("enable_sink_name_count", enableSinkNameCount);
         evidence.put("reset_clock_sink_name_count", resetClockSinkNameCount);
+        evidence.put("source_classification_name_only_suspicion", nameOnlySuspicion);
+        evidence.put("source_classification_structural_hard_reject",
+            !classification.equals("data_lut_driver") && !nameOnlySuspicion);
+        evidence.put(
+            "source_classification_structural_data_sink_proof",
+            totalSinks > 0 && ffControlSinkCount == 0
+        );
         evidence.put(
             "lut_planner_decision",
             classification.equals("data_lut_driver")
@@ -148,6 +173,7 @@ public final class LutSourceClassifier {
             classification,
             rejectionReason,
             message,
+            nameOnlySuspicion,
             evidence
         );
     }
@@ -158,6 +184,14 @@ public final class LutSourceClassifier {
 
     private static boolean dominantControlSinkMix(int controlSinkCount, int totalSinks) {
         return totalSinks > 0 && controlSinkCount > 0 && controlSinkCount * 2 >= totalSinks;
+    }
+
+    private static boolean noStructuralControlEvidence(
+        int controlSinkCount,
+        int resetClockSinkNameCount,
+        boolean netControlLike
+    ) {
+        return controlSinkCount == 0 && resetClockSinkNameCount == 0 && !netControlLike;
     }
 
     private static List<String> sourceClassNameHits(String text, Set<String> tokens) {
@@ -273,22 +307,37 @@ public final class LutSourceClassifier {
         public final String classification;
         public final String rejectionReason;
         public final String message;
+        public final boolean nameOnlySuspicion;
         private final Map<String, Object> evidence;
 
         private LutSourceClassEvidence(
             String classification,
             String rejectionReason,
             String message,
+            boolean nameOnlySuspicion,
             Map<String, Object> evidence
         ) {
             this.classification = classification;
             this.rejectionReason = rejectionReason;
             this.message = message;
+            this.nameOnlySuspicion = nameOnlySuspicion;
             this.evidence = new LinkedHashMap<>(evidence);
         }
 
         public boolean isDataDriver() {
             return "data_lut_driver".equals(classification);
+        }
+
+        public boolean isNameOnlySuspicion() {
+            return nameOnlySuspicion;
+        }
+
+        public boolean isStructuralHardReject() {
+            return !isDataDriver() && !nameOnlySuspicion;
+        }
+
+        public boolean structurallyAdmissibleDataPath() {
+            return isDataDriver() || nameOnlySuspicion;
         }
 
         public Map<String, Object> toMap() {

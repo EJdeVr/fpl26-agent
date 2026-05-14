@@ -283,6 +283,15 @@ public final class FfReplicationScoring {
                 LoadReliefPathImpact.FLAG_STRICT_GEOMETRIC_LOAD_RELIEF
             );
         }
+        if (
+            Boolean.TRUE.equals(
+                components.get("source_classification_name_only_suspicion")
+            )
+                && boundaryClean
+        ) {
+            components.put("source_classification_structural_gate", "clean_data_path");
+            addSoftScoringFlag(components, "name_only_control_suspicion");
+        }
         double score = bounded(
             (0.20 * routeReduction)
                 + (0.14 * separability)

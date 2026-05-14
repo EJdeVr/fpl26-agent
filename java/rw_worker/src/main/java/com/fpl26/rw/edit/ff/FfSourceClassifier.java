@@ -79,6 +79,7 @@ public final class FfSourceClassifier {
         String classification = "data_ff_driver";
         String rejectionReason = "";
         String message = "";
+        boolean nameOnlySuspicion = false;
         if (sourceNet != null && (sourceNet.isClockNet() || sourceNet.isStaticNet())) {
             classification = "reset_or_clock_like_driver";
             rejectionReason = "pre_apply_reset_or_clock_like_source";
@@ -95,12 +96,14 @@ public final class FfSourceClassifier {
             rejectionReason = "pre_apply_state_or_fsm_source";
             message = "FF-driver source appears to drive FSM/state fanout, not payload data: "
                 + sourceNetName;
+            nameOnlySuspicion = noStructuralControlSinkEvidence(controlSinkCount, resetClockSinkNameCount);
         } else if (validReadyProtocolName(combinedName, tokens)
             || dominantNamedSinkClass(protocolSinkNameCount, totalSinks)) {
             classification = "valid_ready_protocol_driver";
             rejectionReason = "pre_apply_valid_protocol_source";
             message = "FF-driver source appears to drive valid/ready/protocol fanout, not payload data: "
                 + sourceNetName;
+            nameOnlySuspicion = noStructuralControlSinkEvidence(controlSinkCount, resetClockSinkNameCount);
         } else if (enableControlName(combinedName, tokens)
             || dominantNamedSinkClass(enableSinkNameCount, totalSinks)
             || dominantControlSinkMix(controlSinkCount, totalSinks)) {
@@ -108,6 +111,8 @@ public final class FfSourceClassifier {
             rejectionReason = "pre_apply_control_enable_source";
             message = "FF-driver source appears to drive enable/control fanout, not payload data: "
                 + sourceNetName;
+            nameOnlySuspicion = !dominantControlSinkMix(controlSinkCount, totalSinks)
+                && noStructuralControlSinkEvidence(controlSinkCount, resetClockSinkNameCount);
         } else if (totalSinks > 0 && dataSinkCount == 0 && controlSinkCount > 0) {
             classification = "unknown_control_risk";
             rejectionReason = "pre_apply_unknown_control_risk";
@@ -127,6 +132,13 @@ public final class FfSourceClassifier {
         evidence.put("protocol_sink_name_count", protocolSinkNameCount);
         evidence.put("enable_sink_name_count", enableSinkNameCount);
         evidence.put("reset_clock_sink_name_count", resetClockSinkNameCount);
+        evidence.put("source_classification_name_only_suspicion", nameOnlySuspicion);
+        evidence.put("source_classification_structural_hard_reject",
+            !classification.equals("data_ff_driver") && !nameOnlySuspicion);
+        evidence.put(
+            "source_classification_structural_data_sink_proof",
+            totalSinks > 0 && controlSinkCount == 0
+        );
         evidence.put(
             "ff_driver_planner_decision",
             classification.equals("data_ff_driver")
@@ -137,6 +149,7 @@ public final class FfSourceClassifier {
             classification,
             rejectionReason,
             message,
+            nameOnlySuspicion,
             evidence
         );
     }
@@ -167,6 +180,13 @@ public final class FfSourceClassifier {
 
     private static boolean dominantControlSinkMix(int controlSinkCount, int totalSinks) {
         return totalSinks > 0 && controlSinkCount > 0 && controlSinkCount * 2 >= totalSinks;
+    }
+
+    private static boolean noStructuralControlSinkEvidence(
+        int controlSinkCount,
+        int resetClockSinkNameCount
+    ) {
+        return controlSinkCount == 0 && resetClockSinkNameCount == 0;
     }
 
     private static List<String> sourceClassNameHits(String text, Set<String> tokens) {
@@ -268,22 +288,37 @@ public final class FfSourceClassifier {
         public final String classification;
         public final String rejectionReason;
         public final String message;
+        public final boolean nameOnlySuspicion;
         private final Map<String, Object> evidence;
 
         private FfSourceClassEvidence(
             String classification,
             String rejectionReason,
             String message,
+            boolean nameOnlySuspicion,
             Map<String, Object> evidence
         ) {
             this.classification = classification;
             this.rejectionReason = rejectionReason;
             this.message = message;
+            this.nameOnlySuspicion = nameOnlySuspicion;
             this.evidence = new LinkedHashMap<>(evidence);
         }
 
         public boolean isDataDriver() {
             return "data_ff_driver".equals(classification);
+        }
+
+        public boolean isNameOnlySuspicion() {
+            return nameOnlySuspicion;
+        }
+
+        public boolean isStructuralHardReject() {
+            return !isDataDriver() && !nameOnlySuspicion;
+        }
+
+        public boolean structurallyAdmissibleDataPath() {
+            return isDataDriver() || nameOnlySuspicion;
         }
 
         public Map<String, Object> toMap() {
