@@ -963,7 +963,8 @@ public final class FfDriverFanoutReplication {
         String sourceCellName,
         String primitiveType,
         List<String> replicaCells,
-        Map<String, List<String>> sinkRepartition
+        Map<String, List<String>> sinkRepartition,
+        List<Map<String, Object>> cellPropertyPreservation
     ) {
         Map<String, Object> proof = new LinkedHashMap<>();
         proof.put("original_ff", sourceCellName);
@@ -978,6 +979,7 @@ public final class FfDriverFanoutReplication {
         proof.put("data_pin", sourceCellName + "/D");
         proof.put("sink_repartition", sinkRepartition);
         proof.put("replica_ffs", replicaCells);
+        proof.put("cell_property_preservation", cellPropertyPreservation);
         return proof;
     }
 

@@ -138,7 +138,7 @@ public final class FfControlledCloneApplier {
                     target.resolveSite(design),
                     target.resolveBel(design)
                 );
-                replicaCell.addProperty("INIT", ffInitValue(sourceCell));
+                copySemanticFfProperties(sourceCell, replicaCell);
                 replicaCells.add(replicaCell.getName());
             } catch (RuntimeException exc) {
                 evidenceError = firstEvidenceError(
@@ -259,7 +259,7 @@ public final class FfControlledCloneApplier {
             replicaCells,
             replicaNets,
             sourceCell.getType(),
-            ffInitValue(sourceCell),
+            ffSemanticProperties(sourceCell),
             controlledFfBoundaryPins(sourceCell),
             isFfDriverFanoutReplication,
             evidenceError
@@ -280,7 +280,8 @@ public final class FfControlledCloneApplier {
                 sourceCellName,
                 sourceCell.getType(),
                 replicaCells,
-                evidence.sinkRepartition
+                evidence.sinkRepartition,
+                ffCellPropertyPreservationProof(design, sourceCell, replicaCells)
             )),
             sourceCell.getType(),
             ffInitValue(sourceCell),
@@ -338,6 +339,74 @@ public final class FfControlledCloneApplier {
             return "1'b1";
         }
         return "1'b0";
+    }
+
+    public static final List<String> SEMANTIC_FF_PROPERTY_NAMES = List.of(
+        "INIT",
+        "IS_C_INVERTED",
+        "IS_D_INVERTED",
+        "IS_CE_INVERTED",
+        "IS_R_INVERTED",
+        "IS_S_INVERTED",
+        "IS_CLR_INVERTED",
+        "IS_PRE_INVERTED",
+        "SRVAL"
+    );
+
+    public static Map<String, String> ffSemanticProperties(Cell cell) {
+        Map<String, String> properties = new LinkedHashMap<>();
+        for (String propertyName : SEMANTIC_FF_PROPERTY_NAMES) {
+            String value = ffSemanticPropertyValue(cell, propertyName);
+            if (value != null && !value.isEmpty()) {
+                properties.put(propertyName, value);
+            }
+        }
+        properties.putIfAbsent("INIT", ffInitValue(cell));
+        return properties;
+    }
+
+    public static String ffSemanticPropertyValue(Cell cell, String propertyName) {
+        if ("INIT".equals(propertyName)) {
+            return ffInitValue(cell);
+        }
+        return cell == null ? null : cell.getPropertyValueString(propertyName);
+    }
+
+    public static List<Map<String, Object>> ffCellPropertyPreservationProof(
+        Design design,
+        Cell sourceCell,
+        List<String> replicaCells
+    ) {
+        List<Map<String, Object>> rows = new ArrayList<>();
+        Map<String, String> sourceProperties = ffSemanticProperties(sourceCell);
+        for (String replicaCellName : replicaCells) {
+            Cell replicaCell = design == null ? null : design.getCell(replicaCellName);
+            Map<String, String> replicaProperties = new LinkedHashMap<>();
+            for (String propertyName : sourceProperties.keySet()) {
+                String replicaValue = ffSemanticPropertyValue(replicaCell, propertyName);
+                if (replicaValue != null && !replicaValue.isEmpty()) {
+                    replicaProperties.put(propertyName, replicaValue);
+                }
+            }
+            Map<String, Object> row = new LinkedHashMap<>();
+            row.put("source_cell", sourceCell == null ? "" : sourceCell.getName());
+            row.put("replica_cell", replicaCellName);
+            row.put("primitive_type", sourceCell == null ? "" : sourceCell.getType());
+            row.put("properties", new LinkedHashMap<>(sourceProperties));
+            row.put("replica_properties", replicaProperties);
+            row.put(
+                "preservation_status",
+                sourceProperties.equals(replicaProperties) ? "proven" : "failed"
+            );
+            rows.add(row);
+        }
+        return rows;
+    }
+
+    private static void copySemanticFfProperties(Cell sourceCell, Cell replicaCell) {
+        for (Map.Entry<String, String> entry : ffSemanticProperties(sourceCell).entrySet()) {
+            replicaCell.addProperty(entry.getKey(), entry.getValue());
+        }
     }
 
     private static EDIFCell sourceEdifParentCell(Cell cell) {
@@ -504,7 +573,8 @@ public final class FfControlledCloneApplier {
         String sourceCellName,
         String primitiveType,
         List<String> replicaCells,
-        Map<String, List<String>> sinkRepartition
+        Map<String, List<String>> sinkRepartition,
+        List<Map<String, Object>> cellPropertyPreservation
     ) {
         Map<String, Object> proof = new LinkedHashMap<>();
         proof.put("original_ff", sourceCellName);
@@ -519,6 +589,7 @@ public final class FfControlledCloneApplier {
         proof.put("data_pin", sourceCellName + "/D");
         proof.put("sink_repartition", sinkRepartition);
         proof.put("replica_ffs", replicaCells);
+        proof.put("cell_property_preservation", cellPropertyPreservation);
         return proof;
     }
 

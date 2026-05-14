@@ -50,7 +50,7 @@ public final class PostMutationEvidence {
         List<String> replicaCells,
         List<String> replicaNets,
         String primitiveType,
-        String expectedInit,
+        Map<String, String> expectedFfProperties,
         List<String> boundaryPinNames,
         boolean verifyFfReplicaProof,
         String existingEvidenceError
@@ -90,15 +90,22 @@ public final class PostMutationEvidence {
                         + replicaCellName
                 );
             }
-            if (verifyFfReplicaProof
-                && expectedInit != null
-                && !expectedInit.isEmpty()
-                && !expectedInit.equals(ffInitValue(replicaCell))) {
-                evidenceError = firstEvidenceError(
-                    evidenceError,
-                    "post_apply_replica_property_mismatch: replica INIT differs from source: "
-                        + replicaCellName
-                );
+            if (verifyFfReplicaProof && expectedFfProperties != null) {
+                for (Map.Entry<String, String> expectedProperty : expectedFfProperties.entrySet()) {
+                    String actualValue = ffSemanticPropertyValue(
+                        replicaCell,
+                        expectedProperty.getKey()
+                    );
+                    if (!expectedProperty.getValue().equals(actualValue)) {
+                        evidenceError = firstEvidenceError(
+                            evidenceError,
+                            "post_apply_replica_property_mismatch: replica "
+                                + expectedProperty.getKey()
+                                + " differs from source: "
+                                + replicaCellName
+                        );
+                    }
+                }
             }
             String replicaDriverPin = replicaCellName + "/Q";
             pinsByDriver.put(replicaDriverPin, new ArrayList<>());
@@ -439,6 +446,13 @@ public final class PostMutationEvidence {
             return "1'b1";
         }
         return "1'b0";
+    }
+
+    private static String ffSemanticPropertyValue(Cell cell, String propertyName) {
+        if ("INIT".equals(propertyName)) {
+            return ffInitValue(cell);
+        }
+        return cell == null ? null : cell.getPropertyValueString(propertyName);
     }
 
     public static String firstEvidenceError(String current, String next) {

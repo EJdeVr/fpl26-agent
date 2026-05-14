@@ -232,6 +232,21 @@ class ReplicationCertificateValidationTests(unittest.TestCase):
         self.assertFalse(result.ok)
         self.assertIn("supported source FF primitive_type", result.detail)
 
+    def test_ff_clone_proof_requires_property_preservation(self) -> None:
+        certificate = replication_certificate(self.before, self.after)
+        certificate["variant_proof"]["ff_driver_fanout"]["cell_property_preservation"][0][
+            "replica_properties"
+        ]["INIT"] = "1'b1"
+        certificate["variant_proof"]["ff_driver_fanout"]["cell_property_preservation"][0][
+            "preservation_status"
+        ] = "failed"
+        refresh_digest(certificate)
+
+        result = self._validate(certificate)
+
+        self.assertFalse(result.ok)
+        self.assertIn("cell_property_preservation", result.detail)
+
     def test_ff_boundary_pin_proof_requires_every_replica(self) -> None:
         certificate = replication_certificate(self.before, self.after)
         replica = clone_certificate(certificate["replica_map"][0])
@@ -242,6 +257,18 @@ class ReplicationCertificateValidationTests(unittest.TestCase):
         certificate["replica_map"].append(replica)
         certificate["variant_proof"]["ff_driver_fanout"]["replica_ffs"].append(
             "top/src_ff_rep1"
+        )
+        certificate["variant_proof"]["ff_driver_fanout"][
+            "cell_property_preservation"
+        ].append(
+            {
+                "source_cell": "top/src_ff",
+                "replica_cell": "top/src_ff_rep1",
+                "primitive_type": "FDRE",
+                "properties": {"INIT": "1'b0"},
+                "replica_properties": {"INIT": "1'b0"},
+                "preservation_status": "proven",
+            }
         )
         certificate["selected_actual_values"]["selected_replica_count"] = 2
         certificate["selected_actual_values"]["changed_cell_count"] = 2

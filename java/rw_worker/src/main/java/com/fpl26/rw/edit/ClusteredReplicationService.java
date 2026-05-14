@@ -7027,7 +7027,7 @@ public final class ClusteredReplicationService {
                 newCells,
                 replicaNets,
                 primitiveType,
-                ffInitValue(sourceCell),
+                FfControlledCloneApplier.ffSemanticProperties(sourceCell),
                 controlledFfBoundaryPins(sourceCell),
                 plan.replicationType.equals(FF_DRIVER_FANOUT_REPLICATION),
                 evidenceError
@@ -7057,7 +7057,12 @@ public final class ClusteredReplicationService {
                     plan.sourceCellName,
                     primitiveType,
                     newCells,
-                    evidence.sinkRepartition
+                    evidence.sinkRepartition,
+                    FfControlledCloneApplier.ffCellPropertyPreservationProof(
+                        design,
+                        sourceCell,
+                        newCells
+                    )
                 )),
                 "ff_clone",
                 evidence.evidenceError

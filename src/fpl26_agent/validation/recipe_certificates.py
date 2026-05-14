@@ -664,6 +664,15 @@ def _validate_replication_variant_proof(payload: Mapping[str, Any]) -> list[str]
             errors,
             "FF proof sink_repartition does not cover original sinks",
         )
+        _expect(
+            _ff_property_rows_match(
+                proof.get("cell_property_preservation"),
+                source_cell,
+                _string_list(proof.get("replica_ffs")),
+            ),
+            errors,
+            "FF proof cell_property_preservation does not prove cloned FF properties",
+        )
         errors.extend(
             _validate_ff_boundary_pin_proof(
                 payload=payload,
@@ -1714,6 +1723,41 @@ def _partition_sink_pins(value: object) -> _PartitionPins:
                 duplicates.add(pin)
             seen.add(pin)
     return _PartitionPins(seen=seen, duplicates=duplicates)
+
+
+def _ff_property_rows_match(
+    rows: object,
+    source_cell: object,
+    replica_ffs: list[str],
+) -> bool:
+    if not isinstance(source_cell, str) or not source_cell:
+        return False
+    if not replica_ffs or not isinstance(rows, list) or len(rows) != len(replica_ffs):
+        return False
+    expected_replicas = set(replica_ffs)
+    seen_replicas: set[str] = set()
+    for row in rows:
+        if not isinstance(row, Mapping):
+            return False
+        if row.get("source_cell") != source_cell:
+            return False
+        replica_cell = row.get("replica_cell")
+        if not isinstance(replica_cell, str) or replica_cell not in expected_replicas:
+            return False
+        if replica_cell in seen_replicas:
+            return False
+        seen_replicas.add(replica_cell)
+        properties = row.get("properties")
+        replica_properties = row.get("replica_properties")
+        if not isinstance(properties, Mapping) or not isinstance(replica_properties, Mapping):
+            return False
+        if not properties or properties != replica_properties:
+            return False
+        if not isinstance(properties.get("INIT"), str) or not properties["INIT"]:
+            return False
+        if row.get("preservation_status") != "proven":
+            return False
+    return seen_replicas == expected_replicas
 
 
 def _validate_ff_boundary_pin_proof(

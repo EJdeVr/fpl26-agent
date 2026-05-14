@@ -360,6 +360,16 @@ def _variant_proof(
                 "data_pin": f"{source_cell}/D",
                 "sink_repartition": reassignment,
                 "replica_ffs": [replica_map[0]["replica_driver_cell"]],
+                "cell_property_preservation": [
+                    {
+                        "source_cell": source_cell,
+                        "replica_cell": replica_map[0]["replica_driver_cell"],
+                        "primitive_type": "FDRE",
+                        "properties": {"INIT": "1'b0"},
+                        "replica_properties": {"INIT": "1'b0"},
+                        "preservation_status": "proven",
+                    }
+                ],
             }
         }
     if replication_type == "lut_cell_replication_v1":
