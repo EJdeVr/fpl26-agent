@@ -3105,9 +3105,11 @@ public final class ClusteredReplicationService {
                 plan.alternativeDriverPin,
                 plan.sinkGroups,
                 plan.selectedPlannerCaps.clusterPolicy,
+                plan.selectedPlannerCaps.repairMode,
                 recoveredOriginalSinks,
                 sourceSafety.isBroadControl,
                 ecotoolsTopologyEditPrecondition(design),
+                plan.plannerScoreComponents,
                 ClusteredReplicationService::moveSinkGroupToNet
             )
         );

@@ -732,12 +732,18 @@
         "alternative_driver",
         "structural_equivalence_proof",
         "boundary_input_equivalence",
+        "planned_sink_reassignment",
+        "actual_sink_reassignment",
         "selected_sink_reassignment",
+        "alternative_net_before_after",
+        "changed_objects",
+        "vivado_repair_scope",
+        "topology_score_components",
         "no_state_divergence_proof"
       ],
       "properties": {
-        "original_driver": { "type": "string", "minLength": 1 },
-        "alternative_driver": { "type": "string", "minLength": 1 },
+        "original_driver": { "$ref": "#/$defs/equivalentDriverEndpointProof" },
+        "alternative_driver": { "$ref": "#/$defs/equivalentDriverEndpointProof" },
         "structural_equivalence_proof": {
           "$ref": "#/$defs/equivalentStructuralProof"
         },
@@ -755,6 +761,22 @@
             }
           }
         },
+        "planned_sink_reassignment": {
+          "type": "object",
+          "minProperties": 1,
+          "additionalProperties": {
+            "type": "array",
+            "items": { "type": "string", "minLength": 1 }
+          }
+        },
+        "actual_sink_reassignment": {
+          "type": "object",
+          "minProperties": 1,
+          "additionalProperties": {
+            "type": "array",
+            "items": { "type": "string", "minLength": 1 }
+          }
+        },
         "selected_sink_reassignment": {
           "type": "object",
           "minProperties": 1,
@@ -763,7 +785,97 @@
             "items": { "type": "string", "minLength": 1 }
           }
         },
-        "no_state_divergence_proof": { "type": "string", "minLength": 1 }
+        "alternative_net_before_after": {
+          "$ref": "#/$defs/equivalentAlternativeNetBeforeAfter"
+        },
+        "changed_objects": { "$ref": "#/$defs/changedObjects" },
+        "vivado_repair_scope": { "$ref": "#/$defs/vivadoRepairScope" },
+        "topology_score_components": { "$ref": "#/$defs/scoreComponents" },
+        "no_state_divergence_proof": {
+          "$ref": "#/$defs/equivalentNoStateDivergenceProof"
+        }
+      }
+    },
+    "equivalentDriverEndpointProof": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "cell",
+        "driver_pin",
+        "net",
+        "primitive_type",
+        "site",
+        "bel",
+        "init",
+        "input_net_by_pin"
+      ],
+      "properties": {
+        "cell": { "type": "string", "minLength": 1 },
+        "driver_pin": { "type": "string", "minLength": 1 },
+        "net": { "type": "string", "minLength": 1 },
+        "primitive_type": {
+          "enum": ["LUT1", "LUT2", "LUT3", "LUT4", "LUT5", "LUT6"]
+        },
+        "site": { "type": "string", "minLength": 1 },
+        "bel": { "type": "string", "minLength": 1 },
+        "init": { "type": "string", "minLength": 1 },
+        "input_net_by_pin": {
+          "type": "object",
+          "minProperties": 1,
+          "additionalProperties": { "type": "string", "minLength": 1 }
+        }
+      }
+    },
+    "equivalentAlternativeNetBeforeAfter": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "net",
+        "before_fanout",
+        "after_fanout",
+        "existing_sink_site_pins_before",
+        "sink_site_pins_after",
+        "preserved_existing_sink_site_pins",
+        "preserved_existing_sinks"
+      ],
+      "properties": {
+        "net": { "type": "string", "minLength": 1 },
+        "before_fanout": { "type": "integer", "minimum": 0 },
+        "after_fanout": { "type": "integer", "minimum": 0 },
+        "existing_sink_site_pins_before": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "sink_site_pins_after": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "preserved_existing_sink_site_pins": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "preserved_existing_sinks": { "type": "boolean" }
+      }
+    },
+    "equivalentNoStateDivergenceProof": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "method",
+        "structural_proof_digest",
+        "stateful_elements_proven_absent"
+      ],
+      "properties": {
+        "method": { "const": "combinational_lut_same_inputs_and_init_v1" },
+        "structural_proof_digest": {
+          "type": "string",
+          "pattern": "^structural-sha256:[0-9a-f]{64}$"
+        },
+        "stateful_elements_proven_absent": { "type": "boolean" },
+        "reason": { "type": "string" }
       }
     },
     "equivalentStructuralProof": {

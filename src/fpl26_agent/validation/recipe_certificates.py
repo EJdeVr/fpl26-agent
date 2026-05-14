@@ -669,12 +669,20 @@ def _validate_replication_variant_proof(payload: Mapping[str, Any]) -> list[str]
             )
         )
     elif replication_type == "equivalent_driver_rewire_v1":
+        original_driver = proof.get("original_driver")
+        alternative_driver = proof.get("alternative_driver")
         _expect(
-            proof.get("original_driver") == source_cell,
+            isinstance(original_driver, Mapping)
+            and original_driver.get("cell") == source_cell,
             errors,
             "equivalent-driver proof original_driver mismatch",
         )
-        _expect(bool(proof.get("alternative_driver")), errors, "equivalent-driver proof missing alternative_driver")
+        _expect(
+            isinstance(alternative_driver, Mapping)
+            and bool(alternative_driver.get("cell")),
+            errors,
+            "equivalent-driver proof missing alternative_driver",
+        )
         _expect(
             isinstance(proof.get("structural_equivalence_proof"), Mapping)
             and bool(proof["structural_equivalence_proof"]),
@@ -700,6 +708,23 @@ def _validate_replication_variant_proof(payload: Mapping[str, Any]) -> list[str]
                     errors,
                     "equivalent-driver structural proof primitive_type does not match source_object",
                 )
+                if isinstance(original_driver, Mapping):
+                    _expect(
+                        original_driver.get("primitive_type") == source.get("primitive_type"),
+                        errors,
+                        "equivalent-driver original_driver primitive_type mismatch",
+                    )
+                    _expect(
+                        original_driver.get("driver_pin")
+                        in {source.get("driver_pin"), source.get("logical_driver")},
+                        errors,
+                        "equivalent-driver original_driver pin mismatch",
+                    )
+                    _expect(
+                        original_driver.get("net") == source.get("source_net"),
+                        errors,
+                        "equivalent-driver original_driver net mismatch",
+                    )
             _expect(
                 isinstance(structural.get("init"), str) and bool(structural.get("init")),
                 errors,
@@ -716,6 +741,33 @@ def _validate_replication_variant_proof(payload: Mapping[str, Any]) -> list[str]
                 errors,
                 "equivalent-driver structural proof digest mismatch",
             )
+            if isinstance(original_driver, Mapping):
+                _expect(
+                    original_driver.get("init") == structural.get("init"),
+                    errors,
+                    "equivalent-driver original_driver init mismatch",
+                )
+                _expect(
+                    original_driver.get("input_net_by_pin") == structural.get("input_net_by_pin"),
+                    errors,
+                    "equivalent-driver original_driver input map mismatch",
+                )
+            if isinstance(alternative_driver, Mapping):
+                _expect(
+                    alternative_driver.get("primitive_type") == structural.get("primitive_type"),
+                    errors,
+                    "equivalent-driver alternative_driver primitive_type mismatch",
+                )
+                _expect(
+                    alternative_driver.get("init") == structural.get("init"),
+                    errors,
+                    "equivalent-driver alternative_driver init mismatch",
+                )
+                _expect(
+                    alternative_driver.get("input_net_by_pin") == structural.get("input_net_by_pin"),
+                    errors,
+                    "equivalent-driver alternative_driver input map mismatch",
+                )
         boundary_equivalence = proof.get("boundary_input_equivalence")
         _expect(
             isinstance(boundary_equivalence, list) and len(boundary_equivalence) > 0,
@@ -730,22 +782,110 @@ def _validate_replication_variant_proof(payload: Mapping[str, Any]) -> list[str]
             errors,
             "equivalent-driver boundary equivalence is not preserved",
         )
+        source_driver_pin = (
+            original_driver.get("driver_pin")
+            if isinstance(original_driver, Mapping)
+            else None
+        )
+        alternative_driver_pin = (
+            alternative_driver.get("driver_pin")
+            if isinstance(alternative_driver, Mapping)
+            else None
+        )
+        required_drivers = {
+            item
+            for item in (source_driver_pin, alternative_driver_pin)
+            if isinstance(item, str) and item
+        }
+        for field_name in (
+            "planned_sink_reassignment",
+            "actual_sink_reassignment",
+            "selected_sink_reassignment",
+        ):
+            _expect(
+                _reassignment_covers_exact_drivers(
+                    proof.get(field_name),
+                    original_pins,
+                    required_drivers,
+                ),
+                errors,
+                f"equivalent-driver {field_name} does not cover original sinks",
+            )
         _expect(
-            bool(proof.get("no_state_divergence_proof")),
+            _alternative_net_preservation_proven(
+                proof.get("alternative_net_before_after"),
+                alternative_driver.get("net") if isinstance(alternative_driver, Mapping) else None,
+            ),
+            errors,
+            "equivalent-driver alternative net existing sinks were not preserved",
+        )
+        _expect(
+            _changed_objects_match(proof.get("changed_objects"), payload.get("changed_objects")),
+            errors,
+            "equivalent-driver proof changed_objects do not match certificate changed_objects",
+        )
+        if isinstance(proof.get("changed_objects"), Mapping):
+            changed = proof.get("changed_objects")
+            source_net = source.get("source_net") if isinstance(source, Mapping) else None
+            alternative_net = alternative_driver.get("net") if isinstance(alternative_driver, Mapping) else None
+            changed_cells = set(_string_list(changed.get("logical_cells"))) | set(
+                _string_list(changed.get("physical_cells"))
+            )
+            changed_nets = set(_string_list(changed.get("logical_nets"))) | set(
+                _string_list(changed.get("physical_nets"))
+            )
+            expected_nets = {
+                item
+                for item in (source_net, alternative_net)
+                if isinstance(item, str) and item
+            }
+            _expect(
+                not changed_cells,
+                errors,
+                "equivalent-driver rewire changed cell scope must be empty",
+            )
+            _expect(
+                changed_nets == expected_nets,
+                errors,
+                "equivalent-driver changed net scope must match source and alternative nets",
+            )
+        _expect(
+            _repair_scope_match(
+                proof.get("vivado_repair_scope"),
+                payload.get("vivado_repair_scope"),
+            ),
+            errors,
+            "equivalent-driver proof vivado_repair_scope does not match certificate",
+        )
+        _expect(
+            isinstance(proof.get("topology_score_components"), Mapping)
+            and bool(proof.get("topology_score_components")),
+            errors,
+            "equivalent-driver proof missing topology_score_components",
+        )
+        no_state = proof.get("no_state_divergence_proof")
+        _expect(
+            isinstance(no_state, Mapping),
             errors,
             "equivalent-driver proof missing no_state_divergence_proof",
         )
-        _expect(
-            str(proof.get("no_state_divergence_proof") or "").startswith("combinational"),
-            errors,
-            "equivalent-driver no_state_divergence_proof must be structural",
-        )
-        _expect(
-            _pins_from_reassignment(proof.get("selected_sink_reassignment"))
-            == original_pins,
-            errors,
-            "equivalent-driver sink reassignment does not cover original sinks",
-        )
+        if isinstance(no_state, Mapping):
+            _expect(
+                no_state.get("method") == "combinational_lut_same_inputs_and_init_v1",
+                errors,
+                "equivalent-driver no_state_divergence_proof must be structural",
+            )
+            _expect(
+                no_state.get("stateful_elements_proven_absent") is True,
+                errors,
+                "equivalent-driver no_state_divergence_proof must prove no state",
+            )
+            if isinstance(structural, Mapping):
+                _expect(
+                    no_state.get("structural_proof_digest") == structural.get("digest"),
+                    errors,
+                    "equivalent-driver no_state_divergence_proof digest mismatch",
+                )
     elif replication_type == "short_cone_replication_v1":
         cone_cells = _string_list(proof.get("cone_cells"))
         topo_order = _string_list(proof.get("acyclic_topological_order"))
@@ -1976,6 +2116,41 @@ def _changed_objects_match(left: object, right: object) -> bool:
     return True
 
 
+def _repair_scope_match(left: object, right: object) -> bool:
+    if not isinstance(left, Mapping) or not isinstance(right, Mapping):
+        return False
+    if left.get("mode") != right.get("mode"):
+        return False
+    for key in ("net_names", "cell_names", "pin_names"):
+        if set(_string_list(left.get(key))) != set(_string_list(right.get(key))):
+            return False
+    return True
+
+
+def _alternative_net_preservation_proven(value: object, alternative_net: object) -> bool:
+    if not isinstance(value, Mapping):
+        return False
+    if isinstance(alternative_net, str) and alternative_net:
+        if value.get("net") != alternative_net:
+            return False
+    before = set(_string_list(value.get("existing_sink_site_pins_before")))
+    after = set(_string_list(value.get("sink_site_pins_after")))
+    preserved = set(_string_list(value.get("preserved_existing_sink_site_pins")))
+    if value.get("preserved_existing_sinks") is not True:
+        return False
+    if not before.issubset(after):
+        return False
+    if preserved != before:
+        return False
+    before_fanout = value.get("before_fanout")
+    after_fanout = value.get("after_fanout")
+    if isinstance(before_fanout, int) and before_fanout != len(before):
+        return False
+    if isinstance(after_fanout, int) and after_fanout != len(after):
+        return False
+    return True
+
+
 def _mapping_equals(value: object, expected: Mapping[str, str]) -> bool:
     return _non_empty_string_mapping(value) and dict(value) == dict(expected)  # type: ignore[arg-type]
 
@@ -2503,6 +2678,27 @@ def _pins_from_reassignment(value: object) -> set[str]:
     for sink_group in value.values():
         pins.update(_string_list(sink_group))
     return pins
+
+
+def _reassignment_covers_exact_drivers(
+    value: object,
+    original_pins: set[str],
+    expected_drivers: set[str],
+) -> bool:
+    if not isinstance(value, Mapping) or not original_pins or not expected_drivers:
+        return False
+    if set(value.keys()) != expected_drivers:
+        return False
+    seen: set[str] = set()
+    for driver in expected_drivers:
+        group = _string_list(value.get(driver))
+        if not group:
+            return False
+        for pin in group:
+            if pin in seen:
+                return False
+            seen.add(pin)
+    return seen == original_pins
 
 
 def _short_cone_sink_reassignment_matches_root_driver(

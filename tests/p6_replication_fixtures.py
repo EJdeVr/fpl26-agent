@@ -473,10 +473,44 @@ def _variant_proof(
             "input_net_by_pin": {"A": "top/shared_a"},
         }
         structural_proof["digest"] = equivalent_structural_proof_digest(structural_proof)
+        source_net = f"{source_cell}/fanout_net"
+        alternative_net = "top/alt_equiv/fanout_net"
+        changed_objects = {
+            "logical_cells": [],
+            "logical_nets": [source_net, alternative_net],
+            "physical_cells": [],
+            "physical_nets": [source_net, alternative_net],
+            "site_instances": [],
+        }
+        repair_scope = {
+            "mode": "targeted_nets_delay",
+            "net_names": [source_net, alternative_net],
+            "cell_names": [],
+            "pin_names": [],
+        }
+        driver_common = {
+            "primitive_type": "LUT6",
+            "init": "64'h0123456789abcdef",
+            "input_net_by_pin": {"A": "top/shared_a"},
+        }
         return {
             "equivalent_driver_rewire": {
-                "original_driver": source_cell,
-                "alternative_driver": "top/alt_equiv",
+                "original_driver": {
+                    **driver_common,
+                    "cell": source_cell,
+                    "driver_pin": f"{source_cell}/O",
+                    "net": source_net,
+                    "site": "SLICE_X10Y10",
+                    "bel": "A6LUT",
+                },
+                "alternative_driver": {
+                    **driver_common,
+                    "cell": "top/alt_equiv",
+                    "driver_pin": "top/alt_equiv/O",
+                    "net": alternative_net,
+                    "site": "SLICE_X41Y12",
+                    "bel": "B6LUT",
+                },
                 "structural_equivalence_proof": structural_proof,
                 "boundary_input_equivalence": [
                     {
@@ -485,8 +519,36 @@ def _variant_proof(
                         "equivalence": "same_net",
                     }
                 ],
+                "planned_sink_reassignment": reassignment,
+                "actual_sink_reassignment": reassignment,
                 "selected_sink_reassignment": reassignment,
-                "no_state_divergence_proof": "combinational_equivalent_driver",
+                "alternative_net_before_after": {
+                    "net": alternative_net,
+                    "before_fanout": 1,
+                    "after_fanout": 3,
+                    "existing_sink_site_pins_before": ["SLICE_X99Y99/Z"],
+                    "sink_site_pins_after": [
+                        "SLICE_X99Y99/Z",
+                        "SLICE_X40Y10/B",
+                        "SLICE_X42Y12/C",
+                    ],
+                    "preserved_existing_sink_site_pins": ["SLICE_X99Y99/Z"],
+                    "preserved_existing_sinks": True,
+                },
+                "changed_objects": changed_objects,
+                "vivado_repair_scope": repair_scope,
+                "topology_score_components": {
+                    "moved_sink_count": 2,
+                    "changed_cell_count": 0,
+                    "changed_net_count": 2,
+                    "equivalent_driver_proof_shape": "planned_actual_reassignment_v1",
+                },
+                "no_state_divergence_proof": {
+                    "method": "combinational_lut_same_inputs_and_init_v1",
+                    "structural_proof_digest": structural_proof["digest"],
+                    "stateful_elements_proven_absent": True,
+                    "reason": "same LUT primitive, INIT, and connected input nets",
+                },
             }
         }
     if replication_type == "short_cone_replication_v1":

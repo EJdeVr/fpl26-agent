@@ -505,6 +505,21 @@ class ReplicationCertificateValidationTests(unittest.TestCase):
         self.assertFalse(result.ok)
         self.assertIn("boundary equivalence", result.detail)
 
+        no_state_heuristic = replication_certificate(
+            self.before,
+            self.after,
+            replication_type="equivalent_driver_rewire_v1",
+        )
+        no_state_heuristic["variant_proof"]["equivalent_driver_rewire"][
+            "no_state_divergence_proof"
+        ]["method"] = "heuristic_same_name"
+        refresh_digest(no_state_heuristic)
+
+        result = self._validate(no_state_heuristic)
+
+        self.assertFalse(result.ok)
+        self.assertIn("no_state_divergence_proof", result.detail)
+
     def test_equivalent_driver_structural_proof_requires_semantic_fields(self) -> None:
         for field_name in ("primitive_type", "init", "input_net_by_pin"):
             with self.subTest(field_name=field_name):
@@ -555,6 +570,74 @@ class ReplicationCertificateValidationTests(unittest.TestCase):
 
         self.assertFalse(result.ok)
         self.assertIn("structural proof digest mismatch", result.detail)
+
+    def test_equivalent_driver_certificate_requires_planned_and_actual_reassignment(self) -> None:
+        for field_name in ("planned_sink_reassignment", "actual_sink_reassignment"):
+            with self.subTest(field_name=field_name):
+                certificate = replication_certificate(
+                    self.before,
+                    self.after,
+                    replication_type="equivalent_driver_rewire_v1",
+                )
+                certificate["variant_proof"]["equivalent_driver_rewire"].pop(field_name)
+                refresh_digest(certificate)
+
+                result = self._validate(certificate)
+
+                self.assertFalse(result.ok)
+                self.assertIn(field_name, result.detail)
+
+        incomplete_actual = replication_certificate(
+            self.before,
+            self.after,
+            replication_type="equivalent_driver_rewire_v1",
+        )
+        actual = incomplete_actual["variant_proof"]["equivalent_driver_rewire"][
+            "actual_sink_reassignment"
+        ]
+        actual["top/alt_equiv/O"] = ["top/sink_b/D"]
+        refresh_digest(incomplete_actual)
+
+        result = self._validate(incomplete_actual)
+
+        self.assertFalse(result.ok)
+        self.assertIn("actual_sink_reassignment", result.detail)
+
+    def test_equivalent_driver_certificate_requires_changed_scope_and_alt_net_preservation(self) -> None:
+        changed_mismatch = replication_certificate(
+            self.before,
+            self.after,
+            replication_type="equivalent_driver_rewire_v1",
+        )
+        proof = changed_mismatch["variant_proof"]["equivalent_driver_rewire"]
+        proof["changed_objects"]["logical_nets"] = [
+            net for net in proof["changed_objects"]["logical_nets"] if net != "top/alt_equiv/fanout_net"
+        ]
+        refresh_digest(changed_mismatch)
+
+        result = self._validate(changed_mismatch)
+
+        self.assertFalse(result.ok)
+        self.assertIn("changed_objects", result.detail)
+
+        lost_existing_sink = replication_certificate(
+            self.before,
+            self.after,
+            replication_type="equivalent_driver_rewire_v1",
+        )
+        before_after = lost_existing_sink["variant_proof"]["equivalent_driver_rewire"][
+            "alternative_net_before_after"
+        ]
+        before_after["sink_site_pins_after"] = ["SLICE_X40Y10/B", "SLICE_X42Y12/C"]
+        before_after["preserved_existing_sink_site_pins"] = []
+        before_after["preserved_existing_sinks"] = False
+        before_after["after_fanout"] = 2
+        refresh_digest(lost_existing_sink)
+
+        result = self._validate(lost_existing_sink)
+
+        self.assertFalse(result.ok)
+        self.assertIn("alternative net existing sinks", result.detail)
 
     def test_broad_control_source_object_fails_closed(self) -> None:
         certificate = replication_certificate(self.before, self.after)
