@@ -690,6 +690,47 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("clean_short_cone_topology_no_fmax_gain", promotion_gate_source)
         self.assertNotIn("rw_timing", promotion_gate_source)
 
+    def test_short_cone_benefit_concerns_are_model_eligible_soft_flags(self) -> None:
+        scoring_source = java_source("edit", "shortcone", "ShortConeReplicationScoring.java")
+        planner_source = java_source("edit", "shortcone", "ShortConeReplicationPlanner.java")
+        clustered_source = java_source("edit", "ClusteredReplicationService.java")
+        hard_source = function_body(
+            scoring_source,
+            "private static String hardRejectionReason",
+        )
+
+        for hard_reason in (
+            "short_cone_source_control_like",
+            "short_cone_discovery_incomplete",
+            "short_cone_no_legal_cone_placement",
+            "short_cone_boundary_unresolved",
+            "short_cone_boundary_fixed_route",
+            "short_cone_candidate_no_moved_sinks",
+            "short_cone_no_path_impact_proof",
+        ):
+            self.assertIn(hard_reason, hard_source)
+        for softened_reason in (
+            "short_cone_boundary_cost_unfavorable",
+            "short_cone_internal_cost_dominates_output_savings",
+            "short_cone_clone_count_no_marginal_benefit",
+        ):
+            self.assertIn(softened_reason, scoring_source)
+            self.assertNotIn(f'return "{softened_reason}"', hard_source)
+        for soft_field in (
+            '"short_cone_soft_scoring_flags"',
+            '"short_cone_soft_scoring_flag_count"',
+            '"legacy_short_cone_soft_rejection_reasons"',
+            '"short_cone_borderline_geometry"',
+            '"short_cone_load_relief_without_critical_sink_move"',
+            '"short_cone_path_impact_proof"',
+            '"short_cone_load_relief_evidence"',
+        ):
+            self.assertIn(soft_field, scoring_source)
+        self.assertIn("model_eligible_short_cone_clone_candidate", scoring_source)
+        self.assertIn("PlannerAdmissionTier.MODEL_ELIGIBLE", scoring_source)
+        self.assertIn("candidate.addTimingEstimateEvidence", planner_source)
+        self.assertIn("return coneEvidenceOk && coneCellCount >= 1;", clustered_source)
+
     def test_rw_timing_pruning_is_config_gated_complete_and_approximate(self) -> None:
         pruning_source = java_source("edit", "TimingEstimatePruning.java")
         ff_scoring_source = java_source("edit", "ff", "FfReplicationScoring.java")
@@ -1986,6 +2027,10 @@ class WorkerFeatureSourceTests(unittest.TestCase):
             edit_source,
             "private static String planClusteredReplicationCandidate",
         )
+        preference_source = function_body(
+            edit_source,
+            "public static boolean preferShortConeForPlanner",
+        )
         selected_object_source = function_body(
             edit_source,
             "private Map<String, Object> selectedObjectExtras",
@@ -2000,6 +2045,9 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn('"cone_depth"', selected_object_source)
         self.assertIn('"cone_cells"', selected_object_source)
         self.assertIn("preferShortConeForPlanner", planner_source)
+        self.assertIn("return coneEvidenceOk && coneCellCount >= 1;", preference_source)
+        self.assertNotIn("coneCellCount > 1 || !lutReplicationAllowed", preference_source)
+        self.assertIn("bounded_single_lut_cone", planner_source)
         short_cone_branch_index = planner_source.index(
             "allowedReplicationTypes.contains(SHORT_CONE_REPLICATION)"
         )

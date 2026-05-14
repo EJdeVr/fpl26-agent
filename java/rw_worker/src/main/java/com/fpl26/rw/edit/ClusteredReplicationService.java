@@ -893,7 +893,16 @@ public final class ClusteredReplicationService {
             + "\"timing_estimate_use_for_pruning\":false,"
             + "\"timing_estimate_strong_unfavorable_margin_ps\":150.0,"
             + "\"timing_estimate_max_boundary_to_output_ratio\":1.5,"
-            + "\"timing_estimate_geometry_slack_ratio\":0.10"
+            + "\"timing_estimate_geometry_slack_ratio\":0.10,"
+            + "\"lut_min_moved_sink_fraction\":0.05,"
+            + "\"lut_min_moved_sinks_per_replica\":2,"
+            + "\"lut_boundary_benefit_gate_mode\":\"timing_prune_only\","
+            + "\"ff_green_fanout_threshold\":4,"
+            + "\"ff_model_eligible_min_fanout\":2,"
+            + "\"ff_large_fanout_benefit_gate_mode\":\"timing_prune_only\","
+            + "\"short_cone_benefit_gate_mode\":\"timing_prune_only\","
+            + "\"short_cone_min_marginal_benefit_per_replica\":0.01,"
+            + "\"timing_estimate_pruning_mode\":\"strong_only\""
             + "}";
         ReplicationActionParams actionParams = ReplicationActionParams.fromJson(paramsJson);
         CheckpointIdentityRequest sourceIdentity = CheckpointIdentityRequest.fromJson(identityJson);
@@ -2510,7 +2519,7 @@ public final class ClusteredReplicationService {
         );
         thresholds.put(
             "short_cone_benefit_gate_mode",
-            actionParams == null ? "hard" : actionParams.shortConeBenefitGateMode
+            actionParams == null ? "timing_prune_only" : actionParams.shortConeBenefitGateMode
         );
         thresholds.put(
             "short_cone_min_marginal_benefit_per_replica",
@@ -2703,7 +2712,7 @@ public final class ClusteredReplicationService {
         boolean lutReplicationAllowed,
         boolean coneEvidenceOk
     ) {
-        return coneEvidenceOk && (coneCellCount > 1 || !lutReplicationAllowed);
+        return coneEvidenceOk && coneCellCount >= 1;
     }
 
     private static Map<String, Object> replicationScopeData(Map<String, Object> plan) {
@@ -4470,7 +4479,8 @@ public final class ClusteredReplicationService {
             shortConeCandidatesRejected++;
             if ("short_cone_boundary_unresolved".equals(reason)
                 || "short_cone_boundary_fixed_route".equals(reason)
-                || "short_cone_boundary_cost_unfavorable".equals(reason)
+                || "short_cone_no_path_impact_proof".equals(reason)
+                || "short_cone_candidate_no_moved_sinks".equals(reason)
                 || "short_cone_no_legal_cone_placement".equals(reason)) {
                 recordPlannerDecision(reason);
             }
@@ -4983,6 +4993,8 @@ public final class ClusteredReplicationService {
                 "short_cone_clone_count_no_marginal_benefit",
                 "short_cone_no_legal_cone_placement",
                 "short_cone_discovery_failed",
+                "short_cone_no_path_impact_proof",
+                "short_cone_candidate_no_moved_sinks",
                 "pre_apply_short_cone_state_or_fsm_source",
                 "pre_apply_short_cone_valid_protocol_source",
                 "pre_apply_short_cone_control_source",

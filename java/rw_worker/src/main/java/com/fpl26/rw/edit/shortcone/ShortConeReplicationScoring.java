@@ -136,6 +136,22 @@ public final class ShortConeReplicationScoring {
                 && outputBenefit < SHORT_CONE_MIN_OUTPUT_BENEFIT_FOR_INTERNAL_COST;
         boolean cloneCountHasNoMarginalBenefit = selectedReplicaCount > 1
             && replicaCountMarginalBenefit < minMarginalBenefitPerReplica;
+        boolean loadReliefPathImpact = loadReliefPathImpact(
+            partition,
+            outputFanoutReduction,
+            outputRouteReduction
+        );
+        boolean pathImpactProof = criticalSinkMoved || loadReliefPathImpact;
+        boolean borderlineGeometry =
+            criticalSinkMoved
+                && criticalSinkDistanceReduction < -geometrySlackRatio(actionParams);
+        List<String> softScoringFlags = softScoringFlags(
+            boundaryCostUnfavorable,
+            internalCostDominatesOutputSavings,
+            cloneCountHasNoMarginalBenefit,
+            borderlineGeometry,
+            !criticalSinkMoved && loadReliefPathImpact
+        );
         double score = bounded(
             0.18 * outputFanoutReduction
                 + 0.18 * outputRouteReduction
@@ -203,6 +219,37 @@ public final class ShortConeReplicationScoring {
         components.put("boundary_broad_control_input_count", boundarySummary.broadControlInputCount);
         components.put("source_control_risk", roundedScore(sourceControlRisk));
         components.put("short_cone_clone_count_no_marginal_benefit", cloneCountHasNoMarginalBenefit);
+        components.put("short_cone_path_impact_proof", pathImpactProof);
+        components.put(
+            "short_cone_path_impact_proof_status",
+            criticalSinkMoved
+                ? "critical_sink_moved"
+                : loadReliefPathImpact
+                    ? "load_relief_on_original_critical_net"
+                    : "missing_path_impact_proof"
+        );
+        components.put("short_cone_load_relief_path_impact", loadReliefPathImpact);
+        components.put(
+            "short_cone_load_relief_evidence",
+            loadReliefEvidence(
+                partition,
+                criticalSinkMoved,
+                outputFanoutReduction,
+                outputRouteReduction,
+                movedSinkCount,
+                selectedReplicaCount
+            )
+        );
+        components.put("short_cone_soft_scoring_flags", softScoringFlags);
+        components.put("short_cone_soft_scoring_flag_count", softScoringFlags.size());
+        components.put(
+            "legacy_short_cone_soft_rejection_reasons",
+            legacySoftRejectionReasons(softScoringFlags)
+        );
+        components.put(
+            "short_cone_benefit_gate_mode",
+            actionParams == null ? "timing_prune_only" : actionParams.shortConeBenefitGateMode
+        );
         components.put("source_classification", sourceClass == null ? "" : sourceClass.classification);
         components.put("short_cone_source_classification", sourceClass == null ? "" : sourceClass.classification);
         components.put("short_cone_boundary_planner_decision", boundaryPlan == null ? "" : boundaryPlan.decision);
@@ -253,7 +300,7 @@ public final class ShortConeReplicationScoring {
             criticalSinkMoved,
             criticalSinkDistanceReduction
         );
-        String rejectionReason = rejectionReason(
+        String rejectionReason = hardRejectionReason(
             partition,
             cone,
             targets,
@@ -264,27 +311,25 @@ public final class ShortConeReplicationScoring {
             criticalSinkDistanceReduction,
             actionParams,
             expectedPlacementTargetCount,
-            boundaryCostUnfavorable,
-            internalCostDominatesOutputSavings,
-            cloneCountHasNoMarginalBenefit
+            pathImpactProof
         );
         String rejectionMessage = rejectionMessage(rejectionReason);
         putPlannerAdmissionEvidence(
             components,
             rejectionReason,
-            partition,
-            cone,
-            targets,
-            rootTargets,
-            boundarySummary,
-            sourceClass,
-            expectedPlacementTargetCount
+            softScoringFlags
         );
         components.put("short_cone_rejection_reason", rejectionReason);
         components.put("short_cone_rejection_message", rejectionMessage);
         components.put(
             "short_cone_planner_decision",
-            rejectionReason.isEmpty() ? "ranked_short_cone_clone_candidate" : rejectionReason
+            rejectionReason.isEmpty()
+                ? (
+                    softScoringFlags.isEmpty()
+                        ? "ranked_short_cone_clone_candidate"
+                        : "model_eligible_short_cone_clone_candidate"
+                )
+                : rejectionReason
         );
         components.put(
             "pre_apply_admission_status",
@@ -592,7 +637,7 @@ public final class ShortConeReplicationScoring {
         return Math.max(0.0, actionParams.timingEstimateGeometrySlackRatio);
     }
 
-    private static String rejectionReason(
+    private static String hardRejectionReason(
         SinkPartitionPlan partition,
         ShortConeModel cone,
         List<PlacementTarget> targets,
@@ -603,9 +648,7 @@ public final class ShortConeReplicationScoring {
         double criticalSinkDistanceReduction,
         ReplicationActionParams actionParams,
         int expectedPlacementTargetCount,
-        boolean boundaryCostUnfavorable,
-        boolean internalCostDominatesOutputSavings,
-        boolean cloneCountHasNoMarginalBenefit
+        boolean pathImpactProof
     ) {
         if (sourceClass == null || !sourceClass.isDataDriver()) {
             return "short_cone_source_control_like";
@@ -614,7 +657,7 @@ public final class ShortConeReplicationScoring {
             return "short_cone_discovery_incomplete";
         }
         if (partition == null || partition.replicaGroupPins.isEmpty()) {
-            return "short_cone_clone_count_no_marginal_benefit";
+            return "short_cone_candidate_no_moved_sinks";
         }
         if (
             targets == null
@@ -638,20 +681,8 @@ public final class ShortConeReplicationScoring {
         if (boundarySummary.unsafeRepairInputCount > 0) {
             return "short_cone_boundary_unresolved";
         }
-        if (!criticalSinkMoved) {
-            return "short_cone_clone_count_no_marginal_benefit";
-        }
-        if (criticalSinkDistanceReduction < -geometrySlackRatio(actionParams)) {
-            return "short_cone_clone_count_no_marginal_benefit";
-        }
-        if (boundaryCostUnfavorable) {
-            return "short_cone_boundary_cost_unfavorable";
-        }
-        if (internalCostDominatesOutputSavings) {
-            return "short_cone_internal_cost_dominates_output_savings";
-        }
-        if (cloneCountHasNoMarginalBenefit) {
-            return "short_cone_clone_count_no_marginal_benefit";
+        if (!pathImpactProof) {
+            return "short_cone_no_path_impact_proof";
         }
         return "";
     }
@@ -670,6 +701,8 @@ public final class ShortConeReplicationScoring {
                 "Short-cone internal cone-copy cost dominates the predicted output-side savings.";
             case "short_cone_clone_count_no_marginal_benefit" ->
                 "Short-cone candidate does not move enough timing-relevant sink load for the selected cone-copy count.";
+            case "short_cone_no_path_impact_proof" ->
+                "Short-cone candidate does not move the critical sink and has no explicit original-net load-relief proof.";
             case "short_cone_no_legal_cone_placement" ->
                 "Short-cone candidate has no complete legal site/BEL placement target set.";
             case "short_cone_source_class_not_data" ->
@@ -701,42 +734,25 @@ public final class ShortConeReplicationScoring {
     private static void putPlannerAdmissionEvidence(
         Map<String, Object> components,
         String rejectionReason,
-        SinkPartitionPlan partition,
-        ShortConeModel cone,
-        List<PlacementTarget> targets,
-        List<PlacementTarget> rootTargets,
-        BoundarySummary boundarySummary,
-        ShortConeSourceClassEvidence sourceClass,
-        int expectedPlacementTargetCount
+        List<String> softScoringFlags
     ) {
         if (rejectionReason == null || rejectionReason.isEmpty()) {
+            if (softScoringFlags != null && !softScoringFlags.isEmpty()) {
+                ReplicationModels.putPlannerAdmissionEvidence(
+                    components,
+                    ReplicationModels.PlannerAdmissionTier.MODEL_ELIGIBLE,
+                    "",
+                    softScoringFlags,
+                    String.join(",", softScoringFlags)
+                );
+                return;
+            }
             ReplicationModels.putPlannerAdmissionEvidence(
                 components,
                 ReplicationModels.PlannerAdmissionTier.VIVADO_ELIGIBLE,
                 "",
                 List.of(),
                 ""
-            );
-            return;
-        }
-        if (
-            isSoftPlannerRejection(
-                rejectionReason,
-                partition,
-                cone,
-                targets,
-                rootTargets,
-                boundarySummary,
-                sourceClass,
-                expectedPlacementTargetCount
-            )
-        ) {
-            ReplicationModels.putPlannerAdmissionEvidence(
-                components,
-                ReplicationModels.PlannerAdmissionTier.MODEL_ELIGIBLE,
-                "",
-                List.of(rejectionReason),
-                rejectionReason
             );
             return;
         }
@@ -749,46 +765,98 @@ public final class ShortConeReplicationScoring {
         );
     }
 
-    private static boolean isSoftPlannerRejection(
-        String rejectionReason,
-        SinkPartitionPlan partition,
-        ShortConeModel cone,
-        List<PlacementTarget> targets,
-        List<PlacementTarget> rootTargets,
-        BoundarySummary boundarySummary,
-        ShortConeSourceClassEvidence sourceClass,
-        int expectedPlacementTargetCount
+    private static List<String> softScoringFlags(
+        boolean boundaryCostUnfavorable,
+        boolean internalCostDominatesOutputSavings,
+        boolean cloneCountHasNoMarginalBenefit,
+        boolean borderlineGeometry,
+        boolean loadReliefWithoutCriticalSinkMove
     ) {
-        if (
-            !"short_cone_boundary_cost_unfavorable".equals(rejectionReason)
-                && !"short_cone_internal_cost_dominates_output_savings".equals(rejectionReason)
-                && !"short_cone_clone_count_no_marginal_benefit".equals(rejectionReason)
-        ) {
-            return false;
+        List<String> flags = new ArrayList<>();
+        if (boundaryCostUnfavorable) {
+            flags.add("short_cone_boundary_cost_unfavorable");
         }
-        if (sourceClass == null || !sourceClass.isDataDriver()) {
-            return false;
+        if (internalCostDominatesOutputSavings) {
+            flags.add("short_cone_internal_cost_dominates_output_savings");
         }
-        if (cone == null || cone.evidenceError != null || cone.cellCount() <= 0) {
-            return false;
+        if (cloneCountHasNoMarginalBenefit) {
+            flags.add("short_cone_clone_count_no_marginal_benefit");
         }
-        if (partition == null || partition.replicaGroupPins.isEmpty()) {
-            return false;
+        if (borderlineGeometry) {
+            flags.add("short_cone_borderline_geometry");
         }
-        if (
-            targets == null
-                || targets.size() != expectedPlacementTargetCount
-                || rootTargets.size() != partition.replicaGroupPinSets.size()
-        ) {
-            return false;
+        if (loadReliefWithoutCriticalSinkMove) {
+            flags.add("short_cone_load_relief_without_critical_sink_move");
         }
-        return boundarySummary.unresolvedInputCount <= 0
-            && boundarySummary.fixedInputCount <= 0
-            && boundarySummary.hardUnextendableInputCount <= 0
-            && boundarySummary.controlLikeInputCount <= 0
-            && boundarySummary.broadControlInputCount <= 0
-            && boundarySummary.siteLocalOrUnroutedInputCount <= 0
-            && boundarySummary.unsafeRepairInputCount <= 0;
+        return flags;
+    }
+
+    private static List<String> legacySoftRejectionReasons(List<String> softScoringFlags) {
+        List<String> reasons = new ArrayList<>();
+        if (softScoringFlags == null || softScoringFlags.isEmpty()) {
+            return reasons;
+        }
+        for (String flag : softScoringFlags) {
+            if (flag == null || flag.isEmpty() || reasons.contains(flag)) {
+                continue;
+            }
+            if ("short_cone_borderline_geometry".equals(flag)
+                || "short_cone_load_relief_without_critical_sink_move".equals(flag)) {
+                if (!reasons.contains("short_cone_clone_count_no_marginal_benefit")) {
+                    reasons.add("short_cone_clone_count_no_marginal_benefit");
+                }
+                continue;
+            }
+            reasons.add(flag);
+        }
+        return reasons;
+    }
+
+    private static boolean loadReliefPathImpact(
+        SinkPartitionPlan partition,
+        double outputFanoutReduction,
+        double outputRouteReduction
+    ) {
+        return partition != null
+            && !partition.criticalSinkMovedToReplica()
+            && partition.criticalSinkPin != null
+            && !partition.criticalSinkPin.isEmpty()
+            && partition.originalGroupPins.contains(partition.criticalSinkPin)
+            && !partition.replicaGroupPins.isEmpty()
+            && outputFanoutReduction > 0.0
+            && outputRouteReduction > 0.0;
+    }
+
+    private static Map<String, Object> loadReliefEvidence(
+        SinkPartitionPlan partition,
+        boolean criticalSinkMoved,
+        double outputFanoutReduction,
+        double outputRouteReduction,
+        int movedSinkCount,
+        int replicaCount
+    ) {
+        Map<String, Object> evidence = new LinkedHashMap<>();
+        evidence.put("critical_sink_pin", partition == null ? "" : partition.criticalSinkPin);
+        evidence.put("critical_sink_moved_to_replica", criticalSinkMoved);
+        evidence.put(
+            "critical_sink_remains_on_original_net",
+            partition != null
+                && partition.criticalSinkPin != null
+                && partition.originalGroupPins.contains(partition.criticalSinkPin)
+        );
+        evidence.put("moved_sink_count", movedSinkCount);
+        evidence.put(
+            "original_sink_count",
+            partition == null ? 0 : partition.originalGroupPins.size()
+        );
+        evidence.put("replica_count", replicaCount);
+        evidence.put("output_fanout_reduction", roundedScore(outputFanoutReduction));
+        evidence.put("output_route_span_reduction", roundedScore(outputRouteReduction));
+        evidence.put(
+            "load_relief_path_impact",
+            loadReliefPathImpact(partition, outputFanoutReduction, outputRouteReduction)
+        );
+        return evidence;
     }
 
     private static void addShortConeTimingAliases(Map<String, Object> components) {
@@ -909,7 +977,7 @@ public final class ShortConeReplicationScoring {
         );
         thresholds.put(
             "short_cone_benefit_gate_mode",
-            actionParams == null ? "hard" : actionParams.shortConeBenefitGateMode
+            actionParams == null ? "timing_prune_only" : actionParams.shortConeBenefitGateMode
         );
         return thresholds;
     }

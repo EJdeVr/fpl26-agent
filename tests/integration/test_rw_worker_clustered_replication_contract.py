@@ -108,7 +108,16 @@ public final class P6Seam5ContractHarness {
                     + "\"timing_estimate_use_for_pruning\":false,"
                     + "\"timing_estimate_strong_unfavorable_margin_ps\":150.0,"
                     + "\"timing_estimate_max_boundary_to_output_ratio\":1.5,"
-                    + "\"timing_estimate_geometry_slack_ratio\":0.10"
+                    + "\"timing_estimate_geometry_slack_ratio\":0.10,"
+                    + "\"lut_min_moved_sink_fraction\":0.05,"
+                    + "\"lut_min_moved_sinks_per_replica\":2,"
+                    + "\"lut_boundary_benefit_gate_mode\":\"timing_prune_only\","
+                    + "\"ff_green_fanout_threshold\":4,"
+                    + "\"ff_model_eligible_min_fanout\":2,"
+                    + "\"ff_large_fanout_benefit_gate_mode\":\"timing_prune_only\","
+                    + "\"short_cone_benefit_gate_mode\":\"timing_prune_only\","
+                    + "\"short_cone_min_marginal_benefit_per_replica\":0.01,"
+                    + "\"timing_estimate_pruning_mode\":\"strong_only\""
                     + "}";
                 String plan = EditService.planClusteredReplicationCandidateFromFactsForTest(
                     "replicate.clustered.small",
@@ -338,13 +347,13 @@ class RwWorkerClusteredReplicationContractTests(unittest.TestCase):
             ["top/src_lut/fanout_net", "top/src_lut_rep0/fanout_net"],
         )
 
-    def test_default_planner_prefers_multicell_short_cone_over_lut_clone(self) -> None:
+    def test_default_planner_allows_one_cell_short_cone_competition(self) -> None:
         self.assertTrue(
             self._run_harness("short-cone-preference", "2", "true", "true")[
                 "prefer_short_cone"
             ]
         )
-        self.assertFalse(
+        self.assertTrue(
             self._run_harness("short-cone-preference", "1", "true", "true")[
                 "prefer_short_cone"
             ]
@@ -603,6 +612,15 @@ def _clustered_replication_params() -> dict:
         "timing_estimate_strong_unfavorable_margin_ps": 150.0,
         "timing_estimate_max_boundary_to_output_ratio": 1.5,
         "timing_estimate_geometry_slack_ratio": 0.10,
+        "lut_min_moved_sink_fraction": 0.05,
+        "lut_min_moved_sinks_per_replica": 2,
+        "lut_boundary_benefit_gate_mode": "timing_prune_only",
+        "ff_green_fanout_threshold": 4,
+        "ff_model_eligible_min_fanout": 2,
+        "ff_large_fanout_benefit_gate_mode": "timing_prune_only",
+        "short_cone_benefit_gate_mode": "timing_prune_only",
+        "short_cone_min_marginal_benefit_per_replica": 0.01,
+        "timing_estimate_pruning_mode": "strong_only",
     }
 
 

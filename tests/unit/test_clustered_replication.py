@@ -82,7 +82,7 @@ class ClusteredReplicationPlanningTests(unittest.TestCase):
         self.assertEqual(small.ff_green_fanout_threshold, 4)
         self.assertEqual(small.ff_model_eligible_min_fanout, 2)
         self.assertEqual(small.ff_large_fanout_benefit_gate_mode, "timing_prune_only")
-        self.assertEqual(small.short_cone_benefit_gate_mode, "hard")
+        self.assertEqual(small.short_cone_benefit_gate_mode, "timing_prune_only")
         self.assertEqual(small.short_cone_min_marginal_benefit_per_replica, 0.01)
         self.assertEqual(small.timing_estimate_pruning_mode, "strong_only")
         self.assertIn("timing_estimate_enabled", small.to_action_params())
@@ -1158,7 +1158,7 @@ def _base_params() -> dict:
         "ff_green_fanout_threshold": 4,
         "ff_model_eligible_min_fanout": 2,
         "ff_large_fanout_benefit_gate_mode": "timing_prune_only",
-        "short_cone_benefit_gate_mode": "hard",
+        "short_cone_benefit_gate_mode": "timing_prune_only",
         "short_cone_min_marginal_benefit_per_replica": 0.01,
         "timing_estimate_pruning_mode": "strong_only",
     }
