@@ -10,6 +10,7 @@ import com.fpl26.rw.edit.ReplicationModels.RecoveredSinkSet;
 import com.fpl26.rw.edit.ReplicationModels.ReplicationActionParams;
 import com.fpl26.rw.edit.ReplicationModels.SinkGroup;
 import com.fpl26.rw.edit.SinkPartitioning.SinkPartitionPlan;
+import com.fpl26.rw.edit.SourceSuspicionProof;
 import com.fpl26.rw.edit.TimingEstimateModels;
 import com.fpl26.rw.edit.TimingEstimateModels.BoundaryInputDelayEstimate;
 import com.fpl26.rw.edit.TimingEstimateModels.DriverSplitSinkTimingEstimate;
@@ -495,12 +496,33 @@ public final class LutReplicationScoring {
         Map<String, Object> components,
         LutSourceClassEvidence sourceClass
     ) {
-        if (components == null || sourceClass == null || !sourceClass.isNameOnlySuspicion()) {
+        addNameOnlySourceSuspicionEvidence(components, sourceClass, null, null);
+    }
+
+    public static void addNameOnlySourceSuspicionEvidence(
+        Map<String, Object> components,
+        LutSourceClassEvidence sourceClass,
+        Net sourceNet,
+        Cell sourceCell
+    ) {
+        if (components == null || sourceClass == null) {
+            return;
+        }
+        SourceSuspicionProof.Proof proof = SourceSuspicionProof.prove(
+            "lut_cell_replication_v1",
+            sourceNet,
+            sourceCell,
+            sourceClass.toMap(),
+            lutBoundaryStructurallyClean(components),
+            true
+        );
+        SourceSuspicionProof.putProofEvidence(components, proof);
+        if (!sourceClass.isNameOnlySuspicion()) {
             return;
         }
         components.put("source_classification_name_only_suspicion", true);
-        if (!lutBoundaryStructurallyClean(components)) {
-            components.put("source_classification_structural_gate", "not_clean");
+        if (!proof.canDowngradeToSoft) {
+            components.put("source_classification_structural_gate", proof.structuralStatus);
             return;
         }
         components.put("source_classification_structural_gate", "clean_data_path");
@@ -508,8 +530,10 @@ public final class LutReplicationScoring {
             components,
             "lut_soft_scoring_flags"
         );
-        if (!softScoringFlags.contains("name_only_control_suspicion")) {
-            softScoringFlags.add("name_only_control_suspicion");
+        for (String flag : proof.softScoringFlags) {
+            if (!softScoringFlags.contains(flag)) {
+                softScoringFlags.add(flag);
+            }
         }
         components.put("lut_soft_scoring_flags", softScoringFlags);
         components.put("lut_soft_scoring_flag_count", softScoringFlags.size());

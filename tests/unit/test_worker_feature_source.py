@@ -3610,6 +3610,8 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         short_scoring = java_source(
             "edit", "shortcone", "ShortConeReplicationScoring.java"
         )
+        suspicion_proof = java_source("edit", "SourceSuspicionProof.java")
+        envelope_source = java_source("edit", "ReplicationCandidateEnvelope.java")
 
         for classifier_source in (ff_classifier, lut_classifier, short_classifier):
             self.assertIn("source_classification_name_only_suspicion", classifier_source)
@@ -3623,12 +3625,49 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("stateSinkNameCount == 0", ff_classifier)
         self.assertIn("protocolSinkNameCount == 0", ff_classifier)
         self.assertIn("enableSinkNameCount == 0", ff_classifier)
-        self.assertIn("source_classification_structural_data_sink_proof", ff_scoring)
+        self.assertIn("source_classification_structural_data_sink_proof", suspicion_proof)
 
         for scoring_source in (ff_scoring, lut_scoring, short_scoring):
-            self.assertIn('"name_only_control_suspicion"', scoring_source)
             self.assertIn('"source_classification_structural_gate"', scoring_source)
             self.assertIn("PlannerAdmissionTier.MODEL_ELIGIBLE", scoring_source)
+            self.assertIn("SourceSuspicionProof", scoring_source)
+        self.assertIn('"name_only_control_suspicion"', suspicion_proof)
+
+        for proof_key in (
+            "SourceSuspicionProof",
+            "source_suspicion_original_reason",
+            "source_suspicion_kind",
+            "source_suspicion_structural_status",
+            "source_suspicion_can_downgrade_to_soft",
+            "source_suspicion_soft_flags",
+            "source_suspicion_hard_rejection_reason",
+            "source_sink_pin_classes",
+            "source_control_pin_sink_count",
+            "source_boundary_proof_clean",
+            "source_broad_control_dominance",
+            "source_protocol_bundle_detected",
+            "source_protocol_bundle_split",
+            "name_only_state_suspicion",
+            "name_only_valid_ready_suspicion",
+            "name_only_protocol_suspicion",
+            "source_suspicion_protocol_bundle_split",
+        ):
+            self.assertIn(proof_key, suspicion_proof)
+        for proof_key in (
+            "source_suspicion_original_reason",
+            "source_suspicion_kind",
+            "source_suspicion_structural_status",
+            "source_suspicion_can_downgrade_to_soft",
+            "source_suspicion_soft_flags",
+            "source_suspicion_hard_rejection_reason",
+            "source_sink_pin_classes",
+            "source_control_pin_sink_count",
+            "source_boundary_proof_clean",
+            "source_broad_control_dominance",
+            "source_protocol_bundle_detected",
+            "source_protocol_bundle_split",
+        ):
+            self.assertIn(proof_key, envelope_source)
 
         self.assertIn("addNameOnlySourceSuspicionEvidence", cluster_source)
         self.assertIn("sourceClass.isStructuralHardReject()", cluster_source)

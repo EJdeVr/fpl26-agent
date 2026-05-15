@@ -9,6 +9,7 @@ import com.fpl26.rw.edit.ReplicationModels.PlacementTarget;
 import com.fpl26.rw.edit.ReplicationModels.RecoveredSinkSet;
 import com.fpl26.rw.edit.ReplicationModels.ReplicationActionParams;
 import com.fpl26.rw.edit.SinkPartitioning.SinkPartitionPlan;
+import com.fpl26.rw.edit.SourceSuspicionProof;
 import com.fpl26.rw.edit.TimingEstimateModels;
 import com.fpl26.rw.edit.TimingEstimateService;
 import com.fpl26.rw.edit.shortcone.ShortConeBoundaryPlanner.ShortConeBoundaryPlan;
@@ -155,6 +156,14 @@ public final class ShortConeReplicationScoring {
             && boundarySummary.broadControlInputCount == 0
             && boundarySummary.siteLocalOrUnroutedInputCount == 0
             && boundarySummary.unsafeRepairInputCount == 0;
+        SourceSuspicionProof.Proof sourceSuspicionProof = SourceSuspicionProof.prove(
+            "short_cone_replication_v1",
+            sourceNet,
+            sourceCell,
+            sourceClass == null ? Map.of() : sourceClass.toMap(),
+            boundaryClean,
+            sourceClass != null && !sourceClass.classification.startsWith("unsupported_")
+        );
         int originalSourceFanout = Math.max(
             sourceNet == null ? 0 : sourceNet.getFanOut(),
             totalSinks
@@ -199,8 +208,12 @@ public final class ShortConeReplicationScoring {
         if (!criticalSinkMoved && loadReliefPreTimingEligible) {
             softScoringFlags.add(LoadReliefPathImpact.FLAG_STRICT_GEOMETRIC_LOAD_RELIEF);
         }
-        if (sourceClass != null && sourceClass.isNameOnlySuspicion() && boundaryClean) {
-            softScoringFlags.add("name_only_control_suspicion");
+        if (sourceSuspicionProof.canDowngradeToSoft) {
+            for (String flag : sourceSuspicionProof.softScoringFlags) {
+                if (!softScoringFlags.contains(flag)) {
+                    softScoringFlags.add(flag);
+                }
+            }
         }
         double score = bounded(
             0.18 * outputFanoutReduction
@@ -340,8 +353,11 @@ public final class ShortConeReplicationScoring {
         );
         components.put(
             "source_classification_structural_gate",
-            boundaryClean ? "clean_data_path" : "not_clean"
+            sourceSuspicionProof.canDowngradeToSoft
+                ? "clean_data_path"
+                : sourceSuspicionProof.structuralStatus
         );
+        SourceSuspicionProof.putProofEvidence(components, sourceSuspicionProof);
         components.put("short_cone_boundary_planner_decision", boundaryPlan == null ? "" : boundaryPlan.decision);
         components.put("short_cone_boundary_evidence", boundaryPlan == null ? Map.of() : boundaryPlan.toMap());
         components.put(

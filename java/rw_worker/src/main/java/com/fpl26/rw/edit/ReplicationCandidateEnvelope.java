@@ -553,6 +553,61 @@ public final class ReplicationCandidateEnvelope {
             tacticScoreComponents.getOrDefault("boundary_proofs", List.of())
         );
         evidence.put(
+            "source_suspicion_proof",
+            tacticScoreComponents.getOrDefault("source_suspicion_proof", Map.of())
+        );
+        evidence.put(
+            "source_suspicion_original_reason",
+            tacticScoreComponents.getOrDefault("source_suspicion_original_reason", "")
+        );
+        evidence.put(
+            "source_suspicion_kind",
+            tacticScoreComponents.getOrDefault("source_suspicion_kind", "")
+        );
+        evidence.put(
+            "source_suspicion_structural_status",
+            tacticScoreComponents.getOrDefault("source_suspicion_structural_status", "")
+        );
+        evidence.put(
+            "source_suspicion_can_downgrade_to_soft",
+            tacticScoreComponents.getOrDefault(
+                "source_suspicion_can_downgrade_to_soft",
+                false
+            )
+        );
+        evidence.put(
+            "source_suspicion_soft_flags",
+            tacticScoreComponents.getOrDefault("source_suspicion_soft_flags", List.of())
+        );
+        evidence.put(
+            "source_suspicion_hard_rejection_reason",
+            tacticScoreComponents.getOrDefault("source_suspicion_hard_rejection_reason", "")
+        );
+        evidence.put(
+            "source_sink_pin_classes",
+            tacticScoreComponents.getOrDefault("source_sink_pin_classes", List.of())
+        );
+        evidence.put(
+            "source_control_pin_sink_count",
+            tacticScoreComponents.getOrDefault("source_control_pin_sink_count", 0)
+        );
+        evidence.put(
+            "source_boundary_proof_clean",
+            tacticScoreComponents.getOrDefault("source_boundary_proof_clean", false)
+        );
+        evidence.put(
+            "source_broad_control_dominance",
+            tacticScoreComponents.getOrDefault("source_broad_control_dominance", false)
+        );
+        evidence.put(
+            "source_protocol_bundle_detected",
+            tacticScoreComponents.getOrDefault("source_protocol_bundle_detected", false)
+        );
+        evidence.put(
+            "source_protocol_bundle_split",
+            tacticScoreComponents.getOrDefault("source_protocol_bundle_split", false)
+        );
+        evidence.put(
             "path_impact_proof_kind",
             tacticScoreComponents.getOrDefault("path_impact_proof_kind", "")
         );

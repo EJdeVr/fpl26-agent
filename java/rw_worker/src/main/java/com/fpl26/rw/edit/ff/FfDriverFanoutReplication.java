@@ -6,6 +6,7 @@ import com.fpl26.rw.edit.ReplicationModels.PlacementTarget;
 import com.fpl26.rw.edit.ReplicationModels.RecoveredSinkSet;
 import com.fpl26.rw.edit.ReplicationModels.ReplicationActionParams;
 import com.fpl26.rw.edit.ReplicationModels.SinkSiteEvidence;
+import com.fpl26.rw.edit.SourceSuspicionProof;
 import com.fpl26.rw.edit.TimingEstimatePruning;
 import com.fpl26.rw.edit.TimingEstimateService;
 import com.fpl26.rw.edit.ff.FfReplicationScoring.FfCandidateScore;
@@ -407,6 +408,26 @@ public final class FfDriverFanoutReplication {
                     );
                 diagnostics.recordControlledFfAssessment(assessmentStarted);
                 mergeFfSourceClassEvidence(assessment.components, ffSourceClass);
+                SourceSuspicionProof.Proof sourceSuspicionProof =
+                    SourceSuspicionProof.prove(
+                        REPLICATION_TYPE,
+                        sourceNet,
+                        sourceCell,
+                        ffSourceClass == null ? Map.of() : ffSourceClass.toMap(),
+                        "proven".equals(String.valueOf(
+                            assessment.components.getOrDefault(
+                                "pre_apply_admission_status",
+                                ""
+                            )
+                        )),
+                        true
+                    );
+                SourceSuspicionProof.putProofEvidenceAndAppendSoftFlags(
+                    assessment.components,
+                    sourceSuspicionProof,
+                    "ff_soft_scoring_flags",
+                    "ff_soft_scoring_flag_count"
+                );
                 if (!assessment.accepted) {
                     diagnostics.rejectControlledFfCandidate(
                         assessment.rejectionReason,

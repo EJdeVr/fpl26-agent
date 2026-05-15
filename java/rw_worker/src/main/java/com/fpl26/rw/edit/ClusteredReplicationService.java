@@ -1294,7 +1294,14 @@ public final class ClusteredReplicationService {
                             sourceNet,
                             sourceCell,
                             null,
-                            nameOnlySourceClass.toMap()
+                            sourceSuspicionProofEvidence(
+                                FF_DRIVER_FANOUT_REPLICATION,
+                                sourceNet,
+                                sourceCell,
+                                nameOnlySourceClass.toMap(),
+                                false,
+                                true
+                            )
                         );
                         continue;
                     }
@@ -1316,7 +1323,14 @@ public final class ClusteredReplicationService {
                             sourceNet,
                             sourceCell,
                             null,
-                            lutSourceClass.toMap()
+                            sourceSuspicionProofEvidence(
+                                LUT_CELL_REPLICATION,
+                                sourceNet,
+                                sourceCell,
+                                lutSourceClass.toMap(),
+                                false,
+                                true
+                            )
                         );
                         continue;
                     }
@@ -1352,7 +1366,14 @@ public final class ClusteredReplicationService {
                             sourceNet,
                             sourceCell,
                             null,
-                            shortConePreConeRejectionEvidence(sourceOnlyPreConeSourceClass)
+                            sourceSuspicionProofEvidence(
+                                SHORT_CONE_REPLICATION,
+                                sourceNet,
+                                sourceCell,
+                                shortConePreConeRejectionEvidence(sourceOnlyPreConeSourceClass),
+                                false,
+                                !sourceOnlyPreConeSourceClass.classification.startsWith("unsupported_")
+                            )
                         );
                         continue;
                     }
@@ -1416,7 +1437,14 @@ public final class ClusteredReplicationService {
                             sourceNet,
                             sourceCell,
                             recovered,
-                            ffSourceClass.toMap()
+                            sourceSuspicionProofEvidence(
+                                FF_DRIVER_FANOUT_REPLICATION,
+                                sourceNet,
+                                sourceCell,
+                                ffSourceClass.toMap(),
+                                false,
+                                true
+                            )
                         );
                         continue;
                     }
@@ -1437,7 +1465,14 @@ public final class ClusteredReplicationService {
                             sourceNet,
                             sourceCell,
                             recovered,
-                            lutSourceClass.toMap()
+                            sourceSuspicionProofEvidence(
+                                LUT_CELL_REPLICATION,
+                                sourceNet,
+                                sourceCell,
+                                lutSourceClass.toMap(),
+                                false,
+                                true
+                            )
                         );
                         continue;
                     }
@@ -1545,7 +1580,14 @@ public final class ClusteredReplicationService {
                             sourceNet,
                             sourceCell,
                             recovered,
-                            shortConePreConeRejectionEvidence(shortConePreConeSourceClass)
+                            sourceSuspicionProofEvidence(
+                                SHORT_CONE_REPLICATION,
+                                sourceNet,
+                                sourceCell,
+                                shortConePreConeRejectionEvidence(shortConePreConeSourceClass),
+                                false,
+                                !shortConePreConeSourceClass.classification.startsWith("unsupported_")
+                            )
                         );
                         continue;
                     }
@@ -1610,7 +1652,14 @@ public final class ClusteredReplicationService {
                             sourceNet,
                             sourceCell,
                             recovered,
-                            sourceClassEvidence
+                            sourceSuspicionProofEvidence(
+                                SHORT_CONE_REPLICATION,
+                                sourceNet,
+                                sourceCell,
+                                sourceClassEvidence,
+                                false,
+                                !shortConeSourceClass.classification.startsWith("unsupported_")
+                            )
                         );
                         continue;
                     }
@@ -2287,7 +2336,9 @@ public final class ClusteredReplicationService {
                             );
                             addNameOnlySourceSuspicionEvidence(
                                 score.components,
-                                lutSourceClass
+                                lutSourceClass,
+                                sourceNet,
+                                sourceCell
                             );
                             Map<String, Object> selectedObjectExtras = new LinkedHashMap<>();
                             selectedObjectExtras.put(
@@ -4426,6 +4477,29 @@ public final class ClusteredReplicationService {
             sourceClass == null ? "" : sourceClass.classification
         );
         evidence.put("short_cone_pre_cone_status", "rejected");
+        return evidence;
+    }
+
+    private static Map<String, Object> sourceSuspicionProofEvidence(
+        String tactic,
+        Net sourceNet,
+        Cell sourceCell,
+        Map<String, Object> classifierEvidence,
+        boolean boundaryProofClean,
+        boolean sourceTypeSupported
+    ) {
+        Map<String, Object> evidence = new LinkedHashMap<>(
+            classifierEvidence == null ? Map.of() : classifierEvidence
+        );
+        SourceSuspicionProof.Proof proof = SourceSuspicionProof.prove(
+            tactic,
+            sourceNet,
+            sourceCell,
+            evidence,
+            boundaryProofClean,
+            sourceTypeSupported
+        );
+        SourceSuspicionProof.putProofEvidence(evidence, proof);
         return evidence;
     }
 

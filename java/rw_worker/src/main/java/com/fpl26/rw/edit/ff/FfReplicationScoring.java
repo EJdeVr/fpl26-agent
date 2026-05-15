@@ -10,6 +10,7 @@ import com.fpl26.rw.edit.ReplicationModels.ReplicationActionParams;
 import com.fpl26.rw.edit.ReplicationModels.SinkGroup;
 import com.fpl26.rw.edit.ReplicationModels.SinkSiteEvidence;
 import com.fpl26.rw.edit.SinkPartitioning.SinkPartitionPlan;
+import com.fpl26.rw.edit.SourceSuspicionProof;
 import com.fpl26.rw.edit.TimingEstimateModels;
 import com.fpl26.rw.edit.TimingEstimateModels.BoundaryInputDelayEstimate;
 import com.fpl26.rw.edit.TimingEstimateModels.DriverSplitSinkTimingEstimate;
@@ -283,17 +284,28 @@ public final class FfReplicationScoring {
                 LoadReliefPathImpact.FLAG_STRICT_GEOMETRIC_LOAD_RELIEF
             );
         }
-        if (
-            Boolean.TRUE.equals(
-                components.get("source_classification_name_only_suspicion")
-            )
-                && Boolean.TRUE.equals(
-                    components.get("source_classification_structural_data_sink_proof")
-                )
-                && boundaryClean
-        ) {
+        SourceSuspicionProof.Proof sourceSuspicionProof =
+            SourceSuspicionProof.fromComponents(
+                "ff_driver_fanout_replication_v1",
+                sourceNet,
+                sourceCell,
+                components,
+                boundaryClean,
+                true
+            );
+        SourceSuspicionProof.putProofEvidenceAndAppendSoftFlags(
+            components,
+            sourceSuspicionProof,
+            "ff_soft_scoring_flags",
+            "ff_soft_scoring_flag_count"
+        );
+        if (sourceSuspicionProof.canDowngradeToSoft) {
             components.put("source_classification_structural_gate", "clean_data_path");
-            addSoftScoringFlag(components, "name_only_control_suspicion");
+        } else if (Boolean.TRUE.equals(components.get("source_classification_name_only_suspicion"))) {
+            components.put(
+                "source_classification_structural_gate",
+                sourceSuspicionProof.structuralStatus
+            );
         }
         double score = bounded(
             (0.20 * routeReduction)
