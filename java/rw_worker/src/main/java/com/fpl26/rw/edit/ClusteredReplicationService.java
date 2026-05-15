@@ -4085,6 +4085,7 @@ public final class ClusteredReplicationService {
     ) {
         Map<String, Object> summary = new LinkedHashMap<>();
         putPlacementBucketSummaryFields(summary);
+        putBudgetSummaryFields(summary, diagnostics);
         summary.put("short_cone_candidate_search", "ranked_short_cone_replication_v1");
         summary.put("critical_net_evidence_count", diagnostics == null ? 0 : diagnostics.criticalNetEvidenceCount);
         summary.put(
@@ -4224,6 +4225,177 @@ public final class ClusteredReplicationService {
         )) {
             summary.put(key, placementSummary.getOrDefault(key, key.endsWith("_counts") ? Map.of() : 0));
         }
+    }
+
+    private static void putBudgetSummaryFields(
+        Map<String, Object> summary,
+        PlannerDiagnostics diagnostics
+    ) {
+        if (summary == null) {
+            return;
+        }
+        Map<String, Integer> skippedByCapCounts = plannerSkippedByCapCounts(diagnostics);
+        summary.put(
+            "budget_policy",
+            "hard_caps_reported_no_allocator_bypass_v1"
+        );
+        summary.put(
+            "hard_cap_policy",
+            "hard_caps_reject_before_timing_budget_no_allocator_bypass_v1"
+        );
+        summary.put(
+            "candidate_survival_policy",
+            "complete_structural_proof_survives_to_timing_allocation_no_safety_bypass_v1"
+        );
+        summary.put("skipped_by_cap_counts", skippedByCapCounts);
+        summary.put(
+            "skipped_by_cap_examples",
+            diagnostics == null ? List.of() : plannerSkippedByCapExamples(diagnostics)
+        );
+        summary.put(
+            "rank_prune_reason_counts",
+            diagnostics == null ? Map.of() : diagnostics.timingPruneReasonCounts()
+        );
+    }
+
+    private static Map<String, Integer> plannerSkippedByCapCounts(
+        PlannerDiagnostics diagnostics
+    ) {
+        Map<String, Integer> counts = new LinkedHashMap<>();
+        if (diagnostics == null) {
+            return counts;
+        }
+        addPositiveCount(
+            counts,
+            "max_candidate_sinks",
+            diagnostics.rejectedCounts.getOrDefault("ff_candidate_sink_count_exceeds_cap", 0)
+                + diagnostics.rejectedCounts.getOrDefault(
+                    "large_fanout_sink_proof_exceeds_runtime_cap",
+                    0
+                )
+                + diagnostics.rejectedCounts.getOrDefault(
+                    "equivalent_driver_moved_group_exceeds_max_candidate_sinks",
+                    0
+                )
+                + diagnostics.rejectedCounts.getOrDefault(
+                    "equivalent_driver_sink_proof_exceeds_runtime_cap",
+                    0
+                )
+        );
+        addPositiveCount(
+            counts,
+            "max_changed_cells",
+            diagnostics.rejectedCounts.getOrDefault("short_cone_changed_cell_cap_exceeded", 0)
+                + diagnostics.rejectedCounts.getOrDefault(
+                    "short_cone_model_positive_cap_bump_changed_cell_cap_exceeded",
+                    0
+                )
+        );
+        addPositiveCount(
+            counts,
+            "max_changed_nets",
+            diagnostics.rejectedCounts.getOrDefault("short_cone_changed_net_cap_exceeded", 0)
+                + diagnostics.rejectedCounts.getOrDefault(
+                    "short_cone_model_positive_cap_bump_changed_net_cap_exceeded",
+                    0
+                )
+        );
+        addPositiveCount(
+            counts,
+            "max_candidate_objects",
+            diagnostics.lutCandidateTopologiesBudgetCapped
+        );
+        addPositiveCount(
+            counts,
+            "candidate_topology_budget",
+            diagnostics.lutCandidateTopologiesBudgetCapped
+        );
+        addPositiveCount(
+            counts,
+            "unresolved_ownership_cap",
+            diagnostics.rejectedCounts.getOrDefault("unrecoverable_source_net_sinks", 0)
+                + diagnostics.rejectedCounts.getOrDefault(
+                    "multi_logical_sink_behind_site_pin_unresolved",
+                    0
+                )
+        );
+        addPositiveCount(
+            counts,
+            "placement_target_budget",
+            diagnostics.rejectedCounts.getOrDefault("lut_placement_target_unavailable", 0)
+                + diagnostics.rejectedCounts.getOrDefault(
+                    "short_cone_no_legal_cone_placement",
+                    0
+                )
+        );
+        addPositiveCount(
+            counts,
+            "max_sink_groups",
+            diagnostics.rejectedCounts.getOrDefault("equivalent_driver_no_cap_safe_partition", 0)
+        );
+        addPositiveCount(
+            counts,
+            "max_paths_scanned",
+            Math.max(
+                0,
+                diagnostics.criticalNetEvidenceCount
+                    - diagnostics.criticalNetExplorationScopeCount
+                    - diagnostics.skippedDuplicateCriticalNetScopeCount
+            )
+        );
+        return counts;
+    }
+
+    private static void addPositiveCount(
+        Map<String, Integer> counts,
+        String key,
+        int count
+    ) {
+        if (counts == null || key == null || key.isEmpty() || count <= 0) {
+            return;
+        }
+        counts.put(key, counts.getOrDefault(key, 0) + count);
+    }
+
+    private static List<Map<String, Object>> plannerSkippedByCapExamples(
+        PlannerDiagnostics diagnostics
+    ) {
+        List<Map<String, Object>> examples = new ArrayList<>();
+        if (diagnostics == null) {
+            return examples;
+        }
+        for (Map<String, Object> evidence : diagnostics.lutCandidateBudgetEvidence) {
+            if (examples.size() >= 8) {
+                return examples;
+            }
+            if (evidence != null && !evidence.isEmpty()) {
+                examples.add(new LinkedHashMap<>(evidence));
+            }
+        }
+        for (Map<String, Object> summary : diagnostics.rejectedCandidateSummaries) {
+            if (examples.size() >= 8) {
+                break;
+            }
+            if (!capRelatedSummary(summary)) {
+                continue;
+            }
+            examples.add(new LinkedHashMap<>(summary));
+        }
+        return examples;
+    }
+
+    private static boolean capRelatedSummary(Map<String, Object> summary) {
+        if (summary == null || summary.isEmpty()) {
+            return false;
+        }
+        Object reasonValue = summary.get("rejection_reason");
+        String reason = reasonValue == null ? "" : String.valueOf(reasonValue);
+        return reason.contains("cap")
+            || reason.contains("budget")
+            || reason.contains("max_candidate")
+            || reason.contains("max_changed")
+            || reason.contains("unrecoverable_source_net_sinks")
+            || reason.contains("multi_logical_sink_behind_site_pin_unresolved");
     }
 
     private static Map<String, Object> shortConeTimingParams(ReplicationActionParams actionParams) {
@@ -6890,6 +7062,7 @@ public final class ClusteredReplicationService {
         public Map<String, Object> ffSearchSummary(int acceptedPlanCandidates, int rankedPlanCandidates) {
             Map<String, Object> summary = new LinkedHashMap<>();
             putPlacementBucketSummaryFields(summary);
+            putBudgetSummaryFields(summary, this);
             summary.put("candidate_object_pool_count", candidateObjectPoolCount);
             summary.put("critical_net_evidence_count", criticalNetEvidenceCount);
             summary.put(
@@ -7016,6 +7189,7 @@ public final class ClusteredReplicationService {
         ) {
             Map<String, Object> summary = new LinkedHashMap<>();
             putPlacementBucketSummaryFields(summary);
+            putBudgetSummaryFields(summary, this);
             summary.put("critical_net_evidence_count", criticalNetEvidenceCount);
             summary.put(
                 "critical_net_exploration_scope_count",
@@ -7111,6 +7285,7 @@ public final class ClusteredReplicationService {
         private Map<String, Object> runtimeCounters() {
             Map<String, Object> counters = new LinkedHashMap<>();
             putPlacementBucketSummaryFields(counters);
+            putBudgetSummaryFields(counters, this);
             counters.put("critical_net_evidence_count", criticalNetEvidenceCount);
             counters.put(
                 "critical_net_exploration_scope_count",
@@ -7175,6 +7350,32 @@ public final class ClusteredReplicationService {
                 roundedMetric(nanosToMillis(controlledFfAssessmentNanos))
             );
             return counters;
+        }
+
+        private Map<String, Integer> timingPruneReasonCounts() {
+            Map<String, Integer> counts = new LinkedHashMap<>();
+            for (String reason : List.of(
+                "short_cone_timing_estimate_strongly_unfavorable",
+                "short_cone_boundary_cost_unfavorable",
+                "short_cone_clone_count_no_marginal_benefit",
+                "rw_timing_estimate_strongly_unfavorable",
+                "rw_timing_estimate_boundary_cost_exceeds_output_savings",
+                "rw_timing_estimate_no_marginal_replica_benefit",
+                EQUIVALENT_DRIVER_SANDBOX_REGRESSION,
+                EQUIVALENT_DRIVER_SANDBOX_CONFIDENCE_INCOMPLETE
+            )) {
+                int count = rejectedCounts.getOrDefault(reason, 0);
+                if (count > 0) {
+                    counts.put(reason, count);
+                }
+            }
+            if (rejectedCounts.getOrDefault("cross_tactic_insufficient_rank_score", 0) > 0) {
+                counts.put(
+                    "cross_tactic_insufficient_rank_score_legacy_diagnostic",
+                    rejectedCounts.getOrDefault("cross_tactic_insufficient_rank_score", 0)
+                );
+            }
+            return counts;
         }
 
         private String lutBoundaryPrecheckStatus() {

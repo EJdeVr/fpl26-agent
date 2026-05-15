@@ -22,8 +22,17 @@ public final class ReplicationCandidateEnvelope {
     private static final double DEFAULT_CHANGED_CELL_RANK_PENALTY = 0.0;
     private static final double DEFAULT_CHANGED_NET_RANK_PENALTY = 0.0;
     private static final int CROSS_TACTIC_RANKED_SUMMARY_LIMIT = 8;
+    private static final int TIMING_DIVERSITY_RESERVE_MIN_BUDGET = 8;
+    private static final int TIMING_DIVERSITY_RESERVE_MAX_SLOTS = 2;
+    private static final int TIMING_BUDGET_EXAMPLE_LIMIT = 8;
     private static final String TIMING_ALLOCATION_POLICY_DIVERSITY =
         "diversity_global_tactic_source_fill_v1";
+    private static final String TIMING_BUDGET_POLICY =
+        "bounded_timing_model_budget_with_tactic_source_reserve_v1";
+    private static final String CANDIDATE_SURVIVAL_POLICY =
+        "complete_structural_proof_survives_to_timing_allocation_no_safety_bypass_v1";
+    private static final String HARD_CAP_POLICY =
+        "hard_caps_reject_before_timing_budget_no_allocator_bypass_v1";
     private static final String CROSS_TACTIC_RANKER_POLICY =
         "normalized_timing_benefit_with_path_slack_fallback_v4";
     private static final String CROSS_TACTIC_RANK_SCORE_UNITS =
@@ -320,6 +329,89 @@ public final class ReplicationCandidateEnvelope {
                 "cross_tactic_timing_estimate_selected_candidate_ranks",
                 List.of()
             )
+        );
+        evidence.put(
+            "budget_policy",
+            tacticScoreComponents.getOrDefault("budget_policy", "")
+        );
+        evidence.put(
+            "timing_budget_policy",
+            tacticScoreComponents.getOrDefault("timing_budget_policy", "")
+        );
+        evidence.put(
+            "timing_budget_total",
+            tacticScoreComponents.getOrDefault("timing_budget_total", 0)
+        );
+        evidence.put(
+            "timing_budget_reserved_for_diversity",
+            tacticScoreComponents.getOrDefault("timing_budget_reserved_for_diversity", 0)
+        );
+        evidence.put(
+            "timing_budget_used_by_tactic",
+            tacticScoreComponents.getOrDefault("timing_budget_used_by_tactic", Map.of())
+        );
+        evidence.put(
+            "timing_budget_skipped_by_tactic",
+            tacticScoreComponents.getOrDefault("timing_budget_skipped_by_tactic", Map.of())
+        );
+        evidence.put(
+            "skipped_by_cap_counts",
+            tacticScoreComponents.getOrDefault("skipped_by_cap_counts", Map.of())
+        );
+        evidence.put(
+            "skipped_by_cap_examples",
+            tacticScoreComponents.getOrDefault("skipped_by_cap_examples", List.of())
+        );
+        evidence.put(
+            "selected_timing_candidate_ranks",
+            tacticScoreComponents.getOrDefault("selected_timing_candidate_ranks", List.of())
+        );
+        evidence.put(
+            "selected_timing_candidate_tactics",
+            tacticScoreComponents.getOrDefault("selected_timing_candidate_tactics", List.of())
+        );
+        evidence.put(
+            "selected_timing_candidate_source_scopes",
+            tacticScoreComponents.getOrDefault(
+                "selected_timing_candidate_source_scopes",
+                List.of()
+            )
+        );
+        evidence.put(
+            "duplicate_source_scope_skip_count",
+            tacticScoreComponents.getOrDefault("duplicate_source_scope_skip_count", 0)
+        );
+        evidence.put(
+            "cross_tactic_rank_prune_count",
+            tacticScoreComponents.getOrDefault("cross_tactic_rank_prune_count", 0)
+        );
+        evidence.put(
+            "timing_allocation_policy",
+            tacticScoreComponents.getOrDefault("timing_allocation_policy", "")
+        );
+        evidence.put(
+            "diversity_reserve_enabled",
+            tacticScoreComponents.getOrDefault("diversity_reserve_enabled", false)
+        );
+        evidence.put(
+            "diversity_reserve_size",
+            tacticScoreComponents.getOrDefault("diversity_reserve_size", 0)
+        );
+        evidence.put(
+            "candidate_survival_policy",
+            tacticScoreComponents.getOrDefault("candidate_survival_policy", "")
+        );
+        evidence.put(
+            "hard_cap_policy",
+            tacticScoreComponents.getOrDefault("hard_cap_policy", "")
+        );
+        evidence.put(
+            "rank_prune_reason_counts",
+            tacticScoreComponents.getOrDefault("rank_prune_reason_counts", Map.of())
+        );
+        evidence.put(
+            "timing_candidate_selection_trace",
+            tacticScoreComponents.getOrDefault("timing_candidate_selection_trace", List.of())
         );
         evidence.put(
             "soft_scoring_flags",
@@ -1354,6 +1446,34 @@ public final class ReplicationCandidateEnvelope {
         Map<String, Object> counters,
         int finalSelectedRank
     ) {
+        if (counters != null) {
+            for (String key : List.of(
+                "budget_policy",
+                "timing_budget_policy",
+                "timing_budget_total",
+                "timing_budget_reserved_for_diversity",
+                "timing_budget_used_by_tactic",
+                "timing_budget_skipped_by_tactic",
+                "skipped_by_cap_counts",
+                "skipped_by_cap_examples",
+                "selected_timing_candidate_ranks",
+                "selected_timing_candidate_tactics",
+                "selected_timing_candidate_source_scopes",
+                "duplicate_source_scope_skip_count",
+                "cross_tactic_rank_prune_count",
+                "timing_allocation_policy",
+                "diversity_reserve_enabled",
+                "diversity_reserve_size",
+                "candidate_survival_policy",
+                "hard_cap_policy",
+                "rank_prune_reason_counts",
+                "timing_candidate_selection_trace"
+            )) {
+                if (counters.containsKey(key)) {
+                    tacticScoreComponents.put(key, counters.get(key));
+                }
+            }
+        }
         tacticScoreComponents.put(
             "cross_tactic_ranked_candidate_summary",
             rankedSummary == null ? List.of() : rankedSummary
@@ -1429,6 +1549,7 @@ public final class ReplicationCandidateEnvelope {
         Map<String, Integer> timingSkippedByTactic = new LinkedHashMap<>();
         Map<String, Integer> timingPrunedByTactic = new LinkedHashMap<>();
         Map<String, Integer> selectableByTactic = new LinkedHashMap<>();
+        Map<String, Integer> rankPruneReasonCounts = new LinkedHashMap<>();
         int totalGenerated = 0;
         int totalHardReject = 0;
         int totalModelEligible = 0;
@@ -1436,6 +1557,7 @@ public final class ReplicationCandidateEnvelope {
         int totalTimingEstimated = 0;
         int totalTimingSkipped = 0;
         int totalTimingPruned = 0;
+        int rankFloorDiagnosticCount = 0;
         if (envelopes != null) {
             for (ReplicationCandidateEnvelope envelope : envelopes) {
                 if (envelope == null) {
@@ -1467,6 +1589,22 @@ public final class ReplicationCandidateEnvelope {
                 if (envelope.timingPruned) {
                     totalTimingPruned++;
                     increment(timingPrunedByTactic, tactic);
+                    String reason = stringComponent(
+                        envelope.tacticScoreComponents,
+                        "rw_timing_pruning_reason"
+                    );
+                    if (reason.isEmpty()) {
+                        reason = "rw_timing_pruned";
+                    }
+                    increment(rankPruneReasonCounts, reason);
+                }
+                if (booleanComponent(
+                    envelope.tacticScoreComponents,
+                    "cross_tactic_rank_score_below_selection_floor",
+                    false
+                )) {
+                    rankFloorDiagnosticCount++;
+                    increment(rankPruneReasonCounts, "cross_tactic_rank_score_below_selection_floor");
                 }
             }
         }
@@ -1524,6 +1662,70 @@ public final class ReplicationCandidateEnvelope {
         );
         counters.put(
             "timing_allocation_selected_candidate_rank_details",
+            timingAllocation == null ? List.of() : timingAllocation.selectedCandidateDetails
+        );
+        counters.put("budget_policy", TIMING_BUDGET_POLICY);
+        counters.put("timing_budget_policy", TIMING_BUDGET_POLICY);
+        counters.put(
+            "timing_budget_total",
+            timingAllocation == null ? 0 : timingAllocation.maxTimingCandidates
+        );
+        counters.put(
+            "timing_budget_reserved_for_diversity",
+            timingAllocation == null ? 0 : timingAllocation.diversityReserveSize
+        );
+        counters.put(
+            "timing_budget_used_by_tactic",
+            timingAllocation == null ? Map.of() : timingAllocation.requestedPerTactic
+        );
+        counters.put(
+            "timing_budget_skipped_by_tactic",
+            timingAllocation == null ? Map.of() : timingAllocation.skippedByTactic
+        );
+        counters.put(
+            "skipped_by_cap_counts",
+            timingAllocation == null ? Map.of() : timingAllocation.skippedByCapCounts
+        );
+        counters.put(
+            "skipped_by_cap_examples",
+            timingAllocation == null ? List.of() : timingAllocation.skippedByCapExamples
+        );
+        counters.put(
+            "selected_timing_candidate_ranks",
+            timingAllocation == null ? List.of() : timingAllocation.selectedPreTimingRanks
+        );
+        counters.put(
+            "selected_timing_candidate_tactics",
+            timingAllocation == null ? List.of() : timingAllocation.selectedCandidateTactics
+        );
+        counters.put(
+            "selected_timing_candidate_source_scopes",
+            timingAllocation == null ? List.of() : timingAllocation.selectedCandidateSourceScopes
+        );
+        counters.put(
+            "duplicate_source_scope_skip_count",
+            timingAllocation == null ? 0 : timingAllocation.skippedDuplicateSourceScopeCount
+        );
+        counters.put("cross_tactic_rank_prune_count", 0);
+        counters.put("cross_tactic_rank_floor_diagnostic_count", rankFloorDiagnosticCount);
+        counters.put("rank_prune_reason_counts", rankPruneReasonCounts);
+        counters.put("timing_allocation_policy", TIMING_ALLOCATION_POLICY_DIVERSITY);
+        counters.put(
+            "diversity_reserve_enabled",
+            timingAllocation != null && timingAllocation.diversityReserveEnabled
+        );
+        counters.put(
+            "diversity_reserve_size",
+            timingAllocation == null ? 0 : timingAllocation.diversityReserveSize
+        );
+        counters.put(
+            "diversity_reserve_used",
+            timingAllocation == null ? 0 : timingAllocation.diversityReserveUsed
+        );
+        counters.put("candidate_survival_policy", CANDIDATE_SURVIVAL_POLICY);
+        counters.put("hard_cap_policy", HARD_CAP_POLICY);
+        counters.put(
+            "timing_candidate_selection_trace",
             timingAllocation == null ? List.of() : timingAllocation.selectedCandidateDetails
         );
         counters.put("vivado_attempt_policy", "first_non_suppressed_ranked_candidate_only");
@@ -1629,6 +1831,15 @@ public final class ReplicationCandidateEnvelope {
 
     private boolean needsTimingEstimate() {
         return canRequestTimingEstimate() && !timingEstimateRequested();
+    }
+
+    private boolean structurallySafeForTimingBudget() {
+        return !timingPruned
+            && !ReplicationModels.PlannerAdmissionTier.HARD_REJECT.name().equals(admissionTier)
+            && (
+                ReplicationModels.PlannerAdmissionTier.MODEL_ELIGIBLE.name().equals(admissionTier)
+                    || ReplicationModels.PlannerAdmissionTier.VIVADO_ELIGIBLE.name().equals(admissionTier)
+            );
     }
 
     private void addTimingEstimate(int timingCandidateRank) {
@@ -1762,17 +1973,22 @@ public final class ReplicationCandidateEnvelope {
         }
         for (String tactic : candidatesByTactic.keySet()) {
             summary.requestedPerTactic.put(tactic, 0);
+            summary.skippedByTactic.put(tactic, 0);
         }
 
         List<ReplicationCandidateEnvelope> selected = new ArrayList<>();
         Set<String> selectedSourceScopes = new LinkedHashSet<>();
         int activeTacticCount = candidatesByTactic.size();
+        int reserveSize = timingDiversityReserveSize(maxTimingCandidates, ranked);
+        summary.diversityReserveSize = reserveSize;
+        summary.diversityReserveEnabled = reserveSize > 0;
+        int normalBudget = Math.max(1, maxTimingCandidates - reserveSize);
         int topGlobalCount = Math.min(
-            maxTimingCandidates,
+            normalBudget,
             Math.max(1, Math.min(activeTacticCount, maxTimingCandidates / 4))
         );
         for (ReplicationCandidateEnvelope envelope : ranked) {
-            if (selected.size() >= topGlobalCount || selected.size() >= maxTimingCandidates) {
+            if (selected.size() >= topGlobalCount || selected.size() >= normalBudget) {
                 break;
             }
             if (!envelope.needsTimingEstimate()) {
@@ -1793,7 +2009,7 @@ public final class ReplicationCandidateEnvelope {
         for (Map.Entry<String, List<ReplicationCandidateEnvelope>> entry : candidatesByTactic.entrySet()) {
             String tactic = entry.getKey();
             while (
-                selected.size() < maxTimingCandidates
+                selected.size() < normalBudget
                     && summary.requestedPerTactic.getOrDefault(tactic, 0) < perTacticQuota
             ) {
                 ReplicationCandidateEnvelope next = firstDiverseCandidate(
@@ -1817,7 +2033,7 @@ public final class ReplicationCandidateEnvelope {
         }
 
         for (ReplicationCandidateEnvelope envelope : ranked) {
-            if (selected.size() >= maxTimingCandidates) {
+            if (selected.size() >= normalBudget) {
                 break;
             }
             if (!envelope.needsTimingEstimate() || selected.contains(envelope)) {
@@ -1826,6 +2042,49 @@ public final class ReplicationCandidateEnvelope {
             requestTimingEstimate(
                 envelope,
                 "final_rank_fill",
+                selected,
+                selectedSourceScopes,
+                preTimingRanks,
+                summary
+            );
+        }
+
+        Set<String> selectedTactics = selectedTactics(selected);
+        for (int reserveIndex = 0; reserveIndex < reserveSize; reserveIndex++) {
+            if (selected.size() >= maxTimingCandidates) {
+                break;
+            }
+            ReplicationCandidateEnvelope reserveCandidate = firstDiversityReserveCandidate(
+                ranked,
+                selected,
+                selectedSourceScopes,
+                selectedTactics
+            );
+            if (reserveCandidate == null) {
+                break;
+            }
+            requestTimingEstimate(
+                reserveCandidate,
+                "diversity_reserve_underrepresented_tactic_source",
+                selected,
+                selectedSourceScopes,
+                preTimingRanks,
+                summary
+            );
+            selectedTactics.add(reserveCandidate.replicationType);
+            summary.diversityReserveUsed++;
+        }
+
+        for (ReplicationCandidateEnvelope envelope : ranked) {
+            if (selected.size() >= maxTimingCandidates) {
+                break;
+            }
+            if (!envelope.needsTimingEstimate() || selected.contains(envelope)) {
+                continue;
+            }
+            requestTimingEstimate(
+                envelope,
+                "post_reserve_rank_fill",
                 selected,
                 selectedSourceScopes,
                 preTimingRanks,
@@ -1851,9 +2110,79 @@ public final class ReplicationCandidateEnvelope {
                 skippedRank,
                 "timing_estimate_max_candidates_exhausted"
             );
+            recordTimingBudgetSkip(summary, envelope, skippedRank);
         }
         attachTimingAllocationSummary(envelopes, summary);
         return summary;
+    }
+
+    private static int timingDiversityReserveSize(
+        int maxTimingCandidates,
+        List<ReplicationCandidateEnvelope> ranked
+    ) {
+        if (maxTimingCandidates < TIMING_DIVERSITY_RESERVE_MIN_BUDGET) {
+            return 0;
+        }
+        int safeNeedTimingCount = 0;
+        if (ranked != null) {
+            for (ReplicationCandidateEnvelope candidate : ranked) {
+                if (candidate != null
+                    && candidate.needsTimingEstimate()
+                    && candidate.structurallySafeForTimingBudget()) {
+                    safeNeedTimingCount++;
+                }
+            }
+        }
+        if (safeNeedTimingCount <= 1 || safeNeedTimingCount <= maxTimingCandidates) {
+            return 0;
+        }
+        return Math.min(TIMING_DIVERSITY_RESERVE_MAX_SLOTS, Math.max(1, maxTimingCandidates / 8));
+    }
+
+    private static Set<String> selectedTactics(List<ReplicationCandidateEnvelope> selected) {
+        Set<String> tactics = new LinkedHashSet<>();
+        if (selected == null) {
+            return tactics;
+        }
+        for (ReplicationCandidateEnvelope candidate : selected) {
+            if (candidate != null) {
+                tactics.add(candidate.replicationType);
+            }
+        }
+        return tactics;
+    }
+
+    private static ReplicationCandidateEnvelope firstDiversityReserveCandidate(
+        List<ReplicationCandidateEnvelope> ranked,
+        List<ReplicationCandidateEnvelope> selected,
+        Set<String> selectedSourceScopes,
+        Set<String> selectedTactics
+    ) {
+        if (ranked == null || ranked.isEmpty()) {
+            return null;
+        }
+        ReplicationCandidateEnvelope fallbackSameTacticNewScope = null;
+        for (ReplicationCandidateEnvelope candidate : ranked) {
+            if (
+                candidate == null
+                    || selected.contains(candidate)
+                    || !candidate.needsTimingEstimate()
+                    || !candidate.structurallySafeForTimingBudget()
+            ) {
+                continue;
+            }
+            String sourceScopeKey = candidate.timingAllocationSourceScopeKey();
+            if (selectedSourceScopes != null && selectedSourceScopes.contains(sourceScopeKey)) {
+                continue;
+            }
+            if (selectedTactics == null || !selectedTactics.contains(candidate.replicationType)) {
+                return candidate;
+            }
+            if (fallbackSameTacticNewScope == null) {
+                fallbackSameTacticNewScope = candidate;
+            }
+        }
+        return fallbackSameTacticNewScope;
     }
 
     private static ReplicationCandidateEnvelope firstDiverseCandidate(
@@ -1876,6 +2205,8 @@ public final class ReplicationCandidateEnvelope {
             String sourceScopeKey = candidate.timingAllocationSourceScopeKey();
             if (selectedSourceScopes.contains(sourceScopeKey)) {
                 summary.skippedDuplicateSourceScopeCount++;
+                increment(summary.skippedByCapCounts, "duplicate_source_scope_dedup");
+                recordDuplicateSourceScopeSkip(summary, candidate, sourceScopeKey);
                 candidate.tacticScoreComponents.put(
                     "cross_tactic_timing_estimate_duplicate_source_scope_deferred",
                     true
@@ -1889,6 +2220,29 @@ public final class ReplicationCandidateEnvelope {
             return candidate;
         }
         return null;
+    }
+
+    private static void recordDuplicateSourceScopeSkip(
+        TimingAllocationSummary summary,
+        ReplicationCandidateEnvelope envelope,
+        String sourceScopeKey
+    ) {
+        if (
+            summary == null
+                || envelope == null
+                || summary.skippedByCapExamples.size() >= TIMING_BUDGET_EXAMPLE_LIMIT
+        ) {
+            return;
+        }
+        Map<String, Object> example = new LinkedHashMap<>();
+        example.put("cap", "duplicate_source_scope_dedup");
+        example.put("replication_type", envelope.replicationType);
+        example.put("source_cell", envelope.sourceCellName);
+        example.put("source_net", envelope.sourceNetName);
+        example.put("driver_pin", envelope.driverPin);
+        example.put("source_scope_key", stringOrEmpty(sourceScopeKey));
+        example.put("reason", "duplicate_source_scope_deferred_for_timing_budget_diversity");
+        summary.skippedByCapExamples.add(example);
     }
 
     private static void requestTimingEstimate(
@@ -1931,6 +2285,8 @@ public final class ReplicationCandidateEnvelope {
         if (summary != null) {
             increment(summary.requestedPerTactic, envelope.replicationType);
             summary.selectedPreTimingRanks.add(preTimingRank);
+            summary.selectedCandidateTactics.add(envelope.replicationType);
+            summary.selectedCandidateSourceScopes.add(sourceScopeKey);
             summary.selectedCandidateDetails.add(
                 timingAllocationCandidateDetail(
                     envelope,
@@ -1960,7 +2316,40 @@ public final class ReplicationCandidateEnvelope {
         detail.put("driver_pin", envelope == null ? "" : envelope.driverPin);
         detail.put("allocation_stage", stringOrEmpty(allocationStage));
         detail.put("source_scope_key", stringOrEmpty(sourceScopeKey));
+        detail.put(
+            "structural_budget_eligibility",
+            envelope != null && envelope.structurallySafeForTimingBudget()
+        );
         return detail;
+    }
+
+    private static void recordTimingBudgetSkip(
+        TimingAllocationSummary summary,
+        ReplicationCandidateEnvelope envelope,
+        int skippedRank
+    ) {
+        if (summary == null || envelope == null) {
+            return;
+        }
+        increment(summary.skippedByTactic, envelope.replicationType);
+        increment(summary.skippedByCapCounts, "timing_estimate_max_candidates");
+        if (summary.skippedByCapExamples.size() >= TIMING_BUDGET_EXAMPLE_LIMIT) {
+            return;
+        }
+        Map<String, Object> example = new LinkedHashMap<>();
+        example.put("cap", "timing_estimate_max_candidates");
+        example.put("replication_type", envelope.replicationType);
+        example.put("source_cell", envelope.sourceCellName);
+        example.put("source_net", envelope.sourceNetName);
+        example.put("driver_pin", envelope.driverPin);
+        example.put("pre_timing_rank", envelope.tacticScoreComponents.getOrDefault(
+            "cross_tactic_pre_timing_rank",
+            0
+        ));
+        example.put("skip_rank", skippedRank);
+        example.put("source_scope_key", envelope.timingAllocationSourceScopeKey());
+        example.put("reason", "timing_estimate_max_candidates_exhausted");
+        summary.skippedByCapExamples.add(example);
     }
 
     private static void attachTimingAllocationSummary(
@@ -1998,23 +2387,96 @@ public final class ReplicationCandidateEnvelope {
                 "cross_tactic_timing_estimate_selected_candidate_ranks",
                 summary.selectedPreTimingRanks
             );
+            envelope.tacticScoreComponents.put("budget_policy", TIMING_BUDGET_POLICY);
+            envelope.tacticScoreComponents.put("timing_budget_policy", TIMING_BUDGET_POLICY);
+            envelope.tacticScoreComponents.put("timing_budget_total", summary.maxTimingCandidates);
+            envelope.tacticScoreComponents.put(
+                "timing_budget_reserved_for_diversity",
+                summary.diversityReserveSize
+            );
+            envelope.tacticScoreComponents.put(
+                "timing_budget_used_by_tactic",
+                summary.requestedPerTactic
+            );
+            envelope.tacticScoreComponents.put(
+                "timing_budget_skipped_by_tactic",
+                summary.skippedByTactic
+            );
+            envelope.tacticScoreComponents.put(
+                "skipped_by_cap_counts",
+                summary.skippedByCapCounts
+            );
+            envelope.tacticScoreComponents.put(
+                "skipped_by_cap_examples",
+                summary.skippedByCapExamples
+            );
+            envelope.tacticScoreComponents.put(
+                "selected_timing_candidate_ranks",
+                summary.selectedPreTimingRanks
+            );
+            envelope.tacticScoreComponents.put(
+                "selected_timing_candidate_tactics",
+                summary.selectedCandidateTactics
+            );
+            envelope.tacticScoreComponents.put(
+                "selected_timing_candidate_source_scopes",
+                summary.selectedCandidateSourceScopes
+            );
+            envelope.tacticScoreComponents.put(
+                "duplicate_source_scope_skip_count",
+                summary.skippedDuplicateSourceScopeCount
+            );
+            envelope.tacticScoreComponents.put("cross_tactic_rank_prune_count", 0);
+            envelope.tacticScoreComponents.put("timing_allocation_policy", summary.policy);
+            envelope.tacticScoreComponents.put(
+                "diversity_reserve_enabled",
+                summary.diversityReserveEnabled
+            );
+            envelope.tacticScoreComponents.put(
+                "diversity_reserve_size",
+                summary.diversityReserveSize
+            );
+            envelope.tacticScoreComponents.put(
+                "candidate_survival_policy",
+                CANDIDATE_SURVIVAL_POLICY
+            );
+            envelope.tacticScoreComponents.put("hard_cap_policy", HARD_CAP_POLICY);
+            envelope.tacticScoreComponents.put(
+                "rank_prune_reason_counts",
+                Map.of()
+            );
+            envelope.tacticScoreComponents.put(
+                "timing_candidate_selection_trace",
+                summary.selectedCandidateDetails
+            );
         }
     }
 
     private static final class TimingAllocationSummary {
         private final String policy;
         private final Map<String, Integer> requestedPerTactic = new LinkedHashMap<>();
+        private final Map<String, Integer> skippedByTactic = new LinkedHashMap<>();
+        private final Map<String, Integer> skippedByCapCounts = new LinkedHashMap<>();
         private final List<Integer> selectedPreTimingRanks = new ArrayList<>();
+        private final List<String> selectedCandidateTactics = new ArrayList<>();
+        private final List<String> selectedCandidateSourceScopes = new ArrayList<>();
         private final List<Map<String, Object>> selectedCandidateDetails = new ArrayList<>();
+        private final List<Map<String, Object>> skippedByCapExamples = new ArrayList<>();
         private int maxTimingCandidates;
         private int perTacticQuota;
         private int skippedDuplicateSourceScopeCount;
+        private boolean diversityReserveEnabled;
+        private int diversityReserveSize;
+        private int diversityReserveUsed;
 
         private TimingAllocationSummary(String policy) {
             this.policy = stringOrEmpty(policy);
             this.maxTimingCandidates = 0;
             this.perTacticQuota = 0;
             this.skippedDuplicateSourceScopeCount = 0;
+            this.diversityReserveEnabled = false;
+            this.diversityReserveSize = 0;
+            this.diversityReserveUsed = 0;
         }
     }
 
