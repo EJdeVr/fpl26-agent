@@ -90,6 +90,7 @@ This is a pre-implementation ownership map. It defines what each layer is expect
 | Path | Owns | Does not own |
 |---|---|---|
 | `recipes/clustered_replication.py` | P6 clustered-replication params, hard safety cap normalization, plan/request objects, plan/scope digests including zero-replica equivalent-driver plans and bounded short-cone fields with per-cone-cell placement target validation, tamper-checkable plan payload digest helpers, the direct non-controller replication execution harness, and `execute_planned(...)` for controller-supplied plans that applies FF fanout, LUT clone, equivalent-driver rewire, and short-cone certificates without owning lifecycle promotion/restore | Controller loop selection/no-repeat policy, lifecycle promotion/restore, Java primitive internals, final legality/timing signoff |
+| `recipes/detour_local_move.py` | P7 detour-move action params, hard caps, cap reason tags, plan/apply/proof contract dataclasses, stable P7 movement digests, and movement proof schema validation | Java movement planning/apply implementation, controller lifecycle selection, Vivado repair/signoff, or replacement for exact logical hash |
 
 ## Java RapidWright worker ownership
 | Path | Owns | Does not own |
@@ -126,6 +127,7 @@ This is a pre-implementation ownership map. It defines what each layer is expect
 | `schemas/feature_snapshot.schema.json` | versioned compact state-vector contract |
 | `schemas/equivalence_result.schema.json` | versioned equivalence verdict contract |
 | `schemas/replication_certificate.schema.json` | versioned clustered-replication topology-certificate contract, including seam-5 LUT pin-map, equivalent-driver semantic structural-proof fields, and short-cone root/depth/internal-connectivity/internal-net/clone/property/boundary/input-coverage/placement/root-driver proof fields |
+| `schemas/movement_proof.schema.json` | versioned P7 detour physical-move proof artifact contract for audit evidence under exact-hash equivalence |
 | `schemas/policy_request.schema.json` | versioned bounded LLM request contract |
 | `schemas/policy_response.schema.json` | versioned bounded LLM response contract |
 

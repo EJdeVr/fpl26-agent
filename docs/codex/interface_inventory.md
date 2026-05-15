@@ -295,6 +295,16 @@ P3 classifier calibration update:
 - Replication uses the same hybrid lifecycle contract as selective reroute: both Vivado and RapidWright are marked dirty before mutation, Vivado is recorded as the saved current candidate after repair/save, rejected candidates restore every dirty/stale engine, and promoted candidates immediately copy the saved candidate to `official_output.dcp` through `CheckpointLifecycle.promote_saved_candidate(...)` while reloading RapidWright from official.
 - The promotion gate receives the replication certificate artifact as `certificate_path`. For P6 certificate validation, `PromotionGateRequest.current_best_checkpoint` is the lifecycle source checkpoint path used by the worker, while official-output persistence still goes only through lifecycle/manager promotion primitives. No-gain and fast-gate failures reject before equivalence; gain candidates require the P6 certificate validator to pass.
 
+### P7 seam 1 detour movement contract
+- `move.detour_guided` and `move.detour_guided_fence_aware` have complete presets in `configs/action_presets.yaml`, but remain `ImplementationStatus.NOT_IMPLEMENTED` and require `EXACT_LOGICAL_HASH`.
+- `src/fpl26_agent/recipes/detour_local_move.py` owns contract-only normalization for P7 movement params: `max_candidate_cells`, `max_moved_cells`, `max_candidate_sites_per_cell`, `search_radius_tiles`, `same_clock_region_required`, `only_use_empty_sites`, `allow_occupied_site_free_bel`, `max_impacted_nets`, `max_route_repair_nets`, `min_detour_ratio`, `min_predicted_route_span_reduction`, `max_boundary_route_cost`, `fence_mode`, `fence_margin_tiles`, `avoid_hard_block_columns`, `repair_mode`, `timeout_sec`, and `preserve_unaffected_route_claims`.
+- Hard caps clamp numeric movement bounds by action profile. Current seam-1 caps keep `max_moved_cells=1`, require `repair_mode=targeted_nets_delay`, keep both actions empty-site-only, and reject `allow_occupied_site_free_bel=true` with `occupied_site_move_blocked`.
+- Helper surface: `is_detour_move_action`, `normalize_detour_move_params`, `detour_move_attempt_action_params`, `detour_move_plan_payload_digest`, `detour_move_scope_digest`, `movement_proof_digest`, and `validate_movement_proof_schema`.
+- `DetourMovePlan` records `plan_kind=detour_local_move_v1`, normalized params, selected planner caps, source checkpoint identity, selected timing evidence, moved cells, target placements, target legality evidence, fence evidence, impacted nets, repair scope, route-preservation claims, planner score/components, rejection bucket summaries, placement bucket summary, `detour-move-plan-sha256:<sha256>`, and `detour-move-scope-sha256:<sha256>`.
+- `DetourMoveApplyResponse` defines the future apply success/error response shape without adding worker endpoints in seam 1.
+- `schemas/movement_proof.schema.json` backs append-only `detour_physical_move_v1` proof artifacts. These proofs are audit/provenance evidence for exact-hash movement attempts only; they are not P5 recipe provenance, are not P6 replication certificates, and are not passed to the promotion gate as `RECIPE_CERTIFICATE` proof.
+- `CandidateStore.write_movement_proof(...)` validates and writes `*.movement_proof.json` under the P4 run artifact directory convention.
+
 ### Planned core dataclasses
 - `ContestClockMetrics`
 - `FeatureSnapshot`

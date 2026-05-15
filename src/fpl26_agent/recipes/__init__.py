@@ -12,6 +12,20 @@ from fpl26_agent.recipes.base import (
     RecipeScopeKind,
     stable_scope_digest,
 )
+from fpl26_agent.recipes.detour_local_move import (
+    DetourMoveApplyResponse,
+    DetourMoveMutationStatus,
+    DetourMoveNormalizedParams,
+    DetourMovePlan,
+    DetourMoveProof,
+    detour_move_attempt_action_params,
+    detour_move_plan_digest,
+    detour_move_plan_payload_digest,
+    detour_move_scope_digest,
+    is_detour_move_action,
+    normalize_detour_move_params,
+    validate_movement_proof_schema,
+)
 from fpl26_agent.recipes.physopt_portfolio import PhysoptPortfolioRecipe
 from fpl26_agent.recipes.selective_reroute import (
     SelectiveReroutePlan,
@@ -33,16 +47,28 @@ __all__ = [
     "ClusteredReplicationNormalizedParams",
     "ClusteredReplicationPlan",
     "ClusteredReplicationRecipe",
+    "DetourMoveApplyResponse",
+    "DetourMoveMutationStatus",
+    "DetourMoveNormalizedParams",
+    "DetourMovePlan",
+    "DetourMoveProof",
     "SelectiveReroutePlan",
     "SelectiveRerouteRecipe",
     "build_clustered_replication_plan_request",
     "clustered_replication_plan_digest",
     "clustered_replication_plan_payload_digest",
     "clustered_replication_scope_digest",
+    "detour_move_attempt_action_params",
+    "detour_move_plan_digest",
+    "detour_move_plan_payload_digest",
+    "detour_move_scope_digest",
+    "is_detour_move_action",
     "normalize_clustered_replication_params",
+    "normalize_detour_move_params",
     "plan_selective_reroute_scope",
     "selective_reroute_scope_digest",
     "stable_scope_digest",
+    "validate_movement_proof_schema",
 ]
 
 

@@ -140,7 +140,46 @@ presets:
 
   - action_id: move.detour_guided
     params:
-      max_cells: 12
-      preserve_logical_netlist: true
-    estimated_runtime_sec: 360
+      max_candidate_cells: 12
+      max_moved_cells: 1
+      max_candidate_sites_per_cell: 12
+      search_radius_tiles: 12
+      same_clock_region_required: true
+      only_use_empty_sites: true
+      allow_occupied_site_free_bel: false
+      max_impacted_nets: 8
+      max_route_repair_nets: 8
+      min_detour_ratio: 2.5
+      min_predicted_route_span_reduction: 0.05
+      max_boundary_route_cost: 6.0
+      fence_mode: none
+      fence_margin_tiles: 0
+      avoid_hard_block_columns: true
+      repair_mode: targeted_nets_delay
+      timeout_sec: 180
+      preserve_unaffected_route_claims: true
+    estimated_runtime_sec: 180
+    estimated_risk: medium
+
+  - action_id: move.detour_guided_fence_aware
+    params:
+      max_candidate_cells: 24
+      max_moved_cells: 1
+      max_candidate_sites_per_cell: 24
+      search_radius_tiles: 24
+      same_clock_region_required: true
+      only_use_empty_sites: true
+      allow_occupied_site_free_bel: false
+      max_impacted_nets: 16
+      max_route_repair_nets: 16
+      min_detour_ratio: 2.5
+      min_predicted_route_span_reduction: 0.05
+      max_boundary_route_cost: 10.0
+      fence_mode: critical_path_window
+      fence_margin_tiles: 8
+      avoid_hard_block_columns: true
+      repair_mode: targeted_nets_delay
+      timeout_sec: 240
+      preserve_unaffected_route_claims: true
+    estimated_runtime_sec: 240
     estimated_risk: medium

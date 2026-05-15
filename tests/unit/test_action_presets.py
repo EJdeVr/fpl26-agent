@@ -9,6 +9,7 @@ from fpl26_agent.recipes.clustered_replication import (
     SUPPORTED_REPLICATION_TYPES,
     normalize_clustered_replication_params,
 )
+from fpl26_agent.recipes.detour_local_move import normalize_detour_move_params
 from fpl26_agent.types import ActionId
 
 
@@ -123,6 +124,35 @@ class ActionPresetConfigTests(unittest.TestCase):
             small.timing_estimate_max_candidates,
             medium.timing_estimate_max_candidates,
         )
+
+    def test_p7_detour_move_presets_are_complete_exact_hash_contracts(self) -> None:
+        path = repo_root() / "configs" / "action_presets.yaml"
+        data = yaml.safe_load(path.read_text(encoding="utf-8"))
+        by_id = {preset["action_id"]: preset for preset in data["presets"]}
+
+        guided_params = by_id[ActionId.MOVE_DETOUR_GUIDED.value]["params"]
+        fenced_params = by_id[ActionId.MOVE_DETOUR_GUIDED_FENCE_AWARE.value]["params"]
+        guided = normalize_detour_move_params(
+            action_id=ActionId.MOVE_DETOUR_GUIDED.value,
+            params=guided_params,
+        )
+        fenced = normalize_detour_move_params(
+            action_id=ActionId.MOVE_DETOUR_GUIDED_FENCE_AWARE.value,
+            params=fenced_params,
+        )
+
+        self.assertEqual(guided.fence_mode, "none")
+        self.assertEqual(fenced.fence_mode, "critical_path_window")
+        self.assertEqual(guided.repair_mode, "targeted_nets_delay")
+        self.assertEqual(fenced.repair_mode, "targeted_nets_delay")
+        self.assertTrue(guided.only_use_empty_sites)
+        self.assertTrue(fenced.only_use_empty_sites)
+        self.assertFalse(guided.allow_occupied_site_free_bel)
+        self.assertFalse(fenced.allow_occupied_site_free_bel)
+        self.assertEqual(guided.max_moved_cells, 1)
+        self.assertEqual(fenced.max_moved_cells, 1)
+        self.assertLessEqual(guided.search_radius_tiles, fenced.search_radius_tiles)
+        self.assertLessEqual(guided.max_impacted_nets, fenced.max_impacted_nets)
 
 
 if __name__ == "__main__":
