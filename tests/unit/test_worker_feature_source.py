@@ -271,10 +271,10 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("detour-move-scope-sha256", detour_source)
         self.assertIn("read_only", detour_source)
         self.assertIn("no_candidate_dcp_written", detour_source)
-        self.assertNotIn("writeCurrent", detour_source)
-        self.assertNotIn("writeCheckpoint", detour_source)
-        self.assertNotIn(".unplace", detour_source)
-        self.assertNotIn("placeCell", detour_source)
+        self.assertNotIn("writeCurrent", service_plan_source)
+        self.assertNotIn("writeCheckpoint", service_plan_source)
+        self.assertNotIn(".unplace", service_plan_source)
+        self.assertNotIn("placeCell", service_plan_source)
         self.assertLess(
             service_plan_source.index("DetourMoveActionParams.fromJson"),
             service_plan_source.index("requireCurrentForIdentity"),
@@ -282,6 +282,69 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertLess(
             service_plan_source.index("requireCurrentForIdentity"),
             service_plan_source.index("planDetourMoveCandidate"),
+        )
+
+    def test_detour_move_apply_endpoint_validates_plan_and_bounds_damage(self) -> None:
+        server_source = java_source("RwWorkerServer.java")
+        edit_source = java_worker_sources()
+        detour_source = java_source("edit", "DetourMoveService.java")
+
+        self.assertIn('case "detour_move_apply"', server_source)
+        apply_service_source = function_body(edit_source, "public String detourMoveApply")
+        apply_source = function_body(detour_source, "public String apply")
+
+        self.assertIn("detourMove.apply(paramsJson)", apply_service_source)
+        self.assertIn("movement_plan", apply_source)
+        self.assertIn("movement_proof", apply_source)
+        self.assertIn("movementProofDigest", detour_source)
+        self.assertIn("candidateIdentityMap", detour_source)
+        self.assertIn("requireCurrentForIdentity", apply_source)
+        self.assertIn("movementPlanDigest(planPayload)", apply_source)
+        self.assertIn("detour_move_plan_digest_mismatch", apply_source)
+        self.assertIn("plan.contractError", apply_source)
+        self.assertIn("movementScopeDigest(planPayload)", apply_source)
+        self.assertIn("detour_move_scope_digest_mismatch", apply_source)
+        self.assertIn("detour_move_original_placement_mismatch", apply_source)
+        self.assertIn("target.isUsableFor", apply_source)
+        self.assertIn("detour_move_target_placement_illegal", apply_source)
+        self.assertIn("impactedNetsForCell", apply_source)
+        self.assertIn("declaredImpacted.containsAll(currentIncidentNets)", apply_source)
+        self.assertIn("NetSafety.routeFixed", apply_source)
+        self.assertIn("net.unroute()", apply_source)
+        self.assertIn("placeExistingCellUsingRapidWrightPlacementApis", apply_source)
+        self.assertIn("placeCell", detour_source)
+        self.assertIn("DcpStore.CheckpointState candidateState = store.writeCurrent(candidateDcp)", apply_source)
+        self.assertIn("recoverSourceAfterDetourMoveFailure", apply_source)
+        self.assertIn("store.reloadFrom(sourceIdentity.path)", detour_source)
+        self.assertIn("source recovery loaded different checkpoint identity", detour_source)
+        self.assertIn("same_logical_cells", detour_source)
+        self.assertIn("same_logical_nets", detour_source)
+        self.assertIn("same_logical_connectivity", detour_source)
+        self.assertIn("vivado_promotion_gate_contest_fmax_route_hold_pulse_equivalence", detour_source)
+        self.assertIn("EXACT_LOGICAL_HASH", detour_source)
+        self.assertLess(
+            apply_source.index("movementPlanDigest(planPayload)"),
+            apply_source.index("requireCurrentForIdentity"),
+        )
+        self.assertLess(
+            apply_source.index("plan.contractError"),
+            apply_source.index("requireCurrentForIdentity"),
+        )
+        self.assertLess(
+            apply_source.index("requireCurrentForIdentity"),
+            apply_source.index("target.isUsableFor"),
+        )
+        self.assertLess(
+            apply_source.index("declaredImpacted.containsAll(currentIncidentNets)"),
+            apply_source.index("net.unroute()"),
+        )
+        self.assertLess(
+            apply_source.index("net.unroute()"),
+            apply_source.index("placeExistingCellUsingRapidWrightPlacementApis"),
+        )
+        self.assertLess(
+            apply_source.index("placeExistingCellUsingRapidWrightPlacementApis"),
+            apply_source.index("DcpStore.CheckpointState candidateState = store.writeCurrent(candidateDcp)"),
         )
 
     def test_detour_move_minimal_planner_filters_scores_and_fences(self) -> None:

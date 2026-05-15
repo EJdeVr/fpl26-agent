@@ -460,6 +460,66 @@ class RwWorkerClient:
         validate_detour_move_plan_response(response.result)
         return response
 
+    def detour_move_apply(
+        self,
+        *,
+        candidate_dcp_path: str | Path,
+        action_id: str,
+        action_params: Mapping[str, Any],
+        source_checkpoint_identity: Mapping[str, Any] | None,
+        plan_digest: str,
+        movement_plan: Mapping[str, Any],
+        candidate_id: str | None = None,
+        iteration: int | None = None,
+        preset_ref: str | None = None,
+    ) -> RwWorkerResponse:
+        source_identity = validate_detour_move_source_checkpoint_identity(
+            source_checkpoint_identity
+        )
+        normalized_action_params = _validate_detour_move_action_params(
+            action_id=action_id,
+            params=action_params,
+            context="Detour move request action_params",
+        )
+        plan_payload = dict(movement_plan)
+        _validate_detour_move_plan_payload(plan_payload)
+        embedded_plan_digest = str(plan_payload["plan_digest"])
+        if embedded_plan_digest != plan_digest:
+            raise RwWorkerClientError(
+                "Detour move plan_digest does not match movement_plan.plan_digest"
+            )
+        _validate_detour_move_apply_plan_contract(
+            plan_payload=plan_payload,
+            action_id=action_id,
+            action_params=normalized_action_params,
+            source_identity=source_identity,
+        )
+        normalized_candidate_path = normalize_worker_path(candidate_dcp_path)
+        params: dict[str, Any] = {
+            "candidate_dcp_path": normalized_candidate_path,
+            "action_id": action_id,
+            "action_params": normalized_action_params,
+            "source_checkpoint_identity": source_identity,
+            "plan_digest": plan_digest,
+            "movement_plan": plan_payload,
+        }
+        if candidate_id is not None:
+            params["candidate_id"] = str(candidate_id)
+        if iteration is not None:
+            params["iteration"] = int(iteration)
+        if preset_ref is not None:
+            params["preset_ref"] = str(preset_ref)
+        response = self._request(
+            "detour_move_apply",
+            params=params,
+            timeout_sec=self.checkpoint_timeout_sec,
+        )
+        validate_detour_move_apply_response(
+            response.result,
+            expected_candidate_path=normalized_candidate_path,
+        )
+        return response
+
     def apply_clustered_replication(
         self,
         *,
@@ -901,6 +961,68 @@ def validate_detour_move_plan_response(result: Mapping[str, Any]) -> None:
     _validate_detour_move_plan_payload(plan)
 
 
+def validate_detour_move_apply_response(
+    result: Mapping[str, Any],
+    *,
+    expected_candidate_path: str | Path | None = None,
+) -> None:
+    status = result.get("status")
+    if status not in {"ok", "error"}:
+        raise RwWorkerClientError("Detour move apply response status must be ok or error")
+    if status == "error":
+        reason = result.get("rejection_reason")
+        if not isinstance(reason, str) or not reason:
+            raise RwWorkerClientError(
+                "Detour move apply error response requires rejection_reason"
+            )
+        return
+    value = result.get("candidate_dcp_path")
+    if not isinstance(value, str) or not value:
+        raise RwWorkerClientError(
+            "Detour move apply response field 'candidate_dcp_path' must be a non-empty string"
+        )
+    for key in (
+        "source_checkpoint_identity",
+        "candidate_checkpoint_identity",
+        "movement_plan",
+        "movement_proof",
+        "repair_scope",
+        "changed_objects",
+    ):
+        if not isinstance(result.get(key), Mapping):
+            raise RwWorkerClientError(
+                f"Detour move apply response field {key!r} must be a mapping"
+            )
+    plan = result["movement_plan"]
+    _validate_detour_move_plan_payload(plan)
+    plan_digest = result.get("plan_digest")
+    scope_digest = result.get("scope_digest")
+    if plan_digest != plan.get("plan_digest"):
+        raise RwWorkerClientError(
+            "Detour move apply response plan_digest must match movement_plan.plan_digest"
+        )
+    if scope_digest != plan.get("scope_digest"):
+        raise RwWorkerClientError(
+            "Detour move apply response scope_digest must match movement_plan.scope_digest"
+        )
+    _validate_detour_move_changed_objects(result["changed_objects"])
+    _validate_detour_move_repair_scope(
+        result["repair_scope"],
+        impacted_nets=plan.get("impacted_nets"),
+    )
+    _validate_detour_move_movement_proof(
+        result["movement_proof"],
+        plan=plan,
+        changed_objects=result["changed_objects"],
+        repair_scope=result["repair_scope"],
+    )
+    if expected_candidate_path is not None:
+        validate_detour_move_candidate_identity(
+            result,
+            expected_candidate_path=expected_candidate_path,
+        )
+
+
 def validate_clustered_replication_apply_response(
     result: Mapping[str, Any],
     *,
@@ -1013,6 +1135,69 @@ def validate_clustered_replication_candidate_identity(
     if actual_identity.sha256 != sha256:
         raise RwWorkerClientError(
             "Clustered replication candidate_checkpoint_identity.sha256 mismatch"
+        )
+
+
+def validate_detour_move_candidate_identity(
+    result: Mapping[str, Any],
+    *,
+    expected_candidate_path: str | Path,
+) -> None:
+    expected_path = normalize_worker_path(expected_candidate_path)
+    candidate_path = result.get("candidate_dcp_path")
+    if not isinstance(candidate_path, str) or not candidate_path:
+        raise RwWorkerClientError(
+            "Detour move response field 'candidate_dcp_path' must be a non-empty string"
+        )
+    actual_candidate_path = normalize_worker_path(candidate_path)
+    if actual_candidate_path != expected_path:
+        raise RwWorkerClientError(
+            "Detour move candidate_dcp_path mismatch: "
+            f"expected {expected_path}, got {actual_candidate_path}"
+        )
+    identity = result.get("candidate_checkpoint_identity")
+    if not isinstance(identity, Mapping):
+        raise RwWorkerClientError(
+            "Detour move response field 'candidate_checkpoint_identity' must be a mapping"
+        )
+    for key in ("path", "current_path"):
+        value = identity.get(key)
+        if value is None:
+            continue
+        if not isinstance(value, str) or not value:
+            raise RwWorkerClientError(
+                f"Detour move candidate_checkpoint_identity.{key} must be a non-empty string"
+            )
+        normalized_value = normalize_worker_path(value)
+        if normalized_value != expected_path:
+            raise RwWorkerClientError(
+                f"Detour move candidate_checkpoint_identity.{key} mismatch: "
+                f"expected {expected_path}, got {normalized_value}"
+            )
+    byte_count = identity.get("byte_count")
+    if not isinstance(byte_count, int) or isinstance(byte_count, bool) or byte_count < 0:
+        raise RwWorkerClientError(
+            "Detour move candidate_checkpoint_identity.byte_count must be a non-negative integer"
+        )
+    sha256 = identity.get("sha256")
+    if not isinstance(sha256, str) or not sha256:
+        raise RwWorkerClientError(
+            "Detour move candidate_checkpoint_identity.sha256 must be a non-empty string"
+        )
+    try:
+        actual_identity = fingerprint_checkpoint(expected_path)
+    except OSError as exc:
+        raise RwWorkerClientError(
+            "Detour move candidate checkpoint could not be fingerprinted: "
+            f"{expected_path}"
+        ) from exc
+    if actual_identity.byte_count != byte_count:
+        raise RwWorkerClientError(
+            "Detour move candidate_checkpoint_identity.byte_count mismatch"
+        )
+    if actual_identity.sha256 != sha256:
+        raise RwWorkerClientError(
+            "Detour move candidate_checkpoint_identity.sha256 mismatch"
         )
 
 
@@ -1421,6 +1606,153 @@ def _validate_detour_move_plan_payload(plan: Mapping[str, Any]) -> None:
         )
 
 
+def _validate_detour_move_changed_objects(changed: Mapping[str, Any]) -> None:
+    for field_name in (
+        "logical_cells",
+        "logical_nets",
+        "physical_cells",
+        "physical_nets",
+        "site_instances",
+    ):
+        value = changed.get(field_name)
+        if not isinstance(value, list) or not all(
+            isinstance(item, str) and item for item in value
+        ):
+            raise RwWorkerClientError(
+                f"Detour move changed_objects.{field_name} must be a list of strings"
+            )
+    if changed.get("logical_cells") or changed.get("logical_nets"):
+        raise RwWorkerClientError(
+            "Detour move changed_objects must not include logical_cells or logical_nets"
+        )
+
+
+def _validate_detour_move_repair_scope(
+    repair_scope: Mapping[str, Any],
+    *,
+    impacted_nets: object,
+) -> None:
+    if repair_scope.get("mode") != "targeted_nets_delay":
+        raise RwWorkerClientError(
+            "Detour move repair_scope.mode must be targeted_nets_delay"
+        )
+    net_names = repair_scope.get("net_names")
+    if not isinstance(net_names, list) or not all(
+        isinstance(item, str) and item for item in net_names
+    ):
+        raise RwWorkerClientError(
+            "Detour move repair_scope.net_names must be a list of strings"
+        )
+    if not isinstance(impacted_nets, list) or not set(net_names).issubset(
+        {item for item in impacted_nets if isinstance(item, str)}
+    ):
+        raise RwWorkerClientError(
+            "Detour move repair_scope.net_names must be a subset of movement_plan impacted_nets"
+        )
+    pin_names = repair_scope.get("pin_names", [])
+    if not isinstance(pin_names, list) or not all(
+        isinstance(item, str) and item for item in pin_names
+    ):
+        raise RwWorkerClientError(
+            "Detour move repair_scope.pin_names must be a list of strings"
+        )
+    cell_names = repair_scope.get("cell_names", [])
+    if not isinstance(cell_names, list) or not all(
+        isinstance(item, str) and item for item in cell_names
+    ):
+        raise RwWorkerClientError(
+            "Detour move repair_scope.cell_names must be a list of strings"
+        )
+
+
+def _validate_detour_move_movement_proof(
+    proof: Mapping[str, Any],
+    *,
+    plan: Mapping[str, Any],
+    changed_objects: Mapping[str, Any],
+    repair_scope: Mapping[str, Any],
+) -> None:
+    if proof.get("proof_kind") != "detour_physical_move_v1":
+        raise RwWorkerClientError(
+            "Detour move movement_proof.proof_kind must be detour_physical_move_v1"
+        )
+    proof_digest = proof.get("proof_digest")
+    if not isinstance(proof_digest, str) or not proof_digest.startswith(
+        "detour-move-proof-sha256:"
+    ):
+        raise RwWorkerClientError(
+            "Detour move movement_proof.proof_digest must use detour-move-proof-sha256"
+        )
+    if proof_digest != detour_move_proof_payload_digest(proof):
+        raise RwWorkerClientError("Detour move movement_proof proof_digest mismatch")
+    if proof.get("plan_digest") != plan.get("plan_digest"):
+        raise RwWorkerClientError(
+            "Detour move movement_proof.plan_digest must match movement_plan"
+        )
+    if proof.get("scope_digest") != plan.get("scope_digest"):
+        raise RwWorkerClientError(
+            "Detour move movement_proof.scope_digest must match movement_plan"
+        )
+    logical = proof.get("logical_immutability_proof")
+    if not isinstance(logical, Mapping):
+        raise RwWorkerClientError(
+            "Detour move movement_proof.logical_immutability_proof must be a mapping"
+        )
+    if logical.get("status") not in {"claimed", "proven"}:
+        raise RwWorkerClientError(
+            "Detour move movement_proof logical immutability status is invalid"
+        )
+    for field_name in (
+        "same_logical_cells",
+        "same_logical_nets",
+        "same_logical_connectivity",
+    ):
+        if logical.get(field_name) is not True:
+            raise RwWorkerClientError(
+                f"Detour move movement_proof logical immutability field {field_name} must be true"
+            )
+    if logical.get("changed_logical_cells") or logical.get("changed_logical_nets"):
+        raise RwWorkerClientError(
+            "Detour move movement_proof cannot claim changed logical objects"
+        )
+    proof_changed = proof.get("changed_objects")
+    if not isinstance(proof_changed, Mapping):
+        raise RwWorkerClientError(
+            "Detour move movement_proof.changed_objects must be a mapping"
+        )
+    _validate_detour_move_changed_objects(proof_changed)
+    if _json_ready(proof_changed) != _json_ready(changed_objects):
+        raise RwWorkerClientError(
+            "Detour move movement_proof.changed_objects must match apply response"
+        )
+    proof_scope = proof.get("vivado_repair_scope")
+    if not isinstance(proof_scope, Mapping):
+        raise RwWorkerClientError(
+            "Detour move movement_proof.vivado_repair_scope must be a mapping"
+        )
+    if _json_ready(proof_scope) != _json_ready(repair_scope):
+        raise RwWorkerClientError(
+            "Detour move movement_proof.vivado_repair_scope must match apply response"
+        )
+    moved = proof.get("moved_cell_proof")
+    if not isinstance(moved, list) or not moved or not all(
+        isinstance(item, Mapping) for item in moved
+    ):
+        raise RwWorkerClientError(
+            "Detour move movement_proof.moved_cell_proof must be a non-empty list"
+        )
+    authority = proof.get("final_signoff_authority")
+    if (
+        not isinstance(authority, Mapping)
+        or authority.get("authority")
+        != "vivado_promotion_gate_contest_fmax_route_hold_pulse_equivalence"
+        or authority.get("equivalence_mode") != "EXACT_LOGICAL_HASH"
+    ):
+        raise RwWorkerClientError(
+            "Detour move movement_proof final_signoff_authority must require exact logical hash plus Vivado signoff"
+        )
+
+
 def _validate_clustered_replication_action_params(
     params: object,
     *,
@@ -1612,6 +1944,45 @@ def _validate_clustered_replication_apply_plan_contract(
         )
 
 
+def _validate_detour_move_apply_plan_contract(
+    *,
+    plan_payload: Mapping[str, Any],
+    action_id: str,
+    action_params: Mapping[str, Any],
+    source_identity: Mapping[str, Any],
+) -> None:
+    plan_source_identity = validate_detour_move_source_checkpoint_identity(
+        plan_payload.get("source_checkpoint_identity")
+    )
+    if plan_source_identity != dict(source_identity):
+        raise RwWorkerClientError(
+            "Detour move plan source_checkpoint_identity must match request source_checkpoint_identity"
+        )
+    if plan_payload.get("action_id") != action_id:
+        raise RwWorkerClientError(
+            "Detour move plan action_id must match request action_id"
+        )
+    requested_params = _json_ready(dict(action_params))
+    normalized_action_params = plan_payload.get("normalized_action_params")
+    if not isinstance(normalized_action_params, Mapping):
+        raise RwWorkerClientError(
+            "Detour move plan normalized_action_params must be a mapping"
+        )
+    if _json_ready(dict(normalized_action_params)) != requested_params:
+        raise RwWorkerClientError(
+            "Detour move plan normalized_action_params must match request action_params"
+        )
+    selected_planner_caps = plan_payload.get("selected_planner_caps")
+    if not isinstance(selected_planner_caps, Mapping):
+        raise RwWorkerClientError(
+            "Detour move plan selected_planner_caps must be a mapping"
+        )
+    if _json_ready(dict(selected_planner_caps)) != requested_params:
+        raise RwWorkerClientError(
+            "Detour move plan selected_planner_caps must be compatible with request action_params"
+        )
+
+
 def clustered_replication_plan_payload_digest(plan_payload: Mapping[str, Any]) -> str:
     semantic_payload = {
         str(key): value
@@ -1640,6 +2011,21 @@ def detour_move_plan_payload_digest(plan_payload: Mapping[str, Any]) -> str:
         allow_nan=False,
     ).encode("utf-8")
     return "detour-move-plan-sha256:" + hashlib.sha256(encoded).hexdigest()
+
+
+def detour_move_proof_payload_digest(proof_payload: Mapping[str, Any]) -> str:
+    semantic_payload = {
+        str(key): value
+        for key, value in dict(proof_payload).items()
+        if key != "proof_digest"
+    }
+    encoded = json.dumps(
+        _json_ready(semantic_payload),
+        sort_keys=True,
+        separators=(",", ":"),
+        allow_nan=False,
+    ).encode("utf-8")
+    return "detour-move-proof-sha256:" + hashlib.sha256(encoded).hexdigest()
 
 
 def _json_ready(value: Any) -> Any:

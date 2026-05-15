@@ -38,6 +38,10 @@ public final class EditService {
         return detourMove.plan(paramsJson);
     }
 
+    public String detourMoveApply(String paramsJson) {
+        return detourMove.apply(paramsJson);
+    }
+
     public String selectiveRerouteLocalizeUnroute(String paramsJson) throws IOException {
         return routeLocalization.localizeUnroute(paramsJson);
     }

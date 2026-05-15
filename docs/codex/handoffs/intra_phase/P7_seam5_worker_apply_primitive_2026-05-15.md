@@ -1,0 +1,47 @@
+# P7 seam 5 handoff: worker apply primitive
+
+## Scope Completed
+- Added the explicit `detour_move_apply` worker boundary in Python and Java.
+- `RWWorkerClient.detour_move_apply(...)` now validates source checkpoint identity, normalized movement params, embedded movement-plan digest, plan/request source/action/params agreement, and successful apply responses.
+- Apply response validation checks candidate checkpoint identity, movement plan/proof digests, empty logical changed-object arrays, repair-scope subset, proof logical immutability, and exact logical hash plus Vivado signoff authority.
+- `RwWorkerServer` and `EditService` route `detour_move_apply` to `DetourMoveService.apply(...)`.
+- `DetourMoveService.apply(...)` revalidates source identity, plan digest, scope digest, action/cap contract, original placement, target empty-site legality, same-clock-region constraints, current incident-net coverage, impacted-net safety, and repair-scope subset before mutation.
+- Mutation is bounded to one existing-cell move: unroute only declared impacted nets, move the cell through RapidWright placement APIs, write the requested candidate DCP, return changed physical objects, repair scope, candidate checkpoint identity, and schema-shaped movement proof.
+- If mutation has started and apply fails, the worker reloads the original source checkpoint and reports recovery failure separately if the reload identity does not match.
+
+## Files Changed
+- `java/rw_worker/src/main/java/com/fpl26/rw/edit/DetourMoveService.java`
+- `java/rw_worker/src/main/java/com/fpl26/rw/EditService.java`
+- `java/rw_worker/src/main/java/com/fpl26/rw/RwWorkerServer.java`
+- `src/fpl26_agent/sessions/rw_worker_client.py`
+- `tests/unit/test_rw_worker_client.py`
+- `tests/unit/test_worker_feature_source.py`
+- `docs/codex/repo_map.md`
+- `docs/codex/interface_inventory.md`
+- `docs/codex/test_inventory.md`
+
+## Verification
+- `python -m py_compile src/fpl26_agent/sessions/rw_worker_client.py src/fpl26_agent/recipes/detour_local_move.py`
+  - Result: passed
+- `python -m pytest tests/unit/test_rw_worker_client.py -k detour_move -q`
+  - Result: `6 passed, 30 deselected`
+- `python -m pytest tests/unit/test_worker_feature_source.py -k detour_move -q`
+  - Result: `3 passed, 111 deselected`
+- `python -m pytest tests/unit/test_detour_local_move.py -q`
+  - Result: `8 passed, 3 subtests passed`
+- `python -m pytest tests/unit/test_history_artifacts.py -q`
+  - Result: `9 passed`
+- `python -m pytest tests/unit/test_rw_worker_client.py -q`
+  - Result: `36 passed, 16 subtests passed`
+- `python -m pytest tests/unit/test_worker_feature_source.py -q`
+  - Result: `114 passed, 6 subtests passed`
+- `python -m pytest tests/integration/test_rw_worker_lifecycle.py -q`
+  - Result: `5 passed`
+
+## Explicit Non-Goals
+- No controller execution or recipe orchestration changes.
+- No Vivado route repair, no promotion-gate changes, and no movement proof promotion shortcut.
+- No benchmark run before the benchmark seam.
+
+## Next Smallest Task
+- P7 seam 6: connect the recipe/controller execution path to preplanning/apply, run targeted Vivado repair/signoff, and write movement proof artifacts through `CandidateStore`.

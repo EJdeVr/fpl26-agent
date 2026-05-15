@@ -17,10 +17,13 @@ from fpl26_agent.sessions.rw_worker_client import (
     RwWorkerClientError,
     build_classpath_arg,
     clustered_replication_plan_payload_digest,
+    detour_move_plan_payload_digest,
+    detour_move_proof_payload_digest,
     normalize_worker_path,
     parse_worker_response,
     validate_clustered_replication_apply_response,
     validate_clustered_replication_plan_response,
+    validate_detour_move_apply_response,
     validate_detour_move_plan_response,
     validate_feature_response,
     validate_selective_reroute_response,
@@ -270,6 +273,67 @@ class RwWorkerClientUnitTests(unittest.TestCase):
                 action_params=detour_move_params(),
                 source_checkpoint_identity=None,
                 contest_critical_paths=contest_paths(),
+            )
+
+    def test_detour_move_apply_request_uses_plan_contract(self) -> None:
+        client = RwWorkerClient(checkpoint_timeout_sec=112)
+        with _workspace_tempdir() as tmp:
+            scratch = Path(tmp) / "detour_candidate.dcp"
+            plan = complete_detour_move_plan()
+            with mock.patch.object(client, "_request") as request:
+                request.return_value = type(
+                    "Response",
+                    (),
+                    {
+                        "result": {
+                            "status": "error",
+                            "rejection_reason": "detour_move_apply_failed",
+                        }
+                    },
+                )()
+                response = client.detour_move_apply(
+                    candidate_dcp_path=scratch,
+                    action_id="move.detour_guided",
+                    action_params=detour_move_params(),
+                    source_checkpoint_identity={
+                        "path": "best.dcp",
+                        "byte_count": 12,
+                        "sha256": "a" * 64,
+                    },
+                    plan_digest=plan["plan_digest"],
+                    movement_plan=plan,
+                    candidate_id="0001_move-detour-guided",
+                    iteration=1,
+                    preset_ref="move.detour_guided",
+                )
+
+        self.assertEqual(response.result["status"], "error")
+        self.assertEqual(request.call_args.args[0], "detour_move_apply")
+        self.assertEqual(request.call_args.kwargs["timeout_sec"], 112)
+        params = request.call_args.kwargs["params"]
+        self.assertEqual(params["candidate_dcp_path"], normalize_worker_path(scratch))
+        self.assertEqual(params["action_id"], "move.detour_guided")
+        self.assertEqual(params["action_params"]["max_moved_cells"], 1)
+        self.assertEqual(params["movement_plan"]["plan_digest"], plan["plan_digest"])
+        self.assertEqual(params["plan_digest"], plan["plan_digest"])
+        self.assertEqual(params["candidate_id"], "0001_move-detour-guided")
+        self.assertEqual(params["iteration"], 1)
+
+    def test_detour_move_apply_request_rejects_mismatched_plan_contract(self) -> None:
+        client = RwWorkerClient()
+        plan = complete_detour_move_plan()
+        bad_source = {"path": "other.dcp", "byte_count": 12, "sha256": "a" * 64}
+
+        with self.assertRaisesRegex(RwWorkerClientError, "source_checkpoint_identity"):
+            client.detour_move_apply(
+                candidate_dcp_path="candidate.dcp",
+                action_id="move.detour_guided",
+                action_params=detour_move_params(),
+                source_checkpoint_identity=bad_source,
+                plan_digest=plan["plan_digest"],
+                movement_plan=plan,
+                candidate_id="0001_move-detour-guided",
+                iteration=1,
             )
 
     def test_clustered_replication_apply_request_uses_plan_contract(self) -> None:
@@ -635,6 +699,48 @@ class RwWorkerClientUnitTests(unittest.TestCase):
             bad["repair_scope"] = {"net_names": ["unplanned_net"]}
             bad["plan_digest"] = bad["plan_digest"]
             validate_detour_move_plan_response({"status": "ok", "movement_plan": bad})
+
+    def test_detour_move_apply_response_validator_checks_proof_shape(self) -> None:
+        with _workspace_tempdir() as tmp:
+            candidate = Path(tmp) / "candidate.dcp"
+            candidate.write_text("candidate", encoding="utf-8")
+            response = complete_detour_move_apply_response(candidate)
+
+            validate_detour_move_apply_response(
+                response,
+                expected_candidate_path=candidate,
+            )
+
+            with self.assertRaisesRegex(RwWorkerClientError, "rejection_reason"):
+                validate_detour_move_apply_response({"status": "error"})
+
+            with self.assertRaisesRegex(RwWorkerClientError, "same_logical_connectivity"):
+                bad = complete_detour_move_apply_response(candidate)
+                bad["movement_proof"]["logical_immutability_proof"][
+                    "same_logical_connectivity"
+                ] = False
+                bad["movement_proof"]["proof_digest"] = detour_move_proof_payload_digest(
+                    bad["movement_proof"]
+                )
+                validate_detour_move_apply_response(bad, expected_candidate_path=candidate)
+
+            with self.assertRaisesRegex(RwWorkerClientError, "logical_cells"):
+                bad = complete_detour_move_apply_response(candidate)
+                bad["changed_objects"]["logical_cells"] = ["top/u_lut"]
+                bad["movement_proof"]["changed_objects"] = dict(bad["changed_objects"])
+                bad["movement_proof"]["proof_digest"] = detour_move_proof_payload_digest(
+                    bad["movement_proof"]
+                )
+                validate_detour_move_apply_response(bad, expected_candidate_path=candidate)
+
+            with self.assertRaisesRegex(RwWorkerClientError, "subset"):
+                bad = complete_detour_move_apply_response(candidate)
+                bad["repair_scope"]["net_names"] = ["unplanned_net"]
+                bad["movement_proof"]["vivado_repair_scope"] = dict(bad["repair_scope"])
+                bad["movement_proof"]["proof_digest"] = detour_move_proof_payload_digest(
+                    bad["movement_proof"]
+                )
+                validate_detour_move_apply_response(bad, expected_candidate_path=candidate)
 
     def test_clustered_replication_plan_response_validator_checks_plan_shape(self) -> None:
         plan = complete_clustered_replication_plan()
@@ -1074,6 +1180,7 @@ def complete_detour_move_plan():
             {
                 "cell_name": "top/u_lut",
                 "cell_type": "LUT6",
+                "cell_kind": "lut",
                 "site": "SLICE_X10Y20",
                 "bel": "A6LUT",
             },
@@ -1104,6 +1211,121 @@ def complete_detour_move_plan():
         placement_bucket_summary={"legal_empty_site": 1},
     )
     return plan.to_worker_plan()
+
+
+def complete_detour_move_apply_response(candidate_path: str | Path):
+    candidate = Path(candidate_path)
+    source = candidate.parent / "best.dcp"
+    if not source.exists():
+        source.write_text("source", encoding="utf-8")
+    if not candidate.exists():
+        candidate.write_text("candidate", encoding="utf-8")
+    plan = complete_detour_move_plan()
+    source_identity = fingerprint_checkpoint(source).to_dict()
+    plan["source_checkpoint_identity"] = source_identity
+    plan["plan_digest"] = ""
+    plan["plan_digest"] = detour_move_plan_payload_digest(plan)
+    changed_objects = {
+        "logical_cells": [],
+        "logical_nets": [],
+        "physical_cells": ["top/u_lut"],
+        "physical_nets": ["hot_detour_net"],
+        "site_instances": ["SLICE_X10Y20", "SLICE_X11Y20"],
+    }
+    repair_scope = {
+        "mode": "targeted_nets_delay",
+        "net_names": ["hot_detour_net"],
+        "pin_names": [],
+        "cell_names": ["top/u_lut"],
+    }
+    candidate_identity = fingerprint_checkpoint(candidate).to_dict()
+    proof = {
+        "schema_version": 1,
+        "proof_kind": "detour_physical_move_v1",
+        "candidate_id": "0001_move-detour-guided",
+        "iteration": 1,
+        "action_id": "move.detour_guided",
+        "preset_ref": "move.detour_guided",
+        "action_params": detour_move_params(),
+        "selected_planner_caps": detour_move_params(),
+        "source_checkpoint_identity": source_identity,
+        "candidate_checkpoint_identity": candidate_identity,
+        "plan_digest": plan["plan_digest"],
+        "scope_digest": plan["scope_digest"],
+        "movement_type": "existing_cell_physical_move",
+        "reason_tags": ["detour_move_apply_v1"],
+        "selected_actual_values": {
+            "moved_cell_count": 1,
+            "impacted_net_count": 1,
+            "repair_net_count": 1,
+        },
+        "planner_evidence": {
+            "plan_kind": "detour_local_move_v1",
+            "branch_net": "hot_detour_net",
+            "planner_score": 0.75,
+        },
+        "moved_cell_proof": [
+            {
+                "cell": "top/u_lut",
+                "cell_name": "top/u_lut",
+                "cell_type": "LUT6",
+                "cell_kind": "lut",
+                "before_site": "SLICE_X10Y20",
+                "before_bel": "A6LUT",
+                "after_site": "SLICE_X11Y20",
+                "after_bel": "A6LUT",
+                "logical_cell_unchanged": True,
+            }
+        ],
+        "target_legality_evidence": {"status": "legal_empty_site"},
+        "fence_evidence": {"mode": "none", "fence_mode": "none"},
+        "logical_immutability_proof": {
+            "status": "claimed",
+            "same_logical_cells": True,
+            "same_logical_nets": True,
+            "same_logical_connectivity": True,
+            "changed_logical_cells": [],
+            "changed_logical_nets": [],
+        },
+        "changed_objects": changed_objects,
+        "vivado_repair_scope": repair_scope,
+        "proof_stages": {
+            "pre_apply_admission": {
+                "stage": "pre_apply_admission",
+                "status": "passed",
+            },
+            "apply_revalidation": {
+                "stage": "apply_revalidation",
+                "status": "passed",
+            },
+            "post_apply_physical_move": {
+                "stage": "post_apply_physical_move",
+                "status": "passed",
+            },
+            "physical_repair": {
+                "stage": "physical_repair",
+                "status": "pending_vivado",
+            },
+        },
+        "final_signoff_authority": {
+            "authority": "vivado_promotion_gate_contest_fmax_route_hold_pulse_equivalence",
+            "equivalence_mode": "EXACT_LOGICAL_HASH",
+            "status": "pending_vivado_signoff",
+        },
+    }
+    proof["proof_digest"] = detour_move_proof_payload_digest(proof)
+    return {
+        "status": "ok",
+        "candidate_dcp_path": str(candidate),
+        "source_checkpoint_identity": source_identity,
+        "candidate_checkpoint_identity": candidate_identity,
+        "movement_plan": plan,
+        "changed_objects": changed_objects,
+        "repair_scope": repair_scope,
+        "movement_proof": proof,
+        "plan_digest": plan["plan_digest"],
+        "scope_digest": plan["scope_digest"],
+    }
 
 
 def clustered_replication_params():

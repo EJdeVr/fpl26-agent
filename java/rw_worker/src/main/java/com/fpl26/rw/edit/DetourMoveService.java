@@ -6,8 +6,11 @@ import com.fpl26.rw.TimingGraphService;
 import com.fpl26.rw.edit.ReplicationModels.PlacementTarget;
 import com.xilinx.rapidwright.design.Cell;
 import com.xilinx.rapidwright.design.Design;
+import com.xilinx.rapidwright.design.Net;
+import com.xilinx.rapidwright.device.BEL;
 import com.xilinx.rapidwright.device.Site;
 
+import java.io.IOException;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -23,6 +26,7 @@ import static com.fpl26.rw.edit.EditJson.jsonValue;
 import static com.fpl26.rw.edit.EditJson.optionalStringArrayField;
 import static com.fpl26.rw.edit.EditJson.stringArrayJson;
 import static com.fpl26.rw.edit.PostMutationEvidence.connectedNetNameStrict;
+import static com.fpl26.rw.edit.ReplicationCertificateBuilder.candidateIdentityMap;
 import static com.fpl26.rw.edit.ReplicationCertificateBuilder.prefixedSha256;
 import static com.fpl26.rw.edit.ff.FfDriverFanoutReplication.isSupportedFlipFlop;
 import static com.fpl26.rw.edit.lut.LutCellReplication.isSupportedLutCell;
@@ -37,6 +41,227 @@ public final class DetourMoveService {
 
     public DetourMoveService(DcpStore store) {
         this.store = store;
+    }
+
+    public String apply(String paramsJson) {
+        Path candidateDcp = Path.of(
+            JsonSupport.requiredStringField(paramsJson, "candidate_dcp_path")
+        ).toAbsolutePath().normalize();
+        String actionId = JsonSupport.requiredStringField(paramsJson, "action_id");
+        if (!MOVE_DETOUR_GUIDED.equals(actionId) && !MOVE_DETOUR_GUIDED_FENCE_AWARE.equals(actionId)) {
+            return error("unsupported_detour_move_action", "unsupported detour move action_id");
+        }
+        String sourceIdentityJson = JsonSupport.requiredObjectField(
+            paramsJson,
+            "source_checkpoint_identity"
+        );
+        String actionParamsJson = JsonSupport.requiredObjectField(paramsJson, "action_params");
+        String planDigest = JsonSupport.requiredStringField(paramsJson, "plan_digest");
+        String planJson = JsonSupport.requiredObjectField(paramsJson, "movement_plan");
+        String candidateId = JsonSupport.optionalStringField(paramsJson, "candidate_id");
+        int iteration = JsonSupport.optionalIntField(paramsJson, "iteration", 0);
+        String presetRef = JsonSupport.optionalStringField(paramsJson, "preset_ref");
+        if (presetRef.isEmpty()) {
+            presetRef = actionId;
+        }
+        if (candidateId.isEmpty() || iteration <= 0) {
+            return error(
+                "detour_move_proof_identity_required",
+                "detour move apply requires candidate_id and positive iteration"
+            );
+        }
+
+        DetourMoveActionParams actionParams;
+        try {
+            actionParams = DetourMoveActionParams.fromJson(actionId, actionParamsJson);
+        } catch (DetourMoveParamException exc) {
+            return error(exc.reason, "invalid detour movement action_params");
+        } catch (RuntimeException exc) {
+            return error("unsupported_detour_move_param", "invalid detour movement action_params");
+        }
+        if (!planDigest.startsWith("detour-move-plan-sha256:")) {
+            return error("invalid_detour_move_plan", "plan_digest must use detour-move-plan-sha256");
+        }
+        Map<String, Object> planPayload;
+        try {
+            planPayload = parseObject(planJson, "movement_plan");
+        } catch (IllegalArgumentException exc) {
+            return error("invalid_detour_move_plan", exc.getMessage());
+        }
+        String embeddedPlanDigest = stringValue(planPayload.get("plan_digest"));
+        String recomputedPlanDigest;
+        try {
+            recomputedPlanDigest = movementPlanDigest(planPayload);
+        } catch (IllegalArgumentException exc) {
+            return error("invalid_detour_move_plan", exc.getMessage());
+        }
+        if (
+            !planDigest.equals(recomputedPlanDigest)
+                || (!embeddedPlanDigest.isEmpty()
+                    && !embeddedPlanDigest.equals(recomputedPlanDigest))
+        ) {
+            return error(
+                "detour_move_plan_digest_mismatch",
+                "plan_digest does not match the supplied movement_plan payload"
+            );
+        }
+
+        CheckpointIdentityRequest sourceIdentity;
+        try {
+            sourceIdentity = CheckpointIdentityRequest.fromJson(sourceIdentityJson);
+        } catch (RuntimeException exc) {
+            return error(
+                "rapidwright_checkpoint_identity_mismatch",
+                "invalid source_checkpoint_identity: " + exc.getMessage()
+            );
+        }
+        MovementApplyPlan plan;
+        try {
+            plan = MovementApplyPlan.fromPayload(planPayload);
+        } catch (IllegalArgumentException exc) {
+            return error("invalid_detour_move_plan", exc.getMessage());
+        }
+        String contractError = plan.contractError(actionId, sourceIdentity, actionParams);
+        if (contractError != null) {
+            return error("detour_move_plan_contract_mismatch", contractError);
+        }
+        String recomputedScopeDigest = movementScopeDigest(planPayload);
+        if (!plan.scopeDigest.equals(recomputedScopeDigest)) {
+            return error(
+                "detour_move_scope_digest_mismatch",
+                "scope_digest does not match the supplied movement_plan payload"
+            );
+        }
+
+        Design design;
+        try {
+            design = store.requireCurrentForIdentity(
+                sourceIdentity.path,
+                sourceIdentity.byteCount,
+                sourceIdentity.sha256
+            );
+        } catch (RuntimeException exc) {
+            return error("rapidwright_checkpoint_identity_mismatch", exc.getMessage());
+        }
+
+        Cell cell = design.getCell(plan.cellName);
+        if (cell == null) {
+            return error("detour_move_source_cell_missing", "planned moved cell is absent: " + plan.cellName);
+        }
+        String cellFilter = movableCellFilterReason(cell);
+        if (cellFilter != null) {
+            return error("detour_move_source_cell_not_movable", cellFilter);
+        }
+        if (!plan.sourceSite.equals(cell.getSiteName()) || !plan.sourceBel.equals(cell.getBELName())) {
+            return error(
+                "detour_move_original_placement_mismatch",
+                "planned source site/BEL no longer matches the loaded checkpoint"
+            );
+        }
+        PlacementTarget target = new PlacementTarget("move_0", plan.targetSite, plan.targetBel);
+        if (!target.isUsableFor(design, actionParams.onlyUseEmptySites)) {
+            return error(
+                "detour_move_target_placement_illegal",
+                "planned target site/BEL is no longer legal and empty"
+            );
+        }
+        String clockReason = clockRegionFilterReason(design, cell, target, actionParams);
+        if (clockReason != null) {
+            return error("detour_move_target_placement_illegal", clockReason);
+        }
+
+        List<String> currentIncidentNets = impactedNetsForCell(
+            design,
+            cell,
+            plan.branchNet,
+            actionParams.maxImpactedNets
+        );
+        if (currentIncidentNets.isEmpty()) {
+            return error(
+                "detour_move_impacted_nets_unavailable",
+                "could not enumerate incident nets for planned cell"
+            );
+        }
+        LinkedHashSet<String> declaredImpacted = new LinkedHashSet<>(plan.impactedNets);
+        if (!declaredImpacted.containsAll(currentIncidentNets)) {
+            return error(
+                "detour_move_impacted_scope_mismatch",
+                "current incident nets are not fully covered by declared impacted_nets"
+            );
+        }
+        if (!declaredImpacted.containsAll(plan.repairNetNames)) {
+            return error(
+                "detour_move_repair_scope_mismatch",
+                "repair_scope.net_names must be a subset of impacted_nets"
+            );
+        }
+        List<Net> netsToUnroute = new ArrayList<>();
+        for (String netName : plan.impactedNets) {
+            Net net = design.getNet(netName);
+            if (net == null) {
+                return error("detour_move_impacted_net_missing", "planned impacted net is absent: " + netName);
+            }
+            if (
+                net.isStaticNet()
+                    || net.isClockNet()
+                    || NetSafety.staticLike(netName)
+                    || NetSafety.clockLike(netName)
+                    || NetSafety.routeFixed(net)
+            ) {
+                return error("detour_move_impacted_net_unsafe", "unsafe impacted net rejected: " + netName);
+            }
+            netsToUnroute.add(net);
+        }
+
+        boolean mutationStarted = false;
+        try {
+            mutationStarted = true;
+            for (Net net : netsToUnroute) {
+                net.unroute();
+            }
+            placeExistingCellUsingRapidWrightPlacementApis(design, cell, target);
+            if (!plan.targetSite.equals(cell.getSiteName()) || !plan.targetBel.equals(cell.getBELName())) {
+                throw new IllegalStateException("moved cell did not land on planned target site/BEL");
+            }
+            DcpStore.CheckpointState candidateState = store.writeCurrent(candidateDcp);
+            Map<String, Object> candidateIdentity = candidateIdentityMap(candidateState);
+            Map<String, Object> changedObjects = changedObjects(
+                plan.cellName,
+                plan.sourceSite,
+                plan.targetSite,
+                plan.impactedNets
+            );
+            Map<String, Object> repairScope = plan.repairScopeWithMovedCells();
+            Map<String, Object> movementProof = movementProof(
+                candidateId,
+                iteration,
+                actionId,
+                presetRef,
+                actionParams,
+                sourceIdentity.toMap(),
+                candidateIdentity,
+                plan,
+                changedObjects,
+                repairScope
+            );
+            return "\"status\":\"ok\""
+                + ",\"candidate_dcp_path\":\"" + JsonSupport.escape(candidateDcp.toString()) + "\""
+                + ",\"source_checkpoint_identity\":" + jsonValue(sourceIdentity.toMap(), false)
+                + ",\"candidate_checkpoint_identity\":" + jsonValue(candidateIdentity, false)
+                + ",\"movement_plan\":" + planJson
+                + ",\"changed_objects\":" + jsonValue(changedObjects, false)
+                + ",\"repair_scope\":" + jsonValue(repairScope, false)
+                + ",\"movement_proof\":" + jsonValue(movementProof, false)
+                + ",\"plan_digest\":\"" + JsonSupport.escape(planDigest) + "\""
+                + ",\"scope_digest\":\"" + JsonSupport.escape(plan.scopeDigest) + "\"";
+        } catch (RuntimeException | IOException exc) {
+            String recovery = mutationStarted ? recoverSourceAfterDetourMoveFailure(sourceIdentity) : "";
+            String reason = recovery.isEmpty() ? "detour_move_apply_failed" : "rapidwright_recovery_failed";
+            return error(
+                reason,
+                "detour move apply failed: " + exc.getMessage() + recovery
+            );
+        }
     }
 
     public String plan(String paramsJson) {
@@ -826,6 +1051,438 @@ public final class DetourMoveService {
         }
     }
 
+    private static void placeExistingCellUsingRapidWrightPlacementApis(
+        Design design,
+        Cell cell,
+        PlacementTarget target
+    ) {
+        Site targetSite = target.resolveSite(design);
+        BEL targetBel = target.resolveBel(design);
+        if (targetSite == null || targetBel == null) {
+            throw new IllegalArgumentException("target site/BEL could not be resolved");
+        }
+        try {
+            cell.getClass().getMethod("unplace").invoke(cell);
+        } catch (ReflectiveOperationException exc) {
+            throw new IllegalStateException("RapidWright cell.unplace API unavailable", exc);
+        }
+        try {
+            design.getClass()
+                .getMethod("placeCell", Cell.class, Site.class, BEL.class)
+                .invoke(design, cell, targetSite, targetBel);
+            return;
+        } catch (NoSuchMethodException ignored) {
+            // Fall through to older RapidWright cell-level placement API.
+        } catch (ReflectiveOperationException exc) {
+            throw new IllegalStateException("RapidWright design.placeCell API failed", exc);
+        }
+        try {
+            cell.getClass().getMethod("place", Site.class, BEL.class).invoke(cell, targetSite, targetBel);
+        } catch (ReflectiveOperationException exc) {
+            throw new IllegalStateException("RapidWright cell placement API failed", exc);
+        }
+    }
+
+    private String recoverSourceAfterDetourMoveFailure(CheckpointIdentityRequest sourceIdentity) {
+        try {
+            DcpStore.CheckpointState recovered = store.reloadFrom(sourceIdentity.path);
+            if (!sourceIdentity.matchesState(recovered)) {
+                return "; source recovery loaded different checkpoint identity";
+            }
+            return "";
+        } catch (IOException | RuntimeException exc) {
+            return "; source recovery failed: " + exc.getMessage();
+        }
+    }
+
+    private static Map<String, Object> changedObjects(
+        String cellName,
+        String sourceSite,
+        String targetSite,
+        List<String> impactedNets
+    ) {
+        LinkedHashSet<String> sites = new LinkedHashSet<>();
+        sites.add(sourceSite);
+        sites.add(targetSite);
+        Map<String, Object> changed = new LinkedHashMap<>();
+        changed.put("logical_cells", List.of());
+        changed.put("logical_nets", List.of());
+        changed.put("physical_cells", List.of(cellName));
+        changed.put("physical_nets", new ArrayList<>(impactedNets));
+        changed.put("site_instances", new ArrayList<>(sites));
+        return changed;
+    }
+
+    private static Map<String, Object> movementProof(
+        String candidateId,
+        int iteration,
+        String actionId,
+        String presetRef,
+        DetourMoveActionParams actionParams,
+        Map<String, Object> sourceIdentity,
+        Map<String, Object> candidateIdentity,
+        MovementApplyPlan plan,
+        Map<String, Object> changedObjects,
+        Map<String, Object> repairScope
+    ) {
+        Map<String, Object> logical = new LinkedHashMap<>();
+        logical.put("status", "claimed");
+        logical.put("same_logical_cells", true);
+        logical.put("same_logical_nets", true);
+        logical.put("same_logical_connectivity", true);
+        logical.put("changed_logical_cells", List.of());
+        logical.put("changed_logical_nets", List.of());
+
+        Map<String, Object> movedProof = new LinkedHashMap<>();
+        movedProof.put("cell", plan.cellName);
+        movedProof.put("cell_name", plan.cellName);
+        movedProof.put("cell_type", plan.cellType);
+        movedProof.put("cell_kind", plan.cellKind);
+        movedProof.put("before_site", plan.sourceSite);
+        movedProof.put("before_bel", plan.sourceBel);
+        movedProof.put("after_site", plan.targetSite);
+        movedProof.put("after_bel", plan.targetBel);
+        movedProof.put("logical_cell_unchanged", true);
+
+        Map<String, Object> actualValues = new LinkedHashMap<>();
+        actualValues.put("moved_cell_count", 1);
+        actualValues.put("impacted_net_count", plan.impactedNets.size());
+        actualValues.put("repair_net_count", plan.repairNetNames.size());
+        actualValues.put("declared_impacted_nets_unrouted", plan.impactedNets.size());
+
+        Map<String, Object> plannerEvidence = new LinkedHashMap<>(plan.selectedTimingEvidence);
+        plannerEvidence.put("plan_kind", PLAN_KIND);
+        plannerEvidence.put("planner_score", plan.plannerScore);
+
+        Map<String, Object> proofStages = new LinkedHashMap<>();
+        proofStages.put(
+            "pre_apply_admission",
+            proofStage("pre_apply_admission", "passed", "source identity, plan digest, action params, and caps validated")
+        );
+        proofStages.put(
+            "apply_revalidation",
+            proofStage("apply_revalidation", "passed", "original placement, target legality, and impacted nets revalidated")
+        );
+        proofStages.put(
+            "post_apply_physical_move",
+            proofStage("post_apply_physical_move", "passed", "declared impacted nets unrouted and existing cell moved")
+        );
+        proofStages.put(
+            "physical_repair",
+            proofStage("physical_repair", "pending_vivado", "worker apply leaves targeted route repair to Vivado seam")
+        );
+
+        Map<String, Object> authority = new LinkedHashMap<>();
+        authority.put("authority", "vivado_promotion_gate_contest_fmax_route_hold_pulse_equivalence");
+        authority.put("equivalence_mode", "EXACT_LOGICAL_HASH");
+        authority.put("status", "pending_vivado_signoff");
+        authority.put("movement_proof_is_audit_evidence_only", true);
+        authority.put("not_a_recipe_certificate", true);
+
+        Map<String, Object> proof = new LinkedHashMap<>();
+        proof.put("schema_version", 1);
+        proof.put("proof_kind", "detour_physical_move_v1");
+        proof.put("candidate_id", candidateId);
+        proof.put("iteration", iteration);
+        proof.put("action_id", actionId);
+        proof.put("preset_ref", presetRef);
+        proof.put("action_params", actionParams.toMap());
+        proof.put("selected_planner_caps", actionParams.toMap());
+        proof.put("source_checkpoint_identity", sourceIdentity);
+        proof.put("candidate_checkpoint_identity", candidateIdentity);
+        proof.put("plan_digest", plan.planDigest);
+        proof.put("scope_digest", plan.scopeDigest);
+        proof.put("movement_type", "existing_cell_physical_move");
+        proof.put("reason_tags", List.of("detour_move_apply_v1", plan.branchNet));
+        proof.put("selected_actual_values", actualValues);
+        proof.put("planner_evidence", plannerEvidence);
+        proof.put("moved_cell_proof", List.of(movedProof));
+        proof.put("target_legality_evidence", plan.targetLegalityEvidence);
+        proof.put("fence_evidence", plan.fenceEvidence);
+        proof.put("logical_immutability_proof", logical);
+        proof.put("changed_objects", changedObjects);
+        proof.put("vivado_repair_scope", repairScope);
+        proof.put("proof_stages", proofStages);
+        proof.put("final_signoff_authority", authority);
+        proof.put("proof_digest", movementProofDigest(proof));
+        return proof;
+    }
+
+    private static Map<String, Object> proofStage(String stage, String status, String detail) {
+        Map<String, Object> values = new LinkedHashMap<>();
+        values.put("stage", stage);
+        values.put("status", status);
+        values.put("detail", detail);
+        return values;
+    }
+
+    private static String movementProofDigest(Map<String, Object> proof) {
+        Map<String, Object> semantic = new LinkedHashMap<>();
+        for (Map.Entry<String, Object> entry : proof.entrySet()) {
+            if (!"proof_digest".equals(entry.getKey())) {
+                semantic.put(entry.getKey(), entry.getValue());
+            }
+        }
+        return prefixedSha256("detour-move-proof-sha256", semantic);
+    }
+
+    private static Map<String, Object> parseObject(String json, String name) {
+        Object parsed = EditJson.SimpleJsonParser.parse(json);
+        if (!(parsed instanceof Map<?, ?> parsedMap)) {
+            throw new IllegalArgumentException(name + " must be a JSON object");
+        }
+        Map<String, Object> values = new LinkedHashMap<>();
+        for (Map.Entry<?, ?> entry : parsedMap.entrySet()) {
+            values.put(String.valueOf(entry.getKey()), entry.getValue());
+        }
+        return values;
+    }
+
+    private static Map<String, Object> objectField(Map<String, Object> values, String key) {
+        Object value = values.get(key);
+        if (!(value instanceof Map<?, ?> parsedMap)) {
+            throw new IllegalArgumentException(key + " must be a JSON object");
+        }
+        Map<String, Object> result = new LinkedHashMap<>();
+        for (Map.Entry<?, ?> entry : parsedMap.entrySet()) {
+            result.put(String.valueOf(entry.getKey()), entry.getValue());
+        }
+        return result;
+    }
+
+    private static List<Map<String, Object>> objectListField(Map<String, Object> values, String key) {
+        Object value = values.get(key);
+        if (!(value instanceof List<?> items)) {
+            throw new IllegalArgumentException(key + " must be a JSON array");
+        }
+        List<Map<String, Object>> result = new ArrayList<>();
+        for (Object item : items) {
+            if (!(item instanceof Map<?, ?> parsedMap)) {
+                throw new IllegalArgumentException(key + " must contain JSON objects");
+            }
+            Map<String, Object> mapped = new LinkedHashMap<>();
+            for (Map.Entry<?, ?> entry : parsedMap.entrySet()) {
+                mapped.put(String.valueOf(entry.getKey()), entry.getValue());
+            }
+            result.add(mapped);
+        }
+        return result;
+    }
+
+    private static List<String> stringListField(Map<String, Object> values, String key) {
+        Object value = values.get(key);
+        if (!(value instanceof List<?> items)) {
+            throw new IllegalArgumentException(key + " must be a JSON array");
+        }
+        List<String> result = new ArrayList<>();
+        LinkedHashSet<String> seen = new LinkedHashSet<>();
+        for (Object item : items) {
+            if (!(item instanceof String text) || text.isEmpty()) {
+                throw new IllegalArgumentException(key + " must contain non-empty strings");
+            }
+            if (seen.add(text)) {
+                result.add(text);
+            }
+        }
+        return result;
+    }
+
+    private static String requiredStringValue(Map<String, Object> values, String key) {
+        Object value = values.get(key);
+        if (!(value instanceof String text) || text.isEmpty()) {
+            throw new IllegalArgumentException(key + " must be a non-empty string");
+        }
+        return text;
+    }
+
+    private static String optionalStringValue(Map<String, Object> values, String key) {
+        Object value = values.get(key);
+        return value instanceof String text ? text : "";
+    }
+
+    private static String stringValue(Object value) {
+        return value == null ? "" : String.valueOf(value);
+    }
+
+    private static final class MovementApplyPlan {
+        private final String actionId;
+        private final String planDigest;
+        private final String scopeDigest;
+        private final CheckpointIdentityRequest sourceCheckpointIdentity;
+        private final Map<String, Object> normalizedActionParams;
+        private final Map<String, Object> selectedPlannerCaps;
+        private final Map<String, Object> selectedTimingEvidence;
+        private final Map<String, Object> targetLegalityEvidence;
+        private final Map<String, Object> fenceEvidence;
+        private final Map<String, Object> repairScope;
+        private final String cellName;
+        private final String cellType;
+        private final String cellKind;
+        private final String sourceSite;
+        private final String sourceBel;
+        private final String targetSite;
+        private final String targetBel;
+        private final String branchNet;
+        private final double plannerScore;
+        private final List<String> impactedNets;
+        private final List<String> repairNetNames;
+
+        private MovementApplyPlan(
+            String actionId,
+            String planDigest,
+            String scopeDigest,
+            CheckpointIdentityRequest sourceCheckpointIdentity,
+            Map<String, Object> normalizedActionParams,
+            Map<String, Object> selectedPlannerCaps,
+            Map<String, Object> selectedTimingEvidence,
+            Map<String, Object> targetLegalityEvidence,
+            Map<String, Object> fenceEvidence,
+            Map<String, Object> repairScope,
+            String cellName,
+            String cellType,
+            String cellKind,
+            String sourceSite,
+            String sourceBel,
+            String targetSite,
+            String targetBel,
+            String branchNet,
+            double plannerScore,
+            List<String> impactedNets,
+            List<String> repairNetNames
+        ) {
+            this.actionId = actionId;
+            this.planDigest = planDigest;
+            this.scopeDigest = scopeDigest;
+            this.sourceCheckpointIdentity = sourceCheckpointIdentity;
+            this.normalizedActionParams = normalizedActionParams;
+            this.selectedPlannerCaps = selectedPlannerCaps;
+            this.selectedTimingEvidence = selectedTimingEvidence;
+            this.targetLegalityEvidence = targetLegalityEvidence;
+            this.fenceEvidence = fenceEvidence;
+            this.repairScope = repairScope;
+            this.cellName = cellName;
+            this.cellType = cellType;
+            this.cellKind = cellKind;
+            this.sourceSite = sourceSite;
+            this.sourceBel = sourceBel;
+            this.targetSite = targetSite;
+            this.targetBel = targetBel;
+            this.branchNet = branchNet;
+            this.plannerScore = plannerScore;
+            this.impactedNets = List.copyOf(impactedNets);
+            this.repairNetNames = List.copyOf(repairNetNames);
+        }
+
+        private static MovementApplyPlan fromPayload(Map<String, Object> payload) {
+            if (!PLAN_KIND.equals(payload.get("plan_kind"))) {
+                throw new IllegalArgumentException("plan_kind must be " + PLAN_KIND);
+            }
+            String actionId = requiredStringValue(payload, "action_id");
+            String planDigest = requiredStringValue(payload, "plan_digest");
+            String scopeDigest = requiredStringValue(payload, "scope_digest");
+            CheckpointIdentityRequest sourceIdentity = CheckpointIdentityRequest.fromMap(
+                objectField(payload, "source_checkpoint_identity")
+            );
+            Map<String, Object> normalizedParams = objectField(payload, "normalized_action_params");
+            Map<String, Object> selectedCaps = objectField(payload, "selected_planner_caps");
+            List<Map<String, Object>> movedCells = objectListField(payload, "moved_cells");
+            List<Map<String, Object>> targets = objectListField(payload, "target_placements");
+            if (movedCells.size() != 1 || targets.size() != 1) {
+                throw new IllegalArgumentException("seam 5 apply supports exactly one moved cell");
+            }
+            Map<String, Object> moved = movedCells.get(0);
+            Map<String, Object> target = targets.get(0);
+            String cellName = requiredStringValue(moved, "cell_name");
+            String cellKind = requiredStringValue(moved, "cell_kind");
+            if (!"lut".equals(cellKind) && !"ff".equals(cellKind)) {
+                throw new IllegalArgumentException("moved_cells.cell_kind must be lut or ff");
+            }
+            if (!cellName.equals(requiredStringValue(target, "cell_name"))) {
+                throw new IllegalArgumentException("target_placements cell_name must match moved_cells");
+            }
+            List<String> impactedNets = stringListField(payload, "impacted_nets");
+            if (impactedNets.isEmpty()) {
+                throw new IllegalArgumentException("impacted_nets must be non-empty");
+            }
+            Map<String, Object> repairScope = objectField(payload, "repair_scope");
+            List<String> repairNetNames = stringListField(repairScope, "net_names");
+            if (!new LinkedHashSet<>(impactedNets).containsAll(repairNetNames)) {
+                throw new IllegalArgumentException("repair_scope.net_names must be a subset of impacted_nets");
+            }
+            Map<String, Object> timingEvidence = objectField(payload, "selected_timing_evidence");
+            Object scoreValue = payload.get("planner_score");
+            if (!(scoreValue instanceof Number number) || !Double.isFinite(number.doubleValue())) {
+                throw new IllegalArgumentException("planner_score must be finite");
+            }
+            return new MovementApplyPlan(
+                actionId,
+                planDigest,
+                scopeDigest,
+                sourceIdentity,
+                normalizedParams,
+                selectedCaps,
+                timingEvidence,
+                objectField(payload, "target_legality_evidence"),
+                objectField(payload, "fence_evidence"),
+                repairScope,
+                cellName,
+                optionalStringValue(moved, "cell_type"),
+                cellKind,
+                requiredStringValue(moved, "site"),
+                requiredStringValue(moved, "bel"),
+                requiredStringValue(target, "site"),
+                requiredStringValue(target, "bel"),
+                optionalStringValue(timingEvidence, "branch_net"),
+                number.doubleValue(),
+                impactedNets,
+                repairNetNames
+            );
+        }
+
+        private String contractError(
+            String requestedActionId,
+            CheckpointIdentityRequest requestedSourceIdentity,
+            DetourMoveActionParams requestedParams
+        ) {
+            if (!actionId.equals(requestedActionId)) {
+                return "movement_plan action_id does not match request action_id";
+            }
+            if (!sourceCheckpointIdentity.sameIdentity(requestedSourceIdentity)) {
+                return "movement_plan source_checkpoint_identity does not match request source_checkpoint_identity";
+            }
+            String requestedParamsJson = jsonValue(requestedParams.toMap(), true);
+            if (!jsonValue(normalizedActionParams, true).equals(requestedParamsJson)) {
+                return "movement_plan normalized_action_params does not match request action_params";
+            }
+            if (!jsonValue(selectedPlannerCaps, true).equals(requestedParamsJson)) {
+                return "movement_plan selected_planner_caps does not match request action_params";
+            }
+            if (!TARGETED_NETS_DELAY.equals(String.valueOf(repairScope.get("mode")))) {
+                return "movement_plan repair_scope.mode is unsupported";
+            }
+            if (impactedNets.size() > requestedParams.maxImpactedNets) {
+                return "movement_plan impacted_nets exceeds max_impacted_nets";
+            }
+            if (repairNetNames.size() > requestedParams.maxRouteRepairNets) {
+                return "movement_plan repair_scope.net_names exceeds max_route_repair_nets";
+            }
+            if (requestedParams.maxMovedCells < 1) {
+                return "movement_plan moved_cells exceeds max_moved_cells";
+            }
+            return null;
+        }
+
+        private Map<String, Object> repairScopeWithMovedCells() {
+            Map<String, Object> scope = new LinkedHashMap<>(repairScope);
+            scope.put("cell_names", List.of(cellName));
+            scope.put("net_names", new ArrayList<>(repairNetNames));
+            if (!scope.containsKey("pin_names")) {
+                scope.put("pin_names", List.of());
+            }
+            return scope;
+        }
+    }
+
     private static final class DetourMoveActionParams {
         private final int maxCandidateCells;
         private final int maxMovedCells;
@@ -1056,6 +1713,44 @@ public final class DetourMoveService {
                 byteCount,
                 sha256.toLowerCase(Locale.ROOT)
             );
+        }
+
+        private static CheckpointIdentityRequest fromMap(Map<String, Object> values) {
+            Object pathValue = values.get("path");
+            if (!(pathValue instanceof String pathText) || pathText.isEmpty()) {
+                throw new IllegalArgumentException("source_checkpoint_identity.path is required");
+            }
+            Object byteCountValue = values.get("byte_count");
+            if (!(byteCountValue instanceof Number byteCountNumber)) {
+                throw new IllegalArgumentException("source_checkpoint_identity.byte_count is required");
+            }
+            long byteCount = byteCountNumber.longValue();
+            if (byteCount < 0) {
+                throw new IllegalArgumentException("byte_count must be non-negative");
+            }
+            Object shaValue = values.get("sha256");
+            if (!(shaValue instanceof String sha256) || !sha256.matches("[0-9a-fA-F]{64}")) {
+                throw new IllegalArgumentException("sha256 must be a 64-character hex string");
+            }
+            return new CheckpointIdentityRequest(
+                Path.of(pathText).toAbsolutePath().normalize(),
+                byteCount,
+                sha256.toLowerCase(Locale.ROOT)
+            );
+        }
+
+        private boolean sameIdentity(CheckpointIdentityRequest other) {
+            return other != null
+                && path.equals(other.path)
+                && byteCount == other.byteCount
+                && sha256.equals(other.sha256);
+        }
+
+        private boolean matchesState(DcpStore.CheckpointState state) {
+            return state != null
+                && path.equals(Path.of(state.path()).toAbsolutePath().normalize())
+                && byteCount == state.byteCount()
+                && sha256.equalsIgnoreCase(state.sha256());
         }
 
         private Map<String, Object> toMap() {
