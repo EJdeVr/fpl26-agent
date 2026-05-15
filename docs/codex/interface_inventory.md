@@ -305,6 +305,12 @@ P3 classifier calibration update:
 - `schemas/movement_proof.schema.json` backs append-only `detour_physical_move_v1` proof artifacts. These proofs are audit/provenance evidence for exact-hash movement attempts only; they are not P5 recipe provenance, are not P6 replication certificates, and are not passed to the promotion gate as `RECIPE_CERTIFICATE` proof.
 - `CandidateStore.write_movement_proof(...)` validates and writes `*.movement_proof.json` under the P4 run artifact directory convention.
 
+### P7 seam 2 controller skeleton
+- `controller.run_phase7_control_loop(...)` is a thin compatibility delegate to `run_control_loop(..., current_phase=7)` and keeps the generic loop explicit-phase-only.
+- `_control_loop_supports_action(...)` recognizes detour movement actions starting at phase 7 while all named post-P7 action families remain unsupported by the controller. Default catalog P7 movement actions still remain `ImplementationStatus.NOT_IMPLEMENTED`, so ordinary policy admission blocks them until a later recipe seam explicitly enables execution.
+- If a forced implemented P7 movement catalog entry reaches controller selection before worker/recipe support exists, the controller records a structured rejected candidate with `detour_move_planning_not_available`, normalized movement action params, the lifecycle working-best checkpoint path, no scratch DCP, no equivalence artifact, and no lifecycle dirty marking. A defensive `detour_move_execution_not_available` branch remains in the execution path until a real movement recipe replaces it.
+- `PlannedControlAction` now carries an optional `movement_plan` field for the later planner handoff; seam 2 does not populate or consume a movement plan.
+
 ### Planned core dataclasses
 - `ContestClockMetrics`
 - `FeatureSnapshot`

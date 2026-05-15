@@ -26,6 +26,11 @@ from fpl26_agent.recipes.clustered_replication import (
     clustered_replication_attempt_action_params,
     is_clustered_replication_action,
 )
+from fpl26_agent.recipes.detour_local_move import (
+    detour_move_attempt_action_params,
+    detour_move_scope_payload_digest,
+    is_detour_move_action,
+)
 from fpl26_agent.recipes.physopt_portfolio import (
     PhysoptPortfolioRecipe,
     is_physopt_action,
@@ -73,6 +78,8 @@ NO_EXECUTABLE_ACTION = "no_executable_action"
 ITERATION_BOUND = "iteration_bound"
 UNSUPPORTED_EXECUTABLE_ACTION = "unsupported_executable_action"
 CLUSTERED_REPLICATION_PLANNING_FAILED = "clustered_replication_planning_failed"
+DETOUR_MOVE_PLANNING_NOT_AVAILABLE = "detour_move_planning_not_available"
+DETOUR_MOVE_EXECUTION_NOT_AVAILABLE = "detour_move_execution_not_available"
 
 
 @dataclass(frozen=True)
@@ -126,6 +133,7 @@ class PlannedControlAction:
     attempt_key: str
     critical_paths: tuple[object, ...] = ()
     replication_plan: Mapping[str, Any] | None = None
+    movement_plan: Mapping[str, Any] | None = None
     planning_failure_reason: str | None = None
     planning_failure_action_params: Mapping[str, Any] | None = None
 
@@ -471,6 +479,33 @@ def run_control_loop(
                     store.write_candidate(planning_failure)
                     regression_log.append_candidate(planning_failure)
                     candidate_results.append(planning_failure)
+                    failed_attempt_keys.add(selected.attempt_key)
+                    continue
+
+                if is_detour_move_action(selected.action_id):
+                    action_params = selected.planning_failure_action_params or (
+                        detour_move_attempt_action_params(
+                            action_id=selected.action_id,
+                            params=ranked_action.admission.entry.params,
+                        )
+                    )
+                    execution_unavailable = _planning_failure_candidate_result(
+                        candidate_id=candidate_id,
+                        iteration=iteration,
+                        action_id=selected.action_id,
+                        action_params=action_params,
+                        checkpoint_path=Path(
+                            lifecycle.feature_checkpoint_identity().path
+                        ),
+                        official_output=manager.official_output,
+                        contest_metrics=current_best_metrics,
+                        fast_gate=current_best_fast_gate,
+                        equivalence_mode=ranked_action.admission.entry.required_equivalence_mode,
+                        rejection_reason=DETOUR_MOVE_EXECUTION_NOT_AVAILABLE,
+                    )
+                    store.write_candidate(execution_unavailable)
+                    regression_log.append_candidate(execution_unavailable)
+                    candidate_results.append(execution_unavailable)
                     failed_attempt_keys.add(selected.attempt_key)
                     continue
 
@@ -903,11 +938,17 @@ def _control_loop_supports_action(action_id: str, *, current_phase: int) -> bool
         return current_phase >= 5
     if is_clustered_replication_action(action_id):
         return _control_loop_supports_clustered_replication(current_phase)
+    if is_detour_move_action(action_id):
+        return _control_loop_supports_detour_move(current_phase)
     return False
 
 
 def _control_loop_supports_clustered_replication(current_phase: int) -> bool:
     return current_phase >= 6
+
+
+def _control_loop_supports_detour_move(current_phase: int) -> bool:
+    return current_phase >= 7
 
 
 def _select_next_untried_action(
@@ -983,6 +1024,41 @@ def _select_next_untried_action(
                     ranked_action=action,
                     attempt_key=attempt_key,
                     critical_paths=critical_paths,
+                )
+            continue
+        if (
+            _control_loop_supports_detour_move(current_phase)
+            and is_detour_move_action(action.action_id)
+        ):
+            if critical_paths is None:
+                critical_paths = tuple(
+                    session.query_contest_critical_paths(
+                        contest_clock,
+                        critical_path_count,
+                    )
+                )
+            action_params = detour_move_attempt_action_params(
+                action_id=action.action_id,
+                params=action.admission.entry.params,
+            )
+            scope_digest = _detour_move_planning_unavailable_scope_digest(
+                action_id=action.action_id,
+                action_params=action_params,
+                source_checkpoint_identity=source_checkpoint_identity,
+            )
+            attempt_key = _recipe_attempt_key(
+                action_id=action.action_id,
+                action_params=action_params,
+                scope_digest=scope_digest,
+            )
+            if attempt_key not in failed_attempt_keys:
+                return PlannedControlAction(
+                    ranked_action=action,
+                    attempt_key=attempt_key,
+                    critical_paths=critical_paths,
+                    movement_plan=None,
+                    planning_failure_reason=DETOUR_MOVE_PLANNING_NOT_AVAILABLE,
+                    planning_failure_action_params=action_params,
                 )
             continue
         if not (
@@ -1152,6 +1228,28 @@ def _replication_planning_failure_scope_digest(
     return "replication-scope-sha256:" + hashlib.sha256(encoded).hexdigest()
 
 
+def _detour_move_planning_unavailable_scope_digest(
+    *,
+    action_id: str,
+    action_params: Mapping[str, Any],
+    source_checkpoint_identity: object,
+) -> str:
+    identity = (
+        source_checkpoint_identity.to_dict()
+        if hasattr(source_checkpoint_identity, "to_dict")
+        else source_checkpoint_identity
+    )
+    return detour_move_scope_payload_digest(
+        {
+            "recipe": "detour_local_move",
+            "scope": "planning_unavailable",
+            "action_id": action_id,
+            "action_params": _json_ready(action_params),
+            "source_checkpoint_identity": _json_ready(identity),
+        }
+    )
+
+
 def _recipe_result_checkpoint_path(recipe_result: object) -> Path:
     value = getattr(recipe_result, "scratch_checkpoint_path", None)
     if value is None:
@@ -1288,4 +1386,32 @@ def run_phase6_control_loop(
         candidate_store_factory=candidate_store_factory,
         action_catalog=action_catalog,
         current_phase=6,
+    )
+
+
+def run_phase7_control_loop(
+    *,
+    input_dcp: str | Path,
+    output_dcp: str | Path,
+    contest_clock: str,
+    config: AgentConfig,
+    run_id: str = "run-001",
+    max_iterations: int = 1,
+    vivado_session_factory: SessionFactory | None = None,
+    rw_worker_factory: SessionFactory | None = None,
+    candidate_store_factory: Callable[..., CandidateStore] | None = None,
+    action_catalog: Iterable[ActionCatalogEntry] | None = None,
+) -> Phase4LoopResult:
+    return run_control_loop(
+        input_dcp=input_dcp,
+        output_dcp=output_dcp,
+        contest_clock=contest_clock,
+        config=config,
+        run_id=run_id,
+        max_iterations=max_iterations,
+        vivado_session_factory=vivado_session_factory,
+        rw_worker_factory=rw_worker_factory,
+        candidate_store_factory=candidate_store_factory,
+        action_catalog=action_catalog,
+        current_phase=7,
     )
