@@ -143,6 +143,97 @@ class RwWorkerLifecycleIntegrationTests(unittest.TestCase):
                     process.stderr.close()
             shutil.rmtree(tmp, ignore_errors=True)
 
+    def test_detour_move_plan_endpoint_rejects_missing_identity_and_bad_params(self) -> None:
+        WORK_ROOT.mkdir(parents=True, exist_ok=True)
+        tmp = WORK_ROOT / f"fpl26_rw_worker_detour_plan_{uuid.uuid4().hex}"
+        classes_dir = tmp / "classes"
+        classes_dir.mkdir(parents=True)
+        process: subprocess.Popen[str] | None = None
+        try:
+            compile_worker(classes_dir)
+            classpath = os.pathsep.join([str(classes_dir), str(find_rapidwright_jar())])
+            process = subprocess.Popen(
+                ["java", f"-Duser.home={tmp.as_posix()}", "-cp", classpath, "com.fpl26.rw.RwWorkerServer"],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                env={**os.environ, "APPDATA": str(tmp), "LOCALAPPDATA": str(tmp)},
+            )
+            assert process.stdin is not None
+            assert process.stdout is not None
+
+            process.stdin.write(
+                json.dumps(
+                    {
+                        "schema_version": 1,
+                        "id": "missing-identity",
+                        "method": "detour_move_plan",
+                        "params": {
+                            "action_id": "move.detour_guided",
+                            "action_params": detour_move_params(),
+                            "contest_critical_paths": [contest_path()],
+                            "feature_snapshot": {"max_detour_ratio": 3.2},
+                        },
+                    }
+                )
+                + "\n"
+            )
+            bad_params = detour_move_params()
+            bad_params["repair_mode"] = "global_route"
+            process.stdin.write(
+                json.dumps(
+                    {
+                        "schema_version": 1,
+                        "id": "bad-params",
+                        "method": "detour_move_plan",
+                        "params": {
+                            "action_id": "move.detour_guided",
+                            "action_params": bad_params,
+                            "source_checkpoint_identity": {
+                                "path": "best.dcp",
+                                "byte_count": 12,
+                                "sha256": "a" * 64,
+                            },
+                            "contest_critical_paths": [contest_path()],
+                            "feature_snapshot": {"max_detour_ratio": 3.2},
+                        },
+                    }
+                )
+                + "\n"
+            )
+            process.stdin.write(
+                json.dumps({"schema_version": 1, "id": "shutdown", "method": "shutdown", "params": {}})
+                + "\n"
+            )
+            process.stdin.flush()
+
+            missing_identity = json.loads(process.stdout.readline())
+            bad_params_response = json.loads(process.stdout.readline())
+            shutdown = json.loads(process.stdout.readline())
+
+            self.assertFalse(missing_identity["ok"])
+            self.assertIn("source_checkpoint_identity", missing_identity["error"])
+            self.assertTrue(bad_params_response["ok"])
+            self.assertEqual(bad_params_response["result"]["status"], "error")
+            self.assertEqual(
+                bad_params_response["result"]["rejection_reason"],
+                "invalid_detour_move_repair_mode",
+            )
+            self.assertTrue(shutdown["ok"])
+        finally:
+            if process is not None:
+                if process.poll() is None:
+                    process.kill()
+                process.wait(timeout=5)
+                if process.stdin is not None:
+                    process.stdin.close()
+                if process.stdout is not None:
+                    process.stdout.close()
+                if process.stderr is not None:
+                    process.stderr.close()
+            shutil.rmtree(tmp, ignore_errors=True)
+
 
 def compile_worker(classes_dir: Path) -> None:
     sources = [str(path) for path in JAVA_SOURCE_ROOT.rglob("*.java")]
@@ -167,6 +258,49 @@ def find_rapidwright_jar() -> Path:
         if candidate.is_file():
             return candidate.resolve()
     raise unittest.SkipTest("RapidWright standalone jar not available")
+
+
+def detour_move_params() -> dict[str, object]:
+    return {
+        "max_candidate_cells": 12,
+        "max_moved_cells": 1,
+        "max_candidate_sites_per_cell": 12,
+        "search_radius_tiles": 12,
+        "same_clock_region_required": True,
+        "only_use_empty_sites": True,
+        "allow_occupied_site_free_bel": False,
+        "max_impacted_nets": 8,
+        "max_route_repair_nets": 8,
+        "min_detour_ratio": 2.5,
+        "min_predicted_route_span_reduction": 0.05,
+        "max_boundary_route_cost": 6.0,
+        "fence_mode": "none",
+        "fence_margin_tiles": 0,
+        "avoid_hard_block_columns": True,
+        "repair_mode": "targeted_nets_delay",
+        "timeout_sec": 180,
+        "preserve_unaffected_route_claims": True,
+    }
+
+
+def contest_path() -> dict[str, object]:
+    return {
+        "path_index": 1,
+        "slack_ns": -0.1,
+        "requirement_ns": 4.0,
+        "datapath_delay_ns": 4.1,
+        "net_delay_ns": 2.6,
+        "logic_delay_ns": 1.5,
+        "logic_levels": 3,
+        "group": "clk_fpl26contest",
+        "startpoint_pin": "top/src_lut/I0",
+        "endpoint_pin": "top/sink_ff/D",
+        "pins": ["top/src_lut/O", "top/sink_ff/D"],
+        "cells": ["top/src_lut", "top/sink_ff"],
+        "nets": ["top/hot_detour_net"],
+        "net_source_pins": ["top/src_lut/O"],
+        "net_sink_pins": ["top/sink_ff/D"],
+    }
 
 
 if __name__ == "__main__":

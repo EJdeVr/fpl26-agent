@@ -106,6 +106,13 @@ public final class RwWorkerServer {
                         editService.clusteredReplicationPlan(request.paramsJson)
                     );
                     return false;
+                case "detour_move_plan":
+                    writeOk(
+                        writer,
+                        request.id,
+                        editService.detourMovePlan(request.paramsJson)
+                    );
+                    return false;
                 case "clustered_replication_apply":
                     writeOk(
                         writer,

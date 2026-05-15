@@ -21,8 +21,13 @@ from fpl26_agent.sessions.rw_worker_client import (
     parse_worker_response,
     validate_clustered_replication_apply_response,
     validate_clustered_replication_plan_response,
+    validate_detour_move_plan_response,
     validate_feature_response,
     validate_selective_reroute_response,
+)
+from fpl26_agent.recipes.detour_local_move import (
+    DetourMovePlan,
+    normalize_detour_move_params,
 )
 from fpl26_agent.types import CheckpointIdentity
 from fpl26_agent.validation.checkpoint_manager import fingerprint_checkpoint
@@ -210,6 +215,59 @@ class RwWorkerClientUnitTests(unittest.TestCase):
             client.plan_clustered_replication(
                 action_id="replicate.clustered.small",
                 action_params=clustered_replication_params(),
+                source_checkpoint_identity=None,
+                contest_critical_paths=contest_paths(),
+            )
+
+    def test_detour_move_plan_request_uses_structured_boundary(self) -> None:
+        client = RwWorkerClient(checkpoint_timeout_sec=111)
+        with mock.patch.object(client, "_request") as request:
+            request.return_value = type(
+                "Response",
+                (),
+                {
+                    "result": {
+                        "status": "error",
+                        "rejection_reason": "detour_move_planning_no_supported_candidate",
+                    }
+                },
+            )()
+            response = client.detour_move_plan(
+                action_id="move.detour_guided",
+                action_params=detour_move_params(),
+                source_checkpoint_identity={
+                    "path": "best.dcp",
+                    "byte_count": 12,
+                    "sha256": "a" * 64,
+                },
+                contest_critical_paths=contest_paths(),
+                feature_snapshot={"max_detour_ratio": 3.2},
+                suppressed_scope_digests=("detour-move-scope-sha256:" + "c" * 64,),
+            )
+
+        self.assertEqual(response.result["status"], "error")
+        self.assertEqual(request.call_args.args[0], "detour_move_plan")
+        self.assertEqual(request.call_args.kwargs["timeout_sec"], 111)
+        params = request.call_args.kwargs["params"]
+        self.assertEqual(params["action_id"], "move.detour_guided")
+        self.assertEqual(params["action_params"]["max_moved_cells"], 1)
+        self.assertEqual(params["action_params"]["repair_mode"], "targeted_nets_delay")
+        self.assertEqual(params["contest_critical_paths"][0]["path_index"], 1)
+        self.assertEqual(params["feature_snapshot"]["max_detour_ratio"], 3.2)
+        self.assertEqual(
+            params["suppressed_scope_digests"],
+            ["detour-move-scope-sha256:" + "c" * 64],
+        )
+        self.assertEqual(params["source_checkpoint_identity"]["byte_count"], 12)
+        self.assertTrue(params["source_checkpoint_identity"]["path"].endswith("best.dcp"))
+
+    def test_detour_move_plan_request_requires_source_identity(self) -> None:
+        client = RwWorkerClient()
+
+        with self.assertRaisesRegex(RwWorkerClientError, "source_checkpoint_identity"):
+            client.detour_move_plan(
+                action_id="move.detour_guided",
+                action_params=detour_move_params(),
                 source_checkpoint_identity=None,
                 contest_critical_paths=contest_paths(),
             )
@@ -549,6 +607,34 @@ class RwWorkerClientUnitTests(unittest.TestCase):
                             response,
                             expected_candidate_path=candidate,
                         )
+
+    def test_detour_move_plan_response_validator_checks_plan_shape(self) -> None:
+        validate_detour_move_plan_response(
+            {
+                "status": "error",
+                "rejection_reason": "detour_move_planning_no_supported_candidate",
+            }
+        )
+
+        plan = complete_detour_move_plan()
+        validate_detour_move_plan_response({"status": "ok", "movement_plan": plan})
+
+        with self.assertRaisesRegex(RwWorkerClientError, "rejection_reason"):
+            validate_detour_move_plan_response({"status": "error"})
+
+        with self.assertRaisesRegex(RwWorkerClientError, "plan_digest mismatch"):
+            bad = complete_detour_move_plan()
+            bad["planner_score_components"] = {
+                **bad["planner_score_components"],
+                "unexpected_bonus": 1.0,
+            }
+            validate_detour_move_plan_response({"status": "ok", "movement_plan": bad})
+
+        with self.assertRaisesRegex(RwWorkerClientError, "subset"):
+            bad = complete_detour_move_plan()
+            bad["repair_scope"] = {"net_names": ["unplanned_net"]}
+            bad["plan_digest"] = bad["plan_digest"]
+            validate_detour_move_plan_response({"status": "ok", "movement_plan": bad})
 
     def test_clustered_replication_plan_response_validator_checks_plan_shape(self) -> None:
         plan = complete_clustered_replication_plan()
@@ -940,6 +1026,84 @@ def complete_selective_reroute_response(candidate_path: str | Path):
         },
         "candidate_checkpoint_identity": identity,
     }
+
+
+def detour_move_params():
+    return {
+        "max_candidate_cells": 12,
+        "max_moved_cells": 1,
+        "max_candidate_sites_per_cell": 12,
+        "search_radius_tiles": 12,
+        "same_clock_region_required": True,
+        "only_use_empty_sites": True,
+        "allow_occupied_site_free_bel": False,
+        "max_impacted_nets": 8,
+        "max_route_repair_nets": 8,
+        "min_detour_ratio": 2.5,
+        "min_predicted_route_span_reduction": 0.05,
+        "max_boundary_route_cost": 6.0,
+        "fence_mode": "none",
+        "fence_margin_tiles": 0,
+        "avoid_hard_block_columns": True,
+        "repair_mode": "targeted_nets_delay",
+        "timeout_sec": 180,
+        "preserve_unaffected_route_claims": True,
+    }
+
+
+def complete_detour_move_plan():
+    normalized = normalize_detour_move_params(
+        action_id="move.detour_guided",
+        params=detour_move_params(),
+    )
+    plan = DetourMovePlan(
+        action_id="move.detour_guided",
+        preset_ref="move.detour_guided",
+        normalized_params=normalized,
+        source_checkpoint_identity={
+            "path": "best.dcp",
+            "byte_count": 12,
+            "sha256": "a" * 64,
+        },
+        selected_timing_evidence={
+            "path_index": 1,
+            "branch_net": "hot_detour_net",
+            "detour_ratio": 3.1,
+        },
+        moved_cells=(
+            {
+                "cell_name": "top/u_lut",
+                "cell_type": "LUT6",
+                "site": "SLICE_X10Y20",
+                "bel": "A6LUT",
+            },
+        ),
+        target_placements=(
+            {
+                "cell_name": "top/u_lut",
+                "site": "SLICE_X11Y20",
+                "bel": "A6LUT",
+                "clock_region": "X1Y0",
+            },
+        ),
+        target_legality_evidence={"status": "legal_empty_site"},
+        fence_evidence={"mode": "none"},
+        impacted_nets=("hot_detour_net",),
+        repair_scope={
+            "mode": "targeted_nets_delay",
+            "net_names": ["hot_detour_net"],
+            "pin_names": [],
+        },
+        route_preservation_claims={"unaffected_routes_preserved": True},
+        planner_score=0.75,
+        planner_score_components={"predicted_route_span_reduction": 0.2},
+        rejected_counts_by_reason={"unsupported_cell": 2},
+        rejected_candidate_summaries=(
+            {"reason": "unsupported_cell", "cell_name": "top/u_carry"},
+        ),
+        placement_bucket_summary={"legal_empty_site": 1},
+    )
+    return plan.to_worker_plan()
 
 
 def clustered_replication_params():

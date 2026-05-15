@@ -3,6 +3,7 @@ package com.fpl26.rw;
 import com.fpl26.rw.dto.EditRequest;
 import com.fpl26.rw.dto.EditResponse;
 import com.fpl26.rw.edit.ClusteredReplicationService;
+import com.fpl26.rw.edit.DetourMoveService;
 import com.fpl26.rw.edit.RouteLocalizationService;
 
 import java.io.IOException;
@@ -11,11 +12,13 @@ import java.util.List;
 public final class EditService {
     private final DcpStore store;
     private final ClusteredReplicationService clusteredReplication;
+    private final DetourMoveService detourMove;
     private final RouteLocalizationService routeLocalization;
 
     public EditService(DcpStore store) {
         this.store = store;
         this.clusteredReplication = new ClusteredReplicationService(store);
+        this.detourMove = new DetourMoveService(store);
         this.routeLocalization = new RouteLocalizationService(store);
     }
 
@@ -29,6 +32,10 @@ public final class EditService {
 
     public String clusteredReplicationApply(String paramsJson) {
         return clusteredReplication.apply(paramsJson);
+    }
+
+    public String detourMovePlan(String paramsJson) {
+        return detourMove.plan(paramsJson);
     }
 
     public String selectiveRerouteLocalizeUnroute(String paramsJson) throws IOException {

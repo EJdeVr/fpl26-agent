@@ -246,6 +246,39 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         )
         self.assertNotIn("writeCurrent", plan_source)
 
+    def test_detour_move_plan_endpoint_is_read_only_shell(self) -> None:
+        server_source = java_source("RwWorkerServer.java")
+        edit_source = java_worker_sources()
+
+        self.assertIn('case "detour_move_plan"', server_source)
+        self.assertIn("new DetourMoveService(store)", edit_source)
+
+        plan_source = function_body(edit_source, "public String detourMovePlan")
+        detour_source = java_source("edit", "DetourMoveService.java")
+        service_plan_source = function_body(detour_source, "public String plan")
+
+        self.assertIn("detourMove.plan(paramsJson)", plan_source)
+        self.assertIn("source_checkpoint_identity", service_plan_source)
+        self.assertIn("contest_critical_paths", service_plan_source)
+        self.assertIn("feature_snapshot", service_plan_source)
+        self.assertIn("requireCurrentForIdentity", service_plan_source)
+        self.assertIn("detour_move_planning_no_supported_candidate", service_plan_source)
+        self.assertIn("planner_contract", detour_source)
+        self.assertIn("read_only", detour_source)
+        self.assertIn("no_candidate_dcp_written", detour_source)
+        self.assertNotIn("writeCurrent", service_plan_source)
+        self.assertNotIn("writeCheckpoint", service_plan_source)
+        self.assertNotIn("unplace", service_plan_source)
+        self.assertNotIn("placeCell", service_plan_source)
+        self.assertLess(
+            service_plan_source.index("validateActionParams"),
+            service_plan_source.index("requireCurrentForIdentity"),
+        )
+        self.assertLess(
+            service_plan_source.index("requireCurrentForIdentity"),
+            service_plan_source.index("detour_move_planning_no_supported_candidate"),
+        )
+
     def test_shared_timing_estimate_service_is_comparative_foundation(self) -> None:
         service_source = java_source("edit", "TimingEstimateService.java")
         model_source = java_source("edit", "TimingEstimateModels.java")

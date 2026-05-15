@@ -311,6 +311,12 @@ P3 classifier calibration update:
 - If a forced implemented P7 movement catalog entry reaches controller selection before worker/recipe support exists, the controller records a structured rejected candidate with `detour_move_planning_not_available`, normalized movement action params, the lifecycle working-best checkpoint path, no scratch DCP, no equivalence artifact, and no lifecycle dirty marking. A defensive `detour_move_execution_not_available` branch remains in the execution path until a real movement recipe replaces it.
 - `PlannedControlAction` now carries an optional `movement_plan` field for the later planner handoff; seam 2 does not populate or consume a movement plan.
 
+### P7 seam 3 worker plan API shell
+- `RWWorkerClient.detour_move_plan(...)` sends `action_id`, normalized `action_params`, required `source_checkpoint_identity`, Vivado `contest_critical_paths`, optional compact `feature_snapshot`, and optional `suppressed_scope_digests` over the existing stdio JSON transport method `detour_move_plan`.
+- Python validates P7 plan responses as either `{"status":"error","rejection_reason":...}` or `{"status":"ok","movement_plan":...}`. Successful `movement_plan` payloads must use `plan_kind=detour_local_move_v1`, `detour-move-plan-sha256:` and `detour-move-scope-sha256:` prefixes, source checkpoint identity, normalized params, selected planner caps, timing evidence, moved cells, target placements, target legality, fence evidence, impacted nets, repair scope, route-preservation claims, score components, rejection summaries, placement bucket summary, and a recomputed plan digest.
+- Java `RwWorkerServer` dispatches `detour_move_plan` through `EditService.detourMovePlan(...)` to `DetourMoveService`. Seam 3 is read-only: it validates request shape and loaded checkpoint identity through `DcpStore.requireCurrentForIdentity(...)`, then returns `detour_move_planning_no_supported_candidate` with a `planner_contract` (`read_only=true`, `no_candidate_dcp_written=true`) until seam 4 implements real candidate search.
+- `detour_move_plan` does not write candidate DCPs, does not call placement/unplacement APIs, and does not add an apply endpoint. P7 mutation remains blocked until the later apply/recipe seams.
+
 ### Planned core dataclasses
 - `ContestClockMetrics`
 - `FeatureSnapshot`

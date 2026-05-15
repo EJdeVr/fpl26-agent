@@ -248,6 +248,13 @@ Python controller
 - **Compatibility coupling:** P5 physopt/reroute and P6 clustered-replication selection and execution stay on their existing support gates. Default P7 movement catalog entries remain `NOT_IMPLEMENTED`, and named future P10 actions remain unsupported by `_control_loop_supports_action(...)`.
 - **Common failure modes:** marking P7 default movement actions implemented before worker/recipe support lands, creating scratch or dirtying engines for placeholder movement failures, treating a movement proof as a P6-style recipe certificate, letting P8/P9/P10 action IDs pass through controller support just because `current_phase` is higher, or removing the explicit `current_phase` requirement from the generic loop.
 
+### P7 seam 3 worker plan API shell
+- **Risk:** High
+- **Current surface:** `RWWorkerClient.detour_move_plan(...)`, Java `RwWorkerServer` method `detour_move_plan`, `EditService.detourMovePlan(...)`, and `DetourMoveService.plan(...)` define the first P7 Python-to-Java worker boundary. The request carries P7 action params, source checkpoint identity, Vivado contest critical paths, optional feature snapshot evidence, and optional suppressed scope digests.
+- **Read-only contract:** Java validates the request and loaded checkpoint identity with `DcpStore.requireCurrentForIdentity(...)` before returning a deterministic structured planning rejection. Seam 3 does not search placement targets, does not emit a successful movement plan from Java, does not write candidate DCPs, and does not mutate the loaded `Design`.
+- **DTO coupling:** Python validates success payloads against the seam-1 movement plan shape and recomputes the `detour-move-plan-sha256:` digest locally. Java currently returns `detour_move_planning_no_supported_candidate` with a `planner_contract` proving the shell is read-only; seam 4 replaces that rejection with real conservative planning.
+- **Common failure modes:** importing recipe modules into `rw_worker_client.py` and creating circular imports, accepting malformed P7 action params across the worker boundary, returning a successful movement plan without recomputable P7 digests, touching RapidWright mutation APIs in the plan endpoint, writing a candidate checkpoint from the plan endpoint, or adding `detour_move_apply` before the dedicated apply seam.
+
 ### 7. Runtime LLM policy ↔ OpenRouter ↔ policy schemas
 - **Risk:** Critical
 - **Why risky:** must remain bounded, schema-validated, and contest-compliant

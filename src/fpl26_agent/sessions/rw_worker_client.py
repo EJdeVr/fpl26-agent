@@ -130,6 +130,52 @@ _CLUSTERED_REPLICATION_TIMING_PRUNING_MODES = {
     "boundary_hard",
     "score_only",
 }
+_DETOUR_MOVE_ACTION_PARAM_FIELDS = (
+    "max_candidate_cells",
+    "max_moved_cells",
+    "max_candidate_sites_per_cell",
+    "search_radius_tiles",
+    "same_clock_region_required",
+    "only_use_empty_sites",
+    "allow_occupied_site_free_bel",
+    "max_impacted_nets",
+    "max_route_repair_nets",
+    "min_detour_ratio",
+    "min_predicted_route_span_reduction",
+    "max_boundary_route_cost",
+    "fence_mode",
+    "fence_margin_tiles",
+    "avoid_hard_block_columns",
+    "repair_mode",
+    "timeout_sec",
+    "preserve_unaffected_route_claims",
+)
+_DETOUR_MOVE_ACTION_IDS = {
+    "move.detour_guided",
+    "move.detour_guided_fence_aware",
+}
+_DETOUR_MOVE_INT_PARAM_FIELDS = (
+    "max_candidate_cells",
+    "max_moved_cells",
+    "max_candidate_sites_per_cell",
+    "search_radius_tiles",
+    "max_impacted_nets",
+    "max_route_repair_nets",
+    "fence_margin_tiles",
+    "timeout_sec",
+)
+_DETOUR_MOVE_BOOL_PARAM_FIELDS = (
+    "same_clock_region_required",
+    "only_use_empty_sites",
+    "allow_occupied_site_free_bel",
+    "avoid_hard_block_columns",
+    "preserve_unaffected_route_claims",
+)
+_DETOUR_MOVE_NUMBER_PARAM_FIELDS = (
+    "min_detour_ratio",
+    "min_predicted_route_span_reduction",
+    "max_boundary_route_cost",
+)
 
 
 @dataclass(frozen=True)
@@ -372,6 +418,46 @@ class RwWorkerClient:
             timeout_sec=self.checkpoint_timeout_sec,
         )
         validate_clustered_replication_plan_response(response.result)
+        return response
+
+    def detour_move_plan(
+        self,
+        *,
+        action_id: str,
+        action_params: Mapping[str, Any],
+        source_checkpoint_identity: Mapping[str, Any] | None,
+        contest_critical_paths: Sequence[ContestCriticalPath],
+        feature_snapshot: Mapping[str, Any] | None = None,
+        suppressed_scope_digests: Sequence[str] | None = None,
+    ) -> RwWorkerResponse:
+        source_identity = validate_detour_move_source_checkpoint_identity(
+            source_checkpoint_identity
+        )
+        normalized_action_params = _validate_detour_move_action_params(
+            action_id=action_id,
+            params=action_params,
+            context="Detour move request action_params",
+        )
+        suppressed = [
+            str(value)
+            for value in (suppressed_scope_digests or ())
+            if isinstance(value, str) and value
+        ]
+        response = self._request(
+            "detour_move_plan",
+            params={
+                "action_id": action_id,
+                "action_params": normalized_action_params,
+                "source_checkpoint_identity": source_identity,
+                "contest_critical_paths": [
+                    path.to_dict() for path in contest_critical_paths
+                ],
+                "feature_snapshot": dict(feature_snapshot or {}),
+                "suppressed_scope_digests": suppressed,
+            },
+            timeout_sec=self.checkpoint_timeout_sec,
+        )
+        validate_detour_move_plan_response(response.result)
         return response
 
     def apply_clustered_replication(
@@ -796,6 +882,25 @@ def validate_clustered_replication_plan_response(result: Mapping[str, Any]) -> N
     _validate_clustered_replication_plan_payload(plan)
 
 
+def validate_detour_move_plan_response(result: Mapping[str, Any]) -> None:
+    status = result.get("status")
+    if status not in {"ok", "error"}:
+        raise RwWorkerClientError("Detour move plan response status must be ok or error")
+    if status == "error":
+        reason = result.get("rejection_reason")
+        if not isinstance(reason, str) or not reason:
+            raise RwWorkerClientError(
+                "Detour move plan error response requires rejection_reason"
+            )
+        return
+    plan = result.get("movement_plan")
+    if not isinstance(plan, Mapping):
+        raise RwWorkerClientError(
+            "Detour move plan response field 'movement_plan' must be a mapping"
+        )
+    _validate_detour_move_plan_payload(plan)
+
+
 def validate_clustered_replication_apply_response(
     result: Mapping[str, Any],
     *,
@@ -917,6 +1022,15 @@ def validate_replication_source_checkpoint_identity(
     return _validate_required_checkpoint_identity(
         source_checkpoint_identity,
         context="Clustered replication",
+    )
+
+
+def validate_detour_move_source_checkpoint_identity(
+    source_checkpoint_identity: Mapping[str, Any] | None,
+) -> dict[str, Any]:
+    return _validate_required_checkpoint_identity(
+        source_checkpoint_identity,
+        context="Detour move",
     )
 
 
@@ -1191,6 +1305,122 @@ def _validate_clustered_replication_plan_payload(plan: Mapping[str, Any]) -> Non
         )
 
 
+def _validate_detour_move_plan_payload(plan: Mapping[str, Any]) -> None:
+    plan_digest = plan.get("plan_digest")
+    if not isinstance(plan_digest, str) or not plan_digest.startswith(
+        "detour-move-plan-sha256:"
+    ):
+        raise RwWorkerClientError(
+            "Detour move plan field 'plan_digest' must use detour-move-plan-sha256"
+        )
+    scope_digest = plan.get("scope_digest")
+    if not isinstance(scope_digest, str) or not scope_digest.startswith(
+        "detour-move-scope-sha256:"
+    ):
+        raise RwWorkerClientError(
+            "Detour move plan field 'scope_digest' must use detour-move-scope-sha256"
+        )
+    if plan.get("plan_kind") != "detour_local_move_v1":
+        raise RwWorkerClientError(
+            "Detour move plan plan_kind must be detour_local_move_v1"
+        )
+    action_id = plan.get("action_id")
+    if not isinstance(action_id, str) or not action_id:
+        raise RwWorkerClientError("Detour move plan action_id must be non-empty")
+    source_identity = plan.get("source_checkpoint_identity")
+    if not isinstance(source_identity, Mapping):
+        raise RwWorkerClientError(
+            "Detour move plan source_checkpoint_identity must be a mapping"
+        )
+    _validate_required_checkpoint_identity(source_identity, context="Detour move plan")
+    normalized_action_params = _validate_detour_move_action_params(
+        action_id=action_id,
+        params=plan.get("normalized_action_params"),
+        context="Detour move plan normalized_action_params",
+    )
+    selected_caps = _validate_detour_move_action_params(
+        action_id=action_id,
+        params=plan.get("selected_planner_caps"),
+        context="Detour move plan selected_planner_caps",
+    )
+    if _json_ready(selected_caps) != _json_ready(normalized_action_params):
+        raise RwWorkerClientError(
+            "Detour move plan selected_planner_caps must match normalized_action_params"
+        )
+    for field_name in (
+        "selected_timing_evidence",
+        "target_legality_evidence",
+        "fence_evidence",
+        "repair_scope",
+        "route_preservation_claims",
+        "planner_score_components",
+        "rejected_counts_by_reason",
+        "placement_bucket_summary",
+    ):
+        if not isinstance(plan.get(field_name), Mapping):
+            raise RwWorkerClientError(
+                f"Detour move plan field {field_name!r} must be a mapping"
+            )
+    for field_name in (
+        "moved_cells",
+        "target_placements",
+        "impacted_nets",
+        "rejected_candidate_summaries",
+    ):
+        value = plan.get(field_name)
+        if not isinstance(value, list):
+            raise RwWorkerClientError(
+                f"Detour move plan field {field_name!r} must be a list"
+            )
+    if not plan["moved_cells"] or not all(
+        isinstance(item, Mapping) for item in plan["moved_cells"]
+    ):
+        raise RwWorkerClientError(
+            "Detour move plan moved_cells must be a non-empty list of mappings"
+        )
+    if not plan["target_placements"] or not all(
+        isinstance(item, Mapping) for item in plan["target_placements"]
+    ):
+        raise RwWorkerClientError(
+            "Detour move plan target_placements must be a non-empty list of mappings"
+        )
+    if not all(isinstance(item, str) and item for item in plan["impacted_nets"]):
+        raise RwWorkerClientError(
+            "Detour move plan impacted_nets must be strings"
+        )
+    repair_scope = plan["repair_scope"]
+    repair_nets = repair_scope.get("net_names")
+    if not isinstance(repair_nets, list) or not all(
+        isinstance(item, str) and item for item in repair_nets
+    ):
+        raise RwWorkerClientError(
+            "Detour move plan repair_scope.net_names must be a list of strings"
+        )
+    if not set(repair_nets).issubset(set(plan["impacted_nets"])):
+        raise RwWorkerClientError(
+            "Detour move plan repair_scope.net_names must be a subset of impacted_nets"
+        )
+    if len(plan["moved_cells"]) > int(normalized_action_params["max_moved_cells"]):
+        raise RwWorkerClientError(
+            "Detour move plan moved_cells exceeds max_moved_cells"
+        )
+    if len(plan["impacted_nets"]) > int(normalized_action_params["max_impacted_nets"]):
+        raise RwWorkerClientError(
+            "Detour move plan impacted_nets exceeds max_impacted_nets"
+        )
+    if len(repair_nets) > int(normalized_action_params["max_route_repair_nets"]):
+        raise RwWorkerClientError(
+            "Detour move plan repair_scope.net_names exceeds max_route_repair_nets"
+        )
+    if not _is_finite_number(plan.get("planner_score")):
+        raise RwWorkerClientError("Detour move plan planner_score must be finite")
+    recomputed_plan_digest = detour_move_plan_payload_digest(plan)
+    if plan_digest != recomputed_plan_digest:
+        raise RwWorkerClientError(
+            "Detour move plan_digest mismatch for movement_plan payload"
+        )
+
+
 def _validate_clustered_replication_action_params(
     params: object,
     *,
@@ -1291,6 +1521,58 @@ def _validate_clustered_replication_action_params(
     return values
 
 
+def _validate_detour_move_action_params(
+    *,
+    action_id: str,
+    params: object,
+    context: str,
+) -> dict[str, Any]:
+    if not isinstance(params, Mapping):
+        raise RwWorkerClientError(f"{context} must be a mapping")
+    if action_id not in _DETOUR_MOVE_ACTION_IDS:
+        raise RwWorkerClientError(f"{context} action_id is unsupported")
+    values = dict(params)
+    missing = [field for field in _DETOUR_MOVE_ACTION_PARAM_FIELDS if field not in values]
+    if missing:
+        raise RwWorkerClientError(f"{context} must include {missing[0]}")
+    unexpected = sorted(set(values) - set(_DETOUR_MOVE_ACTION_PARAM_FIELDS))
+    if unexpected:
+        raise RwWorkerClientError(f"{context} has unsupported field {unexpected[0]}")
+    for field_name in _DETOUR_MOVE_INT_PARAM_FIELDS:
+        field_value = values.get(field_name)
+        if (
+            not isinstance(field_value, int)
+            or isinstance(field_value, bool)
+            or field_value < 0
+        ):
+            raise RwWorkerClientError(f"{context}.{field_name} must be a non-negative integer")
+        if field_name != "fence_margin_tiles" and field_value <= 0:
+            raise RwWorkerClientError(f"{context}.{field_name} must be a positive integer")
+    for field_name in _DETOUR_MOVE_BOOL_PARAM_FIELDS:
+        if not isinstance(values.get(field_name), bool):
+            raise RwWorkerClientError(f"{context}.{field_name} must be a boolean")
+    for field_name in _DETOUR_MOVE_NUMBER_PARAM_FIELDS:
+        if not _is_finite_number(values.get(field_name)):
+            raise RwWorkerClientError(f"{context}.{field_name} must be a finite number")
+    if float(values["min_detour_ratio"]) <= 0.0:
+        raise RwWorkerClientError(f"{context}.min_detour_ratio must be positive")
+    if float(values["min_predicted_route_span_reduction"]) < 0.0:
+        raise RwWorkerClientError(
+            f"{context}.min_predicted_route_span_reduction must be non-negative"
+        )
+    if float(values["max_boundary_route_cost"]) < 0.0:
+        raise RwWorkerClientError(f"{context}.max_boundary_route_cost must be non-negative")
+    if values["allow_occupied_site_free_bel"]:
+        raise RwWorkerClientError(f"{context}.allow_occupied_site_free_bel is blocked")
+    if values["fence_mode"] not in {"none", "critical_path_window"}:
+        raise RwWorkerClientError(f"{context}.fence_mode has unsupported mode")
+    if action_id == "move.detour_guided" and values["fence_mode"] != "none":
+        raise RwWorkerClientError(f"{context}.fence_mode has unsupported mode")
+    if values["repair_mode"] != "targeted_nets_delay":
+        raise RwWorkerClientError(f"{context}.repair_mode has unsupported mode")
+    return {field: values[field] for field in _DETOUR_MOVE_ACTION_PARAM_FIELDS}
+
+
 def _validate_clustered_replication_apply_plan_contract(
     *,
     plan_payload: Mapping[str, Any],
@@ -1343,6 +1625,21 @@ def clustered_replication_plan_payload_digest(plan_payload: Mapping[str, Any]) -
         allow_nan=False,
     ).encode("utf-8")
     return "replication-plan-sha256:" + hashlib.sha256(encoded).hexdigest()
+
+
+def detour_move_plan_payload_digest(plan_payload: Mapping[str, Any]) -> str:
+    semantic_payload = {
+        str(key): value
+        for key, value in dict(plan_payload).items()
+        if key not in {"plan_digest", "scope_digest"}
+    }
+    encoded = json.dumps(
+        _json_ready(semantic_payload),
+        sort_keys=True,
+        separators=(",", ":"),
+        allow_nan=False,
+    ).encode("utf-8")
+    return "detour-move-plan-sha256:" + hashlib.sha256(encoded).hexdigest()
 
 
 def _json_ready(value: Any) -> Any:
