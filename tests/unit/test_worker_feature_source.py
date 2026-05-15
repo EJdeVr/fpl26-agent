@@ -965,6 +965,73 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertNotIn("return shortConePlan", planner_source)
         self.assertNotIn("return lutPlan", planner_source)
 
+    def test_equivalent_driver_index_is_lazy_and_diagnostic_only(self) -> None:
+        cluster_source = java_source("edit", "ClusteredReplicationService.java")
+        edit_source = java_source("edit", "equivalent", "EquivalentDriverRewire.java")
+        planner_source = function_body(
+            cluster_source,
+            "private static String planClusteredReplicationCandidate",
+        )
+        collect_source = function_body(
+            cluster_source,
+            "private static int collectEquivalentDriverCandidateEnvelopes",
+        )
+        lazy_cache_source = class_body(
+            cluster_source,
+            "private static final class EquivalentDriverIndexLazyCache",
+        )
+        diagnostics_source = class_body(
+            cluster_source,
+            "private static final class PlannerDiagnostics",
+        )
+        ff_summary_source = function_body(cluster_source, "public Map<String, Object> ffSearchSummary")
+        lut_summary_source = function_body(cluster_source, "private Map<String, Object> lutSearchSummary")
+        short_summary_source = function_body(
+            cluster_source,
+            "private static Map<String, Object> shortConeSearchSummary",
+        )
+        runtime_source = function_body(cluster_source, "private Map<String, Object> runtimeCounters")
+
+        loop_prefix = planner_source[: planner_source.index("for (CriticalNetEvidence evidence")]
+        self.assertIn("new EquivalentDriverIndexLazyCache", loop_prefix)
+        self.assertNotIn("EquivalentDriverRewire.buildEquivalentDriverIndex(design)", loop_prefix)
+        self.assertIn("EquivalentDriverIndexLazyCache equivalentDriverIndex", collect_source)
+        self.assertIn("EquivalentDriverIndex resolvedEquivalentDriverIndex = equivalentDriverIndex.get()", collect_source)
+        self.assertLess(
+            collect_source.index("recovered.logicalPins.size() > fullSinkProofCap"),
+            collect_source.index("equivalentDriverIndex.get()"),
+        )
+        self.assertIn("recordSkipIfNotBuilt(\"candidate_budget_exhausted\")", collect_source)
+        self.assertIn(
+            "recordSkipIfNotBuilt(\n                \"equivalent_driver_sink_proof_exceeds_runtime_cap\"",
+            collect_source,
+        )
+        self.assertIn("EquivalentDriverRewire.buildEquivalentDriverIndex(design)", lazy_cache_source)
+        self.assertIn("lazy_on_first_structurally_eligible_lut_source_v1", lazy_cache_source)
+        self.assertIn("recordEquivalentDriverIndexPolicy", lazy_cache_source)
+        self.assertIn("recordEquivalentDriverIndexBuild", lazy_cache_source)
+        self.assertIn("recordEquivalentDriverIndexSkip", lazy_cache_source)
+        self.assertIn("candidateKeyCount()", edit_source)
+
+        for field in (
+            "equivalent_driver_index_summary",
+            "equivalent_driver_index_policy",
+            "equivalent_driver_index_build_deferred",
+            "equivalent_driver_index_build_called",
+            "equivalent_driver_index_build_ms",
+            "equivalent_driver_index_candidate_key_count",
+            "equivalent_driver_index_skip_reason",
+        ):
+            self.assertIn(field, cluster_source)
+            if field != "equivalent_driver_index_summary":
+                self.assertIn(field, diagnostics_source)
+        self.assertIn("equivalentDriverIndexSummary()", diagnostics_source)
+        self.assertIn("putEquivalentDriverIndexSummaryFields(summary", ff_summary_source)
+        self.assertIn("putEquivalentDriverIndexSummaryFields(summary", lut_summary_source)
+        self.assertIn("putEquivalentDriverIndexSummaryFields(summary", short_summary_source)
+        self.assertIn("putEquivalentDriverIndexSummaryFields(counters", runtime_source)
+        self.assertIn("attachEquivalentDriverIndexSummary", planner_source)
+
     def test_equivalent_driver_uses_pre_apply_timing_model_ranking(self) -> None:
         cluster_source = java_source("edit", "ClusteredReplicationService.java")
         envelope_source = java_source("edit", "ReplicationCandidateEnvelope.java")

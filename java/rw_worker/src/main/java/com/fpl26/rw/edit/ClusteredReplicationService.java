@@ -259,6 +259,8 @@ public final class ClusteredReplicationService {
                     + jsonValue(PlacementSearch.currentPlacementBucketSummary(), false)
                     + ",\"placement_index_cache_summary\":"
                     + jsonValue(PlacementSearch.currentPlacementTargetIndexCacheSummary(), false)
+                    + ",\"equivalent_driver_index_summary\":"
+                    + jsonValue(plannerDiagnostics.equivalentDriverIndexSummary(), false)
                     + ",\"candidate_summaries\":"
                     + jsonValue(plannerDiagnostics.candidateSummaries(), false)
                     + ",\"rejected_counts_by_reason\":"
@@ -932,6 +934,8 @@ public final class ClusteredReplicationService {
                 "cross_tactic_changed_net_rank_penalty",
                 "equivalent_driver_post_rewire_sandbox_enabled"
             ))
+            + ",\"equivalent_driver_index_summary\":"
+            + jsonValue(diagnostics.equivalentDriverIndexSummary(), false)
             + ",\"candidate_object_pool_count\":" + diagnostics.candidateObjectPoolCount
             + ",\"rejected_counts_by_reason\":" + intMapJson(diagnostics.rejectedCounts)
             + ",\"requires_plan_digest\":true"
@@ -1217,10 +1221,12 @@ public final class ClusteredReplicationService {
         SinkRecoveryCache sinkRecoveryCache = new SinkRecoveryCache();
         ShortConeDiscoveryCache shortConeDiscoveryCache = new ShortConeDiscoveryCache();
         LutSourceFactCache lutSourceFactCache = new LutSourceFactCache();
-        EquivalentDriverIndex equivalentDriverIndex =
-            allowedReplicationTypes.contains(EQUIVALENT_DRIVER_REWIRE)
-                ? EquivalentDriverRewire.buildEquivalentDriverIndex(design)
-                : null;
+        EquivalentDriverIndexLazyCache equivalentDriverIndex =
+            new EquivalentDriverIndexLazyCache(
+                design,
+                allowedReplicationTypes.contains(EQUIVALENT_DRIVER_REWIRE),
+                diagnostics
+            );
         AtomicBoolean equivalentDriverSandboxTimingUsed = new AtomicBoolean(false);
         int remainingLutCandidateTopologyBudget = Math.max(1, actionParams.maxCandidateObjects);
         int remainingEquivalentDriverCandidateBudget =
@@ -2557,6 +2563,10 @@ public final class ClusteredReplicationService {
             ),
             diagnostics::rejectSynthetic
         ));
+        attachEquivalentDriverIndexSummary(
+            candidateEnvelopes,
+            diagnostics.equivalentDriverIndexSummary()
+        );
         return ReplicationCandidateEnvelope.selectPlanJson(
             candidateEnvelopes,
             suppressedScopes,
@@ -2592,7 +2602,7 @@ public final class ClusteredReplicationService {
         String actionId,
         CheckpointIdentityRequest sourceIdentity,
         ReplicationActionParams actionParams,
-        EquivalentDriverIndex equivalentDriverIndex,
+        EquivalentDriverIndexLazyCache equivalentDriverIndex,
         CriticalNetEvidence evidence,
         Net sourceNet,
         Cell sourceCell,
@@ -2604,7 +2614,11 @@ public final class ClusteredReplicationService {
         AtomicBoolean equivalentDriverSandboxTimingUsed,
         int remainingBudget
     ) {
-        if (equivalentDriverIndex == null || remainingBudget <= 0) {
+        if (equivalentDriverIndex == null) {
+            return remainingBudget;
+        }
+        if (remainingBudget <= 0) {
+            equivalentDriverIndex.recordSkipIfNotBuilt("candidate_budget_exhausted");
             return remainingBudget;
         }
         int fullSinkProofCap = Math.max(1, actionParams.maxCandidateSinks)
@@ -2636,9 +2650,16 @@ public final class ClusteredReplicationService {
                 recovered,
                 capEvidence
             );
+            equivalentDriverIndex.recordSkipIfNotBuilt(
+                "equivalent_driver_sink_proof_exceeds_runtime_cap"
+            );
             return remainingBudget;
         }
-        List<EquivalentDriverCandidate> alternatives = equivalentDriverIndex.candidatesFor(
+        EquivalentDriverIndex resolvedEquivalentDriverIndex = equivalentDriverIndex.get();
+        if (resolvedEquivalentDriverIndex == null) {
+            return remainingBudget;
+        }
+        List<EquivalentDriverCandidate> alternatives = resolvedEquivalentDriverIndex.candidatesFor(
             design,
             sourceCell,
             sourceNet,
@@ -2839,6 +2860,106 @@ public final class ClusteredReplicationService {
             remaining--;
         }
         return Math.max(0, remainingBudget - (emissionBudget - remaining));
+    }
+
+    private static void attachEquivalentDriverIndexSummary(
+        List<ReplicationCandidateEnvelope> candidateEnvelopes,
+        Map<String, Object> indexSummary
+    ) {
+        if (candidateEnvelopes == null || indexSummary == null || indexSummary.isEmpty()) {
+            return;
+        }
+        for (ReplicationCandidateEnvelope envelope : candidateEnvelopes) {
+            if (envelope == null || envelope.tacticScoreComponents == null) {
+                continue;
+            }
+            putEquivalentDriverIndexSummaryFields(
+                envelope.tacticScoreComponents,
+                indexSummary
+            );
+        }
+    }
+
+    private static void putEquivalentDriverIndexSummaryFields(
+        Map<String, Object> target,
+        Map<String, Object> indexSummary
+    ) {
+        if (target == null || indexSummary == null) {
+            return;
+        }
+        target.put("equivalent_driver_index_summary", new LinkedHashMap<>(indexSummary));
+        for (String key : List.of(
+            "equivalent_driver_index_policy",
+            "equivalent_driver_index_build_deferred",
+            "equivalent_driver_index_build_called",
+            "equivalent_driver_index_build_ms",
+            "equivalent_driver_index_candidate_key_count",
+            "equivalent_driver_index_skip_reason"
+        )) {
+            if (indexSummary.containsKey(key)) {
+                target.put(key, indexSummary.get(key));
+            }
+        }
+    }
+
+    private static final class EquivalentDriverIndexLazyCache {
+        private static final String POLICY =
+            "lazy_on_first_structurally_eligible_lut_source_v1";
+
+        private final Design design;
+        private final boolean enabled;
+        private final PlannerDiagnostics diagnostics;
+        private EquivalentDriverIndex index;
+        private boolean buildCalled = false;
+        private long buildNanos = 0L;
+        private int candidateKeyCount = 0;
+        private String skipReason;
+
+        private EquivalentDriverIndexLazyCache(
+            Design design,
+            boolean enabled,
+            PlannerDiagnostics diagnostics
+        ) {
+            this.design = design;
+            this.enabled = enabled;
+            this.diagnostics = diagnostics;
+            this.skipReason = enabled
+                ? "no_equivalent_driver_eligible_source_reached_collection"
+                : "equivalent_driver_tactic_disabled";
+            if (diagnostics != null) {
+                diagnostics.recordEquivalentDriverIndexPolicy(POLICY, enabled, skipReason);
+            }
+        }
+
+        private EquivalentDriverIndex get() {
+            if (!enabled) {
+                recordSkipIfNotBuilt("equivalent_driver_tactic_disabled");
+                return null;
+            }
+            if (buildCalled) {
+                return index;
+            }
+            long startedNanos = System.nanoTime();
+            index = EquivalentDriverRewire.buildEquivalentDriverIndex(design);
+            buildNanos = Math.max(0L, System.nanoTime() - startedNanos);
+            candidateKeyCount = index == null ? 0 : index.candidateKeyCount();
+            buildCalled = true;
+            skipReason = "";
+            if (diagnostics != null) {
+                diagnostics.recordEquivalentDriverIndexBuild(buildNanos, candidateKeyCount);
+            }
+            return index;
+        }
+
+        private void recordSkipIfNotBuilt(String reason) {
+            if (buildCalled) {
+                return;
+            }
+            skipReason = reason == null || reason.isEmpty() ? skipReason : reason;
+            if (diagnostics != null) {
+                diagnostics.recordEquivalentDriverIndexSkip(skipReason);
+            }
+        }
     }
 
     private static int equivalentDriverEmissionBudget(
@@ -4564,6 +4685,9 @@ public final class ClusteredReplicationService {
         Map<String, Object> summary = new LinkedHashMap<>();
         putPlacementBucketSummaryFields(summary);
         putBudgetSummaryFields(summary, diagnostics);
+        if (diagnostics != null) {
+            putEquivalentDriverIndexSummaryFields(summary, diagnostics.equivalentDriverIndexSummary());
+        }
         summary.put("short_cone_candidate_search", "ranked_short_cone_replication_v1");
         summary.put("critical_net_evidence_count", diagnostics == null ? 0 : diagnostics.criticalNetEvidenceCount);
         summary.put(
@@ -6902,6 +7026,13 @@ public final class ClusteredReplicationService {
         private long placementAlternativeSearchNanos = 0L;
         private int controlledFfAssessmentCalls = 0;
         private long controlledFfAssessmentNanos = 0L;
+        private String equivalentDriverIndexPolicy =
+            "lazy_on_first_structurally_eligible_lut_source_v1";
+        private boolean equivalentDriverIndexBuildDeferred = false;
+        private boolean equivalentDriverIndexBuildCalled = false;
+        private long equivalentDriverIndexBuildNanos = 0L;
+        private int equivalentDriverIndexCandidateKeyCount = 0;
+        private String equivalentDriverIndexSkipReason = "equivalent_driver_tactic_disabled";
 
         private void setActionParams(ReplicationActionParams actionParams) {
             timingEstimateParams = shortConeTimingParams(actionParams);
@@ -7115,6 +7246,62 @@ public final class ClusteredReplicationService {
         public void recordControlledFfAssessment(long startedNanos) {
             controlledFfAssessmentCalls++;
             controlledFfAssessmentNanos += Math.max(0L, System.nanoTime() - startedNanos);
+        }
+
+        private void recordEquivalentDriverIndexPolicy(
+            String policy,
+            boolean enabled,
+            String skipReason
+        ) {
+            equivalentDriverIndexPolicy =
+                policy == null || policy.isEmpty()
+                    ? "lazy_on_first_structurally_eligible_lut_source_v1"
+                    : policy;
+            equivalentDriverIndexBuildDeferred = enabled;
+            equivalentDriverIndexSkipReason = skipReason == null ? "" : skipReason;
+        }
+
+        private void recordEquivalentDriverIndexBuild(
+            long buildNanos,
+            int candidateKeyCount
+        ) {
+            equivalentDriverIndexBuildCalled = true;
+            equivalentDriverIndexBuildNanos += Math.max(0L, buildNanos);
+            equivalentDriverIndexCandidateKeyCount = Math.max(0, candidateKeyCount);
+            equivalentDriverIndexSkipReason = "";
+        }
+
+        private void recordEquivalentDriverIndexSkip(String skipReason) {
+            if (equivalentDriverIndexBuildCalled) {
+                return;
+            }
+            equivalentDriverIndexSkipReason = skipReason == null ? "" : skipReason;
+        }
+
+        private Map<String, Object> equivalentDriverIndexSummary() {
+            Map<String, Object> summary = new LinkedHashMap<>();
+            summary.put("equivalent_driver_index_policy", equivalentDriverIndexPolicy);
+            summary.put(
+                "equivalent_driver_index_build_deferred",
+                equivalentDriverIndexBuildDeferred
+            );
+            summary.put(
+                "equivalent_driver_index_build_called",
+                equivalentDriverIndexBuildCalled
+            );
+            summary.put(
+                "equivalent_driver_index_build_ms",
+                roundedMetric(nanosToMillis(equivalentDriverIndexBuildNanos))
+            );
+            summary.put(
+                "equivalent_driver_index_candidate_key_count",
+                equivalentDriverIndexCandidateKeyCount
+            );
+            summary.put(
+                "equivalent_driver_index_skip_reason",
+                equivalentDriverIndexBuildCalled ? "" : equivalentDriverIndexSkipReason
+            );
+            return summary;
         }
 
         @Override
@@ -7645,6 +7832,7 @@ public final class ClusteredReplicationService {
             Map<String, Object> summary = new LinkedHashMap<>();
             putPlacementBucketSummaryFields(summary);
             putBudgetSummaryFields(summary, this);
+            putEquivalentDriverIndexSummaryFields(summary, equivalentDriverIndexSummary());
             summary.put("candidate_object_pool_count", candidateObjectPoolCount);
             summary.put("critical_net_evidence_count", criticalNetEvidenceCount);
             summary.put(
@@ -7772,6 +7960,7 @@ public final class ClusteredReplicationService {
             Map<String, Object> summary = new LinkedHashMap<>();
             putPlacementBucketSummaryFields(summary);
             putBudgetSummaryFields(summary, this);
+            putEquivalentDriverIndexSummaryFields(summary, equivalentDriverIndexSummary());
             summary.put("critical_net_evidence_count", criticalNetEvidenceCount);
             summary.put(
                 "critical_net_exploration_scope_count",
@@ -7868,6 +8057,7 @@ public final class ClusteredReplicationService {
             Map<String, Object> counters = new LinkedHashMap<>();
             putPlacementBucketSummaryFields(counters);
             putBudgetSummaryFields(counters, this);
+            putEquivalentDriverIndexSummaryFields(counters, equivalentDriverIndexSummary());
             counters.put("critical_net_evidence_count", criticalNetEvidenceCount);
             counters.put(
                 "critical_net_exploration_scope_count",

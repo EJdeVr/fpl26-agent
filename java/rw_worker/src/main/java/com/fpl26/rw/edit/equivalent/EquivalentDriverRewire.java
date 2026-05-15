@@ -1061,6 +1061,10 @@ public final class EquivalentDriverRewire {
             }
             return candidates;
         }
+
+        public int candidateKeyCount() {
+            return candidatesByStructuralKey.size();
+        }
     }
 
     public static final class EquivalentDriverPlanData {
