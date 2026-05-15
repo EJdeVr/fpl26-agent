@@ -177,6 +177,26 @@ class DetourLocalMoveContractTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "changed logical objects"):
             validate_movement_proof_schema(bad)
 
+    def test_movement_proof_rejects_false_logical_immutability_flags(self) -> None:
+        for field in (
+            "same_logical_cells",
+            "same_logical_nets",
+            "same_logical_connectivity",
+        ):
+            with self.subTest(field=field):
+                proof = _proof().to_dict()
+                proof["logical_immutability_proof"] = {
+                    **proof["logical_immutability_proof"],
+                    field: False,
+                }
+                proof["proof_digest"] = movement_proof_digest(proof)
+
+                with self.assertRaisesRegex(
+                    ValueError,
+                    f"logical immutability field {field} must be true",
+                ):
+                    validate_movement_proof_schema(proof)
+
 
 def _guided_params() -> dict:
     return {

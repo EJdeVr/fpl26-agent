@@ -621,8 +621,18 @@ def validate_movement_proof_schema(proof: DetourMoveProof | Mapping[str, Any]) -
     if isinstance(changed, Mapping):
         if changed.get("logical_cells") or changed.get("logical_nets"):
             raise ValueError("Movement proof cannot claim changed logical objects")
-    if isinstance(logical, Mapping) and logical.get("status") not in {"claimed", "proven"}:
-        raise ValueError("Movement proof logical immutability status is invalid")
+    if isinstance(logical, Mapping):
+        if logical.get("status") not in {"claimed", "proven"}:
+            raise ValueError("Movement proof logical immutability status is invalid")
+        for field in (
+            "same_logical_cells",
+            "same_logical_nets",
+            "same_logical_connectivity",
+        ):
+            if logical.get(field) is not True:
+                raise ValueError(
+                    f"Movement proof logical immutability field {field} must be true"
+                )
     schema = read_json(repo_root() / "schemas" / "movement_proof.schema.json")
     Draft202012Validator(schema).validate(payload)
 

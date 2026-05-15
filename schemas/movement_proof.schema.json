@@ -111,9 +111,9 @@
       ],
       "properties": {
         "status": { "enum": ["claimed", "proven"] },
-        "same_logical_cells": { "type": "boolean" },
-        "same_logical_nets": { "type": "boolean" },
-        "same_logical_connectivity": { "type": "boolean" },
+        "same_logical_cells": { "const": true },
+        "same_logical_nets": { "const": true },
+        "same_logical_connectivity": { "const": true },
         "changed_logical_cells": {
           "type": "array",
           "maxItems": 0

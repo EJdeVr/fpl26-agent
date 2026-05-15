@@ -22,6 +22,7 @@ from fpl26_agent.recipes.base import (
 from fpl26_agent.recipes.detour_local_move import (
     DetourMovePlan,
     DetourMoveProof,
+    movement_proof_digest,
     normalize_detour_move_params,
 )
 from fpl26_agent.types import (
@@ -121,6 +122,26 @@ class HistoryArtifactTests(unittest.TestCase):
         self.assertEqual(path.parent, self.root / "runs" / "bench" / "run-001")
         self.assertEqual(data["proof_kind"], "detour_physical_move_v1")
         self.assertEqual(data["action_id"], "move.detour_guided")
+
+    def test_candidate_store_rejects_contradictory_movement_proof_before_write(self) -> None:
+        store = CandidateStore(self.root, benchmark_id="bench", run_id="run-001")
+        proof = _movement_proof().to_dict()
+        proof["logical_immutability_proof"] = {
+            **proof["logical_immutability_proof"],
+            "same_logical_connectivity": False,
+        }
+        proof["proof_digest"] = movement_proof_digest(proof)
+
+        with self.assertRaisesRegex(
+            ValueError,
+            "same_logical_connectivity must be true",
+        ):
+            store.write_movement_proof(proof)
+
+        self.assertEqual(
+            [],
+            list((self.root / "runs" / "bench" / "run-001").glob("*.movement_proof.json")),
+        )
 
     def test_regression_log_appends_compact_jsonl_records(self) -> None:
         log = RegressionLog(self.root, benchmark_id="bench", run_id="run-001")
