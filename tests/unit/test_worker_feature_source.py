@@ -2308,6 +2308,62 @@ class WorkerFeatureSourceTests(unittest.TestCase):
             '"short_cone_boundary_evidence_calls"',
         ):
             self.assertIn(field, short_summary_source)
+        self.assertIn("putShortConeIndexedPlacementSummaryFields(summary)", short_summary_source)
+
+    def test_short_cone_cone_cell_placement_uses_lut_index(self) -> None:
+        placement_source = java_source("edit", "PlacementSearch.java")
+        planner_source = java_source("edit", "ClusteredReplicationService.java")
+        cone_lookup_source = function_body(
+            placement_source,
+            "private static List<PlacementTarget> conePlacementTargetsNearCentroid",
+        )
+        alternatives_source = function_body(
+            placement_source,
+            "public static List<List<PlacementTarget>> findConePlacementTargetAlternativesNearSinkCluster",
+        )
+        stats_source = class_body(
+            placement_source,
+            "public static final class ShortConeIndexedPlacementStats",
+        )
+
+        self.assertIn("beginShortConeIndexedPlacementStats", placement_source)
+        self.assertIn("endShortConeIndexedPlacementStats", placement_source)
+        self.assertIn("currentShortConeIndexedPlacementSummary", placement_source)
+        self.assertIn("beginShortConeIndexedPlacementStats", planner_source)
+        self.assertIn("endShortConeIndexedPlacementStats", planner_source)
+        self.assertIn("currentShortConeIndexedPlacementSummary", planner_source)
+        self.assertIn("LutPlacementTargetIndex.forSourceRegion(", cone_lookup_source)
+        self.assertIn('"short_cone_replication_v1"', cone_lookup_source)
+        self.assertIn("placementIndex.nearestTargets", cone_lookup_source)
+        self.assertIn(
+            "withBelLocalPlacementQuality(design, coneCell, target, onlyUseEmptySites)",
+            cone_lookup_source,
+        )
+        self.assertIn("recordFallbackSearchUsed", cone_lookup_source)
+        self.assertLess(
+            cone_lookup_source.index("LutPlacementTargetIndex.forSourceRegion("),
+            cone_lookup_source.index("placementIndex.nearestTargets"),
+        )
+        self.assertLess(
+            cone_lookup_source.index("placementIndex.nearestTargets"),
+            cone_lookup_source.index("findEmptyLutCompatiblePlacementTarget"),
+        )
+        self.assertLess(
+            cone_lookup_source.index("else if (centroid != null && centroid.hasValue())"),
+            cone_lookup_source.index("findCompatibleLutPlacementTargetsNearCentroid("),
+        )
+        self.assertIn("recordSearch(", alternatives_source)
+        self.assertIn("currentPlacementTargetsRejectedCount()", alternatives_source)
+        for needle in (
+            '"short_cone_indexed_placement_enabled"',
+            '"short_cone_cone_cell_placement_index_hits"',
+            '"short_cone_cone_cell_placement_index_misses"',
+            '"short_cone_cone_cell_placement_search_ms"',
+            '"short_cone_cone_cell_placement_targets_rejected"',
+            '"short_cone_cone_cell_fallback_search_used"',
+        ):
+            self.assertIn(needle, placement_source)
+        self.assertIn("placementIndex.placementIndexCacheHit()", stats_source)
 
     def test_lut_replication_uses_shared_partitioning_and_cluster_placement(self) -> None:
         planner_source = java_source("edit", "ClusteredReplicationService.java")
@@ -2879,7 +2935,11 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("ffForSource", cache_source)
         self.assertIn("lutForSource", cache_source)
         self.assertIn("recordHit(\"ff_driver_fanout_replication_v1\")", cache_source)
-        self.assertIn("recordHit(\"lut_cell_replication_v1\")", cache_source)
+        self.assertIn("String normalizedTactic", cache_source)
+        self.assertIn("recordHit(normalizedTactic)", cache_source)
+        self.assertIn("recordMiss(normalizedTactic)", cache_source)
+        self.assertIn("lutForSourceRegion", cache_source)
+        self.assertIn('"|target_region="', cache_source)
         self.assertIn("sameSiteName(indexedTarget.site, excludedSiteName)", ff_index_source)
         self.assertIn("sameSiteName(indexedTarget.site, excludedSiteName)", lut_index_source)
         self.assertIn("placementIndexCacheHit()", ff_index_source)

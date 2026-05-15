@@ -219,6 +219,8 @@ public final class ClusteredReplicationService {
             PlacementSearch.beginPlacementBucketCollection();
         PlacementSearch.PlacementTargetIndexCache placementIndexCache =
             PlacementSearch.beginPlacementTargetIndexCache();
+        PlacementSearch.ShortConeIndexedPlacementStats shortConeIndexedPlacementStats =
+            PlacementSearch.beginShortConeIndexedPlacementStats();
         try {
             try {
                 String plan = planClusteredReplicationCandidate(
@@ -276,6 +278,7 @@ public final class ClusteredReplicationService {
                     + jsonValue(plannerDiagnostics.rejectedCandidateSummaries, false)
             );
         } finally {
+            PlacementSearch.endShortConeIndexedPlacementStats(shortConeIndexedPlacementStats);
             PlacementSearch.endPlacementTargetIndexCache(placementIndexCache);
             PlacementSearch.endPlacementBucketCollection(placementBucketCollector);
         }
@@ -4635,6 +4638,7 @@ public final class ClusteredReplicationService {
                 ? 0.0
                 : roundedMetric(PlannerDiagnostics.nanosToMillis(diagnostics.shortConePlacementSearchNanos))
         );
+        putShortConeIndexedPlacementSummaryFields(summary);
         summary.put("short_cone_boundary_evidence_calls", diagnostics == null ? 0 : diagnostics.shortConeBoundaryEvidenceCalls);
         summary.put(
             "short_cone_boundary_evidence_ms",
@@ -4704,6 +4708,41 @@ public final class ClusteredReplicationService {
             summary.put(key, placementSummary.getOrDefault(key, key.endsWith("_counts") ? Map.of() : 0));
         }
         putPlacementIndexCacheSummaryFields(summary);
+    }
+
+    private static void putShortConeIndexedPlacementSummaryFields(
+        Map<String, Object> summary
+    ) {
+        if (summary == null) {
+            return;
+        }
+        Map<String, Object> indexedSummary =
+            PlacementSearch.currentShortConeIndexedPlacementSummary();
+        summary.put("short_cone_indexed_placement_summary", indexedSummary);
+        summary.put(
+            "short_cone_indexed_placement_enabled",
+            indexedSummary.getOrDefault("short_cone_indexed_placement_enabled", true)
+        );
+        summary.put(
+            "short_cone_cone_cell_placement_index_hits",
+            indexedSummary.getOrDefault("short_cone_cone_cell_placement_index_hits", 0)
+        );
+        summary.put(
+            "short_cone_cone_cell_placement_index_misses",
+            indexedSummary.getOrDefault("short_cone_cone_cell_placement_index_misses", 0)
+        );
+        summary.put(
+            "short_cone_cone_cell_placement_search_ms",
+            indexedSummary.getOrDefault("short_cone_cone_cell_placement_search_ms", 0.0)
+        );
+        summary.put(
+            "short_cone_cone_cell_placement_targets_rejected",
+            indexedSummary.getOrDefault("short_cone_cone_cell_placement_targets_rejected", 0)
+        );
+        summary.put(
+            "short_cone_cone_cell_fallback_search_used",
+            indexedSummary.getOrDefault("short_cone_cone_cell_fallback_search_used", false)
+        );
     }
 
     private static void putPlacementIndexCacheSummaryFields(Map<String, Object> summary) {
