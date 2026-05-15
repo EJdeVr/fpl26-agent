@@ -2,6 +2,7 @@ package com.fpl26.rw.edit.ff;
 
 import com.fpl26.rw.edit.BoundaryEvidence.BoundaryNetCost;
 import com.fpl26.rw.edit.BoundaryEvidence.BoundaryNetEvidence;
+import com.fpl26.rw.edit.BoundaryProof;
 import com.fpl26.rw.edit.ReplicationModels.PinNetEvidence;
 import com.fpl26.rw.edit.ReplicationModels.PlacementTarget;
 import com.fpl26.rw.edit.ReplicationModels.RecoveredSinkSet;
@@ -134,6 +135,13 @@ public final class FfBoundaryPlanner {
         Net dataNet = boundaryNetForFfPin(design, sourceCell, "D");
         Map<String, Object> dataSourceEvidence =
             dataSourceTopologyEvidence(design, sourceCell, dataNet, dataEvidence);
+        List<Map<String, Object>> boundaryProofs = controlledFfBoundaryProofs(
+            sourceCell,
+            target,
+            pinEvidenceByPin,
+            dataSourceEvidence
+        );
+        Map<String, Object> boundaryProofSummary = BoundaryProof.aggregate(boundaryProofs);
         BoundaryNetCost dataCost = dataEvidence.cost();
         BoundaryNetCost controlCost = controlBoundaryNetCost(pinEvidenceByPin);
         components.put("data_boundary_route_cost", roundedScore(dataCost.cost));
@@ -152,7 +160,36 @@ public final class FfBoundaryPlanner {
         components.put("data_source_topology_evidence", dataSourceEvidence);
         components.put(
             "boundary_pin_evidence",
-            controlledFfBoundaryEvidence(pinEvidenceByPin, dataSourceEvidence)
+            controlledFfBoundaryEvidence(sourceCell, target, pinEvidenceByPin, dataSourceEvidence)
+        );
+        components.put("boundary_proofs", boundaryProofs);
+        components.put("boundary_proof", boundaryProofs.isEmpty() ? Map.of() : boundaryProofs.get(0));
+        components.put("boundary_proof_summary", boundaryProofSummary);
+        components.put(
+            "boundary_proof_status",
+            boundaryProofSummary.getOrDefault("boundary_proof_status", "missing")
+        );
+        components.put("boundary_repairability", boundaryProofs.isEmpty()
+            ? "missing"
+            : boundaryProofs.get(0).getOrDefault("repairability_status", ""));
+        components.put("boundary_route_class", boundaryProofs.isEmpty()
+            ? "ambiguous"
+            : boundaryProofs.get(0).getOrDefault("route_class", "ambiguous"));
+        components.put("boundary_rejection_reason", boundaryProofs.isEmpty()
+            ? "boundary_net_unresolved_or_ambiguous"
+            : boundaryProofs.get(0).getOrDefault("boundary_rejection_reason", ""));
+        components.put("boundary_site_local_reproducible", boundaryProofs.isEmpty()
+            ? false
+            : boundaryProofs.get(0).getOrDefault("site_local_reproducible", false));
+        components.put("boundary_required_site_wires", boundaryProofs.isEmpty()
+            ? List.of()
+            : boundaryProofs.get(0).getOrDefault("required_site_wires", List.of()));
+        components.put("boundary_conflicting_site_wires", boundaryProofs.isEmpty()
+            ? List.of()
+            : boundaryProofs.get(0).getOrDefault("conflicting_site_wires", List.of()));
+        components.put(
+            "boundary_soft_flags",
+            boundaryProofSummary.getOrDefault("boundary_soft_flags", List.of())
         );
         components.put("control_boundary_net_count", controlCost.netCount);
         components.put("target_site", target == null ? null : target.site);
@@ -210,6 +247,8 @@ public final class FfBoundaryPlanner {
     }
 
     public static List<Map<String, Object>> controlledFfBoundaryEvidence(
+        Cell sourceCell,
+        PlacementTarget target,
         Map<String, BoundaryNetEvidence> pinEvidenceByPin,
         Map<String, Object> dataSourceEvidence
     ) {
@@ -223,9 +262,102 @@ public final class FfBoundaryPlanner {
             if ("D".equals(entry.getKey())) {
                 item.put("data_source_topology_evidence", dataSourceEvidence);
             }
+            item.put(
+                "boundary_proof",
+                boundaryProofForPin(
+                    sourceCell,
+                    target,
+                    entry.getKey(),
+                    pinEvidence,
+                    dataSourceEvidence
+                )
+            );
             evidence.add(item);
         }
         return evidence;
+    }
+
+    public static List<Map<String, Object>> controlledFfBoundaryProofs(
+        Cell sourceCell,
+        PlacementTarget target,
+        Map<String, BoundaryNetEvidence> pinEvidenceByPin,
+        Map<String, Object> dataSourceEvidence
+    ) {
+        List<Map<String, Object>> proofs = new ArrayList<>();
+        for (Map.Entry<String, BoundaryNetEvidence> entry : pinEvidenceByPin.entrySet()) {
+            proofs.add(
+                boundaryProofForPin(
+                    sourceCell,
+                    target,
+                    entry.getKey(),
+                    entry.getValue(),
+                    dataSourceEvidence
+                )
+            );
+        }
+        return proofs;
+    }
+
+    private static Map<String, Object> boundaryProofForPin(
+        Cell sourceCell,
+        PlacementTarget target,
+        String pinName,
+        BoundaryNetEvidence pinEvidence,
+        Map<String, Object> dataSourceEvidence
+    ) {
+        boolean localDReproducible = "D".equals(pinName)
+            && "local_lut_source".equals(stringValue(dataSourceEvidence, "classification"))
+            && "compound_ff_clone_required".equals(
+                stringValue(dataSourceEvidence, "planner_decision")
+            )
+            && target != null
+            && !safeString(target.site).isEmpty()
+            && !safeString(target.bel).isEmpty();
+        String reproducibilityStatus = "D".equals(pinName)
+            ? localDReproducible
+                ? "scratch_only_try_then_post_apply_prove"
+                : "not_proven"
+            : "not_needed";
+        List<String> requiredSiteWires = uniqueStrings(List.of(
+            pinEvidence == null ? "" : pinEvidence.sourceLogicalSiteWire,
+            pinEvidence == null ? "" : pinEvidence.sourcePhysicalSiteWire
+        ));
+        boolean ffControlBoundaryReconnectable = ffControlBoundaryReconnectable(
+            pinName,
+            pinEvidence
+        );
+        List<String> softFlags = localDReproducible
+            ? List.of("site_local_d_try_then_prove")
+            : List.of();
+        return BoundaryProof.fromBoundaryNetEvidence(
+            "ff_driver_fanout_replication_v1",
+            sourceCell,
+            pinName,
+            target,
+            pinEvidence,
+            localDReproducible,
+            reproducibilityStatus,
+            requiredSiteWires,
+            softFlags,
+            ffControlBoundaryReconnectable,
+            ffControlBoundaryReconnectable ? "ff_control_boundary_reconnectable" : ""
+        );
+    }
+
+    private static boolean ffControlBoundaryReconnectable(
+        String pinName,
+        BoundaryNetEvidence evidence
+    ) {
+        if (pinName == null || "D".equals(pinName) || evidence == null) {
+            return false;
+        }
+        if (!evidence.resolvedNet || evidence.fixedRoute) {
+            return false;
+        }
+        if ("C".equals(pinName)) {
+            return evidence.clockNet || evidence.clockLikeNet;
+        }
+        return true;
     }
 
     public static Map<String, Object> dataSourceTopologyEvidence(
@@ -539,6 +671,14 @@ public final class FfBoundaryPlanner {
 
     private static String safeString(String value) {
         return value == null ? "" : value;
+    }
+
+    private static String stringValue(Map<String, Object> values, String key) {
+        if (values == null) {
+            return "";
+        }
+        Object value = values.get(key);
+        return value instanceof String text ? text : "";
     }
 
     private static double bounded(double value) {

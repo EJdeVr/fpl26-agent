@@ -1,6 +1,7 @@
 package com.fpl26.rw.edit.shortcone;
 
 import com.fpl26.rw.edit.BoundaryEvidence.BoundaryNetEvidence;
+import com.fpl26.rw.edit.BoundaryProof;
 import com.fpl26.rw.edit.ReplicationModels.LogicalPin;
 import com.fpl26.rw.edit.ReplicationModels.PinNetEvidence;
 import com.fpl26.rw.edit.ReplicationModels.PlacementTarget;
@@ -55,6 +56,7 @@ public final class ShortConeBoundaryPlanner {
         Map<String, Object> result = new LinkedHashMap<>();
         List<String> boundaryPins = new ArrayList<>();
         List<Map<String, Object>> boundaryEvidence = new ArrayList<>();
+        List<Map<String, Object>> boundaryProofs = new ArrayList<>();
         int unresolvedCount = 0;
         int fixedCount = 0;
         int controlLikeCount = 0;
@@ -74,6 +76,10 @@ public final class ShortConeBoundaryPlanner {
                     targetBySourceCell
                 );
                 boundaryEvidence.add(evidence);
+                Object proof = evidence.get("boundary_proof");
+                if (proof instanceof Map<?, ?> proofMap) {
+                    boundaryProofs.add(normalizeMap(proofMap));
+                }
                 String boundaryClass = safeString((String) evidence.get("boundary_input_class"));
                 if (Boolean.TRUE.equals(evidence.get("unresolved"))) {
                     unresolvedCount++;
@@ -113,6 +119,12 @@ public final class ShortConeBoundaryPlanner {
         );
         result.put("short_cone_boundary_inputs", boundaryPins);
         result.put("boundary_input_net_evidence", boundaryEvidence);
+        result.put("boundary_proofs", boundaryProofs);
+        result.put("boundary_proof_summary", BoundaryProof.aggregate(boundaryProofs));
+        result.put(
+            "boundary_proof_status",
+            BoundaryProof.aggregateStatus(boundaryProofs)
+        );
         result.put("short_cone_boundary_input_count", boundaryPins.size());
         result.put("unresolved_boundary_input_count", unresolvedCount);
         result.put("fixed_boundary_input_count", fixedCount);
@@ -161,6 +173,17 @@ public final class ShortConeBoundaryPlanner {
             1.0,
             pinEvidence,
             net
+        );
+        Map<String, Object> boundaryProof = BoundaryProof.fromBoundaryNetEvidence(
+            "short_cone_replication_v1",
+            sourceCell,
+            pinName,
+            target,
+            raw,
+            false,
+            "not_proven",
+            List.of(raw.sourceLogicalSiteWire, raw.sourcePhysicalSiteWire),
+            List.of()
         );
         Cell physicalDriver = net == null ? null : physicalDriverCellForNet(design, net);
         List<Cell> logicalDrivers = logicalDriverCellsForNet(design, net, sourceCell, raw);
@@ -223,6 +246,32 @@ public final class ShortConeBoundaryPlanner {
         result.put("target_site", raw.targetSite);
         result.put("target_bel", raw.targetBel);
         result.put("unresolved", !raw.resolvedNet);
+        result.put("boundary_proof", boundaryProof);
+        result.put(
+            "boundary_repairability",
+            boundaryProof.getOrDefault("repairability_status", "")
+        );
+        result.put("boundary_route_class", boundaryProof.getOrDefault("route_class", ""));
+        result.put(
+            "boundary_rejection_reason",
+            boundaryProof.getOrDefault("boundary_rejection_reason", "")
+        );
+        result.put(
+            "boundary_site_local_reproducible",
+            boundaryProof.getOrDefault("site_local_reproducible", false)
+        );
+        result.put(
+            "boundary_required_site_wires",
+            boundaryProof.getOrDefault("required_site_wires", List.of())
+        );
+        result.put(
+            "boundary_conflicting_site_wires",
+            boundaryProof.getOrDefault("conflicting_site_wires", List.of())
+        );
+        result.put(
+            "boundary_soft_flags",
+            boundaryProof.getOrDefault("soft_flags", List.of())
+        );
         result.put("timing_model_cost_hook", timingModelCostHook(raw));
         result.put("raw_boundary_evidence", raw.toMap());
         return result;
@@ -330,6 +379,17 @@ public final class ShortConeBoundaryPlanner {
             }
         }
         return sample;
+    }
+
+    private static Map<String, Object> normalizeMap(Map<?, ?> values) {
+        Map<String, Object> normalized = new LinkedHashMap<>();
+        if (values == null) {
+            return normalized;
+        }
+        for (Map.Entry<?, ?> entry : values.entrySet()) {
+            normalized.put(String.valueOf(entry.getKey()), entry.getValue());
+        }
+        return normalized;
     }
 
     private static String safeString(String value) {

@@ -4466,6 +4466,106 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertEqual(sink_cluster_score([(1, 1)]), 0.0)
         self.assertEqual(sink_cluster_score([(1, 1), (1, 1), (1, 1)]), 0.0)
 
+    def test_clustered_replication_uses_structured_boundary_proof(self) -> None:
+        proof_source = java_source("edit", "BoundaryProof.java")
+        ff_boundary_source = java_source("edit", "ff", "FfBoundaryPlanner.java")
+        lut_boundary_source = java_source("edit", "lut", "LutBoundaryPlanner.java")
+        short_boundary_source = java_source("edit", "shortcone", "ShortConeBoundaryPlanner.java")
+        envelope_source = java_source("edit", "ReplicationCandidateEnvelope.java")
+
+        for field in (
+            '"boundary_proof_schema"',
+            '"clustered_replication_boundary_proof_v1"',
+            '"boundary_tactic"',
+            '"boundary_input_pin"',
+            '"source_net"',
+            '"driver_pin"',
+            '"route_class"',
+            '"repairability_status"',
+            '"site_local_reproducibility_status"',
+            '"bel_pin_compatibility_status"',
+            '"required_site_wires"',
+            '"conflicting_site_wires"',
+            '"boundary_rejection_reason"',
+            '"evidence_completeness"',
+            '"functional_reconnect_proven"',
+            '"not_signoff_truth"',
+        ):
+            self.assertIn(field, proof_source)
+
+        for route_class in (
+            '"external"',
+            '"site_local"',
+            '"unrouted"',
+            '"fixed"',
+            '"static"',
+            '"clock_like"',
+            '"reset_like"',
+            '"control_like"',
+            '"ambiguous"',
+        ):
+            self.assertIn(route_class, proof_source)
+
+        self.assertIn("BoundaryProof.fromBoundaryNetEvidence", ff_boundary_source)
+        self.assertIn("controlledFfBoundaryProofs", ff_boundary_source)
+        self.assertIn('"site_local_d_try_then_prove"', ff_boundary_source)
+        self.assertIn('"scratch_only_try_then_post_apply_prove"', ff_boundary_source)
+        self.assertIn("local_lut_source", ff_boundary_source)
+
+        for source in (lut_boundary_source, short_boundary_source):
+            self.assertIn("BoundaryProof.fromBoundaryNetEvidence", source)
+            self.assertIn('"boundary_proof"', source)
+            self.assertIn('"boundary_proofs"', source)
+            self.assertIn('"boundary_proof_summary"', source)
+            self.assertIn('"boundary_repairability"', source)
+            self.assertIn('"boundary_route_class"', source)
+            self.assertIn('"boundary_required_site_wires"', source)
+            self.assertIn('"boundary_conflicting_site_wires"', source)
+
+        for summary_field in (
+            '"boundary_proof_status"',
+            '"boundary_repairability"',
+            '"boundary_route_class"',
+            '"boundary_rejection_reason"',
+            '"boundary_site_local_reproducible"',
+            '"boundary_required_site_wires"',
+            '"boundary_conflicting_site_wires"',
+            '"boundary_soft_flags"',
+            '"boundary_proof_summary"',
+            '"boundary_proofs"',
+        ):
+            self.assertIn(summary_field, envelope_source)
+
+    def test_structured_boundary_proof_preserves_hard_safety_gates(self) -> None:
+        proof_source = java_source("edit", "BoundaryProof.java")
+        ff_boundary_source = java_source("edit", "ff", "FfBoundaryPlanner.java")
+        lut_scoring_source = java_source("edit", "lut", "LutReplicationScoring.java")
+        short_scoring_source = java_source("edit", "shortcone", "ShortConeReplicationScoring.java")
+
+        for hard_reason in (
+            '"boundary_route_fixed"',
+            '"boundary_net_static"',
+            '"boundary_net_clock_like"',
+            '"boundary_net_reset_like"',
+            '"boundary_net_control_like"',
+            '"boundary_net_unresolved_or_ambiguous"',
+        ):
+            self.assertIn(hard_reason, proof_source)
+
+        self.assertIn("safeVivadoRepair", proof_source)
+        self.assertIn("interSiteRouteEvidence", proof_source)
+        self.assertIn('"externally_repairable"', proof_source)
+        self.assertIn('"site_local_reproducible"', proof_source)
+        self.assertIn("controlledFfBoundaryPreconditionError", ff_boundary_source)
+        self.assertIn("fixedRoute", ff_boundary_source)
+        self.assertIn("staticNet || evidence.staticLikeNet", ff_boundary_source)
+        self.assertIn("clockNet && !evidence.clockLikeNet", ff_boundary_source)
+        self.assertIn("boundarySummary.controlLikeInputCount > 0", lut_scoring_source)
+        self.assertIn("boundarySummary.unsafeRepairInputCount > 0", lut_scoring_source)
+        self.assertIn("boundarySummary.fixedInputCount > 0", short_scoring_source)
+        self.assertIn("boundarySummary.hardUnextendableInputCount > 0", short_scoring_source)
+        self.assertIn("boundarySummary.controlLikeInputCount > 0", short_scoring_source)
+
 
 def feature_source() -> str:
     return (

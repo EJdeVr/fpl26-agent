@@ -461,6 +461,46 @@ public final class ReplicationCandidateEnvelope {
             tacticScoreComponents.get("rw_timing_output_after_ps")
         );
         evidence.put(
+            "boundary_proof_status",
+            tacticScoreComponents.getOrDefault("boundary_proof_status", "")
+        );
+        evidence.put(
+            "boundary_repairability",
+            tacticScoreComponents.getOrDefault("boundary_repairability", "")
+        );
+        evidence.put(
+            "boundary_route_class",
+            tacticScoreComponents.getOrDefault("boundary_route_class", "")
+        );
+        evidence.put(
+            "boundary_rejection_reason",
+            tacticScoreComponents.getOrDefault("boundary_rejection_reason", "")
+        );
+        evidence.put(
+            "boundary_site_local_reproducible",
+            tacticScoreComponents.getOrDefault("boundary_site_local_reproducible", false)
+        );
+        evidence.put(
+            "boundary_required_site_wires",
+            tacticScoreComponents.getOrDefault("boundary_required_site_wires", List.of())
+        );
+        evidence.put(
+            "boundary_conflicting_site_wires",
+            tacticScoreComponents.getOrDefault("boundary_conflicting_site_wires", List.of())
+        );
+        evidence.put(
+            "boundary_soft_flags",
+            tacticScoreComponents.getOrDefault("boundary_soft_flags", List.of())
+        );
+        evidence.put(
+            "boundary_proof_summary",
+            tacticScoreComponents.getOrDefault("boundary_proof_summary", Map.of())
+        );
+        evidence.put(
+            "boundary_proofs",
+            tacticScoreComponents.getOrDefault("boundary_proofs", List.of())
+        );
+        evidence.put(
             "equivalent_driver_post_rewire_sandbox_enabled",
             tacticScoreComponents.getOrDefault(
                 "equivalent_driver_post_rewire_sandbox_enabled",

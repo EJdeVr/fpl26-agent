@@ -2,6 +2,7 @@ package com.fpl26.rw.edit.lut;
 
 import com.fpl26.rw.edit.PlacementSearch.SiteCentroid;
 import com.fpl26.rw.edit.PlacementSearch.SitePoint;
+import com.fpl26.rw.edit.BoundaryProof;
 import com.fpl26.rw.edit.LoadReliefPathImpact;
 import com.fpl26.rw.edit.ReplicationModels;
 import com.fpl26.rw.edit.ReplicationModels.PlacementTarget;
@@ -100,6 +101,8 @@ public final class LutReplicationScoring {
             span
         );
         BoundarySummary boundarySummary = boundarySummary(boundaryEvidenceByReplica);
+        List<Map<String, Object>> boundaryProofs = boundaryProofs(boundaryEvidenceByReplica);
+        Map<String, Object> boundaryProofSummary = BoundaryProof.aggregate(boundaryProofs);
         double boundaryCost = bounded(
             boundarySummary.totalRouteCost
                 / Math.max(1.0, boundarySummary.boundaryInputEvidenceCount)
@@ -186,6 +189,31 @@ public final class LutReplicationScoring {
         components.put("boundary_site_local_or_unrouted_input_count",
             boundarySummary.siteLocalOrUnroutedInputCount);
         components.put("boundary_unsafe_repair_input_count", boundarySummary.unsafeRepairInputCount);
+        components.put("boundary_proofs", boundaryProofs);
+        components.put("boundary_proof_summary", boundaryProofSummary);
+        components.put(
+            "boundary_proof_status",
+            boundaryProofSummary.getOrDefault("boundary_proof_status", "missing")
+        );
+        components.put("boundary_repairability", firstProofField(boundaryProofs, "repairability_status"));
+        components.put("boundary_route_class", firstProofField(boundaryProofs, "route_class"));
+        components.put("boundary_rejection_reason", firstProofField(boundaryProofs, "boundary_rejection_reason"));
+        components.put(
+            "boundary_site_local_reproducible",
+            firstProofField(boundaryProofs, "site_local_reproducible")
+        );
+        components.put(
+            "boundary_required_site_wires",
+            firstProofField(boundaryProofs, "required_site_wires")
+        );
+        components.put(
+            "boundary_conflicting_site_wires",
+            firstProofField(boundaryProofs, "conflicting_site_wires")
+        );
+        components.put(
+            "boundary_soft_flags",
+            boundaryProofSummary.getOrDefault("boundary_soft_flags", List.of())
+        );
         components.put("critical_sink_pin", partition.criticalSinkPin);
         components.put(
             "replica_sink_clock_region",
@@ -346,6 +374,7 @@ public final class LutReplicationScoring {
             partition,
             targets,
             boundarySummary,
+            boundaryProofSummary,
             controlRisk,
             pathImpactAdmission
         );
@@ -689,6 +718,7 @@ public final class LutReplicationScoring {
         SinkPartitionPlan partition,
         List<PlacementTarget> targets,
         BoundarySummary boundarySummary,
+        Map<String, Object> boundaryProofSummary,
         double controlRisk,
         boolean pathImpactProof
     ) {
@@ -706,6 +736,9 @@ public final class LutReplicationScoring {
         }
         if (boundarySummary.unsafeRepairInputCount > 0) {
             return "lut_input_boundary_unsafe_for_repair";
+        }
+        if (intValue(boundaryProofSummary.get("boundary_rejected_count")) > 0) {
+            return "lut_input_boundary_unresolved";
         }
         if (controlRisk > MAX_CONTROL_LIKE_INPUT_RISK) {
             return "control_like_input_risk_too_high";
@@ -1014,6 +1047,64 @@ public final class LutReplicationScoring {
             }
         }
         return summary;
+    }
+
+    private static List<Map<String, Object>> boundaryProofs(
+        List<Map<String, Object>> boundaryEvidenceByReplica
+    ) {
+        List<Map<String, Object>> proofs = new ArrayList<>();
+        if (boundaryEvidenceByReplica == null) {
+            return proofs;
+        }
+        for (Map<String, Object> replicaEvidence : boundaryEvidenceByReplica) {
+            Object proofList = replicaEvidence.get("boundary_proofs");
+            if (proofList instanceof List<?> entries) {
+                for (Object entry : entries) {
+                    if (entry instanceof Map<?, ?> map) {
+                        proofs.add(normalizeMap(map));
+                    }
+                }
+                continue;
+            }
+            Object boundaryEvidence = replicaEvidence.get("boundary_input_net_evidence");
+            if (!(boundaryEvidence instanceof List<?> entries)) {
+                continue;
+            }
+            for (Object entry : entries) {
+                if (!(entry instanceof Map<?, ?> map)) {
+                    continue;
+                }
+                Object proof = map.get("boundary_proof");
+                if (proof instanceof Map<?, ?> proofMap) {
+                    proofs.add(normalizeMap(proofMap));
+                }
+            }
+        }
+        return proofs;
+    }
+
+    private static Object firstProofField(List<Map<String, Object>> proofs, String fieldName) {
+        if (proofs == null || proofs.isEmpty()) {
+            if (fieldName.endsWith("_wires")) {
+                return List.of();
+            }
+            if ("site_local_reproducible".equals(fieldName)) {
+                return false;
+            }
+            return "";
+        }
+        return proofs.get(0).getOrDefault(fieldName, "");
+    }
+
+    private static Map<String, Object> normalizeMap(Map<?, ?> values) {
+        Map<String, Object> normalized = new LinkedHashMap<>();
+        if (values == null) {
+            return normalized;
+        }
+        for (Map.Entry<?, ?> entry : values.entrySet()) {
+            normalized.put(String.valueOf(entry.getKey()), entry.getValue());
+        }
+        return normalized;
     }
 
     private static Map<String, Object> timingThresholds(

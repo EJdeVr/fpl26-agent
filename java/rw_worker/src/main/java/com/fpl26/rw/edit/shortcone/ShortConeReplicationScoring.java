@@ -2,6 +2,7 @@ package com.fpl26.rw.edit.shortcone;
 
 import com.fpl26.rw.edit.PlacementSearch.SiteCentroid;
 import com.fpl26.rw.edit.PlacementSearch.SitePoint;
+import com.fpl26.rw.edit.BoundaryProof;
 import com.fpl26.rw.edit.LoadReliefPathImpact;
 import com.fpl26.rw.edit.ReplicationModels;
 import com.fpl26.rw.edit.ReplicationModels.PlacementTarget;
@@ -106,6 +107,8 @@ public final class ShortConeReplicationScoring {
             span
         );
         BoundarySummary boundarySummary = boundarySummary(boundaryPlan);
+        List<Map<String, Object>> boundaryProofs = boundaryProofs(boundaryPlan);
+        Map<String, Object> boundaryProofSummary = BoundaryProof.aggregate(boundaryProofs);
         int maxConeCells = actionParams == null ? Math.max(1, coneCellCount) : Math.max(1, actionParams.maxConeCells);
         int maxConeDepth = actionParams == null || cone == null
             ? Math.max(1, cone == null ? 1 : cone.depth)
@@ -260,6 +263,31 @@ public final class ShortConeReplicationScoring {
         components.put("boundary_unsafe_repair_input_count", boundarySummary.unsafeRepairInputCount);
         components.put("boundary_hard_unextendable_input_count", boundarySummary.hardUnextendableInputCount);
         components.put("boundary_broad_control_input_count", boundarySummary.broadControlInputCount);
+        components.put("boundary_proofs", boundaryProofs);
+        components.put("boundary_proof_summary", boundaryProofSummary);
+        components.put(
+            "boundary_proof_status",
+            boundaryProofSummary.getOrDefault("boundary_proof_status", "missing")
+        );
+        components.put("boundary_repairability", firstProofField(boundaryProofs, "repairability_status"));
+        components.put("boundary_route_class", firstProofField(boundaryProofs, "route_class"));
+        components.put("boundary_rejection_reason", firstProofField(boundaryProofs, "boundary_rejection_reason"));
+        components.put(
+            "boundary_site_local_reproducible",
+            firstProofField(boundaryProofs, "site_local_reproducible")
+        );
+        components.put(
+            "boundary_required_site_wires",
+            firstProofField(boundaryProofs, "required_site_wires")
+        );
+        components.put(
+            "boundary_conflicting_site_wires",
+            firstProofField(boundaryProofs, "conflicting_site_wires")
+        );
+        components.put(
+            "boundary_soft_flags",
+            boundaryProofSummary.getOrDefault("boundary_soft_flags", List.of())
+        );
         components.put("source_control_risk", roundedScore(sourceControlRisk));
         components.put("short_cone_clone_count_no_marginal_benefit", cloneCountHasNoMarginalBenefit);
         components.put("short_cone_path_impact_proof", pathImpactProof);
@@ -843,6 +871,61 @@ public final class ShortConeReplicationScoring {
             }
         }
         return summary;
+    }
+
+    private static List<Map<String, Object>> boundaryProofs(ShortConeBoundaryPlan boundaryPlan) {
+        List<Map<String, Object>> proofs = new ArrayList<>();
+        if (boundaryPlan == null) {
+            return proofs;
+        }
+        Map<String, Object> planMap = boundaryPlan.toMap();
+        Object proofList = planMap.get("boundary_proofs");
+        if (proofList instanceof List<?> entries) {
+            for (Object entry : entries) {
+                if (entry instanceof Map<?, ?> map) {
+                    proofs.add(normalizeMap(map));
+                }
+            }
+            return proofs;
+        }
+        Object boundaryEvidence = planMap.get("boundary_input_net_evidence");
+        if (!(boundaryEvidence instanceof List<?> entries)) {
+            return proofs;
+        }
+        for (Object entry : entries) {
+            if (!(entry instanceof Map<?, ?> map)) {
+                continue;
+            }
+            Object proof = map.get("boundary_proof");
+            if (proof instanceof Map<?, ?> proofMap) {
+                proofs.add(normalizeMap(proofMap));
+            }
+        }
+        return proofs;
+    }
+
+    private static Object firstProofField(List<Map<String, Object>> proofs, String fieldName) {
+        if (proofs == null || proofs.isEmpty()) {
+            if (fieldName.endsWith("_wires")) {
+                return List.of();
+            }
+            if ("site_local_reproducible".equals(fieldName)) {
+                return false;
+            }
+            return "";
+        }
+        return proofs.get(0).getOrDefault(fieldName, "");
+    }
+
+    private static Map<String, Object> normalizeMap(Map<?, ?> values) {
+        Map<String, Object> normalized = new LinkedHashMap<>();
+        if (values == null) {
+            return normalized;
+        }
+        for (Map.Entry<?, ?> entry : values.entrySet()) {
+            normalized.put(String.valueOf(entry.getKey()), entry.getValue());
+        }
+        return normalized;
     }
 
     private static void addPreTimingGeometryEvidence(
