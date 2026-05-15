@@ -4688,7 +4688,10 @@ public final class ClusteredReplicationService {
         }
         Map<String, Object> placementSummary = PlacementSearch.currentPlacementBucketSummary();
         summary.put("placement_bucket_summary", placementSummary);
-        summary.put("placement_bucket_collection_mode", "streaming_counts_capped_samples");
+        summary.put(
+            "placement_bucket_collection_mode",
+            "lightweight_rejected_bucket_counts_full_legal_evidence_capped_samples"
+        );
         summary.put("placement_failure_bucket_sample_limit", 24);
         for (String key : List.of(
             "placement_failure_bucket_counts",

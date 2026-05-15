@@ -2457,7 +2457,7 @@ class WorkerFeatureSourceTests(unittest.TestCase):
             "compatiblePlacementsForPhysicalFamily(design, sourceCell)",
             "placements.get(candidateSite.getSiteTypeEnum())",
             "siteClockRegion(candidateSite)",
-            "placementTargetHasLegalBelSiteWireProof",
+            "legalPlacementTargetWithEvidenceOrRecordFailure",
             "seenPlacementKeys.add(target.placementKey())",
             "targetCount()",
             "regionCount()",
@@ -2691,7 +2691,7 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         ):
             self.assertIn(field, planner_source + envelope_source + placement_source)
 
-        self.assertIn("targetHasLegalPlacementBucket(target)", placement_source)
+        self.assertIn("targetHasLegalPlacementBucket(enriched)", placement_source)
         self.assertIn("PlacementTargetEvidence.OCCUPIED_BEL", placement_source + model_source)
         self.assertIn("PlacementTargetEvidence.SITE_WIRE_UNAVAILABLE", placement_source)
         self.assertIn("PlacementTargetEvidence.FF_CONTROL_SET_MISMATCH", placement_source + model_source)
@@ -2783,6 +2783,49 @@ class WorkerFeatureSourceTests(unittest.TestCase):
             ),
             2,
         )
+
+    def test_rejected_placement_buckets_use_lightweight_accounting(self) -> None:
+        placement_source = java_source("edit", "PlacementSearch.java")
+        planner_source = java_source("edit", "ClusteredReplicationService.java")
+        helper_source = placement_source
+        probe_source = function_body(
+            placement_source,
+            "private static PlacementBucketProbe lightweightPlacementBucketProbe",
+        )
+        collector_source = class_body(
+            placement_source,
+            "public static final class PlacementBucketCollector",
+        )
+        lut_index_source = class_body(
+            placement_source,
+            "public static final class LutPlacementTargetIndex",
+        )
+
+        self.assertIn("lightweightPlacementBucketProbe", placement_source)
+        self.assertIn("recordPlacementTargetBucket(probe)", helper_source)
+        self.assertIn("recordLightweight", collector_source)
+        self.assertIn('"lightweight_bucket_sample"', collector_source)
+        self.assertIn("PinAvailabilitySummary", placement_source)
+        self.assertIn("pinCompatibility", placement_source)
+        self.assertIn("requiredSiteWireAvailabilitySummary", probe_source)
+        self.assertIn("ffControlSetCompatibilitySummary", probe_source)
+        helper_region = placement_source[
+            placement_source.index("if (!probe.legalBucket())"):
+            placement_source.index("public static double belLocalPlacementQualityScore")
+        ]
+        self.assertLess(
+            helper_region.index("if (!probe.legalBucket())"),
+            helper_region.index("withBelLocalPlacementQuality(design, sourceCell, target, onlyUseEmptySites)"),
+        )
+        self.assertIn(
+            '"lightweight_rejected_bucket_counts_full_legal_evidence_capped_samples"',
+            planner_source,
+        )
+        self.assertIn(
+            "legalPlacementTargetWithEvidenceOrRecordFailure(",
+            lut_index_source,
+        )
+        self.assertIn("recordPlacementTargetEvidence(target)", lut_index_source)
 
     def test_placement_target_index_cache_is_planning_pass_scoped_and_conservative(self) -> None:
         placement_source = java_source("edit", "PlacementSearch.java")

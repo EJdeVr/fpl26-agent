@@ -344,25 +344,16 @@ public final class PlacementSearch {
                 continue;
             }
             for (String belName : belNames) {
-                PlacementTarget target = withBelLocalPlacementQuality(
+                PlacementTarget target = legalPlacementTargetWithEvidenceOrRecordFailure(
                     design,
                     sourceCell,
                     new PlacementTarget(replicaId, candidateSite.getName(), belName),
-                    onlyUseEmptySites
+                    onlyUseEmptySites,
+                    true
                 );
-                if (
-                    !placementTargetHasLegalBelSiteWireProof(
-                        design,
-                        sourceCell,
-                        target,
-                        onlyUseEmptySites
-                    )
-                        || !targetHasLegalPlacementBucket(target)
-                ) {
-                    recordPlacementTargetEvidence(target);
+                if (target == null) {
                     continue;
                 }
-                recordPlacementTargetEvidence(target);
                 double distance = centroid != null && centroid.hasValue()
                     ? centroid.distanceTo(candidateSite.getInstanceX(), candidateSite.getInstanceY())
                     : 0.0;
@@ -557,6 +548,57 @@ public final class PlacementSearch {
             doubleFromMap(evidence, "bel_local_placement_quality_score", 1.0),
             evidence
         );
+    }
+
+    private static PlacementTarget legalPlacementTargetWithEvidenceOrRecordFailure(
+        Design design,
+        Cell sourceCell,
+        PlacementTarget target,
+        boolean onlyUseEmptySites,
+        boolean recordEvidence
+    ) {
+        return legalPlacementTargetWithEvidenceOrRecordFailure(
+            design,
+            sourceCell,
+            target,
+            onlyUseEmptySites,
+            recordEvidence,
+            recordEvidence
+        );
+    }
+
+    private static PlacementTarget legalPlacementTargetWithEvidenceOrRecordFailure(
+        Design design,
+        Cell sourceCell,
+        PlacementTarget target,
+        boolean onlyUseEmptySites,
+        boolean recordRejectedEvidence,
+        boolean recordLegalEvidence
+    ) {
+        PlacementBucketProbe probe = lightweightPlacementBucketProbe(
+            design,
+            sourceCell,
+            target,
+            onlyUseEmptySites
+        );
+        if (!probe.legalBucket()) {
+            if (recordRejectedEvidence) {
+                recordPlacementTargetBucket(probe);
+            }
+            return null;
+        }
+        PlacementTarget enriched =
+            withBelLocalPlacementQuality(design, sourceCell, target, onlyUseEmptySites);
+        if (!targetHasLegalPlacementBucket(enriched)) {
+            if (recordRejectedEvidence) {
+                recordPlacementTargetEvidence(enriched);
+            }
+            return null;
+        }
+        if (recordLegalEvidence) {
+            recordPlacementTargetEvidence(enriched);
+        }
+        return enriched;
     }
 
     public static double belLocalPlacementQualityScore(PlacementTarget target) {
@@ -1095,6 +1137,132 @@ public final class PlacementSearch {
             return controlStatus;
         }
         return bucket == null ? "" : bucket;
+    }
+
+    private static PlacementBucketProbe lightweightPlacementBucketProbe(
+        Design design,
+        Cell sourceCell,
+        PlacementTarget target,
+        boolean onlyUseEmptySites
+    ) {
+        Site site = design == null || target == null ? null : target.resolveSite(design);
+        BEL bel = design == null || target == null ? null : target.resolveBel(design);
+        SiteInst siteInst = site == null ? null : design.getSiteInstFromSite(site);
+        boolean resolved = design != null && sourceCell != null && site != null && bel != null;
+        boolean freeBel = false;
+        int siteCellCount = 0;
+        if (resolved) {
+            if (siteInst == null) {
+                freeBel = true;
+            } else {
+                try {
+                    siteCellCount = siteInst.getCells().size();
+                } catch (RuntimeException ignored) {
+                    siteCellCount = 1;
+                }
+                Cell occupant = null;
+                try {
+                    occupant = siteInst.getCell(bel);
+                } catch (RuntimeException ignored) {
+                    occupant = sourceCell;
+                }
+                freeBel = occupant == null;
+            }
+        }
+        boolean siteOccupied = siteCellCount > 0;
+        boolean belTypeCompatible = compatibleBelTypeForSource(design, sourceCell, site, bel);
+        PinAvailabilitySummary requiredSiteWires = PinAvailabilitySummary.emptyCompatible(
+            siteOccupied
+                ? "not_checked_before_basic_placement_legality"
+                : "empty_site_no_required_site_wire_proof_needed"
+        );
+        PinAvailabilitySummary ffControlSet =
+            PinAvailabilitySummary.emptyCompatible("not_checked_before_basic_placement_legality");
+        String rejectionReason = "";
+        if (!resolved) {
+            rejectionReason = "placement_target_unresolved";
+        } else if (!belTypeCompatible) {
+            rejectionReason = "target_bel_incompatible_with_source_type";
+        } else if (!freeBel) {
+            rejectionReason = "target_bel_occupied";
+        } else if (onlyUseEmptySites && siteOccupied) {
+            rejectionReason = "occupied_site_rejected_by_empty_site_policy";
+        } else {
+            requiredSiteWires = requiredSiteWireAvailabilitySummary(
+                design,
+                sourceCell,
+                site,
+                bel,
+                siteInst,
+                siteOccupied
+            );
+            if (!requiredSiteWires.compatible) {
+                rejectionReason = "required_site_wire_conflict";
+            } else {
+                ffControlSet = ffControlSetCompatibilitySummary(
+                    design,
+                    sourceCell,
+                    site,
+                    bel,
+                    siteInst
+                );
+                if (!ffControlSet.compatible) {
+                    rejectionReason = "ff_control_set_conflict";
+                }
+            }
+        }
+        String bucket = placementBucket(
+            resolved,
+            belTypeCompatible,
+            freeBel,
+            onlyUseEmptySites && siteOccupied,
+            requiredSiteWires.compatible,
+            ffControlSet.compatible,
+            siteOccupied
+        );
+        String detail = placementBucketDetail(
+            bucket,
+            rejectionReason,
+            requiredSiteWires.status,
+            ffControlSet.status
+        );
+        return new PlacementBucketProbe(
+            target == null ? "" : target.site,
+            target == null ? "" : target.bel,
+            site == null || site.getSiteTypeEnum() == null ? "" : site.getSiteTypeEnum().name(),
+            siteOccupied,
+            resolved && !freeBel,
+            freeBel,
+            belTypeCompatible,
+            requiredSiteWires.requiredSiteWires,
+            requiredSiteWires.conflictingSiteWires,
+            ffControlSet.compatible,
+            true,
+            bucket,
+            detail
+        );
+    }
+
+    private static void recordPlacementTargetBucket(PlacementBucketProbe probe) {
+        PlacementBucketCollector collector = PLACEMENT_BUCKET_COLLECTOR.get();
+        if (collector == null || probe == null) {
+            return;
+        }
+        collector.recordLightweight(
+            probe.bucket,
+            probe.site,
+            probe.bel,
+            probe.siteType,
+            probe.siteOccupied,
+            probe.belOccupied,
+            probe.belFree,
+            probe.belTypeCompatible,
+            probe.requiredSiteWires,
+            probe.conflictingSiteWires,
+            probe.ffControlSetCompatible,
+            probe.clockRegionCompatible,
+            probe.detail
+        );
     }
 
     private static boolean compatibleBelTypeForSource(
@@ -1645,25 +1813,20 @@ public final class PlacementSearch {
                     }
                     List<PlacementTarget> siteTargets = new ArrayList<>();
                     for (String belName : compatibleBels) {
-                        PlacementTarget target = withBelLocalPlacementQuality(
-                            design,
-                            sourceCell,
-                            new PlacementTarget(replicaId, candidateSite.getName(), belName),
-                            onlyUseEmptySites
-                        );
-                        if (reservedPlacements.contains(target.placementKey())) {
+                        PlacementTarget rawTarget =
+                            new PlacementTarget(replicaId, candidateSite.getName(), belName);
+                        if (reservedPlacements.contains(rawTarget.placementKey())) {
                             continue;
                         }
-                        if (
-                            !placementTargetHasLegalBelSiteWireProof(
-                                design,
-                                sourceCell,
-                                target,
-                                onlyUseEmptySites
-                            )
-                                || !targetHasLegalPlacementBucket(target)
-                        ) {
-                            recordPlacementTargetEvidence(target);
+                        PlacementTarget target = legalPlacementTargetWithEvidenceOrRecordFailure(
+                            design,
+                            sourceCell,
+                            rawTarget,
+                            onlyUseEmptySites,
+                            true,
+                            !requireLutOutputSitePinAvailable
+                        );
+                        if (target == null) {
                             continue;
                         }
                         boolean lutOutputChecksSatisfied = !requireLutOutputSitePinAvailable;
@@ -1689,7 +1852,9 @@ public final class PlacementSearch {
                             );
                             continue;
                         }
-                        recordPlacementTargetEvidence(target);
+                        if (requireLutOutputSitePinAvailable) {
+                            recordPlacementTargetEvidence(target);
+                        }
                         siteTargets.add(target);
                     }
                     siteTargets.sort((left, right) -> {
@@ -1946,22 +2111,15 @@ public final class PlacementSearch {
                 continue;
             }
             for (String belName : belNames) {
-                PlacementTarget target = withBelLocalPlacementQuality(
+                PlacementTarget target = legalPlacementTargetWithEvidenceOrRecordFailure(
                     design,
                     sourceCell,
                     new PlacementTarget(replicaId, candidateSite.getName(), belName),
-                    onlyUseEmptySites
+                    onlyUseEmptySites,
+                    true,
+                    false
                 );
-                if (
-                    !placementTargetHasLegalBelSiteWireProof(
-                        design,
-                        sourceCell,
-                        target,
-                        onlyUseEmptySites
-                    )
-                        || !targetHasLegalPlacementBucket(target)
-                ) {
-                    recordPlacementTargetEvidence(target);
+                if (target == null) {
                     continue;
                 }
                 if (!lutBelSupportsSourcePinMappings(design, sourceCell, target)) {
@@ -2072,9 +2230,8 @@ public final class PlacementSearch {
         if (collector == null) {
             return;
         }
-        Map<String, Object> evidence = new LinkedHashMap<>();
-        putPlacementBucketFields(
-            evidence,
+        collector.recordLightweight(
+            PlacementTargetEvidence.CLOCK_REGION_MISMATCH,
             site == null ? "" : site.getName(),
             "",
             site == null || site.getSiteTypeEnum() == null ? "" : site.getSiteTypeEnum().name(),
@@ -2086,20 +2243,11 @@ public final class PlacementSearch {
             List.of(),
             false,
             false,
-            0.0,
-            0.0,
-            "not_checked",
-            "",
-            PlacementTargetEvidence.CLOCK_REGION_MISMATCH,
             "target clock region "
                 + safeString(actualRegion)
                 + " does not match required region "
                 + safeString(expectedRegion)
         );
-        evidence.put("target_clock_region", safeString(actualRegion));
-        evidence.put("required_clock_region", safeString(expectedRegion));
-        evidence.putAll(PlacementTargetEvidence.aggregate(List.of(evidence)));
-        collector.record(evidence);
     }
 
     private static void recordTargetOutsideSearchRadius(
@@ -2111,9 +2259,8 @@ public final class PlacementSearch {
             return;
         }
         Site site = sourceCell == null ? null : sourceCell.getSite();
-        Map<String, Object> evidence = new LinkedHashMap<>();
-        putPlacementBucketFields(
-            evidence,
+        collector.recordLightweight(
+            PlacementTargetEvidence.TARGET_OUTSIDE_SEARCH_RADIUS,
             site == null ? "" : site.getName(),
             "",
             site == null || site.getSiteTypeEnum() == null ? "" : site.getSiteTypeEnum().name(),
@@ -2125,16 +2272,9 @@ public final class PlacementSearch {
             List.of(),
             false,
             true,
-            0.0,
-            0.0,
-            "not_checked",
-            "",
-            PlacementTargetEvidence.TARGET_OUTSIDE_SEARCH_RADIUS,
             "no compatible legal placement target found within radius "
                 + Math.max(0, searchRadius)
         );
-        evidence.putAll(PlacementTargetEvidence.aggregate(List.of(evidence)));
-        collector.record(evidence);
     }
 
     private static PinCost outputPinMappingCost(
@@ -2500,6 +2640,151 @@ public final class PlacementSearch {
             controls,
             "ff_control_set"
         );
+    }
+
+    private static PinAvailabilitySummary requiredSiteWireAvailabilitySummary(
+        Design design,
+        Cell sourceCell,
+        Site site,
+        BEL bel,
+        SiteInst siteInst,
+        boolean siteOccupied
+    ) {
+        List<PinRequirement> requirements = placementPinRequirements(sourceCell, bel);
+        if (requirements.isEmpty()) {
+            return new PinAvailabilitySummary(
+                !siteOccupied,
+                siteOccupied
+                    ? "required_site_wire_proof_unavailable_for_occupied_site"
+                    : "empty_site_no_required_site_wire_proof_needed",
+                List.of(),
+                List.of()
+            );
+        }
+        return aggregatePinAvailabilitySummary(
+            design,
+            sourceCell,
+            site,
+            bel,
+            siteInst,
+            requirements,
+            "required_site_wire"
+        );
+    }
+
+    private static PinAvailabilitySummary ffControlSetCompatibilitySummary(
+        Design design,
+        Cell sourceCell,
+        Site site,
+        BEL bel,
+        SiteInst siteInst
+    ) {
+        if (sourceCell == null || bel == null || !bel.isFF()) {
+            return PinAvailabilitySummary.emptyCompatible("not_applicable");
+        }
+        List<PinRequirement> controls = new ArrayList<>();
+        for (String logicalPin : ffControlLogicalPins(sourceCell.getType())) {
+            List<String> physicalPins = ffTargetPhysicalPinsForLogicalPin(sourceCell, logicalPin, bel);
+            if (physicalPins.isEmpty()) {
+                physicalPins = List.of(logicalPin);
+            }
+            for (String physicalPin : physicalPins) {
+                controls.add(new PinRequirement(
+                    logicalPin,
+                    physicalPin,
+                    false,
+                    true,
+                    false
+                ));
+            }
+        }
+        if (controls.isEmpty()) {
+            return new PinAvailabilitySummary(
+                false,
+                "ff_control_set_proof_unavailable",
+                List.of(),
+                List.of()
+            );
+        }
+        return aggregatePinAvailabilitySummary(
+            design,
+            sourceCell,
+            site,
+            bel,
+            siteInst,
+            controls,
+            "ff_control_set"
+        );
+    }
+
+    private static PinAvailabilitySummary aggregatePinAvailabilitySummary(
+        Design design,
+        Cell sourceCell,
+        Site site,
+        BEL bel,
+        SiteInst siteInst,
+        List<PinRequirement> requirements,
+        String scope
+    ) {
+        boolean compatible = true;
+        List<String> requiredSiteWires = new ArrayList<>();
+        List<String> conflictingSiteWires = new ArrayList<>();
+        for (PinRequirement requirement : dedupPinRequirements(requirements)) {
+            PinCompatibility item = pinCompatibility(
+                design,
+                sourceCell,
+                site,
+                bel,
+                siteInst,
+                requirement
+            );
+            if (!item.siteWire.isEmpty() && !requiredSiteWires.contains(item.siteWire)) {
+                requiredSiteWires.add(item.siteWire);
+            }
+            if (!item.compatible) {
+                compatible = false;
+                if (!item.siteWire.isEmpty() && !conflictingSiteWires.contains(item.siteWire)) {
+                    conflictingSiteWires.add(item.siteWire);
+                }
+            }
+        }
+        return new PinAvailabilitySummary(
+            compatible,
+            compatible ? scope + "_compatible" : scope + "_conflict",
+            requiredSiteWires,
+            conflictingSiteWires
+        );
+    }
+
+    private static PinCompatibility pinCompatibility(
+        Design design,
+        Cell sourceCell,
+        Site site,
+        BEL bel,
+        SiteInst siteInst,
+        PinRequirement requirement
+    ) {
+        if (site == null || bel == null || requirement == null || requirement.physicalPin.isEmpty()) {
+            return new PinCompatibility(false, "");
+        }
+        BELPin belPin = targetBelPin(site, bel, requirement.physicalPin);
+        if (belPin == null) {
+            return new PinCompatibility(requirement.optionalIfMissing, "");
+        }
+        String siteWire = safeString(belPin.getSiteWireName());
+        String connectedSitePin = safeString(belPin.getConnectedSitePinName());
+        String sourceNetName = requirement.outputPin
+            ? ""
+            : logicalPinNetName(design, sourceCell, requirement.logicalPin);
+        Net siteWireNet = siteInst == null ? null : netFromSiteWire(siteInst, siteWire);
+        Net sitePinNet = siteInst == null ? null : netFromSitePin(siteInst, connectedSitePin);
+        boolean siteWireCompatible = requirement.outputPin
+            ? siteWireNet == null
+            : netFreeOrSame(siteWireNet, sourceNetName);
+        boolean sitePinCompatible = requirement.outputPin
+            ? sitePinNet == null
+            : netFreeOrSame(sitePinNet, sourceNetName);
+        return new PinCompatibility(siteWireCompatible && sitePinCompatible, siteWire);
     }
 
     private static PinAvailability aggregatePinAvailability(
@@ -3211,6 +3496,61 @@ public final class PlacementSearch {
             }
         }
 
+        private void recordLightweight(
+            String bucket,
+            String site,
+            String bel,
+            String siteType,
+            boolean siteOccupied,
+            boolean belOccupied,
+            boolean belFree,
+            boolean belTypeCompatible,
+            List<String> requiredSiteWires,
+            List<String> conflictingSiteWires,
+            boolean ffControlSetCompatible,
+            boolean clockRegionCompatible,
+            String detail
+        ) {
+            String normalizedBucket = bucket == null || bucket.isEmpty()
+                ? PlacementTargetEvidence.UNKNOWN_OR_UNCLASSIFIED_FAILURE
+                : bucket;
+            bucketCounts.merge(normalizedBucket, 1, Integer::sum);
+            targetsConsidered++;
+            boolean legal = PlacementTargetEvidence.isLegalBucket(normalizedBucket);
+            if (legal) {
+                targetsLegal++;
+                if (PlacementTargetEvidence.EMPTY_SITE_LEGAL.equals(normalizedBucket)) {
+                    emptySiteLegalCount++;
+                } else if (PlacementTargetEvidence.OCCUPIED_SITE_LEGAL_BEL_AVAILABLE.equals(normalizedBucket)) {
+                    occupiedSiteLegalCount++;
+                }
+                return;
+            }
+            targetsRejected++;
+            failureBucketCounts.merge(normalizedBucket, 1, Integer::sum);
+            if (rejectedSamples.size() >= MAX_PLACEMENT_BUCKET_SAMPLES) {
+                return;
+            }
+            Map<String, Object> sample = new LinkedHashMap<>();
+            sample.put("placement_target_site", safeString(site));
+            sample.put("placement_target_bel", safeString(bel));
+            sample.put("placement_site_type", safeString(siteType));
+            sample.put("placement_bucket", normalizedBucket);
+            sample.put("placement_rejection_detail", safeString(detail));
+            sample.put("placement_bel_free", belFree);
+            sample.put("placement_bel_type_compatible", belTypeCompatible);
+            sample.put("placement_required_site_wires",
+                requiredSiteWires == null ? List.of() : uniqueStrings(requiredSiteWires));
+            sample.put("placement_conflicting_site_wires",
+                conflictingSiteWires == null ? List.of() : uniqueStrings(conflictingSiteWires));
+            sample.put("placement_ff_control_set_compatible", ffControlSetCompatible);
+            sample.put("placement_clock_region_compatible", clockRegionCompatible);
+            sample.put("placement_site_occupied", siteOccupied);
+            sample.put("placement_bel_occupied", belOccupied);
+            sample.put("placement_evidence_materialization", "lightweight_bucket_sample");
+            rejectedSamples.add(sample);
+        }
+
         public Map<String, Object> summary() {
             Map<String, Object> summary = new LinkedHashMap<>();
             summary.put("placement_bucket_counts", new LinkedHashMap<>(bucketCounts));
@@ -3285,6 +3625,96 @@ public final class PlacementSearch {
             this.compatible = compatible;
             this.status = safeString(status);
             this.evidence = evidence == null ? List.of() : evidence;
+        }
+    }
+
+    private static final class PinAvailabilitySummary {
+        private final boolean compatible;
+        private final String status;
+        private final List<String> requiredSiteWires;
+        private final List<String> conflictingSiteWires;
+
+        private PinAvailabilitySummary(
+            boolean compatible,
+            String status,
+            List<String> requiredSiteWires,
+            List<String> conflictingSiteWires
+        ) {
+            this.compatible = compatible;
+            this.status = safeString(status);
+            this.requiredSiteWires = requiredSiteWires == null ? List.of() : requiredSiteWires;
+            this.conflictingSiteWires =
+                conflictingSiteWires == null ? List.of() : conflictingSiteWires;
+        }
+
+        private static PinAvailabilitySummary emptyCompatible(String status) {
+            return new PinAvailabilitySummary(true, status, List.of(), List.of());
+        }
+    }
+
+    private static final class PinCompatibility {
+        private final boolean compatible;
+        private final String siteWire;
+
+        private PinCompatibility(boolean compatible, String siteWire) {
+            this.compatible = compatible;
+            this.siteWire = safeString(siteWire);
+        }
+    }
+
+    private static final class PlacementBucketProbe {
+        private final String site;
+        private final String bel;
+        private final String siteType;
+        private final boolean siteOccupied;
+        private final boolean belOccupied;
+        private final boolean belFree;
+        private final boolean belTypeCompatible;
+        private final List<String> requiredSiteWires;
+        private final List<String> conflictingSiteWires;
+        private final boolean ffControlSetCompatible;
+        private final boolean clockRegionCompatible;
+        private final String bucket;
+        private final String detail;
+
+        private PlacementBucketProbe(
+            String site,
+            String bel,
+            String siteType,
+            boolean siteOccupied,
+            boolean belOccupied,
+            boolean belFree,
+            boolean belTypeCompatible,
+            List<String> requiredSiteWires,
+            List<String> conflictingSiteWires,
+            boolean ffControlSetCompatible,
+            boolean clockRegionCompatible,
+            String bucket,
+            String detail
+        ) {
+            this.site = safeString(site);
+            this.bel = safeString(bel);
+            this.siteType = safeString(siteType);
+            this.siteOccupied = siteOccupied;
+            this.belOccupied = belOccupied;
+            this.belFree = belFree;
+            this.belTypeCompatible = belTypeCompatible;
+            this.requiredSiteWires = requiredSiteWires == null
+                ? List.of()
+                : uniqueStrings(requiredSiteWires);
+            this.conflictingSiteWires = conflictingSiteWires == null
+                ? List.of()
+                : uniqueStrings(conflictingSiteWires);
+            this.ffControlSetCompatible = ffControlSetCompatible;
+            this.clockRegionCompatible = clockRegionCompatible;
+            this.bucket = bucket == null || bucket.isEmpty()
+                ? PlacementTargetEvidence.UNKNOWN_OR_UNCLASSIFIED_FAILURE
+                : bucket;
+            this.detail = safeString(detail);
+        }
+
+        private boolean legalBucket() {
+            return PlacementTargetEvidence.isLegalBucket(bucket);
         }
     }
 
@@ -3416,7 +3846,7 @@ public final class PlacementSearch {
                     continue;
                 }
                 for (String belName : belNames) {
-                    PlacementTarget target = withBelLocalPlacementQuality(
+                    PlacementTarget target = legalPlacementTargetWithEvidenceOrRecordFailure(
                         design,
                         sourceCell,
                         new PlacementTarget(
@@ -3424,24 +3854,11 @@ public final class PlacementSearch {
                             candidateSite.getName(),
                             belName
                         ),
-                        onlyUseEmptySites
+                        onlyUseEmptySites,
+                        !sourceSiteCandidate
                     );
-                    if (
-                        !placementTargetHasLegalBelSiteWireProof(
-                            design,
-                            sourceCell,
-                            target,
-                            onlyUseEmptySites
-                        )
-                            || !targetHasLegalPlacementBucket(target)
-                    ) {
-                        if (!sourceSiteCandidate) {
-                            recordPlacementTargetEvidence(target);
-                        }
+                    if (target == null) {
                         continue;
-                    }
-                    if (!sourceSiteCandidate) {
-                        recordPlacementTargetEvidence(target);
                     }
                     byRegion.computeIfAbsent(region, ignored -> new ArrayList<>()).add(
                         new IndexedPlacementTarget(
@@ -3642,7 +4059,7 @@ public final class PlacementSearch {
                     continue;
                 }
                 for (String belName : belNames) {
-                    PlacementTarget target = withBelLocalPlacementQuality(
+                    PlacementTarget target = legalPlacementTargetWithEvidenceOrRecordFailure(
                         design,
                         sourceCell,
                         new PlacementTarget(
@@ -3650,20 +4067,11 @@ public final class PlacementSearch {
                             candidateSite.getName(),
                             belName
                         ),
-                        onlyUseEmptySites
+                        onlyUseEmptySites,
+                        !sourceSiteCandidate,
+                        false
                     );
-                    if (
-                        !placementTargetHasLegalBelSiteWireProof(
-                            design,
-                            sourceCell,
-                            target,
-                            onlyUseEmptySites
-                        )
-                            || !targetHasLegalPlacementBucket(target)
-                    ) {
-                        if (!sourceSiteCandidate) {
-                            recordPlacementTargetEvidence(target);
-                        }
+                    if (target == null) {
                         continue;
                     }
                     if (!lutBelSupportsSourcePinMappings(design, sourceCell, target)) {
