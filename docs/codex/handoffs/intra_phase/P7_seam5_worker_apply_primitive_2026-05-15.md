@@ -38,6 +38,13 @@
 - `python -m pytest tests/integration/test_rw_worker_lifecycle.py -q`
   - Result: `5 passed`
 
+## Post-Review Hardening - 2026-05-16
+- Python and Java now reject P7 detour plan/apply params above hard caps at worker boundaries; bad direct callers are visible instead of silently clamped.
+- Apply now requires the branch net and declared impacted nets to match the current moved-cell incident net set exactly before any unroute/write, closing the unrelated-branch-net association bug.
+- Apply rejects control-like reset/enable/valid/ready-style impacted nets with `detour_move_impacted_net_control_like` before they can enter P7 repair scope.
+- Apply target legality now replays `PlacementSearch.belLocalPlacementQualityEvidence(...)` and fails closed on missing BEL type, occupied/conflicting BEL, site-wire conflict, FF control-set conflict, or existing placed-cell conflict. Empty BEL alone is no longer sufficient.
+- These checks remain pre-mutation guards only; exact logical hash and Vivado route/hold/pulse/timing signoff remain the promotion authorities.
+
 ## Explicit Non-Goals
 - No controller execution or recipe orchestration changes.
 - No Vivado route repair, no promotion-gate changes, and no movement proof promotion shortcut.

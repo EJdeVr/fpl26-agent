@@ -275,6 +275,100 @@ class RwWorkerClientUnitTests(unittest.TestCase):
                 contest_critical_paths=contest_paths(),
             )
 
+    def test_detour_move_plan_request_rejects_over_cap_params(self) -> None:
+        client = RwWorkerClient()
+        params = detour_move_params()
+        params["search_radius_tiles"] = 17
+
+        with mock.patch.object(client, "_request") as request:
+            with self.assertRaisesRegex(RwWorkerClientError, "search_radius_tiles.*hard cap"):
+                client.detour_move_plan(
+                    action_id="move.detour_guided",
+                    action_params=params,
+                    source_checkpoint_identity={
+                        "path": "best.dcp",
+                        "byte_count": 12,
+                        "sha256": "a" * 64,
+                    },
+                    contest_critical_paths=contest_paths(),
+                    feature_snapshot={"max_detour_ratio": 3.2},
+                )
+
+        request.assert_not_called()
+
+    def test_detour_move_plan_request_requires_non_empty_feature_snapshot(self) -> None:
+        client = RwWorkerClient()
+
+        for snapshot in (None, {}):
+            with self.subTest(snapshot=snapshot):
+                with mock.patch.object(client, "_request") as request:
+                    with self.assertRaisesRegex(
+                        RwWorkerClientError,
+                        "feature_snapshot.*non-empty",
+                    ):
+                        client.detour_move_plan(
+                            action_id="move.detour_guided",
+                            action_params=detour_move_params(),
+                            source_checkpoint_identity={
+                                "path": "best.dcp",
+                                "byte_count": 12,
+                                "sha256": "a" * 64,
+                            },
+                            contest_critical_paths=contest_paths(),
+                            feature_snapshot=snapshot,
+                        )
+                request.assert_not_called()
+
+    def test_detour_move_plan_request_rejects_stale_feature_snapshot_identity(self) -> None:
+        client = RwWorkerClient()
+
+        with mock.patch.object(client, "_request") as request:
+            with self.assertRaisesRegex(
+                RwWorkerClientError,
+                "feature_snapshot.checkpoint_sha256.*source_checkpoint_identity.sha256",
+            ):
+                client.detour_move_plan(
+                    action_id="move.detour_guided",
+                    action_params=detour_move_params(),
+                    source_checkpoint_identity={
+                        "path": "best.dcp",
+                        "byte_count": 12,
+                        "sha256": "a" * 64,
+                    },
+                    contest_critical_paths=contest_paths(),
+                    feature_snapshot={
+                        "max_detour_ratio": 3.2,
+                        "checkpoint_sha256": "b" * 64,
+                    },
+                )
+
+        request.assert_not_called()
+
+    def test_detour_move_apply_request_rejects_over_cap_params(self) -> None:
+        client = RwWorkerClient()
+        params = detour_move_params()
+        params["timeout_sec"] = 241
+        plan = complete_detour_move_plan()
+
+        with mock.patch.object(client, "_request") as request:
+            with self.assertRaisesRegex(RwWorkerClientError, "timeout_sec.*hard cap"):
+                client.detour_move_apply(
+                    candidate_dcp_path="candidate.dcp",
+                    action_id="move.detour_guided",
+                    action_params=params,
+                    source_checkpoint_identity={
+                        "path": "best.dcp",
+                        "byte_count": 12,
+                        "sha256": "a" * 64,
+                    },
+                    plan_digest=plan["plan_digest"],
+                    movement_plan=plan,
+                    candidate_id="0001_move-detour-guided",
+                    iteration=1,
+                )
+
+        request.assert_not_called()
+
     def test_detour_move_apply_request_uses_plan_contract(self) -> None:
         client = RwWorkerClient(checkpoint_timeout_sec=112)
         with _workspace_tempdir() as tmp:

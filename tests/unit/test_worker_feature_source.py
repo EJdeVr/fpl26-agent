@@ -261,6 +261,9 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("source_checkpoint_identity", service_plan_source)
         self.assertIn("contest_critical_paths", service_plan_source)
         self.assertIn("feature_snapshot", service_plan_source)
+        self.assertIn("FeatureSnapshotContract.fromJson", service_plan_source)
+        self.assertIn("feature_snapshot_evidence", detour_source)
+        self.assertIn("feature_snapshot_detour_pressure_score", detour_source)
         self.assertIn("requireCurrentForIdentity", service_plan_source)
         self.assertIn("planDetourMoveCandidate", service_plan_source)
         self.assertIn("detour_move_planning_no_supported_candidate", service_plan_source)
@@ -269,6 +272,8 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("movement_plan", detour_source)
         self.assertIn("detour-move-plan-sha256", detour_source)
         self.assertIn("detour-move-scope-sha256", detour_source)
+        self.assertIn("P7_HARD_CAPS", detour_source)
+        self.assertIn("detour_move_hard_cap_exceeded", detour_source)
         self.assertIn("read_only", detour_source)
         self.assertIn("no_candidate_dcp_written", detour_source)
         self.assertNotIn("writeCurrent", service_plan_source)
@@ -277,6 +282,17 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertNotIn("placeCell", service_plan_source)
         self.assertLess(
             service_plan_source.index("DetourMoveActionParams.fromJson"),
+            service_plan_source.index("requireCurrentForIdentity"),
+        )
+        params_source = detour_source[
+            detour_source.index("private static DetourMoveActionParams fromJson"):
+        ]
+        self.assertLess(
+            params_source.index("hardCaps.requireAtMost(\"search_radius_tiles\""),
+            params_source.index("return new DetourMoveActionParams"),
+        )
+        self.assertLess(
+            service_plan_source.index("FeatureSnapshotContract.fromJson"),
             service_plan_source.index("requireCurrentForIdentity"),
         )
         self.assertLess(
@@ -302,14 +318,18 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("movementPlanDigest(planPayload)", apply_source)
         self.assertIn("detour_move_plan_digest_mismatch", apply_source)
         self.assertIn("plan.contractError", apply_source)
+        self.assertIn("DetourMoveActionParams.fromJson", apply_source)
         self.assertIn("movementScopeDigest(planPayload)", apply_source)
         self.assertIn("detour_move_scope_digest_mismatch", apply_source)
         self.assertIn("detour_move_original_placement_mismatch", apply_source)
-        self.assertIn("target.isUsableFor", apply_source)
+        self.assertIn("applyTargetLegalityRejectionReason", apply_source)
+        self.assertIn("PlacementSearch.belLocalPlacementQualityEvidence", detour_source)
         self.assertIn("detour_move_target_placement_illegal", apply_source)
         self.assertIn("impactedNetsForCell", apply_source)
-        self.assertIn("declaredImpacted.containsAll(currentIncidentNets)", apply_source)
-        self.assertIn("NetSafety.routeFixed", apply_source)
+        self.assertIn("detour_move_branch_net_not_incident_to_cell", detour_source)
+        self.assertIn("declaredImpacted.equals(currentIncident)", apply_source)
+        self.assertIn("NetSafety.safeVivadoRepairNet", apply_source)
+        self.assertIn("routeFixed(net)", java_source("edit", "NetSafety.java"))
         self.assertIn("net.unroute()", apply_source)
         self.assertIn("placeExistingCellUsingRapidWrightPlacementApis", apply_source)
         self.assertIn("placeCell", detour_source)
@@ -331,11 +351,15 @@ class WorkerFeatureSourceTests(unittest.TestCase):
             apply_source.index("requireCurrentForIdentity"),
         )
         self.assertLess(
+            apply_source.index("DetourMoveActionParams.fromJson"),
             apply_source.index("requireCurrentForIdentity"),
-            apply_source.index("target.isUsableFor"),
         )
         self.assertLess(
-            apply_source.index("declaredImpacted.containsAll(currentIncidentNets)"),
+            apply_source.index("requireCurrentForIdentity"),
+            apply_source.index("applyTargetLegalityRejectionReason"),
+        )
+        self.assertLess(
+            apply_source.index("declaredImpacted.equals(currentIncident)"),
             apply_source.index("net.unroute()"),
         )
         self.assertLess(
@@ -345,6 +369,32 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertLess(
             apply_source.index("placeExistingCellUsingRapidWrightPlacementApis"),
             apply_source.index("DcpStore.CheckpointState candidateState = store.writeCurrent(candidateDcp)"),
+        )
+
+    def test_detour_move_apply_revalidates_strong_target_legality(self) -> None:
+        detour_source = java_source("edit", "DetourMoveService.java")
+        apply_source = function_body(detour_source, "public String apply")
+        legality_source = function_body(
+            detour_source,
+            "private static String applyTargetLegalityRejectionReason",
+        )
+
+        self.assertIn("applyTargetLegalityRejectionReason", apply_source)
+        self.assertNotIn("target.isUsableFor", apply_source)
+        self.assertIn("PlacementSearch.belLocalPlacementQualityEvidence", legality_source)
+        for required_flag in (
+            "placement_legality_status",
+            "target_bel_free",
+            "placement_bel_type_compatible",
+            "required_site_wires_available",
+            "ff_control_set_compatible",
+            "no_existing_placed_cell_conflict",
+        ):
+            with self.subTest(required_flag=required_flag):
+                self.assertIn(required_flag, legality_source)
+        self.assertLess(
+            apply_source.index("applyTargetLegalityRejectionReason"),
+            apply_source.index("net.unroute()"),
         )
 
     def test_detour_move_minimal_planner_filters_scores_and_fences(self) -> None:
@@ -369,6 +419,8 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("extractCriticalPathSummary", planner_source)
         self.assertIn("netEvidence.detourRatio < actionParams.minDetourRatio", planner_source)
         self.assertIn("movableCellFilterReason", planner_source)
+        self.assertIn("cellIncidentToNet", planner_source)
+        self.assertIn("detour_move_branch_net_not_incident_to_cell", planner_source)
         self.assertIn("PlacementSearch.beginPlacementBucketCollection", planner_source)
         self.assertIn("PlacementSearch.findEmptyLutPlacementTarget", detour_source)
         self.assertIn("PlacementSearch.findEmptyFlipFlopPlacementTarget", detour_source)
@@ -381,8 +433,75 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("detour_ratio", score_source)
         self.assertIn("predicted_route_span_reduction", score_source)
         self.assertIn("target_placement_quality_score", score_source)
+        self.assertIn("feature_snapshot_detour_pressure_score", score_source)
         self.assertIn("critical_path_window", fence_source)
         self.assertIn("target_must_be_inside_window", fence_source)
+
+    def test_detour_move_feature_snapshot_is_required_and_scoring_evidence(self) -> None:
+        detour_source = java_source("edit", "DetourMoveService.java")
+        plan_source = function_body(detour_source, "public String plan")
+        snapshot_source = detour_source[
+            detour_source.index("private static final class FeatureSnapshotContract"):
+            detour_source.index("private static final class DetourMoveActionParams")
+        ]
+        candidate_source = detour_source[
+            detour_source.index("private static final class MoveCandidate"):
+            detour_source.index("private static final class PlannerDiagnostics")
+        ]
+
+        self.assertIn("FeatureSnapshotContract.fromJson", plan_source)
+        self.assertIn("detour_move_feature_snapshot_required", snapshot_source)
+        self.assertIn("detour_move_feature_snapshot_stale", snapshot_source)
+        self.assertIn("checkpoint_sha256", snapshot_source)
+        self.assertIn("source_checkpoint_identity", snapshot_source)
+        self.assertIn("detourPressureScore", snapshot_source)
+        self.assertIn("feature_snapshot_evidence", candidate_source)
+        self.assertIn("feature_snapshot_detour_pressure_score", detour_source)
+        self.assertLess(
+            plan_source.index("FeatureSnapshotContract.fromJson"),
+            plan_source.index("requireCurrentForIdentity"),
+        )
+
+    def test_detour_move_incident_scope_rejects_unrelated_branch_nets(self) -> None:
+        detour_source = java_source("edit", "DetourMoveService.java")
+        impacted_source = function_body(
+            detour_source,
+            "private static List<String> impactedNetsForCell",
+        )
+        planner_source = function_body(
+            detour_source,
+            "private static PlanningResult planDetourMoveCandidate",
+        )
+        apply_source = function_body(detour_source, "public String apply")
+
+        self.assertIn("incidentNetsForCell", impacted_source)
+        self.assertIn("!incidentNets.contains(selectedNet)", impacted_source)
+        self.assertIn("cellIncidentToNet(design, cell, netEvidence.netName", planner_source)
+        self.assertLess(
+            planner_source.index("cellIncidentToNet(design, cell, netEvidence.netName"),
+            planner_source.index("MoveCandidate.from"),
+        )
+        self.assertIn("detour_move_branch_net_not_incident_to_cell", apply_source)
+        self.assertIn("declaredImpacted.equals(currentIncident)", apply_source)
+        self.assertLess(
+            apply_source.index("declaredImpacted.equals(currentIncident)"),
+            apply_source.index("net.unroute()"),
+        )
+
+    def test_detour_move_apply_rejects_control_like_impacted_nets(self) -> None:
+        detour_source = java_source("edit", "DetourMoveService.java")
+        apply_source = function_body(detour_source, "public String apply")
+        net_safety_source = java_source("edit", "NetSafety.java")
+
+        self.assertIn("detour_move_impacted_net_control_like", apply_source)
+        self.assertIn("NetSafety.controlLike(netName)", apply_source)
+        self.assertLess(
+            apply_source.index("NetSafety.controlLike(netName)"),
+            apply_source.index("netsToUnroute.add(net)"),
+        )
+        for token in ("VALID", "READY", "RESET", "RST", "CE", "EN", "ENABLE"):
+            with self.subTest(token=token):
+                self.assertIn(token, net_safety_source)
 
     def test_shared_timing_estimate_service_is_comparative_foundation(self) -> None:
         service_source = java_source("edit", "TimingEstimateService.java")

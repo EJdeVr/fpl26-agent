@@ -36,6 +36,12 @@ public final class DetourMoveService {
     private static final String MOVE_DETOUR_GUIDED_FENCE_AWARE = "move.detour_guided_fence_aware";
     private static final String PLAN_KIND = "detour_local_move_v1";
     private static final String TARGETED_NETS_DELAY = "targeted_nets_delay";
+    private static final Map<String, DetourMoveHardCaps> P7_HARD_CAPS = Map.of(
+        MOVE_DETOUR_GUIDED,
+        new DetourMoveHardCaps(16, 1, 16, 16, 12, 12, 8.0, 0, 240),
+        MOVE_DETOUR_GUIDED_FENCE_AWARE,
+        new DetourMoveHardCaps(32, 1, 32, 30, 24, 24, 12.0, 12, 300)
+    );
 
     private final DcpStore store;
 
@@ -159,10 +165,16 @@ public final class DetourMoveService {
             );
         }
         PlacementTarget target = new PlacementTarget("move_0", plan.targetSite, plan.targetBel);
-        if (!target.isUsableFor(design, actionParams.onlyUseEmptySites)) {
+        String targetLegalityReason = applyTargetLegalityRejectionReason(
+            design,
+            cell,
+            target,
+            actionParams
+        );
+        if (targetLegalityReason != null) {
             return error(
                 "detour_move_target_placement_illegal",
-                "planned target site/BEL is no longer legal and empty"
+                "planned target failed apply legality revalidation: " + targetLegalityReason
             );
         }
         String clockReason = clockRegionFilterReason(design, cell, target, actionParams);
@@ -183,10 +195,17 @@ public final class DetourMoveService {
             );
         }
         LinkedHashSet<String> declaredImpacted = new LinkedHashSet<>(plan.impactedNets);
-        if (!declaredImpacted.containsAll(currentIncidentNets)) {
+        LinkedHashSet<String> currentIncident = new LinkedHashSet<>(currentIncidentNets);
+        if (!currentIncident.contains(plan.branchNet)) {
+            return error(
+                "detour_move_branch_net_not_incident_to_cell",
+                "planned branch net is not incident to the moved cell"
+            );
+        }
+        if (!declaredImpacted.equals(currentIncident)) {
             return error(
                 "detour_move_impacted_scope_mismatch",
-                "current incident nets are not fully covered by declared impacted_nets"
+                "declared impacted_nets must exactly match current incident nets for the moved cell"
             );
         }
         if (!declaredImpacted.containsAll(plan.repairNetNames)) {
@@ -201,13 +220,13 @@ public final class DetourMoveService {
             if (net == null) {
                 return error("detour_move_impacted_net_missing", "planned impacted net is absent: " + netName);
             }
-            if (
-                net.isStaticNet()
-                    || net.isClockNet()
-                    || NetSafety.staticLike(netName)
-                    || NetSafety.clockLike(netName)
-                    || NetSafety.routeFixed(net)
-            ) {
+            if (NetSafety.controlLike(netName)) {
+                return error(
+                    "detour_move_impacted_net_control_like",
+                    "control-like impacted net rejected: " + netName
+                );
+            }
+            if (!NetSafety.safeVivadoRepairNet(net)) {
                 return error("detour_move_impacted_net_unsafe", "unsafe impacted net rejected: " + netName);
             }
             netsToUnroute.add(net);
@@ -275,7 +294,7 @@ public final class DetourMoveService {
             paramsJson,
             "contest_critical_paths"
         );
-        JsonSupport.requiredObjectField(paramsJson, "feature_snapshot");
+        String featureSnapshotJson = JsonSupport.requiredObjectField(paramsJson, "feature_snapshot");
         List<String> suppressedScopeDigests = optionalStringArrayField(
             paramsJson,
             "suppressed_scope_digests"
@@ -300,6 +319,17 @@ public final class DetourMoveService {
             return error(exc.reason, "invalid detour movement action_params");
         } catch (RuntimeException exc) {
             return error("unsupported_detour_move_param", "invalid detour movement action_params");
+        }
+        FeatureSnapshotContract featureSnapshot;
+        try {
+            featureSnapshot = FeatureSnapshotContract.fromJson(featureSnapshotJson, sourceIdentity);
+        } catch (FeatureSnapshotException exc) {
+            return error(exc.reason, "invalid detour feature_snapshot: " + exc.getMessage());
+        } catch (RuntimeException exc) {
+            return error(
+                "detour_move_feature_snapshot_invalid",
+                "invalid detour feature_snapshot: " + exc.getMessage()
+            );
         }
         List<TimingGraphService.ContestPath> contestPaths;
         try {
@@ -335,6 +365,7 @@ public final class DetourMoveService {
             sourceIdentity,
             actionParams,
             contestPaths,
+            featureSnapshot,
             suppressedScopeDigests,
             diagnostics
         );
@@ -360,6 +391,7 @@ public final class DetourMoveService {
         CheckpointIdentityRequest sourceIdentity,
         DetourMoveActionParams actionParams,
         List<TimingGraphService.ContestPath> contestPaths,
+        FeatureSnapshotContract featureSnapshot,
         List<String> suppressedScopeDigests,
         PlannerDiagnostics diagnostics
     ) {
@@ -414,6 +446,15 @@ public final class DetourMoveService {
                         if (filterReason != null) {
                             diagnostics.reject(filterReason);
                             diagnostics.addSummary(filterReason, cellName, netEvidence.netName);
+                            continue;
+                        }
+                        if (!cellIncidentToNet(design, cell, netEvidence.netName, actionParams.maxImpactedNets)) {
+                            diagnostics.reject("detour_move_branch_net_not_incident_to_cell");
+                            diagnostics.addSummary(
+                                "detour_move_branch_net_not_incident_to_cell",
+                                cellName,
+                                netEvidence.netName
+                            );
                             continue;
                         }
                         List<String> impactedNets = impactedNetsForCell(
@@ -496,6 +537,7 @@ public final class DetourMoveService {
                             actionId,
                             sourceIdentity,
                             actionParams,
+                            featureSnapshot,
                             path,
                             contestPath,
                             netEvidence,
@@ -629,16 +671,82 @@ public final class DetourMoveService {
             : "target_outside_critical_path_fence";
     }
 
+    private static String applyTargetLegalityRejectionReason(
+        Design design,
+        Cell cell,
+        PlacementTarget target,
+        DetourMoveActionParams actionParams
+    ) {
+        Map<String, Object> evidence = PlacementSearch.belLocalPlacementQualityEvidence(
+            design,
+            cell,
+            target,
+            actionParams.onlyUseEmptySites
+        );
+        if (!"legal".equals(String.valueOf(evidence.get("placement_legality_status")))) {
+            return String.valueOf(
+                evidence.getOrDefault(
+                    "placement_legality_rejection_reason",
+                    "placement_legality_rejected"
+                )
+            );
+        }
+        for (String requiredFlag : List.of(
+            "target_bel_free",
+            "placement_bel_type_compatible",
+            "required_site_wires_available",
+            "ff_control_set_compatible",
+            "no_existing_placed_cell_conflict"
+        )) {
+            if (!Boolean.TRUE.equals(evidence.get(requiredFlag))) {
+                return requiredFlag + "_false";
+            }
+        }
+        return null;
+    }
+
     private static List<String> impactedNetsForCell(
         Design design,
         Cell cell,
         String selectedNet,
         int maxImpactedNets
     ) {
+        List<String> incidentNets = incidentNetsForCell(design, cell, maxImpactedNets);
+        if (incidentNets.isEmpty()) {
+            return List.of();
+        }
         LinkedHashSet<String> nets = new LinkedHashSet<>();
-        if (selectedNet != null && !selectedNet.isEmpty() && design.getNet(selectedNet) != null) {
+        if (selectedNet != null && !selectedNet.isEmpty()) {
+            if (!incidentNets.contains(selectedNet)) {
+                return List.of();
+            }
             nets.add(selectedNet);
         }
+        nets.addAll(incidentNets);
+        if (nets.size() > maxImpactedNets) {
+            return List.of();
+        }
+        return new ArrayList<>(nets);
+    }
+
+    private static boolean cellIncidentToNet(
+        Design design,
+        Cell cell,
+        String netName,
+        int maxImpactedNets
+    ) {
+        if (netName == null || netName.isEmpty() || design.getNet(netName) == null) {
+            return false;
+        }
+        return incidentNetsForCell(design, cell, maxImpactedNets).contains(netName);
+    }
+
+    private static List<String> incidentNetsForCell(
+        Design design,
+        Cell cell,
+        int maxImpactedNets
+    ) {
+        LinkedHashSet<String> nets = new LinkedHashSet<>();
         try {
             for (String pin : cell.getPinMappingsL2P().keySet()) {
                 addConnectedNet(design, cell, pin, nets, maxImpactedNets);
@@ -810,7 +918,8 @@ public final class DetourMoveService {
         Cell cell,
         PlacementTarget target,
         TimingGraphService.NetEvidence netEvidence,
-        int manhattanDistance
+        int manhattanDistance,
+        FeatureSnapshotContract featureSnapshot
     ) {
         Map<String, Object> components = new LinkedHashMap<>();
         double spanReduction = predictedRouteSpanReduction(netEvidence, manhattanDistance);
@@ -824,6 +933,10 @@ public final class DetourMoveService {
         components.put("clock_region_cost", 0.0);
         components.put("hard_block_penalty", 0.0);
         components.put("route_fragility_risk", 0.0);
+        components.put(
+            "feature_snapshot_detour_pressure_score",
+            featureSnapshot.detourPressureScore()
+        );
         components.put("cell_kind", isSupportedFlipFlop(cell) ? "ff" : "lut");
         return components;
     }
@@ -864,6 +977,7 @@ public final class DetourMoveService {
             doubleComponent(components, "detour_ratio")
                 + doubleComponent(components, "predicted_route_span_reduction")
                 + doubleComponent(components, "target_placement_quality_score")
+                + 0.10 * doubleComponent(components, "feature_snapshot_detour_pressure_score")
         );
     }
 
@@ -961,6 +1075,7 @@ public final class DetourMoveService {
             String actionId,
             CheckpointIdentityRequest sourceIdentity,
             DetourMoveActionParams actionParams,
+            FeatureSnapshotContract featureSnapshot,
             TimingGraphService.CriticalPathEvidence path,
             TimingGraphService.ContestPath contestPath,
             TimingGraphService.NetEvidence netEvidence,
@@ -970,7 +1085,13 @@ public final class DetourMoveService {
             PlannerDiagnostics diagnostics
         ) {
             int distance = manhattanDistance(cell, target, design);
-            Map<String, Object> components = scoreComponents(cell, target, netEvidence, distance);
+            Map<String, Object> components = scoreComponents(
+                cell,
+                target,
+                netEvidence,
+                distance,
+                featureSnapshot
+            );
             double score = plannerScore(components);
 
             Map<String, Object> plan = new LinkedHashMap<>();
@@ -981,6 +1102,7 @@ public final class DetourMoveService {
             plan.put("normalized_action_params", actionParams.toMap());
             plan.put("selected_planner_caps", actionParams.toMap());
             plan.put("source_checkpoint_identity", sourceIdentity.toMap());
+            plan.put("feature_snapshot_evidence", featureSnapshot.toEvidenceMap());
             plan.put("selected_timing_evidence", timingEvidence(path, contestPath, netEvidence));
             plan.put("moved_cells", List.of(movedCell(cell)));
             plan.put("target_placements", List.of(targetPlacement(design, cell, target)));
@@ -1483,6 +1605,143 @@ public final class DetourMoveService {
         }
     }
 
+    private static final class FeatureSnapshotContract {
+        private final Map<String, Object> evidence;
+        private final double maxDetourRatio;
+        private final double routeFragilityScore;
+        private final double criticalRegionClbSiteHeadroom;
+
+        private FeatureSnapshotContract(
+            Map<String, Object> evidence,
+            double maxDetourRatio,
+            double routeFragilityScore,
+            double criticalRegionClbSiteHeadroom
+        ) {
+            this.evidence = Map.copyOf(evidence);
+            this.maxDetourRatio = maxDetourRatio;
+            this.routeFragilityScore = routeFragilityScore;
+            this.criticalRegionClbSiteHeadroom = criticalRegionClbSiteHeadroom;
+        }
+
+        private static FeatureSnapshotContract fromJson(
+            String json,
+            CheckpointIdentityRequest sourceIdentity
+        ) {
+            Map<String, Object> snapshot = parseObject(json, "feature_snapshot");
+            if (snapshot.isEmpty()) {
+                throw new FeatureSnapshotException(
+                    "detour_move_feature_snapshot_required",
+                    "feature_snapshot must be non-empty"
+                );
+            }
+            String identityStatus = validateSnapshotIdentity(snapshot, sourceIdentity);
+            double maxDetourRatio = optionalFiniteDouble(snapshot, "max_detour_ratio", 0.0);
+            double routeFragilityScore = optionalFiniteDouble(snapshot, "route_fragility_score", 0.0);
+            double criticalRegionClbSiteHeadroom =
+                optionalFiniteDouble(snapshot, "critical_region_clb_site_headroom", 0.0);
+            Map<String, Object> evidence = new LinkedHashMap<>();
+            evidence.put("snapshot_contract", "p7_detour_feature_snapshot_v1");
+            evidence.put("snapshot_identity_status", identityStatus);
+            evidence.put("max_detour_ratio", maxDetourRatio);
+            evidence.put("route_fragility_score", routeFragilityScore);
+            evidence.put("critical_region_clb_site_headroom", criticalRegionClbSiteHeadroom);
+            evidence.put("pathology_guess", stringValue(snapshot.get("pathology_guess")));
+            evidence.put("design_scale", stringValue(snapshot.get("design_scale")));
+            evidence.put(
+                "used_for_scoring",
+                List.of(
+                    "max_detour_ratio",
+                    "route_fragility_score",
+                    "critical_region_clb_site_headroom"
+                )
+            );
+            return new FeatureSnapshotContract(
+                evidence,
+                maxDetourRatio,
+                routeFragilityScore,
+                criticalRegionClbSiteHeadroom
+            );
+        }
+
+        private static String validateSnapshotIdentity(
+            Map<String, Object> snapshot,
+            CheckpointIdentityRequest sourceIdentity
+        ) {
+            boolean declared = false;
+            for (String shaField : List.of("checkpoint_sha256", "source_checkpoint_sha256")) {
+                Object shaValue = snapshot.get(shaField);
+                if (shaValue == null) {
+                    continue;
+                }
+                declared = true;
+                if (!sourceIdentity.sha256.equalsIgnoreCase(String.valueOf(shaValue))) {
+                    throw new FeatureSnapshotException(
+                        "detour_move_feature_snapshot_stale",
+                        shaField + " does not match source_checkpoint_identity.sha256"
+                    );
+                }
+            }
+            for (String identityField : List.of("source_checkpoint_identity", "checkpoint")) {
+                Object value = snapshot.get(identityField);
+                if (value == null) {
+                    continue;
+                }
+                if (!(value instanceof Map<?, ?> parsedMap)) {
+                    throw new FeatureSnapshotException(
+                        "detour_move_feature_snapshot_invalid",
+                        identityField + " must be a JSON object"
+                    );
+                }
+                Map<String, Object> mapped = new LinkedHashMap<>();
+                for (Map.Entry<?, ?> entry : parsedMap.entrySet()) {
+                    mapped.put(String.valueOf(entry.getKey()), entry.getValue());
+                }
+                CheckpointIdentityRequest snapshotIdentity =
+                    CheckpointIdentityRequest.fromMap(mapped);
+                declared = true;
+                if (!snapshotIdentity.sameIdentity(sourceIdentity)) {
+                    throw new FeatureSnapshotException(
+                        "detour_move_feature_snapshot_stale",
+                        identityField + " does not match source_checkpoint_identity"
+                    );
+                }
+            }
+            return declared ? "matched_source_checkpoint_identity" : "not_declared";
+        }
+
+        private static double optionalFiniteDouble(
+            Map<String, Object> snapshot,
+            String fieldName,
+            double fallback
+        ) {
+            Object value = snapshot.get(fieldName);
+            if (value == null) {
+                return fallback;
+            }
+            if (!(value instanceof Number number) || !Double.isFinite(number.doubleValue())) {
+                throw new FeatureSnapshotException(
+                    "detour_move_feature_snapshot_invalid",
+                    fieldName + " must be finite"
+                );
+            }
+            return number.doubleValue();
+        }
+
+        private double detourPressureScore() {
+            double detour = Math.min(1.0, Math.max(0.0, maxDetourRatio / 4.0));
+            double fragility = Math.min(1.0, Math.max(0.0, routeFragilityScore));
+            double headroomRisk =
+                1.0 - Math.min(1.0, Math.max(0.0, criticalRegionClbSiteHeadroom));
+            return Math.max(0.0, Math.min(1.0, (detour + fragility + headroomRisk) / 3.0));
+        }
+
+        private Map<String, Object> toEvidenceMap() {
+            Map<String, Object> result = new LinkedHashMap<>(evidence);
+            result.put("feature_snapshot_detour_pressure_score", detourPressureScore());
+            return result;
+        }
+    }
+
     private static final class DetourMoveActionParams {
         private final int maxCandidateCells;
         private final int maxMovedCells;
@@ -1544,13 +1803,21 @@ public final class DetourMoveService {
         }
 
         private static DetourMoveActionParams fromJson(String actionId, String json) {
+            DetourMoveHardCaps hardCaps = P7_HARD_CAPS.get(actionId);
+            if (hardCaps == null) {
+                throw new DetourMoveParamException("unsupported_detour_move_action");
+            }
             int maxCandidateCells = requiredPositiveInt(json, "max_candidate_cells");
+            hardCaps.requireAtMost("max_candidate_cells", maxCandidateCells);
             int maxMovedCells = requiredPositiveInt(json, "max_moved_cells");
+            hardCaps.requireAtMost("max_moved_cells", maxMovedCells);
             int maxCandidateSitesPerCell = requiredPositiveInt(
                 json,
                 "max_candidate_sites_per_cell"
             );
+            hardCaps.requireAtMost("max_candidate_sites_per_cell", maxCandidateSitesPerCell);
             int searchRadiusTiles = requiredPositiveInt(json, "search_radius_tiles");
+            hardCaps.requireAtMost("search_radius_tiles", searchRadiusTiles);
             boolean sameClockRegionRequired = JsonSupport.requiredBooleanField(
                 json,
                 "same_clock_region_required"
@@ -1567,7 +1834,9 @@ public final class DetourMoveService {
                 throw new DetourMoveParamException("occupied_site_move_blocked");
             }
             int maxImpactedNets = requiredPositiveInt(json, "max_impacted_nets");
+            hardCaps.requireAtMost("max_impacted_nets", maxImpactedNets);
             int maxRouteRepairNets = requiredPositiveInt(json, "max_route_repair_nets");
+            hardCaps.requireAtMost("max_route_repair_nets", maxRouteRepairNets);
             double minDetourRatio = requiredPositiveDouble(json, "min_detour_ratio");
             double minPredictedRouteSpanReduction = requiredNonNegativeDouble(
                 json,
@@ -1577,6 +1846,7 @@ public final class DetourMoveService {
                 json,
                 "max_boundary_route_cost"
             );
+            hardCaps.requireAtMost("max_boundary_route_cost", maxBoundaryRouteCost);
             String fenceMode = JsonSupport.requiredStringField(json, "fence_mode");
             if (!"none".equals(fenceMode) && !"critical_path_window".equals(fenceMode)) {
                 throw new DetourMoveParamException("invalid_detour_move_fence_mode");
@@ -1585,6 +1855,7 @@ public final class DetourMoveService {
                 throw new DetourMoveParamException("invalid_detour_move_fence_mode");
             }
             int fenceMarginTiles = requiredNonNegativeInt(json, "fence_margin_tiles");
+            hardCaps.requireAtMost("fence_margin_tiles", fenceMarginTiles);
             boolean avoidHardBlockColumns = JsonSupport.requiredBooleanField(
                 json,
                 "avoid_hard_block_columns"
@@ -1594,6 +1865,7 @@ public final class DetourMoveService {
                 throw new DetourMoveParamException("invalid_detour_move_repair_mode");
             }
             int timeoutSec = requiredPositiveInt(json, "timeout_sec");
+            hardCaps.requireAtMost("timeout_sec", timeoutSec);
             boolean preserveUnaffectedRouteClaims = JsonSupport.requiredBooleanField(
                 json,
                 "preserve_unaffected_route_claims"
@@ -1644,11 +1916,55 @@ public final class DetourMoveService {
         }
     }
 
+    private static final class DetourMoveHardCaps {
+        private final Map<String, Double> caps;
+
+        private DetourMoveHardCaps(
+            int maxCandidateCells,
+            int maxMovedCells,
+            int maxCandidateSitesPerCell,
+            int searchRadiusTiles,
+            int maxImpactedNets,
+            int maxRouteRepairNets,
+            double maxBoundaryRouteCost,
+            int fenceMarginTiles,
+            int timeoutSec
+        ) {
+            Map<String, Double> values = new LinkedHashMap<>();
+            values.put("max_candidate_cells", (double) maxCandidateCells);
+            values.put("max_moved_cells", (double) maxMovedCells);
+            values.put("max_candidate_sites_per_cell", (double) maxCandidateSitesPerCell);
+            values.put("search_radius_tiles", (double) searchRadiusTiles);
+            values.put("max_impacted_nets", (double) maxImpactedNets);
+            values.put("max_route_repair_nets", (double) maxRouteRepairNets);
+            values.put("max_boundary_route_cost", maxBoundaryRouteCost);
+            values.put("fence_margin_tiles", (double) fenceMarginTiles);
+            values.put("timeout_sec", (double) timeoutSec);
+            this.caps = Map.copyOf(values);
+        }
+
+        private void requireAtMost(String fieldName, double value) {
+            Double cap = caps.get(fieldName);
+            if (cap != null && value > cap) {
+                throw new DetourMoveParamException("detour_move_hard_cap_exceeded");
+            }
+        }
+    }
+
     private static final class DetourMoveParamException extends RuntimeException {
         private final String reason;
 
         private DetourMoveParamException(String reason) {
             super(reason);
+            this.reason = reason;
+        }
+    }
+
+    private static final class FeatureSnapshotException extends RuntimeException {
+        private final String reason;
+
+        private FeatureSnapshotException(String reason, String message) {
+            super(message);
             this.reason = reason;
         }
     }

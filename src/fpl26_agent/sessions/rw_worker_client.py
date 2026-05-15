@@ -176,6 +176,30 @@ _DETOUR_MOVE_NUMBER_PARAM_FIELDS = (
     "min_predicted_route_span_reduction",
     "max_boundary_route_cost",
 )
+_DETOUR_MOVE_HARD_CAPS_BY_ACTION: dict[str, dict[str, int | float]] = {
+    "move.detour_guided": {
+        "max_candidate_cells": 16,
+        "max_moved_cells": 1,
+        "max_candidate_sites_per_cell": 16,
+        "search_radius_tiles": 16,
+        "max_impacted_nets": 12,
+        "max_route_repair_nets": 12,
+        "max_boundary_route_cost": 8.0,
+        "fence_margin_tiles": 0,
+        "timeout_sec": 240,
+    },
+    "move.detour_guided_fence_aware": {
+        "max_candidate_cells": 32,
+        "max_moved_cells": 1,
+        "max_candidate_sites_per_cell": 32,
+        "search_radius_tiles": 30,
+        "max_impacted_nets": 24,
+        "max_route_repair_nets": 24,
+        "max_boundary_route_cost": 12.0,
+        "fence_margin_tiles": 12,
+        "timeout_sec": 300,
+    },
+}
 
 
 @dataclass(frozen=True)
@@ -438,6 +462,10 @@ class RwWorkerClient:
             params=action_params,
             context="Detour move request action_params",
         )
+        snapshot_payload = _validate_detour_move_feature_snapshot(
+            feature_snapshot,
+            source_identity=source_identity,
+        )
         suppressed = [
             str(value)
             for value in (suppressed_scope_digests or ())
@@ -452,7 +480,7 @@ class RwWorkerClient:
                 "contest_critical_paths": [
                     path.to_dict() for path in contest_critical_paths
                 ],
-                "feature_snapshot": dict(feature_snapshot or {}),
+                "feature_snapshot": snapshot_payload,
                 "suppressed_scope_digests": suppressed,
             },
             timeout_sec=self.checkpoint_timeout_sec,
@@ -1894,6 +1922,12 @@ def _validate_detour_move_action_params(
         )
     if float(values["max_boundary_route_cost"]) < 0.0:
         raise RwWorkerClientError(f"{context}.max_boundary_route_cost must be non-negative")
+    hard_caps = _DETOUR_MOVE_HARD_CAPS_BY_ACTION[action_id]
+    for field_name, cap in hard_caps.items():
+        if float(values[field_name]) > float(cap):
+            raise RwWorkerClientError(
+                f"{context}.{field_name} exceeds P7 hard cap {cap}"
+            )
     if values["allow_occupied_site_free_bel"]:
         raise RwWorkerClientError(f"{context}.allow_occupied_site_free_bel is blocked")
     if values["fence_mode"] not in {"none", "critical_path_window"}:
@@ -1903,6 +1937,40 @@ def _validate_detour_move_action_params(
     if values["repair_mode"] != "targeted_nets_delay":
         raise RwWorkerClientError(f"{context}.repair_mode has unsupported mode")
     return {field: values[field] for field in _DETOUR_MOVE_ACTION_PARAM_FIELDS}
+
+
+def _validate_detour_move_feature_snapshot(
+    feature_snapshot: object,
+    *,
+    source_identity: Mapping[str, Any],
+) -> dict[str, Any]:
+    if not isinstance(feature_snapshot, Mapping) or not feature_snapshot:
+        raise RwWorkerClientError(
+            "Detour move request feature_snapshot must be a non-empty mapping"
+        )
+    snapshot = dict(feature_snapshot)
+    for sha_field in ("checkpoint_sha256", "source_checkpoint_sha256"):
+        sha_value = snapshot.get(sha_field)
+        if sha_value is not None and str(sha_value).lower() != str(
+            source_identity["sha256"]
+        ).lower():
+            raise RwWorkerClientError(
+                f"Detour move request feature_snapshot.{sha_field} must match source_checkpoint_identity.sha256"
+            )
+    for identity_field in ("source_checkpoint_identity", "checkpoint"):
+        identity_value = snapshot.get(identity_field)
+        if identity_value is None:
+            continue
+        if not isinstance(identity_value, Mapping):
+            raise RwWorkerClientError(
+                f"Detour move request feature_snapshot.{identity_field} must be a mapping"
+            )
+        identity = validate_detour_move_source_checkpoint_identity(identity_value)
+        if _json_ready(identity) != _json_ready(dict(source_identity)):
+            raise RwWorkerClientError(
+                f"Detour move request feature_snapshot.{identity_field} must match source_checkpoint_identity"
+            )
+    return snapshot
 
 
 def _validate_clustered_replication_apply_plan_contract(

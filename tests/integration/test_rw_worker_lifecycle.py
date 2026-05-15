@@ -202,6 +202,74 @@ class RwWorkerLifecycleIntegrationTests(unittest.TestCase):
                 )
                 + "\n"
             )
+            over_cap_params = detour_move_params()
+            over_cap_params["search_radius_tiles"] = 17
+            process.stdin.write(
+                json.dumps(
+                    {
+                        "schema_version": 1,
+                        "id": "over-cap-params",
+                        "method": "detour_move_plan",
+                        "params": {
+                            "action_id": "move.detour_guided",
+                            "action_params": over_cap_params,
+                            "source_checkpoint_identity": {
+                                "path": "best.dcp",
+                                "byte_count": 12,
+                                "sha256": "a" * 64,
+                            },
+                            "contest_critical_paths": [contest_path()],
+                            "feature_snapshot": {"max_detour_ratio": 3.2},
+                        },
+                    }
+                )
+                + "\n"
+            )
+            process.stdin.write(
+                json.dumps(
+                    {
+                        "schema_version": 1,
+                        "id": "empty-feature-snapshot",
+                        "method": "detour_move_plan",
+                        "params": {
+                            "action_id": "move.detour_guided",
+                            "action_params": detour_move_params(),
+                            "source_checkpoint_identity": {
+                                "path": "best.dcp",
+                                "byte_count": 12,
+                                "sha256": "a" * 64,
+                            },
+                            "contest_critical_paths": [contest_path()],
+                            "feature_snapshot": {},
+                        },
+                    }
+                )
+                + "\n"
+            )
+            process.stdin.write(
+                json.dumps(
+                    {
+                        "schema_version": 1,
+                        "id": "stale-feature-snapshot",
+                        "method": "detour_move_plan",
+                        "params": {
+                            "action_id": "move.detour_guided",
+                            "action_params": detour_move_params(),
+                            "source_checkpoint_identity": {
+                                "path": "best.dcp",
+                                "byte_count": 12,
+                                "sha256": "a" * 64,
+                            },
+                            "contest_critical_paths": [contest_path()],
+                            "feature_snapshot": {
+                                "max_detour_ratio": 3.2,
+                                "checkpoint_sha256": "b" * 64,
+                            },
+                        },
+                    }
+                )
+                + "\n"
+            )
             process.stdin.write(
                 json.dumps({"schema_version": 1, "id": "shutdown", "method": "shutdown", "params": {}})
                 + "\n"
@@ -210,6 +278,9 @@ class RwWorkerLifecycleIntegrationTests(unittest.TestCase):
 
             missing_identity = json.loads(process.stdout.readline())
             bad_params_response = json.loads(process.stdout.readline())
+            over_cap_response = json.loads(process.stdout.readline())
+            empty_feature_response = json.loads(process.stdout.readline())
+            stale_feature_response = json.loads(process.stdout.readline())
             shutdown = json.loads(process.stdout.readline())
 
             self.assertFalse(missing_identity["ok"])
@@ -219,6 +290,24 @@ class RwWorkerLifecycleIntegrationTests(unittest.TestCase):
             self.assertEqual(
                 bad_params_response["result"]["rejection_reason"],
                 "invalid_detour_move_repair_mode",
+            )
+            self.assertTrue(over_cap_response["ok"])
+            self.assertEqual(over_cap_response["result"]["status"], "error")
+            self.assertEqual(
+                over_cap_response["result"]["rejection_reason"],
+                "detour_move_hard_cap_exceeded",
+            )
+            self.assertTrue(empty_feature_response["ok"])
+            self.assertEqual(empty_feature_response["result"]["status"], "error")
+            self.assertEqual(
+                empty_feature_response["result"]["rejection_reason"],
+                "detour_move_feature_snapshot_required",
+            )
+            self.assertTrue(stale_feature_response["ok"])
+            self.assertEqual(stale_feature_response["result"]["status"], "error")
+            self.assertEqual(
+                stale_feature_response["result"]["rejection_reason"],
+                "detour_move_feature_snapshot_stale",
             )
             self.assertTrue(shutdown["ok"])
         finally:

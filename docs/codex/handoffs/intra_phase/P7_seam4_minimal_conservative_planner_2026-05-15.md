@@ -30,6 +30,12 @@
 - `python -m pytest tests\unit\test_detour_local_move.py tests\unit\test_controller_phase7.py tests\integration\test_controller_phase7_detour_move.py tests\unit\test_rw_worker_client.py tests\unit\test_worker_feature_source.py tests\integration\test_rw_worker_lifecycle.py -q`
   - Result: `162 passed, 33 subtests passed`
 
+## Post-Review Hardening - 2026-05-16
+- `detour_move_plan` now rejects worker requests whose P7 detour params exceed recipe hard caps instead of silently accepting direct over-cap callers.
+- `feature_snapshot` is now a required non-empty planner contract. If it carries checkpoint SHA or nested checkpoint identity, Python and Java reject stale snapshots before planning; when the current top-level `FeatureSnapshot` omits identity, Java records `snapshot_identity_status=not_declared` and still uses detour/fragility/headroom fields as scoring evidence.
+- The planner no longer associates every contest-path cell with every detoured branch net. A candidate cell is considered only when the selected branch net is incident to that cell, with `detour_move_branch_net_not_incident_to_cell` diagnostics when it is not.
+- Added focused coverage in `tests/unit/test_rw_worker_client.py`, `tests/unit/test_worker_feature_source.py`, and `tests/integration/test_rw_worker_lifecycle.py`.
+
 ## Explicit Non-Goals
 - No `detour_move_apply` worker endpoint.
 - No RapidWright placement mutation, unroute, route repair, or candidate DCP writing.
