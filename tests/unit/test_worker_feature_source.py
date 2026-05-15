@@ -865,16 +865,29 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("cross_tactic_rank_after_sandbox", envelope_source)
         self.assertIn("markInsufficientRankCandidates", envelope_source)
         self.assertIn("cross_tactic_insufficient_rank_score", envelope_source)
+        self.assertIn("cross_tactic_rank_score_below_selection_floor", envelope_source)
+        self.assertIn("diagnostic_floor_not_a_hard_gate_v1", envelope_source)
+        self.assertIn("ordering evidence only", envelope_source)
+        self.assertIn(
+            "rw_timing_output_model_partial_boundary_normalized_benefit",
+            envelope_source,
+        )
         self.assertIn("cross_tactic_min_selectable_rank_score", envelope_source)
         self.assertIn("cross_tactic_rank_score_margin", envelope_source)
-        self.assertIn(
+        self.assertNotIn(
             "positive_timing_benefit_or_configured_planner_fallback_margin_v1",
             envelope_source,
         )
+        self.assertNotIn("markInsufficientRankScorePruned", envelope_source)
+        self.assertIn("markInsufficientRankScoreEvidence", envelope_source)
         self.assertIn("rankerPolicy(tacticScoreComponents).modelEligiblePenalty", envelope_source)
         self.assertLess(
             envelope_source.index("markInsufficientRankCandidates(envelopes"),
             envelope_source.index("applyEquivalentDriverSandboxPrune"),
+        )
+        self.assertNotIn(
+            "prunedCandidateRecorder.record(envelope, CROSS_TACTIC_INSUFFICIENT_RANK_SCORE)",
+            envelope_source,
         )
         self.assertIn("cross_tactic_insufficient_rank_score", cluster_source)
 

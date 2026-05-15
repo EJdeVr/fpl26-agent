@@ -819,7 +819,7 @@ public final class ReplicationCandidateEnvelope {
         PrunedCandidateRecorder prunedCandidateRecorder
     ) {
         TimingAllocationSummary timingAllocation = allocateGlobalTimingEstimates(envelopes);
-        markInsufficientRankCandidates(envelopes, prunedCandidateRecorder);
+        markInsufficientRankCandidates(envelopes);
         List<ReplicationCandidateEnvelope> ranked = ranked(envelopes);
         EquivalentDriverSandboxPruneResult pruneResult =
             applyEquivalentDriverSandboxPrune(envelopes, ranked, prunedCandidateRecorder);
@@ -966,20 +966,16 @@ public final class ReplicationCandidateEnvelope {
     }
 
     private static void markInsufficientRankCandidates(
-        Collection<ReplicationCandidateEnvelope> envelopes,
-        PrunedCandidateRecorder prunedCandidateRecorder
+        Collection<ReplicationCandidateEnvelope> envelopes
     ) {
         if (envelopes == null) {
             return;
         }
         for (ReplicationCandidateEnvelope envelope : envelopes) {
-            if (envelope == null || !envelope.shouldPruneForInsufficientRankScore()) {
+            if (envelope == null || !envelope.shouldAnnotateInsufficientRankScore()) {
                 continue;
             }
-            envelope.markInsufficientRankScorePruned();
-            if (prunedCandidateRecorder != null) {
-                prunedCandidateRecorder.record(envelope, CROSS_TACTIC_INSUFFICIENT_RANK_SCORE);
-            }
+            envelope.markInsufficientRankScoreEvidence();
         }
     }
 
@@ -1506,7 +1502,7 @@ public final class ReplicationCandidateEnvelope {
         return !timingPruned && !ReplicationModels.PlannerAdmissionTier.HARD_REJECT.name().equals(admissionTier);
     }
 
-    private boolean shouldPruneForInsufficientRankScore() {
+    private boolean shouldAnnotateInsufficientRankScore() {
         if (
             timingPruned
                 || ReplicationModels.PlannerAdmissionTier.HARD_REJECT.name().equals(admissionTier)
@@ -1518,16 +1514,10 @@ public final class ReplicationCandidateEnvelope {
             && !(crossTacticEffectiveRankScore > minSelectableRankScore());
     }
 
-    private void markInsufficientRankScorePruned() {
+    private void markInsufficientRankScoreEvidence() {
         double minSelectableRankScore = minSelectableRankScore();
-        timingPruned = true;
-        tacticScoreComponents.put("rw_timing_pruned", true);
-        tacticScoreComponents.put("rw_timing_pruning_reason", CROSS_TACTIC_INSUFFICIENT_RANK_SCORE);
-        tacticScoreComponents.put(
-            "rw_timing_pruning_message",
-            "cross-tactic effective rank score does not clear the configured selection floor after timing allocation"
-        );
-        tacticScoreComponents.put("cross_tactic_insufficient_rank_pruned", true);
+        tacticScoreComponents.put("cross_tactic_insufficient_rank_pruned", false);
+        tacticScoreComponents.put("cross_tactic_rank_score_below_selection_floor", true);
         tacticScoreComponents.put(
             "cross_tactic_insufficient_rank_score",
             crossTacticEffectiveRankScore
@@ -1542,9 +1532,12 @@ public final class ReplicationCandidateEnvelope {
         );
         tacticScoreComponents.put(
             "cross_tactic_min_selectable_rank_score_policy",
-            "positive_timing_benefit_or_configured_planner_fallback_margin_v1"
+            "diagnostic_floor_not_a_hard_gate_v1"
         );
-        recordTimingPrunedIfNeeded();
+        tacticScoreComponents.put(
+            "cross_tactic_rank_score_floor_message",
+            "rank score is below the diagnostic floor; this is ordering evidence only and does not prune an otherwise structurally safe candidate"
+        );
     }
 
     private double minSelectableRankScore() {
@@ -2095,13 +2088,16 @@ public final class ReplicationCandidateEnvelope {
         boolean fallbackUsed = false;
         int confidenceBucket;
         String confidenceLabel;
-        if (usefulTimingScore && (overallTimingComplete || outputTimingComplete)) {
+        if (usefulTimingScore && overallTimingComplete) {
             baseScore = rwTimingCandidateOrderingScore;
-            scoreSource = outputTimingComplete && !overallTimingComplete
-                ? "rw_timing_output_model_normalized_benefit"
-                : "rw_timing_complete_normalized_benefit";
+            scoreSource = "rw_timing_complete_normalized_benefit";
             confidenceBucket = 3;
             confidenceLabel = "complete_timing";
+        } else if (usefulTimingScore && outputTimingComplete) {
+            baseScore = rwTimingCandidateOrderingScore;
+            scoreSource = "rw_timing_output_model_partial_boundary_normalized_benefit";
+            confidenceBucket = 2;
+            confidenceLabel = "partial_timing";
         } else if (usefulTimingScore && !TimingEstimateModels.MODEL_STATUS_UNAVAILABLE.equals(
             rwTimingModelStatus
         )) {
