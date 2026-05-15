@@ -2613,7 +2613,11 @@ public final class ClusteredReplicationService {
             "full_sink_proof_cap",
             fullSinkProofCap,
             "logical_sink_count",
-            recovered.logicalPins.size()
+            recovered.logicalPins.size(),
+            "equivalent_driver_partition_cap_reason",
+            "equivalent_driver_sink_proof_exceeds_runtime_cap",
+            "equivalent_driver_candidate_cap_status",
+            "full_sink_proof_cap_exceeded"
         );
         if (recovered.logicalPins.size() > fullSinkProofCap) {
             diagnostics.reject(
@@ -2675,7 +2679,26 @@ public final class ClusteredReplicationService {
                             "replication_type",
                             EQUIVALENT_DRIVER_REWIRE,
                             "atomic_sink_groups",
-                            recovered.atomicSinkGroups
+                            recovered.atomicSinkGroups,
+                            "equivalent_driver_partition_cap_reason",
+                            "pre_apply_shared_site_wire_partition_split",
+                            "equivalent_driver_shared_site_wire_split_status",
+                            "split_rejected",
+                            "equivalent_driver_candidate_cap_status",
+                            "partition_rejected",
+                            "equivalent_driver_pre_sandbox_evidence",
+                            equivalentDriverPreSandboxEvidence(
+                                design,
+                                sourceNet,
+                                sourceCell,
+                                recovered,
+                                alternative,
+                                candidatePartition,
+                                null,
+                                actionParams,
+                                "pre_apply_shared_site_wire_partition_split",
+                                "split_rejected"
+                            )
                         )
                     );
                     continue;
@@ -2699,7 +2722,24 @@ public final class ClusteredReplicationService {
                             "max_candidate_sinks",
                             actionParams.maxCandidateSinks,
                             "partition_key",
-                            candidatePartition.partitionKey()
+                            candidatePartition.partitionKey(),
+                            "equivalent_driver_partition_cap_reason",
+                            "equivalent_driver_moved_group_exceeds_max_candidate_sinks",
+                            "equivalent_driver_candidate_cap_status",
+                            "max_candidate_sinks_exceeded",
+                            "equivalent_driver_pre_sandbox_evidence",
+                            equivalentDriverPreSandboxEvidence(
+                                design,
+                                sourceNet,
+                                sourceCell,
+                                recovered,
+                                alternative,
+                                candidatePartition,
+                                null,
+                                actionParams,
+                                "equivalent_driver_moved_group_exceeds_max_candidate_sinks",
+                                "not_split"
+                            )
                         )
                     );
                     continue;
@@ -2714,7 +2754,23 @@ public final class ClusteredReplicationService {
                     actionParams.maxChangedNets
                 );
                 planCandidates.add(
-                    new EquivalentDriverPlanCandidate(alternative, candidatePartition, score)
+                    new EquivalentDriverPlanCandidate(
+                        alternative,
+                        candidatePartition,
+                        score,
+                        equivalentDriverPreSandboxEvidence(
+                            design,
+                            sourceNet,
+                            sourceCell,
+                            recovered,
+                            alternative,
+                            candidatePartition,
+                            score,
+                            actionParams,
+                            "",
+                            "not_split"
+                        )
+                    )
                 );
             }
         }
@@ -2771,6 +2827,7 @@ public final class ClusteredReplicationService {
                 evidence,
                 recovered,
                 candidate.alternative,
+                candidate.preSandboxEvidence,
                 timingEstimateService,
                 store,
                 equivalentDriverSandboxTimingUsed
@@ -2795,6 +2852,245 @@ public final class ClusteredReplicationService {
         return Math.max(1, Math.min(budget, actionParams.timingEstimateMaxCandidates));
     }
 
+    private static Map<String, Object> equivalentDriverPreSandboxEvidence(
+        Design design,
+        Net sourceNet,
+        Cell sourceCell,
+        RecoveredSinkSet recovered,
+        EquivalentDriverCandidate alternative,
+        SinkPartitionPlan partition,
+        EquivalentDriverScore score,
+        ReplicationActionParams actionParams,
+        String partitionCapReason,
+        String sharedSiteWireSplitStatus
+    ) {
+        Map<String, Object> evidence = new LinkedHashMap<>();
+        Net selectedNet = alternative == null ? null : alternative.alternativeNet;
+        Cell alternativeCell = alternative == null ? null : alternative.alternativeCell;
+        Map<String, Object> structuralProof = EquivalentDriverRewire.equivalentStructuralProof(
+            design,
+            sourceCell,
+            alternativeCell
+        );
+        String alternativeSafetyError =
+            EquivalentDriverRewire.equivalentAlternativeNetSafetyError(sourceNet, selectedNet);
+        boolean structuralProofComplete = !structuralProof.isEmpty();
+        boolean affectedNetValid = sourceNet != null && sourceNet.getSource() != null;
+        boolean selectedNetValid =
+            selectedNet != null && selectedNet.getSource() != null && alternativeSafetyError == null;
+        boolean partitionComplete =
+            partition != null && partition.atomicPartitionError() == null && !partition.replicaGroupPins.isEmpty();
+        String routeStatus = equivalentDriverRouteStatus(selectedNet);
+        String safePartitionCapReason =
+            partitionCapReason == null ? "" : partitionCapReason;
+        String safeSplitStatus = sharedSiteWireSplitStatus == null || sharedSiteWireSplitStatus.isEmpty()
+            ? "not_split"
+            : sharedSiteWireSplitStatus;
+        boolean capSafe =
+            safePartitionCapReason.isEmpty()
+                && partition != null
+                && (
+                    actionParams == null
+                        || partition.maxReplicaGroupSize() <= actionParams.maxCandidateSinks
+                );
+        int confidenceRank = equivalentDriverPreSandboxConfidenceRank(
+            structuralProofComplete,
+            affectedNetValid,
+            selectedNetValid,
+            partitionComplete,
+            capSafe
+        );
+        String confidenceBucket =
+            equivalentDriverPreSandboxConfidenceBucket(confidenceRank);
+        Double expectedWorstMovedSinkDelta = numberOrNull(
+            score == null ? null : score.components.get("equivalent_driver_expected_worst_moved_sink_delta")
+        );
+        Double expectedAverageMovedSinkDelta = numberOrNull(
+            score == null ? null : score.components.get("equivalent_driver_expected_average_moved_sink_delta")
+        );
+        Double worstRetainedSinkRisk = numberOrNull(
+            score == null ? null : score.components.get("equivalent_driver_worst_retained_sink_risk")
+        );
+        evidence.put("evidence_schema", "equivalent_driver_pre_sandbox_evidence_v1");
+        evidence.put("not_signoff_truth", true);
+        evidence.put(
+            "equivalent_driver_sandbox_policy",
+            "fixed_one_top_ranked_equivalent_driver_candidate_v1"
+        );
+        evidence.put("source_net", sourceNet == null ? "" : sourceNet.getName());
+        evidence.put("alternative_net", selectedNet == null ? "" : selectedNet.getName());
+        evidence.put("selected_net", selectedNet == null ? "" : selectedNet.getName());
+        evidence.put("alternative_driver_cell", alternativeCell == null ? "" : alternativeCell.getName());
+        evidence.put("alternative_driver_pin", alternative == null ? "" : alternative.driverPin);
+        evidence.put("selected_net_route_status", routeStatus);
+        evidence.put("selected_net_has_source", selectedNet != null && selectedNet.getSource() != null);
+        evidence.put("selected_net_source_count", equivalentDriverSourceCount(selectedNet));
+        evidence.put("selected_net_sink_count", equivalentDriverSinkCount(selectedNet));
+        evidence.put("selected_net_pip_count", equivalentDriverPipCount(selectedNet));
+        evidence.put("affected_net_present", sourceNet != null);
+        evidence.put("affected_net_source_count", equivalentDriverSourceCount(sourceNet));
+        evidence.put("affected_net_sink_count", equivalentDriverSinkCount(sourceNet));
+        evidence.put("affected_net_pip_count", equivalentDriverPipCount(sourceNet));
+        evidence.put("moved_sink_count", partition == null ? 0 : partition.replicaGroupPins.size());
+        evidence.put("retained_sink_count", partition == null ? 0 : partition.originalSinkPins.size());
+        evidence.put("sink_partition_proof_status", partitionComplete ? "complete" : "incomplete");
+        evidence.put("equivalent_driver_proof_source", structuralProofComplete
+            ? "same_lut_init_and_inputs_v1"
+            : "incomplete");
+        evidence.put("equivalence_relation_type", structuralProofComplete
+            ? "structural_lut_equivalence"
+            : "unknown");
+        evidence.put("equivalence_proof_complete", structuralProofComplete);
+        evidence.put("equivalence_proof_incomplete", !structuralProofComplete);
+        evidence.put("equivalent_driver_alternative_safety_error", alternativeSafetyError == null
+            ? ""
+            : alternativeSafetyError);
+        evidence.put("expected_worst_moved_sink_delta", expectedWorstMovedSinkDelta);
+        evidence.put("expected_average_moved_sink_delta", expectedAverageMovedSinkDelta);
+        evidence.put("worst_retained_sink_risk", worstRetainedSinkRisk);
+        evidence.put("expected_moved_sink_delta_source", expectedWorstMovedSinkDelta == null
+            ? "unavailable_before_timing_model"
+            : "pre_apply_timing_model");
+        evidence.put("partition_cap_reason", safePartitionCapReason);
+        evidence.put("shared_site_wire_split_status", safeSplitStatus);
+        evidence.put("candidate_cap_status", capSafe ? "within_caps" : "rejected_or_incomplete_cap_proof");
+        evidence.put("pre_sandbox_confidence_bucket", confidenceBucket);
+        evidence.put("pre_sandbox_confidence_rank", confidenceRank);
+        evidence.put("pre_sandbox_rank_score", score == null ? 0.0 : score.plannerScore);
+        Map<String, Object> rankComponents = new LinkedHashMap<>();
+        rankComponents.put("ordering_policy", "confidence_then_existing_planner_score_v1");
+        rankComponents.put("confidence_bucket", confidenceBucket);
+        rankComponents.put("confidence_rank", confidenceRank);
+        rankComponents.put("structural_proof_complete", structuralProofComplete);
+        rankComponents.put("affected_net_valid", affectedNetValid);
+        rankComponents.put("selected_net_valid", selectedNetValid);
+        rankComponents.put("selected_net_route_status", routeStatus);
+        rankComponents.put("sink_partition_proof_status", partitionComplete ? "complete" : "incomplete");
+        rankComponents.put("candidate_cap_status", capSafe ? "within_caps" : "rejected_or_incomplete_cap_proof");
+        rankComponents.put("expected_worst_moved_sink_delta", expectedWorstMovedSinkDelta);
+        rankComponents.put("expected_average_moved_sink_delta", expectedAverageMovedSinkDelta);
+        rankComponents.put("worst_retained_sink_risk", worstRetainedSinkRisk);
+        rankComponents.put("planner_score", score == null ? 0.0 : score.plannerScore);
+        rankComponents.put("no_extra_sandbox_runs", true);
+        rankComponents.put("not_signoff_truth", true);
+        evidence.put("pre_sandbox_rank_score_components", rankComponents);
+        return evidence;
+    }
+
+    private static int equivalentDriverPreSandboxConfidenceRank(
+        boolean structuralProofComplete,
+        boolean affectedNetValid,
+        boolean selectedNetValid,
+        boolean partitionComplete,
+        boolean capSafe
+    ) {
+        if (
+            structuralProofComplete
+                && affectedNetValid
+                && selectedNetValid
+                && partitionComplete
+                && capSafe
+        ) {
+            return 3;
+        }
+        if (structuralProofComplete && affectedNetValid && selectedNetValid && partitionComplete) {
+            return 2;
+        }
+        if (structuralProofComplete && (affectedNetValid || selectedNetValid)) {
+            return 1;
+        }
+        return 0;
+    }
+
+    private static String equivalentDriverPreSandboxConfidenceBucket(int confidenceRank) {
+        return switch (confidenceRank) {
+            case 3 -> "complete";
+            case 2 -> "complete_but_cap_or_partition_risk";
+            case 1 -> "partial_net_or_partition_evidence";
+            default -> "incomplete";
+        };
+    }
+
+    private static String equivalentDriverRouteStatus(Net net) {
+        if (net == null) {
+            return "missing";
+        }
+        if (net.getSource() == null) {
+            return "source_missing";
+        }
+        if (equivalentDriverPipCount(net) > 0) {
+            return "routed_has_pips";
+        }
+        if (equivalentDriverSinkCount(net) == 0) {
+            return "source_only_no_sinks";
+        }
+        return "no_pips_site_local_or_unrouted_unknown";
+    }
+
+    private static int equivalentDriverSourceCount(Net net) {
+        return net == null || net.getSource() == null ? 0 : 1;
+    }
+
+    private static int equivalentDriverSinkCount(Net net) {
+        return net == null || net.getSinkPins() == null ? 0 : net.getSinkPins().size();
+    }
+
+    private static int equivalentDriverPipCount(Net net) {
+        return net == null || net.getPIPs() == null ? 0 : net.getPIPs().size();
+    }
+
+    private static void copyEquivalentDriverPreSandboxEvidenceFields(
+        Map<String, Object> components,
+        Map<String, Object> evidence
+    ) {
+        if (components == null || evidence == null) {
+            return;
+        }
+        String[][] fieldMappings = {
+            {"source_net", "equivalent_driver_source_net"},
+            {"alternative_net", "equivalent_driver_alternative_net"},
+            {"selected_net", "equivalent_driver_selected_net"},
+            {"selected_net_route_status", "equivalent_driver_selected_net_route_status"},
+            {"selected_net_has_source", "equivalent_driver_selected_net_has_source"},
+            {"selected_net_source_count", "equivalent_driver_selected_net_source_count"},
+            {"selected_net_sink_count", "equivalent_driver_selected_net_sink_count"},
+            {"affected_net_source_count", "equivalent_driver_affected_net_source_count"},
+            {"affected_net_sink_count", "equivalent_driver_affected_net_sink_count"},
+            {"moved_sink_count", "equivalent_driver_moved_sink_count"},
+            {"retained_sink_count", "equivalent_driver_retained_sink_count"},
+            {"sink_partition_proof_status", "equivalent_driver_sink_partition_proof_status"},
+            {"equivalent_driver_proof_source", "equivalent_driver_proof_source"},
+            {"equivalence_relation_type", "equivalent_driver_equivalence_relation_type"},
+            {"expected_worst_moved_sink_delta", "equivalent_driver_expected_worst_moved_sink_delta"},
+            {"expected_average_moved_sink_delta", "equivalent_driver_expected_average_moved_sink_delta"},
+            {"worst_retained_sink_risk", "equivalent_driver_worst_retained_sink_risk"},
+            {"partition_cap_reason", "equivalent_driver_partition_cap_reason"},
+            {"candidate_cap_status", "equivalent_driver_candidate_cap_status"},
+            {"pre_sandbox_confidence_bucket", "equivalent_driver_pre_sandbox_confidence"},
+            {"pre_sandbox_rank_score", "equivalent_driver_pre_sandbox_rank_score"},
+            {"pre_sandbox_rank_score_components", "equivalent_driver_pre_sandbox_rank_score_components"}
+        };
+        for (String[] mapping : fieldMappings) {
+            copyEquivalentDriverPreSandboxEvidenceField(
+                components,
+                evidence,
+                mapping[0],
+                mapping[1]
+            );
+        }
+    }
+
+    private static void copyEquivalentDriverPreSandboxEvidenceField(
+        Map<String, Object> components,
+        Map<String, Object> evidence,
+        String evidenceKey,
+        String componentKey
+    ) {
+        if (components != null && evidence != null && evidence.containsKey(evidenceKey)) {
+            components.put(componentKey, evidence.get(evidenceKey));
+        }
+    }
+
     private static ReplicationCandidateEnvelope equivalentDriverEnvelope(
         String actionId,
         CheckpointIdentityRequest sourceIdentity,
@@ -2812,6 +3108,7 @@ public final class ClusteredReplicationService {
         CriticalNetEvidence evidence,
         RecoveredSinkSet recovered,
         EquivalentDriverCandidate alternative,
+        Map<String, Object> preSandboxEvidence,
         TimingEstimateService timingEstimateService,
         DcpStore store,
         AtomicBoolean equivalentDriverSandboxTimingUsed
@@ -2843,6 +3140,17 @@ public final class ClusteredReplicationService {
         components.put("rw_timing_equivalent_driver_status", TimingEstimateModels.MODEL_STATUS_UNAVAILABLE);
         components.put("rw_timing_pruned", false);
         components.put("equivalent_driver_ranker_policy", "bounded_scored_equivalent_driver_v1");
+        if (preSandboxEvidence != null && !preSandboxEvidence.isEmpty()) {
+            components.put("equivalent_driver_pre_sandbox_evidence", new LinkedHashMap<>(preSandboxEvidence));
+            copyEquivalentDriverPreSandboxEvidenceFields(components, preSandboxEvidence);
+        }
+        components.putIfAbsent(
+            "equivalent_driver_sandbox_policy",
+            "fixed_one_top_ranked_equivalent_driver_candidate_v1"
+        );
+        components.putIfAbsent("equivalent_driver_sandbox_candidate_rank", 0);
+        components.putIfAbsent("equivalent_driver_pruned_after_sandbox", false);
+        components.putIfAbsent("equivalent_driver_prune_reason", "");
         components.put("equivalent_driver_partition_key", partition.partitionKey());
         components.put("equivalent_driver_changed_cell_count", 0);
         components.put("equivalent_driver_changed_net_count", 2);
@@ -3203,6 +3511,12 @@ public final class ClusteredReplicationService {
         Double criticalSinkImprovementPs = criticalSinkImprovementPs(estimate.sinkEstimates);
         Double criticalSinkRelativeImprovement =
             criticalSinkRelativeImprovement(estimate.sinkEstimates);
+        Double expectedWorstMovedSinkDelta =
+            equivalentDriverWorstMovedSinkImprovementPs(estimate.sinkEstimates);
+        Double expectedAverageMovedSinkDelta =
+            equivalentDriverAverageMovedSinkImprovementPs(estimate.sinkEstimates);
+        Double worstRetainedSinkRisk =
+            equivalentDriverWorstRetainedSinkRiskPs(estimate.sinkEstimates);
         List<Map<String, Object>> marginalReplicaBenefits =
             equivalentMarginalReplicaBenefits(estimate, alternativeExistingSinkCount);
         Double marginalReplicaBenefitPs = maxMarginalReplicaBenefitPs(marginalReplicaBenefits);
@@ -3256,6 +3570,15 @@ public final class ClusteredReplicationService {
         components.put(
             "rw_timing_critical_sink_relative_improvement",
             criticalSinkRelativeImprovement
+        );
+        components.put("equivalent_driver_expected_worst_moved_sink_delta", expectedWorstMovedSinkDelta);
+        components.put("equivalent_driver_expected_average_moved_sink_delta", expectedAverageMovedSinkDelta);
+        components.put("equivalent_driver_worst_retained_sink_risk", worstRetainedSinkRisk);
+        refreshEquivalentDriverPreSandboxTimingEvidence(
+            components,
+            expectedWorstMovedSinkDelta,
+            expectedAverageMovedSinkDelta,
+            worstRetainedSinkRisk
         );
         components.put("rw_timing_boundary_added_ps", null);
         components.put("rw_timing_boundary_to_output_ratio", null);
@@ -3544,6 +3867,110 @@ public final class ClusteredReplicationService {
         return null;
     }
 
+    private static Double equivalentDriverWorstMovedSinkImprovementPs(
+        List<DriverSplitSinkTimingEstimate> estimates
+    ) {
+        Double worst = null;
+        for (DriverSplitSinkTimingEstimate estimate : estimates == null
+            ? List.<DriverSplitSinkTimingEstimate>of()
+            : estimates) {
+            if (!equivalentDriverMovedSinkEstimate(estimate)) {
+                continue;
+            }
+            double improvement = estimate.originalDelayPs - estimate.candidateDelayPs;
+            worst = worst == null ? improvement : Math.min(worst, improvement);
+        }
+        return worst == null ? null : roundedSignedMetric(worst);
+    }
+
+    private static Double equivalentDriverAverageMovedSinkImprovementPs(
+        List<DriverSplitSinkTimingEstimate> estimates
+    ) {
+        double total = 0.0;
+        int count = 0;
+        for (DriverSplitSinkTimingEstimate estimate : estimates == null
+            ? List.<DriverSplitSinkTimingEstimate>of()
+            : estimates) {
+            if (!equivalentDriverMovedSinkEstimate(estimate)) {
+                continue;
+            }
+            total += estimate.originalDelayPs - estimate.candidateDelayPs;
+            count++;
+        }
+        return count == 0 ? null : roundedSignedMetric(total / (double) count);
+    }
+
+    private static Double equivalentDriverWorstRetainedSinkRiskPs(
+        List<DriverSplitSinkTimingEstimate> estimates
+    ) {
+        Double worstRisk = null;
+        for (DriverSplitSinkTimingEstimate estimate : estimates == null
+            ? List.<DriverSplitSinkTimingEstimate>of()
+            : estimates) {
+            if (
+                estimate == null
+                    || !"original".equals(estimate.groupId)
+                    || estimate.originalDelayPs == null
+                    || estimate.candidateDelayPs == null
+            ) {
+                continue;
+            }
+            double regression = estimate.candidateDelayPs - estimate.originalDelayPs;
+            worstRisk = worstRisk == null ? regression : Math.max(worstRisk, regression);
+        }
+        return worstRisk == null ? null : roundedSignedMetric(worstRisk);
+    }
+
+    private static boolean equivalentDriverMovedSinkEstimate(
+        DriverSplitSinkTimingEstimate estimate
+    ) {
+        return estimate != null
+            && estimate.groupId != null
+            && estimate.groupId.startsWith("replica_")
+            && estimate.originalDelayPs != null
+            && estimate.candidateDelayPs != null;
+    }
+
+    private static void refreshEquivalentDriverPreSandboxTimingEvidence(
+        Map<String, Object> components,
+        Double expectedWorstMovedSinkDelta,
+        Double expectedAverageMovedSinkDelta,
+        Double worstRetainedSinkRisk
+    ) {
+        if (components == null) {
+            return;
+        }
+        Object rawEvidence = components.get("equivalent_driver_pre_sandbox_evidence");
+        if (!(rawEvidence instanceof Map<?, ?> rawMap)) {
+            return;
+        }
+        Map<String, Object> evidence = new LinkedHashMap<>();
+        for (Map.Entry<?, ?> entry : rawMap.entrySet()) {
+            if (entry.getKey() != null) {
+                evidence.put(String.valueOf(entry.getKey()), entry.getValue());
+            }
+        }
+        evidence.put("expected_worst_moved_sink_delta", expectedWorstMovedSinkDelta);
+        evidence.put("expected_average_moved_sink_delta", expectedAverageMovedSinkDelta);
+        evidence.put("worst_retained_sink_risk", worstRetainedSinkRisk);
+        evidence.put("expected_moved_sink_delta_source", "pre_apply_timing_model");
+        Object rawComponents = evidence.get("pre_sandbox_rank_score_components");
+        if (rawComponents instanceof Map<?, ?> rawComponentMap) {
+            Map<String, Object> rankComponents = new LinkedHashMap<>();
+            for (Map.Entry<?, ?> entry : rawComponentMap.entrySet()) {
+                if (entry.getKey() != null) {
+                    rankComponents.put(String.valueOf(entry.getKey()), entry.getValue());
+                }
+            }
+            rankComponents.put("expected_worst_moved_sink_delta", expectedWorstMovedSinkDelta);
+            rankComponents.put("expected_average_moved_sink_delta", expectedAverageMovedSinkDelta);
+            rankComponents.put("worst_retained_sink_risk", worstRetainedSinkRisk);
+            evidence.put("pre_sandbox_rank_score_components", rankComponents);
+        }
+        components.put("equivalent_driver_pre_sandbox_evidence", evidence);
+        copyEquivalentDriverPreSandboxEvidenceFields(components, evidence);
+    }
+
     private static List<Map<String, Object>> equivalentMarginalReplicaBenefits(
         DriverSplitTimingEstimate estimate,
         int alternativeExistingSinkCount
@@ -3755,21 +4182,46 @@ public final class ClusteredReplicationService {
         private final EquivalentDriverCandidate alternative;
         private final SinkPartitionPlan partition;
         private final EquivalentDriverScore score;
+        private final Map<String, Object> preSandboxEvidence;
+        private final int preSandboxConfidenceRank;
 
         private EquivalentDriverPlanCandidate(
             EquivalentDriverCandidate alternative,
             SinkPartitionPlan partition,
-            EquivalentDriverScore score
+            EquivalentDriverScore score,
+            Map<String, Object> preSandboxEvidence
         ) {
             this.alternative = alternative;
             this.partition = partition;
             this.score = score;
+            this.preSandboxEvidence = preSandboxEvidence == null
+                ? Map.of()
+                : new LinkedHashMap<>(preSandboxEvidence);
+            this.preSandboxConfidenceRank = intEvidence(
+                this.preSandboxEvidence,
+                "pre_sandbox_confidence_rank",
+                0
+            );
         }
 
         private static int compareRanked(
             EquivalentDriverPlanCandidate left,
             EquivalentDriverPlanCandidate right
         ) {
+            int confidenceCompare = Integer.compare(
+                right.preSandboxConfidenceRank,
+                left.preSandboxConfidenceRank
+            );
+            if (confidenceCompare != 0) {
+                return confidenceCompare;
+            }
+            int expectedWorstCompare = compareNullableDescending(
+                numberOrNull(left.preSandboxEvidence.get("expected_worst_moved_sink_delta")),
+                numberOrNull(right.preSandboxEvidence.get("expected_worst_moved_sink_delta"))
+            );
+            if (expectedWorstCompare != 0) {
+                return expectedWorstCompare;
+            }
             int scoreCompare = Double.compare(
                 right.score == null ? 0.0 : right.score.plannerScore,
                 left.score == null ? 0.0 : left.score.plannerScore
@@ -3817,6 +4269,28 @@ public final class ClusteredReplicationService {
                 .compareTo(safeEquivalentString(
                     right.partition == null ? "" : right.partition.partitionKey()
                 ));
+        }
+
+        private static int compareNullableDescending(Double left, Double right) {
+            if (left == null && right == null) {
+                return 0;
+            }
+            if (left == null) {
+                return 1;
+            }
+            if (right == null) {
+                return -1;
+            }
+            return Double.compare(right, left);
+        }
+
+        private static int intEvidence(
+            Map<String, Object> evidence,
+            String key,
+            int fallback
+        ) {
+            Object value = evidence == null ? null : evidence.get(key);
+            return value instanceof Number number ? number.intValue() : fallback;
         }
 
         private static String safeEquivalentString(String value) {

@@ -931,6 +931,32 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("bounded_scored_equivalent_driver_v1", cluster_source)
         self.assertIn("equivalent_driver_moved_group_exceeds_max_candidate_sinks", cluster_source)
         self.assertIn("equivalent_driver_sink_proof_exceeds_runtime_cap", cluster_source)
+        self.assertIn("equivalentDriverPreSandboxEvidence", cluster_source)
+        self.assertIn("equivalent_driver_pre_sandbox_evidence", cluster_source)
+        self.assertIn("equivalent_driver_pre_sandbox_evidence", envelope_source)
+        self.assertIn("equivalent_driver_pre_sandbox_rank_score", envelope_source)
+        self.assertIn("equivalent_driver_pre_sandbox_confidence", envelope_source)
+        self.assertIn("equivalent_driver_selected_net_route_status", envelope_source)
+        self.assertIn("equivalent_driver_selected_net_source_count", envelope_source)
+        self.assertIn("equivalent_driver_selected_net_sink_count", envelope_source)
+        self.assertIn("equivalent_driver_affected_net_source_count", envelope_source)
+        self.assertIn("equivalent_driver_affected_net_sink_count", envelope_source)
+        self.assertIn("equivalent_driver_expected_worst_moved_sink_delta", envelope_source)
+        self.assertIn("equivalent_driver_expected_average_moved_sink_delta", envelope_source)
+        self.assertIn("equivalent_driver_proof_source", envelope_source)
+        self.assertIn("equivalent_driver_partition_cap_reason", envelope_source)
+        self.assertIn("fixed_one_top_ranked_equivalent_driver_candidate_v1", cluster_source)
+        self.assertIn("fixed_one_top_ranked_equivalent_driver_candidate_v1", envelope_source)
+        self.assertIn("confidence_then_existing_planner_score_v1", cluster_source)
+        equivalent_compare_source = function_body(
+            cluster_source,
+            "private static int compareRanked",
+        )
+        self.assertLess(
+            equivalent_compare_source.index("preSandboxConfidenceRank"),
+            equivalent_compare_source.index("plannerScore"),
+        )
+        self.assertIn("expected_worst_moved_sink_delta", equivalent_compare_source)
         self.assertIn("ShortConeReplicationPlanner.candidateEnvelopes", planner_source)
         self.assertIn("LutCellReplicationPlanner.candidateEnvelopes", planner_source)
         self.assertIn("ReplicationCandidateEnvelope.selectPlanJson", planner_source)
@@ -941,6 +967,7 @@ class WorkerFeatureSourceTests(unittest.TestCase):
 
     def test_equivalent_driver_uses_pre_apply_timing_model_ranking(self) -> None:
         cluster_source = java_source("edit", "ClusteredReplicationService.java")
+        envelope_source = java_source("edit", "ReplicationCandidateEnvelope.java")
         model_source = java_source("edit", "TimingEstimateModels.java")
         service_source = java_source("edit", "TimingEstimateService.java")
         pruning_source = java_source("edit", "TimingEstimatePruning.java")
@@ -996,6 +1023,9 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("AtomicBoolean equivalentDriverSandboxTimingUsed", cluster_source)
         self.assertIn("fixed_sandbox_candidate_budget_1", cluster_source)
         self.assertIn("deferred_until_equivalent_driver_rank_leader", cluster_source)
+        self.assertIn("equivalent_driver_sandbox_candidate_rank", envelope_source)
+        self.assertIn("equivalent_driver_pruned_after_sandbox", envelope_source)
+        self.assertIn("equivalent_driver_prune_reason", envelope_source)
         equivalent_envelope_source = function_body(
             cluster_source,
             "private static ReplicationCandidateEnvelope equivalentDriverEnvelope",

@@ -861,6 +861,74 @@ public final class ReplicationCandidateEnvelope {
             tacticScoreComponents.getOrDefault("equivalent_driver_sandbox_candidate_checked", false)
         );
         evidence.put(
+            "equivalent_driver_pre_sandbox_evidence",
+            tacticScoreComponents.getOrDefault("equivalent_driver_pre_sandbox_evidence", Map.of())
+        );
+        evidence.put(
+            "equivalent_driver_pre_sandbox_rank_score",
+            tacticScoreComponents.getOrDefault("equivalent_driver_pre_sandbox_rank_score", null)
+        );
+        evidence.put(
+            "equivalent_driver_pre_sandbox_confidence",
+            tacticScoreComponents.getOrDefault("equivalent_driver_pre_sandbox_confidence", "")
+        );
+        evidence.put(
+            "equivalent_driver_selected_net_route_status",
+            tacticScoreComponents.getOrDefault("equivalent_driver_selected_net_route_status", "")
+        );
+        evidence.put(
+            "equivalent_driver_selected_net_source_count",
+            tacticScoreComponents.getOrDefault("equivalent_driver_selected_net_source_count", 0)
+        );
+        evidence.put(
+            "equivalent_driver_selected_net_sink_count",
+            tacticScoreComponents.getOrDefault("equivalent_driver_selected_net_sink_count", 0)
+        );
+        evidence.put(
+            "equivalent_driver_affected_net_source_count",
+            tacticScoreComponents.getOrDefault("equivalent_driver_affected_net_source_count", 0)
+        );
+        evidence.put(
+            "equivalent_driver_affected_net_sink_count",
+            tacticScoreComponents.getOrDefault("equivalent_driver_affected_net_sink_count", 0)
+        );
+        evidence.put(
+            "equivalent_driver_retained_sink_count",
+            tacticScoreComponents.getOrDefault("equivalent_driver_retained_sink_count", 0)
+        );
+        evidence.put(
+            "equivalent_driver_expected_worst_moved_sink_delta",
+            tacticScoreComponents.getOrDefault("equivalent_driver_expected_worst_moved_sink_delta", null)
+        );
+        evidence.put(
+            "equivalent_driver_expected_average_moved_sink_delta",
+            tacticScoreComponents.getOrDefault("equivalent_driver_expected_average_moved_sink_delta", null)
+        );
+        evidence.put(
+            "equivalent_driver_proof_source",
+            tacticScoreComponents.getOrDefault("equivalent_driver_proof_source", "")
+        );
+        evidence.put(
+            "equivalent_driver_partition_cap_reason",
+            tacticScoreComponents.getOrDefault("equivalent_driver_partition_cap_reason", "")
+        );
+        evidence.put(
+            "equivalent_driver_sandbox_policy",
+            tacticScoreComponents.getOrDefault("equivalent_driver_sandbox_policy", "")
+        );
+        evidence.put(
+            "equivalent_driver_sandbox_candidate_rank",
+            tacticScoreComponents.getOrDefault("equivalent_driver_sandbox_candidate_rank", 0)
+        );
+        evidence.put(
+            "equivalent_driver_pruned_after_sandbox",
+            tacticScoreComponents.getOrDefault("equivalent_driver_pruned_after_sandbox", false)
+        );
+        evidence.put(
+            "equivalent_driver_prune_reason",
+            tacticScoreComponents.getOrDefault("equivalent_driver_prune_reason", "")
+        );
+        evidence.put(
             "equivalent_driver_sandbox_confidence_required",
             tacticScoreComponents.getOrDefault("equivalent_driver_sandbox_confidence_required", false)
         );
@@ -1022,6 +1090,11 @@ public final class ReplicationCandidateEnvelope {
             return new EquivalentDriverSandboxPruneResult(ranked, false, 0);
         }
         leader.tacticScoreComponents.put("equivalent_driver_sandbox_candidate_checked", true);
+        leader.tacticScoreComponents.put("equivalent_driver_sandbox_candidate_rank", 1);
+        leader.tacticScoreComponents.put(
+            "equivalent_driver_sandbox_policy",
+            "fixed_one_top_ranked_equivalent_driver_candidate_v1"
+        );
         leader.tacticScoreComponents.put("cross_tactic_rank_before_sandbox", 1);
         boolean sandboxEnabled = booleanComponent(
             leader.tacticScoreComponents,
@@ -1204,6 +1277,8 @@ public final class ReplicationCandidateEnvelope {
             "equivalent_driver_sandbox_prune_reason",
             reason
         );
+        tacticScoreComponents.put("equivalent_driver_pruned_after_sandbox", true);
+        tacticScoreComponents.put("equivalent_driver_prune_reason", reason);
         tacticScoreComponents.put(
             "equivalent_driver_sandbox_pruned_all_equivalent_driver_candidates",
             true
@@ -1275,6 +1350,32 @@ public final class ReplicationCandidateEnvelope {
                 leader.tacticScoreComponents,
                 "equivalent_driver_sandbox_candidate_checked",
                 false
+            )
+        );
+        evidence.put(
+            "equivalent_driver_sandbox_candidate_rank",
+            intComponent(
+                leader.tacticScoreComponents,
+                "equivalent_driver_sandbox_candidate_rank",
+                0
+            )
+        );
+        evidence.put(
+            "equivalent_driver_pre_sandbox_confidence",
+            stringComponent(leader.tacticScoreComponents, "equivalent_driver_pre_sandbox_confidence")
+        );
+        evidence.put(
+            "equivalent_driver_pre_sandbox_rank_score",
+            leader.tacticScoreComponents.getOrDefault(
+                "equivalent_driver_pre_sandbox_rank_score",
+                null
+            )
+        );
+        evidence.put(
+            "equivalent_driver_pre_sandbox_evidence",
+            leader.tacticScoreComponents.getOrDefault(
+                "equivalent_driver_pre_sandbox_evidence",
+                Map.of()
             )
         );
         evidence.put(
