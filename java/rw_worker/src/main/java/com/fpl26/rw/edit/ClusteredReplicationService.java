@@ -1218,8 +1218,15 @@ public final class ClusteredReplicationService {
                 Math.max(1, actionParams.timingEstimateMaxCandidates)
             );
         }
-        for (String pathJson : criticalPathObjects) {
-            for (CriticalNetEvidence evidence : CriticalNetEvidence.fromPathJson(pathJson)) {
+        double worstCriticalPathSlackNs =
+            CriticalNetEvidence.worstSlackNs(criticalPathObjects);
+        List<CriticalNetEvidence> criticalNetEvidence =
+            deduplicatedCriticalNetEvidence(
+                criticalPathObjects,
+                worstCriticalPathSlackNs,
+                diagnostics
+            );
+        for (CriticalNetEvidence evidence : criticalNetEvidence) {
                 Net sourceNet = design.getNet(evidence.netName);
                 Cell sourceCell = design.getCell(evidence.sourceCellName);
                 if (sourceNet == null || sourceCell == null) {
@@ -1924,6 +1931,11 @@ public final class ClusteredReplicationService {
                                         boundaryPlan,
                                         shortConeSourceClass
                                     );
+                                putCriticalPathFallbackEvidence(
+                                    score.components,
+                                    evidence,
+                                    actionParams
+                                );
                                 if (capBumpCandidate) {
                                     ShortConeReplicationScoring.annotateModelPositiveCapBumpCandidate(
                                         score.components,
@@ -2235,6 +2247,11 @@ public final class ClusteredReplicationService {
                                 targets,
                                 boundaryEvidenceByReplica
                             );
+                            putCriticalPathFallbackEvidence(
+                                score.components,
+                                evidence,
+                                actionParams
+                            );
                             score.components.put("source_classification", lutSourceClass.classification);
                             score.components.put("lut_source_classification", lutSourceClass.classification);
                             score.components.put(
@@ -2374,7 +2391,6 @@ public final class ClusteredReplicationService {
                         }
                     }
                 }
-            }
         }
         List<ReplicationCandidateEnvelope> candidateEnvelopes = new ArrayList<>();
         candidateEnvelopes.addAll(FfDriverFanoutReplication.candidateEnvelopes(
@@ -2772,6 +2788,11 @@ public final class ClusteredReplicationService {
         components.put("equivalent_driver_changed_cell_count", 0);
         components.put("equivalent_driver_changed_net_count", 2);
         components.put("equivalent_driver_max_moved_group_sink_count", partition.maxReplicaGroupSize());
+        components.put(
+            "equivalent_driver_post_rewire_sandbox_enabled",
+            actionParams != null && actionParams.equivalentDriverPostRewireSandboxEnabled
+        );
+        putCriticalPathFallbackEvidence(components, evidence, actionParams);
         putEquivalentDriverNoGainDiagnosis(components);
         String tieBreaker = sourceCellName + "|" + sourceNetName + "|" + partition.partitionKey();
         return new ReplicationCandidateEnvelope(
@@ -4005,6 +4026,16 @@ public final class ClusteredReplicationService {
     ) {
         Map<String, Object> summary = new LinkedHashMap<>();
         summary.put("short_cone_candidate_search", "ranked_short_cone_replication_v1");
+        summary.put("critical_net_evidence_count", diagnostics == null ? 0 : diagnostics.criticalNetEvidenceCount);
+        summary.put(
+            "critical_net_exploration_scope_count",
+            diagnostics == null ? 0 : diagnostics.criticalNetExplorationScopeCount
+        );
+        summary.put(
+            "skipped_duplicate_critical_net_scope_count",
+            diagnostics == null ? 0 : diagnostics.skippedDuplicateCriticalNetScopeCount
+        );
+        summary.put("critical_net_scope_dedup_policy", "source_net_pin_sink_v1");
         summary.put("sources_searched", diagnostics == null ? 0 : diagnostics.shortConeSourceCandidateKeys.size());
         summary.put("short_cone_sources_searched", diagnostics == null ? 0 : diagnostics.shortConeSourceCandidateKeys.size());
         summary.put("cones_discovered", diagnostics == null ? 0 : diagnostics.shortConeConesDiscovered);
@@ -4916,6 +4947,62 @@ public final class ClusteredReplicationService {
         );
     }
 
+    private static void putCriticalPathFallbackEvidence(
+        Map<String, Object> components,
+        CriticalNetEvidenceView evidence,
+        ReplicationActionParams actionParams
+    ) {
+        if (components == null || evidence == null) {
+            return;
+        }
+        double slackNs = evidence.criticalPathSlackNs();
+        double slackDeficitPs = Math.max(0.0, evidence.criticalPathSlackDeficitPs());
+        double marginPs = actionParams == null
+            ? 150.0
+            : Math.max(1.0, actionParams.timingEstimateStrongUnfavorableMarginPs);
+        double fallbackPenalty = Math.min(1.0, slackDeficitPs / marginPs);
+        Map<String, Object> rankEvidence = new LinkedHashMap<>();
+        rankEvidence.put("critical_path_index", evidence.criticalPathIndex());
+        rankEvidence.put(
+            "critical_path_slack_ns",
+            Double.isFinite(slackNs) ? roundedSignedMetric(slackNs) : null
+        );
+        rankEvidence.put(
+            "critical_path_slack_deficit_ps",
+            roundedMetric(slackDeficitPs)
+        );
+        rankEvidence.put(
+            "normalization_margin_ps",
+            roundedMetric(marginPs)
+        );
+        rankEvidence.put(
+            "fallback_penalty",
+            roundedMetric(fallbackPenalty)
+        );
+        rankEvidence.put(
+            "model",
+            "critical_path_slack_deficit_over_strong_unfavorable_margin_v1"
+        );
+        components.put("critical_path_index", evidence.criticalPathIndex());
+        components.put(
+            "critical_path_slack_ns",
+            Double.isFinite(slackNs) ? roundedSignedMetric(slackNs) : null
+        );
+        components.put(
+            "critical_path_slack_deficit_ps",
+            roundedMetric(slackDeficitPs)
+        );
+        components.put(
+            "cross_tactic_critical_path_fallback_penalty",
+            roundedMetric(fallbackPenalty)
+        );
+        components.put(
+            "cross_tactic_critical_path_fallback_penalty_model",
+            "critical_path_slack_deficit_over_strong_unfavorable_margin_v1"
+        );
+        components.put("critical_path_rank_evidence", rankEvidence);
+    }
+
     private static double roundedMetric(double value) {
         if (!Double.isFinite(value)) {
             return 0.0;
@@ -5323,25 +5410,133 @@ public final class ClusteredReplicationService {
         }
     }
 
+    private static List<CriticalNetEvidence> deduplicatedCriticalNetEvidence(
+        List<String> criticalPathObjects,
+        double worstSlackNs,
+        PlannerDiagnostics diagnostics
+    ) {
+        Map<String, CriticalNetEvidence> evidenceByScope = new LinkedHashMap<>();
+        int rawEvidenceCount = 0;
+        int duplicateScopeCount = 0;
+        if (criticalPathObjects != null) {
+            for (String pathJson : criticalPathObjects) {
+                for (CriticalNetEvidence evidence : CriticalNetEvidence.fromPathJson(
+                    pathJson,
+                    worstSlackNs
+                )) {
+                    rawEvidenceCount++;
+                    String scopeKey = criticalNetExplorationScopeKey(evidence);
+                    CriticalNetEvidence existing = evidenceByScope.get(scopeKey);
+                    if (existing == null) {
+                        evidenceByScope.put(scopeKey, evidence);
+                        continue;
+                    }
+                    duplicateScopeCount++;
+                    if (preferCriticalNetEvidence(evidence, existing)) {
+                        evidenceByScope.put(scopeKey, evidence);
+                    }
+                }
+            }
+        }
+        if (diagnostics != null) {
+            diagnostics.recordCriticalNetEvidenceDedup(
+                rawEvidenceCount,
+                evidenceByScope.size(),
+                duplicateScopeCount
+            );
+        }
+        return new ArrayList<>(evidenceByScope.values());
+    }
+
+    private static String criticalNetExplorationScopeKey(CriticalNetEvidence evidence) {
+        if (evidence == null) {
+            return "";
+        }
+        return evidence.sourceCellName()
+            + "|"
+            + evidence.netName()
+            + "|"
+            + evidence.sourcePinName()
+            + "|"
+            + evidence.sinkPinName();
+    }
+
+    private static boolean preferCriticalNetEvidence(
+        CriticalNetEvidence candidate,
+        CriticalNetEvidence incumbent
+    ) {
+        if (candidate == null) {
+            return false;
+        }
+        if (incumbent == null) {
+            return true;
+        }
+        double candidateSlack = candidate.criticalPathSlackNs();
+        double incumbentSlack = incumbent.criticalPathSlackNs();
+        if (Double.isFinite(candidateSlack) && !Double.isFinite(incumbentSlack)) {
+            return true;
+        }
+        if (Double.isFinite(candidateSlack) && Double.isFinite(incumbentSlack)) {
+            double slackDelta = candidateSlack - incumbentSlack;
+            if (slackDelta < -1e-9) {
+                return true;
+            }
+            if (Math.abs(slackDelta) <= 1e-9) {
+                int candidateIndex = candidate.criticalPathIndex();
+                int incumbentIndex = incumbent.criticalPathIndex();
+                return candidateIndex > 0
+                    && (incumbentIndex <= 0 || candidateIndex < incumbentIndex);
+            }
+        }
+        return false;
+    }
+
     private static final class CriticalNetEvidence implements CriticalNetEvidenceView {
         private final String netName;
         private final String sourcePinName;
         private final String sinkPinName;
         private final String sourceCellName;
+        private final int criticalPathIndex;
+        private final double criticalPathSlackNs;
+        private final double criticalPathSlackDeficitPs;
 
-        private CriticalNetEvidence(String netName, String sourcePinName, String sinkPinName) {
+        private CriticalNetEvidence(
+            String netName,
+            String sourcePinName,
+            String sinkPinName,
+            int criticalPathIndex,
+            double criticalPathSlackNs,
+            double criticalPathSlackDeficitPs
+        ) {
             this.netName = netName;
             this.sourcePinName = sourcePinName;
             this.sinkPinName = sinkPinName;
             LogicalPin sourcePin = LogicalPin.from(sourcePinName);
             this.sourceCellName = sourcePin == null ? "" : sourcePin.cellName;
+            this.criticalPathIndex = Math.max(0, criticalPathIndex);
+            this.criticalPathSlackNs = criticalPathSlackNs;
+            this.criticalPathSlackDeficitPs = Math.max(
+                0.0,
+                Double.isFinite(criticalPathSlackDeficitPs)
+                    ? criticalPathSlackDeficitPs
+                    : 0.0
+            );
         }
 
-        private static List<CriticalNetEvidence> fromPathJson(String pathJson) {
+        private static List<CriticalNetEvidence> fromPathJson(
+            String pathJson,
+            double worstSlackNs
+        ) {
             try {
                 List<String> nets = JsonSupport.stringArrayField(pathJson, "nets");
                 List<String> sourcePins = JsonSupport.stringArrayField(pathJson, "net_source_pins");
                 List<String> sinkPins = JsonSupport.stringArrayField(pathJson, "net_sink_pins");
+                int pathIndex = JsonSupport.optionalIntField(pathJson, "path_index", 0);
+                double pathSlackNs = optionalDoubleField(pathJson, "slack_ns", Double.NaN);
+                double slackDeficitPs =
+                    Double.isFinite(pathSlackNs) && Double.isFinite(worstSlackNs)
+                        ? Math.max(0.0, (pathSlackNs - worstSlackNs) * 1000.0)
+                        : 0.0;
                 List<CriticalNetEvidence> evidence = new ArrayList<>();
                 int count = Math.min(nets.size(), Math.min(sourcePins.size(), sinkPins.size()));
                 for (int index = 0; index < count; index++) {
@@ -5351,13 +5546,42 @@ public final class ClusteredReplicationService {
                         evidence.add(new CriticalNetEvidence(
                             nets.get(index),
                             sourcePins.get(index),
-                            sinkPins.get(index)
+                            sinkPins.get(index),
+                            pathIndex,
+                            pathSlackNs,
+                            slackDeficitPs
                         ));
                     }
                 }
                 return evidence;
             } catch (IllegalArgumentException exc) {
                 return List.of();
+            }
+        }
+
+        private static double worstSlackNs(List<String> pathObjects) {
+            double worst = Double.POSITIVE_INFINITY;
+            if (pathObjects == null) {
+                return Double.NaN;
+            }
+            for (String pathJson : pathObjects) {
+                double slack = optionalDoubleField(pathJson, "slack_ns", Double.NaN);
+                if (Double.isFinite(slack)) {
+                    worst = Math.min(worst, slack);
+                }
+            }
+            return Double.isFinite(worst) ? worst : Double.NaN;
+        }
+
+        private static double optionalDoubleField(
+            String json,
+            String fieldName,
+            double defaultValue
+        ) {
+            try {
+                return JsonSupport.requiredDoubleField(json, fieldName);
+            } catch (IllegalArgumentException exc) {
+                return defaultValue;
             }
         }
 
@@ -5379,6 +5603,21 @@ public final class ClusteredReplicationService {
         @Override
         public String sourceCellName() {
             return sourceCellName;
+        }
+
+        @Override
+        public int criticalPathIndex() {
+            return criticalPathIndex;
+        }
+
+        @Override
+        public double criticalPathSlackNs() {
+            return criticalPathSlackNs;
+        }
+
+        @Override
+        public double criticalPathSlackDeficitPs() {
+            return criticalPathSlackDeficitPs;
         }
     }
 
@@ -5729,6 +5968,9 @@ public final class ClusteredReplicationService {
         private static final int MAX_SUMMARIES = 96;
 
         private int candidateObjectPoolCount = 0;
+        private int criticalNetEvidenceCount = 0;
+        private int criticalNetExplorationScopeCount = 0;
+        private int skippedDuplicateCriticalNetScopeCount = 0;
         private final Map<String, Integer> rejectedCounts = new LinkedHashMap<>();
         private final Map<String, Integer> plannerDecisionCounts = new LinkedHashMap<>();
         private Map<String, Object> timingEstimateParams = Map.of();
@@ -5835,6 +6077,25 @@ public final class ClusteredReplicationService {
         private void setActionParams(ReplicationActionParams actionParams) {
             timingEstimateParams = shortConeTimingParams(actionParams);
             activeScoringThresholds = activeScoringThresholds(actionParams);
+        }
+
+        private void recordCriticalNetEvidenceDedup(
+            int rawEvidenceCount,
+            int deduplicatedScopeCount,
+            int duplicateScopeCount
+        ) {
+            criticalNetEvidenceCount = Math.max(
+                criticalNetEvidenceCount,
+                Math.max(0, rawEvidenceCount)
+            );
+            criticalNetExplorationScopeCount = Math.max(
+                criticalNetExplorationScopeCount,
+                Math.max(0, deduplicatedScopeCount)
+            );
+            skippedDuplicateCriticalNetScopeCount = Math.max(
+                skippedDuplicateCriticalNetScopeCount,
+                Math.max(0, duplicateScopeCount)
+            );
         }
 
         private void recordCandidate(
@@ -6462,6 +6723,16 @@ public final class ClusteredReplicationService {
         public Map<String, Object> ffSearchSummary(int acceptedPlanCandidates, int rankedPlanCandidates) {
             Map<String, Object> summary = new LinkedHashMap<>();
             summary.put("candidate_object_pool_count", candidateObjectPoolCount);
+            summary.put("critical_net_evidence_count", criticalNetEvidenceCount);
+            summary.put(
+                "critical_net_exploration_scope_count",
+                criticalNetExplorationScopeCount
+            );
+            summary.put(
+                "skipped_duplicate_critical_net_scope_count",
+                skippedDuplicateCriticalNetScopeCount
+            );
+            summary.put("critical_net_scope_dedup_policy", "source_net_pin_sink_v1");
             summary.put("ff_sources_searched", ffSourceCandidateKeys.size());
             summary.put("sink_partitions_evaluated", controlledFfSinkPartitionsEvaluated);
             summary.put("legal_site_bel_choices_evaluated", controlledFfPlacementTargetsEvaluated);
@@ -6572,6 +6843,16 @@ public final class ClusteredReplicationService {
             int rankedPlanCandidates
         ) {
             Map<String, Object> summary = new LinkedHashMap<>();
+            summary.put("critical_net_evidence_count", criticalNetEvidenceCount);
+            summary.put(
+                "critical_net_exploration_scope_count",
+                criticalNetExplorationScopeCount
+            );
+            summary.put(
+                "skipped_duplicate_critical_net_scope_count",
+                skippedDuplicateCriticalNetScopeCount
+            );
+            summary.put("critical_net_scope_dedup_policy", "source_net_pin_sink_v1");
             summary.put("lut_sources_searched", lutSourceCandidateKeys.size());
             summary.put("lut_partition_count", lutPartitionCount);
             summary.put("partitions_searched", lutSinkPartitionsEvaluated);
@@ -6652,6 +6933,16 @@ public final class ClusteredReplicationService {
 
         private Map<String, Object> runtimeCounters() {
             Map<String, Object> counters = new LinkedHashMap<>();
+            counters.put("critical_net_evidence_count", criticalNetEvidenceCount);
+            counters.put(
+                "critical_net_exploration_scope_count",
+                criticalNetExplorationScopeCount
+            );
+            counters.put(
+                "skipped_duplicate_critical_net_scope_count",
+                skippedDuplicateCriticalNetScopeCount
+            );
+            counters.put("critical_net_scope_dedup_policy", "source_net_pin_sink_v1");
             counters.put("sink_recovery_calls", sinkRecoveryCalls);
             counters.put("sink_recovery_ms", roundedMetric(nanosToMillis(sinkRecoveryNanos)));
             counters.put("sink_recovery_cache_hits", sinkRecoveryCacheHits);
@@ -6822,6 +7113,18 @@ public final class ClusteredReplicationService {
             if (rejectedCounts.getOrDefault("pre_apply_unknown_control_risk", 0) > 0) {
                 return "pre_apply_unknown_control_risk";
             }
+            if (rejectedCounts.getOrDefault(
+                EQUIVALENT_DRIVER_SANDBOX_REGRESSION,
+                0
+            ) > 0) {
+                return EQUIVALENT_DRIVER_SANDBOX_REGRESSION;
+            }
+            if (rejectedCounts.getOrDefault(
+                EQUIVALENT_DRIVER_SANDBOX_CONFIDENCE_INCOMPLETE,
+                0
+            ) > 0) {
+                return EQUIVALENT_DRIVER_SANDBOX_CONFIDENCE_INCOMPLETE;
+            }
             for (String shortConeReason : List.of(
                 "short_cone_source_control_like",
                 "short_cone_boundary_unresolved",
@@ -6851,18 +7154,6 @@ public final class ClusteredReplicationService {
                 if (rejectedCounts.getOrDefault(shortConeReason, 0) > 0) {
                     return shortConeReason;
                 }
-            }
-            if (rejectedCounts.getOrDefault(
-                EQUIVALENT_DRIVER_SANDBOX_REGRESSION,
-                0
-            ) > 0) {
-                return EQUIVALENT_DRIVER_SANDBOX_REGRESSION;
-            }
-            if (rejectedCounts.getOrDefault(
-                EQUIVALENT_DRIVER_SANDBOX_CONFIDENCE_INCOMPLETE,
-                0
-            ) > 0) {
-                return EQUIVALENT_DRIVER_SANDBOX_CONFIDENCE_INCOMPLETE;
             }
             String dominantLutReason = dominantLutRejectionReason();
             if (!dominantLutReason.isEmpty()) {
@@ -6897,6 +7188,7 @@ public final class ClusteredReplicationService {
                 "rw_timing_estimate_strongly_unfavorable",
                 "rw_timing_estimate_boundary_cost_exceeds_output_savings",
                 "rw_timing_estimate_no_marginal_replica_benefit",
+                "cross_tactic_insufficient_rank_score",
                 EQUIVALENT_DRIVER_SANDBOX_REGRESSION,
                 EQUIVALENT_DRIVER_SANDBOX_CONFIDENCE_INCOMPLETE
             )) {
@@ -7006,6 +7298,17 @@ public final class ClusteredReplicationService {
             summary.put("source_net", sourceNet == null ? evidence.netName() : sourceNet.getName());
             summary.put("source_pin", evidence.sourcePinName());
             summary.put("critical_sink_pin", evidence.sinkPinName());
+            summary.put("critical_path_index", evidence.criticalPathIndex());
+            summary.put(
+                "critical_path_slack_ns",
+                Double.isFinite(evidence.criticalPathSlackNs())
+                    ? roundedSignedMetric(evidence.criticalPathSlackNs())
+                    : null
+            );
+            summary.put(
+                "critical_path_slack_deficit_ps",
+                roundedMetric(evidence.criticalPathSlackDeficitPs())
+            );
             summary.put("primitive_type", sourceCell == null ? null : sourceCell.getType());
             summary.put("source_site", sourceCell == null ? null : sourceCell.getSiteName());
             summary.put("source_bel", sourceCell == null ? null : sourceCell.getBELName());

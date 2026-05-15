@@ -15,6 +15,8 @@ public final class ReplicationCandidateEnvelope {
         "equivalent_driver_post_rewire_sandbox_regression";
     private static final String EQUIVALENT_DRIVER_SANDBOX_CONFIDENCE_INCOMPLETE =
         "equivalent_driver_post_rewire_sandbox_confidence_incomplete";
+    private static final String CROSS_TACTIC_INSUFFICIENT_RANK_SCORE =
+        "cross_tactic_insufficient_rank_score";
     private static final double DEFAULT_INCOMPLETE_TIMING_FALLBACK_PENALTY = 0.15;
     private static final double DEFAULT_MODEL_ELIGIBLE_RANK_PENALTY = 0.02;
     private static final double DEFAULT_CHANGED_CELL_RANK_PENALTY = 0.0;
@@ -23,12 +25,13 @@ public final class ReplicationCandidateEnvelope {
     private static final String TIMING_ALLOCATION_POLICY_DIVERSITY =
         "diversity_global_tactic_source_fill_v1";
     private static final String CROSS_TACTIC_RANKER_POLICY =
-        "normalized_timing_benefit_with_confidence_tiebreak_v3";
+        "normalized_timing_benefit_with_path_slack_fallback_v4";
     private static final String CROSS_TACTIC_RANK_SCORE_UNITS =
         "normalized_timing_benefit_dimensionless";
     private static final List<String> CROSS_TACTIC_RANK_TIE_BREAKERS = List.of(
         "timing_confidence_bucket",
         "critical_sink_moved",
+        "critical_path_slack_deficit_when_planner_fallback",
         "planner_score_only_for_planner_fallback",
         "changed_cell_count",
         "changed_net_count",
@@ -331,6 +334,36 @@ public final class ReplicationCandidateEnvelope {
             tacticScoreComponents.getOrDefault("model_eligible_reason", "")
         );
         evidence.put(
+            "critical_path_index",
+            tacticScoreComponents.getOrDefault("critical_path_index", 0)
+        );
+        evidence.put(
+            "critical_path_slack_ns",
+            tacticScoreComponents.get("critical_path_slack_ns")
+        );
+        evidence.put(
+            "critical_path_slack_deficit_ps",
+            tacticScoreComponents.getOrDefault("critical_path_slack_deficit_ps", 0.0)
+        );
+        evidence.put(
+            "cross_tactic_critical_path_fallback_penalty",
+            tacticScoreComponents.getOrDefault(
+                "cross_tactic_critical_path_fallback_penalty",
+                0.0
+            )
+        );
+        evidence.put(
+            "cross_tactic_critical_path_fallback_penalty_model",
+            tacticScoreComponents.getOrDefault(
+                "cross_tactic_critical_path_fallback_penalty_model",
+                ""
+            )
+        );
+        evidence.put(
+            "critical_path_rank_evidence",
+            tacticScoreComponents.getOrDefault("critical_path_rank_evidence", Map.of())
+        );
+        evidence.put(
             "rw_timing_output_model_status",
             tacticScoreComponents.getOrDefault("rw_timing_output_model_status", "")
         );
@@ -612,6 +645,7 @@ public final class ReplicationCandidateEnvelope {
         PrunedCandidateRecorder prunedCandidateRecorder
     ) {
         TimingAllocationSummary timingAllocation = allocateGlobalTimingEstimates(envelopes);
+        markInsufficientRankCandidates(envelopes, prunedCandidateRecorder);
         List<ReplicationCandidateEnvelope> ranked = ranked(envelopes);
         EquivalentDriverSandboxPruneResult pruneResult =
             applyEquivalentDriverSandboxPrune(envelopes, ranked, prunedCandidateRecorder);
@@ -755,6 +789,24 @@ public final class ReplicationCandidateEnvelope {
         );
         leader.tacticScoreComponents.put("cross_tactic_rank_after_sandbox", 1);
         return new EquivalentDriverSandboxPruneResult(ranked, false, 0);
+    }
+
+    private static void markInsufficientRankCandidates(
+        Collection<ReplicationCandidateEnvelope> envelopes,
+        PrunedCandidateRecorder prunedCandidateRecorder
+    ) {
+        if (envelopes == null) {
+            return;
+        }
+        for (ReplicationCandidateEnvelope envelope : envelopes) {
+            if (envelope == null || !envelope.shouldPruneForInsufficientRankScore()) {
+                continue;
+            }
+            envelope.markInsufficientRankScorePruned();
+            if (prunedCandidateRecorder != null) {
+                prunedCandidateRecorder.record(envelope, CROSS_TACTIC_INSUFFICIENT_RANK_SCORE);
+            }
+        }
     }
 
     private static String sandboxStatusMessage(String sandboxStatus, String sandboxReason) {
@@ -1257,7 +1309,7 @@ public final class ReplicationCandidateEnvelope {
         counters.put("ranker_score_units", CROSS_TACTIC_RANK_SCORE_UNITS);
         counters.put(
             "ranker_primary_signal",
-            "rw_timing_candidate_ordering_score when TimingModel evidence is valid; planner_score fallback otherwise"
+            "rw_timing_candidate_ordering_score when TimingModel evidence is valid; planner_score minus critical-path slack fallback penalty otherwise"
         );
         counters.put(
             "ranker_confidence_tiebreak",
@@ -1278,6 +1330,55 @@ public final class ReplicationCandidateEnvelope {
 
     private boolean isSelectable() {
         return !timingPruned && !ReplicationModels.PlannerAdmissionTier.HARD_REJECT.name().equals(admissionTier);
+    }
+
+    private boolean shouldPruneForInsufficientRankScore() {
+        if (
+            timingPruned
+                || ReplicationModels.PlannerAdmissionTier.HARD_REJECT.name().equals(admissionTier)
+        ) {
+            return false;
+        }
+        boolean timingEvidenceSettled = timingEstimateRequested() || !canRequestTimingEstimate();
+        return timingEvidenceSettled
+            && !(crossTacticEffectiveRankScore > minSelectableRankScore());
+    }
+
+    private void markInsufficientRankScorePruned() {
+        double minSelectableRankScore = minSelectableRankScore();
+        timingPruned = true;
+        tacticScoreComponents.put("rw_timing_pruned", true);
+        tacticScoreComponents.put("rw_timing_pruning_reason", CROSS_TACTIC_INSUFFICIENT_RANK_SCORE);
+        tacticScoreComponents.put(
+            "rw_timing_pruning_message",
+            "cross-tactic effective rank score does not clear the configured selection floor after timing allocation"
+        );
+        tacticScoreComponents.put("cross_tactic_insufficient_rank_pruned", true);
+        tacticScoreComponents.put(
+            "cross_tactic_insufficient_rank_score",
+            crossTacticEffectiveRankScore
+        );
+        tacticScoreComponents.put(
+            "cross_tactic_rank_score_margin",
+            roundedRankMetric(crossTacticEffectiveRankScore - minSelectableRankScore)
+        );
+        tacticScoreComponents.put(
+            "cross_tactic_min_selectable_rank_score",
+            roundedRankMetric(minSelectableRankScore)
+        );
+        tacticScoreComponents.put(
+            "cross_tactic_min_selectable_rank_score_policy",
+            "positive_timing_benefit_or_configured_planner_fallback_margin_v1"
+        );
+        recordTimingPrunedIfNeeded();
+    }
+
+    private double minSelectableRankScore() {
+        String source = stringComponent(tacticScoreComponents, "cross_tactic_rank_score_source");
+        if (source.startsWith("planner_score_fallback")) {
+            return rankerPolicy(tacticScoreComponents).modelEligiblePenalty;
+        }
+        return 0.0;
     }
 
     private boolean timingEstimateComplete() {
@@ -1845,9 +1946,30 @@ public final class ReplicationCandidateEnvelope {
         double admissionPenalty = admissionTierPenalty(admissionTier, policy);
         double changedCellPenalty = Math.max(0, changedCellCount) * policy.changedCellPenalty;
         double changedNetPenalty = Math.max(0, changedNetCount) * policy.changedNetPenalty;
+        double criticalPathFallbackPenalty = fallbackUsed
+            ? nonNegativeDoubleComponent(
+                components,
+                "cross_tactic_critical_path_fallback_penalty",
+                0.0
+            )
+            : 0.0;
         penalties.put("admission_tier_penalty", roundedRankMetric(admissionPenalty));
         penalties.put("changed_cell_penalty", roundedRankMetric(changedCellPenalty));
         penalties.put("changed_net_penalty", roundedRankMetric(changedNetPenalty));
+        penalties.put(
+            "critical_path_fallback_penalty",
+            roundedRankMetric(criticalPathFallbackPenalty)
+        );
+        penalties.put(
+            "critical_path_index",
+            components == null ? 0 : components.getOrDefault("critical_path_index", 0)
+        );
+        penalties.put(
+            "critical_path_slack_deficit_ps",
+            components == null
+                ? 0.0
+                : components.getOrDefault("critical_path_slack_deficit_ps", 0.0)
+        );
         penalties.put(
             "incomplete_timing_fallback_penalty",
             fallbackUsed ? policy.incompleteTimingFallbackPenalty : 0.0
@@ -1855,7 +1977,11 @@ public final class ReplicationCandidateEnvelope {
         penalties.put("admission_tier", admissionTier);
         penalties.put("changed_cell_count", changedCellCount);
         penalties.put("changed_net_count", changedNetCount);
-        double effective = baseScore - admissionPenalty - changedCellPenalty - changedNetPenalty;
+        double effective = baseScore
+            - admissionPenalty
+            - changedCellPenalty
+            - changedNetPenalty
+            - criticalPathFallbackPenalty;
         return new RankEvidence(
             roundedRankMetric(effective),
             scoreSource,

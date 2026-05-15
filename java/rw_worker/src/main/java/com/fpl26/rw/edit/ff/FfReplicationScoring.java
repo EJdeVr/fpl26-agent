@@ -288,6 +288,9 @@ public final class FfReplicationScoring {
             Boolean.TRUE.equals(
                 components.get("source_classification_name_only_suspicion")
             )
+                && Boolean.TRUE.equals(
+                    components.get("source_classification_structural_data_sink_proof")
+                )
                 && boundaryClean
         ) {
             components.put("source_classification_structural_gate", "clean_data_path");

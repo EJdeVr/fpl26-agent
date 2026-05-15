@@ -2,6 +2,7 @@ package com.fpl26.rw.edit;
 
 import com.fpl26.rw.JsonSupport;
 
+import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.LinkedHashMap;
@@ -69,13 +70,13 @@ public final class EditJson {
             if (!Float.isFinite(floatValue)) {
                 throw new IllegalArgumentException("Cannot encode non-finite JSON number");
             }
-            return value.toString();
+            return jsonFloatingNumber(floatValue);
         }
         if (value instanceof Double doubleValue) {
             if (!Double.isFinite(doubleValue)) {
                 throw new IllegalArgumentException("Cannot encode non-finite JSON number");
             }
-            return value.toString();
+            return jsonFloatingNumber(doubleValue);
         }
         if (value instanceof Map<?, ?> mapValue) {
             Map<String, Object> normalized = new LinkedHashMap<>();
@@ -115,6 +116,30 @@ public final class EditJson {
             return builder.toString();
         }
         throw new IllegalArgumentException("Unsupported JSON value: " + value.getClass().getName());
+    }
+
+    private static String jsonFloatingNumber(double value) {
+        String text = Double.toString(value);
+        int exponentIndex = text.indexOf('E');
+        if (exponentIndex < 0) {
+            return text;
+        }
+        double magnitudeValue = Math.abs(value);
+        if (magnitudeValue >= 1e-4 && magnitudeValue < 1e16) {
+            String plain = BigDecimal.valueOf(value).toPlainString();
+            return plain.indexOf('.') < 0 ? plain + ".0" : plain;
+        }
+        String mantissa = text.substring(0, exponentIndex);
+        if (mantissa.endsWith(".0")) {
+            mantissa = mantissa.substring(0, mantissa.length() - 2);
+        }
+        int exponent = Integer.parseInt(text.substring(exponentIndex + 1));
+        int magnitude = Math.abs(exponent);
+        return mantissa
+            + "e"
+            + (exponent < 0 ? "-" : "+")
+            + (magnitude < 10 ? "0" : "")
+            + magnitude;
     }
 
     public static Map<String, Object> optionalObjectMapField(String json, String key) {

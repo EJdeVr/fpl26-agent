@@ -69,6 +69,18 @@ public final class FfDriverFanoutReplication {
         String sinkPinName();
 
         String sourceCellName();
+
+        default int criticalPathIndex() {
+            return 0;
+        }
+
+        default double criticalPathSlackNs() {
+            return Double.NaN;
+        }
+
+        default double criticalPathSlackDeficitPs() {
+            return 0.0;
+        }
     }
 
     public interface Diagnostics {

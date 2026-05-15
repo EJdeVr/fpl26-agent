@@ -752,13 +752,24 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("rwTimingCandidateOrderingScore", envelope_source)
         self.assertIn("crossTacticEffectiveRankScore", envelope_source)
         self.assertIn("cross_tactic_effective_rank_score", envelope_source)
-        self.assertIn("normalized_timing_benefit_with_confidence_tiebreak_v3", envelope_source)
+        self.assertIn("normalized_timing_benefit_with_path_slack_fallback_v4", envelope_source)
         self.assertIn("normalized_timing_benefit_dimensionless", envelope_source)
         self.assertIn("cross_tactic_rank_primary_signal", envelope_source)
         self.assertIn("cross_tactic_rank_score_source", envelope_source)
         self.assertIn("cross_tactic_rank_confidence_bucket", envelope_source)
         self.assertIn("cross_tactic_rank_confidence_label", envelope_source)
         self.assertIn("cross_tactic_incomplete_timing_fallback_used", envelope_source)
+        self.assertIn("cross_tactic_critical_path_fallback_penalty", envelope_source)
+        self.assertIn("critical_path_fallback_penalty", envelope_source)
+        self.assertIn("critical_path_slack_deficit_when_planner_fallback", envelope_source)
+        self.assertIn("critical_path_rank_evidence", envelope_source)
+        self.assertIn("critical_path_slack_deficit_over_strong_unfavorable_margin_v1", cluster_source)
+        self.assertIn("putCriticalPathFallbackEvidence", cluster_source)
+        self.assertIn("worstSlackNs", cluster_source)
+        self.assertIn("deduplicatedCriticalNetEvidence", cluster_source)
+        self.assertIn("criticalNetExplorationScopeKey", cluster_source)
+        self.assertIn("source_net_pin_sink_v1", cluster_source)
+        self.assertIn("skipped_duplicate_critical_net_scope_count", cluster_source)
         self.assertIn("cross_tactic_rank_penalties", envelope_source)
         self.assertIn("cross_tactic_rank_active_config", envelope_source)
         self.assertIn("cross_tactic_rank_tie_breakers", envelope_source)
@@ -811,6 +822,20 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("equivalentDriverSandboxLeaderEvidence", envelope_source)
         self.assertIn("cross_tactic_rank_before_sandbox", envelope_source)
         self.assertIn("cross_tactic_rank_after_sandbox", envelope_source)
+        self.assertIn("markInsufficientRankCandidates", envelope_source)
+        self.assertIn("cross_tactic_insufficient_rank_score", envelope_source)
+        self.assertIn("cross_tactic_min_selectable_rank_score", envelope_source)
+        self.assertIn("cross_tactic_rank_score_margin", envelope_source)
+        self.assertIn(
+            "positive_timing_benefit_or_configured_planner_fallback_margin_v1",
+            envelope_source,
+        )
+        self.assertIn("rankerPolicy(tacticScoreComponents).modelEligiblePenalty", envelope_source)
+        self.assertLess(
+            envelope_source.index("markInsufficientRankCandidates(envelopes"),
+            envelope_source.index("applyEquivalentDriverSandboxPrune"),
+        )
+        self.assertIn("cross_tactic_insufficient_rank_score", cluster_source)
 
         self.assertIn("public static List<ReplicationCandidateEnvelope> candidateEnvelopes", ff_source)
         self.assertIn("public static List<ReplicationCandidateEnvelope> candidateEnvelopes", lut_source)
@@ -894,6 +919,20 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("AtomicBoolean equivalentDriverSandboxTimingUsed", cluster_source)
         self.assertIn("fixed_sandbox_candidate_budget_1", cluster_source)
         self.assertIn("deferred_until_equivalent_driver_rank_leader", cluster_source)
+        equivalent_envelope_source = function_body(
+            cluster_source,
+            "private static ReplicationCandidateEnvelope equivalentDriverEnvelope",
+        )
+        self.assertIn(
+            "actionParams != null && actionParams.equivalentDriverPostRewireSandboxEnabled",
+            equivalent_envelope_source,
+        )
+        self.assertLess(
+            equivalent_envelope_source.index(
+                '"equivalent_driver_post_rewire_sandbox_enabled"'
+            ),
+            equivalent_envelope_source.index("return new ReplicationCandidateEnvelope"),
+        )
         self.assertIn(
             "equivalent_driver_force_post_rewire_sandbox_timing",
             java_source("edit", "ReplicationCandidateEnvelope.java"),
@@ -948,6 +987,10 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn(
             "EQUIVALENT_DRIVER_SANDBOX_CONFIDENCE_INCOMPLETE",
             final_rejection_source,
+        )
+        self.assertLess(
+            final_rejection_source.index("EQUIVALENT_DRIVER_SANDBOX_REGRESSION"),
+            final_rejection_source.index('"short_cone_discovery_failed"'),
         )
         timing_prune_source = function_body(
             cluster_source,
@@ -1905,7 +1948,7 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("SinkRecoveryCache sinkRecoveryCache = new SinkRecoveryCache()", planner_source)
         self.assertLess(
             planner_source.index("LutSourceFactCache lutSourceFactCache = new LutSourceFactCache()"),
-            planner_source.index("for (String pathJson : criticalPathObjects)"),
+            planner_source.index("for (CriticalNetEvidence evidence : criticalNetEvidence)"),
         )
         self.assertIn("lutSourceFactCache.factsFor(", planner_source)
         self.assertIn("factsByKey.get(key)", cache_source)
@@ -1972,7 +2015,7 @@ class WorkerFeatureSourceTests(unittest.TestCase):
             self.assertIn(declaration, planner_source)
             self.assertLess(
                 planner_source.index(declaration),
-                planner_source.index("for (String pathJson : criticalPathObjects)"),
+                planner_source.index("for (CriticalNetEvidence evidence : criticalNetEvidence)"),
             )
 
         self.assertIn("private final Map<String, RecoveredSinkSet> recoveredSinksByKey", sink_cache_source)
@@ -3369,6 +3412,13 @@ class WorkerFeatureSourceTests(unittest.TestCase):
             self.assertIn("isStructuralHardReject", classifier_source)
             self.assertIn("structurallyAdmissibleDataPath", classifier_source)
 
+        self.assertIn("noStructuralControlOrProtocolSinkEvidence", ff_classifier)
+        self.assertIn("source_classification_clean_data_sink_name_evidence", ff_classifier)
+        self.assertIn("stateSinkNameCount == 0", ff_classifier)
+        self.assertIn("protocolSinkNameCount == 0", ff_classifier)
+        self.assertIn("enableSinkNameCount == 0", ff_classifier)
+        self.assertIn("source_classification_structural_data_sink_proof", ff_scoring)
+
         for scoring_source in (ff_scoring, lut_scoring, short_scoring):
             self.assertIn('"name_only_control_suspicion"', scoring_source)
             self.assertIn('"source_classification_structural_gate"', scoring_source)
@@ -3743,6 +3793,7 @@ class WorkerFeatureSourceTests(unittest.TestCase):
 
     def test_java_replication_plan_digest_recomputes_canonical_payload(self) -> None:
         edit_source = java_worker_sources()
+        edit_json_source = java_source("edit", "EditJson.java")
 
         digest_source = function_body(
             edit_source,
@@ -3756,6 +3807,11 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("jsonValue(semantic, true)", edit_source)
         self.assertIn("parseObject", parser_source)
         self.assertIn("parseArray", parser_source)
+        self.assertIn("jsonFloatingNumber", edit_json_source)
+        self.assertIn("text.indexOf('E')", edit_json_source)
+        self.assertIn("BigDecimal.valueOf(value).toPlainString()", edit_json_source)
+        self.assertIn("magnitudeValue >= 1e-4", edit_json_source)
+        self.assertIn('"e"', edit_json_source)
 
     def test_detour_source_uses_contest_node_chain_formula(self) -> None:
         timing_source = (

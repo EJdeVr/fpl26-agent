@@ -80,6 +80,13 @@ public final class FfSourceClassifier {
         String rejectionReason = "";
         String message = "";
         boolean nameOnlySuspicion = false;
+        boolean cleanDataSinkNameEvidence = noStructuralControlOrProtocolSinkEvidence(
+            controlSinkCount,
+            stateSinkNameCount,
+            protocolSinkNameCount,
+            enableSinkNameCount,
+            resetClockSinkNameCount
+        );
         if (sourceNet != null && (sourceNet.isClockNet() || sourceNet.isStaticNet())) {
             classification = "reset_or_clock_like_driver";
             rejectionReason = "pre_apply_reset_or_clock_like_source";
@@ -96,14 +103,14 @@ public final class FfSourceClassifier {
             rejectionReason = "pre_apply_state_or_fsm_source";
             message = "FF-driver source appears to drive FSM/state fanout, not payload data: "
                 + sourceNetName;
-            nameOnlySuspicion = noStructuralControlSinkEvidence(controlSinkCount, resetClockSinkNameCount);
+            nameOnlySuspicion = cleanDataSinkNameEvidence;
         } else if (validReadyProtocolName(combinedName, tokens)
             || dominantNamedSinkClass(protocolSinkNameCount, totalSinks)) {
             classification = "valid_ready_protocol_driver";
             rejectionReason = "pre_apply_valid_protocol_source";
             message = "FF-driver source appears to drive valid/ready/protocol fanout, not payload data: "
                 + sourceNetName;
-            nameOnlySuspicion = noStructuralControlSinkEvidence(controlSinkCount, resetClockSinkNameCount);
+            nameOnlySuspicion = cleanDataSinkNameEvidence;
         } else if (enableControlName(combinedName, tokens)
             || dominantNamedSinkClass(enableSinkNameCount, totalSinks)
             || dominantControlSinkMix(controlSinkCount, totalSinks)) {
@@ -112,7 +119,7 @@ public final class FfSourceClassifier {
             message = "FF-driver source appears to drive enable/control fanout, not payload data: "
                 + sourceNetName;
             nameOnlySuspicion = !dominantControlSinkMix(controlSinkCount, totalSinks)
-                && noStructuralControlSinkEvidence(controlSinkCount, resetClockSinkNameCount);
+                && cleanDataSinkNameEvidence;
         } else if (totalSinks > 0 && dataSinkCount == 0 && controlSinkCount > 0) {
             classification = "unknown_control_risk";
             rejectionReason = "pre_apply_unknown_control_risk";
@@ -136,8 +143,12 @@ public final class FfSourceClassifier {
         evidence.put("source_classification_structural_hard_reject",
             !classification.equals("data_ff_driver") && !nameOnlySuspicion);
         evidence.put(
+            "source_classification_clean_data_sink_name_evidence",
+            cleanDataSinkNameEvidence
+        );
+        evidence.put(
             "source_classification_structural_data_sink_proof",
-            totalSinks > 0 && controlSinkCount == 0
+            totalSinks > 0 && cleanDataSinkNameEvidence
         );
         evidence.put(
             "ff_driver_planner_decision",
@@ -182,11 +193,18 @@ public final class FfSourceClassifier {
         return totalSinks > 0 && controlSinkCount > 0 && controlSinkCount * 2 >= totalSinks;
     }
 
-    private static boolean noStructuralControlSinkEvidence(
+    private static boolean noStructuralControlOrProtocolSinkEvidence(
         int controlSinkCount,
+        int stateSinkNameCount,
+        int protocolSinkNameCount,
+        int enableSinkNameCount,
         int resetClockSinkNameCount
     ) {
-        return controlSinkCount == 0 && resetClockSinkNameCount == 0;
+        return controlSinkCount == 0
+            && stateSinkNameCount == 0
+            && protocolSinkNameCount == 0
+            && enableSinkNameCount == 0
+            && resetClockSinkNameCount == 0;
     }
 
     private static List<String> sourceClassNameHits(String text, Set<String> tokens) {
