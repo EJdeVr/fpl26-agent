@@ -644,8 +644,21 @@ public final class PlacementSearch {
             return;
         }
         double belLocalScore = meanBelLocalPlacementQuality(targets);
+        boolean blendedCandidateScorePresent = components.containsKey("placement_quality_score");
         components.put("bel_local_placement_quality_score", roundedScore(belLocalScore));
         components.putIfAbsent("placement_quality_score", roundedScore(belLocalScore));
+        components.put("combined_placement_quality_score", components.get("placement_quality_score"));
+        components.put(
+            "target_placement_quality_score",
+            roundedScore(belLocalScore)
+        );
+        components.put(
+            "placement_quality_score_scope",
+            blendedCandidateScorePresent
+                ? "geometry_bel_blended_candidate"
+                : "bel_local_target_mean"
+        );
+        components.put("placement_quality_score_units", "normalized_0_to_1");
         components.put("placement_quality_model", "bel_local_placement_quality_v1");
         components.put(
             "placement_quality_evidence",

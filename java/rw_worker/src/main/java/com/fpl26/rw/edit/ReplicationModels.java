@@ -554,7 +554,9 @@ public final class ReplicationModels {
             values.put("site", site);
             values.put("bel", bel);
             if (belLocalPlacementQualityScore != null) {
+                values.put("target_placement_quality_score", belLocalPlacementQualityScore);
                 values.put("placement_quality_score", belLocalPlacementQualityScore);
+                values.put("placement_quality_score_scope", "bel_local_target");
                 values.put("bel_local_placement_quality_score", belLocalPlacementQualityScore);
             }
             if (!belLocalPlacementQualityEvidence.isEmpty()) {

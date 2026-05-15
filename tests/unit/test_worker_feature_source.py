@@ -462,6 +462,46 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("ff_local_effective_rank_score", envelope_source)
         self.assertIn("ff_local_rank_score_source", envelope_source)
         self.assertIn("ff_local_timing_confidence", envelope_source)
+        synthetic_candidates = [
+            {
+                "name": "complete_but_poor",
+                "effective": 0.10,
+                "planner": 0.90,
+                "complete": True,
+                "geometry_rank": 1,
+            },
+            {
+                "name": "incomplete_but_better",
+                "effective": 0.20,
+                "planner": 0.50,
+                "complete": False,
+                "geometry_rank": 2,
+            },
+        ]
+        ranked = sorted(
+            synthetic_candidates,
+            key=lambda item: (
+                -item["effective"],
+                -item["planner"],
+                not item["complete"],
+                item["geometry_rank"],
+            ),
+        )
+        self.assertEqual(ranked[0]["name"], "incomplete_but_better")
+
+        tie_ranked = sorted(
+            [
+                dict(synthetic_candidates[0], name="complete_tie", effective=0.20, planner=0.50),
+                dict(synthetic_candidates[1], name="incomplete_tie"),
+            ],
+            key=lambda item: (
+                -item["effective"],
+                -item["planner"],
+                not item["complete"],
+                item["geometry_rank"],
+            ),
+        )
+        self.assertEqual(tie_ranked[0]["name"], "complete_tie")
 
     def test_lut_timing_estimate_evidence_can_rank_bounded_candidates(self) -> None:
         edit_source = java_worker_sources()
@@ -2394,12 +2434,50 @@ class WorkerFeatureSourceTests(unittest.TestCase):
             "deterministic_before_placement_key",
             "withBelLocalPlacementQuality",
             "ffSecondaryVariantCost",
+            "target_placement_quality_score",
+            "combined_placement_quality_score",
+            "placement_quality_score_scope",
+            "placement_quality_score_units",
         ):
             self.assertIn(needle, placement_source + model_source)
         self.assertIn('"placement_quality_evidence"', envelope_source)
         self.assertIn('"placement_quality_rw_timing_output_estimate_ps"', envelope_source)
+        for needle in (
+            '"combined_placement_quality_score"',
+            '"target_placement_quality_score"',
+            '"placement_quality_score_scope"',
+            '"placement_quality_score_units"',
+        ):
+            self.assertIn(needle, envelope_source)
 
+        self.assertEqual(ff_bel_variant_cost("AFF"), 0.0)
+        self.assertEqual(ff_bel_variant_cost("AFF2"), 0.08)
         self.assertGreater(ff_bel_local_output_score("AFF"), ff_bel_local_output_score("AFF2"))
+        same_site_candidates = [
+            {
+                "bel": "AFF2",
+                "placement_key": "SLICE_X57Y81/AFF2",
+                "distance": 0.0,
+                "quality": ff_bel_local_output_score("AFF2"),
+            },
+            {
+                "bel": "BFF",
+                "placement_key": "SLICE_X57Y81/BFF",
+                "distance": 0.0,
+                "quality": ff_bel_local_output_score("BFF"),
+            },
+        ]
+        self.assertEqual(
+            min(same_site_candidates, key=lambda item: item["placement_key"])["bel"],
+            "AFF2",
+        )
+        self.assertEqual(
+            sorted(
+                same_site_candidates,
+                key=lambda item: (item["distance"], -item["quality"], item["placement_key"]),
+            )[0]["bel"],
+            "BFF",
+        )
         self.assertLess(
             placement_source.index("belLocalPlacementQualityScore(right.target)"),
             placement_source.index("left.target.placementKey().compareTo(right.target.placementKey())"),

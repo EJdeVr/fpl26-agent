@@ -426,6 +426,25 @@ public final class ReplicationCandidateEnvelope {
             )
         );
         evidence.put(
+            "combined_placement_quality_score",
+            tacticScoreComponents.getOrDefault(
+                "combined_placement_quality_score",
+                tacticScoreComponents.get("placement_quality_score")
+            )
+        );
+        evidence.put(
+            "target_placement_quality_score",
+            tacticScoreComponents.get("target_placement_quality_score")
+        );
+        evidence.put(
+            "placement_quality_score_scope",
+            tacticScoreComponents.getOrDefault("placement_quality_score_scope", "")
+        );
+        evidence.put(
+            "placement_quality_score_units",
+            tacticScoreComponents.getOrDefault("placement_quality_score_units", "")
+        );
+        evidence.put(
             "bel_local_placement_quality_score",
             tacticScoreComponents.get("bel_local_placement_quality_score")
         );
