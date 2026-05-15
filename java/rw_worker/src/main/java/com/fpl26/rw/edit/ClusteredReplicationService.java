@@ -392,6 +392,8 @@ public final class ClusteredReplicationService {
         } catch (RuntimeException exc) {
             return error("rapidwright_checkpoint_identity_mismatch", exc.getMessage());
         }
+        EcotoolsPreconditionCache ecotoolsPreconditionCache =
+            new EcotoolsPreconditionCache(design, sourceIdentity);
 
         Net sourceNet = design.getNet(plan.sourceNetName);
         if (sourceNet == null) {
@@ -472,7 +474,7 @@ public final class ClusteredReplicationService {
             }
         }
         if (usesEcotoolsTopologyEdit(plan.replicationType)) {
-            String ecotoolsPrecondition = ecotoolsTopologyEditPrecondition(design);
+            String ecotoolsPrecondition = ecotoolsPreconditionCache.precondition(design);
             if (ecotoolsPrecondition != null) {
                 return error(ECOTOOLS_TOPOLOGY_PRECONDITION_FAILED, ecotoolsPrecondition);
             }
@@ -496,7 +498,8 @@ public final class ClusteredReplicationService {
                     sourceCell,
                     plan,
                     actionParams,
-                    recoveredOriginalSinks
+                    recoveredOriginalSinks,
+                    ecotoolsPreconditionCache
                 );
                 if (controlledClonePrecondition == null) {
                     changes = applyControlledFfCloneReplication(
@@ -506,7 +509,8 @@ public final class ClusteredReplicationService {
                         plan,
                         actionParams,
                         recoveredOriginalSinks,
-                        sourceSafety
+                        sourceSafety,
+                        ecotoolsPreconditionCache
                     );
                     rwRouteRepair = repairFanoutUnroutedPinsWithRwRoute(design);
                     ffCloneMethodEvidence = Map.of(
@@ -564,7 +568,8 @@ public final class ClusteredReplicationService {
                     plan,
                     actionParams,
                     recoveredOriginalSinks,
-                    sourceSafety
+                    sourceSafety,
+                    ecotoolsPreconditionCache
                 );
             } else if (plan.replicationType.equals(EQUIVALENT_DRIVER_REWIRE)) {
                 changes = applyEquivalentDriverRewire(
@@ -573,7 +578,8 @@ public final class ClusteredReplicationService {
                     sourceCell,
                     plan,
                     recoveredOriginalSinks,
-                    sourceSafety
+                    sourceSafety,
+                    ecotoolsPreconditionCache
                 );
             } else if (plan.replicationType.equals(SHORT_CONE_REPLICATION)) {
                 changes = applyShortConeReplication(
@@ -583,7 +589,8 @@ public final class ClusteredReplicationService {
                     plan,
                     actionParams,
                     recoveredOriginalSinks,
-                    sourceSafety
+                    sourceSafety,
+                    ecotoolsPreconditionCache
                 );
             } else {
                 return error(
@@ -591,6 +598,7 @@ public final class ClusteredReplicationService {
                     "replication primitive is not implemented in seam 5: " + plan.replicationType
                 );
             }
+            ecotoolsPreconditionCache.invalidateAfterMutation();
             ReplicationValidationFailure changeFailure = changes.validationFailure(
                 plan,
                 actionParams
@@ -645,6 +653,8 @@ public final class ClusteredReplicationService {
                 + ",\"placement_intent_evidence\":" + jsonValue(changes.placementIntentEvidence(plan), false)
                 + ",\"ff_clone_method_evidence\":" + jsonValue(ffCloneMethodEvidence, false)
                 + ",\"proof_stage_evidence\":" + jsonValue(proofStages, false)
+                + ",\"ecotools_precondition_cache\":"
+                + jsonValue(ecotoolsPreconditionCache.toMap(), false)
                 + ",\"rapidwright_route_repair\":" + jsonValue(rwRouteRepair.toMap(), false);
         } catch (RuntimeException | IOException exc) {
             String recovery = mutationStarted ? recoverSourceAfterReplicationFailure(sourceIdentity) : "";
@@ -5583,7 +5593,8 @@ public final class ClusteredReplicationService {
         Cell sourceCell,
         ReplicationApplyPlan plan,
         ReplicationActionParams actionParams,
-        RecoveredSinkSet recoveredOriginalSinks
+        RecoveredSinkSet recoveredOriginalSinks,
+        EcotoolsPreconditionCache ecotoolsPreconditionCache
     ) {
         return FfControlledCloneApplier.controlledFfClonePreconditionError(
             design,
@@ -5595,7 +5606,7 @@ public final class ClusteredReplicationService {
             plan.sinkGroups,
             actionParams.onlyUseEmptySites,
             isSupportedFlipFlop(sourceCell),
-            ecotoolsTopologyEditPrecondition(design),
+            ecotoolsPreconditionCache.precondition(design),
             plan.plannerScoreComponents,
             (target, replicaSinkPins) -> controlledFfPlacementTargetError(
                 design,
@@ -5615,7 +5626,8 @@ public final class ClusteredReplicationService {
         ReplicationApplyPlan plan,
         ReplicationActionParams actionParams,
         RecoveredSinkSet recoveredOriginalSinks,
-        SourceSafetyEvidence sourceSafety
+        SourceSafetyEvidence sourceSafety,
+        EcotoolsPreconditionCache ecotoolsPreconditionCache
     ) {
         ControlledFfCloneResult result = FfControlledCloneApplier.applyControlledFfCloneReplication(
             design,
@@ -5631,7 +5643,13 @@ public final class ClusteredReplicationService {
             plan.sinkGroups,
             recoveredOriginalSinks,
             plan.replicationType.equals(FF_DRIVER_FANOUT_REPLICATION),
-            ClusteredReplicationService::moveSinkGroupToNet
+            (moveDesign, sinkGroups, groupId, netName) -> moveSinkGroupToNet(
+                moveDesign,
+                sinkGroups,
+                groupId,
+                netName,
+                ecotoolsPreconditionCache
+            )
         );
         return new ReplicationChangeSet(
             design,
@@ -5662,25 +5680,32 @@ public final class ClusteredReplicationService {
         ReplicationApplyPlan plan,
         ReplicationActionParams actionParams,
         RecoveredSinkSet recoveredOriginalSinks,
-        SourceSafetyEvidence sourceSafety
+        SourceSafetyEvidence sourceSafety,
+        EcotoolsPreconditionCache ecotoolsPreconditionCache
     ) {
         return ReplicationChangeSet.fromTacticResult(
             com.fpl26.rw.edit.lut.LutCellReplication.applyLutCellReplication(
-            design,
-            sourceNet,
-            sourceCell,
-            plan.replicationType,
-            plan.driverPin,
-            plan.selectedReplicaCount,
-            plan.sinkGroups,
-            plan.placementTargets,
-            plan.selectedPlannerCaps.clusterPolicy,
-            actionParams.onlyUseEmptySites,
-            recoveredOriginalSinks,
-            sourceSafety.isBroadControl,
-            ecotoolsTopologyEditPrecondition(design),
-            plan.plannerScoreComponents,
-            ClusteredReplicationService::moveSinkGroupToNet
+                design,
+                sourceNet,
+                sourceCell,
+                plan.replicationType,
+                plan.driverPin,
+                plan.selectedReplicaCount,
+                plan.sinkGroups,
+                plan.placementTargets,
+                plan.selectedPlannerCaps.clusterPolicy,
+                actionParams.onlyUseEmptySites,
+                recoveredOriginalSinks,
+                sourceSafety.isBroadControl,
+                ecotoolsPreconditionCache.precondition(design),
+                plan.plannerScoreComponents,
+                (moveDesign, sinkGroups, groupId, netName) -> moveSinkGroupToNet(
+                    moveDesign,
+                    sinkGroups,
+                    groupId,
+                    netName,
+                    ecotoolsPreconditionCache
+                )
             )
         );
     }
@@ -5692,31 +5717,38 @@ public final class ClusteredReplicationService {
         ReplicationApplyPlan plan,
         ReplicationActionParams actionParams,
         RecoveredSinkSet recoveredOriginalSinks,
-        SourceSafetyEvidence sourceSafety
+        SourceSafetyEvidence sourceSafety,
+        EcotoolsPreconditionCache ecotoolsPreconditionCache
     ) {
         return ReplicationChangeSet.fromTacticResult(
             ShortConeReplication.applyShortConeReplication(
-            design,
-            sourceNet,
-            sourceCell,
-            plan.replicationType,
-            plan.driverPin,
-            plan.selectedReplicaCount,
-            plan.sinkGroups,
-            plan.placementTargets,
-            plan::placementTargetForSource,
-            plan.selectedPlannerCaps.clusterPolicy,
-            actionParams.onlyUseEmptySites,
-            actionParams.maxConeCells,
-            actionParams.maxConeDepth,
-            plan.declaredConeCellCount,
-            plan.declaredConeDepth,
-            plan.declaredConeCells,
-            recoveredOriginalSinks,
-            sourceSafety.isBroadControl,
-            ecotoolsTopologyEditPrecondition(design),
-            plan.plannerScoreComponents,
-            ClusteredReplicationService::moveSinkGroupToNet
+                design,
+                sourceNet,
+                sourceCell,
+                plan.replicationType,
+                plan.driverPin,
+                plan.selectedReplicaCount,
+                plan.sinkGroups,
+                plan.placementTargets,
+                plan::placementTargetForSource,
+                plan.selectedPlannerCaps.clusterPolicy,
+                actionParams.onlyUseEmptySites,
+                actionParams.maxConeCells,
+                actionParams.maxConeDepth,
+                plan.declaredConeCellCount,
+                plan.declaredConeDepth,
+                plan.declaredConeCells,
+                recoveredOriginalSinks,
+                sourceSafety.isBroadControl,
+                ecotoolsPreconditionCache.precondition(design),
+                plan.plannerScoreComponents,
+                (moveDesign, sinkGroups, groupId, netName) -> moveSinkGroupToNet(
+                    moveDesign,
+                    sinkGroups,
+                    groupId,
+                    netName,
+                    ecotoolsPreconditionCache
+                )
             )
         );
     }
@@ -5727,7 +5759,8 @@ public final class ClusteredReplicationService {
         Cell sourceCell,
         ReplicationApplyPlan plan,
         RecoveredSinkSet recoveredOriginalSinks,
-        SourceSafetyEvidence sourceSafety
+        SourceSafetyEvidence sourceSafety,
+        EcotoolsPreconditionCache ecotoolsPreconditionCache
     ) {
         return ReplicationChangeSet.fromTacticResult(
             EquivalentDriverRewire.applyEquivalentDriverRewire(
@@ -5745,11 +5778,87 @@ public final class ClusteredReplicationService {
                 plan.selectedPlannerCaps.repairMode,
                 recoveredOriginalSinks,
                 sourceSafety.isBroadControl,
-                ecotoolsTopologyEditPrecondition(design),
+                ecotoolsPreconditionCache.precondition(design),
                 plan.plannerScoreComponents,
-                ClusteredReplicationService::moveSinkGroupToNet
+                (moveDesign, sinkGroups, groupId, netName) -> moveSinkGroupToNet(
+                    moveDesign,
+                    sinkGroups,
+                    groupId,
+                    netName,
+                    ecotoolsPreconditionCache
+                )
             )
         );
+    }
+
+    private static final class EcotoolsPreconditionCache {
+        private static final String POLICY = "apply_scoped_loaded_design_identity_v1";
+
+        private final Design design;
+        private final CheckpointIdentityRequest sourceIdentity;
+        private boolean computed = false;
+        private boolean invalidatedAfterMutation = false;
+        private String cachedResult = null;
+        private int hits = 0;
+        private int misses = 0;
+        private long scanNanos = 0L;
+
+        private EcotoolsPreconditionCache(
+            Design design,
+            CheckpointIdentityRequest sourceIdentity
+        ) {
+            this.design = design;
+            this.sourceIdentity = sourceIdentity;
+        }
+
+        private String precondition(Design requestedDesign) {
+            if (requestedDesign == null || requestedDesign != design) {
+                misses++;
+                long startedNanos = System.nanoTime();
+                String result = ecotoolsTopologyEditPrecondition(requestedDesign);
+                scanNanos += Math.max(0L, System.nanoTime() - startedNanos);
+                return result;
+            }
+            if (computed && !invalidatedAfterMutation) {
+                hits++;
+                return cachedResult;
+            }
+            misses++;
+            long startedNanos = System.nanoTime();
+            String result = ecotoolsTopologyEditPrecondition(requestedDesign);
+            scanNanos += Math.max(0L, System.nanoTime() - startedNanos);
+            if (!invalidatedAfterMutation) {
+                cachedResult = result;
+                computed = true;
+            }
+            return result;
+        }
+
+        private void invalidateAfterMutation() {
+            invalidatedAfterMutation = true;
+        }
+
+        private Map<String, Object> toMap() {
+            Map<String, Object> evidence = new LinkedHashMap<>();
+            evidence.put("ecotools_precondition_cache_policy", POLICY);
+            evidence.put("ecotools_precondition_cache_hits", hits);
+            evidence.put("ecotools_precondition_cache_misses", misses);
+            evidence.put("ecotools_precondition_scan_ms", scanNanos / 1_000_000.0);
+            evidence.put(
+                "ecotools_precondition_cached_result",
+                cachedResult == null ? "ok" : cachedResult
+            );
+            evidence.put(
+                "ecotools_precondition_invalidated_after_mutation",
+                invalidatedAfterMutation
+            );
+            evidence.put(
+                "ecotools_precondition_design_identity",
+                sourceIdentity == null ? "" : sourceIdentity.sha256
+            );
+            evidence.put("ecotools_precondition_design_object_id", System.identityHashCode(design));
+            return evidence;
+        }
     }
 
     private static String ecotoolsTopologyEditPrecondition(Design design) {
@@ -5853,6 +5962,31 @@ public final class ClusteredReplicationService {
                 ECOTOOLS_TOPOLOGY_PRECONDITION_FAILED + ": " + ecotoolsPrecondition
             );
         }
+        moveSinkGroupToNetUnchecked(design, sinkGroups, groupId, targetNetName);
+    }
+
+    private static void moveSinkGroupToNet(
+        Design design,
+        List<SinkGroup> sinkGroups,
+        String groupId,
+        String targetNetName,
+        EcotoolsPreconditionCache ecotoolsPreconditionCache
+    ) {
+        String ecotoolsPrecondition = ecotoolsPreconditionCache.precondition(design);
+        if (ecotoolsPrecondition != null) {
+            throw new IllegalStateException(
+                ECOTOOLS_TOPOLOGY_PRECONDITION_FAILED + ": " + ecotoolsPrecondition
+            );
+        }
+        moveSinkGroupToNetUnchecked(design, sinkGroups, groupId, targetNetName);
+    }
+
+    private static void moveSinkGroupToNetUnchecked(
+        Design design,
+        List<SinkGroup> sinkGroups,
+        String groupId,
+        String targetNetName
+    ) {
         Net targetNet = design.getNet(targetNetName);
         if (targetNet == null) {
             throw new IllegalArgumentException("target net not found for sink reassignment: " + targetNetName);

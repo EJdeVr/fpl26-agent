@@ -1931,6 +1931,7 @@ class WorkerFeatureSourceTests(unittest.TestCase):
 
     def test_ecotools_precondition_guard_runs_before_seam5_mutation(self) -> None:
         edit_source = java_worker_sources()
+        cluster_source = java_source("edit", "ClusteredReplicationService.java")
 
         apply_source = function_body(edit_source, "public String clusteredReplicationApply")
         lut_source = function_body(
@@ -1950,6 +1951,11 @@ class WorkerFeatureSourceTests(unittest.TestCase):
             "private static ReplicationChangeSet applyShortConeReplication",
         )
         move_source = function_body(edit_source, "private static void moveSinkGroupToNet")
+        unchecked_move_source = function_body(
+            edit_source,
+            "private static void moveSinkGroupToNetUnchecked",
+        )
+        cache_source = class_body(edit_source, "private static final class EcotoolsPreconditionCache")
         precondition_source = function_body(
             edit_source,
             "private static String ecotoolsTopologyEditPrecondition",
@@ -1957,15 +1963,35 @@ class WorkerFeatureSourceTests(unittest.TestCase):
 
         self.assertIn("ecotools_topology_precondition_failed", edit_source)
         self.assertIn("usesEcotoolsTopologyEdit", apply_source)
-        self.assertIn("ecotoolsTopologyEditPrecondition(design)", apply_source)
+        self.assertIn("EcotoolsPreconditionCache ecotoolsPreconditionCache", apply_source)
+        self.assertIn("ecotoolsPreconditionCache.precondition(design)", apply_source)
         self.assertLess(
-            apply_source.index("ecotoolsTopologyEditPrecondition(design)"),
+            apply_source.index("ecotoolsPreconditionCache.precondition(design)"),
             apply_source.index("Set<String> beforeCells"),
         )
+        self.assertIn("private static final class EcotoolsPreconditionCache", edit_source)
+        self.assertIn("apply_scoped_loaded_design_identity_v1", cache_source)
+        self.assertIn("if (computed && !invalidatedAfterMutation)", cache_source)
+        self.assertIn("hits++", cache_source)
+        self.assertIn("misses++", cache_source)
+        self.assertIn("scanNanos", cache_source)
+        self.assertIn("invalidateAfterMutation", cache_source)
+        self.assertIn("ecotools_precondition_cache_policy", cache_source)
+        self.assertIn("ecotools_precondition_cache_hits", cache_source)
+        self.assertIn("ecotools_precondition_cache_misses", cache_source)
+        self.assertIn("ecotools_precondition_scan_ms", cache_source)
+        self.assertIn("ecotools_precondition_cached_result", cache_source)
+        self.assertIn("ecotools_precondition_invalidated_after_mutation", cache_source)
+        self.assertIn("ecotools_precondition_cache", apply_source)
+        self.assertIn("ecotoolsPreconditionCache.invalidateAfterMutation()", apply_source)
         self.assertLess(
             lut_source.index("if (ecotoolsPrecondition != null)"),
             lut_source.index("design.createAndPlaceCell"),
         )
+        self.assertIn("ecotoolsPreconditionCache.precondition(design),", cluster_source)
+        self.assertIn("EcotoolsPreconditionCache ecotoolsPreconditionCache", cluster_source)
+        self.assertIn("ecotoolsPreconditionCache.precondition(design)", edit_source)
+        self.assertIn("moveSinkGroupToNet(\n                moveDesign", edit_source)
         self.assertLess(
             lut_source.index("if (ecotoolsPrecondition != null)"),
             lut_source.index("connectLutBoundaryPin"),
@@ -1985,8 +2011,9 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         )
         self.assertLess(
             move_source.index("ecotoolsTopologyEditPrecondition(design)"),
-            move_source.index("ECOTools.disconnectNetPath"),
+            move_source.index("moveSinkGroupToNetUnchecked"),
         )
+        self.assertIn("ECOTools.disconnectNetPath", unchecked_move_source)
         self.assertIn("getCellInsts()", precondition_source)
         self.assertIn("getCellType()", precondition_source)
         self.assertIn("getNonHierInstantiationCount()", precondition_source)
@@ -3194,7 +3221,7 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         partition_source = java_source("edit", "SinkPartitioning.java")
         cluster_source = java_source("edit", "ClusteredReplicationService.java")
         contracts_source = java_source("edit", "ReplicationContracts.java")
-        move_source = function_body(cluster_source, "private static void moveSinkGroupToNet")
+        move_source = function_body(cluster_source, "private static void moveSinkGroupToNetUnchecked")
 
         self.assertIn("atomicSinkGroupProof", recovery_source)
         self.assertIn('"shared_site_wire_atomic_sink_group"', recovery_source)
