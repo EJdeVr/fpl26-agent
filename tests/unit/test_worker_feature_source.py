@@ -246,7 +246,7 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         )
         self.assertNotIn("writeCurrent", plan_source)
 
-    def test_detour_move_plan_endpoint_is_read_only_shell(self) -> None:
+    def test_detour_move_plan_endpoint_is_read_only_minimal_planner(self) -> None:
         server_source = java_source("RwWorkerServer.java")
         edit_source = java_worker_sources()
 
@@ -262,22 +262,64 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("contest_critical_paths", service_plan_source)
         self.assertIn("feature_snapshot", service_plan_source)
         self.assertIn("requireCurrentForIdentity", service_plan_source)
+        self.assertIn("planDetourMoveCandidate", service_plan_source)
         self.assertIn("detour_move_planning_no_supported_candidate", service_plan_source)
         self.assertIn("planner_contract", detour_source)
+        self.assertIn("p7_seam4_minimal_conservative_planner", detour_source)
+        self.assertIn("movement_plan", detour_source)
+        self.assertIn("detour-move-plan-sha256", detour_source)
+        self.assertIn("detour-move-scope-sha256", detour_source)
         self.assertIn("read_only", detour_source)
         self.assertIn("no_candidate_dcp_written", detour_source)
-        self.assertNotIn("writeCurrent", service_plan_source)
-        self.assertNotIn("writeCheckpoint", service_plan_source)
-        self.assertNotIn("unplace", service_plan_source)
-        self.assertNotIn("placeCell", service_plan_source)
+        self.assertNotIn("writeCurrent", detour_source)
+        self.assertNotIn("writeCheckpoint", detour_source)
+        self.assertNotIn(".unplace", detour_source)
+        self.assertNotIn("placeCell", detour_source)
         self.assertLess(
-            service_plan_source.index("validateActionParams"),
+            service_plan_source.index("DetourMoveActionParams.fromJson"),
             service_plan_source.index("requireCurrentForIdentity"),
         )
         self.assertLess(
             service_plan_source.index("requireCurrentForIdentity"),
-            service_plan_source.index("detour_move_planning_no_supported_candidate"),
+            service_plan_source.index("planDetourMoveCandidate"),
         )
+
+    def test_detour_move_minimal_planner_filters_scores_and_fences(self) -> None:
+        detour_source = java_source("edit", "DetourMoveService.java")
+        planner_source = function_body(
+            detour_source,
+            "private static PlanningResult planDetourMoveCandidate",
+        )
+        filter_source = function_body(
+            detour_source,
+            "private static String movableCellFilterReason",
+        )
+        score_source = function_body(
+            detour_source,
+            "private static Map<String, Object> scoreComponents",
+        )
+        fence_source = function_body(
+            detour_source,
+            "private static Map<String, Object> fenceEvidence",
+        )
+
+        self.assertIn("extractCriticalPathSummary", planner_source)
+        self.assertIn("netEvidence.detourRatio < actionParams.minDetourRatio", planner_source)
+        self.assertIn("movableCellFilterReason", planner_source)
+        self.assertIn("PlacementSearch.beginPlacementBucketCollection", planner_source)
+        self.assertIn("PlacementSearch.findEmptyLutPlacementTarget", detour_source)
+        self.assertIn("PlacementSearch.findEmptyFlipFlopPlacementTarget", detour_source)
+        self.assertIn("target_clock_region_mismatch", detour_source)
+        self.assertIn("detour_move_predicted_span_reduction_below_minimum", planner_source)
+        self.assertIn("isSupportedLutCell", filter_source)
+        self.assertIn("isSupportedFlipFlop", filter_source)
+        self.assertIn("locked_or_fixed_cell", filter_source)
+        self.assertIn("unsupported_hard_or_dedicated_cell", filter_source)
+        self.assertIn("detour_ratio", score_source)
+        self.assertIn("predicted_route_span_reduction", score_source)
+        self.assertIn("target_placement_quality_score", score_source)
+        self.assertIn("critical_path_window", fence_source)
+        self.assertIn("target_must_be_inside_window", fence_source)
 
     def test_shared_timing_estimate_service_is_comparative_foundation(self) -> None:
         service_source = java_source("edit", "TimingEstimateService.java")
