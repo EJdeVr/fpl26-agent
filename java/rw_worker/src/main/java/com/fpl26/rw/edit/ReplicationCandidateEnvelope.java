@@ -457,6 +457,58 @@ public final class ReplicationCandidateEnvelope {
             tacticScoreComponents.getOrDefault("placement_quality_evidence", List.of())
         );
         evidence.put(
+            "placement_target_site",
+            tacticScoreComponents.getOrDefault("placement_target_site", "")
+        );
+        evidence.put(
+            "placement_target_bel",
+            tacticScoreComponents.getOrDefault("placement_target_bel", "")
+        );
+        evidence.put(
+            "placement_site_occupied",
+            tacticScoreComponents.getOrDefault("placement_site_occupied", false)
+        );
+        evidence.put(
+            "placement_bel_free",
+            tacticScoreComponents.getOrDefault("placement_bel_free", false)
+        );
+        evidence.put(
+            "placement_bucket",
+            tacticScoreComponents.getOrDefault("placement_bucket", "")
+        );
+        evidence.put(
+            "placement_rejection_detail",
+            tacticScoreComponents.getOrDefault("placement_rejection_detail", "")
+        );
+        evidence.put(
+            "placement_required_site_wires",
+            tacticScoreComponents.getOrDefault("placement_required_site_wires", List.of())
+        );
+        evidence.put(
+            "placement_conflicting_site_wires",
+            tacticScoreComponents.getOrDefault("placement_conflicting_site_wires", List.of())
+        );
+        evidence.put(
+            "placement_ff_control_set_compatible",
+            tacticScoreComponents.getOrDefault("placement_ff_control_set_compatible", false)
+        );
+        evidence.put(
+            "placement_clock_region_compatible",
+            tacticScoreComponents.getOrDefault("placement_clock_region_compatible", false)
+        );
+        evidence.put(
+            "placement_boundary_route_cost",
+            tacticScoreComponents.getOrDefault("placement_boundary_route_cost", 0.0)
+        );
+        evidence.put(
+            "placement_failure_bucket_counts",
+            tacticScoreComponents.getOrDefault("placement_failure_bucket_counts", Map.of())
+        );
+        evidence.put(
+            "placement_proof_bucket_summary",
+            tacticScoreComponents.getOrDefault("placement_proof_bucket_summary", Map.of())
+        );
+        evidence.put(
             "placement_quality_rw_timing_output_estimate_ps",
             tacticScoreComponents.get("rw_timing_output_after_ps")
         );

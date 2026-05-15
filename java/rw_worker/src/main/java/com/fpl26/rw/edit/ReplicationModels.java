@@ -26,6 +26,115 @@ public final class ReplicationModels {
         VIVADO_ELIGIBLE
     }
 
+    public static final class PlacementTargetEvidence {
+        public static final String OCCUPIED_BEL = "occupied_bel";
+        public static final String INCOMPATIBLE_BEL_TYPE = "incompatible_bel_type";
+        public static final String SITE_WIRE_UNAVAILABLE = "site_wire_unavailable";
+        public static final String FF_CONTROL_SET_MISMATCH = "ff_control_set_mismatch";
+        public static final String CLOCK_REGION_MISMATCH = "clock_region_mismatch";
+        public static final String BOUNDARY_ROUTE_COST_TOO_HIGH =
+            "boundary_route_cost_too_high";
+        public static final String TARGET_OUTSIDE_SEARCH_RADIUS =
+            "target_outside_search_radius";
+        public static final String RAPIDWRIGHT_LEGALITY_FAILURE =
+            "rapidwright_legality_failure";
+        public static final String OCCUPIED_SITE_LEGAL_BEL_AVAILABLE =
+            "occupied_site_legal_bel_available";
+        public static final String EMPTY_SITE_LEGAL = "empty_site_legal";
+        public static final String UNKNOWN_OR_UNCLASSIFIED_FAILURE =
+            "unknown_or_unclassified_failure";
+
+        private PlacementTargetEvidence() {
+        }
+
+        public static boolean isLegalBucket(String bucket) {
+            return EMPTY_SITE_LEGAL.equals(bucket)
+                || OCCUPIED_SITE_LEGAL_BEL_AVAILABLE.equals(bucket);
+        }
+
+        public static void copyFlatFields(
+            Map<String, Object> target,
+            Map<String, Object> evidence
+        ) {
+            if (target == null || evidence == null || evidence.isEmpty()) {
+                return;
+            }
+            for (String key : List.of(
+                "placement_target_site",
+                "placement_target_bel",
+                "placement_site_type",
+                "placement_site_occupied",
+                "placement_bel_occupied",
+                "placement_bel_free",
+                "placement_bel_type_compatible",
+                "placement_bucket",
+                "placement_rejection_detail",
+                "placement_required_site_wires",
+                "placement_conflicting_site_wires",
+                "placement_ff_control_set_compatible",
+                "placement_clock_region_compatible",
+                "placement_boundary_route_cost",
+                "placement_quality_score",
+                "placement_rapidwright_legality_checked",
+                "placement_rapidwright_legality_status",
+                "placement_rapidwright_legality_detail"
+            )) {
+                if (evidence.containsKey(key)) {
+                    target.put(key, evidence.get(key));
+                }
+            }
+        }
+
+        public static Map<String, Object> aggregate(Collection<Map<String, Object>> rows) {
+            Map<String, Integer> bucketCounts = new LinkedHashMap<>();
+            Map<String, Integer> failureCounts = new LinkedHashMap<>();
+            int considered = 0;
+            int legal = 0;
+            int rejected = 0;
+            int emptyLegal = 0;
+            int occupiedLegal = 0;
+            if (rows != null) {
+                for (Map<String, Object> row : rows) {
+                    if (row == null || row.isEmpty()) {
+                        continue;
+                    }
+                    considered++;
+                    String bucket = stringValue(
+                        row.getOrDefault("placement_bucket", UNKNOWN_OR_UNCLASSIFIED_FAILURE)
+                    );
+                    if (bucket.isEmpty()) {
+                        bucket = UNKNOWN_OR_UNCLASSIFIED_FAILURE;
+                    }
+                    bucketCounts.put(bucket, bucketCounts.getOrDefault(bucket, 0) + 1);
+                    if (isLegalBucket(bucket)) {
+                        legal++;
+                        if (EMPTY_SITE_LEGAL.equals(bucket)) {
+                            emptyLegal++;
+                        } else {
+                            occupiedLegal++;
+                        }
+                    } else {
+                        rejected++;
+                        failureCounts.put(bucket, failureCounts.getOrDefault(bucket, 0) + 1);
+                    }
+                }
+            }
+            Map<String, Object> summary = new LinkedHashMap<>();
+            summary.put("placement_bucket_counts", bucketCounts);
+            summary.put("placement_failure_bucket_counts", failureCounts);
+            summary.put("placement_targets_considered", considered);
+            summary.put("placement_targets_legal", legal);
+            summary.put("placement_targets_rejected", rejected);
+            summary.put("placement_empty_site_legal_count", emptyLegal);
+            summary.put("placement_occupied_site_legal_count", occupiedLegal);
+            return summary;
+        }
+
+        private static String stringValue(Object value) {
+            return value == null ? "" : String.valueOf(value);
+        }
+    }
+
     public static void putPlannerAdmissionEvidence(
         Map<String, Object> components,
         PlannerAdmissionTier tier,
@@ -567,6 +676,10 @@ public final class ReplicationModels {
                 values.put(
                     "bel_local_placement_quality_evidence",
                     new LinkedHashMap<>(belLocalPlacementQualityEvidence)
+                );
+                PlacementTargetEvidence.copyFlatFields(
+                    values,
+                    belLocalPlacementQualityEvidence
                 );
             }
             return values;

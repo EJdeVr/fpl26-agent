@@ -214,57 +214,65 @@ public final class ClusteredReplicationService {
         }
         PlannerDiagnostics plannerDiagnostics = new PlannerDiagnostics();
         plannerDiagnostics.setActionParams(actionParams);
+        PlacementSearch.PlacementBucketCollector placementBucketCollector =
+            PlacementSearch.beginPlacementBucketCollection();
         try {
-            String plan = planClusteredReplicationCandidate(
-                store,
-                design,
-                actionId,
-                sourceIdentity,
-                actionParamsJson,
-                allowedReplicationTypes,
-                criticalPathObjects,
-                suppressedScopeDigests,
-                plannerDiagnostics,
-                timingEstimateService
-            );
-            if (!plan.isEmpty()) {
-                return "\"status\":\"ok\",\"replication_plan\":" + plan;
-            }
-        } catch (IllegalArgumentException exc) {
-            return error("replication_planning_failed", exc.getMessage());
-        }
-        String finalRejectionReason = plannerDiagnostics.finalPlanningRejectionReason();
-        return error(
-            finalRejectionReason,
-            "no supported seam 5 FF/LUT/equivalent-driver/short-cone replication plan was found",
-            "\"planner_contract\":" + replicationPlannerContractJson(
-                actionId,
-                sourceIdentityJson,
-                allowedReplicationTypes,
-                criticalPathObjects.size(),
-                plannerDiagnostics
-            )
-                + ",\"candidate_object_pool_count\":"
-                + plannerDiagnostics.candidateObjectPoolCount
-                + ",\"generic_rejection_reason\":\"replication_planning_no_supported_replication_candidate\""
-                + ",\"candidate_summaries\":"
-                + jsonValue(plannerDiagnostics.candidateSummaries(), false)
-                + ",\"rejected_counts_by_reason\":"
-                + intMapJson(plannerDiagnostics.rejectedCounts)
-                + ",\"ff_search_summary\":"
-                + jsonValue(plannerDiagnostics.ffSearchSummary(0, 0), false)
-                + ",\"lut_search_summary\":"
-                + jsonValue(plannerDiagnostics.lutSearchSummary(0, 0), false)
-                + ",\"short_cone_search_summary\":"
-                + jsonValue(shortConeSearchSummary(
-                    0,
-                    shortConeRejectedCandidateSummaries(plannerDiagnostics.rejectedCandidateSummaries),
+            try {
+                String plan = planClusteredReplicationCandidate(
+                    store,
+                    design,
+                    actionId,
+                    sourceIdentity,
+                    actionParamsJson,
+                    allowedReplicationTypes,
+                    criticalPathObjects,
+                    suppressedScopeDigests,
                     plannerDiagnostics,
-                    actionParams
-                ), false)
-                + ",\"rejected_candidate_summaries\":"
-                + jsonValue(plannerDiagnostics.rejectedCandidateSummaries, false)
-        );
+                    timingEstimateService
+                );
+                if (!plan.isEmpty()) {
+                    return "\"status\":\"ok\",\"replication_plan\":" + plan;
+                }
+            } catch (IllegalArgumentException exc) {
+                return error("replication_planning_failed", exc.getMessage());
+            }
+            String finalRejectionReason = plannerDiagnostics.finalPlanningRejectionReason();
+            return error(
+                finalRejectionReason,
+                "no supported seam 5 FF/LUT/equivalent-driver/short-cone replication plan was found",
+                "\"planner_contract\":" + replicationPlannerContractJson(
+                    actionId,
+                    sourceIdentityJson,
+                    allowedReplicationTypes,
+                    criticalPathObjects.size(),
+                    plannerDiagnostics
+                )
+                    + ",\"candidate_object_pool_count\":"
+                    + plannerDiagnostics.candidateObjectPoolCount
+                    + ",\"generic_rejection_reason\":\"replication_planning_no_supported_replication_candidate\""
+                    + ",\"placement_bucket_summary\":"
+                    + jsonValue(PlacementSearch.currentPlacementBucketSummary(), false)
+                    + ",\"candidate_summaries\":"
+                    + jsonValue(plannerDiagnostics.candidateSummaries(), false)
+                    + ",\"rejected_counts_by_reason\":"
+                    + intMapJson(plannerDiagnostics.rejectedCounts)
+                    + ",\"ff_search_summary\":"
+                    + jsonValue(plannerDiagnostics.ffSearchSummary(0, 0), false)
+                    + ",\"lut_search_summary\":"
+                    + jsonValue(plannerDiagnostics.lutSearchSummary(0, 0), false)
+                    + ",\"short_cone_search_summary\":"
+                    + jsonValue(shortConeSearchSummary(
+                    0,
+                        shortConeRejectedCandidateSummaries(plannerDiagnostics.rejectedCandidateSummaries),
+                        plannerDiagnostics,
+                        actionParams
+                    ), false)
+                    + ",\"rejected_candidate_summaries\":"
+                    + jsonValue(plannerDiagnostics.rejectedCandidateSummaries, false)
+            );
+        } finally {
+            PlacementSearch.endPlacementBucketCollection(placementBucketCollector);
+        }
     }
 
     public String apply(String paramsJson) {
@@ -4025,6 +4033,7 @@ public final class ClusteredReplicationService {
         ReplicationActionParams actionParams
     ) {
         Map<String, Object> summary = new LinkedHashMap<>();
+        putPlacementBucketSummaryFields(summary);
         summary.put("short_cone_candidate_search", "ranked_short_cone_replication_v1");
         summary.put("critical_net_evidence_count", diagnostics == null ? 0 : diagnostics.criticalNetEvidenceCount);
         summary.put(
@@ -4138,6 +4147,26 @@ public final class ClusteredReplicationService {
             );
         }
         return summary;
+    }
+
+    private static void putPlacementBucketSummaryFields(Map<String, Object> summary) {
+        if (summary == null) {
+            return;
+        }
+        Map<String, Object> placementSummary = PlacementSearch.currentPlacementBucketSummary();
+        summary.put("placement_bucket_summary", placementSummary);
+        summary.put("placement_bucket_collection_mode", "streaming_counts_capped_samples");
+        summary.put("placement_failure_bucket_sample_limit", 24);
+        for (String key : List.of(
+            "placement_failure_bucket_counts",
+            "placement_targets_considered",
+            "placement_targets_legal",
+            "placement_targets_rejected",
+            "placement_empty_site_legal_count",
+            "placement_occupied_site_legal_count"
+        )) {
+            summary.put(key, placementSummary.getOrDefault(key, key.endsWith("_counts") ? Map.of() : 0));
+        }
     }
 
     private static Map<String, Object> shortConeTimingParams(ReplicationActionParams actionParams) {
@@ -4475,6 +4504,7 @@ public final class ClusteredReplicationService {
         plan.put("placement_targets", placementTargets);
         plan.put("partition_evidence", partitionEvidence);
         plan.put("reason_tags", reasonTags);
+        putPlacementBucketSummaryFields(plan);
         for (Map.Entry<String, Object> entry : plannerMetadata.entrySet()) {
             plan.put(entry.getKey(), entry.getValue());
         }
@@ -6722,6 +6752,7 @@ public final class ClusteredReplicationService {
         @Override
         public Map<String, Object> ffSearchSummary(int acceptedPlanCandidates, int rankedPlanCandidates) {
             Map<String, Object> summary = new LinkedHashMap<>();
+            putPlacementBucketSummaryFields(summary);
             summary.put("candidate_object_pool_count", candidateObjectPoolCount);
             summary.put("critical_net_evidence_count", criticalNetEvidenceCount);
             summary.put(
@@ -6843,6 +6874,7 @@ public final class ClusteredReplicationService {
             int rankedPlanCandidates
         ) {
             Map<String, Object> summary = new LinkedHashMap<>();
+            putPlacementBucketSummaryFields(summary);
             summary.put("critical_net_evidence_count", criticalNetEvidenceCount);
             summary.put(
                 "critical_net_exploration_scope_count",
@@ -6933,6 +6965,7 @@ public final class ClusteredReplicationService {
 
         private Map<String, Object> runtimeCounters() {
             Map<String, Object> counters = new LinkedHashMap<>();
+            putPlacementBucketSummaryFields(counters);
             counters.put("critical_net_evidence_count", criticalNetEvidenceCount);
             counters.put(
                 "critical_net_exploration_scope_count",

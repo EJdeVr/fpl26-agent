@@ -1,6 +1,7 @@
 package com.fpl26.rw.edit;
 
 import com.fpl26.rw.edit.ReplicationModels.PlacementTarget;
+import com.fpl26.rw.edit.ReplicationModels.PlacementTargetEvidence;
 import com.fpl26.rw.edit.ReplicationModels.SinkSiteEvidence;
 import com.xilinx.rapidwright.design.Cell;
 import com.xilinx.rapidwright.design.Design;
@@ -25,7 +26,38 @@ import static com.fpl26.rw.edit.BoundaryEvidence.pinLooksLikeOutputDriver;
 import static com.fpl26.rw.edit.PostMutationEvidence.connectedNetNameStrict;
 
 public final class PlacementSearch {
+    private static final int MAX_PLACEMENT_BUCKET_SAMPLES = 24;
+    private static final ThreadLocal<PlacementBucketCollector> PLACEMENT_BUCKET_COLLECTOR =
+        new ThreadLocal<>();
+
     private PlacementSearch() {
+    }
+
+    public static PlacementBucketCollector beginPlacementBucketCollection() {
+        PlacementBucketCollector collector = new PlacementBucketCollector(
+            PLACEMENT_BUCKET_COLLECTOR.get()
+        );
+        PLACEMENT_BUCKET_COLLECTOR.set(collector);
+        return collector;
+    }
+
+    public static void endPlacementBucketCollection(PlacementBucketCollector collector) {
+        if (collector == null) {
+            PLACEMENT_BUCKET_COLLECTOR.remove();
+            return;
+        }
+        if (PLACEMENT_BUCKET_COLLECTOR.get() == collector) {
+            if (collector.previous == null) {
+                PLACEMENT_BUCKET_COLLECTOR.remove();
+            } else {
+                PLACEMENT_BUCKET_COLLECTOR.set(collector.previous);
+            }
+        }
+    }
+
+    public static Map<String, Object> currentPlacementBucketSummary() {
+        PlacementBucketCollector collector = PLACEMENT_BUCKET_COLLECTOR.get();
+        return collector == null ? emptyPlacementBucketSummary() : collector.summary();
     }
 
     public static PlacementTarget findEmptyFlipFlopPlacementTargetNearSinkCluster(
@@ -272,6 +304,7 @@ public final class PlacementSearch {
                     && !targetRegion.isEmpty()
                     && !targetRegion.equals(candidateRegion)
             ) {
+                recordClockRegionMismatch(candidateSite, targetRegion, candidateRegion);
                 continue;
             }
             for (String belName : belNames) {
@@ -288,9 +321,12 @@ public final class PlacementSearch {
                         target,
                         onlyUseEmptySites
                     )
+                        || !targetHasLegalPlacementBucket(target)
                 ) {
+                    recordPlacementTargetEvidence(target);
                     continue;
                 }
+                recordPlacementTargetEvidence(target);
                 double distance = centroid != null && centroid.hasValue()
                     ? centroid.distanceTo(candidateSite.getInstanceX(), candidateSite.getInstanceY())
                     : 0.0;
@@ -538,6 +574,23 @@ public final class PlacementSearch {
         ).rejectionReason;
     }
 
+    public static String placementTargetLegalityRejectionBucket(
+        Design design,
+        Cell sourceCell,
+        PlacementTarget target,
+        boolean onlyUseEmptySites
+    ) {
+        Map<String, Object> evidence = belLocalPlacementQualityEvidence(
+            design,
+            sourceCell,
+            target,
+            onlyUseEmptySites
+        );
+        Object bucket = evidence.get("placement_bucket");
+        String bucketText = bucket == null ? "" : String.valueOf(bucket);
+        return PlacementTargetEvidence.isLegalBucket(bucketText) ? "" : bucketText;
+    }
+
     private static PlacementLegalityProof placementTargetLegalityProof(
         Design design,
         Cell sourceCell,
@@ -617,6 +670,7 @@ public final class PlacementSearch {
                 evidence.put("quality_model", "bel_local_placement_quality_v1");
             }
             evidence.put("boundary_input_route_cost", roundedScore(boundaryInputRouteCost));
+            evidence.put("placement_boundary_route_cost", roundedScore(boundaryInputRouteCost));
             evidence.put(
                 "boundary_input_route_cost_status",
                 boundaryInputRouteCost > 0.0 ? "estimated_from_boundary_evidence" : "not_available"
@@ -629,6 +683,7 @@ public final class PlacementSearch {
                 "rw_timing_output_estimate_status",
                 rwTimingOutputEstimatePs == null ? "not_run" : "available"
             );
+            evidence.putAll(PlacementTargetEvidence.aggregate(List.of(evidence)));
             result.add(evidence);
         }
         return result;
@@ -660,10 +715,46 @@ public final class PlacementSearch {
         );
         components.put("placement_quality_score_units", "normalized_0_to_1");
         components.put("placement_quality_model", "bel_local_placement_quality_v1");
+        List<Map<String, Object>> targetEvidence =
+            placementQualityEvidence(targets, boundaryInputRouteCost, rwTimingOutputEstimatePs);
         components.put(
             "placement_quality_evidence",
-            placementQualityEvidence(targets, boundaryInputRouteCost, rwTimingOutputEstimatePs)
+            targetEvidence
         );
+        Map<String, Object> placementSummary = PlacementTargetEvidence.aggregate(targetEvidence);
+        components.put("placement_proof_bucket_summary", placementSummary);
+        components.put(
+            "placement_failure_bucket_counts",
+            placementSummary.getOrDefault("placement_failure_bucket_counts", Map.of())
+        );
+        components.put(
+            "placement_targets_considered",
+            placementSummary.getOrDefault("placement_targets_considered", 0)
+        );
+        components.put(
+            "placement_targets_legal",
+            placementSummary.getOrDefault("placement_targets_legal", 0)
+        );
+        components.put(
+            "placement_targets_rejected",
+            placementSummary.getOrDefault("placement_targets_rejected", 0)
+        );
+        components.put(
+            "placement_empty_site_legal_count",
+            placementSummary.getOrDefault("placement_empty_site_legal_count", 0)
+        );
+        components.put(
+            "placement_occupied_site_legal_count",
+            placementSummary.getOrDefault("placement_occupied_site_legal_count", 0)
+        );
+        if (!targetEvidence.isEmpty()) {
+            Map<String, Object> first = targetEvidence.get(0);
+            Object candidatePlacementQualityScore = components.get("placement_quality_score");
+            PlacementTargetEvidence.copyFlatFields(components, first);
+            if (candidatePlacementQualityScore != null) {
+                components.put("placement_quality_score", candidatePlacementQualityScore);
+            }
+        }
     }
 
     public static Map<String, Object> belLocalPlacementQualityEvidence(
@@ -680,6 +771,26 @@ public final class PlacementSearch {
         evidence.put("source_type", sourceCell == null ? "" : sourceCell.getType());
         evidence.put("only_use_empty_sites", onlyUseEmptySites);
         if (design == null || sourceCell == null || target == null) {
+            putPlacementBucketFields(
+                evidence,
+                "",
+                "",
+                "",
+                false,
+                false,
+                false,
+                false,
+                List.of(),
+                List.of(),
+                false,
+                false,
+                0.0,
+                0.0,
+                "not_checked",
+                "target_unresolved",
+                PlacementTargetEvidence.UNKNOWN_OR_UNCLASSIFIED_FAILURE,
+                "placement target, design, or source cell is unresolved"
+            );
             evidence.put("occupied_site_status", "unresolved_target");
             evidence.put("free_bel", false);
             evidence.put("free_bel_proof", "target_unresolved");
@@ -706,6 +817,11 @@ public final class PlacementSearch {
             evidence.put("boundary_input_route_cost", 0.0);
             evidence.put("boundary_input_route_cost_status", "not_available");
             evidence.put("bel_local_placement_quality_score", 0.0);
+            evidence.put("placement_failure_bucket_counts",
+                Map.of(PlacementTargetEvidence.UNKNOWN_OR_UNCLASSIFIED_FAILURE, 1));
+            evidence.put("placement_targets_considered", 1);
+            evidence.put("placement_targets_legal", 0);
+            evidence.put("placement_targets_rejected", 1);
             return evidence;
         }
         Site site = target.resolveSite(design);
@@ -742,6 +858,7 @@ public final class PlacementSearch {
         }
         PinCost outputCost = outputPinMappingCost(sourceCell, site, bel, siteInst);
         PinCost controlCost = ffControlPinMappingCost(sourceCell, site, bel, siteInst);
+        boolean belTypeCompatible = compatibleBelTypeForSource(design, sourceCell, site, bel);
         PlacementLegalityProof legality = placementLegalityProof(
             design,
             sourceCell,
@@ -763,6 +880,46 @@ public final class PlacementSearch {
                         + 0.30 * controlCost.cost
                         + 0.22 * occupancyCost
                 )
+        );
+        List<String> requiredWires = siteWiresFromEvidence(legality.requiredSiteWireEvidence);
+        List<String> conflictingWires =
+            conflictingSiteWiresFromEvidence(legality.requiredSiteWireEvidence);
+        String bucket = placementBucket(
+            site != null && bel != null,
+            belTypeCompatible,
+            freeBel,
+            onlyUseEmptySites && siteCellCount > 0,
+            legality.requiredSiteWiresAvailable,
+            legality.ffControlSetCompatible,
+            siteCellCount > 0
+        );
+        String detail = placementBucketDetail(
+            bucket,
+            legality.rejectionReason,
+            outputCost.status,
+            controlCost.status
+        );
+        putPlacementBucketFields(
+            evidence,
+            site == null ? "" : site.getName(),
+            bel == null ? "" : bel.getName(),
+            site == null || site.getSiteTypeEnum() == null
+                ? ""
+                : site.getSiteTypeEnum().name(),
+            siteCellCount > 0,
+            !freeBel,
+            freeBel,
+            belTypeCompatible,
+            requiredWires,
+            conflictingWires,
+            legality.ffControlSetCompatible,
+            true,
+            0.0,
+            score,
+            "not_checked_pre_apply",
+            "",
+            bucket,
+            detail
         );
         evidence.put("occupied_site_status", occupiedStatus);
         evidence.put("site_cell_count", siteCellCount);
@@ -795,7 +952,170 @@ public final class PlacementSearch {
         evidence.put("boundary_input_route_cost_status", "not_available");
         evidence.put("bel_local_placement_quality_score", roundedScore(score));
         evidence.put("deterministic_before_placement_key", true);
+        evidence.putAll(PlacementTargetEvidence.aggregate(List.of(evidence)));
         return evidence;
+    }
+
+    private static void putPlacementBucketFields(
+        Map<String, Object> evidence,
+        String site,
+        String bel,
+        String siteType,
+        boolean siteOccupied,
+        boolean belOccupied,
+        boolean belFree,
+        boolean belTypeCompatible,
+        List<String> requiredSiteWires,
+        List<String> conflictingSiteWires,
+        boolean ffControlSetCompatible,
+        boolean clockRegionCompatible,
+        double boundaryRouteCost,
+        double qualityScore,
+        String rapidwrightLegalityStatus,
+        String rapidwrightLegalityDetail,
+        String bucket,
+        String detail
+    ) {
+        evidence.put("placement_target_site", safeString(site));
+        evidence.put("placement_target_bel", safeString(bel));
+        evidence.put("placement_site_type", safeString(siteType));
+        evidence.put("placement_site_occupied", siteOccupied);
+        evidence.put("placement_bel_occupied", belOccupied);
+        evidence.put("placement_bel_free", belFree);
+        evidence.put("placement_bel_type_compatible", belTypeCompatible);
+        evidence.put(
+            "placement_required_site_wires",
+            requiredSiteWires == null ? List.of() : uniqueStrings(requiredSiteWires)
+        );
+        evidence.put(
+            "placement_conflicting_site_wires",
+            conflictingSiteWires == null ? List.of() : uniqueStrings(conflictingSiteWires)
+        );
+        evidence.put("placement_ff_control_set_compatible", ffControlSetCompatible);
+        evidence.put("placement_clock_region_compatible", clockRegionCompatible);
+        evidence.put("placement_boundary_route_cost", roundedScore(boundaryRouteCost));
+        evidence.put("placement_quality_score", roundedScore(qualityScore));
+        evidence.put("placement_rapidwright_legality_checked", false);
+        evidence.put("placement_rapidwright_legality_status", safeString(rapidwrightLegalityStatus));
+        evidence.put("placement_rapidwright_legality_detail", safeString(rapidwrightLegalityDetail));
+        evidence.put(
+            "placement_bucket",
+            bucket == null || bucket.isEmpty()
+                ? PlacementTargetEvidence.UNKNOWN_OR_UNCLASSIFIED_FAILURE
+                : bucket
+        );
+        evidence.put("placement_rejection_detail", safeString(detail));
+    }
+
+    private static String placementBucket(
+        boolean resolved,
+        boolean belTypeCompatible,
+        boolean freeBel,
+        boolean rejectedByEmptySitePolicy,
+        boolean requiredSiteWiresAvailable,
+        boolean ffControlSetCompatible,
+        boolean siteOccupied
+    ) {
+        if (!resolved) {
+            return PlacementTargetEvidence.UNKNOWN_OR_UNCLASSIFIED_FAILURE;
+        }
+        if (!belTypeCompatible) {
+            return PlacementTargetEvidence.INCOMPATIBLE_BEL_TYPE;
+        }
+        if (!freeBel) {
+            return PlacementTargetEvidence.OCCUPIED_BEL;
+        }
+        if (rejectedByEmptySitePolicy) {
+            return PlacementTargetEvidence.UNKNOWN_OR_UNCLASSIFIED_FAILURE;
+        }
+        if (!requiredSiteWiresAvailable) {
+            return PlacementTargetEvidence.SITE_WIRE_UNAVAILABLE;
+        }
+        if (!ffControlSetCompatible) {
+            return PlacementTargetEvidence.FF_CONTROL_SET_MISMATCH;
+        }
+        return siteOccupied
+            ? PlacementTargetEvidence.OCCUPIED_SITE_LEGAL_BEL_AVAILABLE
+            : PlacementTargetEvidence.EMPTY_SITE_LEGAL;
+    }
+
+    private static String placementBucketDetail(
+        String bucket,
+        String rejectionReason,
+        String outputStatus,
+        String controlStatus
+    ) {
+        if (PlacementTargetEvidence.EMPTY_SITE_LEGAL.equals(bucket)
+            || PlacementTargetEvidence.OCCUPIED_SITE_LEGAL_BEL_AVAILABLE.equals(bucket)) {
+            return "";
+        }
+        if (rejectionReason != null && !rejectionReason.isEmpty()) {
+            return rejectionReason;
+        }
+        if (outputStatus != null && outputStatus.contains("conflict")) {
+            return outputStatus;
+        }
+        if (controlStatus != null && controlStatus.contains("conflict")) {
+            return controlStatus;
+        }
+        return bucket == null ? "" : bucket;
+    }
+
+    private static boolean compatibleBelTypeForSource(
+        Design design,
+        Cell sourceCell,
+        Site site,
+        BEL bel
+    ) {
+        if (design == null || sourceCell == null || site == null || bel == null) {
+            return false;
+        }
+        Map<SiteTypeEnum, Set<String>> placements =
+            compatiblePlacementsForPhysicalFamily(design, sourceCell);
+        Set<String> compatibleBels = placements.get(site.getSiteTypeEnum());
+        if (compatibleBels != null && compatibleBels.contains(bel.getName())) {
+            return true;
+        }
+        String sourceBelName = safeString(sourceCell.getBELName());
+        return !sourceBelName.isEmpty()
+            && sourceBelName.equals(bel.getName())
+            && samePlacementFamily(sourceCell.getSite(), site);
+    }
+
+    private static List<String> siteWiresFromEvidence(List<Map<String, Object>> evidence) {
+        List<String> wires = new ArrayList<>();
+        if (evidence == null) {
+            return wires;
+        }
+        for (Map<String, Object> row : evidence) {
+            if (row == null) {
+                continue;
+            }
+            Object value = row.get("site_wire");
+            if (value instanceof String wire && !wire.isEmpty() && !wires.contains(wire)) {
+                wires.add(wire);
+            }
+        }
+        return wires;
+    }
+
+    private static List<String> conflictingSiteWiresFromEvidence(
+        List<Map<String, Object>> evidence
+    ) {
+        List<String> wires = new ArrayList<>();
+        if (evidence == null) {
+            return wires;
+        }
+        for (Map<String, Object> row : evidence) {
+            if (row == null || Boolean.TRUE.equals(row.get("compatible"))) {
+                continue;
+            }
+            Object value = row.get("site_wire");
+            if (value instanceof String wire && !wire.isEmpty() && !wires.contains(wire)) {
+                wires.add(wire);
+            }
+        }
+        return wires;
     }
 
     public static PlacementTarget findEmptyLutPlacementTarget(
@@ -1289,24 +1609,46 @@ public final class PlacementSearch {
                             new PlacementTarget(replicaId, candidateSite.getName(), belName),
                             onlyUseEmptySites
                         );
-                        if (
-                            !reservedPlacements.contains(target.placementKey())
-                                && placementTargetHasLegalBelSiteWireProof(
-                                    design,
-                                    sourceCell,
-                                    target,
-                                    onlyUseEmptySites
-                                )
-                                && (
-                                    !requireLutOutputSitePinAvailable
-                                        || (
-                                            lutBelSupportsSourcePinMappings(design, sourceCell, target)
-                                                && lutOutputSitePinAvailable(design, sourceCell, target)
-                                        )
-                                )
-                        ) {
-                            siteTargets.add(target);
+                        if (reservedPlacements.contains(target.placementKey())) {
+                            continue;
                         }
+                        if (
+                            !placementTargetHasLegalBelSiteWireProof(
+                                design,
+                                sourceCell,
+                                target,
+                                onlyUseEmptySites
+                            )
+                                || !targetHasLegalPlacementBucket(target)
+                        ) {
+                            recordPlacementTargetEvidence(target);
+                            continue;
+                        }
+                        boolean lutOutputChecksSatisfied = !requireLutOutputSitePinAvailable;
+                        if (
+                            !lutOutputChecksSatisfied
+                                && !lutBelSupportsSourcePinMappings(design, sourceCell, target)
+                        ) {
+                            recordPlacementTargetFailure(
+                                target,
+                                PlacementTargetEvidence.INCOMPATIBLE_BEL_TYPE,
+                                "LUT target BEL does not support source physical pin mapping"
+                            );
+                            continue;
+                        }
+                        if (
+                            !lutOutputChecksSatisfied
+                                && !lutOutputSitePinAvailable(design, sourceCell, target)
+                        ) {
+                            recordPlacementTargetFailure(
+                                target,
+                                PlacementTargetEvidence.SITE_WIRE_UNAVAILABLE,
+                                "LUT target output site pin is unavailable"
+                            );
+                            continue;
+                        }
+                        recordPlacementTargetEvidence(target);
+                        siteTargets.add(target);
                     }
                     siteTargets.sort((left, right) -> {
                         int qualityCompare = Double.compare(
@@ -1324,6 +1666,7 @@ public final class PlacementSearch {
                 }
             }
         }
+        recordTargetOutsideSearchRadius(sourceCell, searchRadius);
         return null;
     }
 
@@ -1557,6 +1900,7 @@ public final class PlacementSearch {
                     && !targetRegion.isEmpty()
                     && !targetRegion.equals(candidateRegion)
             ) {
+                recordClockRegionMismatch(candidateSite, targetRegion, candidateRegion);
                 continue;
             }
             for (String belName : belNames) {
@@ -1573,11 +1917,28 @@ public final class PlacementSearch {
                         target,
                         onlyUseEmptySites
                     )
-                        || !lutBelSupportsSourcePinMappings(design, sourceCell, target)
-                        || !lutOutputSitePinAvailable(design, sourceCell, target)
+                        || !targetHasLegalPlacementBucket(target)
                 ) {
+                    recordPlacementTargetEvidence(target);
                     continue;
                 }
+                if (!lutBelSupportsSourcePinMappings(design, sourceCell, target)) {
+                    recordPlacementTargetFailure(
+                        target,
+                        PlacementTargetEvidence.INCOMPATIBLE_BEL_TYPE,
+                        "LUT target BEL does not support source physical pin mapping"
+                    );
+                    continue;
+                }
+                if (!lutOutputSitePinAvailable(design, sourceCell, target)) {
+                    recordPlacementTargetFailure(
+                        target,
+                        PlacementTargetEvidence.SITE_WIRE_UNAVAILABLE,
+                        "LUT target output site pin is unavailable"
+                    );
+                    continue;
+                }
+                recordPlacementTargetEvidence(target);
                 double distance = centroid != null && centroid.hasValue()
                     ? centroid.distanceTo(candidateSite.getInstanceX(), candidateSite.getInstanceY())
                     : 0.0;
@@ -1614,6 +1975,124 @@ public final class PlacementSearch {
             values.add(target.toMap());
         }
         return values;
+    }
+
+    private static Map<String, Object> placementEvidenceForTarget(PlacementTarget target) {
+        if (target == null || target.belLocalPlacementQualityEvidence == null) {
+            return Map.of();
+        }
+        return new LinkedHashMap<>(target.belLocalPlacementQualityEvidence);
+    }
+
+    private static void recordPlacementTargetEvidence(PlacementTarget target) {
+        recordPlacementTargetEvidence(placementEvidenceForTarget(target));
+    }
+
+    private static void recordPlacementTargetEvidence(Map<String, Object> evidence) {
+        PlacementBucketCollector collector = PLACEMENT_BUCKET_COLLECTOR.get();
+        if (collector != null) {
+            collector.record(evidence);
+        }
+    }
+
+    private static void recordPlacementTargetFailure(
+        PlacementTarget target,
+        String bucket,
+        String detail
+    ) {
+        Map<String, Object> evidence = placementEvidenceForTarget(target);
+        if (evidence.isEmpty()) {
+            evidence = new LinkedHashMap<>();
+            evidence.put("placement_target_site", target == null ? "" : target.site);
+            evidence.put("placement_target_bel", target == null ? "" : target.bel);
+        }
+        evidence.put("placement_bucket", bucket);
+        evidence.put("placement_rejection_detail", safeString(detail));
+        evidence.put("placement_legality_status", "rejected");
+        evidence.put("placement_legality_rejection_reason", safeString(detail));
+        evidence.putAll(PlacementTargetEvidence.aggregate(List.of(evidence)));
+        recordPlacementTargetEvidence(evidence);
+    }
+
+    private static boolean targetHasLegalPlacementBucket(PlacementTarget target) {
+        Object bucket = target == null || target.belLocalPlacementQualityEvidence == null
+            ? null
+            : target.belLocalPlacementQualityEvidence.get("placement_bucket");
+        return PlacementTargetEvidence.isLegalBucket(bucket == null ? "" : String.valueOf(bucket));
+    }
+
+    private static void recordClockRegionMismatch(
+        Site site,
+        String expectedRegion,
+        String actualRegion
+    ) {
+        PlacementBucketCollector collector = PLACEMENT_BUCKET_COLLECTOR.get();
+        if (collector == null) {
+            return;
+        }
+        Map<String, Object> evidence = new LinkedHashMap<>();
+        putPlacementBucketFields(
+            evidence,
+            site == null ? "" : site.getName(),
+            "",
+            site == null || site.getSiteTypeEnum() == null ? "" : site.getSiteTypeEnum().name(),
+            false,
+            false,
+            false,
+            false,
+            List.of(),
+            List.of(),
+            false,
+            false,
+            0.0,
+            0.0,
+            "not_checked",
+            "",
+            PlacementTargetEvidence.CLOCK_REGION_MISMATCH,
+            "target clock region "
+                + safeString(actualRegion)
+                + " does not match required region "
+                + safeString(expectedRegion)
+        );
+        evidence.put("target_clock_region", safeString(actualRegion));
+        evidence.put("required_clock_region", safeString(expectedRegion));
+        evidence.putAll(PlacementTargetEvidence.aggregate(List.of(evidence)));
+        collector.record(evidence);
+    }
+
+    private static void recordTargetOutsideSearchRadius(
+        Cell sourceCell,
+        int searchRadius
+    ) {
+        PlacementBucketCollector collector = PLACEMENT_BUCKET_COLLECTOR.get();
+        if (collector == null) {
+            return;
+        }
+        Site site = sourceCell == null ? null : sourceCell.getSite();
+        Map<String, Object> evidence = new LinkedHashMap<>();
+        putPlacementBucketFields(
+            evidence,
+            site == null ? "" : site.getName(),
+            "",
+            site == null || site.getSiteTypeEnum() == null ? "" : site.getSiteTypeEnum().name(),
+            false,
+            false,
+            false,
+            false,
+            List.of(),
+            List.of(),
+            false,
+            true,
+            0.0,
+            0.0,
+            "not_checked",
+            "",
+            PlacementTargetEvidence.TARGET_OUTSIDE_SEARCH_RADIUS,
+            "no compatible legal placement target found within radius "
+                + Math.max(0, searchRadius)
+        );
+        evidence.putAll(PlacementTargetEvidence.aggregate(List.of(evidence)));
+        collector.record(evidence);
     }
 
     private static PinCost outputPinMappingCost(
@@ -2342,6 +2821,105 @@ public final class PlacementSearch {
         return value == null ? "" : value;
     }
 
+    private static Map<String, Object> emptyPlacementBucketSummary() {
+        Map<String, Object> summary = new LinkedHashMap<>();
+        summary.put("placement_bucket_counts", Map.of());
+        summary.put("placement_failure_bucket_counts", Map.of());
+        summary.put("placement_targets_considered", 0);
+        summary.put("placement_targets_legal", 0);
+        summary.put("placement_targets_rejected", 0);
+        summary.put("placement_empty_site_legal_count", 0);
+        summary.put("placement_occupied_site_legal_count", 0);
+        summary.put("placement_failure_bucket_samples", List.of());
+        return summary;
+    }
+
+    public static final class PlacementBucketCollector {
+        private final PlacementBucketCollector previous;
+        private final Map<String, Integer> bucketCounts = new LinkedHashMap<>();
+        private final Map<String, Integer> failureBucketCounts = new LinkedHashMap<>();
+        private final List<Map<String, Object>> rejectedSamples = new ArrayList<>();
+        private int targetsConsidered = 0;
+        private int targetsLegal = 0;
+        private int targetsRejected = 0;
+        private int emptySiteLegalCount = 0;
+        private int occupiedSiteLegalCount = 0;
+
+        private PlacementBucketCollector(PlacementBucketCollector previous) {
+            this.previous = previous;
+        }
+
+        private void record(Map<String, Object> evidence) {
+            if (evidence == null || evidence.isEmpty()) {
+                return;
+            }
+            Map<String, Object> row = new LinkedHashMap<>(evidence);
+            String bucket = String.valueOf(
+                row.getOrDefault(
+                    "placement_bucket",
+                    PlacementTargetEvidence.UNKNOWN_OR_UNCLASSIFIED_FAILURE
+                )
+            );
+            bucketCounts.merge(bucket, 1, Integer::sum);
+            targetsConsidered++;
+            boolean legal = PlacementTargetEvidence.isLegalBucket(bucket);
+            if (legal) {
+                targetsLegal++;
+                if (PlacementTargetEvidence.EMPTY_SITE_LEGAL.equals(bucket)) {
+                    emptySiteLegalCount++;
+                } else if (PlacementTargetEvidence.OCCUPIED_SITE_LEGAL_BEL_AVAILABLE.equals(bucket)) {
+                    occupiedSiteLegalCount++;
+                }
+            } else {
+                targetsRejected++;
+                failureBucketCounts.merge(bucket, 1, Integer::sum);
+            }
+            if (
+                !legal
+                    && rejectedSamples.size() < MAX_PLACEMENT_BUCKET_SAMPLES
+            ) {
+                Map<String, Object> sample = new LinkedHashMap<>();
+                for (String key : List.of(
+                    "placement_target_site",
+                    "placement_target_bel",
+                    "placement_site_type",
+                    "placement_bucket",
+                    "placement_rejection_detail",
+                    "placement_bel_free",
+                    "placement_bel_type_compatible",
+                    "placement_required_site_wires",
+                    "placement_conflicting_site_wires",
+                    "placement_ff_control_set_compatible",
+                    "placement_clock_region_compatible"
+                )) {
+                    if (row.containsKey(key)) {
+                        sample.put(key, row.get(key));
+                    }
+                }
+                rejectedSamples.add(sample);
+            }
+        }
+
+        public Map<String, Object> summary() {
+            Map<String, Object> summary = new LinkedHashMap<>();
+            summary.put("placement_bucket_counts", new LinkedHashMap<>(bucketCounts));
+            summary.put(
+                "placement_failure_bucket_counts",
+                new LinkedHashMap<>(failureBucketCounts)
+            );
+            summary.put("placement_targets_considered", targetsConsidered);
+            summary.put("placement_targets_legal", targetsLegal);
+            summary.put("placement_targets_rejected", targetsRejected);
+            summary.put("placement_empty_site_legal_count", emptySiteLegalCount);
+            summary.put("placement_occupied_site_legal_count", occupiedSiteLegalCount);
+            summary.put(
+                "placement_failure_bucket_samples",
+                new ArrayList<>(rejectedSamples)
+            );
+            return summary;
+        }
+    }
+
     private static final class PlacementLegalityProof {
         private final boolean legal;
         private final String rejectionReason;
@@ -2502,9 +3080,12 @@ public final class PlacementSearch {
                             target,
                             onlyUseEmptySites
                         )
+                            || !targetHasLegalPlacementBucket(target)
                     ) {
+                        recordPlacementTargetEvidence(target);
                         continue;
                     }
+                    recordPlacementTargetEvidence(target);
                     byRegion.computeIfAbsent(region, ignored -> new ArrayList<>()).add(
                         new IndexedPlacementTarget(
                             candidateSite.getName(),
@@ -2629,18 +3210,31 @@ public final class PlacementSearch {
                             target,
                             onlyUseEmptySites
                         )
+                            || !targetHasLegalPlacementBucket(target)
                     ) {
+                        recordPlacementTargetEvidence(target);
                         continue;
                     }
                     if (!lutBelSupportsSourcePinMappings(design, sourceCell, target)) {
+                        recordPlacementTargetFailure(
+                            target,
+                            PlacementTargetEvidence.INCOMPATIBLE_BEL_TYPE,
+                            "LUT target BEL does not support source physical pin mapping"
+                        );
                         continue;
                     }
                     if (!lutOutputSitePinAvailable(design, sourceCell, target)) {
+                        recordPlacementTargetFailure(
+                            target,
+                            PlacementTargetEvidence.SITE_WIRE_UNAVAILABLE,
+                            "LUT target output site pin is unavailable"
+                        );
                         continue;
                     }
                     if (!seenPlacementKeys.add(target.placementKey())) {
                         continue;
                     }
+                    recordPlacementTargetEvidence(target);
                     byRegion.computeIfAbsent(region, ignored -> new ArrayList<>()).add(
                         new IndexedPlacementTarget(
                             candidateSite.getName(),

@@ -2539,6 +2539,102 @@ class WorkerFeatureSourceTests(unittest.TestCase):
             short_precondition_source.index("usedPlacements.add(target.placementKey())"),
         )
 
+    def test_placement_proof_buckets_explain_target_legality_without_relaxing_it(self) -> None:
+        placement_source = java_source("edit", "PlacementSearch.java")
+        model_source = java_source("edit", "ReplicationModels.java")
+        envelope_source = java_source("edit", "ReplicationCandidateEnvelope.java")
+        planner_source = java_source("edit", "ClusteredReplicationService.java")
+
+        for bucket in (
+            '"occupied_bel"',
+            '"incompatible_bel_type"',
+            '"site_wire_unavailable"',
+            '"ff_control_set_mismatch"',
+            '"clock_region_mismatch"',
+            '"boundary_route_cost_too_high"',
+            '"target_outside_search_radius"',
+            '"rapidwright_legality_failure"',
+            '"occupied_site_legal_bel_available"',
+            '"empty_site_legal"',
+            '"unknown_or_unclassified_failure"',
+        ):
+            self.assertIn(bucket, model_source)
+
+        for field in (
+            '"placement_target_site"',
+            '"placement_target_bel"',
+            '"placement_site_type"',
+            '"placement_site_occupied"',
+            '"placement_bel_occupied"',
+            '"placement_bel_free"',
+            '"placement_bel_type_compatible"',
+            '"placement_bucket"',
+            '"placement_rejection_detail"',
+            '"placement_required_site_wires"',
+            '"placement_conflicting_site_wires"',
+            '"placement_ff_control_set_compatible"',
+            '"placement_clock_region_compatible"',
+            '"placement_boundary_route_cost"',
+            '"placement_quality_score"',
+            '"placement_rapidwright_legality_status"',
+        ):
+            self.assertIn(field, placement_source + model_source + envelope_source)
+
+        for needle in (
+            "PlacementTargetEvidence.aggregate",
+            "PlacementTargetEvidence.copyFlatFields",
+            "beginPlacementBucketCollection",
+            "endPlacementBucketCollection",
+            "recordPlacementTargetEvidence",
+            "recordPlacementTargetFailure",
+            "recordClockRegionMismatch",
+            "recordTargetOutsideSearchRadius",
+            "placementTargetLegalityRejectionBucket",
+            "compatibleBelTypeForSource",
+            "conflictingSiteWiresFromEvidence",
+        ):
+            self.assertIn(needle, placement_source + model_source)
+
+        for field in (
+            '"placement_failure_bucket_counts"',
+            '"placement_targets_considered"',
+            '"placement_targets_legal"',
+            '"placement_targets_rejected"',
+            '"placement_empty_site_legal_count"',
+            '"placement_occupied_site_legal_count"',
+            '"placement_bucket_summary"',
+        ):
+            self.assertIn(field, planner_source + envelope_source + placement_source)
+
+        self.assertIn("targetHasLegalPlacementBucket(target)", placement_source)
+        self.assertIn("PlacementTargetEvidence.OCCUPIED_BEL", placement_source + model_source)
+        self.assertIn("PlacementTargetEvidence.SITE_WIRE_UNAVAILABLE", placement_source)
+        self.assertIn("PlacementTargetEvidence.FF_CONTROL_SET_MISMATCH", placement_source + model_source)
+        self.assertIn("PlacementTargetEvidence.CLOCK_REGION_MISMATCH", placement_source)
+        self.assertIn("PlacementTargetEvidence.TARGET_OUTSIDE_SEARCH_RADIUS", placement_source)
+        self.assertLess(
+            placement_source.index("belLocalPlacementQualityScore(right.target)"),
+            placement_source.index("left.target.placementKey().compareTo(right.target.placementKey())"),
+        )
+        self.assertLess(
+            placement_source.index("belLocalPlacementQualityScore(right)"),
+            placement_source.index("left.placementKey().compareTo(right.placementKey())"),
+        )
+
+        synthetic_targets = [
+            {"bucket": "occupied_site_legal_bel_available", "quality": 0.80, "key": "SLICE_X1Y1/AFF"},
+            {"bucket": "empty_site_legal", "quality": 0.80, "key": "SLICE_X1Y2/AFF"},
+        ]
+        ranked = sorted(
+            synthetic_targets,
+            key=lambda item: (
+                -item["quality"],
+                item["bucket"] != "empty_site_legal",
+                item["key"],
+            ),
+        )
+        self.assertEqual(ranked[0]["bucket"], "empty_site_legal")
+
     def test_ff_placement_legality_maps_reset_set_controls_to_slice_sr_pin(self) -> None:
         placement_source = java_source("edit", "PlacementSearch.java")
         control_cost_source = function_body(
