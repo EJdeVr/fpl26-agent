@@ -12,6 +12,7 @@ import com.fpl26.rw.edit.ReplicationModels.RwRouteRepairEvidence;
 import com.fpl26.rw.edit.ReplicationModels.SinkGroup;
 import com.fpl26.rw.edit.ReplicationModels.SinkSiteEvidence;
 import com.fpl26.rw.edit.ReplicationModels.TacticMutationResult;
+import com.fpl26.rw.edit.PlacementSearch.FfPlacementTargetIndex;
 import com.fpl26.rw.edit.PlacementSearch.LutPlacementTargetIndex;
 import com.fpl26.rw.edit.PostMutationEvidence;
 import com.fpl26.rw.edit.ReplicationCertificateBuilder;
@@ -216,6 +217,8 @@ public final class ClusteredReplicationService {
         plannerDiagnostics.setActionParams(actionParams);
         PlacementSearch.PlacementBucketCollector placementBucketCollector =
             PlacementSearch.beginPlacementBucketCollection();
+        PlacementSearch.PlacementTargetIndexCache placementIndexCache =
+            PlacementSearch.beginPlacementTargetIndexCache();
         try {
             try {
                 String plan = planClusteredReplicationCandidate(
@@ -252,6 +255,8 @@ public final class ClusteredReplicationService {
                     + ",\"generic_rejection_reason\":\"replication_planning_no_supported_replication_candidate\""
                     + ",\"placement_bucket_summary\":"
                     + jsonValue(PlacementSearch.currentPlacementBucketSummary(), false)
+                    + ",\"placement_index_cache_summary\":"
+                    + jsonValue(PlacementSearch.currentPlacementTargetIndexCacheSummary(), false)
                     + ",\"candidate_summaries\":"
                     + jsonValue(plannerDiagnostics.candidateSummaries(), false)
                     + ",\"rejected_counts_by_reason\":"
@@ -271,6 +276,7 @@ public final class ClusteredReplicationService {
                     + jsonValue(plannerDiagnostics.rejectedCandidateSummaries, false)
             );
         } finally {
+            PlacementSearch.endPlacementTargetIndexCache(placementIndexCache);
             PlacementSearch.endPlacementBucketCollection(placementBucketCollector);
         }
     }
@@ -2170,18 +2176,13 @@ public final class ClusteredReplicationService {
                         maxLutAlternativesPerPartition,
                         Math.max(1, actionParams.maxCandidateObjects)
                     );
-                    long lutPlacementIndexStarted = System.nanoTime();
                     LutPlacementTargetIndex lutPlacementIndex =
                         LutPlacementTargetIndex.forSource(
                             design,
                             sourceCell,
                             actionParams.onlyUseEmptySites
                         );
-                    diagnostics.recordLutPlacementIndexBuild(
-                        lutPlacementIndexStarted,
-                        lutPlacementIndex.targetCount(),
-                        lutPlacementIndex.regionCount()
-                    );
+                    diagnostics.recordLutPlacementIndexBuild(lutPlacementIndex, sourceCell);
                     for (SinkPartitionPlan lutPartition : lutPartitions) {
                         if (remainingLutCandidateTopologyBudget <= 0) {
                             diagnostics.recordLutCandidateTopologyBudgetCapped(
@@ -4699,6 +4700,28 @@ public final class ClusteredReplicationService {
         )) {
             summary.put(key, placementSummary.getOrDefault(key, key.endsWith("_counts") ? Map.of() : 0));
         }
+        putPlacementIndexCacheSummaryFields(summary);
+    }
+
+    private static void putPlacementIndexCacheSummaryFields(Map<String, Object> summary) {
+        if (summary == null) {
+            return;
+        }
+        Map<String, Object> cacheSummary =
+            PlacementSearch.currentPlacementTargetIndexCacheSummary();
+        summary.put("placement_index_cache_summary", cacheSummary);
+        for (String key : List.of(
+            "placement_index_cache_policy",
+            "placement_index_cache_hits",
+            "placement_index_cache_misses",
+            "placement_index_cache_key_count",
+            "placement_index_cache_saved_build_count",
+            "placement_index_reused_by_tactic",
+            "placement_index_cache_hits_by_tactic",
+            "placement_index_cache_misses_by_tactic"
+        )) {
+            summary.put(key, cacheSummary.getOrDefault(key, key.endsWith("_tactic") ? Map.of() : 0));
+        }
     }
 
     private static void putBudgetSummaryFields(
@@ -4818,6 +4841,11 @@ public final class ClusteredReplicationService {
             )
         );
         return counts;
+    }
+
+    private static String sourceSiteName(Cell sourceCell) {
+        Site site = sourceCell == null ? null : sourceCell.getSite();
+        return site == null ? "" : site.getName();
     }
 
     private static void addPositiveCount(
@@ -7016,6 +7044,25 @@ public final class ClusteredReplicationService {
         }
 
         @Override
+        public void recordPlacementIndexAccess(
+            FfPlacementTargetIndex placementIndex,
+            Cell sourceCell
+        ) {
+            if (placementIndex == null || placementIndex.placementIndexCacheHit()) {
+                return;
+            }
+            placementIndexBuildCalls++;
+            placementIndexTargetCount += Math.max(
+                0,
+                placementIndex.targetCountExcluding(sourceSiteName(sourceCell))
+            );
+            placementIndexBuildNanos += Math.max(
+                0L,
+                placementIndex.placementIndexBuildNanos()
+            );
+        }
+
+        @Override
         public void recordPlacementAlternativeSearch(long startedNanos, int resultCount) {
             placementAlternativeSearchCalls++;
             placementAlternativeResultCount += Math.max(0, resultCount);
@@ -7155,6 +7202,25 @@ public final class ClusteredReplicationService {
             lutPlacementIndexTargetCount += Math.max(0, targetCount);
             lutPlacementIndexRegions += Math.max(0, regionCount);
             lutPlacementIndexBuildNanos += Math.max(0L, System.nanoTime() - startedNanos);
+        }
+
+        private void recordLutPlacementIndexBuild(
+            LutPlacementTargetIndex placementIndex,
+            Cell sourceCell
+        ) {
+            if (placementIndex == null || placementIndex.placementIndexCacheHit()) {
+                return;
+            }
+            lutPlacementIndexBuildCalls++;
+            lutPlacementIndexTargetCount += Math.max(
+                0,
+                placementIndex.targetCountExcluding(sourceSiteName(sourceCell))
+            );
+            lutPlacementIndexRegions += Math.max(0, placementIndex.regionCount());
+            lutPlacementIndexBuildNanos += Math.max(
+                0L,
+                placementIndex.placementIndexBuildNanos()
+            );
         }
 
         private void recordLutPlacementAlternativeSearch(

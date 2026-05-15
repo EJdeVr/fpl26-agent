@@ -2784,6 +2784,64 @@ class WorkerFeatureSourceTests(unittest.TestCase):
             2,
         )
 
+    def test_placement_target_index_cache_is_planning_pass_scoped_and_conservative(self) -> None:
+        placement_source = java_source("edit", "PlacementSearch.java")
+        planner_source = java_source("edit", "ClusteredReplicationService.java")
+        ff_source = java_source("edit", "ff", "FfDriverFanoutReplication.java")
+        cache_source = class_body(
+            placement_source,
+            "public static final class PlacementTargetIndexCache",
+        )
+        ff_index_source = class_body(
+            placement_source,
+            "public static final class FfPlacementTargetIndex",
+        )
+        lut_index_source = class_body(
+            placement_source,
+            "public static final class LutPlacementTargetIndex",
+        )
+
+        for needle in (
+            "PLACEMENT_INDEX_CACHE",
+            "beginPlacementTargetIndexCache",
+            "endPlacementTargetIndexCache",
+            "currentPlacementTargetIndexCacheSummary",
+            '"planning_pass_lazy_per_design_signature_v1"',
+            '"placement_index_cache_hits"',
+            '"placement_index_cache_misses"',
+            '"placement_index_cache_key_count"',
+            '"placement_index_cache_saved_build_count"',
+            '"placement_index_reused_by_tactic"',
+        ):
+            self.assertIn(needle, placement_source)
+        for key_part in (
+            "design_identity=",
+            "only_use_empty_sites=",
+            "source_type=",
+            "source_bel=",
+            "pin_mapping_digest=",
+            "boundary_net_digest=",
+            "compatible_placements=",
+        ):
+            self.assertIn(key_part, placement_source)
+        self.assertIn("sourceBoundaryNetDigest", placement_source)
+        self.assertIn("logicalPinNetName(design, sourceCell, logicalPin)", placement_source)
+        self.assertIn("sourcePinMappingDigest", placement_source)
+        self.assertIn("compatiblePlacementDigest", placement_source)
+        self.assertIn("beginPlacementTargetIndexCache", planner_source)
+        self.assertIn("endPlacementTargetIndexCache", planner_source)
+        self.assertIn("placement_index_cache_summary", planner_source)
+        self.assertIn("putPlacementIndexCacheSummaryFields(summary)", planner_source)
+        self.assertIn("recordPlacementIndexAccess(ffPlacementIndex, sourceCell)", ff_source)
+        self.assertIn("ffForSource", cache_source)
+        self.assertIn("lutForSource", cache_source)
+        self.assertIn("recordHit(\"ff_driver_fanout_replication_v1\")", cache_source)
+        self.assertIn("recordHit(\"lut_cell_replication_v1\")", cache_source)
+        self.assertIn("sameSiteName(indexedTarget.site, excludedSiteName)", ff_index_source)
+        self.assertIn("sameSiteName(indexedTarget.site, excludedSiteName)", lut_index_source)
+        self.assertIn("placementIndexCacheHit()", ff_index_source)
+        self.assertIn("placementIndexBuildNanos()", lut_index_source)
+
     def test_lut_output_site_pin_availability_filters_lut_paths_only(self) -> None:
         placement_source = java_source("edit", "PlacementSearch.java")
         lut_apply_source = function_body(

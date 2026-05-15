@@ -118,6 +118,11 @@ public final class FfDriverFanoutReplication {
 
         void recordPlacementIndexBuild(long startedNanos, int targetCount);
 
+        void recordPlacementIndexAccess(
+            FfPlacementTargetIndex placementIndex,
+            Cell sourceCell
+        );
+
         void recordPlacementAlternativeSearch(long startedNanos, int targetCount);
 
         void recordControlledFfSinkPartitionEvaluated(int targetCount);
@@ -344,17 +349,13 @@ public final class FfDriverFanoutReplication {
             }
             ffPartitions = boundedPartitions;
         }
-        long placementIndexStarted = System.nanoTime();
         FfPlacementTargetIndex ffPlacementIndex =
             FfPlacementTargetIndex.forSource(
                 design,
                 sourceCell,
                 actionParams.onlyUseEmptySites
             );
-        diagnostics.recordPlacementIndexBuild(
-            placementIndexStarted,
-            ffPlacementIndex.targetCount()
-        );
+        diagnostics.recordPlacementIndexAccess(ffPlacementIndex, sourceCell);
         int acceptedControlledBeforeSource = ffCandidates.size();
         FfReplicationPlanCandidate fallbackBaselineCandidate = null;
         int placementAlternativesPerPartition =

@@ -15,6 +15,7 @@ import com.xilinx.rapidwright.device.SiteTypeEnum;
 
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -28,6 +29,8 @@ import static com.fpl26.rw.edit.PostMutationEvidence.connectedNetNameStrict;
 public final class PlacementSearch {
     private static final int MAX_PLACEMENT_BUCKET_SAMPLES = 24;
     private static final ThreadLocal<PlacementBucketCollector> PLACEMENT_BUCKET_COLLECTOR =
+        new ThreadLocal<>();
+    private static final ThreadLocal<PlacementTargetIndexCache> PLACEMENT_INDEX_CACHE =
         new ThreadLocal<>();
 
     private PlacementSearch() {
@@ -58,6 +61,33 @@ public final class PlacementSearch {
     public static Map<String, Object> currentPlacementBucketSummary() {
         PlacementBucketCollector collector = PLACEMENT_BUCKET_COLLECTOR.get();
         return collector == null ? emptyPlacementBucketSummary() : collector.summary();
+    }
+
+    public static PlacementTargetIndexCache beginPlacementTargetIndexCache() {
+        PlacementTargetIndexCache cache = new PlacementTargetIndexCache(
+            PLACEMENT_INDEX_CACHE.get()
+        );
+        PLACEMENT_INDEX_CACHE.set(cache);
+        return cache;
+    }
+
+    public static void endPlacementTargetIndexCache(PlacementTargetIndexCache cache) {
+        if (cache == null) {
+            PLACEMENT_INDEX_CACHE.remove();
+            return;
+        }
+        if (PLACEMENT_INDEX_CACHE.get() == cache) {
+            if (cache.previous == null) {
+                PLACEMENT_INDEX_CACHE.remove();
+            } else {
+                PLACEMENT_INDEX_CACHE.set(cache.previous);
+            }
+        }
+    }
+
+    public static Map<String, Object> currentPlacementTargetIndexCacheSummary() {
+        PlacementTargetIndexCache cache = PLACEMENT_INDEX_CACHE.get();
+        return cache == null ? emptyPlacementTargetIndexCacheSummary() : cache.summary();
     }
 
     public static PlacementTarget findEmptyFlipFlopPlacementTargetNearSinkCluster(
@@ -151,7 +181,13 @@ public final class PlacementSearch {
                 replicaId,
                 maxTargets
             )
-            : placementIndex.nearestTargets(targetRegion, centroid, replicaId, maxTargets);
+            : placementIndex.nearestTargets(
+                targetRegion,
+                centroid,
+                replicaId,
+                sourceSiteName(sourceCell),
+                maxTargets
+            );
         for (PlacementTarget target : regionTargets) {
             addUniquePlacementTarget(
                 targets,
@@ -1183,7 +1219,13 @@ public final class PlacementSearch {
                 replicaId,
                 maxTargets
             )
-            : placementIndex.nearestTargets(targetRegion, centroid, replicaId, maxTargets);
+            : placementIndex.nearestTargets(
+                targetRegion,
+                centroid,
+                replicaId,
+                sourceSiteName(sourceCell),
+                maxTargets
+            );
         for (PlacementTarget target : regionTargets) {
             PlacementTarget refreshed =
                 withBelLocalPlacementQuality(design, sourceCell, target, onlyUseEmptySites)
@@ -2765,6 +2807,10 @@ public final class PlacementSearch {
         return Math.round(value * 1000.0) / 1000.0;
     }
 
+    private static double nanosToMillis(long nanos) {
+        return nanos / 1_000_000.0;
+    }
+
     private static void addUniquePlacementTarget(
         List<PlacementTarget> targets,
         PlacementTarget candidate,
@@ -2821,6 +2867,132 @@ public final class PlacementSearch {
         return value == null ? "" : value;
     }
 
+    private static String sourceSiteName(Cell sourceCell) {
+        Site site = sourceCell == null ? null : sourceCell.getSite();
+        return site == null ? "" : site.getName();
+    }
+
+    private static boolean sameSiteName(String left, String right) {
+        return left != null && !left.isEmpty() && left.equals(right);
+    }
+
+    private static String placementIndexCacheKey(
+        Design design,
+        Cell sourceCell,
+        boolean onlyUseEmptySites,
+        String tactic
+    ) {
+        if (design == null || sourceCell == null) {
+            return "";
+        }
+        List<String> parts = new ArrayList<>();
+        Site sourceSite = sourceCell.getSite();
+        parts.add("placement_target_index_v1");
+        parts.add("design_identity=" + System.identityHashCode(design));
+        parts.add("tactic=" + safeString(tactic));
+        parts.add("only_use_empty_sites=" + onlyUseEmptySites);
+        parts.add("source_type=" + safeString(sourceCell.getType()));
+        parts.add("source_bel=" + safeString(sourceCell.getBELName()));
+        parts.add(
+            "source_site_type="
+                + (sourceSite == null || sourceSite.getSiteTypeEnum() == null
+                    ? ""
+                    : sourceSite.getSiteTypeEnum().name())
+        );
+        parts.add("source_is_fabric_slice=" + isFabricSliceSite(sourceSite));
+        parts.add("pin_mapping_digest=" + sourcePinMappingDigest(sourceCell));
+        parts.add("boundary_net_digest=" + sourceBoundaryNetDigest(design, sourceCell));
+        parts.add("compatible_placements=" + compatiblePlacementDigest(design, sourceCell));
+        return String.join("|", parts);
+    }
+
+    private static String sourcePinMappingDigest(Cell sourceCell) {
+        List<String> entries = new ArrayList<>();
+        try {
+            for (Map.Entry<String, String> entry : sourceCell.getPinMappingsP2L().entrySet()) {
+                entries.add("p2l:" + safeString(entry.getKey()) + "=" + safeString(entry.getValue()));
+            }
+        } catch (RuntimeException ignored) {
+            entries.add("p2l:unavailable");
+        }
+        try {
+            for (Map.Entry<String, Set<String>> entry : sourceCell.getPinMappingsL2P().entrySet()) {
+                List<String> pins = new ArrayList<>(entry.getValue() == null ? Set.of() : entry.getValue());
+                Collections.sort(pins);
+                entries.add("l2p:" + safeString(entry.getKey()) + "=" + String.join(",", pins));
+            }
+        } catch (RuntimeException ignored) {
+            entries.add("l2p:unavailable");
+        }
+        Collections.sort(entries);
+        return String.join(";", entries);
+    }
+
+    private static String sourceBoundaryNetDigest(Design design, Cell sourceCell) {
+        Set<String> logicalPins = new LinkedHashSet<>();
+        try {
+            logicalPins.addAll(sourceCell.getPinMappingsP2L().values());
+        } catch (RuntimeException ignored) {
+            // Fall through to the conservative common logical pins.
+        }
+        try {
+            logicalPins.addAll(sourceCell.getPinMappingsL2P().keySet());
+        } catch (RuntimeException ignored) {
+            // Fall through to the conservative common logical pins.
+        }
+        logicalPins.addAll(List.of(
+            "D",
+            "C",
+            "CLK",
+            "CE",
+            "R",
+            "S",
+            "CLR",
+            "PRE",
+            "SR",
+            "Q",
+            "O",
+            "O5",
+            "O6",
+            "I0",
+            "I1",
+            "I2",
+            "I3",
+            "I4",
+            "I5"
+        ));
+        List<String> entries = new ArrayList<>();
+        for (String logicalPin : logicalPins) {
+            if (logicalPin == null || logicalPin.isEmpty()) {
+                continue;
+            }
+            entries.add(logicalPin + "=" + logicalPinNetName(design, sourceCell, logicalPin));
+        }
+        Collections.sort(entries);
+        return String.join(";", entries);
+    }
+
+    private static String compatiblePlacementDigest(Design design, Cell sourceCell) {
+        Map<SiteTypeEnum, Set<String>> placements;
+        try {
+            placements = compatiblePlacementsForPhysicalFamily(design, sourceCell);
+        } catch (RuntimeException exc) {
+            return "unavailable";
+        }
+        List<String> entries = new ArrayList<>();
+        for (Map.Entry<SiteTypeEnum, Set<String>> entry : placements.entrySet()) {
+            List<String> bels = new ArrayList<>(entry.getValue() == null ? Set.of() : entry.getValue());
+            Collections.sort(bels);
+            entries.add(
+                (entry.getKey() == null ? "" : entry.getKey().name())
+                    + "="
+                    + String.join(",", bels)
+            );
+        }
+        Collections.sort(entries);
+        return String.join(";", entries);
+    }
+
     private static Map<String, Object> emptyPlacementBucketSummary() {
         Map<String, Object> summary = new LinkedHashMap<>();
         summary.put("placement_bucket_counts", Map.of());
@@ -2832,6 +3004,145 @@ public final class PlacementSearch {
         summary.put("placement_occupied_site_legal_count", 0);
         summary.put("placement_failure_bucket_samples", List.of());
         return summary;
+    }
+
+    private static Map<String, Object> emptyPlacementTargetIndexCacheSummary() {
+        Map<String, Object> summary = new LinkedHashMap<>();
+        summary.put(
+            "placement_index_cache_policy",
+            "planning_pass_lazy_per_design_signature_v1"
+        );
+        summary.put("placement_index_cache_hits", 0);
+        summary.put("placement_index_cache_misses", 0);
+        summary.put("placement_index_cache_key_count", 0);
+        summary.put("placement_index_cache_saved_build_count", 0);
+        summary.put("placement_index_build_calls", 0);
+        summary.put("placement_index_build_ms", 0.0);
+        summary.put("placement_index_reused_by_tactic", Map.of());
+        summary.put("placement_index_cache_hits_by_tactic", Map.of());
+        summary.put("placement_index_cache_misses_by_tactic", Map.of());
+        return summary;
+    }
+
+    public static final class PlacementTargetIndexCache {
+        private final PlacementTargetIndexCache previous;
+        private final Map<String, FfPlacementTargetIndex> ffIndexes =
+            new LinkedHashMap<>();
+        private final Map<String, LutPlacementTargetIndex> lutIndexes =
+            new LinkedHashMap<>();
+        private final Map<String, Integer> hitsByTactic = new LinkedHashMap<>();
+        private final Map<String, Integer> missesByTactic = new LinkedHashMap<>();
+        private long buildNanos = 0L;
+        private int hits = 0;
+        private int misses = 0;
+
+        private PlacementTargetIndexCache(PlacementTargetIndexCache previous) {
+            this.previous = previous;
+        }
+
+        private FfPlacementTargetIndex ffForSource(
+            Design design,
+            Cell sourceCell,
+            boolean onlyUseEmptySites
+        ) {
+            String key = placementIndexCacheKey(
+                design,
+                sourceCell,
+                onlyUseEmptySites,
+                "ff_driver_fanout_replication_v1"
+            );
+            if (key.isEmpty()) {
+                return FfPlacementTargetIndex.buildForSource(
+                    design,
+                    sourceCell,
+                    onlyUseEmptySites,
+                    true,
+                    "cache_key_unavailable",
+                    false
+                );
+            }
+            FfPlacementTargetIndex cached = ffIndexes.get(key);
+            if (cached != null) {
+                recordHit("ff_driver_fanout_replication_v1");
+                return cached.asCacheHit();
+            }
+            recordMiss("ff_driver_fanout_replication_v1");
+            FfPlacementTargetIndex built = FfPlacementTargetIndex.buildForSource(
+                design,
+                sourceCell,
+                onlyUseEmptySites,
+                false,
+                key,
+                false
+            );
+            ffIndexes.put(key, built);
+            buildNanos += Math.max(0L, built.placementIndexBuildNanos());
+            return built;
+        }
+
+        private LutPlacementTargetIndex lutForSource(
+            Design design,
+            Cell sourceCell,
+            boolean onlyUseEmptySites
+        ) {
+            String key = placementIndexCacheKey(
+                design,
+                sourceCell,
+                onlyUseEmptySites,
+                "lut_cell_replication_v1"
+            );
+            if (key.isEmpty()) {
+                return LutPlacementTargetIndex.buildForSource(
+                    design,
+                    sourceCell,
+                    onlyUseEmptySites,
+                    true,
+                    "cache_key_unavailable",
+                    false
+                );
+            }
+            LutPlacementTargetIndex cached = lutIndexes.get(key);
+            if (cached != null) {
+                recordHit("lut_cell_replication_v1");
+                return cached.asCacheHit();
+            }
+            recordMiss("lut_cell_replication_v1");
+            LutPlacementTargetIndex built = LutPlacementTargetIndex.buildForSource(
+                design,
+                sourceCell,
+                onlyUseEmptySites,
+                false,
+                key,
+                false
+            );
+            lutIndexes.put(key, built);
+            buildNanos += Math.max(0L, built.placementIndexBuildNanos());
+            return built;
+        }
+
+        private void recordHit(String tactic) {
+            hits++;
+            hitsByTactic.merge(tactic, 1, Integer::sum);
+        }
+
+        private void recordMiss(String tactic) {
+            misses++;
+            missesByTactic.merge(tactic, 1, Integer::sum);
+        }
+
+        public Map<String, Object> summary() {
+            Map<String, Object> summary = emptyPlacementTargetIndexCacheSummary();
+            summary.put("placement_index_cache_hits", hits);
+            summary.put("placement_index_cache_misses", misses);
+            summary.put("placement_index_cache_key_count", ffIndexes.size() + lutIndexes.size());
+            summary.put("placement_index_cache_saved_build_count", hits);
+            summary.put("placement_index_build_calls", misses);
+            summary.put("placement_index_build_ms", roundedMetric(nanosToMillis(buildNanos)));
+            summary.put("placement_index_reused_by_tactic", new LinkedHashMap<>(hitsByTactic));
+            summary.put("placement_index_cache_hits_by_tactic", new LinkedHashMap<>(hitsByTactic));
+            summary.put("placement_index_cache_misses_by_tactic", new LinkedHashMap<>(missesByTactic));
+            return summary;
+        }
     }
 
     public static final class PlacementBucketCollector {
@@ -3031,11 +3342,20 @@ public final class PlacementSearch {
 
     public static final class FfPlacementTargetIndex {
         private final Map<String, List<IndexedPlacementTarget>> targetsByRegion;
+        private final String cacheKey;
+        private final boolean cacheHit;
+        private final long buildNanos;
 
         private FfPlacementTargetIndex(
-            Map<String, List<IndexedPlacementTarget>> targetsByRegion
+            Map<String, List<IndexedPlacementTarget>> targetsByRegion,
+            String cacheKey,
+            boolean cacheHit,
+            long buildNanos
         ) {
             this.targetsByRegion = targetsByRegion;
+            this.cacheKey = safeString(cacheKey);
+            this.cacheHit = cacheHit;
+            this.buildNanos = Math.max(0L, buildNanos);
         }
 
         public static FfPlacementTargetIndex forSource(
@@ -3043,17 +3363,50 @@ public final class PlacementSearch {
             Cell sourceCell,
             boolean onlyUseEmptySites
         ) {
+            PlacementTargetIndexCache cache = PLACEMENT_INDEX_CACHE.get();
+            if (cache != null) {
+                return cache.ffForSource(design, sourceCell, onlyUseEmptySites);
+            }
+            return buildForSource(
+                design,
+                sourceCell,
+                onlyUseEmptySites,
+                true,
+                "cache_disabled",
+                false
+            );
+        }
+
+        private static FfPlacementTargetIndex buildForSource(
+            Design design,
+            Cell sourceCell,
+            boolean onlyUseEmptySites,
+            boolean excludeSourceSite,
+            String cacheKey,
+            boolean cacheHit
+        ) {
+            long startedNanos = System.nanoTime();
             Map<String, List<IndexedPlacementTarget>> byRegion = new LinkedHashMap<>();
             if (design == null || sourceCell == null) {
-                return new FfPlacementTargetIndex(byRegion);
+                return new FfPlacementTargetIndex(
+                    byRegion,
+                    cacheKey,
+                    cacheHit,
+                    System.nanoTime() - startedNanos
+                );
             }
-            Site sourceSite = sourceCell.getSite();
+            String sourceSiteName = sourceSiteName(sourceCell);
+            String excludedSiteName = excludeSourceSite ? sourceSiteName : "";
             Map<SiteTypeEnum, Set<String>> placements =
                 compatiblePlacementsForPhysicalFamily(design, sourceCell);
             for (Site candidateSite : design.getDevice().getAllSites()) {
-                if (candidateSite == null || candidateSite.equals(sourceSite)) {
+                if (
+                    candidateSite == null
+                        || sameSiteName(candidateSite.getName(), excludedSiteName)
+                ) {
                     continue;
                 }
+                boolean sourceSiteCandidate = sameSiteName(candidateSite.getName(), sourceSiteName);
                 Set<String> belNames = placements.get(candidateSite.getSiteTypeEnum());
                 if (belNames == null || belNames.isEmpty()) {
                     continue;
@@ -3082,10 +3435,14 @@ public final class PlacementSearch {
                         )
                             || !targetHasLegalPlacementBucket(target)
                     ) {
-                        recordPlacementTargetEvidence(target);
+                        if (!sourceSiteCandidate) {
+                            recordPlacementTargetEvidence(target);
+                        }
                         continue;
                     }
-                    recordPlacementTargetEvidence(target);
+                    if (!sourceSiteCandidate) {
+                        recordPlacementTargetEvidence(target);
+                    }
                     byRegion.computeIfAbsent(region, ignored -> new ArrayList<>()).add(
                         new IndexedPlacementTarget(
                             candidateSite.getName(),
@@ -3098,7 +3455,16 @@ public final class PlacementSearch {
                     );
                 }
             }
-            return new FfPlacementTargetIndex(byRegion);
+            return new FfPlacementTargetIndex(
+                byRegion,
+                cacheKey,
+                cacheHit,
+                System.nanoTime() - startedNanos
+            );
+        }
+
+        private FfPlacementTargetIndex asCacheHit() {
+            return new FfPlacementTargetIndex(targetsByRegion, cacheKey, true, 0L);
         }
 
         public int targetCount() {
@@ -3109,10 +3475,48 @@ public final class PlacementSearch {
             return count;
         }
 
+        public int targetCountExcluding(String excludedSiteName) {
+            int count = 0;
+            for (List<IndexedPlacementTarget> targets : targetsByRegion.values()) {
+                for (IndexedPlacementTarget target : targets) {
+                    if (!sameSiteName(target.site, excludedSiteName)) {
+                        count++;
+                    }
+                }
+            }
+            return count;
+        }
+
+        public int regionCount() {
+            return targetsByRegion.size();
+        }
+
+        public boolean placementIndexCacheHit() {
+            return cacheHit;
+        }
+
+        public String placementIndexCacheKey() {
+            return cacheKey;
+        }
+
+        public long placementIndexBuildNanos() {
+            return buildNanos;
+        }
+
         public List<PlacementTarget> nearestTargets(
             String targetRegion,
             SiteCentroid centroid,
             String replicaId,
+            int maxTargets
+        ) {
+            return nearestTargets(targetRegion, centroid, replicaId, "", maxTargets);
+        }
+
+        public List<PlacementTarget> nearestTargets(
+            String targetRegion,
+            SiteCentroid centroid,
+            String replicaId,
+            String excludedSiteName,
             int maxTargets
         ) {
             if (targetRegion == null || targetRegion.isEmpty() || maxTargets <= 0) {
@@ -3124,6 +3528,9 @@ public final class PlacementSearch {
             }
             List<IndexedPlacementTargetDistance> best = new ArrayList<>();
             for (IndexedPlacementTarget indexedTarget : indexedTargets) {
+                if (sameSiteName(indexedTarget.site, excludedSiteName)) {
+                    continue;
+                }
                 double distance = centroid.hasValue()
                     ? centroid.distanceTo(indexedTarget.x, indexedTarget.y)
                     : 0.0;
@@ -3160,11 +3567,20 @@ public final class PlacementSearch {
 
     public static final class LutPlacementTargetIndex {
         private final Map<String, List<IndexedPlacementTarget>> targetsByRegion;
+        private final String cacheKey;
+        private final boolean cacheHit;
+        private final long buildNanos;
 
         private LutPlacementTargetIndex(
-            Map<String, List<IndexedPlacementTarget>> targetsByRegion
+            Map<String, List<IndexedPlacementTarget>> targetsByRegion,
+            String cacheKey,
+            boolean cacheHit,
+            long buildNanos
         ) {
             this.targetsByRegion = targetsByRegion;
+            this.cacheKey = safeString(cacheKey);
+            this.cacheHit = cacheHit;
+            this.buildNanos = Math.max(0L, buildNanos);
         }
 
         public static LutPlacementTargetIndex forSource(
@@ -3172,18 +3588,51 @@ public final class PlacementSearch {
             Cell sourceCell,
             boolean onlyUseEmptySites
         ) {
+            PlacementTargetIndexCache cache = PLACEMENT_INDEX_CACHE.get();
+            if (cache != null) {
+                return cache.lutForSource(design, sourceCell, onlyUseEmptySites);
+            }
+            return buildForSource(
+                design,
+                sourceCell,
+                onlyUseEmptySites,
+                true,
+                "cache_disabled",
+                false
+            );
+        }
+
+        private static LutPlacementTargetIndex buildForSource(
+            Design design,
+            Cell sourceCell,
+            boolean onlyUseEmptySites,
+            boolean excludeSourceSite,
+            String cacheKey,
+            boolean cacheHit
+        ) {
+            long startedNanos = System.nanoTime();
             Map<String, List<IndexedPlacementTarget>> byRegion = new LinkedHashMap<>();
             if (design == null || sourceCell == null) {
-                return new LutPlacementTargetIndex(byRegion);
+                return new LutPlacementTargetIndex(
+                    byRegion,
+                    cacheKey,
+                    cacheHit,
+                    System.nanoTime() - startedNanos
+                );
             }
-            Site sourceSite = sourceCell.getSite();
+            String sourceSiteName = sourceSiteName(sourceCell);
+            String excludedSiteName = excludeSourceSite ? sourceSiteName : "";
             Set<String> seenPlacementKeys = new LinkedHashSet<>();
             Map<SiteTypeEnum, Set<String>> placements =
                 compatiblePlacementsForPhysicalFamily(design, sourceCell);
             for (Site candidateSite : design.getDevice().getAllSites()) {
-                if (candidateSite == null || candidateSite.equals(sourceSite)) {
+                if (
+                    candidateSite == null
+                        || sameSiteName(candidateSite.getName(), excludedSiteName)
+                ) {
                     continue;
                 }
+                boolean sourceSiteCandidate = sameSiteName(candidateSite.getName(), sourceSiteName);
                 Set<String> belNames = placements.get(candidateSite.getSiteTypeEnum());
                 if (belNames == null || belNames.isEmpty()) {
                     continue;
@@ -3212,29 +3661,37 @@ public final class PlacementSearch {
                         )
                             || !targetHasLegalPlacementBucket(target)
                     ) {
-                        recordPlacementTargetEvidence(target);
+                        if (!sourceSiteCandidate) {
+                            recordPlacementTargetEvidence(target);
+                        }
                         continue;
                     }
                     if (!lutBelSupportsSourcePinMappings(design, sourceCell, target)) {
-                        recordPlacementTargetFailure(
-                            target,
-                            PlacementTargetEvidence.INCOMPATIBLE_BEL_TYPE,
-                            "LUT target BEL does not support source physical pin mapping"
-                        );
+                        if (!sourceSiteCandidate) {
+                            recordPlacementTargetFailure(
+                                target,
+                                PlacementTargetEvidence.INCOMPATIBLE_BEL_TYPE,
+                                "LUT target BEL does not support source physical pin mapping"
+                            );
+                        }
                         continue;
                     }
                     if (!lutOutputSitePinAvailable(design, sourceCell, target)) {
-                        recordPlacementTargetFailure(
-                            target,
-                            PlacementTargetEvidence.SITE_WIRE_UNAVAILABLE,
-                            "LUT target output site pin is unavailable"
-                        );
+                        if (!sourceSiteCandidate) {
+                            recordPlacementTargetFailure(
+                                target,
+                                PlacementTargetEvidence.SITE_WIRE_UNAVAILABLE,
+                                "LUT target output site pin is unavailable"
+                            );
+                        }
                         continue;
                     }
                     if (!seenPlacementKeys.add(target.placementKey())) {
                         continue;
                     }
-                    recordPlacementTargetEvidence(target);
+                    if (!sourceSiteCandidate) {
+                        recordPlacementTargetEvidence(target);
+                    }
                     byRegion.computeIfAbsent(region, ignored -> new ArrayList<>()).add(
                         new IndexedPlacementTarget(
                             candidateSite.getName(),
@@ -3247,7 +3704,16 @@ public final class PlacementSearch {
                     );
                 }
             }
-            return new LutPlacementTargetIndex(byRegion);
+            return new LutPlacementTargetIndex(
+                byRegion,
+                cacheKey,
+                cacheHit,
+                System.nanoTime() - startedNanos
+            );
+        }
+
+        private LutPlacementTargetIndex asCacheHit() {
+            return new LutPlacementTargetIndex(targetsByRegion, cacheKey, true, 0L);
         }
 
         public int targetCount() {
@@ -3258,14 +3724,48 @@ public final class PlacementSearch {
             return count;
         }
 
+        public int targetCountExcluding(String excludedSiteName) {
+            int count = 0;
+            for (List<IndexedPlacementTarget> targets : targetsByRegion.values()) {
+                for (IndexedPlacementTarget target : targets) {
+                    if (!sameSiteName(target.site, excludedSiteName)) {
+                        count++;
+                    }
+                }
+            }
+            return count;
+        }
+
         public int regionCount() {
             return targetsByRegion.size();
+        }
+
+        public boolean placementIndexCacheHit() {
+            return cacheHit;
+        }
+
+        public String placementIndexCacheKey() {
+            return cacheKey;
+        }
+
+        public long placementIndexBuildNanos() {
+            return buildNanos;
         }
 
         public List<PlacementTarget> nearestTargets(
             String targetRegion,
             SiteCentroid centroid,
             String replicaId,
+            int maxTargets
+        ) {
+            return nearestTargets(targetRegion, centroid, replicaId, "", maxTargets);
+        }
+
+        public List<PlacementTarget> nearestTargets(
+            String targetRegion,
+            SiteCentroid centroid,
+            String replicaId,
+            String excludedSiteName,
             int maxTargets
         ) {
             if (targetRegion == null || targetRegion.isEmpty() || maxTargets <= 0) {
@@ -3277,6 +3777,9 @@ public final class PlacementSearch {
             }
             List<IndexedPlacementTargetDistance> best = new ArrayList<>();
             for (IndexedPlacementTarget indexedTarget : indexedTargets) {
+                if (sameSiteName(indexedTarget.site, excludedSiteName)) {
+                    continue;
+                }
                 double distance = centroid != null && centroid.hasValue()
                     ? centroid.distanceTo(indexedTarget.x, indexedTarget.y)
                     : 0.0;
