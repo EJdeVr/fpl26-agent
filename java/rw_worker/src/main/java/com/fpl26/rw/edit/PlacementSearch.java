@@ -121,7 +121,11 @@ public final class PlacementSearch {
             )
             : placementIndex.nearestTargets(targetRegion, centroid, replicaId, maxTargets);
         for (PlacementTarget target : regionTargets) {
-            addUniquePlacementTarget(targets, target, maxTargets);
+            addUniquePlacementTarget(
+                targets,
+                withBelLocalPlacementQuality(design, sourceCell, target, onlyUseEmptySites),
+                maxTargets
+            );
         }
         if (targets.size() < maxTargets) {
             PlacementTarget fallback = findEmptyCompatiblePlacementTarget(
@@ -512,13 +516,12 @@ public final class PlacementSearch {
         PlacementTarget target,
         boolean onlyUseEmptySites
     ) {
-        Map<String, Object> evidence = belLocalPlacementQualityEvidence(
+        return placementTargetLegalityProof(
             design,
             sourceCell,
             target,
             onlyUseEmptySites
-        );
-        return "legal".equals(evidence.get("placement_legality_status"));
+        ).legal;
     }
 
     public static String placementTargetLegalityRejectionReason(
@@ -527,14 +530,65 @@ public final class PlacementSearch {
         PlacementTarget target,
         boolean onlyUseEmptySites
     ) {
-        Map<String, Object> evidence = belLocalPlacementQualityEvidence(
+        return placementTargetLegalityProof(
             design,
             sourceCell,
             target,
             onlyUseEmptySites
+        ).rejectionReason;
+    }
+
+    private static PlacementLegalityProof placementTargetLegalityProof(
+        Design design,
+        Cell sourceCell,
+        PlacementTarget target,
+        boolean onlyUseEmptySites
+    ) {
+        if (design == null || sourceCell == null || target == null) {
+            return placementLegalityProof(
+                design,
+                sourceCell,
+                null,
+                null,
+                null,
+                onlyUseEmptySites,
+                false,
+                0
+            );
+        }
+        Site site = target.resolveSite(design);
+        BEL bel = target.resolveBel(design);
+        SiteInst siteInst = site == null ? null : design.getSiteInstFromSite(site);
+        boolean freeBel = false;
+        int siteCellCount = 0;
+        if (site != null && bel != null) {
+            if (siteInst == null) {
+                freeBel = true;
+            } else {
+                try {
+                    siteCellCount = siteInst.getCells().size();
+                } catch (RuntimeException ignored) {
+                    siteCellCount = 1;
+                }
+                Cell occupant = null;
+                try {
+                    occupant = siteInst.getCell(bel);
+                } catch (RuntimeException ignored) {
+                    occupant = sourceCell;
+                }
+                freeBel = occupant == null;
+            }
+        }
+        return placementLegalityProof(
+            design,
+            sourceCell,
+            site,
+            bel,
+            siteInst,
+            onlyUseEmptySites,
+            freeBel,
+            siteCellCount
         );
-        Object reason = evidence.get("placement_legality_rejection_reason");
-        return reason instanceof String text ? text : "";
     }
 
     public static List<Map<String, Object>> placementQualityEvidence(
@@ -798,7 +852,10 @@ public final class PlacementSearch {
             )
             : placementIndex.nearestTargets(targetRegion, centroid, replicaId, maxTargets);
         for (PlacementTarget target : regionTargets) {
-            addUniquePlacementTarget(targets, target.forSourceCell(sourceCell.getName()), maxTargets);
+            PlacementTarget refreshed =
+                withBelLocalPlacementQuality(design, sourceCell, target, onlyUseEmptySites)
+                    .forSourceCell(sourceCell.getName());
+            addUniquePlacementTarget(targets, refreshed, maxTargets);
         }
         if (targets.size() < maxTargets) {
             PlacementTarget fallback = findEmptyLutCompatiblePlacementTarget(
@@ -1567,7 +1624,7 @@ public final class PlacementSearch {
         }
         List<String> physicalPins = new ArrayList<>();
         for (String logicalPin : ffControlLogicalPins(sourceCell.getType())) {
-            List<String> mapped = physicalPinsForLogicalPin(sourceCell, logicalPin);
+            List<String> mapped = ffTargetPhysicalPinsForLogicalPin(sourceCell, logicalPin, bel);
             if (mapped.isEmpty()) {
                 mapped.add(logicalPin);
             }
@@ -1717,6 +1774,47 @@ public final class PlacementSearch {
         return uniqueStrings(pins);
     }
 
+    private static List<String> ffTargetPhysicalPinsForLogicalPin(
+        Cell sourceCell,
+        String logicalPin,
+        BEL targetBel
+    ) {
+        List<String> sourcePins = physicalPinsForLogicalPin(sourceCell, logicalPin);
+        List<String> candidates = new ArrayList<>();
+        if (targetBel != null && targetBel.isFF()) {
+            String canonical = canonicalFfTargetPhysicalPin(logicalPin);
+            if (!canonical.isEmpty()) {
+                candidates.add(canonical);
+            }
+            for (String sourcePin : sourcePins) {
+                if (targetBel.getPin(sourcePin) != null) {
+                    candidates.add(sourcePin);
+                }
+                String fromSource = canonicalFfTargetPhysicalPin(sourcePin);
+                if (!fromSource.isEmpty()) {
+                    candidates.add(fromSource);
+                }
+            }
+            return uniqueStrings(candidates);
+        }
+        candidates.addAll(sourcePins);
+        return uniqueStrings(candidates);
+    }
+
+    private static String canonicalFfTargetPhysicalPin(String pinName) {
+        if (pinName == null || pinName.isEmpty()) {
+            return "";
+        }
+        return switch (pinName.toUpperCase(Locale.ROOT)) {
+            case "C", "CLK" -> "CLK";
+            case "CE" -> "CE";
+            case "R", "S", "CLR", "PRE", "SR" -> "SR";
+            case "D" -> "D";
+            case "Q" -> "Q";
+            default -> "";
+        };
+    }
+
     private static List<String> ffControlLogicalPins(String primitiveType) {
         List<String> pins = new ArrayList<>();
         pins.add("C");
@@ -1842,7 +1940,7 @@ public final class PlacementSearch {
         }
         List<PinRequirement> controls = new ArrayList<>();
         for (String logicalPin : ffControlLogicalPins(sourceCell.getType())) {
-            List<String> physicalPins = physicalPinsForLogicalPin(sourceCell, logicalPin);
+            List<String> physicalPins = ffTargetPhysicalPinsForLogicalPin(sourceCell, logicalPin, bel);
             if (physicalPins.isEmpty()) {
                 physicalPins = List.of(logicalPin);
             }
@@ -2005,7 +2103,7 @@ public final class PlacementSearch {
         }
         if (targetIsFf) {
             for (String logicalPin : uniqueStrings(withDataPin(ffControlLogicalPins(sourceCell.getType())))) {
-                List<String> physicalPins = physicalPinsForLogicalPin(sourceCell, logicalPin);
+                List<String> physicalPins = ffTargetPhysicalPinsForLogicalPin(sourceCell, logicalPin, bel);
                 if (physicalPins.isEmpty()) {
                     physicalPins = List.of(logicalPin);
                 }
@@ -2189,6 +2287,21 @@ public final class PlacementSearch {
             }
         }
         targets.add(candidate);
+    }
+
+    private static Map<String, Object> compactPlacementIndexEvidence(
+        PlacementTarget target
+    ) {
+        Map<String, Object> evidence = new LinkedHashMap<>();
+        evidence.put("quality_model", "bel_local_placement_quality_v1");
+        evidence.put("site", target == null ? "" : target.site);
+        evidence.put("bel", target == null ? "" : target.bel);
+        evidence.put(
+            "bel_local_placement_quality_score",
+            roundedScore(belLocalPlacementQualityScore(target))
+        );
+        evidence.put("placement_index_evidence", "compact_rank_only_full_evidence_refreshed_on_selection");
+        return evidence;
     }
 
     private static List<String> uniqueStrings(Collection<String> values) {
@@ -2386,7 +2499,7 @@ public final class PlacementSearch {
                             candidateSite.getInstanceX(),
                             candidateSite.getInstanceY(),
                             target.belLocalPlacementQualityScore,
-                            target.belLocalPlacementQualityEvidence
+                            compactPlacementIndexEvidence(target)
                         )
                     );
                 }
@@ -2522,7 +2635,7 @@ public final class PlacementSearch {
                             candidateSite.getInstanceX(),
                             candidateSite.getInstanceY(),
                             target.belLocalPlacementQualityScore,
-                            target.belLocalPlacementQualityEvidence
+                            compactPlacementIndexEvidence(target)
                         )
                     );
                 }

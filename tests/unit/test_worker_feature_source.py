@@ -2418,6 +2418,70 @@ class WorkerFeatureSourceTests(unittest.TestCase):
             short_precondition_source.index("usedPlacements.add(target.placementKey())"),
         )
 
+    def test_ff_placement_legality_maps_reset_set_controls_to_slice_sr_pin(self) -> None:
+        placement_source = java_source("edit", "PlacementSearch.java")
+        control_cost_source = function_body(
+            placement_source,
+            "private static PinCost ffControlPinMappingCost",
+        )
+        control_compat_source = function_body(
+            placement_source,
+            "private static PinAvailability ffControlSetCompatibility",
+        )
+        placement_requirements_source = function_body(
+            placement_source,
+            "private static List<PinRequirement> placementPinRequirements",
+        )
+        helper_source = function_body(
+            placement_source,
+            "private static List<String> ffTargetPhysicalPinsForLogicalPin",
+        )
+        canonical_source = function_body(
+            placement_source,
+            "private static String canonicalFfTargetPhysicalPin",
+        )
+
+        self.assertIn('case "R", "S", "CLR", "PRE", "SR" -> "SR"', canonical_source)
+        self.assertIn('case "C", "CLK" -> "CLK"', canonical_source)
+        for source in (
+            control_cost_source,
+            control_compat_source,
+            placement_requirements_source,
+        ):
+            self.assertIn(
+                "ffTargetPhysicalPinsForLogicalPin(sourceCell, logicalPin, bel)",
+                source,
+            )
+        self.assertLess(
+            helper_source.index("canonicalFfTargetPhysicalPin(logicalPin)"),
+            helper_source.index("targetBel.getPin(sourcePin)"),
+        )
+
+    def test_placement_indexes_keep_compact_evidence_and_refresh_returned_targets(self) -> None:
+        placement_source = java_source("edit", "PlacementSearch.java")
+        ff_index_source = class_body(
+            placement_source,
+            "public static final class FfPlacementTargetIndex",
+        )
+        lut_index_source = class_body(
+            placement_source,
+            "public static final class LutPlacementTargetIndex",
+        )
+
+        self.assertIn("compactPlacementIndexEvidence", placement_source)
+        self.assertIn(
+            '"compact_rank_only_full_evidence_refreshed_on_selection"',
+            placement_source,
+        )
+        self.assertIn("compactPlacementIndexEvidence(target)", ff_index_source)
+        self.assertIn("compactPlacementIndexEvidence(target)", lut_index_source)
+        self.assertGreaterEqual(
+            placement_source.count(
+                "withBelLocalPlacementQuality(design, sourceCell, target, onlyUseEmptySites)"
+            ),
+            2,
+        )
+
     def test_lut_output_site_pin_availability_filters_lut_paths_only(self) -> None:
         placement_source = java_source("edit", "PlacementSearch.java")
         lut_apply_source = function_body(
