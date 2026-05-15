@@ -4146,6 +4146,12 @@ public final class ClusteredReplicationService {
                 sampleObjectMaps(rejectedCandidateSummaries, 8)
             );
         }
+        summary.put(
+            "load_relief_rejected_candidate_samples",
+            diagnostics == null
+                ? List.of()
+                : sampleMaps(diagnostics.loadReliefRejectionSummaries, 8)
+        );
         return summary;
     }
 
@@ -6012,6 +6018,9 @@ public final class ClusteredReplicationService {
         private final Set<String> lutSourceCandidateKeys = new LinkedHashSet<>();
         private final Set<String> shortConeSourceCandidateKeys = new LinkedHashSet<>();
         private final List<Map<String, Object>> rejectedCandidateSummaries = new ArrayList<>();
+        private final Set<String> loadReliefRejectionSummaryKeys = new LinkedHashSet<>();
+        private final List<Map<String, Object>> loadReliefRejectionSummaries =
+            new ArrayList<>();
         private int controlledFfCandidatesEvaluated = 0;
         private int controlledFfCandidatesAccepted = 0;
         private int controlledFfLoneCandidatesAccepted = 0;
@@ -6198,6 +6207,7 @@ public final class ClusteredReplicationService {
                 summary.putAll(extraEvidence);
             }
             rejectedCandidateSummaries.add(summary);
+            recordLoadReliefRejectionSummary(key, reason, summary);
         }
 
         @Override
@@ -6675,6 +6685,7 @@ public final class ClusteredReplicationService {
                 summary.put("planner_score_components", scoreComponents);
             }
             rejectedCandidateSummaries.add(summary);
+            recordLoadReliefRejectionSummary(key, reason, summary);
         }
 
         @Override
@@ -6718,6 +6729,58 @@ public final class ClusteredReplicationService {
                 summary.putAll(extraEvidence);
             }
             rejectedCandidateSummaries.add(summary);
+            recordLoadReliefRejectionSummary(key, reason, summary);
+        }
+
+        private void recordLoadReliefRejectionSummary(
+            String key,
+            String reason,
+            Map<String, Object> summary
+        ) {
+            if (
+                summary == null
+                    || loadReliefRejectionSummaries.size() >= 8
+                    || !isLoadReliefPathImpactRejection(reason, summary)
+                    || !loadReliefRejectionSummaryKeys.add(key == null ? "" : key)
+            ) {
+                return;
+            }
+            loadReliefRejectionSummaries.add(new LinkedHashMap<>(summary));
+        }
+
+        private static boolean isLoadReliefPathImpactRejection(
+            String reason,
+            Map<String, Object> summary
+        ) {
+            String safeReason = reason == null ? "" : reason;
+            if (safeReason.endsWith("_no_path_impact_proof")) {
+                return true;
+            }
+            return containsKeyRecursive(summary, "load_relief_rejection_reason")
+                || containsKeyRecursive(summary, "load_relief_path_impact_evidence");
+        }
+
+        private static boolean containsKeyRecursive(Map<String, Object> values, String key) {
+            if (values == null || key == null || key.isEmpty()) {
+                return false;
+            }
+            if (values.containsKey(key)) {
+                return true;
+            }
+            for (Object value : values.values()) {
+                if (value instanceof Map<?, ?> nested) {
+                    Map<String, Object> nestedMap = new LinkedHashMap<>();
+                    for (Map.Entry<?, ?> entry : nested.entrySet()) {
+                        if (entry.getKey() != null) {
+                            nestedMap.put(String.valueOf(entry.getKey()), entry.getValue());
+                        }
+                    }
+                    if (containsKeyRecursive(nestedMap, key)) {
+                        return true;
+                    }
+                }
+            }
+            return false;
         }
 
         private void recordSyntheticTimingPrunedCandidate(Map<String, Object> extraEvidence) {
@@ -6866,6 +6929,10 @@ public final class ClusteredReplicationService {
                 "sample_rejected_controlled_candidates",
                 sampleMaps(rejectedCandidateSummaries, 8)
             );
+            summary.put(
+                "load_relief_rejected_candidate_samples",
+                sampleMaps(loadReliefRejectionSummaries, 8)
+            );
             return summary;
         }
 
@@ -6960,6 +7027,10 @@ public final class ClusteredReplicationService {
             summary.put("applied_candidate_count", 0);
             summary.put("promoted_candidate_count", 0);
             summary.put("rejected_counts_by_reason", rejectedCounts);
+            summary.put(
+                "load_relief_rejected_candidate_samples",
+                sampleMaps(loadReliefRejectionSummaries, 8)
+            );
             return summary;
         }
 

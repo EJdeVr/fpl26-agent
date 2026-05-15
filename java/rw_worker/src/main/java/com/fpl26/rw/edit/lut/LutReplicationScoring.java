@@ -297,13 +297,19 @@ public final class LutReplicationScoring {
             && boundarySummary.unsafeRepairInputCount == 0
             && controlRisk <= MAX_CONTROL_LIKE_INPUT_RISK;
         components.put("placement_boundary_route_proof_clean", boundaryClean);
-        boolean loadReliefPreTimingEligible = LoadReliefPathImpact.strictPreTimingEligible(
+        int originalSourceFanout = Math.max(
+            sourceNet == null ? 0 : sourceNet.getFanOut(),
+            recovered.logicalPins.size()
+        );
+        LoadReliefPathImpact.LoadReliefProof loadReliefProof = LoadReliefPathImpact.proof(
             actionParams,
             partition,
             criticalSinkMoved,
             outputRouteReduction,
-            boundaryClean
+            boundaryClean,
+            originalSourceFanout
         );
+        boolean loadReliefPreTimingEligible = loadReliefProof.strictGeometricEligible;
         boolean pathImpactAdmission = LoadReliefPathImpact.preTimingAdmission(
             actionParams,
             criticalSinkMoved,
@@ -349,24 +355,17 @@ public final class LutReplicationScoring {
         components.put(
             "lut_load_relief_evidence",
             loadReliefEvidence(
-                partition,
-                criticalSinkMoved,
+                loadReliefProof,
                 outputFanoutReduction,
                 outputRouteReduction,
                 movedSinkCount,
                 replicaCount,
-                actionParams,
-                boundaryClean,
                 pathImpactProofKind
             )
         );
         LoadReliefPathImpact.putCommonEvidence(
             components,
-            actionParams,
-            partition,
-            criticalSinkMoved,
-            outputRouteReduction,
-            boundaryClean,
+            loadReliefProof,
             pathImpactProofKind,
             null
         );
@@ -855,61 +854,20 @@ public final class LutReplicationScoring {
     }
 
     private static Map<String, Object> loadReliefEvidence(
-        SinkPartitionPlan partition,
-        boolean criticalSinkMoved,
+        LoadReliefPathImpact.LoadReliefProof loadReliefProof,
         double outputFanoutReduction,
         double outputRouteReduction,
         int movedSinkCount,
         int replicaCount,
-        ReplicationActionParams actionParams,
-        boolean boundaryClean,
         String pathImpactProofKind
     ) {
-        Map<String, Object> evidence = new LinkedHashMap<>();
-        evidence.put("critical_sink_pin", partition == null ? "" : partition.criticalSinkPin);
-        evidence.put("critical_sink_moved_to_replica", criticalSinkMoved);
-        evidence.put(
-            "critical_sink_remains_on_original_net",
-            partition != null
-                && partition.criticalSinkPin != null
-                && partition.originalGroupPins.contains(partition.criticalSinkPin)
-        );
+        Map<String, Object> evidence = loadReliefProof == null
+            ? new LinkedHashMap<>()
+            : loadReliefProof.toMap(pathImpactProofKind, null);
         evidence.put("moved_sink_count", movedSinkCount);
         evidence.put("replica_count", replicaCount);
         evidence.put("output_fanout_reduction", roundedScore(outputFanoutReduction));
         evidence.put("output_route_span_reduction", roundedScore(outputRouteReduction));
-        evidence.put("load_relief_path_impact_enabled", LoadReliefPathImpact.enabled(actionParams));
-        evidence.put(
-            "load_relief_requires_timing_model",
-            LoadReliefPathImpact.requiresTimingModel(actionParams)
-        );
-        evidence.put(
-            "load_relief_min_route_span_reduction",
-            roundedScore(LoadReliefPathImpact.minRouteSpanReduction(actionParams))
-        );
-        evidence.put("load_relief_min_fanout_drop", LoadReliefPathImpact.minFanoutDrop(actionParams));
-        evidence.put(
-            "load_relief_min_moved_branch_outlier_score",
-            roundedMetric(LoadReliefPathImpact.minMovedBranchOutlierScore(actionParams))
-        );
-        evidence.put("load_relief_route_span_reduction", roundedScore(outputRouteReduction));
-        evidence.put("load_relief_fanout_drop", LoadReliefPathImpact.fanoutDrop(partition));
-        evidence.put(
-            "load_relief_moved_branch_outlier_score",
-            roundedScore(LoadReliefPathImpact.movedBranchOutlierScore(partition))
-        );
-        evidence.put("load_relief_boundary_clean", boundaryClean);
-        evidence.put("path_impact_proof_kind", pathImpactProofKind);
-        evidence.put(
-            "load_relief_path_impact",
-            LoadReliefPathImpact.strictPreTimingEligible(
-                actionParams,
-                partition,
-                criticalSinkMoved,
-                outputRouteReduction,
-                boundaryClean
-            )
-        );
         return evidence;
     }
 

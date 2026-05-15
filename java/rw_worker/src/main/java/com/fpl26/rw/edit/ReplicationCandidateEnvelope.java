@@ -553,6 +553,69 @@ public final class ReplicationCandidateEnvelope {
             tacticScoreComponents.getOrDefault("boundary_proofs", List.of())
         );
         evidence.put(
+            "path_impact_proof_kind",
+            tacticScoreComponents.getOrDefault("path_impact_proof_kind", "")
+        );
+        evidence.put(
+            "critical_sink_retained",
+            tacticScoreComponents.getOrDefault("critical_sink_retained", false)
+        );
+        evidence.put(
+            "load_relief_original_fanout",
+            tacticScoreComponents.getOrDefault("load_relief_original_fanout", 0)
+        );
+        evidence.put(
+            "load_relief_retained_critical_branch_fanout",
+            tacticScoreComponents.getOrDefault(
+                "load_relief_retained_critical_branch_fanout",
+                0
+            )
+        );
+        evidence.put(
+            "load_relief_moved_branch_fanout",
+            tacticScoreComponents.getOrDefault("load_relief_moved_branch_fanout", 0)
+        );
+        evidence.put(
+            "load_relief_fanout_drop",
+            tacticScoreComponents.getOrDefault("load_relief_fanout_drop", 0)
+        );
+        evidence.put(
+            "load_relief_original_route_span",
+            tacticScoreComponents.getOrDefault("load_relief_original_route_span", 0.0)
+        );
+        evidence.put(
+            "load_relief_retained_branch_span",
+            tacticScoreComponents.getOrDefault("load_relief_retained_branch_span", 0.0)
+        );
+        evidence.put(
+            "load_relief_route_span_reduction",
+            tacticScoreComponents.getOrDefault("load_relief_route_span_reduction", 0.0)
+        );
+        evidence.put(
+            "load_relief_moved_branch_outlier_score",
+            tacticScoreComponents.getOrDefault("load_relief_moved_branch_outlier_score", 0.0)
+        );
+        evidence.put(
+            "load_relief_thresholds",
+            tacticScoreComponents.getOrDefault("load_relief_thresholds", Map.of())
+        );
+        evidence.put(
+            "load_relief_boundary_proof_status",
+            tacticScoreComponents.getOrDefault("load_relief_boundary_proof_status", "")
+        );
+        evidence.put(
+            "load_relief_soft_flags",
+            tacticScoreComponents.getOrDefault("load_relief_soft_flags", List.of())
+        );
+        evidence.put(
+            "load_relief_rejection_reason",
+            tacticScoreComponents.getOrDefault("load_relief_rejection_reason", "")
+        );
+        evidence.put(
+            "load_relief_path_impact_evidence",
+            tacticScoreComponents.getOrDefault("load_relief_path_impact_evidence", Map.of())
+        );
+        evidence.put(
             "equivalent_driver_post_rewire_sandbox_enabled",
             tacticScoreComponents.getOrDefault(
                 "equivalent_driver_post_rewire_sandbox_enabled",

@@ -436,6 +436,7 @@ class WorkerFeatureSourceTests(unittest.TestCase):
     def test_ff_local_timing_ranker_uses_value_before_completeness(self) -> None:
         ff_driver_source = java_source("edit", "ff", "FfDriverFanoutReplication.java")
         envelope_source = java_source("edit", "ReplicationCandidateEnvelope.java")
+        service_source = java_source("edit", "ClusteredReplicationService.java")
         timing_rank_source = function_body(
             ff_driver_source,
             "public static List<FfReplicationPlanCandidate> timingRankedIfEnabled",
@@ -1415,6 +1416,7 @@ class WorkerFeatureSourceTests(unittest.TestCase):
             "edit", "shortcone", "ShortConeReplicationScoring.java"
         )
         envelope_source = java_source("edit", "ReplicationCandidateEnvelope.java")
+        service_source = java_source("edit", "ClusteredReplicationService.java")
 
         for token in (
             "loadReliefPathImpactEnabled",
@@ -1422,31 +1424,48 @@ class WorkerFeatureSourceTests(unittest.TestCase):
             "loadReliefMinFanoutDrop",
             "loadReliefMinMovedBranchOutlierScore",
             "loadReliefRequiresTimingModel",
+            "KIND_STRICT_GEOMETRIC_LOAD_RELIEF",
             "KIND_LOAD_RELIEF_GEOMETRY_ONLY",
             "KIND_LOAD_RELIEF_PENDING_TIMING_MODEL",
+            'KIND_MISSING = "none"',
             "FLAG_STRICT_GEOMETRIC_LOAD_RELIEF",
             "rw_timing_critical_sink_improvement_ps",
             "rw_timing_estimate_no_load_relief_path_impact",
             '"load_relief_timing_estimated_benefit_ps"',
         ):
             self.assertIn(token, helper_source)
+        self.assertIn("public static final class LoadReliefProof", helper_source)
         self.assertIn("criticalSinkRemainsOriginal(partition)", helper_source)
-        self.assertIn("routeSpanReduction >= minRouteSpanReduction", helper_source)
-        self.assertIn("fanoutDrop(partition) >= minFanoutDrop", helper_source)
-        self.assertIn(
-            "movedBranchOutlierScore(partition) >= minMovedBranchOutlierScore",
-            helper_source,
-        )
+        self.assertIn("retainedBranchLoadRelieved", helper_source)
+        self.assertIn("fanoutDrop >= minFanout", helper_source)
+        self.assertIn("routeSpanReduction >= minRoute", helper_source)
+        self.assertIn("outlierScore >= minOutlier", helper_source)
         self.assertIn("boundaryClean", helper_source)
         self.assertIn("strictPreTimingEligible && !requiresTimingModel", helper_source)
         self.assertIn("benefit != null && benefit > 0.0", helper_source)
+        for field in (
+            '"critical_sink_retained"',
+            '"load_relief_original_fanout"',
+            '"load_relief_retained_critical_branch_fanout"',
+            '"load_relief_moved_branch_fanout"',
+            '"load_relief_original_route_span"',
+            '"load_relief_retained_branch_span"',
+            '"load_relief_thresholds"',
+            '"load_relief_boundary_proof_status"',
+            '"load_relief_soft_flags"',
+            '"load_relief_rejection_reason"',
+        ):
+            self.assertIn(field, helper_source)
+            self.assertIn(field, envelope_source)
         self.assertIn("recordTimingPrunedIfNeeded();", envelope_source)
+        self.assertIn("recordLoadReliefRejectionSummary", service_source)
+        self.assertIn("load_relief_rejected_candidate_samples", service_source)
+        self.assertIn('safeReason.endsWith("_no_path_impact_proof")', service_source)
         for source in (lut_scoring_source, ff_scoring_source, short_scoring_source):
-            self.assertIn("LoadReliefPathImpact.strictPreTimingEligible", source)
+            self.assertIn("LoadReliefPathImpact.proof", source)
+            self.assertIn("loadReliefProof.strictGeometricEligible", source)
             self.assertIn('"path_impact_proof_kind"', source)
-            self.assertIn('"load_relief_route_span_reduction"', source)
-            self.assertIn('"load_relief_fanout_drop"', source)
-            self.assertIn('"load_relief_moved_branch_outlier_score"', source)
+            self.assertIn("loadReliefProof.toMap", source)
             self.assertIn("FLAG_STRICT_GEOMETRIC_LOAD_RELIEF", source)
             self.assertIn("PlannerAdmissionTier.MODEL_ELIGIBLE", source)
 
@@ -2942,7 +2961,7 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("LoadReliefPathImpact", lut_scoring_source)
         self.assertIn('"path_impact_proof_kind"', lut_scoring_source)
         self.assertIn('"load_relief_pending_timing_model"', lut_scoring_source)
-        self.assertIn('"load_relief_moved_branch_outlier_score"', lut_scoring_source)
+        self.assertIn("loadReliefProof.toMap", lut_scoring_source)
         self.assertIn("FLAG_STRICT_GEOMETRIC_LOAD_RELIEF", lut_scoring_source)
         self.assertIn('"lut_path_impact_proof_status"', lut_scoring_source)
         self.assertIn('"lut_load_relief_evidence"', lut_scoring_source)
@@ -3808,6 +3827,8 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("large_fanout_load_relief_without_critical_sink_move", rejection_source)
         self.assertIn("path_impact_proof_kind", rejection_source)
         self.assertIn("KIND_MISSING", rejection_source)
+        self.assertIn("ff_driver_planner_decision", rejection_source)
+        self.assertIn("hard_rejection_reason", rejection_source)
         self.assertIn("large_fanout_borderline_geometry", rejection_source)
         self.assertIn("large_fanout_clone_count_overhead", rejection_source)
         self.assertIn("markPhysicalBenefitSoftFlag", rejection_source)
