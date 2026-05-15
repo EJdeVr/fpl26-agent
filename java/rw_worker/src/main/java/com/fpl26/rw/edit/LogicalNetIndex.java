@@ -18,8 +18,14 @@ import static com.fpl26.rw.edit.PostMutationEvidence.connectedNetNameStrict;
 import static com.fpl26.rw.edit.SinkRecovery.replicationSinkLogicalPins;
 import static com.fpl26.rw.edit.lut.LutCellReplication.logicalPinMapping;
 import static com.fpl26.rw.edit.lut.LutCellReplication.lutInit;
+import static com.fpl26.rw.edit.lut.LutCellReplication.lutInputPinNames;
 
 public final class LogicalNetIndex {
+    public static final String CONNECTIVITY_CACHE_POLICY =
+        "logical_pin_net_cache_planning_pass_v1";
+    public static final String STRUCTURAL_KEY_CACHE_POLICY =
+        "equivalent_driver_lut_structural_key_from_logical_index_v1";
+
     private final Design design;
     private final Map<String, List<LogicalOutputDriver>> outputDriversByNet =
         new LinkedHashMap<>();
@@ -28,8 +34,18 @@ public final class LogicalNetIndex {
     private final Map<String, List<String>> sinkPinsByNet = new LinkedHashMap<>();
     private final Map<String, Map<String, String>> supportedLutOutputPinMappingByCell =
         new LinkedHashMap<>();
+    private final Map<String, Map<String, String>> connectedNetByCellPin =
+        new LinkedHashMap<>();
+    private final Map<String, Map<String, String>> supportedLutInputNetByCell =
+        new LinkedHashMap<>();
+    private final Map<String, String> supportedLutStructuralKeyByCell =
+        new LinkedHashMap<>();
     private final Map<String, List<Map<String, Object>>> ambiguityEvidenceByNet =
         new LinkedHashMap<>();
+    private int logicalConnectivityCacheHits = 0;
+    private int logicalConnectivityCacheMisses = 0;
+    private int equivalentDriverStructuralKeyCacheHits = 0;
+    private int equivalentDriverStructuralKeyCacheMisses = 0;
 
     private LogicalNetIndex(Design design) {
         this.design = design;
@@ -66,7 +82,7 @@ public final class LogicalNetIndex {
             );
         }
         for (String outputPin : possibleOutputDriverLogicalPins(cell)) {
-            String netName = connectedNetNameStrict(design, cell.getName(), outputPin);
+            String netName = connectedNetName(cell.getName(), outputPin);
             if (netName == null || netName.isEmpty()) {
                 continue;
             }
@@ -84,7 +100,7 @@ public final class LogicalNetIndex {
             if (pinLooksLikeOutputDriver(sinkPin)) {
                 continue;
             }
-            String netName = connectedNetNameStrict(design, cell.getName(), sinkPin);
+            String netName = connectedNetName(cell.getName(), sinkPin);
             if (netName == null || netName.isEmpty()) {
                 continue;
             }
@@ -138,6 +154,90 @@ public final class LogicalNetIndex {
         );
     }
 
+    public String connectedNetName(String cellName, String logicalPinName) {
+        if (cellName == null || cellName.isEmpty()
+            || logicalPinName == null || logicalPinName.isEmpty()) {
+            return null;
+        }
+        Map<String, String> cachedPins = connectedNetByCellPin.get(cellName);
+        if (cachedPins != null && cachedPins.containsKey(logicalPinName)) {
+            logicalConnectivityCacheHits++;
+            return cachedPins.get(logicalPinName);
+        }
+        logicalConnectivityCacheMisses++;
+        String netName = connectedNetNameStrict(design, cellName, logicalPinName);
+        if (netName != null && !netName.isEmpty()) {
+            connectedNetByCellPin.computeIfAbsent(cellName, ignored -> new LinkedHashMap<>())
+                .put(logicalPinName, netName);
+        }
+        return netName;
+    }
+
+    public Map<String, String> supportedLutInputNetByPin(Cell cell) {
+        if (cell == null || cell.getName() == null || cell.getName().isEmpty()
+            || !LutCellReplication.isSupportedLutCell(cell)) {
+            return Map.of();
+        }
+        String cellName = cell.getName();
+        Map<String, String> cached = supportedLutInputNetByCell.get(cellName);
+        if (cached != null) {
+            return new LinkedHashMap<>(cached);
+        }
+        Map<String, String> inputNetByPin = new LinkedHashMap<>();
+        for (String pinName : lutInputPinNames()) {
+            String netName = connectedNetName(cellName, pinName);
+            if (netName != null) {
+                inputNetByPin.put(pinName, netName);
+            }
+        }
+        supportedLutInputNetByCell.put(cellName, inputNetByPin);
+        return new LinkedHashMap<>(inputNetByPin);
+    }
+
+    public String supportedLutOutputNetName(Cell cell) {
+        if (cell == null || cell.getName() == null || cell.getName().isEmpty()
+            || !LutCellReplication.isSupportedLutCell(cell)) {
+            return null;
+        }
+        return connectedNetName(cell.getName(), supportedLutOutputPinName(cell));
+    }
+
+    public String supportedLutOutputPinName(Cell cell) {
+        return "O";
+    }
+
+    public String equivalentDriverStructuralKey(Cell cell) {
+        if (cell == null || cell.getName() == null || cell.getName().isEmpty()) {
+            return "";
+        }
+        String cellName = cell.getName();
+        if (supportedLutStructuralKeyByCell.containsKey(cellName)) {
+            equivalentDriverStructuralKeyCacheHits++;
+            return supportedLutStructuralKeyByCell.getOrDefault(cellName, "");
+        }
+        equivalentDriverStructuralKeyCacheMisses++;
+        String key = buildEquivalentDriverStructuralKey(cell);
+        supportedLutStructuralKeyByCell.put(cellName, key);
+        return key;
+    }
+
+    public Map<String, Object> logicalConnectivityCacheSummary() {
+        Map<String, Object> summary = new LinkedHashMap<>();
+        summary.put("logical_connectivity_cache_policy", CONNECTIVITY_CACHE_POLICY);
+        summary.put("logical_connectivity_cache_hits", logicalConnectivityCacheHits);
+        summary.put("logical_connectivity_cache_misses", logicalConnectivityCacheMisses);
+        summary.put("equivalent_driver_structural_key_cache_policy", STRUCTURAL_KEY_CACHE_POLICY);
+        summary.put(
+            "equivalent_driver_structural_key_cache_hits",
+            equivalentDriverStructuralKeyCacheHits
+        );
+        summary.put(
+            "equivalent_driver_structural_key_cache_misses",
+            equivalentDriverStructuralKeyCacheMisses
+        );
+        return summary;
+    }
+
     public List<Map<String, Object>> ambiguityEvidence(String netName) {
         return copyMapList(ambiguityEvidenceByNet.getOrDefault(netName, List.of()));
     }
@@ -154,11 +254,40 @@ public final class LogicalNetIndex {
         summary.put("bel", cell.getBELName());
         summary.put("init", lutInit(cell));
         summary.put("logical_pin_mapping", logicalPinMapping(cell));
+        summary.put("supported_lut_input_net_by_pin", supportedLutInputNetByPin(cell));
         summary.put(
             "supported_lut_output_pin_mapping",
             supportedLutOutputPinMapping(cellName)
         );
         return summary;
+    }
+
+    private String buildEquivalentDriverStructuralKey(Cell cell) {
+        if (!LutCellReplication.isSupportedLutCell(cell)) {
+            return "";
+        }
+        String init = lutInit(cell);
+        if (init == null || init.isEmpty()) {
+            return "";
+        }
+        Map<String, String> inputNetByPin = supportedLutInputNetByPin(cell);
+        if (inputNetByPin.isEmpty()) {
+            return "";
+        }
+        return structuralKey(cell.getType(), init, inputNetByPin);
+    }
+
+    private static String structuralKey(
+        String primitiveType,
+        String init,
+        Map<String, String> inputNetByPin
+    ) {
+        List<String> entries = new ArrayList<>();
+        for (Map.Entry<String, String> entry : inputNetByPin.entrySet()) {
+            entries.add(entry.getKey() + "=" + entry.getValue());
+        }
+        entries.sort(String::compareTo);
+        return primitiveType + "|" + init + "|" + String.join(";", entries);
     }
 
     private static Map<String, String> supportedLutOutputPinMapping(Cell cell) {

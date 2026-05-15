@@ -1006,10 +1006,12 @@ class WorkerFeatureSourceTests(unittest.TestCase):
             "recordSkipIfNotBuilt(\n                \"equivalent_driver_sink_proof_exceeds_runtime_cap\"",
             collect_source,
         )
-        self.assertIn("EquivalentDriverRewire.buildEquivalentDriverIndex(design)", lazy_cache_source)
+        self.assertIn("EquivalentDriverRewire.buildEquivalentDriverIndex(design, logicalNetIndex)", lazy_cache_source)
         self.assertIn("lazy_on_first_structurally_eligible_lut_source_v1", lazy_cache_source)
         self.assertIn("recordEquivalentDriverIndexPolicy", lazy_cache_source)
         self.assertIn("recordEquivalentDriverIndexBuild", lazy_cache_source)
+        self.assertIn("recordEquivalentDriverLogicalConnectivity", lazy_cache_source)
+        self.assertIn("recordConnectivitySummary", lazy_cache_source)
         self.assertIn("recordEquivalentDriverIndexSkip", lazy_cache_source)
         self.assertIn("candidateKeyCount()", edit_source)
 
@@ -1021,16 +1023,71 @@ class WorkerFeatureSourceTests(unittest.TestCase):
             "equivalent_driver_index_build_ms",
             "equivalent_driver_index_candidate_key_count",
             "equivalent_driver_index_skip_reason",
+            "logical_connectivity_cache_policy",
+            "logical_connectivity_cache_hits",
+            "logical_connectivity_cache_misses",
+            "equivalent_driver_structural_key_cache_policy",
+            "equivalent_driver_structural_key_cache_hits",
+            "equivalent_driver_structural_key_cache_misses",
         ):
             self.assertIn(field, cluster_source)
-            if field != "equivalent_driver_index_summary":
+            if field not in (
+                "equivalent_driver_index_summary",
+                "logical_connectivity_cache_policy",
+                "logical_connectivity_cache_hits",
+                "logical_connectivity_cache_misses",
+                "equivalent_driver_structural_key_cache_policy",
+                "equivalent_driver_structural_key_cache_hits",
+                "equivalent_driver_structural_key_cache_misses",
+            ):
                 self.assertIn(field, diagnostics_source)
         self.assertIn("equivalentDriverIndexSummary()", diagnostics_source)
+        self.assertIn("equivalentDriverLogicalConnectivitySummary()", diagnostics_source)
         self.assertIn("putEquivalentDriverIndexSummaryFields(summary", ff_summary_source)
         self.assertIn("putEquivalentDriverIndexSummaryFields(summary", lut_summary_source)
         self.assertIn("putEquivalentDriverIndexSummaryFields(summary", short_summary_source)
         self.assertIn("putEquivalentDriverIndexSummaryFields(counters", runtime_source)
         self.assertIn("attachEquivalentDriverIndexSummary", planner_source)
+
+    def test_equivalent_driver_reuses_logical_connectivity_index_for_structural_keys(self) -> None:
+        cluster_source = java_source("edit", "ClusteredReplicationService.java")
+        logical_source = java_source("edit", "LogicalNetIndex.java")
+        edit_source = java_source("edit", "equivalent", "EquivalentDriverRewire.java")
+        index_source = class_body(edit_source, "public static final class EquivalentDriverIndex")
+        planner_source = function_body(
+            cluster_source,
+            "private static String planClusteredReplicationCandidate",
+        )
+
+        self.assertIn("LogicalNetIndex logicalNetIndex = LogicalNetIndex.build(design)", planner_source)
+        self.assertIn("new EquivalentDriverIndexLazyCache(\n                design,\n                logicalNetIndex", planner_source)
+        self.assertIn("connectedNetByCellPin", logical_source)
+        self.assertIn("cachedPins.containsKey(logicalPinName)", logical_source)
+        self.assertIn("public String connectedNetName", logical_source)
+        self.assertIn("public Map<String, String> supportedLutInputNetByPin", logical_source)
+        self.assertIn("public String supportedLutOutputNetName", logical_source)
+        self.assertIn("public String supportedLutOutputPinName", logical_source)
+        self.assertIn("public String equivalentDriverStructuralKey", logical_source)
+        self.assertIn("logicalConnectivityCacheSummary", logical_source)
+        self.assertIn("STRUCTURAL_KEY_CACHE_POLICY", logical_source)
+        self.assertIn("lutInputPinNames()", logical_source)
+        self.assertIn("connectedNetName(cell.getName(), outputPin)", logical_source)
+        self.assertIn("connectedNetName(cell.getName(), sinkPin)", logical_source)
+
+        self.assertIn(
+            "public static EquivalentDriverIndex buildEquivalentDriverIndex(\n        Design design,\n        LogicalNetIndex logicalNetIndex",
+            edit_source,
+        )
+        self.assertIn("EquivalentDriverIndex.build(design, logicalNetIndex)", edit_source)
+        self.assertIn("LogicalNetIndex effectiveLogicalNetIndex", index_source)
+        self.assertIn("logicalNetIndex.equivalentDriverStructuralKey", edit_source)
+        self.assertIn("effectiveLogicalNetIndex.supportedLutOutputNetName", index_source)
+        self.assertIn("logicalNetIndex.logicalConnectivityCacheSummary()", index_source)
+        self.assertIn("logicalConnectivityCacheSummary()", index_source)
+        self.assertIn("structuralKey(design, sourceCell, logicalNetIndex)", index_source)
+        self.assertIn("connectedLutInputNetByPin(design, cell)", edit_source)
+        self.assertIn("sourceInit.equals(alternativeInit)", edit_source)
+        self.assertIn("!inputNetByPin.equals(alternativeInputNetByPin)", edit_source)
 
     def test_equivalent_driver_uses_pre_apply_timing_model_ranking(self) -> None:
         cluster_source = java_source("edit", "ClusteredReplicationService.java")
@@ -1865,7 +1922,7 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("duplicateOrLostOriginalSink", edit_source)
         self.assertIn("public static EquivalentDriverIndex buildEquivalentDriverIndex", edit_source)
         self.assertIn("candidatesByStructuralKey", edit_source)
-        self.assertIn("structuralKey(design, cell)", edit_source)
+        self.assertIn("structuralKey(design, cell, effectiveLogicalNetIndex)", edit_source)
         self.assertIn("EquivalentDriverScore scoreCandidate", edit_source)
         self.assertIn("source_fanout_reduction", edit_source)
         self.assertIn("source_route_span_reduction", edit_source)

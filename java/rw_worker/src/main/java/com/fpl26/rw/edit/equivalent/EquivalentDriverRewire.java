@@ -1,5 +1,6 @@
 package com.fpl26.rw.edit.equivalent;
 
+import com.fpl26.rw.edit.LogicalNetIndex;
 import com.fpl26.rw.edit.PostMutationEvidence;
 import com.fpl26.rw.edit.PlacementSearch.SiteCentroid;
 import com.fpl26.rw.edit.PlacementSearch.SitePoint;
@@ -269,6 +270,13 @@ public final class EquivalentDriverRewire {
 
     public static EquivalentDriverIndex buildEquivalentDriverIndex(Design design) {
         return EquivalentDriverIndex.build(design);
+    }
+
+    public static EquivalentDriverIndex buildEquivalentDriverIndex(
+        Design design,
+        LogicalNetIndex logicalNetIndex
+    ) {
+        return EquivalentDriverIndex.build(design, logicalNetIndex);
     }
 
     public static EquivalentDriverCandidate findEquivalentDriver(
@@ -961,8 +969,19 @@ public final class EquivalentDriverRewire {
     }
 
     private static String structuralKey(Design design, Cell cell) {
+        return structuralKey(design, cell, null);
+    }
+
+    private static String structuralKey(
+        Design design,
+        Cell cell,
+        LogicalNetIndex logicalNetIndex
+    ) {
         if (design == null || cell == null || !LutCellReplication.isSupportedLutCell(cell)) {
             return "";
+        }
+        if (logicalNetIndex != null) {
+            return logicalNetIndex.equivalentDriverStructuralKey(cell);
         }
         String init = lutInit(cell);
         if (init == null || init.isEmpty()) {
@@ -990,30 +1009,47 @@ public final class EquivalentDriverRewire {
 
     public static final class EquivalentDriverIndex {
         private final Map<String, List<EquivalentDriverCandidate>> candidatesByStructuralKey;
+        private final LogicalNetIndex logicalNetIndex;
+        private final Map<String, Object> logicalConnectivityCacheSummary;
 
         private EquivalentDriverIndex(
-            Map<String, List<EquivalentDriverCandidate>> candidatesByStructuralKey
+            Map<String, List<EquivalentDriverCandidate>> candidatesByStructuralKey,
+            LogicalNetIndex logicalNetIndex
         ) {
             this.candidatesByStructuralKey = candidatesByStructuralKey == null
                 ? Map.of()
                 : candidatesByStructuralKey;
+            this.logicalNetIndex = logicalNetIndex;
+            this.logicalConnectivityCacheSummary = logicalNetIndex == null
+                ? Map.of()
+                : logicalNetIndex.logicalConnectivityCacheSummary();
         }
 
         public static EquivalentDriverIndex build(Design design) {
+            return build(design, null);
+        }
+
+        public static EquivalentDriverIndex build(
+            Design design,
+            LogicalNetIndex logicalNetIndex
+        ) {
             Map<String, List<EquivalentDriverCandidate>> byKey = new LinkedHashMap<>();
+            LogicalNetIndex effectiveLogicalNetIndex = logicalNetIndex == null
+                ? LogicalNetIndex.build(design)
+                : logicalNetIndex;
             if (design == null) {
-                return new EquivalentDriverIndex(byKey);
+                return new EquivalentDriverIndex(byKey, effectiveLogicalNetIndex);
             }
             for (Cell cell : design.getCells()) {
                 if (cell == null || !LutCellReplication.isSupportedLutCell(cell)) {
                     continue;
                 }
-                String key = structuralKey(design, cell);
+                String key = structuralKey(design, cell, effectiveLogicalNetIndex);
                 if (key.isEmpty()) {
                     continue;
                 }
-                String outputPin = "O";
-                String netName = connectedNetNameStrict(design, cell.getName(), outputPin);
+                String outputPin = effectiveLogicalNetIndex.supportedLutOutputPinName(cell);
+                String netName = effectiveLogicalNetIndex.supportedLutOutputNetName(cell);
                 Net outputNet = netName == null ? null : design.getNet(netName);
                 if (outputNet == null) {
                     continue;
@@ -1025,7 +1061,7 @@ public final class EquivalentDriverRewire {
             for (List<EquivalentDriverCandidate> candidates : byKey.values()) {
                 candidates.sort(EquivalentDriverCandidate::compareDeterministic);
             }
-            return new EquivalentDriverIndex(byKey);
+            return new EquivalentDriverIndex(byKey, effectiveLogicalNetIndex);
         }
 
         public List<EquivalentDriverCandidate> candidatesFor(
@@ -1034,7 +1070,7 @@ public final class EquivalentDriverRewire {
             Net sourceNet,
             int maxCandidates
         ) {
-            String key = structuralKey(design, sourceCell);
+            String key = structuralKey(design, sourceCell, logicalNetIndex);
             if (key.isEmpty()) {
                 return List.of();
             }
@@ -1064,6 +1100,13 @@ public final class EquivalentDriverRewire {
 
         public int candidateKeyCount() {
             return candidatesByStructuralKey.size();
+        }
+
+        public Map<String, Object> logicalConnectivityCacheSummary() {
+            if (logicalNetIndex != null) {
+                return logicalNetIndex.logicalConnectivityCacheSummary();
+            }
+            return new LinkedHashMap<>(logicalConnectivityCacheSummary);
         }
     }
 

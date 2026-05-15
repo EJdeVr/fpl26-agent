@@ -1224,6 +1224,7 @@ public final class ClusteredReplicationService {
         EquivalentDriverIndexLazyCache equivalentDriverIndex =
             new EquivalentDriverIndexLazyCache(
                 design,
+                logicalNetIndex,
                 allowedReplicationTypes.contains(EQUIVALENT_DRIVER_REWIRE),
                 diagnostics
             );
@@ -2665,6 +2666,7 @@ public final class ClusteredReplicationService {
             sourceNet,
             Math.max(1, actionParams.maxCandidateObjects)
         );
+        equivalentDriverIndex.recordConnectivitySummary();
         if (alternatives.isEmpty()) {
             return remainingBudget;
         }
@@ -2894,7 +2896,13 @@ public final class ClusteredReplicationService {
             "equivalent_driver_index_build_called",
             "equivalent_driver_index_build_ms",
             "equivalent_driver_index_candidate_key_count",
-            "equivalent_driver_index_skip_reason"
+            "equivalent_driver_index_skip_reason",
+            "logical_connectivity_cache_policy",
+            "logical_connectivity_cache_hits",
+            "logical_connectivity_cache_misses",
+            "equivalent_driver_structural_key_cache_policy",
+            "equivalent_driver_structural_key_cache_hits",
+            "equivalent_driver_structural_key_cache_misses"
         )) {
             if (indexSummary.containsKey(key)) {
                 target.put(key, indexSummary.get(key));
@@ -2907,6 +2915,7 @@ public final class ClusteredReplicationService {
             "lazy_on_first_structurally_eligible_lut_source_v1";
 
         private final Design design;
+        private final LogicalNetIndex logicalNetIndex;
         private final boolean enabled;
         private final PlannerDiagnostics diagnostics;
         private EquivalentDriverIndex index;
@@ -2917,10 +2926,12 @@ public final class ClusteredReplicationService {
 
         private EquivalentDriverIndexLazyCache(
             Design design,
+            LogicalNetIndex logicalNetIndex,
             boolean enabled,
             PlannerDiagnostics diagnostics
         ) {
             this.design = design;
+            this.logicalNetIndex = logicalNetIndex;
             this.enabled = enabled;
             this.diagnostics = diagnostics;
             this.skipReason = enabled
@@ -2928,6 +2939,9 @@ public final class ClusteredReplicationService {
                 : "equivalent_driver_tactic_disabled";
             if (diagnostics != null) {
                 diagnostics.recordEquivalentDriverIndexPolicy(POLICY, enabled, skipReason);
+                diagnostics.recordEquivalentDriverLogicalConnectivity(
+                    logicalNetIndex == null ? Map.of() : logicalNetIndex.logicalConnectivityCacheSummary()
+                );
             }
         }
 
@@ -2940,13 +2954,17 @@ public final class ClusteredReplicationService {
                 return index;
             }
             long startedNanos = System.nanoTime();
-            index = EquivalentDriverRewire.buildEquivalentDriverIndex(design);
+            index = EquivalentDriverRewire.buildEquivalentDriverIndex(design, logicalNetIndex);
             buildNanos = Math.max(0L, System.nanoTime() - startedNanos);
             candidateKeyCount = index == null ? 0 : index.candidateKeyCount();
             buildCalled = true;
             skipReason = "";
             if (diagnostics != null) {
-                diagnostics.recordEquivalentDriverIndexBuild(buildNanos, candidateKeyCount);
+                diagnostics.recordEquivalentDriverIndexBuild(
+                    buildNanos,
+                    candidateKeyCount,
+                    index == null ? Map.of() : index.logicalConnectivityCacheSummary()
+                );
             }
             return index;
         }
@@ -2959,6 +2977,15 @@ public final class ClusteredReplicationService {
             if (diagnostics != null) {
                 diagnostics.recordEquivalentDriverIndexSkip(skipReason);
             }
+        }
+
+        private void recordConnectivitySummary() {
+            if (diagnostics == null || index == null) {
+                return;
+            }
+            diagnostics.recordEquivalentDriverLogicalConnectivity(
+                index.logicalConnectivityCacheSummary()
+            );
         }
     }
 
@@ -7033,6 +7060,7 @@ public final class ClusteredReplicationService {
         private long equivalentDriverIndexBuildNanos = 0L;
         private int equivalentDriverIndexCandidateKeyCount = 0;
         private String equivalentDriverIndexSkipReason = "equivalent_driver_tactic_disabled";
+        private Map<String, Object> equivalentDriverLogicalConnectivitySummary = Map.of();
 
         private void setActionParams(ReplicationActionParams actionParams) {
             timingEstimateParams = shortConeTimingParams(actionParams);
@@ -7263,12 +7291,23 @@ public final class ClusteredReplicationService {
 
         private void recordEquivalentDriverIndexBuild(
             long buildNanos,
-            int candidateKeyCount
+            int candidateKeyCount,
+            Map<String, Object> logicalConnectivitySummary
         ) {
             equivalentDriverIndexBuildCalled = true;
             equivalentDriverIndexBuildNanos += Math.max(0L, buildNanos);
             equivalentDriverIndexCandidateKeyCount = Math.max(0, candidateKeyCount);
             equivalentDriverIndexSkipReason = "";
+            recordEquivalentDriverLogicalConnectivity(logicalConnectivitySummary);
+        }
+
+        private void recordEquivalentDriverLogicalConnectivity(
+            Map<String, Object> logicalConnectivitySummary
+        ) {
+            equivalentDriverLogicalConnectivitySummary =
+                logicalConnectivitySummary == null
+                    ? Map.of()
+                    : new LinkedHashMap<>(logicalConnectivitySummary);
         }
 
         private void recordEquivalentDriverIndexSkip(String skipReason) {
@@ -7301,6 +7340,22 @@ public final class ClusteredReplicationService {
                 "equivalent_driver_index_skip_reason",
                 equivalentDriverIndexBuildCalled ? "" : equivalentDriverIndexSkipReason
             );
+            summary.putAll(equivalentDriverLogicalConnectivitySummary());
+            return summary;
+        }
+
+        private Map<String, Object> equivalentDriverLogicalConnectivitySummary() {
+            Map<String, Object> summary = new LinkedHashMap<>();
+            summary.put("logical_connectivity_cache_policy", "logical_pin_net_cache_planning_pass_v1");
+            summary.put("logical_connectivity_cache_hits", 0);
+            summary.put("logical_connectivity_cache_misses", 0);
+            summary.put(
+                "equivalent_driver_structural_key_cache_policy",
+                "equivalent_driver_lut_structural_key_from_logical_index_v1"
+            );
+            summary.put("equivalent_driver_structural_key_cache_hits", 0);
+            summary.put("equivalent_driver_structural_key_cache_misses", 0);
+            summary.putAll(equivalentDriverLogicalConnectivitySummary);
             return summary;
         }
 
