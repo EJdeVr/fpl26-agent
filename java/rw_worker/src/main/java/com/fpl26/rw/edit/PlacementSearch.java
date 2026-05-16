@@ -2014,9 +2014,6 @@ public final class PlacementSearch {
             return false;
         }
         SiteInst siteInst = design.getSiteInstFromSite(site);
-        if (siteInst == null) {
-            return true;
-        }
         boolean checkedOutputBelPin = false;
         for (String physicalOutputPin : lutPhysicalOutputPinCandidates(sourceCell)) {
             BELPin belPin = targetBelPin(site, bel, physicalOutputPin);
@@ -2024,8 +2021,14 @@ public final class PlacementSearch {
                 continue;
             }
             checkedOutputBelPin = true;
+            if (safeString(belPin.getConnectedSitePinName()).isEmpty()) {
+                return false;
+            }
             if (!siteWireAvailable(siteInst, belPin.getSiteWireName())) {
                 return false;
+            }
+            if (siteInst == null) {
+                continue;
             }
             if (!sitePinAvailable(siteInst, belPin.getConnectedSitePinName())) {
                 return false;
@@ -2101,6 +2104,9 @@ public final class PlacementSearch {
     }
 
     private static boolean siteWireAvailable(SiteInst siteInst, String siteWireName) {
+        if (siteInst == null) {
+            return true;
+        }
         if (siteWireName == null || siteWireName.isEmpty()) {
             return true;
         }
@@ -2113,6 +2119,9 @@ public final class PlacementSearch {
     }
 
     private static boolean sitePinAvailable(SiteInst siteInst, String sitePinName) {
+        if (siteInst == null) {
+            return true;
+        }
         if (sitePinName == null || sitePinName.isEmpty()) {
             return true;
         }

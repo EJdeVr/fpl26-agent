@@ -151,6 +151,12 @@ class ActionPresetConfigTests(unittest.TestCase):
         self.assertFalse(fenced.allow_occupied_site_free_bel)
         self.assertEqual(guided.max_moved_cells, 1)
         self.assertEqual(fenced.max_moved_cells, 1)
+        self.assertEqual(guided.max_impacted_nets, 4)
+        self.assertEqual(guided.max_route_repair_nets, 4)
+        self.assertEqual(fenced.max_impacted_nets, 4)
+        self.assertEqual(fenced.max_route_repair_nets, 4)
+        self.assertEqual(guided.min_detour_ratio, 1.5)
+        self.assertEqual(fenced.min_detour_ratio, 1.25)
         self.assertLessEqual(guided.search_radius_tiles, fenced.search_radius_tiles)
         self.assertLessEqual(guided.max_impacted_nets, fenced.max_impacted_nets)
 

@@ -3493,6 +3493,15 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         ):
             self.assertIn(needle, placement_source)
         self.assertIn("targetBelPin(site, bel, physicalPin) == null", placement_source)
+        self.assertIn(
+            "safeString(belPin.getConnectedSitePinName()).isEmpty()",
+            placement_source,
+        )
+        self.assertIn("if (siteInst == null) {\n            return true;", placement_source)
+        self.assertLess(
+            placement_source.index("safeString(belPin.getConnectedSitePinName()).isEmpty()"),
+            placement_source.index("siteWireAvailable(siteInst, belPin.getSiteWireName())"),
+        )
         self.assertIn("!lutBelSupportsSourcePinMappings(design, sourceCell, target)", index_source)
         self.assertIn("!lutOutputSitePinAvailable(design, sourceCell, target)", index_source)
         self.assertIn("!requireLutOutputSitePinAvailable", placement_source)

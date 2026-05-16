@@ -147,9 +147,9 @@ presets:
       same_clock_region_required: true
       only_use_empty_sites: true
       allow_occupied_site_free_bel: false
-      max_impacted_nets: 8
-      max_route_repair_nets: 8
-      min_detour_ratio: 2.5
+      max_impacted_nets: 4
+      max_route_repair_nets: 4
+      min_detour_ratio: 1.5
       min_predicted_route_span_reduction: 0.05
       max_boundary_route_cost: 6.0
       fence_mode: none
@@ -170,9 +170,9 @@ presets:
       same_clock_region_required: true
       only_use_empty_sites: true
       allow_occupied_site_free_bel: false
-      max_impacted_nets: 16
-      max_route_repair_nets: 16
-      min_detour_ratio: 2.5
+      max_impacted_nets: 4
+      max_route_repair_nets: 4
+      min_detour_ratio: 1.25
       min_predicted_route_span_reduction: 0.05
       max_boundary_route_cost: 10.0
       fence_mode: critical_path_window
