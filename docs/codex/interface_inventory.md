@@ -324,6 +324,12 @@ P3 classifier calibration update:
 - The seam-5 apply primitive unroutes only declared impacted nets, moves one existing cell through RapidWright placement APIs, writes the candidate DCP, returns changed physical objects, repair scope, candidate identity, and schema-shaped audit movement proof. It reloads the source checkpoint if a mutation has started and apply fails.
 - This seam still does not make movement proof a promotion substitute: promotion remains exact logical hash plus Vivado signoff, and controller/recipe execution remains for later seams.
 
+### P7 seam 6 minimal movement recipe
+- `DetourLocalMoveRecipe.execute_direct(...)` and `execute_planned(...)` now provide the Python recipe path for a single P7 movement attempt without marking catalog actions implemented or wiring controller execution. The direct path normalizes params, validates source checkpoint identity, calls `detour_move_plan(...)` when no preplanned movement plan is supplied, and returns structured planner rejections before mutation.
+- The planned path calls `RWWorkerClient.detour_move_apply(...)` with the lifecycle-provided scratch candidate path, opens the returned candidate DCP in Vivado, runs `VivadoSession.run_route_repair(...)` with `repair_mode=targeted_nets_delay`, declared repair nets only, and empty pin scope, saves the candidate checkpoint, finalizes the worker movement proof with post-repair candidate identity and physical-repair stage status, and writes it through `CandidateStore.write_movement_proof(...)` or an equivalent writer.
+- `DetourLocalMoveExecutionResult` is exact-logical-hash only and carries the candidate DCP path, normalized params, movement plan, movement proof, proof artifact path, RW apply response, and Vivado repair evidence. Movement proof remains audit evidence; `RECIPE_CERTIFICATE` is not used for P7 movement.
+- On post-apply failures the direct recipe reloads RapidWright and, when Vivado opened the candidate, Vivado from the source checkpoint before returning a structured failure. Controller lifecycle integration, pre-mutation exact-hash cache ownership, failed movement-scope suppression, no-repeat keys, promotion-gate invocation, and default catalog implementation status remain for seam 7.
+
 ### Planned core dataclasses
 - `ContestClockMetrics`
 - `FeatureSnapshot`
