@@ -226,6 +226,29 @@ class RwWorkerLifecycleIntegrationTests(unittest.TestCase):
                 )
                 + "\n"
             )
+            fractional_plan_params = detour_move_params()
+            fractional_plan_params["max_candidate_cells"] = 12.9
+            process.stdin.write(
+                json.dumps(
+                    {
+                        "schema_version": 1,
+                        "id": "fractional-plan-action-param",
+                        "method": "detour_move_plan",
+                        "params": {
+                            "action_id": "move.detour_guided",
+                            "action_params": fractional_plan_params,
+                            "source_checkpoint_identity": {
+                                "path": "best.dcp",
+                                "byte_count": 12,
+                                "sha256": "a" * 64,
+                            },
+                            "contest_critical_paths": [contest_path()],
+                            "feature_snapshot": detour_feature_snapshot(),
+                        },
+                    }
+                )
+                + "\n"
+            )
             process.stdin.write(
                 json.dumps(
                     {
@@ -310,6 +333,30 @@ class RwWorkerLifecycleIntegrationTests(unittest.TestCase):
                             "feature_snapshot": {
                                 **detour_feature_snapshot(),
                                 "lut_count": 10.5,
+                            },
+                        },
+                    }
+                )
+                + "\n"
+            )
+            process.stdin.write(
+                json.dumps(
+                    {
+                        "schema_version": 1,
+                        "id": "fractional-schema-version-feature-snapshot",
+                        "method": "detour_move_plan",
+                        "params": {
+                            "action_id": "move.detour_guided",
+                            "action_params": detour_move_params(),
+                            "source_checkpoint_identity": {
+                                "path": "best.dcp",
+                                "byte_count": 12,
+                                "sha256": "a" * 64,
+                            },
+                            "contest_critical_paths": [contest_path()],
+                            "feature_snapshot": {
+                                **detour_feature_snapshot(),
+                                "schema_version": 1.5,
                             },
                         },
                     }
@@ -409,6 +456,33 @@ class RwWorkerLifecycleIntegrationTests(unittest.TestCase):
                 )
                 + "\n"
             )
+            fractional_apply_params = detour_move_params()
+            fractional_apply_params["max_candidate_cells"] = 12.9
+            apply_plan = minimal_detour_apply_plan()
+            process.stdin.write(
+                json.dumps(
+                    {
+                        "schema_version": 1,
+                        "id": "fractional-apply-action-param",
+                        "method": "detour_move_apply",
+                        "params": {
+                            "candidate_dcp_path": "candidate.dcp",
+                            "action_id": "move.detour_guided",
+                            "action_params": fractional_apply_params,
+                            "source_checkpoint_identity": {
+                                "path": "best.dcp",
+                                "byte_count": 12,
+                                "sha256": "a" * 64,
+                            },
+                            "plan_digest": apply_plan["plan_digest"],
+                            "movement_plan": apply_plan,
+                            "candidate_id": "0002_move-detour-guided",
+                            "iteration": 1,
+                        },
+                    }
+                )
+                + "\n"
+            )
             process.stdin.write(
                 json.dumps({"schema_version": 1, "id": "shutdown", "method": "shutdown", "params": {}})
                 + "\n"
@@ -418,14 +492,17 @@ class RwWorkerLifecycleIntegrationTests(unittest.TestCase):
             missing_identity = json.loads(process.stdout.readline())
             bad_params_response = json.loads(process.stdout.readline())
             over_cap_response = json.loads(process.stdout.readline())
+            fractional_plan_params_response = json.loads(process.stdout.readline())
             empty_feature_response = json.loads(process.stdout.readline())
             stale_feature_response = json.loads(process.stdout.readline())
             partial_feature_response = json.loads(process.stdout.readline())
             fractional_integer_response = json.loads(process.stdout.readline())
+            fractional_schema_version_response = json.loads(process.stdout.readline())
             malformed_contest_response = json.loads(process.stdout.readline())
             invalid_block_mix_response = json.loads(process.stdout.readline())
             valid_feature_response = json.loads(process.stdout.readline())
             unsafe_apply_response = json.loads(process.stdout.readline())
+            fractional_apply_params_response = json.loads(process.stdout.readline())
             shutdown = json.loads(process.stdout.readline())
 
             self.assertFalse(missing_identity["ok"])
@@ -441,6 +518,12 @@ class RwWorkerLifecycleIntegrationTests(unittest.TestCase):
             self.assertEqual(
                 over_cap_response["result"]["rejection_reason"],
                 "detour_move_hard_cap_exceeded",
+            )
+            self.assertTrue(fractional_plan_params_response["ok"])
+            self.assertEqual(fractional_plan_params_response["result"]["status"], "error")
+            self.assertEqual(
+                fractional_plan_params_response["result"]["rejection_reason"],
+                "unsupported_detour_move_param",
             )
             self.assertTrue(empty_feature_response["ok"])
             self.assertEqual(empty_feature_response["result"]["status"], "error")
@@ -462,6 +545,7 @@ class RwWorkerLifecycleIntegrationTests(unittest.TestCase):
             )
             for response in (
                 fractional_integer_response,
+                fractional_schema_version_response,
                 malformed_contest_response,
                 invalid_block_mix_response,
             ):
@@ -483,6 +567,12 @@ class RwWorkerLifecycleIntegrationTests(unittest.TestCase):
             self.assertEqual(
                 unsafe_apply_response["result"]["rejection_reason"],
                 "detour_move_candidate_path_unsafe",
+            )
+            self.assertTrue(fractional_apply_params_response["ok"])
+            self.assertEqual(fractional_apply_params_response["result"]["status"], "error")
+            self.assertEqual(
+                fractional_apply_params_response["result"]["rejection_reason"],
+                "unsupported_detour_move_param",
             )
             self.assertTrue(shutdown["ok"])
         finally:

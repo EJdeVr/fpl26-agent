@@ -33,6 +33,17 @@ public final class JsonSupport {
         return Integer.parseInt(matcher.group(1));
     }
 
+    public static int requiredStrictIntField(String json, String fieldName) {
+        Pattern pattern = Pattern.compile(
+            "\"" + Pattern.quote(fieldName) + "\"\\s*:\\s*(-?(?:0|[1-9][0-9]*))(?=\\s*(?:[,}\\]]))"
+        );
+        Matcher matcher = pattern.matcher(json);
+        if (!matcher.find()) {
+            throw new IllegalArgumentException("Request integer field is required: " + fieldName);
+        }
+        return Integer.parseInt(matcher.group(1));
+    }
+
     public static boolean requiredBooleanField(String json, String fieldName) {
         Pattern pattern = Pattern.compile("\"" + Pattern.quote(fieldName) + "\"\\s*:\\s*(true|false)");
         Matcher matcher = pattern.matcher(json);

@@ -1829,7 +1829,12 @@ public final class DetourMoveService {
                 }
             }
             Object schemaVersion = snapshot.get("schema_version");
-            if (!(schemaVersion instanceof Number number) || number.intValue() != 1) {
+            if (
+                !(schemaVersion instanceof Number number)
+                    || !Double.isFinite(number.doubleValue())
+                    || Math.rint(number.doubleValue()) != number.doubleValue()
+                    || number.doubleValue() != 1.0
+            ) {
                 throw new FeatureSnapshotException(
                     "detour_move_feature_snapshot_invalid",
                     "schema_version must be 1"
@@ -2345,7 +2350,7 @@ public final class DetourMoveService {
     }
 
     private static int requiredPositiveInt(String json, String fieldName) {
-        int value = JsonSupport.requiredIntField(json, fieldName);
+        int value = JsonSupport.requiredStrictIntField(json, fieldName);
         if (value <= 0) {
             throw new IllegalArgumentException(fieldName + " must be positive");
         }
@@ -2353,7 +2358,7 @@ public final class DetourMoveService {
     }
 
     private static int requiredNonNegativeInt(String json, String fieldName) {
-        int value = JsonSupport.requiredIntField(json, fieldName);
+        int value = JsonSupport.requiredStrictIntField(json, fieldName);
         if (value < 0) {
             throw new IllegalArgumentException(fieldName + " must be non-negative");
         }
