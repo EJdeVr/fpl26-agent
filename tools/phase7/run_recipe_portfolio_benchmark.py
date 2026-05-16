@@ -2200,6 +2200,13 @@ def classify_phase7_safety(
         for candidate in candidate_records
         if candidate.get("action_id") in P7_ACTION_IDS
     ]
+    applied_movement_count = len(
+        [
+            call
+            for call in event_counts.get("rw_detour_move_apply_calls", [])
+            if call.get("status") == "ok"
+        ]
+    )
     for candidate in candidate_records:
         action_id = candidate.get("action_id")
         if action_id not in P7_ACTION_IDS:
@@ -2228,8 +2235,8 @@ def classify_phase7_safety(
         failures.append("missing_candidate_artifact")
     if len(artifacts["movement_proof_artifact_paths"]) < len(movement_proof_records):
         failures.append("missing_movement_proof_artifact")
-    if len(movement_proof_records) < len(movement_candidate_records):
-        failures.append("missing_movement_proof_for_candidate")
+    if len(movement_proof_records) < applied_movement_count:
+        failures.append("missing_movement_proof_for_applied_movement")
     rejected_candidate_count = len(
         [
             candidate
