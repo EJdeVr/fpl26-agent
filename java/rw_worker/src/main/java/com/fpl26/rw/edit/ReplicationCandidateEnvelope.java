@@ -984,6 +984,35 @@ public final class ReplicationCandidateEnvelope {
             )
         );
         evidence.put(
+            "equivalent_driver_current_wiring_candidate_pre_sandbox_rank",
+            tacticScoreComponents.getOrDefault(
+                "equivalent_driver_current_wiring_candidate_pre_sandbox_rank",
+                0
+            )
+        );
+        evidence.put(
+            "equivalent_driver_current_wiring_candidate_pre_sandbox_ranked_count",
+            tacticScoreComponents.getOrDefault(
+                "equivalent_driver_current_wiring_candidate_pre_sandbox_ranked_count",
+                0
+            )
+        );
+        evidence.put(
+            "equivalent_driver_pre_sandbox_candidate_rank",
+            tacticScoreComponents.getOrDefault("equivalent_driver_pre_sandbox_candidate_rank", 0)
+        );
+        evidence.put(
+            "equivalent_driver_pre_sandbox_ranked_candidate_count",
+            tacticScoreComponents.getOrDefault("equivalent_driver_pre_sandbox_ranked_candidate_count", 0)
+        );
+        evidence.put(
+            "equivalent_driver_pre_sandbox_ranked_candidate_trace",
+            tacticScoreComponents.getOrDefault(
+                "equivalent_driver_pre_sandbox_ranked_candidate_trace",
+                List.of()
+            )
+        );
+        evidence.put(
             "equivalent_driver_affected_net_source_count",
             tacticScoreComponents.getOrDefault("equivalent_driver_affected_net_source_count", 0)
         );

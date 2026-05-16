@@ -144,6 +144,7 @@ public final class ClusteredReplicationService {
         "equivalent_driver_post_rewire_sandbox_confidence_incomplete";
     private static final String ECOTOOLS_TOPOLOGY_PRECONDITION_FAILED =
         "ecotools_topology_precondition_failed";
+    private static final int EQUIVALENT_DRIVER_PRE_SANDBOX_RANK_TRACE_LIMIT = 16;
 
     private final DcpStore store;
     private final TimingEstimateService timingEstimateService;
@@ -2838,6 +2839,7 @@ public final class ClusteredReplicationService {
             criticalPathTouchIndex
         ));
         planCandidates.sort(EquivalentDriverPlanCandidate::compareRanked);
+        annotateEquivalentDriverPreSandboxRanks(planCandidates);
         EquivalentDriverPlanCandidate bestCandidate = planCandidates.get(0);
         if (bestCandidate.currentWiringBaseline) {
             Map<String, Object> baselineEvidence = new LinkedHashMap<>(bestCandidate.preSandboxEvidence);
@@ -3526,6 +3528,13 @@ public final class ClusteredReplicationService {
             {"current_wiring_candidate_present", "equivalent_driver_current_wiring_candidate_present"},
             {"current_wiring_candidate_won", "equivalent_driver_current_wiring_candidate_won"},
             {"current_wiring_candidate_decision", "equivalent_driver_current_wiring_candidate_decision"},
+            {"current_wiring_candidate_pre_sandbox_rank", "equivalent_driver_current_wiring_candidate_pre_sandbox_rank"},
+            {"current_wiring_candidate_pre_sandbox_ranked_count", "equivalent_driver_current_wiring_candidate_pre_sandbox_ranked_count"},
+            {"current_wiring_candidate_pre_sandbox_rank_trace_limit", "equivalent_driver_current_wiring_candidate_pre_sandbox_rank_trace_limit"},
+            {"pre_sandbox_candidate_rank", "equivalent_driver_pre_sandbox_candidate_rank"},
+            {"pre_sandbox_ranked_candidate_count", "equivalent_driver_pre_sandbox_ranked_candidate_count"},
+            {"pre_sandbox_rank_trace_policy", "equivalent_driver_pre_sandbox_rank_trace_policy"},
+            {"pre_sandbox_ranked_candidate_trace", "equivalent_driver_pre_sandbox_ranked_candidate_trace"},
             {"pre_sandbox_confidence_bucket", "equivalent_driver_pre_sandbox_confidence"},
             {"pre_sandbox_rank_score", "equivalent_driver_pre_sandbox_rank_score"},
             {"pre_sandbox_rank_score_components", "equivalent_driver_pre_sandbox_rank_score_components"}
@@ -3601,7 +3610,7 @@ public final class ClusteredReplicationService {
         components.put("rw_timing_pruned", false);
         components.put(
             "equivalent_driver_ranker_policy",
-            "bounded_scored_equivalent_driver_v1+two_net_repartition_destination_burden_v1"
+            "bounded_scored_equivalent_driver_v1+two_net_repartition_destination_burden_v1+current_wiring_rank_trace_v1"
         );
         if (preSandboxEvidence != null && !preSandboxEvidence.isEmpty()) {
             components.put("equivalent_driver_pre_sandbox_evidence", new LinkedHashMap<>(preSandboxEvidence));
@@ -4814,6 +4823,113 @@ public final class ClusteredReplicationService {
             return 0.0;
         }
         return Math.round(value * 1000000.0) / 1000000.0;
+    }
+
+    private static void annotateEquivalentDriverPreSandboxRanks(
+        List<EquivalentDriverPlanCandidate> rankedCandidates
+    ) {
+        if (rankedCandidates == null || rankedCandidates.isEmpty()) {
+            return;
+        }
+        int baselineRank = 0;
+        for (int index = 0; index < rankedCandidates.size(); index++) {
+            EquivalentDriverPlanCandidate candidate = rankedCandidates.get(index);
+            if (candidate.currentWiringBaseline) {
+                baselineRank = index + 1;
+                break;
+            }
+        }
+        List<Map<String, Object>> trace = equivalentDriverPreSandboxRankedTrace(
+            rankedCandidates,
+            EQUIVALENT_DRIVER_PRE_SANDBOX_RANK_TRACE_LIMIT
+        );
+        for (int index = 0; index < rankedCandidates.size(); index++) {
+            EquivalentDriverPlanCandidate candidate = rankedCandidates.get(index);
+            if (candidate.preSandboxEvidence == null) {
+                continue;
+            }
+            candidate.preSandboxEvidence.put("pre_sandbox_candidate_rank", index + 1);
+            candidate.preSandboxEvidence.put("pre_sandbox_ranked_candidate_count", rankedCandidates.size());
+            candidate.preSandboxEvidence.put("pre_sandbox_rank_trace_policy", "current_wiring_inclusive_rank_trace_v1");
+            candidate.preSandboxEvidence.put("pre_sandbox_ranked_candidate_trace", trace);
+            candidate.preSandboxEvidence.put("current_wiring_candidate_pre_sandbox_rank", baselineRank);
+            candidate.preSandboxEvidence.put(
+                "current_wiring_candidate_pre_sandbox_ranked_count",
+                rankedCandidates.size()
+            );
+            candidate.preSandboxEvidence.put(
+                "current_wiring_candidate_pre_sandbox_rank_trace_limit",
+                EQUIVALENT_DRIVER_PRE_SANDBOX_RANK_TRACE_LIMIT
+            );
+        }
+    }
+
+    private static List<Map<String, Object>> equivalentDriverPreSandboxRankedTrace(
+        List<EquivalentDriverPlanCandidate> rankedCandidates,
+        int maxItems
+    ) {
+        List<Map<String, Object>> trace = new ArrayList<>();
+        if (rankedCandidates == null || maxItems <= 0) {
+            return trace;
+        }
+        for (int index = 0; index < rankedCandidates.size(); index++) {
+            if (trace.size() >= maxItems) {
+                break;
+            }
+            trace.add(equivalentDriverPreSandboxRankTraceEntry(rankedCandidates.get(index), index + 1));
+        }
+        return trace;
+    }
+
+    private static Map<String, Object> equivalentDriverPreSandboxRankTraceEntry(
+        EquivalentDriverPlanCandidate candidate,
+        int rank
+    ) {
+        Map<String, Object> evidence = candidate == null || candidate.preSandboxEvidence == null
+            ? Map.of()
+            : candidate.preSandboxEvidence;
+        Map<String, Object> entry = new LinkedHashMap<>();
+        entry.put("rank", rank);
+        entry.put(
+            "candidate_kind",
+            candidate != null && candidate.currentWiringBaseline ? "current_wiring_baseline" : "mutation"
+        );
+        entry.put(
+            "candidate_beats_current_wiring_baseline",
+            candidate != null && !candidate.currentWiringBaseline && candidate.beatsCurrentWiringBaseline()
+        );
+        entry.put("source_net", evidence.getOrDefault("source_net", ""));
+        entry.put("selected_net", evidence.getOrDefault("selected_net", ""));
+        entry.put("alternative_net", evidence.getOrDefault("alternative_net", ""));
+        entry.put("moved_sink_count", evidence.getOrDefault("moved_sink_count", 0));
+        entry.put("retained_sink_count", evidence.getOrDefault("retained_sink_count", 0));
+        entry.put("expected_worst_moved_sink_delta", evidence.getOrDefault("expected_worst_moved_sink_delta", null));
+        entry.put("expected_average_moved_sink_delta", evidence.getOrDefault("expected_average_moved_sink_delta", null));
+        entry.put("pre_sandbox_confidence_bucket", evidence.getOrDefault("pre_sandbox_confidence_bucket", ""));
+        entry.put("pre_sandbox_confidence_rank", evidence.getOrDefault("pre_sandbox_confidence_rank", 0));
+        entry.put("pre_sandbox_rank_score", evidence.getOrDefault("pre_sandbox_rank_score", 0.0));
+        entry.put(
+            "selected_net_existing_sink_count",
+            evidence.getOrDefault("selected_net_existing_sink_count", 0)
+        );
+        entry.put(
+            "selected_net_post_move_sink_count",
+            evidence.getOrDefault("selected_net_post_move_sink_count", 0)
+        );
+        entry.put("selected_net_pip_count", evidence.getOrDefault("selected_net_pip_count", 0));
+        entry.put(
+            "selected_net_critical_path_touch_count",
+            evidence.getOrDefault("selected_net_critical_path_touch_count", 0)
+        );
+        entry.put(
+            "selected_net_route_footprint_growth",
+            evidence.getOrDefault("selected_net_route_footprint_growth", null)
+        );
+        entry.put(
+            "moved_sink_outside_selected_net_footprint_count",
+            evidence.getOrDefault("moved_sink_outside_selected_net_footprint_count", 0)
+        );
+        return entry;
     }
 
     private static final class EquivalentDriverPlanCandidate {
