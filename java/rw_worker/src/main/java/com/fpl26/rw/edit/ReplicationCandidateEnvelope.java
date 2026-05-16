@@ -15,6 +15,10 @@ public final class ReplicationCandidateEnvelope {
         "equivalent_driver_post_rewire_sandbox_regression";
     private static final String EQUIVALENT_DRIVER_SANDBOX_CONFIDENCE_INCOMPLETE =
         "equivalent_driver_post_rewire_sandbox_confidence_incomplete";
+    private static final String EQUIVALENT_DRIVER_CURRENT_WIRING_TIMING_BASELINE_WINS =
+        "equivalent_driver_current_wiring_timing_baseline_wins";
+    private static final String EQUIVALENT_DRIVER_CURRENT_WIRING_TIMING_CONFIDENCE_INCOMPLETE =
+        "equivalent_driver_current_wiring_timing_baseline_confidence_incomplete";
     private static final String CROSS_TACTIC_INSUFFICIENT_RANK_SCORE =
         "cross_tactic_insufficient_rank_score";
     private static final double DEFAULT_INCOMPLETE_TIMING_FALLBACK_PENALTY = 0.15;
@@ -984,6 +988,63 @@ public final class ReplicationCandidateEnvelope {
             )
         );
         evidence.put(
+            "equivalent_driver_current_wiring_timing_baseline_present",
+            tacticScoreComponents.getOrDefault(
+                "equivalent_driver_current_wiring_timing_baseline_present",
+                false
+            )
+        );
+        evidence.put(
+            "equivalent_driver_current_wiring_timing_baseline_score",
+            tacticScoreComponents.getOrDefault("equivalent_driver_current_wiring_timing_baseline_score", 0.0)
+        );
+        evidence.put(
+            "equivalent_driver_current_wiring_timing_baseline_policy",
+            tacticScoreComponents.getOrDefault("equivalent_driver_current_wiring_timing_baseline_policy", "")
+        );
+        evidence.put(
+            "equivalent_driver_current_wiring_timing_baseline_comparison_status",
+            tacticScoreComponents.getOrDefault(
+                "equivalent_driver_current_wiring_timing_baseline_comparison_status",
+                ""
+            )
+        );
+        evidence.put(
+            "equivalent_driver_current_wiring_timing_baseline_candidate_beats",
+            tacticScoreComponents.getOrDefault(
+                "equivalent_driver_current_wiring_timing_baseline_candidate_beats",
+                false
+            )
+        );
+        evidence.put(
+            "equivalent_driver_current_wiring_timing_baseline_candidate_ordering_score",
+            tacticScoreComponents.getOrDefault(
+                "equivalent_driver_current_wiring_timing_baseline_candidate_ordering_score",
+                null
+            )
+        );
+        evidence.put(
+            "equivalent_driver_current_wiring_timing_baseline_candidate_effective_benefit_ps",
+            tacticScoreComponents.getOrDefault(
+                "equivalent_driver_current_wiring_timing_baseline_candidate_effective_benefit_ps",
+                null
+            )
+        );
+        evidence.put(
+            "equivalent_driver_current_wiring_timing_baseline_pruned",
+            tacticScoreComponents.getOrDefault(
+                "equivalent_driver_current_wiring_timing_baseline_pruned",
+                false
+            )
+        );
+        evidence.put(
+            "equivalent_driver_current_wiring_timing_baseline_prune_reason",
+            tacticScoreComponents.getOrDefault(
+                "equivalent_driver_current_wiring_timing_baseline_prune_reason",
+                ""
+            )
+        );
+        evidence.put(
             "equivalent_driver_current_wiring_candidate_pre_sandbox_rank",
             tacticScoreComponents.getOrDefault(
                 "equivalent_driver_current_wiring_candidate_pre_sandbox_rank",
@@ -1162,6 +1223,8 @@ public final class ReplicationCandidateEnvelope {
         PrunedCandidateRecorder prunedCandidateRecorder
     ) {
         TimingAllocationSummary timingAllocation = allocateGlobalTimingEstimates(envelopes);
+        EquivalentDriverCurrentWiringBaselineResult currentWiringBaselineResult =
+            applyEquivalentDriverCurrentWiringTimingBaseline(envelopes, prunedCandidateRecorder);
         markInsufficientRankCandidates(envelopes);
         List<ReplicationCandidateEnvelope> ranked = ranked(envelopes);
         EquivalentDriverSandboxPruneResult pruneResult =
@@ -1179,6 +1242,14 @@ public final class ReplicationCandidateEnvelope {
         crossTacticCounters.put(
             "equivalent_driver_sandbox_pruned_equivalent_driver_count",
             pruneResult.prunedEquivalentDriverCount
+        );
+        crossTacticCounters.put(
+            "equivalent_driver_current_wiring_timing_baseline_pruned_count",
+            currentWiringBaselineResult.prunedCount
+        );
+        crossTacticCounters.put(
+            "equivalent_driver_current_wiring_timing_baseline_confidence_incomplete_count",
+            currentWiringBaselineResult.incompleteConfidenceCount
         );
         int rank = 0;
         for (ReplicationCandidateEnvelope envelope : ranked) {
@@ -1313,6 +1384,47 @@ public final class ReplicationCandidateEnvelope {
         return new EquivalentDriverSandboxPruneResult(ranked, false, 0);
     }
 
+    private static EquivalentDriverCurrentWiringBaselineResult applyEquivalentDriverCurrentWiringTimingBaseline(
+        Collection<ReplicationCandidateEnvelope> envelopes,
+        PrunedCandidateRecorder prunedCandidateRecorder
+    ) {
+        int prunedCount = 0;
+        int incompleteConfidenceCount = 0;
+        if (envelopes == null) {
+            return new EquivalentDriverCurrentWiringBaselineResult(0, 0);
+        }
+        for (ReplicationCandidateEnvelope envelope : envelopes) {
+            if (envelope == null || !EQUIVALENT_DRIVER_REWIRE.equals(envelope.replicationType)) {
+                continue;
+            }
+            envelope.annotateEquivalentDriverCurrentWiringTimingBaseline();
+            if (!envelope.isSelectable()) {
+                continue;
+            }
+            EquivalentDriverBaselineComparison comparison =
+                envelope.equivalentDriverCurrentWiringTimingBaselineComparison();
+            envelope.recordEquivalentDriverCurrentWiringTimingBaselineComparison(comparison);
+            if (!comparison.shouldPrune) {
+                continue;
+            }
+            if (comparison.confidenceIncomplete) {
+                incompleteConfidenceCount++;
+            }
+            envelope.markEquivalentDriverCurrentWiringTimingBaselinePruned(
+                comparison.pruneReason,
+                comparison.message
+            );
+            prunedCount++;
+            if (prunedCandidateRecorder != null) {
+                prunedCandidateRecorder.record(envelope, comparison.pruneReason);
+            }
+        }
+        return new EquivalentDriverCurrentWiringBaselineResult(
+            prunedCount,
+            incompleteConfidenceCount
+        );
+    }
+
     private static void markInsufficientRankCandidates(
         Collection<ReplicationCandidateEnvelope> envelopes
     ) {
@@ -1443,6 +1555,132 @@ public final class ReplicationCandidateEnvelope {
             "equivalent_driver_sandbox_leader_evidence",
             equivalentDriverSandboxLeaderEvidence(leader)
         );
+        refreshFromComponents();
+    }
+
+    private void annotateEquivalentDriverCurrentWiringTimingBaseline() {
+        tacticScoreComponents.put("equivalent_driver_current_wiring_timing_baseline_present", true);
+        tacticScoreComponents.put("equivalent_driver_current_wiring_timing_baseline_score", 0.0);
+        tacticScoreComponents.put(
+            "equivalent_driver_current_wiring_timing_baseline_policy",
+            "no_op_abstain_compared_after_conservative_ed_timing_v1"
+        );
+        tacticScoreComponents.put(
+            "equivalent_driver_current_wiring_timing_baseline_score_units",
+            CROSS_TACTIC_RANK_SCORE_UNITS
+        );
+        tacticScoreComponents.put(
+            "equivalent_driver_current_wiring_timing_baseline_not_signoff_truth",
+            true
+        );
+    }
+
+    private EquivalentDriverBaselineComparison equivalentDriverCurrentWiringTimingBaselineComparison() {
+        boolean sandboxEnabled = booleanComponent(
+            tacticScoreComponents,
+            "equivalent_driver_post_rewire_sandbox_enabled",
+            false
+        );
+        boolean timingComplete = TimingEstimateModels.MODEL_STATUS_COMPLETE.equals(rwTimingModelStatus);
+        Double orderingScore = rwTimingCandidateOrderingScore == -Double.MAX_VALUE
+            ? null
+            : rwTimingCandidateOrderingScore;
+        Double effectiveBenefitPs = rwTimingEffectiveBenefitPs;
+        boolean hasPositiveTimingEvidence = timingComplete
+            && orderingScore != null
+            && orderingScore > 0.0
+            && effectiveBenefitPs != null
+            && effectiveBenefitPs > 0.0;
+        if (hasPositiveTimingEvidence) {
+            return new EquivalentDriverBaselineComparison(
+                false,
+                false,
+                true,
+                "candidate_beats_current_wiring_timing_baseline",
+                "",
+                "equivalent-driver mutation has positive conservative TimingModel evidence versus the current-wiring no-op baseline"
+            );
+        }
+        if (timingComplete) {
+            return new EquivalentDriverBaselineComparison(
+                true,
+                false,
+                false,
+                "current_wiring_timing_baseline_wins",
+                EQUIVALENT_DRIVER_CURRENT_WIRING_TIMING_BASELINE_WINS,
+                "equivalent-driver mutation did not beat the current-wiring no-op baseline under conservative TimingModel ordering"
+            );
+        }
+        if (sandboxEnabled) {
+            return new EquivalentDriverBaselineComparison(
+                false,
+                true,
+                false,
+                "deferred_to_equivalent_driver_sandbox_confidence",
+                "",
+                "conservative TimingModel evidence is incomplete; sandbox-enabled equivalent-driver policy may still require the one allowed sandbox for the rank leader"
+            );
+        }
+        return new EquivalentDriverBaselineComparison(
+            true,
+            true,
+            false,
+            "current_wiring_timing_baseline_confidence_incomplete",
+            EQUIVALENT_DRIVER_CURRENT_WIRING_TIMING_CONFIDENCE_INCOMPLETE,
+            "equivalent-driver sandbox is disabled and conservative TimingModel evidence is incomplete, so the mutation cannot prove it beats current wiring"
+        );
+    }
+
+    private void recordEquivalentDriverCurrentWiringTimingBaselineComparison(
+        EquivalentDriverBaselineComparison comparison
+    ) {
+        if (comparison == null) {
+            return;
+        }
+        tacticScoreComponents.put(
+            "equivalent_driver_current_wiring_timing_baseline_comparison_status",
+            comparison.status
+        );
+        tacticScoreComponents.put(
+            "equivalent_driver_current_wiring_timing_baseline_candidate_beats",
+            comparison.candidateBeatsBaseline
+        );
+        tacticScoreComponents.put(
+            "equivalent_driver_current_wiring_timing_baseline_confidence_incomplete",
+            comparison.confidenceIncomplete
+        );
+        tacticScoreComponents.put(
+            "equivalent_driver_current_wiring_timing_baseline_candidate_ordering_score",
+            rwTimingCandidateOrderingScore == -Double.MAX_VALUE ? null : rwTimingCandidateOrderingScore
+        );
+        tacticScoreComponents.put(
+            "equivalent_driver_current_wiring_timing_baseline_candidate_effective_benefit_ps",
+            rwTimingEffectiveBenefitPs
+        );
+        tacticScoreComponents.put(
+            "equivalent_driver_current_wiring_timing_baseline_message",
+            comparison.message
+        );
+    }
+
+    private void markEquivalentDriverCurrentWiringTimingBaselinePruned(
+        String pruneReason,
+        String pruneMessage
+    ) {
+        String reason = pruneReason == null || pruneReason.isEmpty()
+            ? EQUIVALENT_DRIVER_CURRENT_WIRING_TIMING_BASELINE_WINS
+            : pruneReason;
+        String message = pruneMessage == null || pruneMessage.isEmpty()
+            ? "equivalent-driver mutation did not beat current wiring under conservative timing evidence"
+            : pruneMessage;
+        this.timingPruned = true;
+        tacticScoreComponents.put("rw_timing_pruned", true);
+        tacticScoreComponents.put("rw_timing_pruning_reason", reason);
+        tacticScoreComponents.put("rw_timing_pruning_message", message);
+        tacticScoreComponents.put("equivalent_driver_current_wiring_timing_baseline_pruned", true);
+        tacticScoreComponents.put("equivalent_driver_current_wiring_timing_baseline_prune_reason", reason);
+        tacticScoreComponents.put("equivalent_driver_pruned_after_current_wiring_timing_baseline", true);
+        tacticScoreComponents.put("equivalent_driver_prune_reason", reason);
         refreshFromComponents();
     }
 
@@ -1696,7 +1934,9 @@ public final class ReplicationCandidateEnvelope {
                 "candidate_survival_policy",
                 "hard_cap_policy",
                 "rank_prune_reason_counts",
-                "timing_candidate_selection_trace"
+                "timing_candidate_selection_trace",
+                "equivalent_driver_current_wiring_timing_baseline_pruned_count",
+                "equivalent_driver_current_wiring_timing_baseline_confidence_incomplete_count"
             )) {
                 if (counters.containsKey(key)) {
                     tacticScoreComponents.put(key, counters.get(key));
@@ -3057,6 +3297,44 @@ public final class ReplicationCandidateEnvelope {
             this.rankedAfterPrune = rankedAfterPrune == null ? List.of() : rankedAfterPrune;
             this.prunedAllEquivalentDrivers = prunedAllEquivalentDrivers;
             this.prunedEquivalentDriverCount = Math.max(0, prunedEquivalentDriverCount);
+        }
+    }
+
+    private static final class EquivalentDriverCurrentWiringBaselineResult {
+        private final int prunedCount;
+        private final int incompleteConfidenceCount;
+
+        private EquivalentDriverCurrentWiringBaselineResult(
+            int prunedCount,
+            int incompleteConfidenceCount
+        ) {
+            this.prunedCount = Math.max(0, prunedCount);
+            this.incompleteConfidenceCount = Math.max(0, incompleteConfidenceCount);
+        }
+    }
+
+    private static final class EquivalentDriverBaselineComparison {
+        private final boolean shouldPrune;
+        private final boolean confidenceIncomplete;
+        private final boolean candidateBeatsBaseline;
+        private final String status;
+        private final String pruneReason;
+        private final String message;
+
+        private EquivalentDriverBaselineComparison(
+            boolean shouldPrune,
+            boolean confidenceIncomplete,
+            boolean candidateBeatsBaseline,
+            String status,
+            String pruneReason,
+            String message
+        ) {
+            this.shouldPrune = shouldPrune;
+            this.confidenceIncomplete = confidenceIncomplete;
+            this.candidateBeatsBaseline = candidateBeatsBaseline;
+            this.status = stringOrEmpty(status);
+            this.pruneReason = stringOrEmpty(pruneReason);
+            this.message = stringOrEmpty(message);
         }
     }
 

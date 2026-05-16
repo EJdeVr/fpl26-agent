@@ -142,6 +142,10 @@ public final class ClusteredReplicationService {
         "equivalent_driver_post_rewire_sandbox_regression";
     private static final String EQUIVALENT_DRIVER_SANDBOX_CONFIDENCE_INCOMPLETE =
         "equivalent_driver_post_rewire_sandbox_confidence_incomplete";
+    private static final String EQUIVALENT_DRIVER_CURRENT_WIRING_TIMING_BASELINE_WINS =
+        "equivalent_driver_current_wiring_timing_baseline_wins";
+    private static final String EQUIVALENT_DRIVER_CURRENT_WIRING_TIMING_CONFIDENCE_INCOMPLETE =
+        "equivalent_driver_current_wiring_timing_baseline_confidence_incomplete";
     private static final String ECOTOOLS_TOPOLOGY_PRECONDITION_FAILED =
         "ecotools_topology_precondition_failed";
     private static final int EQUIVALENT_DRIVER_PRE_SANDBOX_RANK_TRACE_LIMIT = 16;
@@ -2603,6 +2607,12 @@ public final class ClusteredReplicationService {
     }
 
     private static String equivalentDriverSandboxPruneMessage(String reason) {
+        if (EQUIVALENT_DRIVER_CURRENT_WIRING_TIMING_BASELINE_WINS.equals(reason)) {
+            return "equivalent-driver mutation did not beat the current-wiring no-op baseline under conservative TimingModel ordering";
+        }
+        if (EQUIVALENT_DRIVER_CURRENT_WIRING_TIMING_CONFIDENCE_INCOMPLETE.equals(reason)) {
+            return "equivalent-driver sandbox is disabled and conservative TimingModel evidence is incomplete, so the mutation cannot prove it beats current wiring";
+        }
         if (EQUIVALENT_DRIVER_SANDBOX_REGRESSION.equals(reason)) {
             return "top equivalent-driver post-rewire sandbox timing showed no effective improvement; pruning equivalent-driver tactic for this planning pass";
         }
@@ -9476,6 +9486,18 @@ public final class ClusteredReplicationService {
             ) > 0) {
                 return EQUIVALENT_DRIVER_SANDBOX_CONFIDENCE_INCOMPLETE;
             }
+            if (rejectedCounts.getOrDefault(
+                EQUIVALENT_DRIVER_CURRENT_WIRING_TIMING_BASELINE_WINS,
+                0
+            ) > 0) {
+                return EQUIVALENT_DRIVER_CURRENT_WIRING_TIMING_BASELINE_WINS;
+            }
+            if (rejectedCounts.getOrDefault(
+                EQUIVALENT_DRIVER_CURRENT_WIRING_TIMING_CONFIDENCE_INCOMPLETE,
+                0
+            ) > 0) {
+                return EQUIVALENT_DRIVER_CURRENT_WIRING_TIMING_CONFIDENCE_INCOMPLETE;
+            }
             for (String shortConeReason : List.of(
                 "short_cone_source_control_like",
                 "short_cone_boundary_unresolved",
@@ -9541,7 +9563,9 @@ public final class ClusteredReplicationService {
                 "rw_timing_estimate_no_marginal_replica_benefit",
                 "cross_tactic_insufficient_rank_score",
                 EQUIVALENT_DRIVER_SANDBOX_REGRESSION,
-                EQUIVALENT_DRIVER_SANDBOX_CONFIDENCE_INCOMPLETE
+                EQUIVALENT_DRIVER_SANDBOX_CONFIDENCE_INCOMPLETE,
+                EQUIVALENT_DRIVER_CURRENT_WIRING_TIMING_BASELINE_WINS,
+                EQUIVALENT_DRIVER_CURRENT_WIRING_TIMING_CONFIDENCE_INCOMPLETE
             )) {
                 int count = rejectedCounts.getOrDefault(reason, 0);
                 if (count > dominantCount) {
