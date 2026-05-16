@@ -2228,7 +2228,7 @@ def classify_phase7_safety(
         if candidate.get("outcome") == CandidateOutcome.REJECTED.value:
             if not candidate.get("rejection_reason"):
                 failures.append(f"rejected_without_reason:{candidate.get('candidate_id')}")
-    if result.promoted_count == 0 and candidate_records:
+    if result.promoted_count == 0:
         if input_before_sha256 != final_official_sha256:
             failures.append("official_hash_changed_without_promotion")
     if len(artifacts["candidate_artifact_paths"]) < len(candidate_records):

@@ -62,6 +62,17 @@ public final class JsonSupport {
         return Long.parseLong(matcher.group(1));
     }
 
+    public static long requiredStrictLongField(String json, String fieldName) {
+        Pattern pattern = Pattern.compile(
+            "\"" + Pattern.quote(fieldName) + "\"\\s*:\\s*(-?(?:0|[1-9][0-9]*))(?=\\s*(?:[,}\\]]))"
+        );
+        Matcher matcher = pattern.matcher(json);
+        if (!matcher.find()) {
+            throw new IllegalArgumentException("Request integer field is required: " + fieldName);
+        }
+        return Long.parseLong(matcher.group(1));
+    }
+
     public static String requiredObjectField(String json, String fieldName) {
         int nameIndex = json.indexOf("\"" + fieldName + "\"");
         if (nameIndex < 0) {

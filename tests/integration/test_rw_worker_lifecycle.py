@@ -253,6 +253,27 @@ class RwWorkerLifecycleIntegrationTests(unittest.TestCase):
                 json.dumps(
                     {
                         "schema_version": 1,
+                        "id": "fractional-plan-source-byte-count",
+                        "method": "detour_move_plan",
+                        "params": {
+                            "action_id": "move.detour_guided",
+                            "action_params": detour_move_params(),
+                            "source_checkpoint_identity": {
+                                "path": "best.dcp",
+                                "byte_count": 12.9,
+                                "sha256": "a" * 64,
+                            },
+                            "contest_critical_paths": [contest_path()],
+                            "feature_snapshot": detour_feature_snapshot(),
+                        },
+                    }
+                )
+                + "\n"
+            )
+            process.stdin.write(
+                json.dumps(
+                    {
+                        "schema_version": 1,
                         "id": "empty-feature-snapshot",
                         "method": "detour_move_plan",
                         "params": {
@@ -484,6 +505,57 @@ class RwWorkerLifecycleIntegrationTests(unittest.TestCase):
                 + "\n"
             )
             process.stdin.write(
+                json.dumps(
+                    {
+                        "schema_version": 1,
+                        "id": "fractional-apply-source-byte-count",
+                        "method": "detour_move_apply",
+                        "params": {
+                            "candidate_dcp_path": "candidate.dcp",
+                            "action_id": "move.detour_guided",
+                            "action_params": detour_move_params(),
+                            "source_checkpoint_identity": {
+                                "path": "best.dcp",
+                                "byte_count": 12.9,
+                                "sha256": "a" * 64,
+                            },
+                            "plan_digest": apply_plan["plan_digest"],
+                            "movement_plan": apply_plan,
+                            "candidate_id": "0003_move-detour-guided",
+                            "iteration": 1,
+                        },
+                    }
+                )
+                + "\n"
+            )
+            embedded_fractional_identity_plan = minimal_detour_apply_plan_with_source_identity(
+                byte_count=12.9
+            )
+            process.stdin.write(
+                json.dumps(
+                    {
+                        "schema_version": 1,
+                        "id": "fractional-embedded-plan-source-byte-count",
+                        "method": "detour_move_apply",
+                        "params": {
+                            "candidate_dcp_path": "candidate.dcp",
+                            "action_id": "move.detour_guided",
+                            "action_params": detour_move_params(),
+                            "source_checkpoint_identity": {
+                                "path": "best.dcp",
+                                "byte_count": 12,
+                                "sha256": "a" * 64,
+                            },
+                            "plan_digest": embedded_fractional_identity_plan["plan_digest"],
+                            "movement_plan": embedded_fractional_identity_plan,
+                            "candidate_id": "0004_move-detour-guided",
+                            "iteration": 1,
+                        },
+                    }
+                )
+                + "\n"
+            )
+            process.stdin.write(
                 json.dumps({"schema_version": 1, "id": "shutdown", "method": "shutdown", "params": {}})
                 + "\n"
             )
@@ -493,6 +565,7 @@ class RwWorkerLifecycleIntegrationTests(unittest.TestCase):
             bad_params_response = json.loads(process.stdout.readline())
             over_cap_response = json.loads(process.stdout.readline())
             fractional_plan_params_response = json.loads(process.stdout.readline())
+            fractional_plan_source_byte_count_response = json.loads(process.stdout.readline())
             empty_feature_response = json.loads(process.stdout.readline())
             stale_feature_response = json.loads(process.stdout.readline())
             partial_feature_response = json.loads(process.stdout.readline())
@@ -503,6 +576,8 @@ class RwWorkerLifecycleIntegrationTests(unittest.TestCase):
             valid_feature_response = json.loads(process.stdout.readline())
             unsafe_apply_response = json.loads(process.stdout.readline())
             fractional_apply_params_response = json.loads(process.stdout.readline())
+            fractional_apply_source_byte_count_response = json.loads(process.stdout.readline())
+            fractional_embedded_source_byte_count_response = json.loads(process.stdout.readline())
             shutdown = json.loads(process.stdout.readline())
 
             self.assertFalse(missing_identity["ok"])
@@ -524,6 +599,19 @@ class RwWorkerLifecycleIntegrationTests(unittest.TestCase):
             self.assertEqual(
                 fractional_plan_params_response["result"]["rejection_reason"],
                 "unsupported_detour_move_param",
+            )
+            self.assertTrue(fractional_plan_source_byte_count_response["ok"])
+            self.assertEqual(
+                fractional_plan_source_byte_count_response["result"]["status"],
+                "error",
+            )
+            self.assertEqual(
+                fractional_plan_source_byte_count_response["result"]["rejection_reason"],
+                "rapidwright_checkpoint_identity_mismatch",
+            )
+            self.assertIn(
+                "byte_count",
+                fractional_plan_source_byte_count_response["result"]["message"],
             )
             self.assertTrue(empty_feature_response["ok"])
             self.assertEqual(empty_feature_response["result"]["status"], "error")
@@ -573,6 +661,32 @@ class RwWorkerLifecycleIntegrationTests(unittest.TestCase):
             self.assertEqual(
                 fractional_apply_params_response["result"]["rejection_reason"],
                 "unsupported_detour_move_param",
+            )
+            self.assertTrue(fractional_apply_source_byte_count_response["ok"])
+            self.assertEqual(
+                fractional_apply_source_byte_count_response["result"]["status"],
+                "error",
+            )
+            self.assertEqual(
+                fractional_apply_source_byte_count_response["result"]["rejection_reason"],
+                "rapidwright_checkpoint_identity_mismatch",
+            )
+            self.assertIn(
+                "byte_count",
+                fractional_apply_source_byte_count_response["result"]["message"],
+            )
+            self.assertTrue(fractional_embedded_source_byte_count_response["ok"])
+            self.assertEqual(
+                fractional_embedded_source_byte_count_response["result"]["status"],
+                "error",
+            )
+            self.assertEqual(
+                fractional_embedded_source_byte_count_response["result"]["rejection_reason"],
+                "invalid_detour_move_plan",
+            )
+            self.assertIn(
+                "byte_count",
+                fractional_embedded_source_byte_count_response["result"]["message"],
             )
             self.assertTrue(shutdown["ok"])
         finally:
@@ -639,6 +753,21 @@ def detour_move_params() -> dict[str, object]:
 
 def minimal_detour_apply_plan() -> dict[str, object]:
     plan: dict[str, object] = {"plan_kind": "detour_local_move_v1"}
+    plan["plan_digest"] = detour_move_plan_payload_digest(plan)
+    return plan
+
+
+def minimal_detour_apply_plan_with_source_identity(*, byte_count: object) -> dict[str, object]:
+    plan: dict[str, object] = {
+        "plan_kind": "detour_local_move_v1",
+        "action_id": "move.detour_guided",
+        "scope_digest": "detour-move-scope-sha256:" + "0" * 64,
+        "source_checkpoint_identity": {
+            "path": "best.dcp",
+            "byte_count": byte_count,
+            "sha256": "a" * 64,
+        },
+    }
     plan["plan_digest"] = detour_move_plan_payload_digest(plan)
     return plan
 

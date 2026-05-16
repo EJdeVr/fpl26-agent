@@ -2396,7 +2396,7 @@ public final class DetourMoveService {
             Path path = Path.of(JsonSupport.requiredStringField(json, "path"))
                 .toAbsolutePath()
                 .normalize();
-            long byteCount = JsonSupport.requiredLongField(json, "byte_count");
+            long byteCount = JsonSupport.requiredStrictLongField(json, "byte_count");
             if (byteCount < 0) {
                 throw new IllegalArgumentException("byte_count must be non-negative");
             }
@@ -2419,6 +2419,15 @@ public final class DetourMoveService {
             Object byteCountValue = values.get("byte_count");
             if (!(byteCountValue instanceof Number byteCountNumber)) {
                 throw new IllegalArgumentException("source_checkpoint_identity.byte_count is required");
+            }
+            double byteCountDouble = byteCountNumber.doubleValue();
+            if (
+                !Double.isFinite(byteCountDouble)
+                    || Math.rint(byteCountDouble) != byteCountDouble
+                    || byteCountDouble < Long.MIN_VALUE
+                    || byteCountDouble > Long.MAX_VALUE
+            ) {
+                throw new IllegalArgumentException("byte_count must be an integer");
             }
             long byteCount = byteCountNumber.longValue();
             if (byteCount < 0) {
