@@ -1260,6 +1260,8 @@ public final class ClusteredReplicationService {
                 worstCriticalPathSlackNs,
                 diagnostics
             );
+        CriticalPathTouchIndex criticalPathTouchIndex =
+            CriticalPathTouchIndex.fromPathObjects(criticalPathObjects);
         for (CriticalNetEvidence evidence : criticalNetEvidence) {
                 Net sourceNet = design.getNet(evidence.netName);
                 Cell sourceCell = design.getCell(evidence.sourceCellName);
@@ -1573,6 +1575,7 @@ public final class ClusteredReplicationService {
                             timingEstimateService,
                             store,
                             equivalentDriverSandboxTimingUsed,
+                            criticalPathTouchIndex,
                             remainingEquivalentDriverCandidateBudget
                         );
                     if (equivalentDriverCandidates.size() > beforeEquivalentCandidateCount) {
@@ -2623,6 +2626,7 @@ public final class ClusteredReplicationService {
         TimingEstimateService timingEstimateService,
         DcpStore store,
         AtomicBoolean equivalentDriverSandboxTimingUsed,
+        CriticalPathTouchIndex criticalPathTouchIndex,
         int remainingBudget
     ) {
         if (equivalentDriverIndex == null) {
@@ -2734,7 +2738,8 @@ public final class ClusteredReplicationService {
                                 null,
                                 actionParams,
                                 "pre_apply_shared_site_wire_partition_split",
-                                "split_rejected"
+                                "split_rejected",
+                                criticalPathTouchIndex
                             )
                         )
                     );
@@ -2775,7 +2780,8 @@ public final class ClusteredReplicationService {
                                 null,
                                 actionParams,
                                 "equivalent_driver_moved_group_exceeds_max_candidate_sinks",
-                                "not_split"
+                                "not_split",
+                                criticalPathTouchIndex
                             )
                         )
                     );
@@ -2805,7 +2811,8 @@ public final class ClusteredReplicationService {
                             score,
                             actionParams,
                             "",
-                            "not_split"
+                            "not_split",
+                            criticalPathTouchIndex
                         )
                     )
                 );
@@ -2827,7 +2834,8 @@ public final class ClusteredReplicationService {
             sourceNet,
             sourceCell,
             recovered,
-            actionParams
+            actionParams,
+            criticalPathTouchIndex
         ));
         planCandidates.sort(EquivalentDriverPlanCandidate::compareRanked);
         EquivalentDriverPlanCandidate bestCandidate = planCandidates.get(0);
@@ -3057,7 +3065,8 @@ public final class ClusteredReplicationService {
         EquivalentDriverScore score,
         ReplicationActionParams actionParams,
         String partitionCapReason,
-        String sharedSiteWireSplitStatus
+        String sharedSiteWireSplitStatus,
+        CriticalPathTouchIndex criticalPathTouchIndex
     ) {
         Map<String, Object> evidence = new LinkedHashMap<>();
         Net selectedNet = alternative == null ? null : alternative.alternativeNet;
@@ -3106,6 +3115,15 @@ public final class ClusteredReplicationService {
         Double worstRetainedSinkRisk = numberOrNull(
             score == null ? null : score.components.get("equivalent_driver_worst_retained_sink_risk")
         );
+        Map<String, Object> destinationVictimEvidence =
+            equivalentDriverDestinationVictimEvidence(
+                sourceNet,
+                selectedNet,
+                recovered,
+                partition,
+                criticalPathTouchIndex,
+                routeStatus
+            );
         evidence.put("evidence_schema", "equivalent_driver_pre_sandbox_evidence_v1");
         evidence.put("not_signoff_truth", true);
         evidence.put(
@@ -3135,12 +3153,44 @@ public final class ClusteredReplicationService {
             equivalentDriverSinkCount(selectedNet)
                 + (partition == null ? 0 : partition.replicaGroupPins.size())
         );
+        evidence.put(
+            "selected_net_critical_path_touch_count",
+            destinationVictimEvidence.getOrDefault("destination_net_critical_path_touch_count", 0)
+        );
+        evidence.put(
+            "selected_net_route_footprint_span",
+            destinationVictimEvidence.getOrDefault("destination_route_footprint_span", 0.0)
+        );
+        evidence.put(
+            "selected_net_post_move_route_footprint_span",
+            destinationVictimEvidence.getOrDefault("destination_post_move_route_footprint_span", 0.0)
+        );
+        evidence.put(
+            "selected_net_route_footprint_growth",
+            destinationVictimEvidence.getOrDefault("destination_route_footprint_growth", 0.0)
+        );
+        evidence.put(
+            "moved_sink_outside_selected_net_footprint_count",
+            destinationVictimEvidence.getOrDefault("moved_sink_outside_destination_footprint_count", 0)
+        );
         evidence.put("affected_net_present", sourceNet != null);
         evidence.put("affected_net_source_count", equivalentDriverSourceCount(sourceNet));
         evidence.put("affected_net_sink_count", equivalentDriverSinkCount(sourceNet));
         evidence.put("affected_net_pip_count", equivalentDriverPipCount(sourceNet));
+        evidence.put(
+            "affected_net_critical_path_touch_count",
+            destinationVictimEvidence.getOrDefault("source_net_critical_path_touch_count", 0)
+        );
         evidence.put("moved_sink_count", partition == null ? 0 : partition.replicaGroupPins.size());
         evidence.put("retained_sink_count", partition == null ? 0 : partition.originalSinkPins.size());
+        evidence.put(
+            "moved_sink_critical_path_touch_count",
+            destinationVictimEvidence.getOrDefault("moved_sink_critical_path_touch_count", 0)
+        );
+        evidence.put(
+            "retained_sink_critical_path_touch_count",
+            destinationVictimEvidence.getOrDefault("retained_sink_critical_path_touch_count", 0)
+        );
         evidence.put("sink_partition_proof_status", partitionComplete ? "complete" : "incomplete");
         evidence.put("equivalent_driver_proof_source", structuralProofComplete
             ? "same_lut_init_and_inputs_v1"
@@ -3177,8 +3227,9 @@ public final class ClusteredReplicationService {
         );
         evidence.put(
             "destination_victim_evidence_role",
-            "burden_ordering_not_signoff"
+            "current_dcp_victim_risk_ordering_not_signoff"
         );
+        evidence.put("destination_victim_evidence", destinationVictimEvidence);
         Map<String, Object> destinationBurden = new LinkedHashMap<>();
         destinationBurden.put("existing_sink_count", equivalentDriverSinkCount(selectedNet));
         destinationBurden.put(
@@ -3188,12 +3239,27 @@ public final class ClusteredReplicationService {
         );
         destinationBurden.put("route_pip_count", equivalentDriverPipCount(selectedNet));
         destinationBurden.put("route_status", routeStatus);
-        destinationBurden.put("ordering_policy", "lexicographic_measured_destination_burden_v1");
+        destinationBurden.put(
+            "critical_path_touch_count",
+            destinationVictimEvidence.getOrDefault("destination_net_critical_path_touch_count", 0)
+        );
+        destinationBurden.put(
+            "route_footprint_growth",
+            destinationVictimEvidence.getOrDefault("destination_route_footprint_growth", 0.0)
+        );
+        destinationBurden.put(
+            "moved_sink_outside_footprint_count",
+            destinationVictimEvidence.getOrDefault("moved_sink_outside_destination_footprint_count", 0)
+        );
+        destinationBurden.put(
+            "ordering_policy",
+            "lexicographic_measured_destination_victim_risk_v2"
+        );
         evidence.put("destination_burden_ordering_evidence", destinationBurden);
         Map<String, Object> rankComponents = new LinkedHashMap<>();
         rankComponents.put(
             "ordering_policy",
-            "confidence_then_two_net_destination_burden_then_planner_score_v1"
+            "confidence_then_two_net_destination_victim_risk_then_planner_score_v2"
         );
         rankComponents.put("confidence_bucket", confidenceBucket);
         rankComponents.put("confidence_rank", confidenceRank);
@@ -3213,12 +3279,142 @@ public final class ClusteredReplicationService {
                 + (partition == null ? 0 : partition.replicaGroupPins.size())
         );
         rankComponents.put("selected_net_pip_count", equivalentDriverPipCount(selectedNet));
+        rankComponents.put(
+            "selected_net_critical_path_touch_count",
+            destinationVictimEvidence.getOrDefault("destination_net_critical_path_touch_count", 0)
+        );
+        rankComponents.put(
+            "selected_net_route_footprint_growth",
+            destinationVictimEvidence.getOrDefault("destination_route_footprint_growth", 0.0)
+        );
+        rankComponents.put(
+            "moved_sink_outside_selected_net_footprint_count",
+            destinationVictimEvidence.getOrDefault("moved_sink_outside_destination_footprint_count", 0)
+        );
+        rankComponents.put(
+            "destination_victim_evidence_policy",
+            destinationVictimEvidence.getOrDefault("ordering_policy", "")
+        );
         rankComponents.put("current_wiring_candidate_present", true);
         rankComponents.put("current_wiring_candidate_rank_score", 0.0);
         rankComponents.put("planner_score", score == null ? 0.0 : score.plannerScore);
         rankComponents.put("no_extra_sandbox_runs", true);
         rankComponents.put("not_signoff_truth", true);
         evidence.put("pre_sandbox_rank_score_components", rankComponents);
+        return evidence;
+    }
+
+    private static Map<String, Object> equivalentDriverDestinationVictimEvidence(
+        Net sourceNet,
+        Net selectedNet,
+        RecoveredSinkSet recovered,
+        SinkPartitionPlan partition,
+        CriticalPathTouchIndex criticalPathTouchIndex,
+        String routeStatus
+    ) {
+        SiteFootprint sourceFootprint = SiteFootprint.fromNet(sourceNet);
+        SiteFootprint destinationFootprint = SiteFootprint.fromNet(selectedNet);
+        SiteFootprint movedFootprint = SiteFootprint.fromSinkPins(
+            partition == null ? List.of() : partition.replicaGroupPins,
+            recovered == null ? Map.of() : recovered.sinkSiteEvidence
+        );
+        SiteFootprint postMoveDestinationFootprint =
+            destinationFootprint.union(movedFootprint);
+        int movedSinkCount = partition == null ? 0 : partition.replicaGroupPins.size();
+        int outsideCount = destinationFootprint.outsideCount(
+            partition == null ? List.of() : partition.replicaGroupPins,
+            recovered == null ? Map.of() : recovered.sinkSiteEvidence
+        );
+        Map<String, Object> evidence = new LinkedHashMap<>();
+        evidence.put("evidence_schema", "equivalent_driver_destination_victim_evidence_v1");
+        evidence.put("not_signoff_truth", true);
+        evidence.put(
+            "ordering_policy",
+            "measured_current_dcp_destination_victim_risk_v1"
+        );
+        evidence.put(
+            "evidence_role",
+            "rank_support_only_no_post_route_or_vivado_claim"
+        );
+        evidence.put(
+            "source_net",
+            sourceNet == null ? "" : sourceNet.getName()
+        );
+        evidence.put(
+            "destination_net",
+            selectedNet == null ? "" : selectedNet.getName()
+        );
+        evidence.put("destination_route_status", routeStatus == null ? "" : routeStatus);
+        evidence.put("source_net_sink_count", equivalentDriverSinkCount(sourceNet));
+        evidence.put("destination_existing_sink_count", equivalentDriverSinkCount(selectedNet));
+        evidence.put("destination_post_move_sink_count",
+            equivalentDriverSinkCount(selectedNet) + movedSinkCount);
+        evidence.put("destination_existing_pip_count", equivalentDriverPipCount(selectedNet));
+        evidence.put("source_route_pip_count", equivalentDriverPipCount(sourceNet));
+        evidence.put("source_route_footprint_span", sourceFootprint.span());
+        evidence.put("destination_route_footprint_span", destinationFootprint.span());
+        evidence.put("moved_sink_footprint_span", movedFootprint.span());
+        evidence.put("destination_post_move_route_footprint_span",
+            postMoveDestinationFootprint.span());
+        evidence.put(
+            "destination_route_footprint_growth",
+            roundedSignedMetric(
+                postMoveDestinationFootprint.span() - destinationFootprint.span()
+            )
+        );
+        evidence.put("destination_route_footprint_point_count", destinationFootprint.pointCount);
+        evidence.put("moved_sink_footprint_point_count", movedFootprint.pointCount);
+        evidence.put("moved_sink_outside_destination_footprint_count", outsideCount);
+        evidence.put(
+            "moved_sink_outside_destination_footprint_fraction",
+            movedSinkCount <= 0
+                ? 0.0
+                : roundedSignedMetric(outsideCount / (double) movedSinkCount)
+        );
+        evidence.put(
+            "critical_path_touch_evidence_status",
+            criticalPathTouchIndex == null || criticalPathTouchIndex.isEmpty()
+                ? "unavailable"
+                : "available"
+        );
+        evidence.put(
+            "source_net_critical_path_touch_count",
+            criticalPathTouchIndex == null ? 0 : criticalPathTouchIndex.netTouchCount(sourceNet)
+        );
+        evidence.put(
+            "destination_net_critical_path_touch_count",
+            criticalPathTouchIndex == null ? 0 : criticalPathTouchIndex.netTouchCount(selectedNet)
+        );
+        evidence.put(
+            "moved_sink_critical_path_touch_count",
+            criticalPathTouchIndex == null
+                ? 0
+                : criticalPathTouchIndex.sinkPinTouchCount(
+                    partition == null ? List.of() : partition.replicaGroupPins
+                )
+        );
+        evidence.put(
+            "retained_sink_critical_path_touch_count",
+            criticalPathTouchIndex == null
+                ? 0
+                : criticalPathTouchIndex.sinkPinTouchCount(
+                    partition == null ? List.of() : partition.originalSinkPins
+                )
+        );
+        evidence.put(
+            "destination_current_critical_path_risk_status",
+            criticalPathTouchIndex != null && criticalPathTouchIndex.netTouchCount(selectedNet) > 0
+                ? "destination_net_already_on_reported_critical_path"
+                : "no_reported_destination_net_touch"
+        );
+        evidence.put(
+            "post_repair_critical_path_status",
+            "not_routed_current_critical_path_touch_proxy_only"
+        );
+        evidence.put(
+            "destination_congestion_proxy_status",
+            "current_route_footprint_and_pip_count_only"
+        );
         return evidence;
     }
 
@@ -3303,11 +3499,19 @@ public final class ClusteredReplicationService {
             {"selected_net_existing_sink_count", "equivalent_driver_selected_net_existing_sink_count"},
             {"selected_net_existing_pip_count", "equivalent_driver_selected_net_existing_pip_count"},
             {"selected_net_post_move_sink_count", "equivalent_driver_selected_net_post_move_sink_count"},
+            {"selected_net_critical_path_touch_count", "equivalent_driver_selected_net_critical_path_touch_count"},
+            {"selected_net_route_footprint_span", "equivalent_driver_selected_net_route_footprint_span"},
+            {"selected_net_post_move_route_footprint_span", "equivalent_driver_selected_net_post_move_route_footprint_span"},
+            {"selected_net_route_footprint_growth", "equivalent_driver_selected_net_route_footprint_growth"},
+            {"moved_sink_outside_selected_net_footprint_count", "equivalent_driver_moved_sink_outside_selected_net_footprint_count"},
             {"affected_net_source_count", "equivalent_driver_affected_net_source_count"},
             {"affected_net_sink_count", "equivalent_driver_affected_net_sink_count"},
             {"affected_net_pip_count", "equivalent_driver_affected_net_pip_count"},
+            {"affected_net_critical_path_touch_count", "equivalent_driver_affected_net_critical_path_touch_count"},
             {"moved_sink_count", "equivalent_driver_moved_sink_count"},
             {"retained_sink_count", "equivalent_driver_retained_sink_count"},
+            {"moved_sink_critical_path_touch_count", "equivalent_driver_moved_sink_critical_path_touch_count"},
+            {"retained_sink_critical_path_touch_count", "equivalent_driver_retained_sink_critical_path_touch_count"},
             {"sink_partition_proof_status", "equivalent_driver_sink_partition_proof_status"},
             {"equivalent_driver_proof_source", "equivalent_driver_proof_source"},
             {"equivalence_relation_type", "equivalent_driver_equivalence_relation_type"},
@@ -3317,6 +3521,7 @@ public final class ClusteredReplicationService {
             {"partition_cap_reason", "equivalent_driver_partition_cap_reason"},
             {"candidate_cap_status", "equivalent_driver_candidate_cap_status"},
             {"destination_victim_regression_status", "equivalent_driver_destination_victim_regression_status"},
+            {"destination_victim_evidence", "equivalent_driver_destination_victim_evidence"},
             {"destination_burden_ordering_evidence", "equivalent_driver_destination_burden_ordering_evidence"},
             {"current_wiring_candidate_present", "equivalent_driver_current_wiring_candidate_present"},
             {"current_wiring_candidate_won", "equivalent_driver_current_wiring_candidate_won"},
@@ -3782,18 +3987,21 @@ public final class ClusteredReplicationService {
         Double marginalReplicaBenefitPs = maxMarginalReplicaBenefitPs(marginalReplicaBenefits);
         Double marginalReplicaOrderingSignal =
             marginalReplicaOrderingSignal(marginalReplicaBenefits);
-        Double effectiveTimingBenefitPs = effectiveTimingBenefitPs(
+        Double optimisticTimingBenefitPs = effectiveTimingBenefitPs(
+            outputImprovementPs,
+            criticalSinkImprovementPs,
+            marginalReplicaBenefitPs
+        );
+        Double effectiveTimingBenefitPs = equivalentDriverConservativeTimingBenefitPs(
             outputImprovementPs,
             criticalSinkImprovementPs,
             marginalReplicaBenefitPs
         );
         int unresolvedCount = unresolvedTimingCount(estimate);
-        Double orderingScore = timingCandidateOrderingScore(
+        Double orderingScore = equivalentDriverTimingCandidateOrderingScore(
             estimate.modelStatus,
             outputRelativeImprovement,
             effectiveTimingBenefitPs,
-            null,
-            null,
             criticalSinkRelativeImprovement,
             marginalReplicaOrderingSignal,
             unresolvedCount
@@ -3868,6 +4076,18 @@ public final class ClusteredReplicationService {
         components.put("rw_timing_boundary_to_output_ratio", null);
         components.put("rw_timing_marginal_replica_benefits", marginalReplicaBenefits);
         components.put("rw_timing_marginal_replica_benefit_ps", marginalReplicaBenefitPs);
+        components.put(
+            "rw_timing_equivalent_driver_optimistic_benefit_ps",
+            optimisticTimingBenefitPs
+        );
+        components.put(
+            "rw_timing_equivalent_driver_conservative_effective_benefit_ps",
+            effectiveTimingBenefitPs
+        );
+        components.put(
+            "rw_timing_equivalent_driver_effective_benefit_policy",
+            "min_output_critical_marginal_two_net_v1"
+        );
         components.put("rw_timing_effective_benefit_ps", effectiveTimingBenefitPs);
         components.put("rw_timing_boundary_to_effective_benefit_ratio", null);
         components.put("rw_timing_candidate_ordering_score", orderingScore);
@@ -4406,6 +4626,25 @@ public final class ClusteredReplicationService {
         return effective == null ? null : roundedSignedMetric(effective);
     }
 
+    private static Double equivalentDriverConservativeTimingBenefitPs(
+        Double outputImprovementPs,
+        Double criticalSinkImprovementPs,
+        Double marginalReplicaBenefitPs
+    ) {
+        Double effective = null;
+        for (Double value : new Double[] {
+            outputImprovementPs,
+            criticalSinkImprovementPs,
+            marginalReplicaBenefitPs
+        }) {
+            if (value == null) {
+                continue;
+            }
+            effective = effective == null ? value : Math.min(effective, value);
+        }
+        return effective == null ? null : roundedSignedMetric(effective);
+    }
+
     private static int unresolvedTimingCount(DriverSplitTimingEstimate estimate) {
         if (estimate == null) {
             return 0;
@@ -4464,6 +4703,42 @@ public final class ClusteredReplicationService {
         return roundedSignedMetric(score);
     }
 
+    private static Double equivalentDriverTimingCandidateOrderingScore(
+        String modelStatus,
+        Double outputRelativeImprovement,
+        Double effectiveTimingBenefitPs,
+        Double criticalSinkRelativeImprovement,
+        Double marginalReplicaOrderingSignal,
+        int unresolvedCount
+    ) {
+        if (outputRelativeImprovement == null) {
+            return timingCandidateOrderingScore(
+                modelStatus,
+                outputRelativeImprovement,
+                effectiveTimingBenefitPs,
+                null,
+                null,
+                criticalSinkRelativeImprovement,
+                marginalReplicaOrderingSignal,
+                unresolvedCount
+            );
+        }
+        Double score = outputRelativeImprovement;
+        if (criticalSinkRelativeImprovement != null) {
+            score = Math.min(score, criticalSinkRelativeImprovement);
+        }
+        if (marginalReplicaOrderingSignal != null) {
+            score = Math.min(score, marginalReplicaOrderingSignal);
+        }
+        if (effectiveTimingBenefitPs != null && effectiveTimingBenefitPs <= 0.0) {
+            score = Math.min(score, 0.0);
+        }
+        if (!TimingEstimateModels.MODEL_STATUS_COMPLETE.equals(modelStatus)) {
+            score -= Math.min(1.0, Math.max(0, unresolvedCount) / 16.0);
+        }
+        return roundedSignedMetric(score);
+    }
+
     private static Map<String, Object> equivalentTimingOrderingScoreComponents(
         String modelStatus,
         Double outputRelativeImprovement,
@@ -4480,6 +4755,18 @@ public final class ClusteredReplicationService {
         components.put("output_relative_improvement", outputRelativeImprovement);
         components.put("output_improvement_ps", outputImprovementPs);
         components.put("effective_timing_benefit_ps", effectiveTimingBenefitPs);
+        components.put(
+            "equivalent_driver_effective_benefit_policy",
+            "min_output_critical_marginal_two_net_v1"
+        );
+        components.put(
+            "equivalent_driver_ordering_policy",
+            "maximin_output_critical_marginal_two_net_v1"
+        );
+        components.put(
+            "output_improvement_required_for_positive_ordering",
+            true
+        );
         components.put("critical_sink_relative_improvement", criticalSinkRelativeImprovement);
         components.put("marginal_replica_ordering_signal", marginalReplicaOrderingSignal);
         components.put("existing_alt_max_delay_ps", existingAltMaxDelayPs);
@@ -4571,11 +4858,13 @@ public final class ClusteredReplicationService {
             Net sourceNet,
             Cell sourceCell,
             RecoveredSinkSet recovered,
-            ReplicationActionParams actionParams
+            ReplicationActionParams actionParams,
+            CriticalPathTouchIndex criticalPathTouchIndex
         ) {
             Map<String, Object> evidence = new LinkedHashMap<>();
             int sinkCount = equivalentDriverSinkCount(sourceNet);
             int pipCount = equivalentDriverPipCount(sourceNet);
+            SiteFootprint sourceFootprint = SiteFootprint.fromNet(sourceNet);
             evidence.put("evidence_schema", "equivalent_driver_current_wiring_baseline_v1");
             evidence.put("not_signoff_truth", true);
             evidence.put("source_net", sourceNet == null ? "" : sourceNet.getName());
@@ -4598,6 +4887,18 @@ public final class ClusteredReplicationService {
             evidence.put("affected_net_sink_count", sinkCount);
             evidence.put("affected_net_pip_count", pipCount);
             evidence.put(
+                "selected_net_critical_path_touch_count",
+                criticalPathTouchIndex == null ? 0 : criticalPathTouchIndex.netTouchCount(sourceNet)
+            );
+            evidence.put("selected_net_route_footprint_span", sourceFootprint.span());
+            evidence.put("selected_net_post_move_route_footprint_span", sourceFootprint.span());
+            evidence.put("selected_net_route_footprint_growth", 0.0);
+            evidence.put("moved_sink_outside_selected_net_footprint_count", 0);
+            evidence.put(
+                "affected_net_critical_path_touch_count",
+                criticalPathTouchIndex == null ? 0 : criticalPathTouchIndex.netTouchCount(sourceNet)
+            );
+            evidence.put(
                 "moved_sink_count",
                 0
             );
@@ -4615,6 +4916,10 @@ public final class ClusteredReplicationService {
                     "existing_sink_count", sinkCount,
                     "post_move_sink_count", sinkCount,
                     "route_pip_count", pipCount,
+                    "route_footprint_growth", 0.0,
+                    "moved_sink_outside_footprint_count", 0,
+                    "critical_path_touch_count",
+                    criticalPathTouchIndex == null ? 0 : criticalPathTouchIndex.netTouchCount(sourceNet),
                     "ordering_policy", "current_wiring_baseline_no_mutation"
                 )
             );
@@ -4679,6 +4984,35 @@ public final class ClusteredReplicationService {
             );
             if (movedCompare != 0) {
                 return movedCompare;
+            }
+            int criticalTouchCompare = Integer.compare(
+                intEvidence(left.preSandboxEvidence, "selected_net_critical_path_touch_count", Integer.MAX_VALUE),
+                intEvidence(right.preSandboxEvidence, "selected_net_critical_path_touch_count", Integer.MAX_VALUE)
+            );
+            if (criticalTouchCompare != 0) {
+                return criticalTouchCompare;
+            }
+            int outsideFootprintCompare = Integer.compare(
+                intEvidence(
+                    left.preSandboxEvidence,
+                    "moved_sink_outside_selected_net_footprint_count",
+                    Integer.MAX_VALUE
+                ),
+                intEvidence(
+                    right.preSandboxEvidence,
+                    "moved_sink_outside_selected_net_footprint_count",
+                    Integer.MAX_VALUE
+                )
+            );
+            if (outsideFootprintCompare != 0) {
+                return outsideFootprintCompare;
+            }
+            int footprintGrowthCompare = compareNullableAscending(
+                numberOrNull(left.preSandboxEvidence.get("selected_net_route_footprint_growth")),
+                numberOrNull(right.preSandboxEvidence.get("selected_net_route_footprint_growth"))
+            );
+            if (footprintGrowthCompare != 0) {
+                return footprintGrowthCompare;
             }
             int postMoveFanoutCompare = Integer.compare(
                 intEvidence(left.preSandboxEvidence, "selected_net_post_move_sink_count", Integer.MAX_VALUE),
@@ -4759,6 +5093,19 @@ public final class ClusteredReplicationService {
                 return -1;
             }
             return Double.compare(right, left);
+        }
+
+        private static int compareNullableAscending(Double left, Double right) {
+            if (left == null && right == null) {
+                return 0;
+            }
+            if (left == null) {
+                return 1;
+            }
+            if (right == null) {
+                return -1;
+            }
+            return Double.compare(left, right);
         }
 
         private static int intEvidence(
@@ -6915,6 +7262,239 @@ public final class ClusteredReplicationService {
             }
         }
         return false;
+    }
+
+    private static final class CriticalPathTouchIndex {
+        private final Map<String, Integer> netTouchCounts;
+        private final Set<String> sinkPins;
+        private final Set<String> sourcePins;
+        private final Set<String> cells;
+
+        private CriticalPathTouchIndex(
+            Map<String, Integer> netTouchCounts,
+            Set<String> sinkPins,
+            Set<String> sourcePins,
+            Set<String> cells
+        ) {
+            this.netTouchCounts = netTouchCounts;
+            this.sinkPins = sinkPins;
+            this.sourcePins = sourcePins;
+            this.cells = cells;
+        }
+
+        private static CriticalPathTouchIndex fromPathObjects(List<String> pathObjects) {
+            Map<String, Integer> netTouchCounts = new LinkedHashMap<>();
+            Set<String> sinkPins = new LinkedHashSet<>();
+            Set<String> sourcePins = new LinkedHashSet<>();
+            Set<String> cells = new LinkedHashSet<>();
+            if (pathObjects != null) {
+                for (String pathJson : pathObjects) {
+                    for (String netName : optionalStringArray(pathJson, "nets")) {
+                        if (!netName.isEmpty()) {
+                            netTouchCounts.put(
+                                netName,
+                                netTouchCounts.getOrDefault(netName, 0) + 1
+                            );
+                        }
+                    }
+                    for (String pin : optionalStringArray(pathJson, "net_source_pins")) {
+                        if (!pin.isEmpty()) {
+                            sourcePins.add(pin);
+                            String cellName = logicalCellName(pin);
+                            if (!cellName.isEmpty()) {
+                                cells.add(cellName);
+                            }
+                        }
+                    }
+                    for (String pin : optionalStringArray(pathJson, "net_sink_pins")) {
+                        if (!pin.isEmpty()) {
+                            sinkPins.add(pin);
+                            String cellName = logicalCellName(pin);
+                            if (!cellName.isEmpty()) {
+                                cells.add(cellName);
+                            }
+                        }
+                    }
+                    for (String cell : optionalStringArray(pathJson, "cells")) {
+                        if (!cell.isEmpty()) {
+                            cells.add(cell);
+                        }
+                    }
+                }
+            }
+            return new CriticalPathTouchIndex(
+                netTouchCounts,
+                sinkPins,
+                sourcePins,
+                cells
+            );
+        }
+
+        private boolean isEmpty() {
+            return netTouchCounts.isEmpty()
+                && sinkPins.isEmpty()
+                && sourcePins.isEmpty()
+                && cells.isEmpty();
+        }
+
+        private int netTouchCount(Net net) {
+            return net == null ? 0 : netTouchCounts.getOrDefault(net.getName(), 0);
+        }
+
+        private int sinkPinTouchCount(Collection<String> pins) {
+            if (pins == null || pins.isEmpty() || sinkPins.isEmpty()) {
+                return 0;
+            }
+            int count = 0;
+            for (String pin : pins) {
+                if (sinkPins.contains(pin)) {
+                    count++;
+                }
+            }
+            return count;
+        }
+
+        private static List<String> optionalStringArray(String json, String fieldName) {
+            if (json == null || json.isEmpty()) {
+                return List.of();
+            }
+            try {
+                return JsonSupport.stringArrayField(json, fieldName);
+            } catch (IllegalArgumentException exc) {
+                return List.of();
+            }
+        }
+
+        private static String logicalCellName(String logicalPin) {
+            LogicalPin parsed = LogicalPin.from(logicalPin);
+            return parsed == null ? "" : parsed.cellName;
+        }
+    }
+
+    private static final class SiteFootprint {
+        private final boolean valid;
+        private final double minX;
+        private final double maxX;
+        private final double minY;
+        private final double maxY;
+        private final int pointCount;
+
+        private SiteFootprint(
+            boolean valid,
+            double minX,
+            double maxX,
+            double minY,
+            double maxY,
+            int pointCount
+        ) {
+            this.valid = valid;
+            this.minX = minX;
+            this.maxX = maxX;
+            this.minY = minY;
+            this.maxY = maxY;
+            this.pointCount = pointCount;
+        }
+
+        private static SiteFootprint empty() {
+            return new SiteFootprint(false, 0.0, 0.0, 0.0, 0.0, 0);
+        }
+
+        private static SiteFootprint fromNet(Net net) {
+            SiteFootprint footprint = empty();
+            if (net == null) {
+                return footprint;
+            }
+            footprint = footprint.include(PlacementSearch.SitePoint.fromSitePin(net.getSource()));
+            if (net.getSinkPins() != null) {
+                for (SitePinInst pin : net.getSinkPins()) {
+                    footprint = footprint.include(PlacementSearch.SitePoint.fromSitePin(pin));
+                }
+            }
+            return footprint;
+        }
+
+        private static SiteFootprint fromSinkPins(
+            Collection<String> pins,
+            Map<String, SinkSiteEvidence> sinkSiteEvidence
+        ) {
+            SiteFootprint footprint = empty();
+            if (pins == null || sinkSiteEvidence == null) {
+                return footprint;
+            }
+            for (String pin : pins) {
+                footprint = footprint.include(
+                    PlacementSearch.SitePoint.fromEvidence(sinkSiteEvidence.get(pin))
+                );
+            }
+            return footprint;
+        }
+
+        private SiteFootprint union(SiteFootprint other) {
+            if (other == null || !other.valid) {
+                return this;
+            }
+            if (!valid) {
+                return other;
+            }
+            return new SiteFootprint(
+                true,
+                Math.min(minX, other.minX),
+                Math.max(maxX, other.maxX),
+                Math.min(minY, other.minY),
+                Math.max(maxY, other.maxY),
+                pointCount + other.pointCount
+            );
+        }
+
+        private SiteFootprint include(PlacementSearch.SitePoint point) {
+            if (point == null || !point.hasValue()) {
+                return this;
+            }
+            if (!valid) {
+                return new SiteFootprint(true, point.x, point.x, point.y, point.y, 1);
+            }
+            return new SiteFootprint(
+                true,
+                Math.min(minX, point.x),
+                Math.max(maxX, point.x),
+                Math.min(minY, point.y),
+                Math.max(maxY, point.y),
+                pointCount + 1
+            );
+        }
+
+        private int outsideCount(
+            Collection<String> pins,
+            Map<String, SinkSiteEvidence> sinkSiteEvidence
+        ) {
+            if (!valid || pins == null || sinkSiteEvidence == null) {
+                return 0;
+            }
+            int count = 0;
+            for (String pin : pins) {
+                PlacementSearch.SitePoint point = PlacementSearch.SitePoint.fromEvidence(
+                    sinkSiteEvidence.get(pin)
+                );
+                if (point.hasValue() && !contains(point)) {
+                    count++;
+                }
+            }
+            return count;
+        }
+
+        private boolean contains(PlacementSearch.SitePoint point) {
+            return valid
+                && point != null
+                && point.hasValue()
+                && point.x >= minX
+                && point.x <= maxX
+                && point.y >= minY
+                && point.y <= maxY;
+        }
+
+        private double span() {
+            return valid ? roundedSignedMetric((maxX - minX) + (maxY - minY)) : 0.0;
+        }
     }
 
     private static final class CriticalNetEvidence implements CriticalNetEvidenceView {

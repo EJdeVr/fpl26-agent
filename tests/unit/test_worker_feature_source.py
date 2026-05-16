@@ -1312,7 +1312,7 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("fixed_one_top_ranked_equivalent_driver_candidate_v1", cluster_source)
         self.assertIn("fixed_one_top_ranked_equivalent_driver_candidate_v1", envelope_source)
         self.assertIn(
-            "confidence_then_two_net_destination_burden_then_planner_score_v1",
+            "confidence_then_two_net_destination_victim_risk_then_planner_score_v2",
             cluster_source,
         )
         equivalent_compare_source = function_body(
@@ -1333,8 +1333,16 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("equivalent_driver_current_wiring_baseline_wins", cluster_source)
         self.assertIn("equivalent_driver_current_wiring_candidate_present", cluster_source)
         self.assertIn("equivalent_driver_selected_net_post_move_sink_count", envelope_source)
+        self.assertIn("equivalent_driver_selected_net_critical_path_touch_count", envelope_source)
+        self.assertIn("equivalent_driver_selected_net_route_footprint_growth", envelope_source)
+        self.assertIn("equivalent_driver_moved_sink_outside_selected_net_footprint_count", envelope_source)
+        self.assertIn("equivalent_driver_destination_victim_evidence", envelope_source)
         self.assertIn("equivalent_driver_destination_burden_ordering_evidence", envelope_source)
         self.assertIn("equivalent_driver_destination_victim_regression_status", envelope_source)
+        self.assertIn("measured_current_dcp_destination_victim_risk_v1", cluster_source)
+        self.assertIn("selected_net_critical_path_touch_count", equivalent_compare_source)
+        self.assertIn("moved_sink_outside_selected_net_footprint_count", equivalent_compare_source)
+        self.assertIn("selected_net_route_footprint_growth", equivalent_compare_source)
         self.assertIn("ShortConeReplicationPlanner.candidateEnvelopes", planner_source)
         self.assertIn("LutCellReplicationPlanner.candidateEnvelopes", planner_source)
         self.assertIn("ReplicationCandidateEnvelope.selectPlanJson", planner_source)
@@ -1501,6 +1509,10 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("maxCandidateOnlyDelay", cluster_source)
         self.assertIn("rw_timing_equivalent_driver_output_after_including_existing_alt_sinks_ps", cluster_source)
         self.assertIn("rw_timing_equivalent_driver_existing_alt_delay_used_for_ordering", cluster_source)
+        self.assertIn("rw_timing_equivalent_driver_optimistic_benefit_ps", cluster_source)
+        self.assertIn("rw_timing_equivalent_driver_conservative_effective_benefit_ps", cluster_source)
+        self.assertIn("min_output_critical_marginal_two_net_v1", cluster_source)
+        self.assertIn("maximin_output_critical_marginal_two_net_v1", cluster_source)
         self.assertIn("absolute_delay_only_no_before_after_regression_pair", cluster_source)
         timing_metrics_source = function_body(
             cluster_source,

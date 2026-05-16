@@ -907,9 +907,51 @@ public final class ReplicationCandidateEnvelope {
             )
         );
         evidence.put(
+            "equivalent_driver_selected_net_critical_path_touch_count",
+            tacticScoreComponents.getOrDefault(
+                "equivalent_driver_selected_net_critical_path_touch_count",
+                0
+            )
+        );
+        evidence.put(
+            "equivalent_driver_selected_net_route_footprint_span",
+            tacticScoreComponents.getOrDefault(
+                "equivalent_driver_selected_net_route_footprint_span",
+                0.0
+            )
+        );
+        evidence.put(
+            "equivalent_driver_selected_net_post_move_route_footprint_span",
+            tacticScoreComponents.getOrDefault(
+                "equivalent_driver_selected_net_post_move_route_footprint_span",
+                0.0
+            )
+        );
+        evidence.put(
+            "equivalent_driver_selected_net_route_footprint_growth",
+            tacticScoreComponents.getOrDefault(
+                "equivalent_driver_selected_net_route_footprint_growth",
+                0.0
+            )
+        );
+        evidence.put(
+            "equivalent_driver_moved_sink_outside_selected_net_footprint_count",
+            tacticScoreComponents.getOrDefault(
+                "equivalent_driver_moved_sink_outside_selected_net_footprint_count",
+                0
+            )
+        );
+        evidence.put(
             "equivalent_driver_destination_burden_ordering_evidence",
             tacticScoreComponents.getOrDefault(
                 "equivalent_driver_destination_burden_ordering_evidence",
+                Map.of()
+            )
+        );
+        evidence.put(
+            "equivalent_driver_destination_victim_evidence",
+            tacticScoreComponents.getOrDefault(
+                "equivalent_driver_destination_victim_evidence",
                 Map.of()
             )
         );
