@@ -27,6 +27,8 @@ from fpl26_agent.recipes.clustered_replication import (
     is_clustered_replication_action,
 )
 from fpl26_agent.recipes.detour_local_move import (
+    RW_DETOUR_MOVE_PLANNING_FAILED,
+    DetourLocalMoveRecipe,
     detour_move_attempt_action_params,
     detour_move_scope_payload_digest,
     is_detour_move_action,
@@ -78,8 +80,6 @@ NO_EXECUTABLE_ACTION = "no_executable_action"
 ITERATION_BOUND = "iteration_bound"
 UNSUPPORTED_EXECUTABLE_ACTION = "unsupported_executable_action"
 CLUSTERED_REPLICATION_PLANNING_FAILED = "clustered_replication_planning_failed"
-DETOUR_MOVE_PLANNING_NOT_AVAILABLE = "detour_move_planning_not_available"
-DETOUR_MOVE_EXECUTION_NOT_AVAILABLE = "detour_move_execution_not_available"
 
 
 @dataclass(frozen=True)
@@ -110,6 +110,7 @@ class Phase4LoopResult:
     stop_reason: str
     recipe_provenance_artifact_paths: tuple[Path, ...] = ()
     replication_certificate_artifact_paths: tuple[Path, ...] = ()
+    movement_proof_artifact_paths: tuple[Path, ...] = ()
 
     @property
     def official_output(self) -> Path:
@@ -371,8 +372,10 @@ def run_control_loop(
     candidate_results: list[CandidateResult] = []
     recipe_provenance_paths: list[Path] = []
     replication_certificate_paths: list[Path] = []
+    movement_proof_paths: list[Path] = []
     failed_attempt_keys: set[str] = set()
     failed_replication_scope_digests_by_action: dict[str, set[str]] = {}
+    failed_movement_scope_digests_by_action: dict[str, set[str]] = {}
     last_admissions: tuple[ActionAdmission, ...] = ()
     last_ranked: tuple[RankedAction, ...] = ()
     stop_reason = ITERATION_BOUND
@@ -415,6 +418,7 @@ def run_control_loop(
             physopt_recipe = PhysoptPortfolioRecipe()
             selective_reroute_recipe = SelectiveRerouteRecipe()
             clustered_replication_recipe = ClusteredReplicationRecipe()
+            detour_move_recipe = DetourLocalMoveRecipe()
 
             for iteration in range(1, max_iterations + 1):
                 lifecycle.assert_ready_for_action(
@@ -446,6 +450,7 @@ def run_control_loop(
                     source_checkpoint_identity=lifecycle.feature_checkpoint_identity(),
                     current_phase=current_phase,
                     failed_replication_scope_digests_by_action=failed_replication_scope_digests_by_action,
+                    failed_movement_scope_digests_by_action=failed_movement_scope_digests_by_action,
                 )
                 if selected is None:
                     stop_reason = NO_EXECUTABLE_ACTION
@@ -482,33 +487,6 @@ def run_control_loop(
                     failed_attempt_keys.add(selected.attempt_key)
                     continue
 
-                if is_detour_move_action(selected.action_id):
-                    action_params = selected.planning_failure_action_params or (
-                        detour_move_attempt_action_params(
-                            action_id=selected.action_id,
-                            params=ranked_action.admission.entry.params,
-                        )
-                    )
-                    execution_unavailable = _planning_failure_candidate_result(
-                        candidate_id=candidate_id,
-                        iteration=iteration,
-                        action_id=selected.action_id,
-                        action_params=action_params,
-                        checkpoint_path=Path(
-                            lifecycle.feature_checkpoint_identity().path
-                        ),
-                        official_output=manager.official_output,
-                        contest_metrics=current_best_metrics,
-                        fast_gate=current_best_fast_gate,
-                        equivalence_mode=ranked_action.admission.entry.required_equivalence_mode,
-                        rejection_reason=DETOUR_MOVE_EXECUTION_NOT_AVAILABLE,
-                    )
-                    store.write_candidate(execution_unavailable)
-                    regression_log.append_candidate(execution_unavailable)
-                    candidate_results.append(execution_unavailable)
-                    failed_attempt_keys.add(selected.attempt_key)
-                    continue
-
                 scratch_path = manager.scratch_path(iteration).resolve()
                 scratch_path.parent.mkdir(parents=True, exist_ok=True)
                 recipe = (
@@ -517,7 +495,11 @@ def run_control_loop(
                     else (
                         clustered_replication_recipe
                         if is_clustered_replication_action(selected.action_id)
-                        else selective_reroute_recipe
+                        else (
+                            detour_move_recipe
+                            if is_detour_move_action(selected.action_id)
+                            else selective_reroute_recipe
+                        )
                     )
                 )
                 source_checkpoint_identity = lifecycle.feature_checkpoint_identity()
@@ -603,6 +585,17 @@ def run_control_loop(
                         certificate_store=store,
                         cleanup_on_failure=False,
                     )
+                elif is_detour_move_action(selected.action_id):
+                    if selected.movement_plan is None:
+                        raise RuntimeError(
+                            f"{UNSUPPORTED_EXECUTABLE_ACTION}: missing movement plan"
+                        )
+                    recipe_result = detour_move_recipe.execute_planned(
+                        recipe_request,
+                        movement_plan=selected.movement_plan,
+                        movement_proof_store=store,
+                        cleanup_on_failure=False,
+                    )
                 else:
                     recipe_result = recipe.execute(recipe_request)
                 try:
@@ -624,8 +617,21 @@ def run_control_loop(
                                 raise RuntimeError(
                                     "Clustered replication mutated without "
                                     "certificate artifact"
-                                )
+                            )
                             replication_certificate_paths.append(certificate_path)
+                    elif is_detour_move_action(selected.action_id):
+                        proof_path = getattr(
+                            recipe_result,
+                            "movement_proof_artifact_path",
+                            None,
+                        )
+                        if recipe_result.mutated:
+                            if proof_path is None:
+                                raise RuntimeError(
+                                    "Detour movement mutated without movement proof "
+                                    "artifact"
+                                )
+                            movement_proof_paths.append(Path(proof_path))
                     else:
                         provenance_path = store.write_recipe_provenance(
                             recipe_result.provenance
@@ -711,6 +717,39 @@ def run_control_loop(
                             action_id=selected.action_id,
                             replication_plan=selected.replication_plan,
                         )
+                    if is_detour_move_action(selected.action_id):
+                        proof_path = getattr(
+                            recipe_result,
+                            "movement_proof_artifact_path",
+                            None,
+                        )
+                        if proof_path is not None:
+                            movement_proof_paths.append(Path(proof_path))
+                        failed_result = _recipe_failure_candidate_result(
+                            candidate_id=candidate_id,
+                            iteration=iteration,
+                            action_id=selected.action_id,
+                            action_params=recipe_result.action_params,
+                            checkpoint_path=result_checkpoint_path,
+                            official_output=manager.official_output,
+                            contest_metrics=current_best_metrics,
+                            fast_gate=current_best_fast_gate,
+                            equivalence_mode=required_equivalence_mode,
+                            rejection_reason=(
+                                str(recipe_result.failure_reason_code)
+                                if recipe_result.failure_reason_code
+                                else "detour_move_execution_failed"
+                            ),
+                            rollback_source=rollback_source,
+                        )
+                        store.write_candidate(failed_result)
+                        regression_log.append_candidate(failed_result)
+                        candidate_results.append(failed_result)
+                        _record_failed_movement_scope(
+                            failed_movement_scope_digests_by_action,
+                            action_id=selected.action_id,
+                            movement_plan=selected.movement_plan,
+                        )
                     failed_attempt_keys.add(selected.attempt_key)
                     continue
 
@@ -747,6 +786,12 @@ def run_control_loop(
                             action_id=selected.action_id,
                             replication_plan=selected.replication_plan,
                         )
+                    if is_detour_move_action(selected.action_id):
+                        _record_failed_movement_scope(
+                            failed_movement_scope_digests_by_action,
+                            action_id=selected.action_id,
+                            movement_plan=selected.movement_plan,
+                        )
                     failed_attempt_keys.add(selected.attempt_key)
 
     return Phase4LoopResult(
@@ -760,6 +805,7 @@ def run_control_loop(
         stop_reason=stop_reason,
         recipe_provenance_artifact_paths=tuple(recipe_provenance_paths),
         replication_certificate_artifact_paths=tuple(replication_certificate_paths),
+        movement_proof_artifact_paths=tuple(movement_proof_paths),
     )
 
 
@@ -964,6 +1010,7 @@ def _select_next_untried_action(
     source_checkpoint_identity,
     current_phase: int,
     failed_replication_scope_digests_by_action: Mapping[str, Iterable[str]] | None = None,
+    failed_movement_scope_digests_by_action: Mapping[str, Iterable[str]] | None = None,
 ) -> PlannedControlAction | None:
     critical_paths: tuple[object, ...] | None = None
     for action in ranked:
@@ -1041,11 +1088,72 @@ def _select_next_untried_action(
                 action_id=action.action_id,
                 params=action.admission.entry.params,
             )
-            scope_digest = _detour_move_planning_unavailable_scope_digest(
+            planning_failure_scope_digest = _detour_move_planning_failure_scope_digest(
                 action_id=action.action_id,
                 action_params=action_params,
                 source_checkpoint_identity=source_checkpoint_identity,
             )
+            planning_failure_attempt_key = _recipe_attempt_key(
+                action_id=action.action_id,
+                action_params=action_params,
+                scope_digest=planning_failure_scope_digest,
+            )
+            if planning_failure_attempt_key in failed_attempt_keys:
+                continue
+            try:
+                plan_response = rw_worker.detour_move_plan(
+                    action_id=action.action_id,
+                    action_params=action_params,
+                    source_checkpoint_identity=(
+                        source_checkpoint_identity.to_dict()
+                        if hasattr(source_checkpoint_identity, "to_dict")
+                        else source_checkpoint_identity
+                    ),
+                    contest_critical_paths=tuple(
+                        path
+                        for path in critical_paths
+                        if hasattr(path, "to_dict")
+                    ),
+                    feature_snapshot=snapshot.to_dict(),
+                    suppressed_scope_digests=tuple(
+                        sorted(
+                            (
+                                failed_movement_scope_digests_by_action
+                                or {}
+                            ).get(action.action_id, ())
+                        )
+                    ),
+                )
+                plan_result = _worker_response_result(plan_response)
+                plan = plan_result.get("movement_plan")
+                if plan_result.get("status") != "ok" or not isinstance(plan, Mapping):
+                    return PlannedControlAction(
+                        ranked_action=action,
+                        attempt_key=planning_failure_attempt_key,
+                        critical_paths=critical_paths,
+                        planning_failure_reason=_detour_move_planning_failure_reason(
+                            plan_result
+                        ),
+                        planning_failure_action_params=action_params,
+                    )
+                scope_digest_value = plan.get("scope_digest")
+                if not scope_digest_value:
+                    return PlannedControlAction(
+                        ranked_action=action,
+                        attempt_key=planning_failure_attempt_key,
+                        critical_paths=critical_paths,
+                        planning_failure_reason=RW_DETOUR_MOVE_PLANNING_FAILED,
+                        planning_failure_action_params=action_params,
+                    )
+                scope_digest = str(scope_digest_value)
+            except Exception:
+                return PlannedControlAction(
+                    ranked_action=action,
+                    attempt_key=planning_failure_attempt_key,
+                    critical_paths=critical_paths,
+                    planning_failure_reason=RW_DETOUR_MOVE_PLANNING_FAILED,
+                    planning_failure_action_params=action_params,
+                )
             attempt_key = _recipe_attempt_key(
                 action_id=action.action_id,
                 action_params=action_params,
@@ -1056,9 +1164,7 @@ def _select_next_untried_action(
                     ranked_action=action,
                     attempt_key=attempt_key,
                     critical_paths=critical_paths,
-                    movement_plan=None,
-                    planning_failure_reason=DETOUR_MOVE_PLANNING_NOT_AVAILABLE,
-                    planning_failure_action_params=action_params,
+                    movement_plan=plan,
                 )
             continue
         if not (
@@ -1183,6 +1289,22 @@ def _record_failed_replication_scope(
         failed_scope_digests_by_action.setdefault(action_id, set()).add(scope_digest)
 
 
+def _record_failed_movement_scope(
+    failed_scope_digests_by_action: dict[str, set[str]],
+    *,
+    action_id: str,
+    movement_plan: Mapping[str, Any] | None,
+) -> None:
+    if not is_detour_move_action(action_id) or not isinstance(
+        movement_plan,
+        Mapping,
+    ):
+        return
+    scope_digest = movement_plan.get("scope_digest")
+    if isinstance(scope_digest, str) and scope_digest:
+        failed_scope_digests_by_action.setdefault(action_id, set()).add(scope_digest)
+
+
 def _worker_response_result(response: object) -> Mapping[str, Any]:
     if isinstance(response, Mapping):
         return response
@@ -1197,6 +1319,17 @@ def _clustered_replication_planning_failure_reason(
         plan_result.get("rejection_reason")
         or plan_result.get("failure_reason_code")
         or CLUSTERED_REPLICATION_PLANNING_FAILED
+    )
+    return str(reason)
+
+
+def _detour_move_planning_failure_reason(
+    plan_result: Mapping[str, Any],
+) -> str:
+    reason = (
+        plan_result.get("rejection_reason")
+        or plan_result.get("failure_reason_code")
+        or RW_DETOUR_MOVE_PLANNING_FAILED
     )
     return str(reason)
 
@@ -1228,7 +1361,7 @@ def _replication_planning_failure_scope_digest(
     return "replication-scope-sha256:" + hashlib.sha256(encoded).hexdigest()
 
 
-def _detour_move_planning_unavailable_scope_digest(
+def _detour_move_planning_failure_scope_digest(
     *,
     action_id: str,
     action_params: Mapping[str, Any],
@@ -1242,7 +1375,7 @@ def _detour_move_planning_unavailable_scope_digest(
     return detour_move_scope_payload_digest(
         {
             "recipe": "detour_local_move",
-            "scope": "planning_unavailable",
+            "scope": "planning_failure",
             "action_id": action_id,
             "action_params": _json_ready(action_params),
             "source_checkpoint_identity": _json_ready(identity),

@@ -182,7 +182,11 @@ def _metadata_for(action: ActionId) -> dict[str, Any]:
         ActionId.MOVE_DETOUR_GUIDED,
         ActionId.MOVE_DETOUR_GUIDED_FENCE_AWARE,
     }:
-        return _metadata(phase=7, mode=EquivalenceMode.EXACT_LOGICAL_HASH)
+        return _metadata(
+            phase=7,
+            mode=EquivalenceMode.EXACT_LOGICAL_HASH,
+            status=ImplementationStatus.IMPLEMENTED,
+        )
     if action in {
         ActionId.PBLOCK_LOCAL_REPACK,
         ActionId.CLOCKOPT_ONCE,

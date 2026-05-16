@@ -204,7 +204,7 @@ class PolicyActionTests(unittest.TestCase):
         self.assertEqual(clockopt.block_reason, CLOCKOPT_BLOCKED_UNTIL_P10)
         self.assertEqual(clockopt.feature_reason, "clock_sensitive")
 
-    def test_future_actions_remain_unimplemented_even_when_feature_relevant(self) -> None:
+    def test_p10_actions_remain_unimplemented_even_when_feature_relevant(self) -> None:
         admissions = admit_actions(
             snapshot=_snapshot(
                 pathology_guess=Pathology.SHARED_FANOUT,
@@ -218,13 +218,13 @@ class PolicyActionTests(unittest.TestCase):
             current_phase=10,
         )
         future_action = {admission.action_id: admission for admission in admissions}[
-            ActionId.MOVE_DETOUR_GUIDED.value
+            ActionId.BLOCKREG_DSP.value
         ]
 
         self.assertFalse(future_action.executable)
         self.assertEqual(future_action.block_reason, IMPLEMENTATION_NOT_AVAILABLE)
 
-    def test_p7_detour_actions_remain_exact_hash_and_not_implemented_in_p7_seam1(self) -> None:
+    def test_p7_detour_actions_are_exact_hash_and_feature_gated_after_seam7(self) -> None:
         admissions = admit_actions(
             snapshot=_snapshot(
                 pathology_guess=Pathology.DETOUR_DOMINATED,
@@ -242,8 +242,8 @@ class PolicyActionTests(unittest.TestCase):
             ActionId.MOVE_DETOUR_GUIDED_FENCE_AWARE.value,
         }:
             with self.subTest(action=action):
-                self.assertFalse(by_id[action].executable)
-                self.assertEqual(by_id[action].block_reason, IMPLEMENTATION_NOT_AVAILABLE)
+                self.assertTrue(by_id[action].executable)
+                self.assertIsNone(by_id[action].block_reason)
                 self.assertEqual(by_id[action].feature_reason, "detour_move")
                 self.assertEqual(
                     by_id[action].entry.required_equivalence_mode,
@@ -251,7 +251,30 @@ class PolicyActionTests(unittest.TestCase):
                 )
                 self.assertEqual(
                     by_id[action].entry.implementation_status,
-                    ImplementationStatus.NOT_IMPLEMENTED,
+                    ImplementationStatus.IMPLEMENTED,
+                )
+
+        below_threshold = admit_actions(
+            snapshot=_snapshot(
+                pathology_guess=Pathology.DETOUR_DOMINATED,
+                max_detour_ratio=1.0,
+                mean_detour_ratio_top10=1.0,
+            ),
+            thresholds=self.config.policy,
+            catalog=build_action_catalog(),
+            current_phase=7,
+        )
+        blocked = {admission.action_id: admission for admission in below_threshold}
+        for action in {
+            ActionId.MOVE_DETOUR_GUIDED.value,
+            ActionId.MOVE_DETOUR_GUIDED_FENCE_AWARE.value,
+        }:
+            with self.subTest(action=f"{action}:below_threshold"):
+                self.assertFalse(blocked[action].executable)
+                self.assertTrue(
+                    blocked[action].block_reason.startswith(
+                        f"{FEATURE_NOT_RELEVANT}:detour_move_below_threshold"
+                    )
                 )
 
     def test_all_non_p6_future_actions_remain_blocked_at_phase6(self) -> None:

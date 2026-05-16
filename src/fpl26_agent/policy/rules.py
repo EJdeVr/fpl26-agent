@@ -208,6 +208,8 @@ def _feature_gates_implemented_action(action_id: str) -> bool:
         ActionId.REROUTE_SHARED_SUBPATH.value,
         ActionId.REPLICATE_CLUSTERED_SMALL.value,
         ActionId.REPLICATE_CLUSTERED_MEDIUM.value,
+        ActionId.MOVE_DETOUR_GUIDED.value,
+        ActionId.MOVE_DETOUR_GUIDED_FENCE_AWARE.value,
     }
 
 
