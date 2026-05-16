@@ -250,6 +250,7 @@ def _plan(**overrides) -> DetourMovePlan:
         "preset_ref": ActionId.MOVE_DETOUR_GUIDED.value,
         "normalized_params": normalized,
         "source_checkpoint_identity": _identity(),
+        "feature_snapshot_evidence": _feature_snapshot_evidence(),
         "selected_timing_evidence": {
             "path_index": 1,
             "branch_index": 0,
@@ -286,6 +287,17 @@ def _plan(**overrides) -> DetourMovePlan:
     }
     values.update(overrides)
     return DetourMovePlan(**values)
+
+
+def _feature_snapshot_evidence() -> dict:
+    return {
+        "snapshot_contract": "p7_detour_feature_snapshot_v1",
+        "snapshot_identity_status": "not_declared",
+        "max_detour_ratio": 3.2,
+        "route_fragility_score": 0.3,
+        "critical_region_clb_site_headroom": 0.45,
+        "feature_snapshot_detour_pressure_score": 0.64,
+    }
 
 
 def _proof() -> DetourMoveProof:

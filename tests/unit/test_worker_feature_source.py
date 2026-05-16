@@ -331,6 +331,8 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("repair_scope.pin_names must be empty", detour_source)
         self.assertIn("impactedNetSafetyRejectionReason", apply_source)
         self.assertIn("NetSafety.safeVivadoRepairNet", detour_source)
+        self.assertIn("detourMoveCandidatePathSafetyReason", apply_source)
+        self.assertIn("detour_move_candidate_path_unsafe", apply_source)
         self.assertIn("routeFixed(net)", java_source("edit", "NetSafety.java"))
         self.assertIn("net.unroute()", apply_source)
         self.assertIn("placeExistingCellUsingRapidWrightPlacementApis", apply_source)
@@ -369,12 +371,36 @@ class WorkerFeatureSourceTests(unittest.TestCase):
             apply_source.index("net.unroute()"),
         )
         self.assertLess(
+            apply_source.index("detourMoveCandidatePathSafetyReason"),
+            apply_source.index("store.writeCurrent(candidateDcp)"),
+        )
+        self.assertLess(
             apply_source.index("net.unroute()"),
             apply_source.index("placeExistingCellUsingRapidWrightPlacementApis"),
         )
         self.assertLess(
             apply_source.index("placeExistingCellUsingRapidWrightPlacementApis"),
             apply_source.index("DcpStore.CheckpointState candidateState = store.writeCurrent(candidateDcp)"),
+        )
+
+    def test_detour_move_apply_rejects_unsafe_candidate_paths_before_write(self) -> None:
+        detour_source = java_source("edit", "DetourMoveService.java")
+        apply_source = function_body(detour_source, "public String apply")
+        safety_source = function_body(
+            detour_source,
+            "private static String detourMoveCandidatePathSafetyReason",
+        )
+
+        self.assertIn("detour_move_candidate_path_unsafe", apply_source)
+        self.assertIn("candidateDcp.equals(sourceIdentity.path)", safety_source)
+        self.assertIn("official_output.dcp", safety_source)
+        self.assertLess(
+            apply_source.index("detourMoveCandidatePathSafetyReason"),
+            apply_source.index("MovementApplyPlan.fromPayload"),
+        )
+        self.assertLess(
+            apply_source.index("detourMoveCandidatePathSafetyReason"),
+            apply_source.index("store.writeCurrent(candidateDcp)"),
         )
 
     def test_detour_move_apply_revalidates_strong_target_legality(self) -> None:
@@ -493,6 +519,12 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("FEATURE_SNAPSHOT_REQUIRED_FIELDS", detour_source)
         self.assertIn("requireFeatureSnapshotShape", snapshot_source)
         self.assertIn("requiredFeatureSnapshotNumber", snapshot_source)
+        self.assertIn("requiredFeatureSnapshotInteger", snapshot_source)
+        self.assertIn("Math.rint", snapshot_source)
+        self.assertIn("validateContestSnapshotObject", snapshot_source)
+        self.assertIn("contest.clock_name", snapshot_source)
+        self.assertIn("validateBlockEndpointMix", snapshot_source)
+        self.assertIn("Set.of(\"clb\", \"dsp\", \"bram\", \"uram\")", snapshot_source)
         self.assertIn("detour_move_feature_snapshot_stale", snapshot_source)
         self.assertIn("detour_move_feature_snapshot_invalid", snapshot_source)
         self.assertIn("checkpoint_sha256", snapshot_source)
@@ -508,6 +540,24 @@ class WorkerFeatureSourceTests(unittest.TestCase):
             plan_source.index("FeatureSnapshotContract.fromJson"),
             plan_source.index("requireCurrentForIdentity"),
         )
+
+    def test_detour_move_apply_requires_feature_snapshot_evidence(self) -> None:
+        detour_source = java_source("edit", "DetourMoveService.java")
+        apply_plan_source = detour_source[
+            detour_source.index("private static final class MovementApplyPlan"):
+            detour_source.index("private static void validateFeatureSnapshotEvidence")
+        ]
+        evidence_source = function_body(
+            detour_source,
+            "private static void validateFeatureSnapshotEvidence",
+        )
+
+        self.assertIn("objectField(", apply_plan_source)
+        self.assertIn('"feature_snapshot_evidence"', apply_plan_source)
+        self.assertIn("validateFeatureSnapshotEvidence(featureSnapshotEvidence)", apply_plan_source)
+        self.assertIn("p7_detour_feature_snapshot_v1", evidence_source)
+        self.assertIn("feature_snapshot_detour_pressure_score", evidence_source)
+        self.assertIn("Double.isFinite", evidence_source)
 
     def test_detour_move_incident_scope_rejects_unrelated_branch_nets(self) -> None:
         detour_source = java_source("edit", "DetourMoveService.java")

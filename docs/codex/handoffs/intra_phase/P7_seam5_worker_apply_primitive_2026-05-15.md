@@ -64,6 +64,23 @@
   - Result: `8 passed, 3 subtests passed`
 - No opt-in real Vivado/RapidWright benchmark smoke was run or claimed in this review pass.
 
+## QA Follow-up Verification - 2026-05-16
+- `RWWorkerClient.detour_move_apply(...)` and Java `DetourMoveService.apply(...)` now reject apply candidate paths that equal the source checkpoint path or end in `official_output.dcp`; Java returns `detour_move_candidate_path_unsafe` before any loaded-DCP dependency or `store.writeCurrent(...)`.
+- Apply-plan validation now requires `feature_snapshot_evidence`, keeping accepted preplanned movement payloads tied to the schema-backed FeatureSnapshot contract.
+- `python -m py_compile src/fpl26_agent/sessions/rw_worker_client.py src/fpl26_agent/recipes/detour_local_move.py`
+  - Result: passed
+- `python -m pytest tests/unit/test_rw_worker_client.py -k detour_move -q`
+  - Result: `12 passed, 30 deselected, 4 subtests passed`
+- `python -m pytest tests/unit/test_worker_feature_source.py -k detour_move -q`
+  - Result: `10 passed, 111 deselected, 13 subtests passed`
+- `python -m pytest tests/unit/test_detour_local_move.py -q`
+  - Result: `8 passed, 3 subtests passed`
+- `python -m pytest tests/integration/test_rw_worker_lifecycle.py -q`
+  - Result: `5 passed, 3 subtests passed`
+- `python -m pytest tests/unit/test_history_artifacts.py -q`
+  - Result: `9 passed`
+- No opt-in real Vivado/RapidWright benchmark smoke was run or claimed in this QA follow-up.
+
 ## Explicit Non-Goals
 - No controller execution or recipe orchestration changes.
 - No Vivado route repair, no promotion-gate changes, and no movement proof promotion shortcut.

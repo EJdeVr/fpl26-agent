@@ -515,6 +515,11 @@ class RwWorkerClient:
         source_identity = validate_detour_move_source_checkpoint_identity(
             source_checkpoint_identity
         )
+        normalized_candidate_path = normalize_worker_path(candidate_dcp_path)
+        _validate_detour_move_candidate_path_safety(
+            candidate_path=normalized_candidate_path,
+            source_checkpoint_identity=source_identity,
+        )
         normalized_action_params = _validate_detour_move_action_params(
             action_id=action_id,
             params=action_params,
@@ -533,7 +538,6 @@ class RwWorkerClient:
             action_params=normalized_action_params,
             source_identity=source_identity,
         )
-        normalized_candidate_path = normalize_worker_path(candidate_dcp_path)
         params: dict[str, Any] = {
             "candidate_dcp_path": normalized_candidate_path,
             "action_id": action_id,
@@ -1258,6 +1262,23 @@ def validate_detour_move_source_checkpoint_identity(
     )
 
 
+def _validate_detour_move_candidate_path_safety(
+    *,
+    candidate_path: str,
+    source_checkpoint_identity: Mapping[str, Any],
+) -> None:
+    source_path = normalize_worker_path(str(source_checkpoint_identity["path"]))
+    candidate_name = Path(candidate_path).name.lower()
+    if candidate_path == source_path:
+        raise RwWorkerClientError(
+            "Detour move candidate path safety violation: candidate_dcp_path must not equal source_checkpoint_identity.path"
+        )
+    if candidate_name == "official_output.dcp":
+        raise RwWorkerClientError(
+            "Detour move candidate path safety violation: candidate_dcp_path must not be official_output.dcp"
+        )
+
+
 def validate_source_checkpoint_identity(
     source_checkpoint_identity: Mapping[str, Any] | None,
 ) -> dict[str, Any]:
@@ -1573,6 +1594,7 @@ def _validate_detour_move_plan_payload(plan: Mapping[str, Any]) -> None:
         )
     for field_name in (
         "selected_timing_evidence",
+        "feature_snapshot_evidence",
         "target_legality_evidence",
         "fence_evidence",
         "repair_scope",
@@ -1585,6 +1607,9 @@ def _validate_detour_move_plan_payload(plan: Mapping[str, Any]) -> None:
             raise RwWorkerClientError(
                 f"Detour move plan field {field_name!r} must be a mapping"
             )
+    _validate_detour_move_feature_snapshot_evidence(
+        plan["feature_snapshot_evidence"]
+    )
     for field_name in (
         "moved_cells",
         "target_placements",
@@ -1654,6 +1679,32 @@ def _validate_detour_move_plan_payload(plan: Mapping[str, Any]) -> None:
         raise RwWorkerClientError(
             "Detour move plan_digest mismatch for movement_plan payload"
         )
+
+
+def _validate_detour_move_feature_snapshot_evidence(evidence: Mapping[str, Any]) -> None:
+    if not evidence:
+        raise RwWorkerClientError(
+            "Detour move plan feature_snapshot_evidence must be non-empty"
+        )
+    if evidence.get("snapshot_contract") != "p7_detour_feature_snapshot_v1":
+        raise RwWorkerClientError(
+            "Detour move plan feature_snapshot_evidence.snapshot_contract must be p7_detour_feature_snapshot_v1"
+        )
+    identity_status = evidence.get("snapshot_identity_status")
+    if not isinstance(identity_status, str) or not identity_status:
+        raise RwWorkerClientError(
+            "Detour move plan feature_snapshot_evidence.snapshot_identity_status must be non-empty"
+        )
+    for field_name in (
+        "max_detour_ratio",
+        "route_fragility_score",
+        "critical_region_clb_site_headroom",
+        "feature_snapshot_detour_pressure_score",
+    ):
+        if not _is_finite_number(evidence.get(field_name)):
+            raise RwWorkerClientError(
+                f"Detour move plan feature_snapshot_evidence.{field_name} must be finite"
+            )
 
 
 def _validate_detour_move_changed_objects(changed: Mapping[str, Any]) -> None:

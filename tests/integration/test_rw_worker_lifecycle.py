@@ -12,6 +12,7 @@ from pathlib import Path
 from fpl26_agent.sessions.rw_worker_client import RwWorkerClient, RwWorkerClientError
 from fpl26_agent.config import load_config
 from fpl26_agent.controller import build_rw_worker_client
+from fpl26_agent.recipes.detour_local_move import detour_move_plan_payload_digest
 
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -295,6 +296,78 @@ class RwWorkerLifecycleIntegrationTests(unittest.TestCase):
                 json.dumps(
                     {
                         "schema_version": 1,
+                        "id": "fractional-integer-feature-snapshot",
+                        "method": "detour_move_plan",
+                        "params": {
+                            "action_id": "move.detour_guided",
+                            "action_params": detour_move_params(),
+                            "source_checkpoint_identity": {
+                                "path": "best.dcp",
+                                "byte_count": 12,
+                                "sha256": "a" * 64,
+                            },
+                            "contest_critical_paths": [contest_path()],
+                            "feature_snapshot": {
+                                **detour_feature_snapshot(),
+                                "lut_count": 10.5,
+                            },
+                        },
+                    }
+                )
+                + "\n"
+            )
+            process.stdin.write(
+                json.dumps(
+                    {
+                        "schema_version": 1,
+                        "id": "malformed-contest-feature-snapshot",
+                        "method": "detour_move_plan",
+                        "params": {
+                            "action_id": "move.detour_guided",
+                            "action_params": detour_move_params(),
+                            "source_checkpoint_identity": {
+                                "path": "best.dcp",
+                                "byte_count": 12,
+                                "sha256": "a" * 64,
+                            },
+                            "contest_critical_paths": [contest_path()],
+                            "feature_snapshot": {
+                                **detour_feature_snapshot(),
+                                "contest": {"clock_name": "clk_fpl26contest"},
+                            },
+                        },
+                    }
+                )
+                + "\n"
+            )
+            process.stdin.write(
+                json.dumps(
+                    {
+                        "schema_version": 1,
+                        "id": "invalid-block-mix-feature-snapshot",
+                        "method": "detour_move_plan",
+                        "params": {
+                            "action_id": "move.detour_guided",
+                            "action_params": detour_move_params(),
+                            "source_checkpoint_identity": {
+                                "path": "best.dcp",
+                                "byte_count": 12,
+                                "sha256": "a" * 64,
+                            },
+                            "contest_critical_paths": [contest_path()],
+                            "feature_snapshot": {
+                                **detour_feature_snapshot(),
+                                "block_endpoint_mix": {"lut": 1.1},
+                            },
+                        },
+                    }
+                )
+                + "\n"
+            )
+            process.stdin.write(
+                json.dumps(
+                    {
+                        "schema_version": 1,
                         "id": "valid-feature-snapshot",
                         "method": "detour_move_plan",
                         "params": {
@@ -313,6 +386,30 @@ class RwWorkerLifecycleIntegrationTests(unittest.TestCase):
                 + "\n"
             )
             process.stdin.write(
+                json.dumps(
+                    {
+                        "schema_version": 1,
+                        "id": "unsafe-detour-apply-candidate-path",
+                        "method": "detour_move_apply",
+                        "params": {
+                            "candidate_dcp_path": "official_output.dcp",
+                            "action_id": "move.detour_guided",
+                            "action_params": detour_move_params(),
+                            "source_checkpoint_identity": {
+                                "path": "best.dcp",
+                                "byte_count": 12,
+                                "sha256": "a" * 64,
+                            },
+                            "plan_digest": minimal_detour_apply_plan()["plan_digest"],
+                            "movement_plan": minimal_detour_apply_plan(),
+                            "candidate_id": "0001_move-detour-guided",
+                            "iteration": 1,
+                        },
+                    }
+                )
+                + "\n"
+            )
+            process.stdin.write(
                 json.dumps({"schema_version": 1, "id": "shutdown", "method": "shutdown", "params": {}})
                 + "\n"
             )
@@ -324,7 +421,11 @@ class RwWorkerLifecycleIntegrationTests(unittest.TestCase):
             empty_feature_response = json.loads(process.stdout.readline())
             stale_feature_response = json.loads(process.stdout.readline())
             partial_feature_response = json.loads(process.stdout.readline())
+            fractional_integer_response = json.loads(process.stdout.readline())
+            malformed_contest_response = json.loads(process.stdout.readline())
+            invalid_block_mix_response = json.loads(process.stdout.readline())
             valid_feature_response = json.loads(process.stdout.readline())
+            unsafe_apply_response = json.loads(process.stdout.readline())
             shutdown = json.loads(process.stdout.readline())
 
             self.assertFalse(missing_identity["ok"])
@@ -359,11 +460,29 @@ class RwWorkerLifecycleIntegrationTests(unittest.TestCase):
                 partial_feature_response["result"]["rejection_reason"],
                 "detour_move_feature_snapshot_invalid",
             )
+            for response in (
+                fractional_integer_response,
+                malformed_contest_response,
+                invalid_block_mix_response,
+            ):
+                with self.subTest(response=response["id"]):
+                    self.assertTrue(response["ok"])
+                    self.assertEqual(response["result"]["status"], "error")
+                    self.assertEqual(
+                        response["result"]["rejection_reason"],
+                        "detour_move_feature_snapshot_invalid",
+                    )
             self.assertTrue(valid_feature_response["ok"])
             self.assertEqual(valid_feature_response["result"]["status"], "error")
             self.assertEqual(
                 valid_feature_response["result"]["rejection_reason"],
                 "rapidwright_checkpoint_identity_mismatch",
+            )
+            self.assertTrue(unsafe_apply_response["ok"])
+            self.assertEqual(unsafe_apply_response["result"]["status"], "error")
+            self.assertEqual(
+                unsafe_apply_response["result"]["rejection_reason"],
+                "detour_move_candidate_path_unsafe",
             )
             self.assertTrue(shutdown["ok"])
         finally:
@@ -426,6 +545,12 @@ def detour_move_params() -> dict[str, object]:
         "timeout_sec": 180,
         "preserve_unaffected_route_claims": True,
     }
+
+
+def minimal_detour_apply_plan() -> dict[str, object]:
+    plan: dict[str, object] = {"plan_kind": "detour_local_move_v1"}
+    plan["plan_digest"] = detour_move_plan_payload_digest(plan)
+    return plan
 
 
 def detour_feature_snapshot() -> dict[str, object]:

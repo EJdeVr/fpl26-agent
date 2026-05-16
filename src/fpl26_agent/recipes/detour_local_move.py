@@ -210,6 +210,7 @@ class DetourMovePlan:
     preset_ref: str | None
     normalized_params: DetourMoveNormalizedParams
     source_checkpoint_identity: Mapping[str, Any]
+    feature_snapshot_evidence: Mapping[str, Any]
     selected_timing_evidence: Mapping[str, Any]
     moved_cells: tuple[Mapping[str, Any], ...]
     target_placements: tuple[Mapping[str, Any], ...]
@@ -232,6 +233,7 @@ class DetourMovePlan:
         if self.plan_kind != DETOUR_MOVE_PLAN_KIND:
             raise ValueError(EMPTY_DETOUR_MOVE_PLAN)
         _required_checkpoint_identity_dict(self.source_checkpoint_identity)
+        _required_feature_snapshot_evidence_dict(self.feature_snapshot_evidence)
         if not self.selected_timing_evidence:
             raise ValueError(EMPTY_DETOUR_MOVE_PLAN)
         if not self.moved_cells or not self.target_placements:
@@ -269,6 +271,7 @@ class DetourMovePlan:
             "normalized_action_params": self.normalized_params.to_action_params(),
             "selected_planner_caps": self.normalized_params.selected_planner_caps(),
             "source_checkpoint_identity": dict(self.source_checkpoint_identity),
+            "feature_snapshot_evidence": dict(self.feature_snapshot_evidence),
             "selected_timing_evidence": dict(self.selected_timing_evidence),
             "moved_cells": [dict(item) for item in self.moved_cells],
             "target_placements": [dict(item) for item in self.target_placements],
@@ -661,6 +664,25 @@ def _required_checkpoint_identity_dict(identity: object) -> dict[str, Any]:
     ):
         raise ValueError(SOURCE_CHECKPOINT_IDENTITY_REQUIRED)
     return {"path": path, "byte_count": byte_count, "sha256": sha256}
+
+
+def _required_feature_snapshot_evidence_dict(evidence: object) -> dict[str, Any]:
+    if not isinstance(evidence, Mapping) or not evidence:
+        raise ValueError(EMPTY_DETOUR_MOVE_PLAN)
+    if evidence.get("snapshot_contract") != "p7_detour_feature_snapshot_v1":
+        raise ValueError(EMPTY_DETOUR_MOVE_PLAN)
+    identity_status = evidence.get("snapshot_identity_status")
+    if not isinstance(identity_status, str) or not identity_status:
+        raise ValueError(EMPTY_DETOUR_MOVE_PLAN)
+    for field in (
+        "max_detour_ratio",
+        "route_fragility_score",
+        "critical_region_clb_site_headroom",
+        "feature_snapshot_detour_pressure_score",
+    ):
+        if not _is_finite_number(evidence.get(field)):
+            raise ValueError(EMPTY_DETOUR_MOVE_PLAN)
+    return dict(evidence)
 
 
 def _positive_int(value: Any, reason_code: str) -> int:

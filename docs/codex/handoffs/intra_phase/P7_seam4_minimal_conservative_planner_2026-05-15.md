@@ -54,6 +54,23 @@
   - Result: `8 passed, 3 subtests passed`
 - No opt-in real Vivado/RapidWright benchmark smoke was run or claimed in this review pass.
 
+## QA Follow-up Verification - 2026-05-16
+- Java raw `detour_move_plan` now rejects schema-significant malformed FeatureSnapshot payloads: fractional integer counts, malformed nested `contest`, and invalid `block_endpoint_mix` keys/ranges all return `detour_move_feature_snapshot_invalid`.
+- Accepted P7 movement plans now require `feature_snapshot_evidence`; Python plan validation and Java apply-plan parsing both reject plans that omit it or carry non-finite detour-pressure evidence.
+- `python -m py_compile src/fpl26_agent/sessions/rw_worker_client.py src/fpl26_agent/recipes/detour_local_move.py`
+  - Result: passed
+- `python -m pytest tests/unit/test_rw_worker_client.py -k detour_move -q`
+  - Result: `12 passed, 30 deselected, 4 subtests passed`
+- `python -m pytest tests/unit/test_worker_feature_source.py -k detour_move -q`
+  - Result: `10 passed, 111 deselected, 13 subtests passed`
+- `python -m pytest tests/unit/test_detour_local_move.py -q`
+  - Result: `8 passed, 3 subtests passed`
+- `python -m pytest tests/integration/test_rw_worker_lifecycle.py -q`
+  - Result: `5 passed, 3 subtests passed`
+- `python -m pytest tests/unit/test_history_artifacts.py -q`
+  - Result: `9 passed`
+- No opt-in real Vivado/RapidWright benchmark smoke was run or claimed in this QA follow-up.
+
 ## Explicit Non-Goals
 - No `detour_move_apply` worker endpoint.
 - No RapidWright placement mutation, unroute, route repair, or candidate DCP writing.

@@ -269,6 +269,7 @@ def _movement_plan() -> DetourMovePlan:
         preset_ref="move.detour_guided",
         normalized_params=normalized,
         source_checkpoint_identity=_movement_identity(),
+        feature_snapshot_evidence=_movement_feature_snapshot_evidence(),
         selected_timing_evidence={
             "path_index": 1,
             "branch_index": 0,
@@ -292,6 +293,17 @@ def _movement_plan() -> DetourMovePlan:
         rejected_candidate_summaries=(),
         placement_bucket_summary={"legal_empty_site": 1},
     )
+
+
+def _movement_feature_snapshot_evidence() -> dict:
+    return {
+        "snapshot_contract": "p7_detour_feature_snapshot_v1",
+        "snapshot_identity_status": "not_declared",
+        "max_detour_ratio": 3.2,
+        "route_fragility_score": 0.3,
+        "critical_region_clb_site_headroom": 0.45,
+        "feature_snapshot_detour_pressure_score": 0.64,
+    }
 
 
 def _movement_proof() -> DetourMoveProof:

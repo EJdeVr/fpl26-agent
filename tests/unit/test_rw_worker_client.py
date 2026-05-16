@@ -390,6 +390,35 @@ class RwWorkerClientUnitTests(unittest.TestCase):
 
         request.assert_not_called()
 
+    def test_detour_move_apply_request_rejects_unsafe_candidate_paths(self) -> None:
+        client = RwWorkerClient()
+        plan = complete_detour_move_plan()
+        source_identity = {
+            "path": "best.dcp",
+            "byte_count": 12,
+            "sha256": "a" * 64,
+        }
+
+        for candidate_path in ("best.dcp", "official_output.dcp"):
+            with self.subTest(candidate_path=candidate_path):
+                with mock.patch.object(client, "_request") as request:
+                    with self.assertRaisesRegex(
+                        RwWorkerClientError,
+                        "Detour move candidate path safety",
+                    ):
+                        client.detour_move_apply(
+                            candidate_dcp_path=candidate_path,
+                            action_id="move.detour_guided",
+                            action_params=detour_move_params(),
+                            source_checkpoint_identity=source_identity,
+                            plan_digest=plan["plan_digest"],
+                            movement_plan=plan,
+                            candidate_id="0001_move-detour-guided",
+                            iteration=1,
+                        )
+
+                request.assert_not_called()
+
     def test_detour_move_apply_request_uses_plan_contract(self) -> None:
         client = RwWorkerClient(checkpoint_timeout_sec=112)
         with _workspace_tempdir() as tmp:
@@ -821,6 +850,24 @@ class RwWorkerClientUnitTests(unittest.TestCase):
                 **bad["repair_scope"],
                 "pin_names": ["top/u_lut/O"],
             }
+            validate_detour_move_plan_response({"status": "ok", "movement_plan": bad})
+
+        with self.assertRaisesRegex(RwWorkerClientError, "feature_snapshot_evidence"):
+            bad = complete_detour_move_plan()
+            bad.pop("feature_snapshot_evidence")
+            bad["plan_digest"] = detour_move_plan_payload_digest(bad)
+            validate_detour_move_plan_response({"status": "ok", "movement_plan": bad})
+
+        with self.assertRaisesRegex(
+            RwWorkerClientError,
+            "feature_snapshot_evidence.feature_snapshot_detour_pressure_score.*finite",
+        ):
+            bad = complete_detour_move_plan()
+            bad["feature_snapshot_evidence"] = {
+                **bad["feature_snapshot_evidence"],
+                "feature_snapshot_detour_pressure_score": "not-a-number",
+            }
+            bad["plan_digest"] = detour_move_plan_payload_digest(bad)
             validate_detour_move_plan_response({"status": "ok", "movement_plan": bad})
 
     def test_detour_move_apply_response_validator_checks_proof_shape(self) -> None:
@@ -1347,6 +1394,7 @@ def complete_detour_move_plan():
             "byte_count": 12,
             "sha256": "a" * 64,
         },
+        feature_snapshot_evidence=detour_feature_snapshot_evidence(),
         selected_timing_evidence={
             "path_index": 1,
             "branch_net": "hot_detour_net",
@@ -1387,6 +1435,17 @@ def complete_detour_move_plan():
         placement_bucket_summary={"legal_empty_site": 1},
     )
     return plan.to_worker_plan()
+
+
+def detour_feature_snapshot_evidence():
+    return {
+        "snapshot_contract": "p7_detour_feature_snapshot_v1",
+        "snapshot_identity_status": "not_declared",
+        "max_detour_ratio": 3.2,
+        "route_fragility_score": 0.3,
+        "critical_region_clb_site_headroom": 0.45,
+        "feature_snapshot_detour_pressure_score": 0.64,
+    }
 
 
 def complete_detour_move_apply_response(candidate_path: str | Path):
