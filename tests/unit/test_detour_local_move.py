@@ -12,10 +12,12 @@ from fpl26_agent.policy.action_catalog import ActionCatalogEntry, Implementation
 from fpl26_agent.recipes.base import RecipeExecutionRequest
 from fpl26_agent.recipes.detour_local_move import (
     DETOUR_MOVE_PLAN_KIND,
+    DetourLocalMoveCleanupError,
     DetourLocalMoveRecipe,
     DetourMoveApplyResponse,
     DetourMovePlan,
     DetourMoveProof,
+    MOVEMENT_PROOF_WRITE_FAILED,
     VIVADO_REPAIR_FAILED,
     detour_move_attempt_action_params,
     detour_move_plan_payload_digest,
@@ -318,6 +320,91 @@ class DetourLocalMoveRecipeTests(unittest.TestCase):
             proof["proof_stages"]["physical_repair"]["failure_reason_code"],
             VIVADO_REPAIR_FAILED,
         )
+
+    def test_repair_failure_proof_write_failure_still_cleans_up(self) -> None:
+        plan = _plan_for_identity(self.source_identity).to_worker_plan()
+        vivado = _DetourFakeVivado(repair_error=True)
+        worker = _DetourFakeWorker(plan=plan, source_identity=self.source_identity)
+
+        result = DetourLocalMoveRecipe().execute_planned(
+            _recipe_request(
+                source_identity=self.source_identity,
+                scratch=self.scratch,
+                vivado=vivado,
+                worker=worker,
+            ),
+            movement_plan=plan,
+            movement_proof_store=_FailingMovementProofStore(),
+        )
+
+        self.assertFalse(result.mutated)
+        self.assertEqual(result.failure_reason_code, MOVEMENT_PROOF_WRITE_FAILED)
+        self.assertEqual(worker.reloaded, [self.source.resolve()])
+        self.assertEqual(vivado.opened[-1], self.source.resolve())
+        self.assertIsNone(result.movement_proof_artifact_path)
+        self.assertIsNone(result.movement_proof)
+        self.assertIsNotNone(result.vivado_repair)
+        assert result.vivado_repair is not None
+        self.assertEqual(result.vivado_repair["status"], "failed")
+        self.assertEqual(
+            result.vivado_repair["failure_reason_code"],
+            VIVADO_REPAIR_FAILED,
+        )
+        self.assertIn("movement_proof_write_error", result.vivado_repair)
+
+    def test_direct_cleanup_requires_reload_identity_proof(self) -> None:
+        plan = _plan_for_identity(self.source_identity).to_worker_plan()
+        vivado = _DetourFakeVivado(repair_error=True)
+        worker = _DetourFakeWorker(
+            plan=plan,
+            source_identity=self.source_identity,
+            reload_response={"status": "ok"},
+        )
+
+        with self.assertRaisesRegex(
+            DetourLocalMoveCleanupError,
+            "did not return path/current_path, byte_count, and sha256",
+        ):
+            DetourLocalMoveRecipe().execute_planned(
+                _recipe_request(
+                    source_identity=self.source_identity,
+                    scratch=self.scratch,
+                    vivado=vivado,
+                    worker=worker,
+                ),
+                movement_plan=plan,
+                movement_proof_store=self.store,
+            )
+        self.assertEqual(worker.reloaded, [self.source.resolve()])
+
+    def test_direct_cleanup_rejects_reload_identity_mismatch(self) -> None:
+        plan = _plan_for_identity(self.source_identity).to_worker_plan()
+        vivado = _DetourFakeVivado(repair_error=True)
+        worker = _DetourFakeWorker(
+            plan=plan,
+            source_identity=self.source_identity,
+            reload_response={
+                "current_path": str(self.source),
+                "byte_count": self.source_identity["byte_count"],
+                "sha256": "0" * 64,
+            },
+        )
+
+        with self.assertRaisesRegex(
+            DetourLocalMoveCleanupError,
+            "sha256 mismatch",
+        ):
+            DetourLocalMoveRecipe().execute_planned(
+                _recipe_request(
+                    source_identity=self.source_identity,
+                    scratch=self.scratch,
+                    vivado=vivado,
+                    worker=worker,
+                ),
+                movement_plan=plan,
+                movement_proof_store=self.store,
+            )
+        self.assertEqual(worker.reloaded, [self.source.resolve()])
 
 
 def _guided_params() -> dict:
@@ -680,10 +767,12 @@ class _DetourFakeWorker:
         plan: Mapping[str, Any] | None,
         source_identity: Mapping[str, Any],
         plan_rejection: str | None = None,
+        reload_response: Mapping[str, Any] | None = None,
     ) -> None:
         self.plan = dict(plan) if isinstance(plan, Mapping) else None
         self.source_identity = dict(source_identity)
         self.plan_rejection = plan_rejection
+        self.reload_response = dict(reload_response) if reload_response is not None else None
         self.plan_requests: list[dict[str, Any]] = []
         self.apply_requests: list[dict[str, Any]] = []
         self.reloaded: list[Path] = []
@@ -726,8 +815,15 @@ class _DetourFakeWorker:
     def reload_from(self, dcp_path: str | Path):
         path = Path(dcp_path).resolve()
         self.reloaded.append(path)
+        if self.reload_response is not None:
+            return _Response(self.reload_response)
         identity = fingerprint_checkpoint(path)
         return _Response(identity.to_dict() | {"current_path": str(identity.path)})
+
+
+class _FailingMovementProofStore:
+    def write_movement_proof(self, payload: Mapping[str, Any]) -> Path:
+        raise OSError("movement proof store unavailable")
 
 
 class _DetourFakeVivado:

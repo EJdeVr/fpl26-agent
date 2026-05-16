@@ -5,6 +5,7 @@ import unittest
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
+from unittest.mock import patch
 
 from fpl26_agent.config import PathConfig, load_config, repo_root
 from fpl26_agent.controller import (
@@ -150,6 +151,37 @@ class Phase7DetourMoveControllerTests(unittest.TestCase):
         self.assertFalse(list(result.equivalence_artifact_dir.glob("*.equivalence.json")))
         self.assertFalse(scratch.exists())
         self.assertEqual(self.output_dcp.read_text(encoding="utf-8"), "input")
+
+    def test_recipe_exception_after_lifecycle_dirty_mark_restores_engines(self) -> None:
+        session = Phase7FakeSession(
+            contest_metrics=[_metrics(wns=-0.25, fmax=235.294118)],
+        )
+        rw_worker = Phase7FakeRwWorker()
+
+        with patch(
+            "fpl26_agent.controller.DetourLocalMoveRecipe.execute_planned",
+            side_effect=RuntimeError("movement proof write exploded"),
+        ):
+            with self.assertRaisesRegex(RuntimeError, "movement proof write exploded"):
+                run_phase7_control_loop(
+                    input_dcp=self.input_dcp,
+                    output_dcp=self.output_dcp,
+                    contest_clock="clk_fpl26contest",
+                    config=self.config,
+                    run_id="run-detour-recipe-raises",
+                    max_iterations=1,
+                    vivado_session_factory=lambda: session,
+                    rw_worker_factory=lambda: rw_worker,
+                    action_catalog=(_movement_entry(ActionId.MOVE_DETOUR_GUIDED.value),),
+                )
+
+        working = (WORK / "scratch" / "working_best_0.dcp").resolve()
+        scratch = (WORK / "scratch" / "scratch_1.dcp").resolve()
+        self.assertIn(working, session.opened)
+        self.assertIn(working, rw_worker.reloaded)
+        self.assertFalse(scratch.exists())
+        self.assertEqual(self.output_dcp.read_text(encoding="utf-8"), "input")
+        self.assertEqual(rw_worker.detour_apply_requests, [])
 
     def test_forced_detour_move_positive_gain_promotes_through_exact_hash(self) -> None:
         session = Phase7FakeSession(

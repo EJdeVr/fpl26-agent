@@ -807,44 +807,58 @@ class DetourLocalMoveRecipe:
                 timeout_sec=normalized.timeout_sec,
             )
         except Exception:
-            proof, proof_path = _write_finalized_movement_proof(
-                worker_proof=apply_result.get("movement_proof"),
-                request=request,
-                action_params=action_params,
-                source_checkpoint_identity=source_identity,
-                candidate_path=candidate_path,
-                repair_scope=repair_scope,
-                plan=plan,
-                changed_objects=apply_result.get("changed_objects"),
-                movement_proof_store=movement_proof_store,
-                physical_repair_status="failed",
-                physical_repair_reason=VIVADO_REPAIR_FAILED,
-            )
+            proof: dict[str, Any] | None = None
+            proof_path: Path | None = None
+            proof_error: Exception | None = None
+            try:
+                proof, proof_path = _write_finalized_movement_proof(
+                    worker_proof=apply_result.get("movement_proof"),
+                    request=request,
+                    action_params=action_params,
+                    source_checkpoint_identity=source_identity,
+                    candidate_path=candidate_path,
+                    repair_scope=repair_scope,
+                    plan=plan,
+                    changed_objects=apply_result.get("changed_objects"),
+                    movement_proof_store=movement_proof_store,
+                    physical_repair_status="failed",
+                    physical_repair_reason=VIVADO_REPAIR_FAILED,
+                )
+            except Exception as exc:
+                proof_error = exc
             failure = _restore_and_fail_after_rw_apply(
                 request=request,
                 source_checkpoint_identity=source_identity,
                 candidate_dcp_path=candidate_path,
                 action_params=action_params,
-                failure_reason_code=VIVADO_REPAIR_FAILED,
+                failure_reason_code=(
+                    MOVEMENT_PROOF_WRITE_FAILED
+                    if proof_error is not None
+                    else VIVADO_REPAIR_FAILED
+                ),
                 movement_plan=plan,
                 rw_result=apply_result,
                 restore_vivado=True,
                 cleanup_on_failure=cleanup_on_failure,
             )
+            vivado_repair = _vivado_repair_evidence(
+                repair_mode=repair_mode,
+                net_names=repair_nets,
+                status="failed",
+                failure_reason_code=VIVADO_REPAIR_FAILED,
+            )
+            if proof_error is not None:
+                vivado_repair["movement_proof_write_error"] = str(proof_error)
             return DetourLocalMoveExecutionResult.failed(
                 candidate_dcp_path=failure.candidate_dcp_path,
                 action_params=failure.action_params,
-                failure_reason_code=VIVADO_REPAIR_FAILED,
+                failure_reason_code=failure.failure_reason_code
+                or VIVADO_REPAIR_FAILED,
                 movement_plan=plan,
                 movement_proof=proof,
                 movement_proof_artifact_path=proof_path,
                 rw_result=apply_result,
-                vivado_repair=_vivado_repair_evidence(
-                    repair_mode=repair_mode,
-                    net_names=repair_nets,
-                    status="failed",
-                    failure_reason_code=VIVADO_REPAIR_FAILED,
-                ),
+                vivado_repair=vivado_repair,
             )
         try:
             request.vivado_session.save_checkpoint(candidate_path)
@@ -1168,36 +1182,37 @@ def _validate_cleanup_reload_identity(
     expected_identity: Mapping[str, Any],
 ) -> None:
     result = _worker_result(response)
-    identity_fields = {
-        key: result.get(key)
-        for key in ("path", "current_path", "byte_count", "sha256")
-        if key in result
-    }
-    if not identity_fields:
-        return
-    if "byte_count" in identity_fields and int(identity_fields["byte_count"]) != int(
-        expected_identity["byte_count"]
-    ):
+    path_value = result.get("path") or result.get("current_path")
+    byte_count = result.get("byte_count")
+    sha256 = result.get("sha256")
+    if path_value is None or byte_count is None or sha256 is None:
+        raise DetourLocalMoveCleanupError(
+            failure_reason_code=RW_DETOUR_MOVE_APPLY_FAILED,
+            cleanup_errors=[
+                "rw_worker.reload_from did not return path/current_path, "
+                "byte_count, and sha256 identity proof"
+            ],
+        )
+    if isinstance(byte_count, bool) or not isinstance(byte_count, int):
+        raise DetourLocalMoveCleanupError(
+            failure_reason_code=RW_DETOUR_MOVE_APPLY_FAILED,
+            cleanup_errors=["rw_worker.reload_from returned malformed byte_count"],
+        )
+    if byte_count != int(expected_identity["byte_count"]):
         raise DetourLocalMoveCleanupError(
             failure_reason_code=RW_DETOUR_MOVE_APPLY_FAILED,
             cleanup_errors=["rw_worker.reload_from returned byte_count mismatch"],
         )
-    if "sha256" in identity_fields and str(identity_fields["sha256"]).lower() != str(
-        expected_identity["sha256"]
-    ).lower():
+    if str(sha256).lower() != str(expected_identity["sha256"]).lower():
         raise DetourLocalMoveCleanupError(
             failure_reason_code=RW_DETOUR_MOVE_APPLY_FAILED,
             cleanup_errors=["rw_worker.reload_from returned sha256 mismatch"],
         )
-    for path_key in ("path", "current_path"):
-        path_value = identity_fields.get(path_key)
-        if path_value is None:
-            continue
-        if Path(str(path_value)).resolve() != Path(str(expected_identity["path"])).resolve():
-            raise DetourLocalMoveCleanupError(
-                failure_reason_code=RW_DETOUR_MOVE_APPLY_FAILED,
-                cleanup_errors=[f"rw_worker.reload_from returned {path_key} mismatch"],
-            )
+    if Path(str(path_value)).resolve() != Path(str(expected_identity["path"])).resolve():
+        raise DetourLocalMoveCleanupError(
+            failure_reason_code=RW_DETOUR_MOVE_APPLY_FAILED,
+            cleanup_errors=["rw_worker.reload_from returned path/current_path mismatch"],
+        )
 
 
 def _validate_cleanup_source_file_identity(

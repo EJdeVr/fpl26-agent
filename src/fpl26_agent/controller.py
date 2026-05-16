@@ -574,31 +574,32 @@ def run_control_loop(
                     policy_thresholds=config.policy,
                     source_checkpoint_identity=source_checkpoint_identity,
                 )
-                if is_clustered_replication_action(selected.action_id):
-                    if selected.replication_plan is None:
-                        raise RuntimeError(
-                            f"{UNSUPPORTED_EXECUTABLE_ACTION}: missing replication plan"
-                        )
-                    recipe_result = clustered_replication_recipe.execute_planned(
-                        recipe_request,
-                        replication_plan=selected.replication_plan,
-                        certificate_store=store,
-                        cleanup_on_failure=False,
-                    )
-                elif is_detour_move_action(selected.action_id):
-                    if selected.movement_plan is None:
-                        raise RuntimeError(
-                            f"{UNSUPPORTED_EXECUTABLE_ACTION}: missing movement plan"
-                        )
-                    recipe_result = detour_move_recipe.execute_planned(
-                        recipe_request,
-                        movement_plan=selected.movement_plan,
-                        movement_proof_store=store,
-                        cleanup_on_failure=False,
-                    )
-                else:
-                    recipe_result = recipe.execute(recipe_request)
+                recipe_result = None
                 try:
+                    if is_clustered_replication_action(selected.action_id):
+                        if selected.replication_plan is None:
+                            raise RuntimeError(
+                                f"{UNSUPPORTED_EXECUTABLE_ACTION}: missing replication plan"
+                            )
+                        recipe_result = clustered_replication_recipe.execute_planned(
+                            recipe_request,
+                            replication_plan=selected.replication_plan,
+                            certificate_store=store,
+                            cleanup_on_failure=False,
+                        )
+                    elif is_detour_move_action(selected.action_id):
+                        if selected.movement_plan is None:
+                            raise RuntimeError(
+                                f"{UNSUPPORTED_EXECUTABLE_ACTION}: missing movement plan"
+                            )
+                        recipe_result = detour_move_recipe.execute_planned(
+                            recipe_request,
+                            movement_plan=selected.movement_plan,
+                            movement_proof_store=store,
+                            cleanup_on_failure=False,
+                        )
+                    else:
+                        recipe_result = recipe.execute(recipe_request)
                     result_checkpoint_path = _recipe_result_checkpoint_path(recipe_result)
                     if recipe_result.mutated:
                         lifecycle.record_saved_candidate(
@@ -672,11 +673,17 @@ def run_control_loop(
                             ),
                         )
                 except Exception:
+                    cleanup_scratch = scratch_path
+                    if recipe_result is not None:
+                        try:
+                            cleanup_scratch = _recipe_result_checkpoint_path(recipe_result)
+                        except Exception:
+                            cleanup_scratch = scratch_path
                     _cleanup_failed_recipe_attempt(
                         checkpoint_manager=manager,
                         vivado_session=session,
                         rw_worker=rw_worker,
-                        scratch=_recipe_result_checkpoint_path(recipe_result),
+                        scratch=cleanup_scratch,
                         checkpoint_lifecycle=lifecycle,
                         candidate_id=candidate_id,
                     )
