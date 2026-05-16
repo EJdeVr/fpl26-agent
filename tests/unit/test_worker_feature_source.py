@@ -1291,6 +1291,7 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("buildEquivalentDriverIndex", cluster_source)
         self.assertIn("collectEquivalentDriverCandidateEnvelopes", cluster_source)
         self.assertIn("bounded_scored_equivalent_driver_v1", cluster_source)
+        self.assertIn("two_net_repartition_destination_burden_v1", cluster_source)
         self.assertIn("equivalent_driver_moved_group_exceeds_max_candidate_sinks", cluster_source)
         self.assertIn("equivalent_driver_sink_proof_exceeds_runtime_cap", cluster_source)
         self.assertIn("equivalentDriverPreSandboxEvidence", cluster_source)
@@ -1299,6 +1300,7 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("equivalent_driver_pre_sandbox_rank_score", envelope_source)
         self.assertIn("equivalent_driver_pre_sandbox_confidence", envelope_source)
         self.assertIn("equivalent_driver_selected_net_route_status", envelope_source)
+        self.assertIn("equivalent_driver_selected_net", envelope_source)
         self.assertIn("equivalent_driver_selected_net_source_count", envelope_source)
         self.assertIn("equivalent_driver_selected_net_sink_count", envelope_source)
         self.assertIn("equivalent_driver_affected_net_source_count", envelope_source)
@@ -1309,7 +1311,10 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("equivalent_driver_partition_cap_reason", envelope_source)
         self.assertIn("fixed_one_top_ranked_equivalent_driver_candidate_v1", cluster_source)
         self.assertIn("fixed_one_top_ranked_equivalent_driver_candidate_v1", envelope_source)
-        self.assertIn("confidence_then_existing_planner_score_v1", cluster_source)
+        self.assertIn(
+            "confidence_then_two_net_destination_burden_then_planner_score_v1",
+            cluster_source,
+        )
         equivalent_compare_source = function_body(
             cluster_source,
             "private static int compareRanked",
@@ -1319,6 +1324,17 @@ class WorkerFeatureSourceTests(unittest.TestCase):
             equivalent_compare_source.index("plannerScore"),
         )
         self.assertIn("expected_worst_moved_sink_delta", equivalent_compare_source)
+        self.assertLess(
+            equivalent_compare_source.index("selected_net_post_move_sink_count"),
+            equivalent_compare_source.index("plannerScore"),
+        )
+        self.assertIn("currentWiringBaseline", equivalent_compare_source)
+        self.assertIn("beatsCurrentWiringBaseline", equivalent_compare_source)
+        self.assertIn("equivalent_driver_current_wiring_baseline_wins", cluster_source)
+        self.assertIn("equivalent_driver_current_wiring_candidate_present", cluster_source)
+        self.assertIn("equivalent_driver_selected_net_post_move_sink_count", envelope_source)
+        self.assertIn("equivalent_driver_destination_burden_ordering_evidence", envelope_source)
+        self.assertIn("equivalent_driver_destination_victim_regression_status", envelope_source)
         self.assertIn("ShortConeReplicationPlanner.candidateEnvelopes", planner_source)
         self.assertIn("LutCellReplicationPlanner.candidateEnvelopes", planner_source)
         self.assertIn("ReplicationCandidateEnvelope.selectPlanJson", planner_source)
@@ -1482,6 +1498,19 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("alternativeExistingSinkPins", cluster_source)
         self.assertIn("RouteRepair.sitePinIdentity(sink)", cluster_source)
         self.assertNotIn("sink.getName();\n            if (!name.isEmpty() && seen.add(name))", cluster_source)
+        self.assertIn("maxCandidateOnlyDelay", cluster_source)
+        self.assertIn("rw_timing_equivalent_driver_output_after_including_existing_alt_sinks_ps", cluster_source)
+        self.assertIn("rw_timing_equivalent_driver_existing_alt_delay_used_for_ordering", cluster_source)
+        self.assertIn("absolute_delay_only_no_before_after_regression_pair", cluster_source)
+        timing_metrics_source = function_body(
+            cluster_source,
+            "private static void addEquivalentDriverTimingEstimateMetrics",
+        )
+        self.assertIn("Double outputAfterPs = movedOutputAfterPs", timing_metrics_source)
+        self.assertIn(
+            '"rw_timing_equivalent_driver_existing_alt_delay_used_for_ordering"',
+            timing_metrics_source,
+        )
         self.assertIn("candidateNetForAssignment", service_source)
         self.assertIn("resolveReplicaDriverPin", service_source)
         self.assertIn("equivalent_driver_candidate_only", service_source)

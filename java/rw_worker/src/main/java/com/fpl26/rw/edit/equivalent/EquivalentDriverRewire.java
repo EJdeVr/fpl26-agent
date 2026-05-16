@@ -352,9 +352,17 @@ public final class EquivalentDriverRewire {
             || equivalent.alternativeNet.getSinkPins() == null
                 ? 0
                 : equivalent.alternativeNet.getSinkPins().size();
+        int alternativePipCount = equivalent == null || equivalent.alternativeNet == null
+            || equivalent.alternativeNet.getPIPs() == null
+                ? 0
+                : equivalent.alternativeNet.getPIPs().size();
+        int sourcePipCount = sourceNet == null || sourceNet.getPIPs() == null
+            ? 0
+            : sourceNet.getPIPs().size();
+        int alternativePostMoveFanout = alternativeFanoutBefore + movedSinkCount;
         double alternativeNetFanoutGrowthPenalty = boundedRatio(
             movedSinkCount,
-            Math.max(1, alternativeFanoutBefore + movedSinkCount)
+            Math.max(1, alternativePostMoveFanout)
         );
         double changedNetCost = boundedRatio(2, Math.max(1, maxChangedNets));
         double structuralProofTier = 1.0;
@@ -387,7 +395,10 @@ public final class EquivalentDriverRewire {
             softFlags.isEmpty() ? "" : "equivalent_driver_soft_scored_candidate"
         );
         components.put("planner_score", score);
-        components.put("equivalent_driver_ranker_policy", "bounded_scored_equivalent_driver_v1");
+        components.put(
+            "equivalent_driver_ranker_policy",
+            "bounded_scored_equivalent_driver_v1+two_net_repartition_destination_burden_v1"
+        );
         components.put("equivalent_driver_source_fanout", sourceFanout);
         components.put("equivalent_driver_recovered_logical_sink_count", recoveredFanout);
         components.put("source_fanout_reduction", roundedScore(sourceFanoutReduction));
@@ -411,6 +422,25 @@ public final class EquivalentDriverRewire {
         components.put("changed_net_cost", roundedScore(changedNetCost));
         components.put("structural_proof_tier", structuralProofTier);
         components.put("structural_proof_method", "same_lut_init_and_inputs_v1");
+        components.put(
+            "equivalent_driver_two_net_ranker_policy",
+            "two_net_repartition_destination_burden_v1"
+        );
+        components.put("equivalent_driver_current_wiring_baseline_score", 0.0);
+        components.put("equivalent_driver_current_wiring_candidate_present", true);
+        components.put("equivalent_driver_destination_existing_sink_count", alternativeFanoutBefore);
+        components.put("equivalent_driver_destination_existing_pip_count", alternativePipCount);
+        components.put("equivalent_driver_destination_post_move_sink_count", alternativePostMoveFanout);
+        components.put("equivalent_driver_destination_route_tree_pip_count", alternativePipCount);
+        components.put("equivalent_driver_source_route_tree_pip_count", sourcePipCount);
+        components.put(
+            "equivalent_driver_destination_victim_regression_status",
+            "unavailable_pre_apply_no_mutated_route_tree"
+        );
+        components.put(
+            "equivalent_driver_destination_victim_evidence_role",
+            "burden_ordering_not_signoff"
+        );
         components.put("moved_sink_count", movedSinkCount);
         components.put("selected_replica_count", 0);
         components.put(

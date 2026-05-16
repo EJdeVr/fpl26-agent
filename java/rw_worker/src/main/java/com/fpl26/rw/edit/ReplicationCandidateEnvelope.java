@@ -873,6 +873,10 @@ public final class ReplicationCandidateEnvelope {
             tacticScoreComponents.getOrDefault("equivalent_driver_pre_sandbox_confidence", "")
         );
         evidence.put(
+            "equivalent_driver_selected_net",
+            tacticScoreComponents.getOrDefault("equivalent_driver_selected_net", "")
+        );
+        evidence.put(
             "equivalent_driver_selected_net_route_status",
             tacticScoreComponents.getOrDefault("equivalent_driver_selected_net_route_status", "")
         );
@@ -883,6 +887,59 @@ public final class ReplicationCandidateEnvelope {
         evidence.put(
             "equivalent_driver_selected_net_sink_count",
             tacticScoreComponents.getOrDefault("equivalent_driver_selected_net_sink_count", 0)
+        );
+        evidence.put(
+            "equivalent_driver_selected_net_pip_count",
+            tacticScoreComponents.getOrDefault("equivalent_driver_selected_net_pip_count", 0)
+        );
+        evidence.put(
+            "equivalent_driver_selected_net_existing_sink_count",
+            tacticScoreComponents.getOrDefault(
+                "equivalent_driver_selected_net_existing_sink_count",
+                0
+            )
+        );
+        evidence.put(
+            "equivalent_driver_selected_net_post_move_sink_count",
+            tacticScoreComponents.getOrDefault(
+                "equivalent_driver_selected_net_post_move_sink_count",
+                0
+            )
+        );
+        evidence.put(
+            "equivalent_driver_destination_burden_ordering_evidence",
+            tacticScoreComponents.getOrDefault(
+                "equivalent_driver_destination_burden_ordering_evidence",
+                Map.of()
+            )
+        );
+        evidence.put(
+            "equivalent_driver_destination_victim_regression_status",
+            tacticScoreComponents.getOrDefault(
+                "equivalent_driver_destination_victim_regression_status",
+                ""
+            )
+        );
+        evidence.put(
+            "equivalent_driver_current_wiring_candidate_present",
+            tacticScoreComponents.getOrDefault(
+                "equivalent_driver_current_wiring_candidate_present",
+                false
+            )
+        );
+        evidence.put(
+            "equivalent_driver_current_wiring_candidate_won",
+            tacticScoreComponents.getOrDefault(
+                "equivalent_driver_current_wiring_candidate_won",
+                false
+            )
+        );
+        evidence.put(
+            "equivalent_driver_current_wiring_candidate_decision",
+            tacticScoreComponents.getOrDefault(
+                "equivalent_driver_current_wiring_candidate_decision",
+                ""
+            )
         );
         evidence.put(
             "equivalent_driver_affected_net_source_count",
