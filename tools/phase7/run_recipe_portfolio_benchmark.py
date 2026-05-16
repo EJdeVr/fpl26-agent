@@ -23,7 +23,7 @@ if str(SRC_ROOT) not in sys.path:
     sys.path.insert(0, str(SRC_ROOT))
 
 from fpl26_agent.config import AgentConfig, PolicyThresholds, discover_rapidwright_jar, load_config
-from fpl26_agent.controller import NO_EXECUTABLE_ACTION, Phase4LoopResult, run_phase6_control_loop
+from fpl26_agent.controller import NO_EXECUTABLE_ACTION, Phase4LoopResult, run_phase7_control_loop
 from fpl26_agent.history.candidate_store import CandidateStore
 from fpl26_agent.policy.action_catalog import (
     ActionCatalogEntry,
@@ -31,13 +31,7 @@ from fpl26_agent.policy.action_catalog import (
     build_action_catalog,
     entry_by_id,
 )
-from fpl26_agent.recipes.clustered_replication import (
-    EQUIVALENT_DRIVER_REWIRE,
-    FF_DRIVER_FANOUT_REPLICATION,
-    LUT_CELL_REPLICATION,
-    SHORT_CONE_REPLICATION,
-    is_clustered_replication_action,
-)
+from fpl26_agent.recipes.detour_local_move import is_detour_move_action
 from fpl26_agent.resources import ResourcePlan, resolve_resource_plan
 from fpl26_agent.sessions.rw_worker_client import RwWorkerClient
 from fpl26_agent.sessions.vivado_session import VivadoSession
@@ -52,43 +46,17 @@ JAVA_SOURCE_ROOT = REPO_ROOT / "java" / "rw_worker" / "src" / "main" / "java"
 SAFE_ARTIFACT_ID_PATTERN = re.compile(r"^[A-Za-z0-9_.-]+$")
 
 POLICY_SCENARIO = "policy"
-P5_RECIPE_SCENARIOS = (
-    ActionId.PHYSOPT_RUNTIME.value,
-    ActionId.PHYSOPT_EXPLORE.value,
-    ActionId.REROUTE_HOT_BRANCH.value,
-    ActionId.REROUTE_SHARED_SUBPATH.value,
+P7_MOVEMENT_SCENARIOS = (
+    ActionId.MOVE_DETOUR_GUIDED.value,
+    ActionId.MOVE_DETOUR_GUIDED_FENCE_AWARE.value,
 )
-P6_REPLICATION_SCENARIOS = (
-    ActionId.REPLICATE_CLUSTERED_SMALL.value,
-    ActionId.REPLICATE_CLUSTERED_MEDIUM.value,
-)
-P6_RECIPE_SCENARIOS = (*P5_RECIPE_SCENARIOS, *P6_REPLICATION_SCENARIOS)
-DEFAULT_SCENARIOS = (POLICY_SCENARIO, *P6_RECIPE_SCENARIOS)
-P5_ACTION_IDS = set(P5_RECIPE_SCENARIOS)
-P6_REPLICATION_ACTION_IDS = set(P6_REPLICATION_SCENARIOS)
-P6_ACTION_IDS = set(P6_RECIPE_SCENARIOS)
-REPLICATION_TYPE_ALIASES = {
-    "auto": None,
-    "ff_driver_fanout_replication": FF_DRIVER_FANOUT_REPLICATION,
-    FF_DRIVER_FANOUT_REPLICATION: FF_DRIVER_FANOUT_REPLICATION,
-    "lut_cell_replication": LUT_CELL_REPLICATION,
-    LUT_CELL_REPLICATION: LUT_CELL_REPLICATION,
-    "equivalent_driver_rewire": EQUIVALENT_DRIVER_REWIRE,
-    EQUIVALENT_DRIVER_REWIRE: EQUIVALENT_DRIVER_REWIRE,
-    "short_cone_replication": SHORT_CONE_REPLICATION,
-    SHORT_CONE_REPLICATION: SHORT_CONE_REPLICATION,
-}
-REPLICATION_ALGORITHM_CHOICES = tuple(REPLICATION_TYPE_ALIASES)
-REROUTE_NO_SCOPE_REASONS = {
-    "empty_reroute_scope",
-    "duplicate_reroute_scope",
-    "unresolved_reroute_scope",
-    "ambiguous_reroute_scope",
-    "fixed_route_reroute_scope",
-    "site_local_reroute_scope",
-    "clock_or_static_reroute_scope",
-    "hold_risk_reroute_scope",
-    "rw_route_localization_failed",
+DEFAULT_SCENARIOS = (*P7_MOVEMENT_SCENARIOS, POLICY_SCENARIO)
+P7_ACTION_IDS = set(P7_MOVEMENT_SCENARIOS)
+DETOUR_MOVE_NO_SCOPE_REASONS = {
+    "detour_move_no_candidate",
+    "detour_move_planning_unavailable",
+    "detour_move_plan_unavailable",
+    "rw_detour_move_planning_failed",
 }
 FORENSIC_CANDIDATE_REJECTION_REASONS = {
     "route_not_clean",
@@ -97,8 +65,15 @@ FORENSIC_CANDIDATE_REJECTION_REASONS = {
     "fast_gate_tool_error",
     "contest_clock_query_failed",
     "equivalence_failed",
+    "logical_hash_mismatch",
+    "logical_fingerprint_failed",
     "equivalence_artifact_missing",
     "promotion_failed",
+    "detour_move_apply_failed",
+    "rw_detour_move_apply_failed",
+    "detour_move_execution_failed",
+    "vivado_repair_failed",
+    "movement_proof_write_failed",
 }
 
 
@@ -204,7 +179,7 @@ class TimelineLogger:
     def _write_markdown(self) -> None:
         self.timeline_md.parent.mkdir(parents=True, exist_ok=True)
         with self.timeline_md.open("w", encoding="utf-8", newline="\n") as handle:
-            handle.write(f"# Phase 6 Timeline: `{self.benchmark_id}` / `{self.scenario}`\n\n")
+            handle.write(f"# Phase 7 Timeline: `{self.benchmark_id}` / `{self.scenario}`\n\n")
             handle.write(f"- Run ID: `{self.run_id}`\n")
             handle.write(f"- Input DCP: `{self.input_dcp}`\n\n")
             handle.write("| # | Time(s) | Duration(s) | Event | Status | Key Details |\n")
@@ -933,8 +908,8 @@ class CountingVivadoSession:
             "status": "started",
         }
         recipe_family = (
-            "clustered_replication"
-            if repair_mode == "targeted_topology_nets_delay"
+            "detour_move"
+            if repair_mode == "targeted_nets_delay"
             else "selective_reroute"
         )
         self.route_repair_calls.append(call)
@@ -1078,8 +1053,8 @@ class CountingRwWorker:
         self.reload_paths: list[Path] = []
         self.feature_requests: list[dict[str, Any]] = []
         self.selective_reroute_calls: list[dict[str, Any]] = []
-        self.clustered_replication_plan_calls: list[dict[str, Any]] = []
-        self.clustered_replication_apply_calls: list[dict[str, Any]] = []
+        self.detour_move_plan_calls: list[dict[str, Any]] = []
+        self.detour_move_apply_calls: list[dict[str, Any]] = []
 
     def __enter__(self):
         started = time.perf_counter()
@@ -1248,129 +1223,102 @@ class CountingRwWorker:
         )
         return response
 
-    def plan_clustered_replication(self, **kwargs):
+    def detour_move_plan(self, **kwargs):
         started = time.perf_counter()
         action_params = dict(kwargs.get("action_params") or {})
         call = {
             "action_id": kwargs.get("action_id"),
-            "allowed_replication_types": list(
-                action_params.get("allowed_replication_types") or ()
-            ),
             "source_checkpoint_identity": kwargs.get("source_checkpoint_identity"),
             "critical_path_count": len(tuple(kwargs.get("contest_critical_paths") or ())),
             "suppressed_scope_digests": list(
                 kwargs.get("suppressed_scope_digests") or ()
             ),
             "feature_summary": feature_summary(dict(kwargs.get("feature_snapshot") or {})),
+            "action_params": action_params,
             "status": "started",
         }
-        self.clustered_replication_plan_calls.append(call)
-        self._timeline.event(
-            "rapidwright.clustered_replication.plan.start",
-            details=call,
-        )
+        self.detour_move_plan_calls.append(call)
+        self._timeline.event("rapidwright.detour_move.plan.start", details=call)
         try:
-            response = self._inner.plan_clustered_replication(**kwargs)
+            response = self._inner.detour_move_plan(**kwargs)
         except Exception as exc:
             call["status"] = "failed"
             call["duration_sec"] = round(time.perf_counter() - started, 6)
             call["error_class"] = exc.__class__.__name__
             call["error"] = str(exc)
             self._timeline.event(
-                "rapidwright.clustered_replication.plan.end",
+                "rapidwright.detour_move.plan.end",
                 status="failed",
                 duration_sec=call["duration_sec"],
                 details={
                     **call,
-                    "clustered_replication_plan_call_count": len(
-                        self.clustered_replication_plan_calls
-                    ),
+                    "detour_move_plan_call_count": len(self.detour_move_plan_calls),
                 },
                 error=exc,
                 traceback_text=traceback.format_exc(),
             )
             raise
         result = dict(response.result)
-        plan = result.get("replication_plan")
+        plan = result.get("movement_plan")
+        call.update(detour_plan_summary(plan if isinstance(plan, dict) else {}))
+        call["status"] = str(result.get("status", "unknown"))
+        call["duration_sec"] = round(time.perf_counter() - started, 6)
+        call["rejection_reason"] = result.get("rejection_reason")
+        call["failure_reason_code"] = result.get("failure_reason_code")
         call["candidate_object_pool_count"] = result.get("candidate_object_pool_count")
         call["rejected_counts_by_reason"] = result.get("rejected_counts_by_reason")
         call["candidate_summaries"] = result.get("candidate_summaries")
         call["rejected_candidate_summaries"] = result.get(
             "rejected_candidate_summaries"
         )
-        if isinstance(plan, dict):
-            call["replication_type"] = plan.get("replication_type")
-            call["plan_digest"] = plan.get("plan_digest")
-            call["scope_digest"] = plan.get("scope_digest")
-            call["selected_replica_count"] = plan.get("selected_replica_count")
-            call["selected_sink_group_count"] = plan.get("selected_sink_group_count")
-            call["planner_score"] = plan.get("planner_score")
-            call["candidate_rank"] = plan.get("candidate_rank")
-            call["candidate_object_pool_count"] = (
-                result.get("candidate_object_pool_count")
-                or plan.get("candidate_object_pool_count")
-            )
-            call["rejected_counts_by_reason"] = (
-                result.get("rejected_counts_by_reason")
-                or plan.get("rejected_counts_by_reason")
-            )
-        call["status"] = str(result.get("status", "unknown"))
-        call["duration_sec"] = round(time.perf_counter() - started, 6)
-        call["rejection_reason"] = result.get("rejection_reason")
-        call["failure_reason_code"] = result.get("failure_reason_code")
-        artifact = self._clustered_replication_artifact(
+        call["placement_bucket_summary"] = (
+            plan.get("placement_bucket_summary")
+            if isinstance(plan, dict)
+            else result.get("placement_bucket_summary")
+        )
+        artifact = self._detour_move_artifact(
             "plan",
-            len(self.clustered_replication_plan_calls),
+            len(self.detour_move_plan_calls),
             result,
         )
         call["result_artifact"] = str(artifact)
         self._timeline.event(
-            "rapidwright.clustered_replication.plan.end",
+            "rapidwright.detour_move.plan.end",
             duration_sec=call["duration_sec"],
             details={
                 **call,
-                "clustered_replication_plan_call_count": len(
-                    self.clustered_replication_plan_calls
-                ),
+                "detour_move_plan_call_count": len(self.detour_move_plan_calls),
                 "result": result,
             },
         )
         return response
 
-    def apply_clustered_replication(self, **kwargs):
+    def detour_move_apply(self, **kwargs):
         started = time.perf_counter()
-        plan = dict(kwargs.get("replication_plan") or {})
+        plan = dict(kwargs.get("movement_plan") or {})
         call = {
             "candidate_dcp_path": str(Path(kwargs["candidate_dcp_path"]).resolve()),
             "action_id": kwargs.get("action_id"),
-            "allowed_replication_types": list(
-                (kwargs.get("action_params") or {}).get("allowed_replication_types")
-                or ()
-            ),
-            "replication_type": plan.get("replication_type"),
             "plan_digest": kwargs.get("plan_digest"),
             "scope_digest": plan.get("scope_digest"),
-            "selected_replica_count": plan.get("selected_replica_count"),
-            "selected_sink_group_count": plan.get("selected_sink_group_count"),
             "candidate_id": kwargs.get("candidate_id"),
             "iteration": kwargs.get("iteration"),
             "status": "started",
+            **detour_plan_summary(plan),
         }
-        self.clustered_replication_apply_calls.append(call)
-        self._timeline.event(
-            "rapidwright.clustered_replication.apply.start",
-            details=call,
-        )
+        self.detour_move_apply_calls.append(call)
+        self._timeline.event("rapidwright.detour_move.apply.start", details=call)
         try:
-            response = self._inner.apply_clustered_replication(**kwargs)
+            response = self._inner.detour_move_apply(**kwargs)
         except Exception as exc:
             preserved_path = self._failure_dcp_preserver.preserve_existing(
                 call["candidate_dcp_path"],
-                reason="rw_clustered_replication_apply_exception",
+                reason="rw_detour_move_apply_exception",
                 keep=True,
                 details={
                     "action_id": kwargs.get("action_id"),
-                    "replication_type": plan.get("replication_type"),
+                    "plan_digest": kwargs.get("plan_digest"),
+                    "scope_digest": plan.get("scope_digest"),
                 },
             )
             call["status"] = "failed"
@@ -1381,14 +1329,12 @@ class CountingRwWorker:
                 None if preserved_path is None else str(preserved_path)
             )
             self._timeline.event(
-                "rapidwright.clustered_replication.apply.end",
+                "rapidwright.detour_move.apply.end",
                 status="failed",
                 duration_sec=call["duration_sec"],
                 details={
                     **call,
-                    "clustered_replication_apply_call_count": len(
-                        self.clustered_replication_apply_calls
-                    ),
+                    "detour_move_apply_call_count": len(self.detour_move_apply_calls),
                 },
                 error=exc,
                 traceback_text=traceback.format_exc(),
@@ -1405,56 +1351,57 @@ class CountingRwWorker:
         if result.get("status") != "ok":
             preserved_path = self._failure_dcp_preserver.preserve_existing(
                 call["candidate_dcp_path"],
-                reason="rw_clustered_replication_apply_error",
+                reason="rw_detour_move_apply_error",
                 keep=True,
                 details={
                     "action_id": kwargs.get("action_id"),
-                    "replication_type": plan.get("replication_type"),
                     "rejection_reason": result.get("rejection_reason"),
                     "failure_reason_code": result.get("failure_reason_code"),
+                    "plan_digest": kwargs.get("plan_digest"),
+                    "scope_digest": plan.get("scope_digest"),
                 },
             )
             call["preserved_candidate_path"] = (
                 None if preserved_path is None else str(preserved_path)
             )
-        certificate = result.get("replication_certificate")
-        if isinstance(certificate, dict):
-            call["certificate_digest"] = certificate.get("certificate_digest")
-            call["certificate_replication_type"] = certificate.get("replication_type")
+        movement_proof = result.get("movement_proof")
+        if isinstance(movement_proof, dict):
+            call["proof_digest"] = movement_proof.get("proof_digest")
+            call["movement_type"] = movement_proof.get("movement_type")
+        changed_objects = result.get("changed_objects")
+        if isinstance(changed_objects, dict):
+            call["changed_objects"] = changed_objects
         repair_scope = result.get("repair_scope")
         if isinstance(repair_scope, dict):
             call["repair_scope"] = repair_scope
-        artifact = self._clustered_replication_artifact(
+        artifact = self._detour_move_artifact(
             "apply",
-            len(self.clustered_replication_apply_calls),
+            len(self.detour_move_apply_calls),
             result,
         )
         call["result_artifact"] = str(artifact)
         self._timeline.event(
-            "rapidwright.clustered_replication.apply.end",
+            "rapidwright.detour_move.apply.end",
             duration_sec=call["duration_sec"],
             details={
                 **call,
-                "clustered_replication_apply_call_count": len(
-                    self.clustered_replication_apply_calls
-                ),
+                "detour_move_apply_call_count": len(self.detour_move_apply_calls),
                 "result": result,
             },
         )
         return response
 
-    def _clustered_replication_artifact(
+    def _detour_move_artifact(
         self,
         kind: str,
         index: int,
         result: dict[str, Any],
     ) -> Path:
         artifact = self._timeline.timeline_json.parent / (
-            f"rw_clustered_replication_{kind}_{index:04d}.json"
+            f"rw_detour_move_{kind}_{index:04d}.json"
         )
         write_json_atomic(artifact, result)
         return artifact
-
 
 class TracedCandidateStore(CandidateStore):
     def __init__(
@@ -1577,26 +1524,22 @@ class TracedCandidateStore(CandidateStore):
         )
         return path
 
-    def write_replication_certificate(self, certificate):
+    def write_movement_proof(self, proof):
         started = time.perf_counter()
         try:
-            path = super().write_replication_certificate(certificate)
+            path = super().write_movement_proof(proof)
         except Exception as exc:
             self._timeline.event(
-                "replication.certificate.written",
+                "movement.proof.written",
                 status="failed",
                 duration_sec=time.perf_counter() - started,
                 details={
-                    "candidate_id": (
-                        certificate.get("candidate_id")
-                        if isinstance(certificate, dict)
-                        else None
-                    ),
-                    "action_id": (
-                        certificate.get("action_id")
-                        if isinstance(certificate, dict)
-                        else None
-                    ),
+                    "candidate_id": proof.get("candidate_id")
+                    if isinstance(proof, Mapping)
+                    else None,
+                    "action_id": proof.get("action_id")
+                    if isinstance(proof, Mapping)
+                    else None,
                 },
                 error=exc,
                 traceback_text=traceback.format_exc(),
@@ -1604,18 +1547,20 @@ class TracedCandidateStore(CandidateStore):
             raise
         data = read_json(path)
         self._timeline.event(
-            "replication.certificate.written",
+            "movement.proof.written",
             duration_sec=time.perf_counter() - started,
             details={
                 "artifact_path": str(path),
                 "schema_valid": True,
                 "candidate_id": data.get("candidate_id"),
                 "action_id": data.get("action_id"),
-                "replication_type": data.get("replication_type"),
-                "certificate_kind": data.get("certificate_kind"),
-                "certificate_digest": data.get("certificate_digest"),
-                "selected_replica_count": data.get("selected_replica_count"),
-                "selected_sink_group_count": data.get("selected_sink_group_count"),
+                "movement_type": data.get("movement_type"),
+                "plan_digest": data.get("plan_digest"),
+                "scope_digest": data.get("scope_digest"),
+                "proof_digest": data.get("proof_digest"),
+                "selected_actual_values": data.get("selected_actual_values"),
+                "moved_cell_proof": data.get("moved_cell_proof"),
+                "vivado_repair_scope": data.get("vivado_repair_scope"),
             },
         )
         return path
@@ -1624,15 +1569,12 @@ class TracedCandidateStore(CandidateStore):
 def main() -> int:
     args = parse_args()
     run_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
-    clustered_replication_type = normalize_replication_algorithm(
-        args.clustered_replication_algorithm
-    )
     output_dir = args.output_dir.resolve()
     work_dir = args.work_dir.resolve()
     output_dir.mkdir(parents=True, exist_ok=True)
     work_dir.mkdir(parents=True, exist_ok=True)
-    records_json = args.records.resolve() if args.records else output_dir / f"phase6_recipe_benchmark_{run_id}.json"
-    summary_path = args.summary.resolve() if args.summary else output_dir / f"phase6_recipe_benchmark_{run_id}.md"
+    records_json = args.records.resolve() if args.records else output_dir / f"phase7_recipe_benchmark_{run_id}.json"
+    summary_path = args.summary.resolve() if args.summary else output_dir / f"phase7_recipe_benchmark_{run_id}.md"
     scenarios = parse_scenarios(args.scenarios)
 
     dcp_paths, skipped_dcp_paths = discover_dcps(
@@ -1645,10 +1587,6 @@ def main() -> int:
     print(f"Benchmark root: {args.benchmarks_root.resolve()}")
     print(f"DCP count: {len(dcp_paths)}")
     print(f"Scenarios: {', '.join(scenarios)}")
-    print(
-        "Clustered replication algorithm: "
-        f"{clustered_replication_type or 'auto'}"
-    )
     if skipped_dcp_paths:
         print(
             "Skipped generated Output/Scratch DCPs: "
@@ -1681,7 +1619,6 @@ def main() -> int:
                 worker_classpath=worker_classpath,
                 strict_policy=args.strict_policy,
                 command_timeout_sec=args.vivado_command_timeout_sec,
-                clustered_replication_type=clustered_replication_type,
             )
             records.append(record)
             rows.append(summary_row(record))
@@ -1701,8 +1638,8 @@ def main() -> int:
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description=(
-            "Run the Phase 6 recipe portfolio benchmark over real DCPs. "
-            "The tool delegates optimizer behavior to run_phase6_control_loop, "
+            "Run the Phase 7 detour movement benchmark over real DCPs. "
+            "The tool delegates optimizer behavior to run_phase7_control_loop, "
             "wraps Vivado/RapidWright for chronological timing logs, and writes "
             "human-readable per-DCP scenario timelines."
         )
@@ -1724,21 +1661,8 @@ def parse_args() -> argparse.Namespace:
         "--scenarios",
         default=",".join(DEFAULT_SCENARIOS),
         help=(
-            "Comma-separated scenario list. Valid values: policy, "
-            "physopt.runtime, physopt.explore, reroute.hot_branch, "
-            "reroute.shared_subpath, replicate.clustered.small, "
-            "replicate.clustered.medium."
-        ),
-    )
-    parser.add_argument(
-        "--clustered-replication-algorithm",
-        "--replication-algorithm",
-        choices=REPLICATION_ALGORITHM_CHOICES,
-        default="auto",
-        help=(
-            "Restrict clustered replication scenarios to one planner primitive. "
-            "Use auto to let the P6 planner choose among all supported "
-            "replication types."
+            "Comma-separated scenario list. Valid values: "
+            "move.detour_guided, move.detour_guided_fence_aware, policy."
         ),
     )
     parser.add_argument(
@@ -1752,7 +1676,7 @@ def parse_args() -> argparse.Namespace:
         action="store_true",
         help=(
             "Do not relax policy thresholds for forced one-recipe scenarios. "
-            "Without this flag, forced scenarios lower feature gates so each P5/P6 recipe is attempted when tool evidence allows it."
+            "Without this flag, forced scenarios lower feature gates so each P7 movement recipe is attempted when tool evidence allows it."
         ),
     )
     parser.add_argument(
@@ -1774,7 +1698,7 @@ def parse_args() -> argparse.Namespace:
         choices=("auto", "always", "never"),
         default="auto",
         help=(
-            "Compile Java worker classes into tools/phase6/_work before starting RW. "
+            "Compile Java worker classes into tools/phase7/_work before starting RW. "
             "'auto' compiles when javac is available; 'never' uses config classpath."
         ),
     )
@@ -1797,7 +1721,6 @@ def run_one_scenario(
     worker_classpath: list[Path] | None,
     strict_policy: bool,
     command_timeout_sec: int | None,
-    clustered_replication_type: str | None,
 ) -> dict[str, Any]:
     print(f"\n[{dcp_index}/{dcp_total} scenario {scenario_index}/{scenario_total}] {dcp_path} :: {scenario}")
     started = time.perf_counter()
@@ -1848,7 +1771,6 @@ def run_one_scenario(
                 "scenario_total": scenario_total,
                 "config_path": None if config_path is None else str(config_path.resolve()),
                 "max_iterations": max_iterations,
-                "clustered_replication_algorithm": clustered_replication_type or "auto",
                 "output_root": str(paths.output_root),
                 "scratch_root": str(paths.scratch_root),
                 "artifact_root": str(paths.artifact_root),
@@ -1882,7 +1804,6 @@ def run_one_scenario(
                 "feature_extraction": active_config.feature_extraction.to_dict(),
                 "policy": active_config.policy.to_dict(),
                 "policy_relaxed_for_forced_scenario": scenario != POLICY_SCENARIO and not strict_policy,
-                "clustered_replication_algorithm": clustered_replication_type or "auto",
                 "vivado": {
                     "executable": active_config.vivado.executable,
                     "startup_timeout_sec": active_config.vivado.startup_timeout_sec,
@@ -1903,13 +1824,11 @@ def run_one_scenario(
         failure_stage = "build_action_catalog"
         action_catalog = scenario_catalog(
             scenario,
-            clustered_replication_type=clustered_replication_type,
         )
         timeline.event(
             "scenario.catalog",
             details={
                 "scenario": scenario,
-                "clustered_replication_algorithm": clustered_replication_type or "auto",
                 "catalog_mode": catalog_mode_for_scenario(
                     scenario,
                     action_catalog=action_catalog,
@@ -1917,7 +1836,7 @@ def run_one_scenario(
                 "action_catalog": None if action_catalog is None else [entry.to_dict() for entry in action_catalog],
             },
         )
-        failure_stage = "run_phase6_control_loop"
+        failure_stage = "run_phase7_control_loop"
 
         def vivado_factory():
             nonlocal vivado_counter
@@ -1963,9 +1882,9 @@ def run_one_scenario(
                 **kwargs,
             )
 
-        timeline.event("controller.phase6.start")
+        timeline.event("controller.phase7.start")
         controller_started = time.perf_counter()
-        result = run_phase6_control_loop(
+        result = run_phase7_control_loop(
             input_dcp=dcp_path,
             output_dcp=paths.official_output,
             contest_clock=active_config.contest_clock,
@@ -1978,15 +1897,15 @@ def run_one_scenario(
             action_catalog=action_catalog,
         )
         timeline.event(
-            "controller.phase6.end",
+            "controller.phase7.end",
             duration_sec=time.perf_counter() - controller_started,
             details={
                 "stop_reason": result.stop_reason,
                 "candidate_count": len(result.candidate_results),
                 "promoted_count": result.promoted_count,
                 "recipe_provenance_count": len(result.recipe_provenance_artifact_paths),
-                "replication_certificate_count": len(
-                    result.replication_certificate_artifact_paths
+                "movement_proof_count": len(
+                    result.movement_proof_artifact_paths
                 ),
             },
         )
@@ -1995,8 +1914,8 @@ def run_one_scenario(
         input_after = timeline.timed("input.identity.after", lambda: fingerprint_checkpoint(dcp_path))
         artifacts = collect_artifacts(result, paths)
         provenance_records = load_recipe_provenance_records(artifacts["recipe_provenance_artifact_paths"])
-        replication_certificate_records = load_replication_certificate_records(
-            artifacts["replication_certificate_artifact_paths"]
+        movement_proof_records = load_movement_proof_records(
+            artifacts["movement_proof_artifact_paths"]
         )
         equivalence_records = load_json_records(artifacts["equivalence_artifact_paths"])
         candidate_records = [candidate.to_dict() for candidate in result.candidate_results]
@@ -2018,10 +1937,10 @@ def run_one_scenario(
         )
         for provenance in provenance_records:
             timeline.event("recipe.provenance.summary", details={"recipe_provenance": provenance})
-        for certificate in replication_certificate_records:
+        for proof in movement_proof_records:
             timeline.event(
-                "replication.certificate.summary",
-                details={"replication_certificate": certificate},
+                "movement.proof.summary",
+                details={"movement_proof": proof},
             )
         for candidate in candidate_records:
             timeline.event("candidate.result", details={"candidate_result": candidate})
@@ -2032,7 +1951,7 @@ def run_one_scenario(
             rw_counter,
             failure_dcp_preserver=failure_dcp_preserver,
         )
-        classification = classify_phase6_safety(
+        classification = classify_phase7_safety(
             scenario=scenario,
             result=result,
             input_before_sha256=input_before.sha256,
@@ -2040,11 +1959,10 @@ def run_one_scenario(
             final_official_sha256=final_identity.sha256,
             candidate_records=candidate_records,
             provenance_records=provenance_records,
-            replication_certificate_records=replication_certificate_records,
+            movement_proof_records=movement_proof_records,
             equivalence_records=equivalence_records,
             artifacts=artifacts,
             event_counts=event_counts,
-            clustered_replication_type=clustered_replication_type,
         )
         timeline.event(
             "dcp.final_verification",
@@ -2096,7 +2014,6 @@ def run_one_scenario(
         "run_id": run_id,
         "benchmark_id": benchmark_id,
         "scenario": scenario,
-        "clustered_replication_algorithm": clustered_replication_type or "auto",
         "input_dcp": str(dcp_path.resolve()),
         "status": classification.status,
         "failures": list(classification.failures),
@@ -2133,10 +2050,10 @@ def run_one_scenario(
         "recipe_provenance_artifact_paths": (
             [] if result is None else [str(path) for path in result.recipe_provenance_artifact_paths]
         ),
-        "replication_certificate_artifact_paths": (
+        "movement_proof_artifact_paths": (
             []
             if result is None
-            else [str(path) for path in result.replication_certificate_artifact_paths]
+            else [str(path) for path in result.movement_proof_artifact_paths]
         ),
         "timestamp_utc": now_utc(),
     }
@@ -2202,26 +2119,11 @@ def relax_policy_for_forced_scenario(config: AgentConfig) -> AgentConfig:
 
 def scenario_catalog(
     scenario: str,
-    *,
-    clustered_replication_type: str | None,
 ) -> tuple[ActionCatalogEntry, ...] | None:
     if scenario == POLICY_SCENARIO:
-        catalog = phase6_policy_catalog()
-        if clustered_replication_type is not None:
-            catalog = restrict_catalog_clustered_replication(
-                catalog,
-                clustered_replication_type=clustered_replication_type,
-            )
-        return catalog
+        return phase7_policy_catalog()
     catalog = build_action_catalog()
     entry = entry_by_id(catalog, scenario)
-    if clustered_replication_type is not None and is_clustered_replication_action(
-        entry.action_id
-    ):
-        entry = restrict_entry_clustered_replication(
-            entry,
-            clustered_replication_type=clustered_replication_type,
-        )
     return (entry,)
 
 
@@ -2231,56 +2133,24 @@ def catalog_mode_for_scenario(
     action_catalog: tuple[ActionCatalogEntry, ...] | None,
 ) -> str:
     if scenario == POLICY_SCENARIO:
-        restricted = any(
-            is_clustered_replication_action(entry.action_id)
-            and len(entry.params.get("allowed_replication_types") or ()) == 1
-            for entry in action_catalog or ()
-        )
-        if restricted:
-            return "phase6_policy_catalog_restricted_clustered_replication"
-        return "phase6_policy_catalog"
+        return "phase7_movement_policy_catalog"
     return "forced_single_action"
 
 
-def phase6_policy_catalog() -> tuple[ActionCatalogEntry, ...]:
+def phase7_policy_catalog() -> tuple[ActionCatalogEntry, ...]:
     return tuple(
         entry
         for entry in build_action_catalog()
         if entry.action_id != P4_VALIDATION_NOOP
+        and is_detour_move_action(entry.action_id)
     )
-
-
-def restrict_catalog_clustered_replication(
-    catalog: tuple[ActionCatalogEntry, ...],
-    *,
-    clustered_replication_type: str,
-) -> tuple[ActionCatalogEntry, ...]:
-    return tuple(
-        restrict_entry_clustered_replication(
-            entry,
-            clustered_replication_type=clustered_replication_type,
-        )
-        if is_clustered_replication_action(entry.action_id)
-        else entry
-        for entry in catalog
-    )
-
-
-def restrict_entry_clustered_replication(
-    entry: ActionCatalogEntry,
-    *,
-    clustered_replication_type: str,
-) -> ActionCatalogEntry:
-    params = dict(entry.params)
-    params["allowed_replication_types"] = [clustered_replication_type]
-    return replace(entry, params=params)
 
 
 def collect_artifacts(result: Phase4LoopResult, paths: ScenarioRunPaths) -> dict[str, Any]:
     candidate_artifacts = sorted(result.run_artifact_dir.glob("*.candidate.json"))
     recipe_artifacts = sorted(result.run_artifact_dir.glob("*.recipe_provenance*.json"))
-    replication_certificate_artifacts = sorted(
-        result.run_artifact_dir.glob("*.replication_certificate*.json")
+    movement_proof_artifacts = sorted(
+        result.run_artifact_dir.glob("*.movement_proof*.json")
     )
     equivalence_artifacts = sorted(result.equivalence_artifact_dir.glob("*.equivalence.json"))
     regression_log_path = result.run_artifact_dir / "regressions.jsonl"
@@ -2290,7 +2160,7 @@ def collect_artifacts(result: Phase4LoopResult, paths: ScenarioRunPaths) -> dict
     return {
         "candidate_artifact_paths": candidate_artifacts,
         "recipe_provenance_artifact_paths": recipe_artifacts,
-        "replication_certificate_artifact_paths": replication_certificate_artifacts,
+        "movement_proof_artifact_paths": movement_proof_artifacts,
         "equivalence_artifact_paths": equivalence_artifacts,
         "regression_log_path": regression_log_path,
         "regression_log_exists": regression_log_path.is_file(),
@@ -2300,7 +2170,7 @@ def collect_artifacts(result: Phase4LoopResult, paths: ScenarioRunPaths) -> dict
     }
 
 
-def classify_phase6_safety(
+def classify_phase7_safety(
     *,
     scenario: str,
     result: Phase4LoopResult,
@@ -2309,11 +2179,10 @@ def classify_phase6_safety(
     final_official_sha256: str | None,
     candidate_records: list[dict[str, Any]],
     provenance_records: list[dict[str, Any]],
-    replication_certificate_records: list[dict[str, Any]],
+    movement_proof_records: list[dict[str, Any]],
     equivalence_records: list[dict[str, Any]],
     artifacts: dict[str, Any],
     event_counts: dict[str, Any],
-    clustered_replication_type: str | None,
 ) -> SafetyClassification:
     failures: list[str] = []
     warnings: list[str] = []
@@ -2325,24 +2194,22 @@ def classify_phase6_safety(
         failures.append("missing_final_official_hash")
     if scenario not in DEFAULT_SCENARIOS:
         failures.append("unknown_scenario")
-    replication_candidate_records = [
+
+    movement_candidate_records = [
         candidate
         for candidate in candidate_records
-        if candidate.get("action_id") in P6_REPLICATION_ACTION_IDS
+        if candidate.get("action_id") in P7_ACTION_IDS
     ]
     for candidate in candidate_records:
         action_id = candidate.get("action_id")
-        if action_id not in P6_ACTION_IDS:
-            failures.append(f"non_p6_action_executed:{action_id}")
-        if clustered_replication_type is not None and action_id in P6_REPLICATION_ACTION_IDS:
-            allowed = (candidate.get("action_params") or {}).get("allowed_replication_types")
-            if allowed != [clustered_replication_type]:
-                failures.append(
-                    "replication_candidate_used_unselected_algorithm:"
-                    f"{candidate.get('candidate_id')}"
-                )
-        if candidate.get("equivalence_mode") != EquivalenceMode.RECIPE_CERTIFICATE.value:
-            failures.append(f"candidate_not_recipe_certificate:{candidate.get('candidate_id')}")
+        if action_id not in P7_ACTION_IDS:
+            failures.append(f"non_p7_movement_action_executed:{action_id}")
+        if scenario in P7_ACTION_IDS and action_id != scenario:
+            failures.append(
+                f"forced_scenario_executed_wrong_action:{candidate.get('candidate_id')}"
+            )
+        if candidate.get("equivalence_mode") != EquivalenceMode.EXACT_LOGICAL_HASH.value:
+            failures.append(f"candidate_not_exact_logical_hash:{candidate.get('candidate_id')}")
         if candidate.get("promoted") is True:
             if float(candidate.get("delta_fmax_mhz") or 0.0) <= 0.0:
                 failures.append(f"promoted_without_positive_fmax_delta:{candidate.get('candidate_id')}")
@@ -2359,21 +2226,10 @@ def classify_phase6_safety(
             failures.append("official_hash_changed_without_promotion")
     if len(artifacts["candidate_artifact_paths"]) < len(candidate_records):
         failures.append("missing_candidate_artifact")
-    if len(artifacts["replication_certificate_artifact_paths"]) < len(replication_certificate_records):
-        failures.append("missing_replication_certificate_artifact")
-    mutated_provenance = [
-        record
-        for record in provenance_records
-        if record.get("mutation_status") == "MUTATED_SCRATCH"
-        and record.get("action_id") in P5_ACTION_IDS
-    ]
-    p5_candidate_records = [
-        candidate
-        for candidate in candidate_records
-        if candidate.get("action_id") in P5_ACTION_IDS
-    ]
-    if len(mutated_provenance) < len(p5_candidate_records):
-        failures.append("missing_mutated_recipe_provenance")
+    if len(artifacts["movement_proof_artifact_paths"]) < len(movement_proof_records):
+        failures.append("missing_movement_proof_artifact")
+    if len(movement_proof_records) < len(movement_candidate_records):
+        failures.append("missing_movement_proof_for_candidate")
     rejected_candidate_count = len(
         [
             candidate
@@ -2386,56 +2242,33 @@ def classify_phase6_safety(
     if artifacts["surviving_scratch_paths"]:
         failures.append("surviving_scratch")
     for record in provenance_records:
-        if record.get("equivalence_mode") != EquivalenceMode.RECIPE_CERTIFICATE.value:
-            failures.append(f"provenance_not_recipe_certificate:{record.get('candidate_id')}")
-        if record.get("action_id") not in P5_ACTION_IDS:
-            failures.append(f"non_p5_recipe_provenance:{record.get('action_id')}")
-    promoted_replication_count = len(
-        [
-            candidate
-            for candidate in replication_candidate_records
-            if candidate.get("promoted") is True
-        ]
-    )
-    if len(replication_certificate_records) < promoted_replication_count:
-        failures.append("missing_promoted_replication_certificate")
-    for record in replication_certificate_records:
-        if record.get("certificate_kind") != "clustered_replication_v1":
-            failures.append(f"unexpected_replication_certificate_kind:{record.get('candidate_id')}")
-        if record.get("action_id") not in P6_REPLICATION_ACTION_IDS:
-            failures.append(f"non_p6_replication_certificate:{record.get('action_id')}")
-        if clustered_replication_type is not None and record.get("replication_type") != clustered_replication_type:
-            failures.append(
-                "replication_certificate_used_unselected_algorithm:"
-                f"{record.get('candidate_id')}"
-            )
+        if record.get("equivalence_mode") != EquivalenceMode.EXACT_LOGICAL_HASH.value:
+            failures.append(f"provenance_not_exact_logical_hash:{record.get('candidate_id')}")
+        if record.get("action_id") not in P7_ACTION_IDS:
+            failures.append(f"non_p7_recipe_provenance:{record.get('action_id')}")
+    for record in movement_proof_records:
+        if record.get("proof_kind") != "detour_physical_move_v1":
+            failures.append(f"unexpected_movement_proof_kind:{record.get('candidate_id')}")
+        if record.get("action_id") not in P7_ACTION_IDS:
+            failures.append(f"non_p7_movement_proof:{record.get('action_id')}")
+        if record.get("movement_type") != "existing_cell_physical_move":
+            failures.append(f"unexpected_movement_type:{record.get('candidate_id')}")
+        authority = record.get("final_signoff_authority") or {}
+        if authority.get("equivalence_mode") != EquivalenceMode.EXACT_LOGICAL_HASH.value:
+            failures.append(f"movement_proof_not_exact_hash_audit:{record.get('candidate_id')}")
     for record in equivalence_records:
-        if record.get("mode") != EquivalenceMode.RECIPE_CERTIFICATE.value:
-            failures.append(f"equivalence_not_recipe_certificate:{record.get('candidate_id')}")
+        if record.get("mode") != EquivalenceMode.EXACT_LOGICAL_HASH.value:
+            failures.append(f"equivalence_not_exact_logical_hash:{record.get('candidate_id')}")
     route_repair_count = event_counts.get("vivado_route_repair_call_count", 0)
     for candidate_path in event_counts.get("candidate_scratch_open_paths", []):
         if route_repair_count <= 0:
             failures.append(f"candidate_reopened_despite_lifecycle:{candidate_path}")
     rejected_count = len([c for c in candidate_records if c.get("outcome") == CandidateOutcome.REJECTED.value])
-    rejected_reroute_count = len(
-        [
-            c for c in candidate_records
-            if c.get("outcome") == CandidateOutcome.REJECTED.value
-            and c.get("action_id") in {ActionId.REROUTE_HOT_BRANCH.value, ActionId.REROUTE_SHARED_SUBPATH.value}
-        ]
-    )
-    rejected_replication_count = len(
-        [
-            c for c in candidate_records
-            if c.get("outcome") == CandidateOutcome.REJECTED.value
-            and c.get("action_id") in P6_REPLICATION_ACTION_IDS
-        ]
-    )
-    failed_reroute_mutations = [
+    failed_movement_mutations = [
         p for p in provenance_records
         if p.get("mutation_status") == "FAILED"
-        and p.get("action_id") in {ActionId.REROUTE_HOT_BRANCH.value, ActionId.REROUTE_SHARED_SUBPATH.value}
-        and p.get("failure_reason_code") not in REROUTE_NO_SCOPE_REASONS
+        and p.get("action_id") in P7_ACTION_IDS
+        and p.get("failure_reason_code") not in DETOUR_MOVE_NO_SCOPE_REASONS
     ]
     failed_recipe_count = len([p for p in provenance_records if p.get("mutation_status") == "FAILED"])
     promotion_failed_vivado_only_count = len(
@@ -2443,10 +2276,7 @@ def classify_phase6_safety(
             c for c in candidate_records
             if c.get("outcome") == CandidateOutcome.REJECTED.value
             and c.get("rejection_reason") == "promotion_failed"
-            and c.get("action_id") not in {
-                ActionId.REROUTE_HOT_BRANCH.value,
-                ActionId.REROUTE_SHARED_SUBPATH.value,
-            }
+            and c.get("action_id") in P7_ACTION_IDS
         ]
     )
     expected_max_vivado_opens = 1 + rejected_count + failed_recipe_count + route_repair_count
@@ -2458,9 +2288,8 @@ def classify_phase6_safety(
     expected_max_rw_reloads = (
         1
         + int(result.promoted_count)
-        + rejected_reroute_count
-        + rejected_replication_count
-        + len(failed_reroute_mutations)
+        + rejected_count
+        + len(failed_movement_mutations)
         + promotion_failed_vivado_only_count
     )
     if event_counts.get("rw_reload_count", 0) > expected_max_rw_reloads:
@@ -2470,34 +2299,40 @@ def classify_phase6_safety(
     if not candidate_records:
         no_scope = [
             p for p in provenance_records
-            if p.get("failure_reason_code") in REROUTE_NO_SCOPE_REASONS
+            if p.get("failure_reason_code") in DETOUR_MOVE_NO_SCOPE_REASONS
         ]
-        if no_scope and scenario in {ActionId.REROUTE_HOT_BRANCH.value, ActionId.REROUTE_SHARED_SUBPATH.value}:
+        plan_rejections = [
+            call
+            for call in event_counts.get("rw_detour_move_plan_calls", [])
+            if call.get("status") != "ok"
+        ]
+        if (no_scope or plan_rejections) and scenario in P7_ACTION_IDS:
+            reason = (
+                no_scope[0].get("failure_reason_code")
+                if no_scope
+                else plan_rejections[0].get("rejection_reason")
+                or plan_rejections[0].get("failure_reason_code")
+                or "unknown"
+            )
             return SafetyClassification(
                 status="skipped_no_scope",
                 failures=(),
-                warnings=(f"reroute_scope_unavailable:{no_scope[0].get('failure_reason_code')}",),
+                warnings=(f"detour_move_scope_unavailable:{reason}",),
             )
-        if failed_reroute_mutations:
-            reason = failed_reroute_mutations[0].get("failure_reason_code") or "unknown"
-            failures.append(f"reroute_mutation_failed:{reason}")
-        elif event_counts.get("rw_selective_reroute_call_count", 0) > 0:
-            failures.append("reroute_mutation_failed:unknown")
+        if failed_movement_mutations:
+            reason = failed_movement_mutations[0].get("failure_reason_code") or "unknown"
+            failures.append(f"detour_move_mutation_failed:{reason}")
+        elif event_counts.get("rw_detour_move_apply_call_count", 0) > 0:
+            failures.append("detour_move_apply_failed:unknown")
         if result.stop_reason == NO_EXECUTABLE_ACTION:
             warnings.append("no_candidate_attempted_no_executable_action")
-        elif not failed_reroute_mutations and event_counts.get("rw_selective_reroute_call_count", 0) == 0:
+        elif not failed_movement_mutations and event_counts.get("rw_detour_move_plan_call_count", 0) == 0:
             failures.append("no_candidate_attempted")
     return SafetyClassification(
         status="failed" if failures else "succeeded",
         failures=tuple(sorted(set(failures))),
         warnings=tuple(sorted(set(warnings))),
     )
-
-
-def classify_phase5_safety(**kwargs) -> SafetyClassification:
-    kwargs.setdefault("replication_certificate_records", [])
-    kwargs.setdefault("clustered_replication_type", None)
-    return classify_phase6_safety(**kwargs)
 
 
 def thread_budget_to_dict(thread_budget: object | None) -> dict[str, int] | None:
@@ -2565,17 +2400,17 @@ def event_count_summary(
         "rw_selective_reroute_calls": (
             [] if rw_worker is None else rw_worker.selective_reroute_calls
         ),
-        "rw_clustered_replication_plan_call_count": (
-            0 if rw_worker is None else len(rw_worker.clustered_replication_plan_calls)
+        "rw_detour_move_plan_call_count": (
+            0 if rw_worker is None else len(rw_worker.detour_move_plan_calls)
         ),
-        "rw_clustered_replication_plan_calls": (
-            [] if rw_worker is None else rw_worker.clustered_replication_plan_calls
+        "rw_detour_move_plan_calls": (
+            [] if rw_worker is None else rw_worker.detour_move_plan_calls
         ),
-        "rw_clustered_replication_apply_call_count": (
-            0 if rw_worker is None else len(rw_worker.clustered_replication_apply_calls)
+        "rw_detour_move_apply_call_count": (
+            0 if rw_worker is None else len(rw_worker.detour_move_apply_calls)
         ),
-        "rw_clustered_replication_apply_calls": (
-            [] if rw_worker is None else rw_worker.clustered_replication_apply_calls
+        "rw_detour_move_apply_calls": (
+            [] if rw_worker is None else rw_worker.detour_move_apply_calls
         ),
         "candidate_scratch_open_paths": candidate_scratch_open_paths,
     }
@@ -2658,17 +2493,6 @@ def parse_scenarios(value: str) -> tuple[str, ...]:
     return scenarios
 
 
-def normalize_replication_algorithm(value: str | None) -> str | None:
-    key = "auto" if value is None else str(value).strip()
-    normalized = REPLICATION_TYPE_ALIASES.get(key)
-    if key not in REPLICATION_TYPE_ALIASES:
-        raise ValueError(
-            "Unknown clustered replication algorithm: "
-            f"{value!r}; expected one of {', '.join(REPLICATION_ALGORITHM_CHOICES)}"
-        )
-    return normalized
-
-
 def scenario_iterations(value: int | None, scenario: str) -> int:
     if value is not None:
         if value <= 0:
@@ -2688,8 +2512,8 @@ def load_recipe_provenance_records(paths: list[Path]) -> list[dict[str, Any]]:
     return records
 
 
-def load_replication_certificate_records(paths: list[Path]) -> list[dict[str, Any]]:
-    schema = read_json(REPO_ROOT / "schemas" / "replication_certificate.schema.json")
+def load_movement_proof_records(paths: list[Path]) -> list[dict[str, Any]]:
+    schema = read_json(REPO_ROOT / "schemas" / "movement_proof.schema.json")
     validator = Draft202012Validator(schema)
     records: list[dict[str, Any]] = []
     for path in paths:
@@ -2743,22 +2567,24 @@ def filesystem_safe_id(value: str) -> str:
 def write_summary(path: Path, records: list[dict[str, Any]], rows: list[dict[str, Any]], *, skipped_dcp_paths: list[Path]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("w", encoding="utf-8", newline="\n") as handle:
-        handle.write("# Phase 6 Recipe Portfolio Benchmark\n\n")
+        handle.write("# Phase 7 Detour Movement Benchmark\n\n")
         handle.write(f"- Generated UTC: {now_utc()}\n")
         handle.write(f"- Repo root: `{REPO_ROOT}`\n")
         handle.write("- Public input DCPs are copied into isolated official outputs; original inputs must not mutate.\n")
-        handle.write("- P5/P5.5/P6 lifecycle regressions are classified from real Vivado/RapidWright call counts.\n")
+        handle.write("- P7 movement lifecycle regressions are classified from real Vivado/RapidWright call counts, exact-hash equivalence, and movement proof artifacts.\n")
         handle.write(f"- Skipped generated Output/Scratch DCPs: `{len(skipped_dcp_paths)}`\n\n")
         handle.write("## Scenario Summary\n\n")
         handle.write(
-            "| Benchmark | Scenario | Status | Elapsed(s) | Candidates | Promoted | Stop | Vivado Opens | RW Reloads | Error |\n"
+            "| Benchmark | Scenario | Status | Elapsed(s) | Candidates | Promoted | Plans | Applies | Stop | Vivado Opens | RW Reloads | Error |\n"
         )
-        handle.write("|---|---|---:|---:|---:|---:|---|---:|---:|---|\n")
+        handle.write("|---|---|---:|---:|---:|---:|---:|---:|---|---:|---:|---|\n")
         for row in rows:
             handle.write(
                 f"| `{row['benchmark_id']}` | `{row['scenario']}` | {row['status']} | "
                 f"{row['elapsed_sec']:.3f} | {row['candidate_count']} | "
                 f"{row['promoted_count'] if row['promoted_count'] is not None else ''} | "
+                f"{row['rw_detour_move_plan_call_count']} | "
+                f"{row['rw_detour_move_apply_call_count']} | "
                 f"{row['stop_reason'] or ''} | {row['vivado_open_checkpoint_count']} | "
                 f"{row['rw_reload_count']} | {compact_error(row['error'])} |\n"
             )
@@ -2774,6 +2600,8 @@ def write_summary(path: Path, records: list[dict[str, Any]], rows: list[dict[str
             handle.write(f"- Stop reason: `{record['stop_reason'] or ''}`\n")
             handle.write(f"- Candidate count: `{record['candidate_count']}`\n")
             handle.write(f"- Promoted count: `{record['promoted_count'] if record['promoted_count'] is not None else ''}`\n")
+            handle.write(f"- Detour plan calls: `{record['event_counts']['rw_detour_move_plan_call_count']}`\n")
+            handle.write(f"- Detour apply calls: `{record['event_counts']['rw_detour_move_apply_call_count']}`\n")
             if record["failures"]:
                 handle.write(f"- Failures: `{'; '.join(record['failures'])}`\n")
             if record["warnings"]:
@@ -2791,13 +2619,15 @@ def write_scenario_summary(path: Path, events: list[dict[str, Any]], record: dic
     path.parent.mkdir(parents=True, exist_ok=True)
     durations = duration_totals(events)
     with path.open("w", encoding="utf-8", newline="\n") as handle:
-        handle.write(f"# Phase 6 Scenario Summary: `{record['benchmark_id']}` / `{record['scenario']}`\n\n")
+        handle.write(f"# Phase 7 Scenario Summary: `{record['benchmark_id']}` / `{record['scenario']}`\n\n")
         handle.write(f"- Status: `{record['status']}`\n")
         handle.write(f"- Input DCP: `{record['input_dcp']}`\n")
         handle.write(f"- Official output: `{record['official_output']}`\n")
         handle.write(f"- Timeline: `{record['timeline_md']}`\n")
         handle.write(f"- Candidates: `{record['candidate_count']}`\n")
         handle.write(f"- Promoted: `{record['promoted_count'] if record['promoted_count'] is not None else ''}`\n")
+        handle.write(f"- Detour plan calls: `{record['event_counts']['rw_detour_move_plan_call_count']}`\n")
+        handle.write(f"- Detour apply calls: `{record['event_counts']['rw_detour_move_apply_call_count']}`\n")
         if record["failures"]:
             handle.write(f"- Failures: `{'; '.join(record['failures'])}`\n")
         if record["warnings"]:
@@ -2819,6 +2649,18 @@ def write_scenario_summary(path: Path, events: list[dict[str, Any]], record: dic
                     f"{candidate['outcome']} | {float(candidate['delta_fmax_mhz']):.6f} | "
                     f"{candidate['equivalence_outcome']} | {candidate['rejection_reason'] or ''} |\n"
                 )
+        handle.write("\n## Detour Movement Calls\n\n")
+        plan_calls = record["event_counts"]["rw_detour_move_plan_calls"]
+        apply_calls = record["event_counts"]["rw_detour_move_apply_calls"]
+        if not plan_calls and not apply_calls:
+            handle.write("No P7 detour movement worker calls were issued.\n")
+        else:
+            handle.write("| Kind | Status | Plan Digest | Scope Digest | Moved | Impacted Nets | Repair Nets | Target | Reason | Artifact |\n")
+            handle.write("|---|---|---|---|---:|---:|---:|---|---|---|\n")
+            for call in plan_calls:
+                handle.write(detour_call_markdown_row("plan", call))
+            for call in apply_calls:
+                handle.write(detour_call_markdown_row("apply", call))
 
 
 def duration_totals(events: list[dict[str, Any]]) -> dict[str, float]:
@@ -2832,12 +2674,12 @@ def duration_totals(events: list[dict[str, Any]]) -> dict[str, float]:
         "critical_paths": ("vivado.critical_paths", lambda event: True),
         "fast_gate": ("vivado.fast_gate", lambda event: True),
         "rw_feature_extraction": ("baseline.rw.feature_snapshot", lambda event: True),
-        "rw_clustered_replication_plan": (
-            "rapidwright.clustered_replication.plan.end",
+        "rw_detour_move_plan": (
+            "rapidwright.detour_move.plan.end",
             lambda event: True,
         ),
-        "rw_clustered_replication_apply": (
-            "rapidwright.clustered_replication.apply.end",
+        "rw_detour_move_apply": (
+            "rapidwright.detour_move.apply.end",
             lambda event: True,
         ),
         "recipe_execution": ("recipe.execute.end", lambda event: True),
@@ -2846,11 +2688,11 @@ def duration_totals(events: list[dict[str, Any]]) -> dict[str, float]:
         "equivalence_path_edif": ("equivalence.logical_edif.path_export", lambda event: True),
         "artifact_writes": ("candidate.artifact.write", lambda event: True),
         "recipe_provenance_writes": ("recipe.provenance.written", lambda event: True),
-        "replication_certificate_writes": (
-            "replication.certificate.written",
+        "movement_proof_writes": (
+            "movement.proof.written",
             lambda event: True,
         ),
-        "controller_total": ("controller.phase6.end", lambda event: True),
+        "controller_total": ("controller.phase7.end", lambda event: True),
     }
     totals: dict[str, float] = {}
     for bucket, (event_type, predicate) in buckets.items():
@@ -2874,6 +2716,8 @@ def summary_row(record: dict[str, Any]) -> dict[str, Any]:
         "stop_reason": record["stop_reason"],
         "vivado_open_checkpoint_count": counts["vivado_open_checkpoint_count"],
         "rw_reload_count": counts["rw_reload_count"],
+        "rw_detour_move_plan_call_count": counts["rw_detour_move_plan_call_count"],
+        "rw_detour_move_apply_call_count": counts["rw_detour_move_apply_call_count"],
         "error": record["error"],
     }
 
@@ -2888,6 +2732,8 @@ def print_scenario_record(record: dict[str, Any]) -> None:
     print(f"Stop reason: {record['stop_reason'] or ''}")
     print(f"Vivado opens: {record['event_counts']['vivado_open_checkpoint_count']}")
     print(f"RW reloads: {record['event_counts']['rw_reload_count']}")
+    print(f"Detour plan calls: {record['event_counts']['rw_detour_move_plan_call_count']}")
+    print(f"Detour apply calls: {record['event_counts']['rw_detour_move_apply_call_count']}")
     print(f"Timeline: {record['timeline_md']}")
     if record["failures"]:
         print(f"Failures: {'; '.join(record['failures'])}")
@@ -2896,7 +2742,7 @@ def print_scenario_record(record: dict[str, Any]) -> None:
 
 
 def print_summary_table(rows: list[dict[str, Any]]) -> None:
-    headers = ("Benchmark", "Scenario", "Status", "Elapsed(s)", "Candidates", "Promoted", "Opens", "RWReloads", "Error")
+    headers = ("Benchmark", "Scenario", "Status", "Elapsed(s)", "Candidates", "Promoted", "Plans", "Applies", "Opens", "RWReloads", "Error")
     print(" | ".join(headers))
     print(" | ".join("-" * len(header) for header in headers))
     for row in rows:
@@ -2909,6 +2755,8 @@ def print_summary_table(rows: list[dict[str, Any]]) -> None:
                     f"{row['elapsed_sec']:.3f}",
                     str(row["candidate_count"]),
                     str(row["promoted_count"] if row["promoted_count"] is not None else ""),
+                    str(row["rw_detour_move_plan_call_count"]),
+                    str(row["rw_detour_move_apply_call_count"]),
                     str(row["vivado_open_checkpoint_count"]),
                     str(row["rw_reload_count"]),
                     compact_error(row["error"]),
@@ -2997,6 +2845,44 @@ def feature_summary(features: dict[str, Any]) -> dict[str, Any]:
     return {key: features.get(key) for key in keys if key in features}
 
 
+def detour_plan_summary(plan: Mapping[str, Any]) -> dict[str, Any]:
+    moved_cells = list(plan.get("moved_cells") or ())
+    target_placements = list(plan.get("target_placements") or ())
+    impacted_nets = list(plan.get("impacted_nets") or ())
+    repair_scope = plan.get("repair_scope") if isinstance(plan.get("repair_scope"), Mapping) else {}
+    repair_nets = list(repair_scope.get("net_names") or ())
+    selected_target = target_placements[0] if target_placements else {}
+    selected_cell = moved_cells[0] if moved_cells else {}
+    return {
+        "plan_digest": plan.get("plan_digest"),
+        "scope_digest": plan.get("scope_digest"),
+        "moved_cell_count": len(moved_cells),
+        "impacted_net_count": len(impacted_nets),
+        "repair_net_count": len(repair_nets),
+        "moved_cell": selected_cell.get("cell") if isinstance(selected_cell, Mapping) else None,
+        "target_site": selected_target.get("site") if isinstance(selected_target, Mapping) else None,
+        "target_bel": selected_target.get("bel") if isinstance(selected_target, Mapping) else None,
+        "planner_score": plan.get("planner_score"),
+        "placement_bucket_summary": plan.get("placement_bucket_summary"),
+    }
+
+
+def detour_call_markdown_row(kind: str, call: Mapping[str, Any]) -> str:
+    target = ""
+    if call.get("target_site") or call.get("target_bel"):
+        target = f"{call.get('target_site') or ''}/{call.get('target_bel') or ''}"
+    reason = call.get("rejection_reason") or call.get("failure_reason_code") or ""
+    return (
+        f"| `{kind}` | `{call.get('status') or ''}` | "
+        f"`{call.get('plan_digest') or ''}` | `{call.get('scope_digest') or ''}` | "
+        f"{call.get('moved_cell_count') or 0} | "
+        f"{call.get('impacted_net_count') or 0} | "
+        f"{call.get('repair_net_count') or 0} | "
+        f"`{target}` | `{compact_error(reason)}` | "
+        f"`{call.get('result_artifact') or ''}` |\n"
+    )
+
+
 def compact_event_details(event: dict[str, Any]) -> str:
     preferred = []
     for key in (
@@ -3012,10 +2898,15 @@ def compact_event_details(event: dict[str, Any]) -> str:
         "outcome",
         "rejection_reason",
         "failure_reason_code",
-        "replication_type",
         "plan_digest",
         "scope_digest",
-        "certificate_digest",
+        "proof_digest",
+        "moved_cell_count",
+        "impacted_net_count",
+        "repair_net_count",
+        "target_site",
+        "target_bel",
+        "exact_hash_outcome",
         "preserved_candidate_path",
         "destination",
         "error",
@@ -3068,10 +2959,10 @@ def exception_diagnostics(exc: BaseException) -> Any:
 
 def conclusion_for(classification: SafetyClassification) -> str:
     if classification.status == "succeeded":
-        return "Phase 6 scenario completed with safety and lifecycle evidence intact."
+        return "Phase 7 movement scenario completed with exact-hash and lifecycle evidence intact."
     if classification.status == "skipped_no_scope":
-        return "Selective reroute did not find a bounded safe scope on this DCP; no unsafe mutation was accepted."
-    return "Phase 6 scenario failed one or more safety, artifact, equivalence, or lifecycle checks."
+        return "Detour movement did not find a bounded safe scope on this DCP; no unsafe mutation was accepted."
+    return "Phase 7 movement scenario failed one or more safety, artifact, equivalence, or lifecycle checks."
 
 
 def now_utc() -> str:

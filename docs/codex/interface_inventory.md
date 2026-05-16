@@ -335,6 +335,13 @@ P3 classifier calibration update:
 - Successful plans are stored on `PlannedControlAction.movement_plan`, keyed with `(action_id, normalized_params, scope_digest)`, and executed through `DetourLocalMoveRecipe.execute_planned(..., cleanup_on_failure=False)` so controller lifecycle cleanup owns dirty/stale restore. Movement proof artifacts are tracked separately from recipe provenance and replication certificates.
 - Mutated P7 movement candidates enter the existing promotion gate with `EquivalenceMode.EXACT_LOGICAL_HASH` and no certificate path. Movement proof remains audit evidence only; promotion, rollback, official-output mutation, exact logical hash, route status, hold, pulse width, and contest-clock Fmax remain owned by the existing lifecycle/promotion gate.
 
+### P7 seam 8 full-run movement benchmark
+- `tools/phase7/run_recipe_portfolio_benchmark.py` is now a Phase 7 movement benchmark instead of a renamed Phase 6 replication harness. It imports `run_phase7_control_loop(...)`, supports only `move.detour_guided`, `move.detour_guided_fence_aware`, and P7 movement-only `policy` scenarios, and removes clustered-replication algorithm flags from the CLI.
+- The benchmark wraps Vivado, the RapidWright worker, and `CandidateStore` to emit Phase 7 timeline events. RapidWright movement calls are traced as `rapidwright.detour_move.plan.*` and `rapidwright.detour_move.apply.*`, with `rw_detour_move_plan_0001.json` / `rw_detour_move_apply_0001.json` result artifacts when those stages execute.
+- Scenario records and summaries report detour plan/apply counts plus movement details when available: moved cell count, impacted net count, repair net count, plan digest, scope digest, target site/BEL, placement bucket summary, planner/apply rejection reason, movement proof digest, and exact-logical-hash equivalence outcomes.
+- Safety classification is P7-specific: candidates must be P7 movement actions, use `EXACT_LOGICAL_HASH`, keep movement proof as audit evidence only, validate `detour_physical_move_v1` proof artifacts when written, preserve failed candidate DCPs for movement apply, Vivado repair, route/hold/pulse/exact-hash/promotion failures, and continue to reject original-input mutation or surviving non-lifecycle scratch DCPs.
+- The first forced smoke commands reached the new harness and wrote Phase 7 output records, but both were blocked before checkpoint load by local Vivado startup (`Failed to install all user apps` during `load_features`). No plan/apply artifacts were expected in those blocked runs.
+
 ### Planned core dataclasses
 - `ContestClockMetrics`
 - `FeatureSnapshot`

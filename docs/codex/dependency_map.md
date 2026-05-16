@@ -273,6 +273,14 @@ Python controller
 - **Equivalence/lifecycle contract:** P7 movement uses `RecipeEngineContract.rapidwright_damage_vivado_repair_candidate()`, prebuilds the exact logical fingerprint cache before mutation, records the saved Vivado-current candidate after recipe repair/save, and calls `run_promotion_gate(...)` with `EquivalenceMode.EXACT_LOGICAL_HASH` and `certificate_path=None`. Movement proof artifacts are audit/provenance evidence only.
 - **Common failure modes:** retrying the same failed movement scope, treating movement proof as an equivalence certificate, allowing direct recipe cleanup to run under controller lifecycle ownership, creating scratch for planner rejections, omitting movement proof paths for mutated attempts, or letting P8/P9/P10 actions through because phase 7 support exists.
 
+### P7 seam 8 full-run movement benchmark boundary
+- **Risk:** High
+- **Current surface:** `tools/phase7/run_recipe_portfolio_benchmark.py` now runs the real Phase 7 controller loop for forced `move.detour_guided`, forced `move.detour_guided_fence_aware`, and a movement-only `policy` scenario. The CLI keeps smoke filters (`--filter`, `--max-dcps`, `--scenarios`, `--strict-policy`) and no longer exposes clustered-replication algorithm selection.
+- **Artifact coupling:** the harness writes Phase 7 records/summaries under `tools/phase7/outputs`, per-scenario timelines, wrapped Vivado/RW/candidate-store events, movement proof write events, and `rw_detour_move_plan_*.json` / `rw_detour_move_apply_*.json` worker result artifacts when plan/apply stages execute. It preserves failed candidate DCPs for movement apply, Vivado repair, route/hold/pulse/exact-hash/promotion failures.
+- **Safety/evidence contract:** classification expects P7 movement actions, exact logical hash equivalence, audit-only `detour_physical_move_v1` movement proofs when mutated attempts reach proof writing, input DCP immutability, lifecycle-managed `official_output.dcp`, and no surviving non-lifecycle scratch DCPs. It does not accept movement proof as a replacement for exact hash or Vivado signoff.
+- **Current blocker evidence:** forced smoke runs for both movement actions reached the Phase 7 harness but failed at local Vivado startup before checkpoint load (`Failed to install all user apps` during `load_features`), so no plan/apply artifacts or movement proof artifacts were produced in those runs.
+- **Common failure modes:** reintroducing Phase 6 replication-certificate classification, counting movement proof as equivalence proof, losing plan/apply result artifacts, allowing policy mode to hide P7 movement behind older implemented actions, failing to preserve failed post-apply candidate DCPs, or treating a Vivado startup blocker as P7 movement correctness evidence.
+
 ### 7. Runtime LLM policy ↔ OpenRouter ↔ policy schemas
 - **Risk:** Critical
 - **Why risky:** must remain bounded, schema-validated, and contest-compliant
