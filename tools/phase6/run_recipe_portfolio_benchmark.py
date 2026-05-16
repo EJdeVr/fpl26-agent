@@ -227,9 +227,11 @@ class FailureDcpPreserver:
         *,
         root: Path | None,
         timeline: TimelineLogger,
+        keep_all_rejected: bool = False,
     ) -> None:
         self.root = None if root is None else root.resolve()
         self.timeline = timeline
+        self.keep_all_rejected = keep_all_rejected
         self._records: list[dict[str, Any]] = []
         self._pending_by_source: dict[str, dict[str, Any]] = {}
 
@@ -412,7 +414,10 @@ class FailureDcpPreserver:
         )
 
     def _should_keep_rejected_candidate(self, rejection_reason: object) -> bool:
-        return str(rejection_reason or "") in FORENSIC_CANDIDATE_REJECTION_REASONS
+        return (
+            self.keep_all_rejected
+            or str(rejection_reason or "") in FORENSIC_CANDIDATE_REJECTION_REASONS
+        )
 
     def _next_destination(self, source_name: str, reason: str) -> Path:
         assert self.root is not None
@@ -1649,6 +1654,10 @@ def main() -> int:
         "Clustered replication algorithm: "
         f"{clustered_replication_type or 'auto'}"
     )
+    if args.disable_equivalent_driver_sandbox:
+        print("Experiment override: equivalent-driver sandbox disabled")
+    if args.keep_rejected_candidates:
+        print("Experiment override: rejected candidate DCPs will be preserved")
     if skipped_dcp_paths:
         print(
             "Skipped generated Output/Scratch DCPs: "
@@ -1682,6 +1691,8 @@ def main() -> int:
                 strict_policy=args.strict_policy,
                 command_timeout_sec=args.vivado_command_timeout_sec,
                 clustered_replication_type=clustered_replication_type,
+                keep_rejected_candidates=args.keep_rejected_candidates,
+                disable_equivalent_driver_sandbox=args.disable_equivalent_driver_sandbox,
             )
             records.append(record)
             rows.append(summary_row(record))
@@ -1764,6 +1775,24 @@ def parse_args() -> argparse.Namespace:
         ),
     )
     parser.add_argument(
+        "--keep-rejected-candidates",
+        action="store_true",
+        help=(
+            "Experimental artifact mode: preserve every rejected candidate DCP "
+            "instead of only forensic failure artifacts. Does not change planner "
+            "or promotion logic."
+        ),
+    )
+    parser.add_argument(
+        "--disable-equivalent-driver-sandbox",
+        action="store_true",
+        help=(
+            "Experimental clustered-replication override: set "
+            "equivalent_driver_post_rewire_sandbox_enabled=false in the selected "
+            "action preset for this benchmark run. Defaults remain unchanged."
+        ),
+    )
+    parser.add_argument(
         "--vivado-command-timeout-sec",
         type=int,
         default=None,
@@ -1798,6 +1827,8 @@ def run_one_scenario(
     strict_policy: bool,
     command_timeout_sec: int | None,
     clustered_replication_type: str | None,
+    keep_rejected_candidates: bool,
+    disable_equivalent_driver_sandbox: bool,
 ) -> dict[str, Any]:
     print(f"\n[{dcp_index}/{dcp_total} scenario {scenario_index}/{scenario_total}] {dcp_path} :: {scenario}")
     started = time.perf_counter()
@@ -1822,6 +1853,7 @@ def run_one_scenario(
     failure_dcp_preserver = FailureDcpPreserver(
         root=paths.preserved_candidate_root,
         timeline=timeline,
+        keep_all_rejected=keep_rejected_candidates,
     )
     result: Phase4LoopResult | None = None
     input_before = None
@@ -1849,6 +1881,8 @@ def run_one_scenario(
                 "config_path": None if config_path is None else str(config_path.resolve()),
                 "max_iterations": max_iterations,
                 "clustered_replication_algorithm": clustered_replication_type or "auto",
+                "keep_rejected_candidates": keep_rejected_candidates,
+                "disable_equivalent_driver_sandbox": disable_equivalent_driver_sandbox,
                 "output_root": str(paths.output_root),
                 "scratch_root": str(paths.scratch_root),
                 "artifact_root": str(paths.artifact_root),
@@ -1904,6 +1938,7 @@ def run_one_scenario(
         action_catalog = scenario_catalog(
             scenario,
             clustered_replication_type=clustered_replication_type,
+            disable_equivalent_driver_sandbox=disable_equivalent_driver_sandbox,
         )
         timeline.event(
             "scenario.catalog",
@@ -2097,6 +2132,8 @@ def run_one_scenario(
         "benchmark_id": benchmark_id,
         "scenario": scenario,
         "clustered_replication_algorithm": clustered_replication_type or "auto",
+        "keep_rejected_candidates": keep_rejected_candidates,
+        "disable_equivalent_driver_sandbox": disable_equivalent_driver_sandbox,
         "input_dcp": str(dcp_path.resolve()),
         "status": classification.status,
         "failures": list(classification.failures),
@@ -2204,6 +2241,7 @@ def scenario_catalog(
     scenario: str,
     *,
     clustered_replication_type: str | None,
+    disable_equivalent_driver_sandbox: bool = False,
 ) -> tuple[ActionCatalogEntry, ...] | None:
     if scenario == POLICY_SCENARIO:
         catalog = phase6_policy_catalog()
@@ -2212,6 +2250,8 @@ def scenario_catalog(
                 catalog,
                 clustered_replication_type=clustered_replication_type,
             )
+        if disable_equivalent_driver_sandbox:
+            catalog = override_equivalent_driver_sandbox(catalog, enabled=False)
         return catalog
     catalog = build_action_catalog()
     entry = entry_by_id(catalog, scenario)
@@ -2222,6 +2262,10 @@ def scenario_catalog(
             entry,
             clustered_replication_type=clustered_replication_type,
         )
+    if disable_equivalent_driver_sandbox and is_clustered_replication_action(
+        entry.action_id
+    ):
+        entry = override_entry_equivalent_driver_sandbox(entry, enabled=False)
     return (entry,)
 
 
@@ -2273,6 +2317,29 @@ def restrict_entry_clustered_replication(
 ) -> ActionCatalogEntry:
     params = dict(entry.params)
     params["allowed_replication_types"] = [clustered_replication_type]
+    return replace(entry, params=params)
+
+
+def override_equivalent_driver_sandbox(
+    catalog: tuple[ActionCatalogEntry, ...],
+    *,
+    enabled: bool,
+) -> tuple[ActionCatalogEntry, ...]:
+    return tuple(
+        override_entry_equivalent_driver_sandbox(entry, enabled=enabled)
+        if is_clustered_replication_action(entry.action_id)
+        else entry
+        for entry in catalog
+    )
+
+
+def override_entry_equivalent_driver_sandbox(
+    entry: ActionCatalogEntry,
+    *,
+    enabled: bool,
+) -> ActionCatalogEntry:
+    params = dict(entry.params)
+    params["equivalent_driver_post_rewire_sandbox_enabled"] = enabled
     return replace(entry, params=params)
 
 
