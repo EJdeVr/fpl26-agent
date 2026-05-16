@@ -32,9 +32,27 @@
 
 ## Post-Review Hardening - 2026-05-16
 - `detour_move_plan` now rejects worker requests whose P7 detour params exceed recipe hard caps instead of silently accepting direct over-cap callers.
-- `feature_snapshot` is now a required non-empty planner contract. If it carries checkpoint SHA or nested checkpoint identity, Python and Java reject stale snapshots before planning; when the current top-level `FeatureSnapshot` omits identity, Java records `snapshot_identity_status=not_declared` and still uses detour/fragility/headroom fields as scoring evidence.
+- `feature_snapshot` is now a schema-backed planner contract. Python rejects `None`, `{}`, and partial malformed payloads before `_request`; Java direct callers must provide the expected FeatureSnapshot fields and scoring fields or receive `detour_move_feature_snapshot_invalid`. If the snapshot carries checkpoint SHA or nested checkpoint identity, Python and Java reject stale snapshots before planning; when the current top-level `FeatureSnapshot` omits identity, Java records `snapshot_identity_status=not_declared` and still uses detour/fragility/headroom fields as scoring evidence after contract validation.
 - The planner no longer associates every contest-path cell with every detoured branch net. A candidate cell is considered only when the selected branch net is incident to that cell, with `detour_move_branch_net_not_incident_to_cell` diagnostics when it is not.
+- The planner now rejects missing, static, clock, fixed-route, and control-like impacted nets before target search and `MoveCandidate` creation. Apply keeps the same safety helper as a stale/tampered-plan guard.
 - Added focused coverage in `tests/unit/test_rw_worker_client.py`, `tests/unit/test_worker_feature_source.py`, and `tests/integration/test_rw_worker_lifecycle.py`.
+
+## Review Follow-up Verification - 2026-05-16
+- `python -m py_compile src/fpl26_agent/sessions/rw_worker_client.py src/fpl26_agent/recipes/detour_local_move.py`
+  - Result: passed
+- `python -m pytest tests/unit/test_rw_worker_client.py -k detour_move -q`
+  - Result: `11 passed, 30 deselected, 2 subtests passed`
+- `python -m pytest tests/unit/test_worker_feature_source.py -k detour_move -q`
+  - Result: `8 passed, 111 deselected, 13 subtests passed`
+- `python -m pytest tests/integration/test_rw_worker_lifecycle.py -q`
+  - Result: `5 passed`
+- `python -m pytest tests/unit/test_rw_worker_client.py -q`
+  - Result: `41 passed, 18 subtests passed`
+- `python -m pytest tests/unit/test_worker_feature_source.py -q`
+  - Result: `119 passed, 19 subtests passed`
+- `python -m pytest tests/unit/test_detour_local_move.py -q`
+  - Result: `8 passed, 3 subtests passed`
+- No opt-in real Vivado/RapidWright benchmark smoke was run or claimed in this review pass.
 
 ## Explicit Non-Goals
 - No `detour_move_apply` worker endpoint.

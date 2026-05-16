@@ -43,7 +43,26 @@
 - Apply now requires the branch net and declared impacted nets to match the current moved-cell incident net set exactly before any unroute/write, closing the unrelated-branch-net association bug.
 - Apply rejects control-like reset/enable/valid/ready-style impacted nets with `detour_move_impacted_net_control_like` before they can enter P7 repair scope.
 - Apply target legality now replays `PlacementSearch.belLocalPlacementQualityEvidence(...)` and fails closed on missing BEL type, occupied/conflicting BEL, site-wire conflict, FF control-set conflict, or existing placed-cell conflict. Empty BEL alone is no longer sufficient.
+- Python response validation and Java `MovementApplyPlan.fromPayload(...)` now reject non-empty `repair_scope.pin_names` for `targeted_nets_delay` before any source mutation; successful movement proof/repair-scope payloads continue to emit `pin_names: []`.
+- The planner also rejects unsafe/control-like impacted nets before target search, so apply-impossible repair scopes are no longer emitted as successful plans.
 - These checks remain pre-mutation guards only; exact logical hash and Vivado route/hold/pulse/timing signoff remain the promotion authorities.
+
+## Review Follow-up Verification - 2026-05-16
+- `python -m py_compile src/fpl26_agent/sessions/rw_worker_client.py src/fpl26_agent/recipes/detour_local_move.py`
+  - Result: passed
+- `python -m pytest tests/unit/test_rw_worker_client.py -k detour_move -q`
+  - Result: `11 passed, 30 deselected, 2 subtests passed`
+- `python -m pytest tests/unit/test_worker_feature_source.py -k detour_move -q`
+  - Result: `8 passed, 111 deselected, 13 subtests passed`
+- `python -m pytest tests/integration/test_rw_worker_lifecycle.py -q`
+  - Result: `5 passed`
+- `python -m pytest tests/unit/test_rw_worker_client.py -q`
+  - Result: `41 passed, 18 subtests passed`
+- `python -m pytest tests/unit/test_worker_feature_source.py -q`
+  - Result: `119 passed, 19 subtests passed`
+- `python -m pytest tests/unit/test_detour_local_move.py -q`
+  - Result: `8 passed, 3 subtests passed`
+- No opt-in real Vivado/RapidWright benchmark smoke was run or claimed in this review pass.
 
 ## Explicit Non-Goals
 - No controller execution or recipe orchestration changes.

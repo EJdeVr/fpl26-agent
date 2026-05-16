@@ -262,9 +262,51 @@ class RwWorkerLifecycleIntegrationTests(unittest.TestCase):
                             },
                             "contest_critical_paths": [contest_path()],
                             "feature_snapshot": {
-                                "max_detour_ratio": 3.2,
+                                **detour_feature_snapshot(),
                                 "checkpoint_sha256": "b" * 64,
                             },
+                        },
+                    }
+                )
+                + "\n"
+            )
+            process.stdin.write(
+                json.dumps(
+                    {
+                        "schema_version": 1,
+                        "id": "partial-feature-snapshot",
+                        "method": "detour_move_plan",
+                        "params": {
+                            "action_id": "move.detour_guided",
+                            "action_params": detour_move_params(),
+                            "source_checkpoint_identity": {
+                                "path": "best.dcp",
+                                "byte_count": 12,
+                                "sha256": "a" * 64,
+                            },
+                            "contest_critical_paths": [contest_path()],
+                            "feature_snapshot": {"foo": 1},
+                        },
+                    }
+                )
+                + "\n"
+            )
+            process.stdin.write(
+                json.dumps(
+                    {
+                        "schema_version": 1,
+                        "id": "valid-feature-snapshot",
+                        "method": "detour_move_plan",
+                        "params": {
+                            "action_id": "move.detour_guided",
+                            "action_params": detour_move_params(),
+                            "source_checkpoint_identity": {
+                                "path": "best.dcp",
+                                "byte_count": 12,
+                                "sha256": "a" * 64,
+                            },
+                            "contest_critical_paths": [contest_path()],
+                            "feature_snapshot": detour_feature_snapshot(),
                         },
                     }
                 )
@@ -281,6 +323,8 @@ class RwWorkerLifecycleIntegrationTests(unittest.TestCase):
             over_cap_response = json.loads(process.stdout.readline())
             empty_feature_response = json.loads(process.stdout.readline())
             stale_feature_response = json.loads(process.stdout.readline())
+            partial_feature_response = json.loads(process.stdout.readline())
+            valid_feature_response = json.loads(process.stdout.readline())
             shutdown = json.loads(process.stdout.readline())
 
             self.assertFalse(missing_identity["ok"])
@@ -308,6 +352,18 @@ class RwWorkerLifecycleIntegrationTests(unittest.TestCase):
             self.assertEqual(
                 stale_feature_response["result"]["rejection_reason"],
                 "detour_move_feature_snapshot_stale",
+            )
+            self.assertTrue(partial_feature_response["ok"])
+            self.assertEqual(partial_feature_response["result"]["status"], "error")
+            self.assertEqual(
+                partial_feature_response["result"]["rejection_reason"],
+                "detour_move_feature_snapshot_invalid",
+            )
+            self.assertTrue(valid_feature_response["ok"])
+            self.assertEqual(valid_feature_response["result"]["status"], "error")
+            self.assertEqual(
+                valid_feature_response["result"]["rejection_reason"],
+                "rapidwright_checkpoint_identity_mismatch",
             )
             self.assertTrue(shutdown["ok"])
         finally:
@@ -369,6 +425,49 @@ def detour_move_params() -> dict[str, object]:
         "repair_mode": "targeted_nets_delay",
         "timeout_sec": 180,
         "preserve_unaffected_route_claims": True,
+    }
+
+
+def detour_feature_snapshot() -> dict[str, object]:
+    return {
+        "schema_version": 1,
+        "benchmark_id": "integration",
+        "design_scale": "small",
+        "lut_count": 10,
+        "ff_count": 20,
+        "dsp_count": 1,
+        "bram_count": 2,
+        "uram_count": 0,
+        "contest": {
+            "clock_name": "clk_fpl26contest",
+            "period_ns": 4.0,
+            "wns_ns": -0.1,
+            "fmax_mhz": 243.902439,
+            "path_group": "clk_fpl26contest",
+        },
+        "net_delay_fraction_top20_mean": 0.6,
+        "logic_delay_fraction_top20_mean": 0.4,
+        "shared_net_count_top20": 3,
+        "shared_cell_count_top20": 1,
+        "max_shared_net_path_count": 2,
+        "max_shared_cell_path_count": 1,
+        "max_detour_ratio": 3.2,
+        "mean_detour_ratio_top10": 1.2,
+        "path_spread_tiles_mean": 10.0,
+        "path_spread_tiles_max": 20.0,
+        "critical_region_clb_site_headroom": 0.45,
+        "fanout_hot_net_count": 1,
+        "max_hot_net_fanout": 128,
+        "fanout_cluster_score": 0.7,
+        "fanout_cluster_score_max": 0.9,
+        "congestion_score": 0.2,
+        "clock_region_span_mean": 1.0,
+        "hard_block_crossing_score": 0.0,
+        "block_endpoint_mix": {"clb": 1.0},
+        "hold_margin_min_ns": None,
+        "route_fragility_score": 0.3,
+        "pathology_guess": "detour_dominated",
+        "pathology_confidence": 0.8,
     }
 
 

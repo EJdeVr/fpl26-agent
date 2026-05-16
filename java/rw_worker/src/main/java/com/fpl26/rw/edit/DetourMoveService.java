@@ -36,6 +36,40 @@ public final class DetourMoveService {
     private static final String MOVE_DETOUR_GUIDED_FENCE_AWARE = "move.detour_guided_fence_aware";
     private static final String PLAN_KIND = "detour_local_move_v1";
     private static final String TARGETED_NETS_DELAY = "targeted_nets_delay";
+    private static final List<String> FEATURE_SNAPSHOT_REQUIRED_FIELDS = List.of(
+        "schema_version",
+        "benchmark_id",
+        "design_scale",
+        "lut_count",
+        "ff_count",
+        "dsp_count",
+        "bram_count",
+        "uram_count",
+        "contest",
+        "net_delay_fraction_top20_mean",
+        "logic_delay_fraction_top20_mean",
+        "shared_net_count_top20",
+        "shared_cell_count_top20",
+        "max_shared_net_path_count",
+        "max_shared_cell_path_count",
+        "max_detour_ratio",
+        "mean_detour_ratio_top10",
+        "path_spread_tiles_mean",
+        "path_spread_tiles_max",
+        "critical_region_clb_site_headroom",
+        "fanout_hot_net_count",
+        "max_hot_net_fanout",
+        "fanout_cluster_score",
+        "fanout_cluster_score_max",
+        "congestion_score",
+        "clock_region_span_mean",
+        "hard_block_crossing_score",
+        "block_endpoint_mix",
+        "hold_margin_min_ns",
+        "route_fragility_score",
+        "pathology_guess",
+        "pathology_confidence"
+    );
     private static final Map<String, DetourMoveHardCaps> P7_HARD_CAPS = Map.of(
         MOVE_DETOUR_GUIDED,
         new DetourMoveHardCaps(16, 1, 16, 16, 12, 12, 8.0, 0, 240),
@@ -216,20 +250,11 @@ public final class DetourMoveService {
         }
         List<Net> netsToUnroute = new ArrayList<>();
         for (String netName : plan.impactedNets) {
-            Net net = design.getNet(netName);
-            if (net == null) {
-                return error("detour_move_impacted_net_missing", "planned impacted net is absent: " + netName);
+            String safetyReason = impactedNetSafetyRejectionReason(design, netName);
+            if (safetyReason != null) {
+                return error(safetyReason, "unsafe impacted net rejected: " + netName);
             }
-            if (NetSafety.controlLike(netName)) {
-                return error(
-                    "detour_move_impacted_net_control_like",
-                    "control-like impacted net rejected: " + netName
-                );
-            }
-            if (!NetSafety.safeVivadoRepairNet(net)) {
-                return error("detour_move_impacted_net_unsafe", "unsafe impacted net rejected: " + netName);
-            }
-            netsToUnroute.add(net);
+            netsToUnroute.add(design.getNet(netName));
         }
 
         boolean mutationStarted = false;
@@ -467,6 +492,19 @@ public final class DetourMoveService {
                             diagnostics.reject("detour_move_impacted_nets_unavailable");
                             diagnostics.addSummary(
                                 "detour_move_impacted_nets_unavailable",
+                                cellName,
+                                netEvidence.netName
+                            );
+                            continue;
+                        }
+                        String impactedNetSafetyReason = impactedNetSafetyRejectionReason(
+                            design,
+                            impactedNets
+                        );
+                        if (impactedNetSafetyReason != null) {
+                            diagnostics.reject(impactedNetSafetyReason);
+                            diagnostics.addSummary(
+                                impactedNetSafetyReason,
                                 cellName,
                                 netEvidence.netName
                             );
@@ -727,6 +765,35 @@ public final class DetourMoveService {
             return List.of();
         }
         return new ArrayList<>(nets);
+    }
+
+    private static String impactedNetSafetyRejectionReason(
+        Design design,
+        List<String> netNames
+    ) {
+        for (String netName : netNames) {
+            String reason = impactedNetSafetyRejectionReason(design, netName);
+            if (reason != null) {
+                return reason;
+            }
+        }
+        return null;
+    }
+
+    private static String impactedNetSafetyRejectionReason(
+        Design design,
+        String netName
+    ) {
+        Net net = design.getNet(netName);
+        if (net == null) {
+            return "detour_move_impacted_net_missing";
+        }
+        if (NetSafety.controlLike(netName)) {
+            return "detour_move_impacted_net_control_like";
+        }
+        return NetSafety.safeVivadoRepairNet(net)
+            ? null
+            : "detour_move_impacted_net_unsafe";
     }
 
     private static boolean cellIncidentToNet(
@@ -1528,6 +1595,12 @@ public final class DetourMoveService {
             }
             Map<String, Object> repairScope = objectField(payload, "repair_scope");
             List<String> repairNetNames = stringListField(repairScope, "net_names");
+            List<String> repairPinNames = stringListField(repairScope, "pin_names");
+            if (!repairPinNames.isEmpty()) {
+                throw new IllegalArgumentException(
+                    "repair_scope.pin_names must be empty for targeted_nets_delay"
+                );
+            }
             if (!new LinkedHashSet<>(impactedNets).containsAll(repairNetNames)) {
                 throw new IllegalArgumentException("repair_scope.net_names must be a subset of impacted_nets");
             }
@@ -1634,11 +1707,27 @@ public final class DetourMoveService {
                     "feature_snapshot must be non-empty"
                 );
             }
+            requireFeatureSnapshotShape(snapshot);
             String identityStatus = validateSnapshotIdentity(snapshot, sourceIdentity);
-            double maxDetourRatio = optionalFiniteDouble(snapshot, "max_detour_ratio", 0.0);
-            double routeFragilityScore = optionalFiniteDouble(snapshot, "route_fragility_score", 0.0);
+            double maxDetourRatio = requiredFeatureSnapshotNumber(
+                snapshot,
+                "max_detour_ratio",
+                0.0,
+                Double.POSITIVE_INFINITY
+            );
+            double routeFragilityScore = requiredFeatureSnapshotNumber(
+                snapshot,
+                "route_fragility_score",
+                0.0,
+                1.0
+            );
             double criticalRegionClbSiteHeadroom =
-                optionalFiniteDouble(snapshot, "critical_region_clb_site_headroom", 0.0);
+                requiredFeatureSnapshotNumber(
+                    snapshot,
+                    "critical_region_clb_site_headroom",
+                    0.0,
+                    1.0
+                );
             Map<String, Object> evidence = new LinkedHashMap<>();
             evidence.put("snapshot_contract", "p7_detour_feature_snapshot_v1");
             evidence.put("snapshot_identity_status", identityStatus);
@@ -1661,6 +1750,90 @@ public final class DetourMoveService {
                 routeFragilityScore,
                 criticalRegionClbSiteHeadroom
             );
+        }
+
+        private static void requireFeatureSnapshotShape(Map<String, Object> snapshot) {
+            for (String fieldName : FEATURE_SNAPSHOT_REQUIRED_FIELDS) {
+                if (!snapshot.containsKey(fieldName)) {
+                    throw new FeatureSnapshotException(
+                        "detour_move_feature_snapshot_invalid",
+                        "missing required feature snapshot field: " + fieldName
+                    );
+                }
+            }
+            Object schemaVersion = snapshot.get("schema_version");
+            if (!(schemaVersion instanceof Number number) || number.intValue() != 1) {
+                throw new FeatureSnapshotException(
+                    "detour_move_feature_snapshot_invalid",
+                    "schema_version must be 1"
+                );
+            }
+            requireNonEmptyString(snapshot, "benchmark_id");
+            requireEnum(
+                snapshot,
+                "design_scale",
+                Set.of("small", "medium", "large", "huge")
+            );
+            requireEnum(
+                snapshot,
+                "pathology_guess",
+                Set.of(
+                    "shared_fanout",
+                    "routing_dominated",
+                    "detour_dominated",
+                    "spread_dominated",
+                    "block_endpoint",
+                    "clock_sensitive",
+                    "mixed"
+                )
+            );
+            requiredFeatureSnapshotObject(snapshot, "contest");
+            requiredFeatureSnapshotObject(snapshot, "block_endpoint_mix");
+            for (String fieldName : List.of(
+                "lut_count",
+                "ff_count",
+                "dsp_count",
+                "bram_count",
+                "uram_count",
+                "shared_net_count_top20",
+                "shared_cell_count_top20",
+                "max_shared_net_path_count",
+                "max_shared_cell_path_count",
+                "fanout_hot_net_count",
+                "max_hot_net_fanout"
+            )) {
+                requiredFeatureSnapshotInteger(snapshot, fieldName);
+            }
+            for (String fieldName : List.of(
+                "net_delay_fraction_top20_mean",
+                "logic_delay_fraction_top20_mean",
+                "fanout_cluster_score",
+                "fanout_cluster_score_max",
+                "congestion_score",
+                "hard_block_crossing_score",
+                "pathology_confidence"
+            )) {
+                requiredFeatureSnapshotNumber(snapshot, fieldName, 0.0, 1.0);
+            }
+            for (String fieldName : List.of(
+                "mean_detour_ratio_top10",
+                "path_spread_tiles_mean",
+                "path_spread_tiles_max",
+                "clock_region_span_mean"
+            )) {
+                requiredFeatureSnapshotNumber(fieldName, snapshot);
+            }
+            Object holdMargin = snapshot.get("hold_margin_min_ns");
+            if (
+                holdMargin != null
+                    && !(holdMargin instanceof Number holdNumber
+                        && Double.isFinite(holdNumber.doubleValue()))
+            ) {
+                throw new FeatureSnapshotException(
+                    "detour_move_feature_snapshot_invalid",
+                    "hold_margin_min_ns must be finite or null"
+                );
+            }
         }
 
         private static String validateSnapshotIdentity(
@@ -1709,22 +1882,94 @@ public final class DetourMoveService {
             return declared ? "matched_source_checkpoint_identity" : "not_declared";
         }
 
-        private static double optionalFiniteDouble(
+        private static double requiredFeatureSnapshotNumber(String fieldName, Map<String, Object> snapshot) {
+            return requiredFeatureSnapshotNumber(
+                snapshot,
+                fieldName,
+                0.0,
+                Double.POSITIVE_INFINITY
+            );
+        }
+
+        private static double requiredFeatureSnapshotNumber(
             Map<String, Object> snapshot,
             String fieldName,
-            double fallback
+            double minimum,
+            double maximum
         ) {
             Object value = snapshot.get(fieldName);
-            if (value == null) {
-                return fallback;
-            }
             if (!(value instanceof Number number) || !Double.isFinite(number.doubleValue())) {
                 throw new FeatureSnapshotException(
                     "detour_move_feature_snapshot_invalid",
                     fieldName + " must be finite"
                 );
             }
-            return number.doubleValue();
+            double numericValue = number.doubleValue();
+            if (numericValue < minimum || numericValue > maximum) {
+                throw new FeatureSnapshotException(
+                    "detour_move_feature_snapshot_invalid",
+                    fieldName + " is outside the allowed range"
+                );
+            }
+            return numericValue;
+        }
+
+        private static void requiredFeatureSnapshotInteger(
+            Map<String, Object> snapshot,
+            String fieldName
+        ) {
+            Object value = snapshot.get(fieldName);
+            if (!(value instanceof Number number) || number.longValue() < 0) {
+                throw new FeatureSnapshotException(
+                    "detour_move_feature_snapshot_invalid",
+                    fieldName + " must be a non-negative integer"
+                );
+            }
+        }
+
+        private static Map<String, Object> requiredFeatureSnapshotObject(
+            Map<String, Object> snapshot,
+            String fieldName
+        ) {
+            Object value = snapshot.get(fieldName);
+            if (!(value instanceof Map<?, ?> parsedMap)) {
+                throw new FeatureSnapshotException(
+                    "detour_move_feature_snapshot_invalid",
+                    fieldName + " must be a JSON object"
+                );
+            }
+            Map<String, Object> mapped = new LinkedHashMap<>();
+            for (Map.Entry<?, ?> entry : parsedMap.entrySet()) {
+                mapped.put(String.valueOf(entry.getKey()), entry.getValue());
+            }
+            return mapped;
+        }
+
+        private static void requireNonEmptyString(
+            Map<String, Object> snapshot,
+            String fieldName
+        ) {
+            Object value = snapshot.get(fieldName);
+            if (!(value instanceof String text) || text.isEmpty()) {
+                throw new FeatureSnapshotException(
+                    "detour_move_feature_snapshot_invalid",
+                    fieldName + " must be a non-empty string"
+                );
+            }
+        }
+
+        private static void requireEnum(
+            Map<String, Object> snapshot,
+            String fieldName,
+            Set<String> allowed
+        ) {
+            Object value = snapshot.get(fieldName);
+            if (!(value instanceof String text) || !allowed.contains(text)) {
+                throw new FeatureSnapshotException(
+                    "detour_move_feature_snapshot_invalid",
+                    fieldName + " has an unsupported value"
+                );
+            }
         }
 
         private double detourPressureScore() {

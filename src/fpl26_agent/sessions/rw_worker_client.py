@@ -12,13 +12,18 @@ import time
 import uuid
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
+
+from jsonschema import Draft202012Validator
+from jsonschema import ValidationError
 
 from fpl26_agent.config import FeatureExtractionConfig
 from fpl26_agent.config import repo_root
 from fpl26_agent.metrics.contest_clock import ContestCriticalPath
 from fpl26_agent.types import CheckpointIdentity
+from fpl26_agent.utils.json_io import read_json
 from fpl26_agent.validation.checkpoint_manager import fingerprint_checkpoint
 
 
@@ -176,6 +181,12 @@ _DETOUR_MOVE_NUMBER_PARAM_FIELDS = (
     "min_predicted_route_span_reduction",
     "max_boundary_route_cost",
 )
+_DETOUR_MOVE_FEATURE_SNAPSHOT_IDENTITY_FIELDS = {
+    "checkpoint_sha256",
+    "source_checkpoint_sha256",
+    "source_checkpoint_identity",
+    "checkpoint",
+}
 _DETOUR_MOVE_HARD_CAPS_BY_ACTION: dict[str, dict[str, int | float]] = {
     "move.detour_guided": {
         "max_candidate_cells": 16,
@@ -1613,6 +1624,17 @@ def _validate_detour_move_plan_payload(plan: Mapping[str, Any]) -> None:
         raise RwWorkerClientError(
             "Detour move plan repair_scope.net_names must be a subset of impacted_nets"
         )
+    repair_pins = repair_scope.get("pin_names", [])
+    if not isinstance(repair_pins, list) or not all(
+        isinstance(item, str) and item for item in repair_pins
+    ):
+        raise RwWorkerClientError(
+            "Detour move plan repair_scope.pin_names must be a list of strings"
+        )
+    if repair_pins:
+        raise RwWorkerClientError(
+            "Detour move plan repair_scope.pin_names must be empty for targeted_nets_delay"
+        )
     if len(plan["moved_cells"]) > int(normalized_action_params["max_moved_cells"]):
         raise RwWorkerClientError(
             "Detour move plan moved_cells exceeds max_moved_cells"
@@ -1683,6 +1705,10 @@ def _validate_detour_move_repair_scope(
     ):
         raise RwWorkerClientError(
             "Detour move repair_scope.pin_names must be a list of strings"
+        )
+    if pin_names:
+        raise RwWorkerClientError(
+            "Detour move repair_scope.pin_names must be empty for targeted_nets_delay"
         )
     cell_names = repair_scope.get("cell_names", [])
     if not isinstance(cell_names, list) or not all(
@@ -1949,6 +1975,19 @@ def _validate_detour_move_feature_snapshot(
             "Detour move request feature_snapshot must be a non-empty mapping"
         )
     snapshot = dict(feature_snapshot)
+    schema_payload = {
+        key: value
+        for key, value in snapshot.items()
+        if key not in _DETOUR_MOVE_FEATURE_SNAPSHOT_IDENTITY_FIELDS
+    }
+    try:
+        _feature_snapshot_schema_validator().validate(_json_ready(schema_payload))
+    except ValidationError as exc:
+        path = ".".join(str(part) for part in exc.absolute_path)
+        field = path or "feature_snapshot"
+        raise RwWorkerClientError(
+            f"Detour move request feature_snapshot violates feature_snapshot.schema.json at {field}: {exc.message}"
+        ) from exc
     for sha_field in ("checkpoint_sha256", "source_checkpoint_sha256"):
         sha_value = snapshot.get(sha_field)
         if sha_value is not None and str(sha_value).lower() != str(
@@ -1971,6 +2010,13 @@ def _validate_detour_move_feature_snapshot(
                 f"Detour move request feature_snapshot.{identity_field} must match source_checkpoint_identity"
             )
     return snapshot
+
+
+@lru_cache(maxsize=1)
+def _feature_snapshot_schema_validator() -> Draft202012Validator:
+    return Draft202012Validator(
+        read_json(repo_root() / "schemas" / "feature_snapshot.schema.json")
+    )
 
 
 def _validate_clustered_replication_apply_plan_contract(

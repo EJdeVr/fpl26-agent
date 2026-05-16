@@ -328,7 +328,9 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("impactedNetsForCell", apply_source)
         self.assertIn("detour_move_branch_net_not_incident_to_cell", detour_source)
         self.assertIn("declaredImpacted.equals(currentIncident)", apply_source)
-        self.assertIn("NetSafety.safeVivadoRepairNet", apply_source)
+        self.assertIn("repair_scope.pin_names must be empty", detour_source)
+        self.assertIn("impactedNetSafetyRejectionReason", apply_source)
+        self.assertIn("NetSafety.safeVivadoRepairNet", detour_source)
         self.assertIn("routeFixed(net)", java_source("edit", "NetSafety.java"))
         self.assertIn("net.unroute()", apply_source)
         self.assertIn("placeExistingCellUsingRapidWrightPlacementApis", apply_source)
@@ -360,6 +362,10 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         )
         self.assertLess(
             apply_source.index("declaredImpacted.equals(currentIncident)"),
+            apply_source.index("net.unroute()"),
+        )
+        self.assertLess(
+            apply_source.index("MovementApplyPlan.fromPayload"),
             apply_source.index("net.unroute()"),
         )
         self.assertLess(
@@ -421,6 +427,7 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("movableCellFilterReason", planner_source)
         self.assertIn("cellIncidentToNet", planner_source)
         self.assertIn("detour_move_branch_net_not_incident_to_cell", planner_source)
+        self.assertIn("impactedNetSafetyRejectionReason", planner_source)
         self.assertIn("PlacementSearch.beginPlacementBucketCollection", planner_source)
         self.assertIn("PlacementSearch.findEmptyLutPlacementTarget", detour_source)
         self.assertIn("PlacementSearch.findEmptyFlipFlopPlacementTarget", detour_source)
@@ -437,6 +444,38 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("critical_path_window", fence_source)
         self.assertIn("target_must_be_inside_window", fence_source)
 
+    def test_detour_move_planner_rejects_unsafe_impacted_nets_before_candidates(self) -> None:
+        detour_source = java_source("edit", "DetourMoveService.java")
+        planner_source = function_body(
+            detour_source,
+            "private static PlanningResult planDetourMoveCandidate",
+        )
+        safety_source = detour_source[
+            detour_source.index("private static String impactedNetSafetyRejectionReason"):
+            detour_source.index("private static boolean cellIncidentToNet")
+        ]
+        apply_source = function_body(detour_source, "public String apply")
+
+        self.assertIn("impactedNetSafetyRejectionReason", planner_source)
+        self.assertIn("detour_move_impacted_net_control_like", safety_source)
+        self.assertIn("detour_move_impacted_net_unsafe", safety_source)
+        self.assertIn("detour_move_impacted_net_missing", safety_source)
+        self.assertIn("NetSafety.controlLike(netName)", safety_source)
+        self.assertIn("NetSafety.safeVivadoRepairNet(net)", safety_source)
+        self.assertLess(
+            planner_source.index("impactedNetSafetyRejectionReason"),
+            planner_source.index("placementTargetForCell"),
+        )
+        self.assertLess(
+            planner_source.index("impactedNetSafetyRejectionReason"),
+            planner_source.index("MoveCandidate.from"),
+        )
+        self.assertIn("impactedNetSafetyRejectionReason", apply_source)
+        self.assertLess(
+            apply_source.index("impactedNetSafetyRejectionReason"),
+            apply_source.index("net.unroute()"),
+        )
+
     def test_detour_move_feature_snapshot_is_required_and_scoring_evidence(self) -> None:
         detour_source = java_source("edit", "DetourMoveService.java")
         plan_source = function_body(detour_source, "public String plan")
@@ -451,12 +490,20 @@ class WorkerFeatureSourceTests(unittest.TestCase):
 
         self.assertIn("FeatureSnapshotContract.fromJson", plan_source)
         self.assertIn("detour_move_feature_snapshot_required", snapshot_source)
+        self.assertIn("FEATURE_SNAPSHOT_REQUIRED_FIELDS", detour_source)
+        self.assertIn("requireFeatureSnapshotShape", snapshot_source)
+        self.assertIn("requiredFeatureSnapshotNumber", snapshot_source)
         self.assertIn("detour_move_feature_snapshot_stale", snapshot_source)
+        self.assertIn("detour_move_feature_snapshot_invalid", snapshot_source)
         self.assertIn("checkpoint_sha256", snapshot_source)
         self.assertIn("source_checkpoint_identity", snapshot_source)
+        self.assertIn("max_detour_ratio", snapshot_source)
+        self.assertIn("route_fragility_score", snapshot_source)
+        self.assertIn("critical_region_clb_site_headroom", snapshot_source)
         self.assertIn("detourPressureScore", snapshot_source)
         self.assertIn("feature_snapshot_evidence", candidate_source)
         self.assertIn("feature_snapshot_detour_pressure_score", detour_source)
+        self.assertNotIn("optionalFiniteDouble", snapshot_source)
         self.assertLess(
             plan_source.index("FeatureSnapshotContract.fromJson"),
             plan_source.index("requireCurrentForIdentity"),
@@ -491,13 +538,18 @@ class WorkerFeatureSourceTests(unittest.TestCase):
     def test_detour_move_apply_rejects_control_like_impacted_nets(self) -> None:
         detour_source = java_source("edit", "DetourMoveService.java")
         apply_source = function_body(detour_source, "public String apply")
+        safety_source = detour_source[
+            detour_source.index("private static String impactedNetSafetyRejectionReason"):
+            detour_source.index("private static boolean cellIncidentToNet")
+        ]
         net_safety_source = java_source("edit", "NetSafety.java")
 
-        self.assertIn("detour_move_impacted_net_control_like", apply_source)
-        self.assertIn("NetSafety.controlLike(netName)", apply_source)
+        self.assertIn("impactedNetSafetyRejectionReason", apply_source)
+        self.assertIn("detour_move_impacted_net_control_like", safety_source)
+        self.assertIn("NetSafety.controlLike(netName)", safety_source)
         self.assertLess(
-            apply_source.index("NetSafety.controlLike(netName)"),
-            apply_source.index("netsToUnroute.add(net)"),
+            apply_source.index("impactedNetSafetyRejectionReason"),
+            apply_source.index("netsToUnroute.add(design.getNet(netName))"),
         )
         for token in ("VALID", "READY", "RESET", "RST", "CE", "EN", "ENABLE"):
             with self.subTest(token=token):

@@ -244,7 +244,7 @@ class RwWorkerClientUnitTests(unittest.TestCase):
                     "sha256": "a" * 64,
                 },
                 contest_critical_paths=contest_paths(),
-                feature_snapshot={"max_detour_ratio": 3.2},
+                feature_snapshot=complete_detour_feature_snapshot(),
                 suppressed_scope_digests=("detour-move-scope-sha256:" + "c" * 64,),
             )
 
@@ -291,7 +291,7 @@ class RwWorkerClientUnitTests(unittest.TestCase):
                         "sha256": "a" * 64,
                     },
                     contest_critical_paths=contest_paths(),
-                    feature_snapshot={"max_detour_ratio": 3.2},
+                    feature_snapshot=complete_detour_feature_snapshot(),
                 )
 
         request.assert_not_called()
@@ -319,8 +319,32 @@ class RwWorkerClientUnitTests(unittest.TestCase):
                         )
                 request.assert_not_called()
 
+    def test_detour_move_plan_request_rejects_malformed_feature_snapshot(self) -> None:
+        client = RwWorkerClient()
+
+        with mock.patch.object(client, "_request") as request:
+            with self.assertRaisesRegex(
+                RwWorkerClientError,
+                "feature_snapshot.schema.json",
+            ):
+                client.detour_move_plan(
+                    action_id="move.detour_guided",
+                    action_params=detour_move_params(),
+                    source_checkpoint_identity={
+                        "path": "best.dcp",
+                        "byte_count": 12,
+                        "sha256": "a" * 64,
+                    },
+                    contest_critical_paths=contest_paths(),
+                    feature_snapshot={"foo": 1},
+                )
+
+        request.assert_not_called()
+
     def test_detour_move_plan_request_rejects_stale_feature_snapshot_identity(self) -> None:
         client = RwWorkerClient()
+        snapshot = complete_detour_feature_snapshot()
+        snapshot["checkpoint_sha256"] = "b" * 64
 
         with mock.patch.object(client, "_request") as request:
             with self.assertRaisesRegex(
@@ -336,10 +360,7 @@ class RwWorkerClientUnitTests(unittest.TestCase):
                         "sha256": "a" * 64,
                     },
                     contest_critical_paths=contest_paths(),
-                    feature_snapshot={
-                        "max_detour_ratio": 3.2,
-                        "checkpoint_sha256": "b" * 64,
-                    },
+                    feature_snapshot=snapshot,
                 )
 
         request.assert_not_called()
@@ -794,6 +815,14 @@ class RwWorkerClientUnitTests(unittest.TestCase):
             bad["plan_digest"] = bad["plan_digest"]
             validate_detour_move_plan_response({"status": "ok", "movement_plan": bad})
 
+        with self.assertRaisesRegex(RwWorkerClientError, "pin_names.*empty"):
+            bad = complete_detour_move_plan()
+            bad["repair_scope"] = {
+                **bad["repair_scope"],
+                "pin_names": ["top/u_lut/O"],
+            }
+            validate_detour_move_plan_response({"status": "ok", "movement_plan": bad})
+
     def test_detour_move_apply_response_validator_checks_proof_shape(self) -> None:
         with _workspace_tempdir() as tmp:
             candidate = Path(tmp) / "candidate.dcp"
@@ -830,6 +859,16 @@ class RwWorkerClientUnitTests(unittest.TestCase):
             with self.assertRaisesRegex(RwWorkerClientError, "subset"):
                 bad = complete_detour_move_apply_response(candidate)
                 bad["repair_scope"]["net_names"] = ["unplanned_net"]
+                bad["movement_proof"]["vivado_repair_scope"] = dict(bad["repair_scope"])
+                bad["movement_proof"]["proof_digest"] = detour_move_proof_payload_digest(
+                    bad["movement_proof"]
+                )
+                validate_detour_move_apply_response(bad, expected_candidate_path=candidate)
+
+            with self.assertRaisesRegex(RwWorkerClientError, "pin_names.*empty"):
+                bad = complete_detour_move_apply_response(candidate)
+                bad["repair_scope"]["pin_names"] = ["top/u_lut/O"]
+                bad["movement_plan"]["repair_scope"]["pin_names"] = ["top/u_lut/O"]
                 bad["movement_proof"]["vivado_repair_scope"] = dict(bad["repair_scope"])
                 bad["movement_proof"]["proof_digest"] = detour_move_proof_payload_digest(
                     bad["movement_proof"]
@@ -1225,6 +1264,49 @@ def complete_selective_reroute_response(candidate_path: str | Path):
             "sha256": "a" * 64,
         },
         "candidate_checkpoint_identity": identity,
+    }
+
+
+def complete_detour_feature_snapshot():
+    return {
+        "schema_version": 1,
+        "benchmark_id": "unit",
+        "design_scale": "small",
+        "lut_count": 10,
+        "ff_count": 20,
+        "dsp_count": 1,
+        "bram_count": 2,
+        "uram_count": 0,
+        "contest": {
+            "clock_name": "clk_fpl26contest",
+            "period_ns": 4.0,
+            "wns_ns": -0.1,
+            "fmax_mhz": 243.902439,
+            "path_group": "clk_fpl26contest",
+        },
+        "net_delay_fraction_top20_mean": 0.6,
+        "logic_delay_fraction_top20_mean": 0.4,
+        "shared_net_count_top20": 3,
+        "shared_cell_count_top20": 1,
+        "max_shared_net_path_count": 2,
+        "max_shared_cell_path_count": 1,
+        "max_detour_ratio": 3.2,
+        "mean_detour_ratio_top10": 1.2,
+        "path_spread_tiles_mean": 10.0,
+        "path_spread_tiles_max": 20.0,
+        "critical_region_clb_site_headroom": 0.45,
+        "fanout_hot_net_count": 1,
+        "max_hot_net_fanout": 128,
+        "fanout_cluster_score": 0.7,
+        "fanout_cluster_score_max": 0.9,
+        "congestion_score": 0.2,
+        "clock_region_span_mean": 1.0,
+        "hard_block_crossing_score": 0.0,
+        "block_endpoint_mix": {"clb": 1.0},
+        "hold_margin_min_ns": None,
+        "route_fragility_score": 0.3,
+        "pathology_guess": "detour_dominated",
+        "pathology_confidence": 0.8,
     }
 
 
