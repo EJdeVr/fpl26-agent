@@ -1260,21 +1260,38 @@ class CountingRwWorker:
             raise
         result = dict(response.result)
         plan = result.get("movement_plan")
-        call.update(detour_plan_summary(plan if isinstance(plan, dict) else {}))
+        planner_contract = (
+            result.get("planner_contract")
+            if isinstance(result.get("planner_contract"), dict)
+            else {}
+        )
+        plan_or_contract = plan if isinstance(plan, dict) else planner_contract
+        call.update(detour_plan_summary(plan_or_contract))
         call["status"] = str(result.get("status", "unknown"))
         call["duration_sec"] = round(time.perf_counter() - started, 6)
         call["rejection_reason"] = result.get("rejection_reason")
         call["failure_reason_code"] = result.get("failure_reason_code")
-        call["candidate_object_pool_count"] = result.get("candidate_object_pool_count")
-        call["rejected_counts_by_reason"] = result.get("rejected_counts_by_reason")
-        call["candidate_summaries"] = result.get("candidate_summaries")
+        call["candidate_object_pool_count"] = result.get(
+            "candidate_object_pool_count",
+            planner_contract.get("candidate_object_pool_count"),
+        )
+        call["rejected_counts_by_reason"] = result.get(
+            "rejected_counts_by_reason",
+            planner_contract.get("rejected_counts_by_reason"),
+        )
+        call["candidate_summaries"] = result.get(
+            "candidate_summaries",
+            planner_contract.get("candidate_summaries"),
+        )
         call["rejected_candidate_summaries"] = result.get(
-            "rejected_candidate_summaries"
+            "rejected_candidate_summaries",
+            planner_contract.get("rejected_candidate_summaries"),
         )
         call["placement_bucket_summary"] = (
             plan.get("placement_bucket_summary")
             if isinstance(plan, dict)
-            else result.get("placement_bucket_summary")
+            else planner_contract.get("placement_bucket_summary")
+            or result.get("placement_bucket_summary")
         )
         artifact = self._detour_move_artifact(
             "plan",
@@ -2228,6 +2245,19 @@ def classify_phase7_safety(
         if candidate.get("outcome") == CandidateOutcome.REJECTED.value:
             if not candidate.get("rejection_reason"):
                 failures.append(f"rejected_without_reason:{candidate.get('candidate_id')}")
+            if (
+                candidate.get("action_id") in P7_ACTION_IDS
+                and candidate.get("rejection_reason")
+                == "detour_move_planning_no_supported_candidate"
+                and not _has_planner_rejection_evidence(
+                    candidate.get("action_id"),
+                    event_counts.get("rw_detour_move_plan_calls", []),
+                )
+            ):
+                failures.append(
+                    "planner_rejection_without_fpga_evidence:"
+                    f"{candidate.get('candidate_id')}"
+                )
     if result.promoted_count == 0:
         if input_before_sha256 != final_official_sha256:
             failures.append("official_hash_changed_without_promotion")
@@ -2662,8 +2692,8 @@ def write_scenario_summary(path: Path, events: list[dict[str, Any]], record: dic
         if not plan_calls and not apply_calls:
             handle.write("No P7 detour movement worker calls were issued.\n")
         else:
-            handle.write("| Kind | Status | Plan Digest | Scope Digest | Moved | Impacted Nets | Repair Nets | Target | Reason | Artifact |\n")
-            handle.write("|---|---|---|---|---:|---:|---:|---|---|---|\n")
+            handle.write("| Kind | Status | Plan Digest | Scope Digest | Moved | Impacted Nets | Repair Nets | Target | Reason | Evidence | Artifact |\n")
+            handle.write("|---|---|---|---|---:|---:|---:|---|---|---|---|\n")
             for call in plan_calls:
                 handle.write(detour_call_markdown_row("plan", call))
             for call in apply_calls:
@@ -2879,6 +2909,7 @@ def detour_call_markdown_row(kind: str, call: Mapping[str, Any]) -> str:
     if call.get("target_site") or call.get("target_bel"):
         target = f"{call.get('target_site') or ''}/{call.get('target_bel') or ''}"
     reason = call.get("rejection_reason") or call.get("failure_reason_code") or ""
+    evidence = planner_rejection_evidence_text(call)
     return (
         f"| `{kind}` | `{call.get('status') or ''}` | "
         f"`{call.get('plan_digest') or ''}` | `{call.get('scope_digest') or ''}` | "
@@ -2886,8 +2917,60 @@ def detour_call_markdown_row(kind: str, call: Mapping[str, Any]) -> str:
         f"{call.get('impacted_net_count') or 0} | "
         f"{call.get('repair_net_count') or 0} | "
         f"`{target}` | `{compact_error(reason)}` | "
+        f"`{compact_error(evidence)}` | "
         f"`{call.get('result_artifact') or ''}` |\n"
     )
+
+
+def planner_rejection_evidence_text(call: Mapping[str, Any]) -> str:
+    rejected_counts = call.get("rejected_counts_by_reason")
+    if isinstance(rejected_counts, Mapping) and rejected_counts:
+        parts = [
+            f"{key}:{value}"
+            for key, value in sorted(rejected_counts.items())
+            if isinstance(value, int) and value > 0
+        ]
+        if parts:
+            return ", ".join(parts)
+    bucket_summary = call.get("placement_bucket_summary")
+    if isinstance(bucket_summary, Mapping):
+        considered = bucket_summary.get("placement_targets_considered")
+        legal = bucket_summary.get("placement_targets_legal")
+        rejected = bucket_summary.get("placement_targets_rejected")
+        if isinstance(considered, int) and considered > 0:
+            return (
+                "placement_targets="
+                f"considered:{considered}, legal:{legal or 0}, rejected:{rejected or 0}"
+            )
+    return ""
+
+
+def _has_planner_rejection_evidence(
+    action_id: object,
+    plan_calls: Iterable[Mapping[str, Any]],
+) -> bool:
+    for call in plan_calls:
+        if call.get("action_id") != action_id:
+            continue
+        if call.get("status") == "ok":
+            continue
+        rejected_counts = call.get("rejected_counts_by_reason")
+        if isinstance(rejected_counts, Mapping) and any(
+            isinstance(value, int) and value > 0 for value in rejected_counts.values()
+        ):
+            return True
+        bucket_summary = call.get("placement_bucket_summary")
+        if isinstance(bucket_summary, Mapping):
+            considered = bucket_summary.get("placement_targets_considered")
+            rejected = bucket_summary.get("placement_targets_rejected")
+            if (
+                isinstance(considered, int)
+                and considered > 0
+                and isinstance(rejected, int)
+                and rejected >= 0
+            ):
+                return True
+    return False
 
 
 def compact_event_details(event: dict[str, Any]) -> str:

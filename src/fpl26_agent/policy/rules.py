@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Collection, Iterable
+from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass
 
 from fpl26_agent.config import PolicyThresholds
@@ -82,7 +82,12 @@ def admit_action(
     current_phase: int = 4,
     failed_action_ids: Collection[str] = (),
 ) -> ActionAdmission:
-    feature_reason = feature_reason_for_action(entry.action_id, snapshot, thresholds)
+    feature_reason = _feature_reason_for_action(
+        entry.action_id,
+        snapshot,
+        thresholds,
+        action_params=entry.params,
+    )
     block_reason = _block_reason(
         entry=entry,
         current_phase=current_phase,
@@ -102,6 +107,21 @@ def feature_reason_for_action(
     action_id: str,
     snapshot: FeatureSnapshot,
     thresholds: PolicyThresholds,
+) -> str:
+    return _feature_reason_for_action(
+        action_id,
+        snapshot,
+        thresholds,
+        action_params={},
+    )
+
+
+def _feature_reason_for_action(
+    action_id: str,
+    snapshot: FeatureSnapshot,
+    thresholds: PolicyThresholds,
+    *,
+    action_params: Mapping[str, object],
 ) -> str:
     if action_id == P4_VALIDATION_NOOP:
         return "p4_validation_scaffold"
@@ -137,10 +157,10 @@ def feature_reason_for_action(
         ActionId.MOVE_DETOUR_GUIDED.value,
         ActionId.MOVE_DETOUR_GUIDED_FENCE_AWARE.value,
     }:
-        return (
-            "detour_move"
-            if snapshot.max_detour_ratio >= thresholds.detour_ratio_min
-            else "detour_move_below_threshold"
+        return _detour_move_feature_reason(
+            snapshot,
+            thresholds,
+            action_params=action_params,
         )
     if action_id in {
         ActionId.BLOCKREG_DSP.value,
@@ -192,7 +212,7 @@ def _block_reason(
         return IMPLEMENTATION_NOT_AVAILABLE
     if (
         _feature_gates_implemented_action(entry.action_id)
-        and _feature_reason_is_below_threshold(feature_reason)
+        and _feature_reason_blocks_action(entry.action_id, feature_reason)
     ):
         return f"{FEATURE_NOT_RELEVANT}:{feature_reason}"
     if entry.action_id == P4_VALIDATION_NOOP and entry.action_id in failed_action_ids:
@@ -215,6 +235,52 @@ def _feature_gates_implemented_action(action_id: str) -> bool:
 
 def _feature_reason_is_below_threshold(feature_reason: str) -> bool:
     return feature_reason.endswith("_below_threshold")
+
+
+def _feature_reason_blocks_action(action_id: str, feature_reason: str) -> bool:
+    if action_id in {
+        ActionId.MOVE_DETOUR_GUIDED.value,
+        ActionId.MOVE_DETOUR_GUIDED_FENCE_AWARE.value,
+    }:
+        return feature_reason != "detour_move"
+    return _feature_reason_is_below_threshold(feature_reason)
+
+
+def _detour_move_feature_reason(
+    snapshot: FeatureSnapshot,
+    thresholds: PolicyThresholds,
+    *,
+    action_params: Mapping[str, object],
+) -> str:
+    if snapshot.hold_margin_min_ns is None:
+        return "detour_move_hold_margin_unavailable"
+    if snapshot.hold_margin_min_ns < 0.0:
+        return "detour_move_hold_margin_below_threshold"
+    if snapshot.critical_region_clb_site_headroom <= 0.0:
+        return "detour_move_clb_headroom_unavailable"
+    if snapshot.route_fragility_score <= 0.0:
+        return "detour_move_route_fragility_unavailable"
+    if snapshot.hard_block_crossing_score > 0.0:
+        return "detour_move_hard_block_crossing_risk"
+    max_clock_region_span = max(1.0, thresholds.moderate_spread_tiles_mean_max / 50.0)
+    if snapshot.clock_region_span_mean > max_clock_region_span:
+        return "detour_move_clock_region_span_risk"
+    min_detour_ratio = _detour_move_min_ratio(action_params, thresholds)
+    return (
+        "detour_move"
+        if snapshot.max_detour_ratio >= min_detour_ratio
+        else "detour_move_below_threshold"
+    )
+
+
+def _detour_move_min_ratio(
+    action_params: Mapping[str, object],
+    thresholds: PolicyThresholds,
+) -> float:
+    raw = action_params.get("min_detour_ratio")
+    if isinstance(raw, (int, float)) and not isinstance(raw, bool) and raw > 0:
+        return float(raw)
+    return thresholds.detour_ratio_min
 
 
 def _replication_feature_reason(

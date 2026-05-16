@@ -230,6 +230,9 @@ class PolicyActionTests(unittest.TestCase):
                 pathology_guess=Pathology.DETOUR_DOMINATED,
                 max_detour_ratio=4.0,
                 mean_detour_ratio_top10=3.0,
+                hold_margin_min_ns=0.02,
+                hard_block_crossing_score=0.0,
+                clock_region_span_mean=1.0,
             ),
             thresholds=self.config.policy,
             catalog=build_action_catalog(),
@@ -259,6 +262,9 @@ class PolicyActionTests(unittest.TestCase):
                 pathology_guess=Pathology.DETOUR_DOMINATED,
                 max_detour_ratio=1.0,
                 mean_detour_ratio_top10=1.0,
+                hold_margin_min_ns=0.02,
+                hard_block_crossing_score=0.0,
+                clock_region_span_mean=1.0,
             ),
             thresholds=self.config.policy,
             catalog=build_action_catalog(),
@@ -276,6 +282,85 @@ class PolicyActionTests(unittest.TestCase):
                         f"{FEATURE_NOT_RELEVANT}:detour_move_below_threshold"
                     )
                 )
+
+    def test_p7_detour_policy_uses_action_preset_detour_thresholds(self) -> None:
+        admissions = admit_actions(
+            snapshot=_snapshot(
+                pathology_guess=Pathology.DETOUR_DOMINATED,
+                max_detour_ratio=1.6,
+                mean_detour_ratio_top10=1.3,
+                hold_margin_min_ns=0.02,
+                hard_block_crossing_score=0.0,
+                clock_region_span_mean=1.0,
+            ),
+            thresholds=self.config.policy,
+            catalog=_p7_detour_catalog(),
+            current_phase=7,
+        )
+
+        by_id = {admission.action_id: admission for admission in admissions}
+        for action in {
+            ActionId.MOVE_DETOUR_GUIDED.value,
+            ActionId.MOVE_DETOUR_GUIDED_FENCE_AWARE.value,
+        }:
+            with self.subTest(action=action):
+                self.assertTrue(by_id[action].executable)
+                self.assertEqual(by_id[action].feature_reason, "detour_move")
+
+    def test_p7_detour_policy_blocks_missing_or_broad_risk_evidence(self) -> None:
+        base = {
+            "pathology_guess": Pathology.DETOUR_DOMINATED,
+            "max_detour_ratio": 3.0,
+            "mean_detour_ratio_top10": 1.8,
+            "hold_margin_min_ns": 0.02,
+            "critical_region_clb_site_headroom": 0.35,
+            "route_fragility_score": 0.25,
+            "hard_block_crossing_score": 0.0,
+            "clock_region_span_mean": 1.0,
+        }
+        cases = (
+            (
+                {"hold_margin_min_ns": None},
+                "detour_move_hold_margin_unavailable",
+            ),
+            (
+                {"hold_margin_min_ns": -0.001},
+                "detour_move_hold_margin_below_threshold",
+            ),
+            (
+                {"critical_region_clb_site_headroom": 0.0},
+                "detour_move_clb_headroom_unavailable",
+            ),
+            (
+                {"route_fragility_score": 0.0},
+                "detour_move_route_fragility_unavailable",
+            ),
+            (
+                {"hard_block_crossing_score": 0.01},
+                "detour_move_hard_block_crossing_risk",
+            ),
+            (
+                {"clock_region_span_mean": 5.0},
+                "detour_move_clock_region_span_risk",
+            ),
+        )
+
+        for overrides, expected_reason in cases:
+            with self.subTest(expected_reason=expected_reason):
+                snapshot = _snapshot(**{**base, **overrides})
+                admissions = admit_actions(
+                    snapshot=snapshot,
+                    thresholds=self.config.policy,
+                    catalog=_p7_detour_catalog(),
+                    current_phase=7,
+                )
+                for admission in admissions:
+                    self.assertFalse(admission.executable)
+                    self.assertEqual(admission.feature_reason, expected_reason)
+                    self.assertEqual(
+                        admission.block_reason,
+                        f"{FEATURE_NOT_RELEVANT}:{expected_reason}",
+                    )
 
     def test_all_non_p6_future_actions_remain_blocked_at_phase6(self) -> None:
         admissions = admit_actions(
@@ -485,6 +570,60 @@ class PolicyActionTests(unittest.TestCase):
         self.assertEqual(ranked, ())
         self.assertIsNone(select_best_action(ranked))
 
+    def test_p7_detour_ranking_distinguishes_local_and_fence_aware_moves(self) -> None:
+        local_snapshot = _snapshot(
+            pathology_guess=Pathology.DETOUR_DOMINATED,
+            max_detour_ratio=3.0,
+            mean_detour_ratio_top10=1.8,
+            path_spread_tiles_mean=20.0,
+            critical_region_clb_site_headroom=0.6,
+            hold_margin_min_ns=0.1,
+            route_fragility_score=0.2,
+            hard_block_crossing_score=0.0,
+            clock_region_span_mean=1.0,
+        )
+        local_ranked = rank_actions(
+            admissions=admit_actions(
+                snapshot=local_snapshot,
+                thresholds=self.config.policy,
+                catalog=_p7_detour_catalog(),
+                current_phase=7,
+            ),
+            snapshot=local_snapshot,
+            thresholds=self.config.policy,
+        )
+
+        spread_snapshot = _snapshot(
+            pathology_guess=Pathology.DETOUR_DOMINATED,
+            max_detour_ratio=3.0,
+            mean_detour_ratio_top10=1.8,
+            path_spread_tiles_mean=300.0,
+            critical_region_clb_site_headroom=0.1,
+            hold_margin_min_ns=0.01,
+            route_fragility_score=0.8,
+            hard_block_crossing_score=0.0,
+            clock_region_span_mean=1.0,
+        )
+        spread_ranked = rank_actions(
+            admissions=admit_actions(
+                snapshot=spread_snapshot,
+                thresholds=self.config.policy,
+                catalog=_p7_detour_catalog(),
+                current_phase=7,
+            ),
+            snapshot=spread_snapshot,
+            thresholds=self.config.policy,
+        )
+
+        self.assertEqual(
+            local_ranked[0].action_id,
+            ActionId.MOVE_DETOUR_GUIDED.value,
+        )
+        self.assertEqual(
+            spread_ranked[0].action_id,
+            ActionId.MOVE_DETOUR_GUIDED_FENCE_AWARE.value,
+        )
+
 
 def _snapshot(**overrides) -> FeatureSnapshot:
     values = {
@@ -528,6 +667,18 @@ def _snapshot(**overrides) -> FeatureSnapshot:
     }
     values.update(overrides)
     return FeatureSnapshot(**values)
+
+
+def _p7_detour_catalog() -> tuple[ActionCatalogEntry, ...]:
+    return tuple(
+        entry
+        for entry in build_action_catalog()
+        if entry.action_id
+        in {
+            ActionId.MOVE_DETOUR_GUIDED.value,
+            ActionId.MOVE_DETOUR_GUIDED_FENCE_AWARE.value,
+        }
+    )
 
 
 if __name__ == "__main__":

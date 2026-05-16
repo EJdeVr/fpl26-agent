@@ -32,7 +32,7 @@ This is a pre-implementation ownership map. It defines what each layer is expect
 | `docs/sources/` | background/provenance source material | authoritative repo memory or installed-tool truth |
 | `README.md` | human-facing overview, setup, qualification summary | durable implementation rules that belong in AGENTS |
 | `tools/phase0/` | local setup and repo-readiness checks | optimizer runtime logic or contest invocation |
-| `tools/phase7/run_recipe_portfolio_benchmark.py` | P7 full-run benchmark orchestration, scenario/output/report formatting, movement plan/apply tracing, benchmark artifact summaries, and benchmark-local forensic preservation policy | controller behavior, worker mutation semantics, Vivado signoff truth, exact-hash implementation, promotion decisions, or Phase 6 benchmark ownership |
+| `tools/phase7/run_recipe_portfolio_benchmark.py` | P7 full-run benchmark orchestration, scenario/output/report formatting, movement plan/apply tracing, planner-rejection evidence classification, benchmark artifact summaries, and benchmark-local forensic preservation policy | controller behavior, worker mutation semantics, Vivado signoff truth, exact-hash implementation, promotion decisions, or Phase 6 benchmark ownership |
 | `benchmarks/public/` | public benchmark metadata and manifest paths | benchmark DCP storage or mutable run outputs |
 | `C:\THESIS\fpl26-benchmarks\Input\` | read-only local benchmark inputs outside the repo | optimizer outputs or scratch checkpoints |
 | `C:\THESIS\fpl26-benchmarks\Output\` | mutable optimizer output checkpoints outside the repo | original benchmark inputs |
@@ -120,7 +120,7 @@ This is a pre-implementation ownership map. It defines what each layer is expect
 |---|---|
 | `configs/default.yaml` | default thresholds, P3 feature-extraction bounds/thresholds, runtime guards, LLM caps |
 | `configs/public_benchmarks.yaml` | benchmark-specific overrides and calibration exceptions |
-| `configs/action_presets.yaml` | action IDs, discrete preset parameters, estimated risk/runtime metadata |
+| `configs/action_presets.yaml` | action IDs, discrete preset parameters including current P7 two-net movement repair/impact caps, estimated risk/runtime metadata |
 
 ## Schema ownership
 | File | Owns |

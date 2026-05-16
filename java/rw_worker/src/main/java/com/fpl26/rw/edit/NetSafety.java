@@ -45,11 +45,24 @@ public final class NetSafety {
             return false;
         }
         String upper = netName.toUpperCase(Locale.ROOT);
-        return upper.contains("CLOCK")
+        String tokenized = upper
+            .replace('/', '_')
+            .replace('.', '_')
+            .replace('[', '_')
+            .replace(']', '_');
+        if (upper.contains("CLOCK")
             || upper.contains("BUFG")
             || upper.endsWith("_CLK")
             || upper.contains("_CLK_")
-            || upper.contains("CLK[");
+            || upper.contains("CLK[")) {
+            return true;
+        }
+        for (String part : tokenized.split("_")) {
+            if (part.equals("CLK")) {
+                return true;
+            }
+        }
+        return false;
     }
 
     public static boolean controlLike(String netName) {

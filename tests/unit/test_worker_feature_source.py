@@ -601,6 +601,9 @@ class WorkerFeatureSourceTests(unittest.TestCase):
             apply_source.index("impactedNetSafetyRejectionReason"),
             apply_source.index("netsToUnroute.add(design.getNet(netName))"),
         )
+        self.assertIn("public static boolean clockLike", net_safety_source)
+        self.assertIn('part.equals("CLK")', net_safety_source)
+        self.assertIn("clockLike(net.getName())", net_safety_source)
         for token in ("VALID", "READY", "RESET", "RST", "CE", "EN", "ENABLE"):
             with self.subTest(token=token):
                 self.assertIn(token, net_safety_source)

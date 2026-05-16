@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Iterable
 
@@ -44,7 +45,12 @@ def rank_actions(
     ordered = sorted(
         candidates,
         key=lambda admission: (
-            -_score(admission.action_id, snapshot, thresholds),
+            -_score(
+                admission.action_id,
+                snapshot,
+                thresholds,
+                action_params=admission.entry.params,
+            ),
             RISK_ORDER.get(admission.entry.estimated_risk, 99),
             admission.entry.estimated_runtime_sec,
             admission.action_id,
@@ -53,7 +59,15 @@ def rank_actions(
     return tuple(
         RankedAction(
             admission=admission,
-            score=round(_score(admission.action_id, snapshot, thresholds), 6),
+            score=round(
+                _score(
+                    admission.action_id,
+                    snapshot,
+                    thresholds,
+                    action_params=admission.entry.params,
+                ),
+                6,
+            ),
             rank=index,
         )
         for index, admission in enumerate(ordered, start=1)
@@ -71,6 +85,8 @@ def _score(
     action_id: str,
     snapshot: FeatureSnapshot,
     thresholds: PolicyThresholds,
+    *,
+    action_params: Mapping[str, object] | None = None,
 ) -> float:
     if action_id == P4_VALIDATION_NOOP:
         return 0.0
@@ -91,7 +107,12 @@ def _score(
         ActionId.MOVE_DETOUR_GUIDED.value,
         ActionId.MOVE_DETOUR_GUIDED_FENCE_AWARE.value,
     }:
-        return _detour_score(snapshot, thresholds)
+        return _detour_move_score(
+            action_id,
+            snapshot,
+            thresholds,
+            action_params=action_params or {},
+        )
     if action_id in {
         ActionId.BLOCKREG_DSP.value,
         ActionId.BLOCKREG_BRAM.value,
@@ -119,6 +140,52 @@ def _detour_score(snapshot: FeatureSnapshot, thresholds: PolicyThresholds) -> fl
     peak = _ratio(snapshot.max_detour_ratio, thresholds.detour_ratio_min)
     mean = _ratio(snapshot.mean_detour_ratio_top10, max(1.0, thresholds.detour_ratio_min))
     return (peak + mean) / 2.0
+
+
+def _detour_move_score(
+    action_id: str,
+    snapshot: FeatureSnapshot,
+    thresholds: PolicyThresholds,
+    *,
+    action_params: Mapping[str, object],
+) -> float:
+    min_detour_ratio = _detour_move_min_ratio(action_params, thresholds)
+    peak = _ratio(snapshot.max_detour_ratio, min_detour_ratio)
+    mean = _ratio(snapshot.mean_detour_ratio_top10, max(1.0, min_detour_ratio))
+    detour = (peak + mean) / 2.0
+    headroom = max(0.0, min(float(snapshot.critical_region_clb_site_headroom), 1.0))
+    fragility = max(0.0, min(float(snapshot.route_fragility_score), 1.0))
+    hold_margin = max(0.0, float(snapshot.hold_margin_min_ns or 0.0))
+    hold = _ratio(hold_margin, thresholds.strong_hold_margin_ns_min)
+    spread = _ratio(snapshot.path_spread_tiles_mean, thresholds.moderate_spread_tiles_mean_max)
+    clock_risk = max(0.0, float(snapshot.clock_region_span_mean) - 1.0) * 0.05
+    hard_block_risk = max(0.0, float(snapshot.hard_block_crossing_score)) * 0.5
+    risk_penalty = clock_risk + hard_block_risk
+    if action_id == ActionId.MOVE_DETOUR_GUIDED_FENCE_AWARE.value:
+        return (
+            (detour * 0.55)
+            + (fragility * 0.20)
+            + (spread * 0.15)
+            + (headroom * 0.10)
+            - (risk_penalty * 0.75)
+        )
+    return (
+        (detour * 0.65)
+        + (headroom * 0.20)
+        + (hold * 0.10)
+        + (fragility * 0.05)
+        - risk_penalty
+    )
+
+
+def _detour_move_min_ratio(
+    action_params: Mapping[str, object],
+    thresholds: PolicyThresholds,
+) -> float:
+    raw = action_params.get("min_detour_ratio")
+    if isinstance(raw, (int, float)) and not isinstance(raw, bool) and raw > 0:
+        return float(raw)
+    return thresholds.detour_ratio_min
 
 
 def _shared_subpath_score(snapshot: FeatureSnapshot, thresholds: PolicyThresholds) -> float:
