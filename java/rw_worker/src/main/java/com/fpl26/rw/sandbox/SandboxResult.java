@@ -11,7 +11,10 @@ public record SandboxResult(
     boolean originalNoopWon,
     List<SandboxMeasurement> measurements,
     String exceptionClass,
-    String exceptionMessage
+    String exceptionMessage,
+    int workerCount,
+    String executionMode,
+    int parallelCandidateCount
 ) {
     public static final String STATUS_OK = "ok";
     public static final String STATUS_FAILED = "failed";
@@ -22,6 +25,9 @@ public record SandboxResult(
         measurements = measurements == null ? List.of() : List.copyOf(measurements);
         exceptionClass = exceptionClass == null ? "" : exceptionClass;
         exceptionMessage = exceptionMessage == null ? "" : exceptionMessage;
+        workerCount = Math.max(1, workerCount);
+        executionMode = executionMode == null ? "" : executionMode;
+        parallelCandidateCount = Math.max(0, parallelCandidateCount);
     }
 
     public static SandboxResult failed(String exceptionClass, String exceptionMessage) {
@@ -31,7 +37,10 @@ public record SandboxResult(
             true,
             List.of(),
             exceptionClass,
-            exceptionMessage
+            exceptionMessage,
+            1,
+            "failed",
+            0
         );
     }
 
@@ -60,6 +69,9 @@ public record SandboxResult(
         values.put("original_noop_won", originalNoopWon);
         values.put("exception_class", exceptionClass);
         values.put("exception_message", exceptionMessage);
+        values.put("worker_count", workerCount);
+        values.put("execution_mode", executionMode);
+        values.put("parallel_candidate_count", parallelCandidateCount);
         List<Map<String, Object>> rows = new ArrayList<>();
         for (SandboxMeasurement measurement : measurements) {
             rows.add(measurement.toMap());

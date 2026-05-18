@@ -47,6 +47,8 @@ public final class ReplicationCandidateEnvelope {
         "sandbox_confidence_used_for_rank",
         "sandbox_enabled",
         "sandbox_worker_count",
+        "sandbox_execution_mode",
+        "sandbox_parallel_candidate_count",
         "sandbox_candidate_count",
         "sandbox_original_noop_result",
         "sandbox_results",
@@ -55,6 +57,7 @@ public final class ReplicationCandidateEnvelope {
         "sandbox_rw_critical_path_delay_ps",
         "sandbox_status",
         "sandbox_failure_reason",
+        "sandbox_failure_classification",
         "sandbox_failure_kind",
         "cross_tactic_candidate_ranker",
         "cross_tactic_final_rank",
@@ -229,6 +232,11 @@ public final class ReplicationCandidateEnvelope {
             tacticScoreComponents.getOrDefault("destination_critical_touch_count", 0)
         );
         evidence.put("edit_size", tacticScoreComponents.getOrDefault("edit_size", Map.of()));
+        for (String key : ROOT_DIAGNOSTIC_KEYS) {
+            if (tacticScoreComponents.containsKey(key) && !evidence.containsKey(key)) {
+                evidence.put(key, tacticScoreComponents.get(key));
+            }
+        }
         return evidence;
     }
 
@@ -868,7 +876,18 @@ public final class ReplicationCandidateEnvelope {
         String failureKind
     ) {
         tacticScoreComponents.put("sandbox_enabled", enabled);
-        tacticScoreComponents.put("sandbox_worker_count", Math.max(1, workerCount));
+        tacticScoreComponents.put(
+            "sandbox_worker_count",
+            result == null ? Math.max(1, workerCount) : result.workerCount()
+        );
+        tacticScoreComponents.put(
+            "sandbox_execution_mode",
+            result == null ? (enabled ? "not_run" : "disabled") : result.executionMode()
+        );
+        tacticScoreComponents.put(
+            "sandbox_parallel_candidate_count",
+            result == null ? 0 : result.parallelCandidateCount()
+        );
         tacticScoreComponents.put("sandbox_candidate_count", Math.max(0, candidateCount));
         tacticScoreComponents.put("sandbox_selected_candidate_id", stringOrEmpty(selectedCandidateId));
         tacticScoreComponents.put(
@@ -876,6 +895,10 @@ public final class ReplicationCandidateEnvelope {
             result != null && result.originalNoopWon()
         );
         tacticScoreComponents.put("sandbox_failure_reason", stringOrEmpty(failureReason));
+        tacticScoreComponents.put(
+            "sandbox_failure_classification",
+            sandboxFailureClassification(result, failureReason)
+        );
         tacticScoreComponents.put("sandbox_failure_kind", stringOrEmpty(failureKind));
         tacticScoreComponents.put(
             "sandbox_status",
@@ -898,6 +921,24 @@ public final class ReplicationCandidateEnvelope {
             "sandbox_rw_critical_path_delay_ps",
             selected == null ? null : selected.sandboxRwCriticalPathDelayPs()
         );
+    }
+
+    private static String sandboxFailureClassification(
+        SandboxResult result,
+        String failureReason
+    ) {
+        if (failureReason != null && !failureReason.isEmpty()) {
+            return failureReason;
+        }
+        if (result == null) {
+            return "";
+        }
+        SandboxMeasurement selected = result.selectedMeasurement();
+        if (selected != null) {
+            return selected.failureClassification();
+        }
+        SandboxMeasurement original = result.originalNoopMeasurement();
+        return original == null ? "" : original.failureClassification();
     }
 
     private String withStructuralRootDiagnostics(String planJson) {

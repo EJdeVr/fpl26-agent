@@ -150,12 +150,12 @@ class ClusteredReplicationPlanningTests(unittest.TestCase):
         self.assertEqual(small.max_replicas, 1)
         self.assertEqual(small.max_sink_groups, 2)
         self.assertEqual(small.timeout_sec, 240)
-        self.assertEqual(small.clustered_sandbox_worker_count, 1)
+        self.assertEqual(small.clustered_sandbox_worker_count, 4)
         self.assertEqual(small.clustered_sandbox_global_candidate_cap, 8)
         self.assertEqual(medium.max_replicas, 32)
         self.assertEqual(medium.max_sink_groups, 33)
         self.assertEqual(medium.timeout_sec, 420)
-        self.assertEqual(medium.clustered_sandbox_worker_count, 1)
+        self.assertEqual(medium.clustered_sandbox_worker_count, 4)
         self.assertEqual(medium.clustered_sandbox_global_candidate_cap, 8)
         self.assertIn("max_replicas_capped", small.cap_reason_tags())
         self.assertIn("timeout_sec_capped", medium.cap_reason_tags())
@@ -163,6 +163,20 @@ class ClusteredReplicationPlanningTests(unittest.TestCase):
         self.assertIn(
             "clustered_sandbox_global_candidate_cap_capped",
             small.cap_reason_tags(),
+        )
+
+    def test_sandbox_worker_count_can_request_bounded_parallelism(self) -> None:
+        params = {**_base_params(), "clustered_sandbox_worker_count": 2}
+
+        medium = normalize_clustered_replication_params(
+            action_id=ActionId.REPLICATE_CLUSTERED_MEDIUM.value,
+            params=params,
+        )
+
+        self.assertEqual(medium.clustered_sandbox_worker_count, 2)
+        self.assertNotIn(
+            "clustered_sandbox_worker_count_capped",
+            medium.cap_reason_tags(),
         )
 
     def test_invalid_params_fail_closed(self) -> None:

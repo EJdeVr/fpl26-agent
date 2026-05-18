@@ -31,6 +31,7 @@ public final class SandboxComparator {
             .thenComparingInt(SandboxMeasurement::destinationOrNewNetFanout)
             .thenComparingInt(SandboxMeasurement::destinationOrNewNetSpan)
             .thenComparingInt(SandboxComparator::editSize)
+            .thenComparingInt((SandboxMeasurement measurement) -> measurement.originalNoop() ? 0 : 1)
             .thenComparing(SandboxMeasurement::candidateId);
         return comparator.compare(left, right);
     }

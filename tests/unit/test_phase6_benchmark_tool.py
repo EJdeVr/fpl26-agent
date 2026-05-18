@@ -50,6 +50,7 @@ class Phase6BenchmarkToolTests(unittest.TestCase):
             tool.ActionId.REPLICATE_CLUSTERED_MEDIUM.value,
             clustered_replication_type=tool.EQUIVALENT_DRIVER_REWIRE,
             clustered_sandbox_enabled=True,
+            clustered_sandbox_worker_count=2,
         )
 
         self.assertIsNotNone(catalog)
@@ -58,6 +59,7 @@ class Phase6BenchmarkToolTests(unittest.TestCase):
         params = catalog[0].params
         self.assertEqual(params["allowed_replication_types"], [tool.EQUIVALENT_DRIVER_REWIRE])
         self.assertTrue(params["clustered_sandbox_enabled"])
+        self.assertEqual(params["clustered_sandbox_worker_count"], 2)
 
 
 def _load_tool_module():

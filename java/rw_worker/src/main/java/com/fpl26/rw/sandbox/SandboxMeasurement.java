@@ -5,6 +5,7 @@ import java.util.Map;
 
 public record SandboxMeasurement(
     String candidateId,
+    int candidateOrder,
     boolean originalNoop,
     boolean applySucceeded,
     boolean routeRepairSucceeded,
@@ -21,12 +22,17 @@ public record SandboxMeasurement(
     int changedCells,
     int changedNets,
     int changedSinks,
+    long startedAtEpochMs,
+    long endedAtEpochMs,
+    long durationMs,
+    String failureClassification,
     String exceptionClass,
     String exceptionMessage,
     Map<String, Object> routeRepairEvidence
 ) {
     public SandboxMeasurement {
         candidateId = safeString(candidateId);
+        candidateOrder = Math.max(0, candidateOrder);
         routeRepairStatus = safeString(routeRepairStatus);
         sandboxRwMeasurementScope = safeString(sandboxRwMeasurementScope);
         sandboxRwDelaySource = safeString(sandboxRwDelaySource);
@@ -39,6 +45,10 @@ public record SandboxMeasurement(
         changedCells = Math.max(0, changedCells);
         changedNets = Math.max(0, changedNets);
         changedSinks = Math.max(0, changedSinks);
+        startedAtEpochMs = Math.max(0L, startedAtEpochMs);
+        endedAtEpochMs = Math.max(startedAtEpochMs, endedAtEpochMs);
+        durationMs = Math.max(0L, durationMs);
+        failureClassification = safeString(failureClassification);
         exceptionClass = safeString(exceptionClass);
         exceptionMessage = safeString(exceptionMessage);
         routeRepairEvidence = routeRepairEvidence == null ? Map.of() : Map.copyOf(routeRepairEvidence);
@@ -59,8 +69,33 @@ public record SandboxMeasurement(
         String exceptionClass,
         String exceptionMessage
     ) {
+        return failure(
+            candidateId,
+            0,
+            originalNoop,
+            "infrastructure_exception",
+            exceptionClass,
+            exceptionMessage,
+            System.currentTimeMillis(),
+            System.currentTimeMillis(),
+            0L
+        );
+    }
+
+    public static SandboxMeasurement failure(
+        String candidateId,
+        int candidateOrder,
+        boolean originalNoop,
+        String failureClassification,
+        String exceptionClass,
+        String exceptionMessage,
+        long startedAtEpochMs,
+        long endedAtEpochMs,
+        long durationMs
+    ) {
         return new SandboxMeasurement(
             candidateId,
+            candidateOrder,
             originalNoop,
             false,
             false,
@@ -77,6 +112,10 @@ public record SandboxMeasurement(
             0,
             0,
             0,
+            startedAtEpochMs,
+            endedAtEpochMs,
+            durationMs,
+            failureClassification,
             exceptionClass,
             exceptionMessage,
             Map.of()
@@ -86,6 +125,7 @@ public record SandboxMeasurement(
     public Map<String, Object> toMap() {
         Map<String, Object> values = new LinkedHashMap<>();
         values.put("candidate_id", candidateId);
+        values.put("candidate_order", candidateOrder);
         values.put("original_noop", originalNoop);
         values.put("apply_succeeded", applySucceeded);
         values.put("route_repair_succeeded", routeRepairSucceeded);
@@ -102,6 +142,10 @@ public record SandboxMeasurement(
         values.put("changed_cells", changedCells);
         values.put("changed_nets", changedNets);
         values.put("changed_sinks", changedSinks);
+        values.put("started_at_epoch_ms", startedAtEpochMs);
+        values.put("ended_at_epoch_ms", endedAtEpochMs);
+        values.put("duration_ms", durationMs);
+        values.put("failure_classification", failureClassification);
         values.put("complete_and_routed", completeAndRouted());
         values.put("exception_class", exceptionClass);
         values.put("exception_message", exceptionMessage);

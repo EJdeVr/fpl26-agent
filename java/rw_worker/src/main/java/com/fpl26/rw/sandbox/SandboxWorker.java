@@ -21,22 +21,36 @@ public final class SandboxWorker {
         Path originalDcp,
         Collection<String> affectedNetNames
     ) {
+        return measureOriginal(originalDcp, affectedNetNames, 0);
+    }
+
+    public SandboxMeasurement measureOriginal(
+        Path originalDcp,
+        Collection<String> affectedNetNames,
+        int candidateOrder
+    ) {
         return measure(
             originalDcp,
             SandboxEditPlan.noop("original_noop"),
             true,
-            affectedNetNames
+            affectedNetNames,
+            candidateOrder
         );
     }
 
     public SandboxMeasurement runEdit(Path originalDcp, SandboxEditPlan plan) {
+        return runEdit(originalDcp, plan, 0);
+    }
+
+    public SandboxMeasurement runEdit(Path originalDcp, SandboxEditPlan plan, int candidateOrder) {
         return measure(
             originalDcp,
             plan,
             false,
             plan == null || plan.repairScope() == null
                 ? List.of()
-                : plan.repairScope().affectedNetNames()
+                : plan.repairScope().affectedNetNames(),
+            candidateOrder
         );
     }
 
@@ -44,11 +58,14 @@ public final class SandboxWorker {
         Path originalDcp,
         SandboxEditPlan plan,
         boolean originalNoop,
-        Collection<String> timingNetNames
+        Collection<String> timingNetNames,
+        int candidateOrder
     ) {
         String candidateId = plan == null || plan.candidateId().isEmpty()
             ? "unnamed_sandbox_candidate"
             : plan.candidateId();
+        long startedAtEpochMs = System.currentTimeMillis();
+        long startedNs = System.nanoTime();
         try {
             Design sandboxDesign = Design.readCheckpoint(originalDcp);
             SandboxEditApplier.ApplySummary applySummary = originalNoop
@@ -65,8 +82,10 @@ public final class SandboxWorker {
             String exceptionClass = timing.exceptionClass();
             String exceptionMessage = timing.exceptionMessage();
             boolean routeSucceeded = routeRepair.routeRepairSucceeded();
+            long endedAtEpochMs = System.currentTimeMillis();
             return new SandboxMeasurement(
                 candidateId,
+                candidateOrder,
                 originalNoop,
                 true,
                 routeSucceeded,
@@ -83,18 +102,64 @@ public final class SandboxWorker {
                 applySummary.changedCells(),
                 applySummary.changedNets(),
                 applySummary.changedSinks(),
+                startedAtEpochMs,
+                endedAtEpochMs,
+                elapsedMs(startedNs),
+                failureClassification(
+                    true,
+                    routeSucceeded,
+                    0,
+                    routeRepair.unroutedPinCountAfter(),
+                    timing.criticalPathDelayPs(),
+                    exceptionClass
+                ),
                 exceptionClass,
                 exceptionMessage,
                 routeRepair.routeRepairEvidence()
             );
         } catch (RuntimeException exc) {
+            long endedAtEpochMs = System.currentTimeMillis();
             return SandboxMeasurement.failure(
                 candidateId,
+                candidateOrder,
                 originalNoop,
+                "infrastructure_exception",
                 exc.getClass().getName(),
-                exc.getMessage() == null ? "" : exc.getMessage()
+                exc.getMessage() == null ? "" : exc.getMessage(),
+                startedAtEpochMs,
+                endedAtEpochMs,
+                elapsedMs(startedNs)
             );
         }
+    }
+
+    private static String failureClassification(
+        boolean applySucceeded,
+        boolean routeSucceeded,
+        int unresolvedPinCount,
+        int unroutedPinCount,
+        Double criticalPathDelayPs,
+        String exceptionClass
+    ) {
+        if (!applySucceeded) {
+            return "apply_failed";
+        }
+        if (!routeSucceeded) {
+            return "route_repair_failed";
+        }
+        if (unresolvedPinCount > 0 || unroutedPinCount > 0) {
+            return "unrouted_or_unresolved_pins";
+        }
+        if (criticalPathDelayPs == null || !Double.isFinite(criticalPathDelayPs)) {
+            return exceptionClass == null || exceptionClass.isEmpty()
+                ? "timing_measurement_unavailable"
+                : "timing_measurement_failed";
+        }
+        return "none";
+    }
+
+    private static long elapsedMs(long startedNs) {
+        return Math.max(0L, (System.nanoTime() - startedNs) / 1_000_000L);
     }
 
     public static List<String> affectedNetUnion(Collection<SandboxEditPlan> plans) {

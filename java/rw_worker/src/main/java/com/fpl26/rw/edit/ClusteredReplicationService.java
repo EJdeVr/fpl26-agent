@@ -7833,6 +7833,8 @@ public final class ClusteredReplicationService {
             if (rawEnvelope instanceof Map<?, ?> envelope) {
                 copySandboxEvidenceField(evidence, envelope, "sandbox_enabled");
                 copySandboxEvidenceField(evidence, envelope, "sandbox_worker_count");
+                copySandboxEvidenceField(evidence, envelope, "sandbox_execution_mode");
+                copySandboxEvidenceField(evidence, envelope, "sandbox_parallel_candidate_count");
                 copySandboxEvidenceField(evidence, envelope, "sandbox_candidate_count");
                 copySandboxEvidenceField(evidence, envelope, "sandbox_original_noop_result");
                 copySandboxEvidenceField(evidence, envelope, "sandbox_results");
@@ -7841,6 +7843,7 @@ public final class ClusteredReplicationService {
                 copySandboxEvidenceField(evidence, envelope, "sandbox_rw_critical_path_delay_ps");
                 copySandboxEvidenceField(evidence, envelope, "sandbox_status");
                 copySandboxEvidenceField(evidence, envelope, "sandbox_failure_reason");
+                copySandboxEvidenceField(evidence, envelope, "sandbox_failure_classification");
                 copySandboxEvidenceField(evidence, envelope, "sandbox_failure_kind");
                 copySandboxEvidenceField(evidence, envelope, "structural_leader_candidate_id");
                 copySandboxEvidenceField(evidence, envelope, "final_consideration_set");
