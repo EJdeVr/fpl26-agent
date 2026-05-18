@@ -272,6 +272,8 @@ public final class ClusteredReplicationService {
                     + jsonValue(plannerDiagnostics.candidateSummaries(), false)
                     + ",\"rejected_counts_by_reason\":"
                     + intMapJson(plannerDiagnostics.rejectedCounts)
+                    + ",\"sandbox_rejection_evidence\":"
+                    + jsonValue(plannerDiagnostics.sandboxRejectionEvidence(), false)
                     + ",\"ff_search_summary\":"
                     + jsonValue(plannerDiagnostics.ffSearchSummary(0, 0), false)
                     + ",\"lut_search_summary\":"
@@ -2606,11 +2608,23 @@ public final class ClusteredReplicationService {
                 candidate.sourceCellName,
                 candidate.sourceNetName,
                 Map.of("candidate_envelope", candidate.toEvidenceMap())
-            )
+            ),
+            actionParams.clusteredSandboxEnabled
+                ? ReplicationCandidateEnvelope.SandboxSelectionContext.enabled(
+                    sourceIdentity.path,
+                    actionParams.clusteredSandboxWorkerCount
+                )
+                : ReplicationCandidateEnvelope.SandboxSelectionContext.disabled()
         );
     }
 
     private static String equivalentDriverSandboxPruneMessage(String reason) {
+        if (ReplicationCandidateEnvelope.CLUSTERED_SANDBOX_ORIGINAL_NOOP_WINS.equals(reason)) {
+            return "generic clustered sandbox completed route/timing measurement and the original no-op candidate won";
+        }
+        if (ReplicationCandidateEnvelope.CLUSTERED_SANDBOX_INFRASTRUCTURE_FAILURE.equals(reason)) {
+            return "generic clustered sandbox failed due to infrastructure/code evidence, not a valid planner confidence rejection";
+        }
         if (EQUIVALENT_DRIVER_CURRENT_WIRING_STRUCTURAL_BASELINE_WINS.equals(reason)) {
             return "equivalent-driver mutation did not beat the current-wiring no-op baseline under structural two-net ranking";
         }
@@ -8299,6 +8313,7 @@ public final class ClusteredReplicationService {
         private int equivalentDriverIndexCandidateKeyCount = 0;
         private String equivalentDriverIndexSkipReason = "equivalent_driver_tactic_disabled";
         private Map<String, Object> equivalentDriverLogicalConnectivitySummary = Map.of();
+        private Map<String, Object> sandboxRejectionEvidence = Map.of();
 
         private void setActionParams(ReplicationActionParams actionParams) {
             timingEstimateParams = shortConeTimingParams(actionParams);
@@ -9015,6 +9030,7 @@ public final class ClusteredReplicationService {
             Map<String, Object> extraEvidence
         ) {
             rejectedCounts.put(reason, rejectedCounts.getOrDefault(reason, 0) + 1);
+            recordSandboxRejectionEvidence(reason, sourceCellName, sourceNetName, extraEvidence);
             recordSyntheticTimingPrunedCandidate(extraEvidence);
             recordPlannerDecision(plannerDecisionForRejection(reason, message, extraEvidence));
             if (rejectedCandidateSummaries.size() >= MAX_SUMMARIES) {
@@ -9038,6 +9054,56 @@ public final class ClusteredReplicationService {
             }
             rejectedCandidateSummaries.add(summary);
             recordLoadReliefRejectionSummary(key, reason, summary);
+        }
+
+        private void recordSandboxRejectionEvidence(
+            String reason,
+            String sourceCellName,
+            String sourceNetName,
+            Map<String, Object> extraEvidence
+        ) {
+            if (
+                !ReplicationCandidateEnvelope.CLUSTERED_SANDBOX_ORIGINAL_NOOP_WINS.equals(reason)
+                    && !ReplicationCandidateEnvelope.CLUSTERED_SANDBOX_INFRASTRUCTURE_FAILURE.equals(reason)
+            ) {
+                return;
+            }
+            Map<String, Object> evidence = new LinkedHashMap<>();
+            evidence.put("rejection_reason", reason == null ? "" : reason);
+            evidence.put("source_cell", sourceCellName == null ? "" : sourceCellName);
+            evidence.put("source_net", sourceNetName == null ? "" : sourceNetName);
+            Object rawEnvelope = extraEvidence == null ? null : extraEvidence.get("candidate_envelope");
+            if (rawEnvelope instanceof Map<?, ?> envelope) {
+                copySandboxEvidenceField(evidence, envelope, "sandbox_enabled");
+                copySandboxEvidenceField(evidence, envelope, "sandbox_worker_count");
+                copySandboxEvidenceField(evidence, envelope, "sandbox_candidate_count");
+                copySandboxEvidenceField(evidence, envelope, "sandbox_original_noop_result");
+                copySandboxEvidenceField(evidence, envelope, "sandbox_results");
+                copySandboxEvidenceField(evidence, envelope, "sandbox_selected_candidate_id");
+                copySandboxEvidenceField(evidence, envelope, "sandbox_noop_won");
+                copySandboxEvidenceField(evidence, envelope, "sandbox_rw_critical_path_delay_ps");
+                copySandboxEvidenceField(evidence, envelope, "sandbox_status");
+                copySandboxEvidenceField(evidence, envelope, "sandbox_failure_reason");
+                copySandboxEvidenceField(evidence, envelope, "sandbox_failure_kind");
+                copySandboxEvidenceField(evidence, envelope, "structural_leader_candidate_id");
+                copySandboxEvidenceField(evidence, envelope, "final_consideration_set");
+            }
+            sandboxRejectionEvidence = evidence;
+        }
+
+        private static void copySandboxEvidenceField(
+            Map<String, Object> target,
+            Map<?, ?> source,
+            String key
+        ) {
+            if (target == null || source == null || key == null || !source.containsKey(key)) {
+                return;
+            }
+            target.put(key, source.get(key));
+        }
+
+        private Map<String, Object> sandboxRejectionEvidence() {
+            return sandboxRejectionEvidence;
         }
 
         private void recordLoadReliefRejectionSummary(
@@ -9542,6 +9608,18 @@ public final class ClusteredReplicationService {
         }
 
         private String finalPlanningRejectionReason() {
+            if (rejectedCounts.getOrDefault(
+                ReplicationCandidateEnvelope.CLUSTERED_SANDBOX_INFRASTRUCTURE_FAILURE,
+                0
+            ) > 0) {
+                return ReplicationCandidateEnvelope.CLUSTERED_SANDBOX_INFRASTRUCTURE_FAILURE;
+            }
+            if (rejectedCounts.getOrDefault(
+                ReplicationCandidateEnvelope.CLUSTERED_SANDBOX_ORIGINAL_NOOP_WINS,
+                0
+            ) > 0) {
+                return ReplicationCandidateEnvelope.CLUSTERED_SANDBOX_ORIGINAL_NOOP_WINS;
+            }
             if (rejectedCounts.getOrDefault("pre_apply_state_or_fsm_source", 0) > 0) {
                 return "pre_apply_state_or_fsm_source";
             }
@@ -9651,6 +9729,8 @@ public final class ClusteredReplicationService {
                 "rw_timing_estimate_boundary_cost_exceeds_output_savings",
                 "rw_timing_estimate_no_marginal_replica_benefit",
                 "cross_tactic_insufficient_rank_score",
+                ReplicationCandidateEnvelope.CLUSTERED_SANDBOX_INFRASTRUCTURE_FAILURE,
+                ReplicationCandidateEnvelope.CLUSTERED_SANDBOX_ORIGINAL_NOOP_WINS,
                 EQUIVALENT_DRIVER_CURRENT_WIRING_STRUCTURAL_BASELINE_WINS,
                 EQUIVALENT_DRIVER_SANDBOX_REGRESSION,
                 EQUIVALENT_DRIVER_SANDBOX_CONFIDENCE_INCOMPLETE,

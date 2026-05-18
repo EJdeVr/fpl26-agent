@@ -43,6 +43,22 @@ class Phase6BenchmarkToolTests(unittest.TestCase):
                 disable_equivalent_driver_sandbox=True,
             )
 
+    def test_clustered_sandbox_enabled_updates_clustered_action_params(self) -> None:
+        tool = _load_tool_module()
+
+        catalog = tool.scenario_catalog(
+            tool.ActionId.REPLICATE_CLUSTERED_MEDIUM.value,
+            clustered_replication_type=tool.EQUIVALENT_DRIVER_REWIRE,
+            clustered_sandbox_enabled=True,
+        )
+
+        self.assertIsNotNone(catalog)
+        assert catalog is not None
+        self.assertEqual(len(catalog), 1)
+        params = catalog[0].params
+        self.assertEqual(params["allowed_replication_types"], [tool.EQUIVALENT_DRIVER_REWIRE])
+        self.assertTrue(params["clustered_sandbox_enabled"])
+
 
 def _load_tool_module():
     path = repo_root() / "tools" / "phase6" / "run_recipe_portfolio_benchmark.py"

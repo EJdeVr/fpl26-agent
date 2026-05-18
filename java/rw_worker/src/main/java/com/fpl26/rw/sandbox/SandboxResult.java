@@ -1,6 +1,9 @@
 package com.fpl26.rw.sandbox;
 
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
 public record SandboxResult(
     String status,
@@ -30,5 +33,38 @@ public record SandboxResult(
             exceptionClass,
             exceptionMessage
         );
+    }
+
+    public SandboxMeasurement originalNoopMeasurement() {
+        for (SandboxMeasurement measurement : measurements) {
+            if (measurement.originalNoop()) {
+                return measurement;
+            }
+        }
+        return null;
+    }
+
+    public SandboxMeasurement selectedMeasurement() {
+        for (SandboxMeasurement measurement : measurements) {
+            if (measurement.candidateId().equals(selectedCandidateId)) {
+                return measurement;
+            }
+        }
+        return null;
+    }
+
+    public Map<String, Object> toMap() {
+        Map<String, Object> values = new LinkedHashMap<>();
+        values.put("status", status);
+        values.put("selected_candidate_id", selectedCandidateId);
+        values.put("original_noop_won", originalNoopWon);
+        values.put("exception_class", exceptionClass);
+        values.put("exception_message", exceptionMessage);
+        List<Map<String, Object>> rows = new ArrayList<>();
+        for (SandboxMeasurement measurement : measurements) {
+            rows.add(measurement.toMap());
+        }
+        values.put("measurements", rows);
+        return values;
     }
 }

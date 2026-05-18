@@ -1660,6 +1660,10 @@ def main() -> int:
         "Clustered replication algorithm: "
         f"{clustered_replication_type or 'auto'}"
     )
+    print(
+        "Generic clustered sandbox final chooser: "
+        f"{'enabled' if args.clustered_sandbox_enabled else 'disabled'}"
+    )
     if args.keep_rejected_candidates:
         print("Experiment override: rejected candidate DCPs will be preserved")
     if skipped_dcp_paths:
@@ -1697,6 +1701,7 @@ def main() -> int:
                 clustered_replication_type=clustered_replication_type,
                 keep_rejected_candidates=args.keep_rejected_candidates,
                 disable_equivalent_driver_sandbox=args.disable_equivalent_driver_sandbox,
+                clustered_sandbox_enabled=args.clustered_sandbox_enabled,
             )
             records.append(record)
             rows.append(summary_row(record))
@@ -1796,6 +1801,15 @@ def parse_args() -> argparse.Namespace:
         ),
     )
     parser.add_argument(
+        "--clustered-sandbox-enabled",
+        action="store_true",
+        help=(
+            "Enable the generic clustered-replication sandbox final chooser for "
+            "clustered replication scenarios. This changes only the final chooser "
+            "after structural ranking has built the consideration set."
+        ),
+    )
+    parser.add_argument(
         "--vivado-command-timeout-sec",
         type=int,
         default=None,
@@ -1832,6 +1846,7 @@ def run_one_scenario(
     clustered_replication_type: str | None,
     keep_rejected_candidates: bool,
     disable_equivalent_driver_sandbox: bool,
+    clustered_sandbox_enabled: bool,
 ) -> dict[str, Any]:
     print(f"\n[{dcp_index}/{dcp_total} scenario {scenario_index}/{scenario_total}] {dcp_path} :: {scenario}")
     started = time.perf_counter()
@@ -1886,6 +1901,7 @@ def run_one_scenario(
                 "clustered_replication_algorithm": clustered_replication_type or "auto",
                 "keep_rejected_candidates": keep_rejected_candidates,
                 "disable_equivalent_driver_sandbox": disable_equivalent_driver_sandbox,
+                "clustered_sandbox_enabled": clustered_sandbox_enabled,
                 "output_root": str(paths.output_root),
                 "scratch_root": str(paths.scratch_root),
                 "artifact_root": str(paths.artifact_root),
@@ -1942,6 +1958,7 @@ def run_one_scenario(
             scenario,
             clustered_replication_type=clustered_replication_type,
             disable_equivalent_driver_sandbox=disable_equivalent_driver_sandbox,
+            clustered_sandbox_enabled=clustered_sandbox_enabled,
         )
         timeline.event(
             "scenario.catalog",
@@ -2137,6 +2154,7 @@ def run_one_scenario(
         "clustered_replication_algorithm": clustered_replication_type or "auto",
         "keep_rejected_candidates": keep_rejected_candidates,
         "disable_equivalent_driver_sandbox": disable_equivalent_driver_sandbox,
+        "clustered_sandbox_enabled": clustered_sandbox_enabled,
         "input_dcp": str(dcp_path.resolve()),
         "status": classification.status,
         "failures": list(classification.failures),
@@ -2245,6 +2263,7 @@ def scenario_catalog(
     *,
     clustered_replication_type: str | None,
     disable_equivalent_driver_sandbox: bool = False,
+    clustered_sandbox_enabled: bool = False,
 ) -> tuple[ActionCatalogEntry, ...] | None:
     if disable_equivalent_driver_sandbox:
         raise ValueError(
@@ -2258,6 +2277,11 @@ def scenario_catalog(
                 catalog,
                 clustered_replication_type=clustered_replication_type,
             )
+        if clustered_sandbox_enabled:
+            catalog = configure_catalog_clustered_sandbox(
+                catalog,
+                clustered_sandbox_enabled=clustered_sandbox_enabled,
+            )
         return catalog
     catalog = build_action_catalog()
     entry = entry_by_id(catalog, scenario)
@@ -2267,6 +2291,11 @@ def scenario_catalog(
         entry = restrict_entry_clustered_replication(
             entry,
             clustered_replication_type=clustered_replication_type,
+        )
+    if clustered_sandbox_enabled and is_clustered_replication_action(entry.action_id):
+        entry = configure_entry_clustered_sandbox(
+            entry,
+            clustered_sandbox_enabled=clustered_sandbox_enabled,
         )
     return (entry,)
 
@@ -2312,6 +2341,22 @@ def restrict_catalog_clustered_replication(
     )
 
 
+def configure_catalog_clustered_sandbox(
+    catalog: tuple[ActionCatalogEntry, ...],
+    *,
+    clustered_sandbox_enabled: bool,
+) -> tuple[ActionCatalogEntry, ...]:
+    return tuple(
+        configure_entry_clustered_sandbox(
+            entry,
+            clustered_sandbox_enabled=clustered_sandbox_enabled,
+        )
+        if is_clustered_replication_action(entry.action_id)
+        else entry
+        for entry in catalog
+    )
+
+
 def restrict_entry_clustered_replication(
     entry: ActionCatalogEntry,
     *,
@@ -2319,6 +2364,16 @@ def restrict_entry_clustered_replication(
 ) -> ActionCatalogEntry:
     params = dict(entry.params)
     params["allowed_replication_types"] = [clustered_replication_type]
+    return replace(entry, params=params)
+
+
+def configure_entry_clustered_sandbox(
+    entry: ActionCatalogEntry,
+    *,
+    clustered_sandbox_enabled: bool,
+) -> ActionCatalogEntry:
+    params = dict(entry.params)
+    params["clustered_sandbox_enabled"] = clustered_sandbox_enabled
     return replace(entry, params=params)
 
 

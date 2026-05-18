@@ -11,6 +11,7 @@ public record SandboxEditPlan(
     List<SinkMoveOp> sinkMoves,
     List<NetCreateOp> netCreates,
     List<NetUnrouteOp> netUnroutes,
+    List<NetFanoutCutOp> netFanoutCuts,
     RouteRepairScopeSpec repairScope,
     int expectedChangedCells,
     int expectedChangedNets,
@@ -26,6 +27,7 @@ public record SandboxEditPlan(
         sinkMoves = sinkMoves == null ? List.of() : List.copyOf(sinkMoves);
         netCreates = netCreates == null ? List.of() : List.copyOf(netCreates);
         netUnroutes = netUnroutes == null ? List.of() : List.copyOf(netUnroutes);
+        netFanoutCuts = netFanoutCuts == null ? List.of() : List.copyOf(netFanoutCuts);
         repairScope = repairScope == null ? RouteRepairScopeSpec.none() : repairScope;
         expectedChangedCells = Math.max(0, expectedChangedCells);
         expectedChangedNets = Math.max(0, expectedChangedNets);
@@ -36,6 +38,7 @@ public record SandboxEditPlan(
     public static SandboxEditPlan noop(String candidateId) {
         return new SandboxEditPlan(
             candidateId,
+            List.of(),
             List.of(),
             List.of(),
             List.of(),

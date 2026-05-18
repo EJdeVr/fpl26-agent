@@ -19,7 +19,12 @@ public final class SandboxRunner {
         }
         SandboxWorker worker = new SandboxWorker();
         List<SandboxMeasurement> measurements = new ArrayList<>();
-        measurements.add(worker.measureOriginal(request.originalDcp()));
+        measurements.add(
+            worker.measureOriginal(
+                request.originalDcp(),
+                SandboxWorker.affectedNetUnion(request.editPlans())
+            )
+        );
         for (SandboxEditPlan plan : request.editPlans()) {
             measurements.add(worker.runEdit(request.originalDcp(), plan));
         }

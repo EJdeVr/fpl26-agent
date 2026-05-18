@@ -4,8 +4,10 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -14,6 +16,8 @@ public final class FinalConsiderationSetBuilder {
     public static final int DEFAULT_GLOBAL_CONSIDERATION_CAP = 8;
     public static final double DEFAULT_CLOSE_RELIEF_RATIO = 0.90;
     public static final double DEFAULT_ED_SAFER_DESTINATION_RELIEF_RATIO = 0.75;
+    public static final String SELECTION_POLICY =
+        "balanced_tactic_quota_then_global_structural_fill_v1";
 
     private final int globalConsiderationCap;
     private final double closeReliefRatio;
@@ -79,6 +83,7 @@ public final class FinalConsiderationSetBuilder {
                 0,
                 globalConsiderationCap,
                 0,
+                0,
                 closeReliefRatio,
                 equivalentDriverSaferDestinationReliefRatio
             );
@@ -112,10 +117,13 @@ public final class FinalConsiderationSetBuilder {
         }
 
         List<ClusteredCandidate> considerationSet = StructuralRanker.rankGlobally(selected.values());
+        int activeTacticCount = activeTacticCount(considerationSet);
         int prunedCount = 0;
         if (considerationSet.size() > globalConsiderationCap) {
-            prunedCount = considerationSet.size() - globalConsiderationCap;
-            considerationSet = new ArrayList<>(considerationSet.subList(0, globalConsiderationCap));
+            List<ClusteredCandidate> retained =
+                balancedTacticQuotaThenGlobalFill(considerationSet, globalConsiderationCap);
+            prunedCount = considerationSet.size() - retained.size();
+            considerationSet = StructuralRanker.rankGlobally(retained);
         }
         return new Result(
             considerationSet,
@@ -124,9 +132,85 @@ public final class FinalConsiderationSetBuilder {
             globallyRanked.size(),
             globalConsiderationCap,
             prunedCount,
+            activeTacticCount,
             closeReliefRatio,
             equivalentDriverSaferDestinationReliefRatio
         );
+    }
+
+    private static List<ClusteredCandidate> balancedTacticQuotaThenGlobalFill(
+        List<ClusteredCandidate> globallyRanked,
+        int globalCap
+    ) {
+        if (globallyRanked == null || globallyRanked.isEmpty() || globalCap <= 0) {
+            return List.of();
+        }
+        List<ReplicationTactic> activeTactics = activeTactics(globallyRanked);
+        if (activeTactics.isEmpty()) {
+            return List.of();
+        }
+        Map<ReplicationTactic, List<ClusteredCandidate>> rankedByTactic =
+            new LinkedHashMap<>();
+        int maxTacticCandidateCount = 0;
+        for (ReplicationTactic tactic : activeTactics) {
+            List<ClusteredCandidate> tacticRanked =
+                StructuralRanker.rankForTactic(globallyRanked, tactic);
+            rankedByTactic.put(tactic, tacticRanked);
+            maxTacticCandidateCount = Math.max(maxTacticCandidateCount, tacticRanked.size());
+        }
+        Set<String> retainedKeys = new LinkedHashSet<>();
+        for (int index = 0; index < maxTacticCandidateCount; index++) {
+            for (ReplicationTactic tactic : activeTactics) {
+                if (retainedKeys.size() >= globalCap) {
+                    break;
+                }
+                List<ClusteredCandidate> tacticRanked = rankedByTactic.get(tactic);
+                if (tacticRanked == null || index >= tacticRanked.size()) {
+                    continue;
+                }
+                retainedKeys.add(candidateKey(tacticRanked.get(index)));
+            }
+            if (retainedKeys.size() >= globalCap) {
+                break;
+            }
+        }
+        for (ClusteredCandidate candidate : globallyRanked) {
+            if (retainedKeys.size() >= globalCap) {
+                break;
+            }
+            retainedKeys.add(candidateKey(candidate));
+        }
+        List<ClusteredCandidate> retained = new ArrayList<>();
+        for (ClusteredCandidate candidate : globallyRanked) {
+            if (retainedKeys.contains(candidateKey(candidate))) {
+                retained.add(candidate);
+            }
+        }
+        return retained;
+    }
+
+    private static int activeTacticCount(Collection<ClusteredCandidate> candidates) {
+        return activeTactics(candidates).size();
+    }
+
+    private static List<ReplicationTactic> activeTactics(
+        Collection<ClusteredCandidate> candidates
+    ) {
+        Set<ReplicationTactic> tactics = new LinkedHashSet<>();
+        if (candidates != null) {
+            for (ClusteredCandidate candidate : candidates) {
+                if (candidate != null) {
+                    tactics.add(candidate.tactic());
+                }
+            }
+        }
+        List<ReplicationTactic> ordered = new ArrayList<>();
+        for (ReplicationTactic tactic : ReplicationTactic.values()) {
+            if (tactics.contains(tactic)) {
+                ordered.add(tactic);
+            }
+        }
+        return ordered;
     }
 
     private boolean closeToTacticLeader(
@@ -184,12 +268,20 @@ public final class FinalConsiderationSetBuilder {
         if (candidate == null) {
             return;
         }
-        String key = candidate.candidateId();
-        if (key.isEmpty()) {
-            key = candidate.tactic().replicationType() + ":" + candidate.deterministicKey();
-        }
+        String key = candidateKey(candidate);
         selected.putIfAbsent(key, candidate);
         reasons.putIfAbsent(key, reason);
+    }
+
+    private static String candidateKey(ClusteredCandidate candidate) {
+        if (candidate == null) {
+            return "";
+        }
+        String key = candidate.candidateId();
+        if (key == null || key.isEmpty()) {
+            return candidate.tactic().replicationType() + ":" + candidate.deterministicKey();
+        }
+        return key;
     }
 
     private static boolean atLeastRatio(int value, int leaderValue, double ratio) {
@@ -229,6 +321,7 @@ public final class FinalConsiderationSetBuilder {
         private final int rankedCandidateCount;
         private final int globalConsiderationCap;
         private final int prunedCount;
+        private final int activeTacticCount;
         private final double closeReliefRatio;
         private final double equivalentDriverSaferDestinationReliefRatio;
 
@@ -239,6 +332,7 @@ public final class FinalConsiderationSetBuilder {
             int rankedCandidateCount,
             int globalConsiderationCap,
             int prunedCount,
+            int activeTacticCount,
             double closeReliefRatio,
             double equivalentDriverSaferDestinationReliefRatio
         ) {
@@ -252,6 +346,7 @@ public final class FinalConsiderationSetBuilder {
             this.rankedCandidateCount = Math.max(0, rankedCandidateCount);
             this.globalConsiderationCap = Math.max(1, globalConsiderationCap);
             this.prunedCount = Math.max(0, prunedCount);
+            this.activeTacticCount = Math.max(0, activeTacticCount);
             this.closeReliefRatio = closeReliefRatio;
             this.equivalentDriverSaferDestinationReliefRatio =
                 equivalentDriverSaferDestinationReliefRatio;
@@ -289,6 +384,8 @@ public final class FinalConsiderationSetBuilder {
             );
             values.put("structural_ranked_candidate_count", rankedCandidateCount);
             values.put("final_consideration_candidate_count", candidates.size());
+            values.put("final_consideration_selection_policy", SELECTION_POLICY);
+            values.put("final_consideration_active_tactic_count", activeTacticCount);
             values.put("final_consideration_global_cap", globalConsiderationCap);
             values.put("final_consideration_pruned_count", prunedCount);
             values.put("final_consideration_close_relief_ratio", closeReliefRatio);

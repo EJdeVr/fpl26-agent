@@ -3,11 +3,16 @@ package com.fpl26.rw.sandbox;
 import com.xilinx.rapidwright.design.Cell;
 import com.xilinx.rapidwright.design.Design;
 import com.xilinx.rapidwright.design.Net;
+import com.xilinx.rapidwright.design.SitePinInst;
 import com.xilinx.rapidwright.design.Unisim;
 import com.xilinx.rapidwright.device.BEL;
 import com.xilinx.rapidwright.device.Site;
 import com.xilinx.rapidwright.eco.ECOTools;
+import com.xilinx.rapidwright.eco.FanOutOptimization;
+import com.xilinx.rapidwright.edif.EDIFCell;
 
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -27,6 +32,13 @@ public final class SandboxEditApplier {
         Set<String> changedCells = new LinkedHashSet<>();
         Set<String> changedNets = new LinkedHashSet<>();
         Set<String> changedSinks = new LinkedHashSet<>();
+        Map<String, CellPlaceOp> placementsByCell = new LinkedHashMap<>();
+        for (CellPlaceOp op : plan.cellPlacements()) {
+            if (!op.cellName().isEmpty()) {
+                placementsByCell.putIfAbsent(op.cellName(), op);
+            }
+        }
+        Set<String> placedByCloneCreation = new LinkedHashSet<>();
 
         for (NetCreateOp op : plan.netCreates()) {
             if (op.netName().isEmpty()) {
@@ -38,6 +50,10 @@ public final class SandboxEditApplier {
             changedNets.add(op.netName());
         }
 
+        for (NetFanoutCutOp op : plan.netFanoutCuts()) {
+            applyNetFanoutCut(design, op, changedCells, changedNets);
+        }
+
         for (CellCloneOp op : plan.cellClones()) {
             Cell source = requiredCell(design, op.sourceCellName());
             String primitiveType = op.primitiveType().isEmpty()
@@ -45,8 +61,26 @@ public final class SandboxEditApplier {
                 : op.primitiveType();
             Cell clone = design.getCell(op.cloneCellName());
             if (clone == null) {
-                clone = design.createCell(op.cloneCellName(), Unisim.valueOf(primitiveType));
+                CellPlaceOp placement = placementsByCell.get(op.cloneCellName());
+                if (placement == null) {
+                    clone = design.createCell(op.cloneCellName(), Unisim.valueOf(primitiveType));
+                } else {
+                    Site site = requiredSite(design, placement.siteName());
+                    BEL bel = requiredBel(site, placement.belName());
+                    clone = design.createAndPlaceCell(
+                        sourceEdifParentCell(source),
+                        op.cloneCellName(),
+                        Unisim.valueOf(primitiveType),
+                        site,
+                        bel
+                    );
+                    placedByCloneCreation.add(op.cloneCellName());
+                }
             }
+            if (shouldCopySourcePinMappings(primitiveType)) {
+                copySourcePinMappings(source, clone);
+            }
+            copyCommonSourceProperties(source, clone);
             for (Map.Entry<String, String> entry : op.propertyOverrides().entrySet()) {
                 clone.addProperty(entry.getKey(), entry.getValue());
             }
@@ -54,15 +88,12 @@ public final class SandboxEditApplier {
         }
 
         for (CellPlaceOp op : plan.cellPlacements()) {
+            if (placedByCloneCreation.contains(op.cellName())) {
+                continue;
+            }
             Cell cell = requiredCell(design, op.cellName());
-            Site site = design.getDevice().getSite(op.siteName());
-            if (site == null) {
-                throw new IllegalArgumentException("sandbox placement site unavailable: " + op.siteName());
-            }
-            BEL bel = site.getBEL(op.belName());
-            if (bel == null) {
-                throw new IllegalArgumentException("sandbox placement BEL unavailable: " + op.belName());
-            }
+            Site site = requiredSite(design, op.siteName());
+            BEL bel = requiredBel(site, op.belName());
             if (!design.placeCell(cell, site, bel, op.pinMappings())) {
                 throw new IllegalStateException(
                     "sandbox placement failed: " + op.cellName() + " -> " + op.siteName() + "/" + op.belName()
@@ -81,26 +112,13 @@ public final class SandboxEditApplier {
         }
 
         for (PinConnectOp op : plan.pinConnects()) {
-            connectPin(design, op.cellName(), op.pinName(), op.netName());
+            connectReplicaPin(design, op.cellName(), op.pinName(), op.netName());
             changedCells.add(op.cellName());
             changedNets.add(op.netName());
             changedSinks.add(op.cellName() + "/" + op.pinName());
         }
 
-        for (SinkMoveOp op : plan.sinkMoves()) {
-            String logicalPin = op.sinkCellName() + "/" + op.sinkPinName();
-            if (op.sinkCellName().isEmpty() || op.sinkPinName().isEmpty()) {
-                continue;
-            }
-            ECOTools.disconnectNetPath(design, List.of(logicalPin));
-            connectPin(design, op.sinkCellName(), op.sinkPinName(), op.targetNetName());
-            changedCells.add(op.sinkCellName());
-            if (!op.sourceNetName().isEmpty()) {
-                changedNets.add(op.sourceNetName());
-            }
-            changedNets.add(op.targetNetName());
-            changedSinks.add(logicalPin);
-        }
+        applySinkMoves(design, plan.sinkMoves(), changedCells, changedNets, changedSinks);
 
         for (NetUnrouteOp op : plan.netUnroutes()) {
             Net net = requiredNet(design, op.netName());
@@ -111,7 +129,30 @@ public final class SandboxEditApplier {
         return new ApplySummary(changedCells.size(), changedNets.size(), changedSinks.size());
     }
 
-    private static void connectPin(
+    private static void applyNetFanoutCut(
+        Design design,
+        NetFanoutCutOp op,
+        Set<String> changedCells,
+        Set<String> changedNets
+    ) {
+        if (op == null || op.sourceNetName().isEmpty()) {
+            return;
+        }
+        Set<String> beforeCells = cellNameSet(design);
+        Set<String> beforeNets = netNameSet(design);
+        Net sourceNet = requiredNet(design, op.sourceNetName());
+        FanOutOptimization.cutFanOutOfRoutedNet(
+            design,
+            sourceNet,
+            op.splitDriverCount(),
+            op.onlyUseEmptySites()
+        );
+        changedCells.addAll(newNames(cellNameSet(design), beforeCells));
+        changedNets.add(op.sourceNetName());
+        changedNets.addAll(newNames(netNameSet(design), beforeNets));
+    }
+
+    private static void connectReplicaPin(
         Design design,
         String cellName,
         String pinName,
@@ -119,7 +160,60 @@ public final class SandboxEditApplier {
     ) {
         Cell cell = requiredCell(design, cellName);
         Net net = requiredNet(design, netName);
-        ECOTools.connectNet(design, cell, pinName, net);
+        String existingNet = connectedNetNameStrict(cell, pinName);
+        if (netName.equals(existingNet)) {
+            return;
+        }
+        net.connect(cell, pinName);
+    }
+
+    private static void applySinkMoves(
+        Design design,
+        List<SinkMoveOp> moves,
+        Set<String> changedCells,
+        Set<String> changedNets,
+        Set<String> changedSinks
+    ) {
+        Map<String, List<String>> pinsByTargetNet = new LinkedHashMap<>();
+        Map<String, Set<String>> sourceNetsByTargetNet = new LinkedHashMap<>();
+        for (SinkMoveOp op : moves) {
+            if (op.sinkCellName().isEmpty() || op.sinkPinName().isEmpty()) {
+                continue;
+            }
+            String logicalPin = op.sinkCellName() + "/" + op.sinkPinName();
+            pinsByTargetNet
+                .computeIfAbsent(op.targetNetName(), ignored -> new ArrayList<>())
+                .add(logicalPin);
+            sourceNetsByTargetNet
+                .computeIfAbsent(op.targetNetName(), ignored -> new LinkedHashSet<>())
+                .add(op.sourceNetName());
+            changedCells.add(op.sinkCellName());
+            changedNets.add(op.targetNetName());
+            changedSinks.add(logicalPin);
+        }
+        for (Map.Entry<String, List<String>> entry : pinsByTargetNet.entrySet()) {
+            String targetNetName = entry.getKey();
+            if (targetNetName == null || targetNetName.isEmpty() || entry.getValue().isEmpty()) {
+                continue;
+            }
+            requiredNet(design, targetNetName);
+            Map<Net, Set<SitePinInst>> deferredRemovals = new LinkedHashMap<>();
+            ECOTools.disconnectNetPath(design, entry.getValue(), deferredRemovals);
+            ECOTools.connectNet(
+                design,
+                List.of(targetNetName + " " + String.join(" ", entry.getValue())),
+                deferredRemovals
+            );
+            for (String sourceNet : sourceNetsByTargetNet.getOrDefault(targetNetName, Set.of())) {
+                if (sourceNet != null && !sourceNet.isEmpty()) {
+                    changedNets.add(sourceNet);
+                }
+            }
+        }
+    }
+
+    private static boolean shouldCopySourcePinMappings(String primitiveType) {
+        return primitiveType != null && primitiveType.toUpperCase().contains("LUT");
     }
 
     private static Cell requiredCell(Design design, String cellName) {
@@ -130,12 +224,116 @@ public final class SandboxEditApplier {
         return cell;
     }
 
+    private static Site requiredSite(Design design, String siteName) {
+        Site site = design.getDevice().getSite(siteName);
+        if (site == null) {
+            throw new IllegalArgumentException("sandbox placement site unavailable: " + siteName);
+        }
+        return site;
+    }
+
+    private static BEL requiredBel(Site site, String belName) {
+        BEL bel = site.getBEL(belName);
+        if (bel == null) {
+            throw new IllegalArgumentException("sandbox placement BEL unavailable: " + belName);
+        }
+        return bel;
+    }
+
     private static Net requiredNet(Design design, String netName) {
         Net net = netName == null || netName.isEmpty() ? null : design.getNet(netName);
         if (net == null) {
             throw new IllegalArgumentException("sandbox net unavailable: " + netName);
         }
         return net;
+    }
+
+    private static String connectedNetNameStrict(Cell cell, String logicalPinName) {
+        if (cell == null || cell.getSiteInst() == null) {
+            return "";
+        }
+        try {
+            String siteWire = cell.getSiteWireNameFromLogicalPin(logicalPinName);
+            if (siteWire == null || siteWire.isEmpty()) {
+                return "";
+            }
+            Net net = cell.getSiteInst().getNetFromSiteWire(siteWire);
+            return net == null || net.getName() == null ? "" : net.getName();
+        } catch (RuntimeException exc) {
+            return "";
+        }
+    }
+
+    private static EDIFCell sourceEdifParentCell(Cell cell) {
+        if (cell != null && cell.getEDIFCellInst() != null) {
+            EDIFCell parent = cell.getEDIFCellInst().getParentCell();
+            if (parent != null) {
+                return parent;
+            }
+        }
+        return cell == null ? null : cell.getParentCell();
+    }
+
+    private static void copySourcePinMappings(Cell source, Cell clone) {
+        if (source == null || clone == null) {
+            return;
+        }
+        for (Map.Entry<String, String> entry : source.getPinMappingsP2L().entrySet()) {
+            clone.addPinMapping(entry.getKey(), entry.getValue());
+        }
+    }
+
+    private static void copyCommonSourceProperties(Cell source, Cell clone) {
+        if (source == null || clone == null) {
+            return;
+        }
+        for (String propertyName : List.of(
+            "INIT",
+            "IS_C_INVERTED",
+            "IS_CLK_INVERTED",
+            "IS_D_INVERTED",
+            "IS_CE_INVERTED",
+            "IS_R_INVERTED",
+            "IS_S_INVERTED",
+            "IS_CLR_INVERTED",
+            "IS_PRE_INVERTED",
+            "SRVAL"
+        )) {
+            String value = source.getPropertyValueString(propertyName);
+            if (value != null && !value.isEmpty()) {
+                clone.addProperty(propertyName, value);
+            }
+        }
+    }
+
+    private static Set<String> cellNameSet(Design design) {
+        Set<String> names = new LinkedHashSet<>();
+        if (design != null) {
+            for (Cell cell : design.getCells()) {
+                if (cell != null && cell.getName() != null) {
+                    names.add(cell.getName());
+                }
+            }
+        }
+        return names;
+    }
+
+    private static Set<String> netNameSet(Design design) {
+        Set<String> names = new LinkedHashSet<>();
+        if (design != null) {
+            for (Net net : design.getNets()) {
+                if (net != null && net.getName() != null) {
+                    names.add(net.getName());
+                }
+            }
+        }
+        return names;
+    }
+
+    private static Set<String> newNames(Set<String> after, Set<String> before) {
+        Set<String> names = new LinkedHashSet<>(after);
+        names.removeAll(before);
+        return names;
     }
 
     public record ApplySummary(int changedCells, int changedNets, int changedSinks) {

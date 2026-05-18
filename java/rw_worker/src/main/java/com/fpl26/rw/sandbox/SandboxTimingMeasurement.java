@@ -2,11 +2,14 @@ package com.fpl26.rw.sandbox;
 
 import com.xilinx.rapidwright.design.Design;
 import com.xilinx.rapidwright.design.Net;
+import com.xilinx.rapidwright.design.SitePinInst;
 import com.xilinx.rapidwright.device.PIP;
 import com.xilinx.rapidwright.device.Tile;
+import com.xilinx.rapidwright.rwroute.RWRouteConfig;
 import com.xilinx.rapidwright.timing.TimingEdge;
 import com.xilinx.rapidwright.timing.TimingGraph;
 import com.xilinx.rapidwright.timing.TimingManager;
+import com.xilinx.rapidwright.timing.TimingModel;
 import com.xilinx.rapidwright.timing.TimingVertex;
 
 import org.jgrapht.GraphPath;
@@ -28,21 +31,45 @@ public final class SandboxTimingMeasurement {
             );
         }
         try {
-            TimingManager manager = new TimingManager(design);
+            Set<Net> timingNets = netsByName(design, destinationOrNewNetNames);
+            TimingManager manager = timingNets.isEmpty()
+                ? new TimingManager(design)
+                : new TimingManager(
+                    design,
+                    null,
+                    new RWRouteConfig(new String[] {}),
+                    null,
+                    timingNets,
+                    true
+                );
             manager.calculateArrivalRequiredTimes();
             TimingGraph graph = manager.getTimingGraph();
             GraphPath<TimingVertex, TimingEdge> criticalPath = graph.getMaxDelayPath();
             Double criticalPathDelayPs = criticalPath == null
                 ? null
                 : Double.valueOf(graph.getDelay(criticalPath));
+            String delaySource = timingNets.isEmpty()
+                ? "full_timing_graph_max_path"
+                : "bounded_affected_net_timing_graph_max_path";
+            if (criticalPathDelayPs == null && !timingNets.isEmpty()) {
+                criticalPathDelayPs = boundedWorstBranchDelayPs(design, timingNets);
+                delaySource = criticalPathDelayPs == null
+                    ? "bounded_affected_net_timing_unavailable"
+                    : "bounded_affected_net_timing_model_worst_branch";
+            }
             RouteFootprint criticalFootprint = criticalPathFootprint(criticalPath);
             RouteFootprint destinationFootprint = netFootprint(design, destinationOrNewNetNames);
+            if (criticalFootprint.pipCount() == 0 && !timingNets.isEmpty()) {
+                criticalFootprint = destinationFootprint;
+            }
             return new TimingSnapshot(
                 criticalPathDelayPs,
                 criticalFootprint.pipCount(),
                 criticalFootprint.span(),
                 destinationFootprint.fanout(),
                 destinationFootprint.span(),
+                timingNets.isEmpty() ? "full_design" : "affected_nets",
+                delaySource,
                 "",
                 ""
             );
@@ -73,10 +100,14 @@ public final class SandboxTimingMeasurement {
         Design design,
         Collection<String> netNames
     ) {
-        if (design == null || netNames == null || netNames.isEmpty()) {
-            return RouteFootprint.empty();
-        }
+        return footprint(netsByName(design, netNames));
+    }
+
+    private static Set<Net> netsByName(Design design, Collection<String> netNames) {
         Set<Net> nets = new LinkedHashSet<>();
+        if (design == null || netNames == null || netNames.isEmpty()) {
+            return nets;
+        }
         for (String netName : netNames) {
             if (netName == null || netName.isEmpty()) {
                 continue;
@@ -86,7 +117,39 @@ public final class SandboxTimingMeasurement {
                 nets.add(net);
             }
         }
-        return footprint(nets);
+        return nets;
+    }
+
+    private static Double boundedWorstBranchDelayPs(Design design, Collection<Net> nets) {
+        if (design == null || nets == null || nets.isEmpty()) {
+            return null;
+        }
+        TimingModel model = new TimingModel(design.getDevice());
+        model.build();
+        Double worstDelay = null;
+        for (Net net : nets) {
+            if (net == null || net.getSource() == null || net.getSinkPins() == null) {
+                continue;
+            }
+            SitePinInst source = net.getSource();
+            for (SitePinInst sink : net.getSinkPins()) {
+                if (sink == null) {
+                    continue;
+                }
+                try {
+                    float delay = model.calcDelay(source, sink, net);
+                    if (Float.isFinite(delay)) {
+                        worstDelay = worstDelay == null
+                            ? Double.valueOf(delay)
+                            : Double.valueOf(Math.max(worstDelay.doubleValue(), delay));
+                    }
+                } catch (RuntimeException ignored) {
+                    // Keep the sandbox comparison bounded; unsupported branch arcs
+                    // simply do not contribute to the worst-branch proxy.
+                }
+            }
+        }
+        return worstDelay;
     }
 
     private static RouteFootprint footprint(Collection<Net> nets) {
@@ -125,6 +188,8 @@ public final class SandboxTimingMeasurement {
         int criticalPathSpan,
         int destinationOrNewNetFanout,
         int destinationOrNewNetSpan,
+        String timingScope,
+        String delaySource,
         String exceptionClass,
         String exceptionMessage
     ) {
@@ -139,6 +204,8 @@ public final class SandboxTimingMeasurement {
                 0,
                 0,
                 0,
+                "",
+                "",
                 exceptionClass == null ? "" : exceptionClass,
                 exceptionMessage == null ? "" : exceptionMessage
             );

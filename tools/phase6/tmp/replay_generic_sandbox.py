@@ -1,0 +1,577 @@
+#!/usr/bin/env python3
+"""Replay the generic RapidWright sandbox directly from plan JSON.
+
+This is a debugging harness for the P6 generic sandbox. It avoids the full
+portfolio benchmark loop and never starts Vivado. It compiles a tiny Java
+runner in the same package as the sandbox lowering code, lowers one or more
+clustered-replication plan JSON files into SandboxEditPlan operations, runs
+SandboxRunner on a supplied DCP, and writes the raw sandbox measurements.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import shutil
+import subprocess
+import sys
+import textwrap
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+
+REPO_ROOT = Path(__file__).resolve().parents[3]
+JAVA_SOURCE_ROOT = REPO_ROOT / "java" / "rw_worker" / "src" / "main" / "java"
+TMP_ROOT = REPO_ROOT / "tools" / "phase6" / "tmp"
+RUNNER_CLASS = "com.fpl26.rw.edit.SandboxReplayMain"
+RUNNER_SOURCE = r"""
+package com.fpl26.rw.edit;
+
+import com.fpl26.rw.sandbox.SandboxEditPlan;
+import com.fpl26.rw.sandbox.SandboxEditApplier;
+import com.fpl26.rw.sandbox.SandboxMeasurement;
+import com.fpl26.rw.sandbox.SandboxRequest;
+import com.fpl26.rw.sandbox.SandboxResult;
+import com.fpl26.rw.sandbox.SandboxRunner;
+import com.fpl26.rw.sandbox.SandboxTimingMeasurement;
+import com.fpl26.rw.sandbox.SandboxWorker;
+
+import com.fpl26.rw.edit.ReplicationModels.RwRouteRepairEvidence;
+import com.fpl26.rw.edit.RouteRepair;
+
+import com.xilinx.rapidwright.design.Design;
+
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+public final class SandboxReplayMain {
+    private SandboxReplayMain() {
+    }
+
+    public static void main(String[] args) throws Exception {
+        try {
+            if (args.length < 11 || ((args.length - 9) % 2) != 0) {
+                throw new IllegalArgumentException(
+                    "usage: SandboxReplayMain <dcp> <worker_count> <lower_only> "
+                        + "<skip_route_repair> <skip_timing> <write_dcp_dir_or_empty> "
+                        + "<plan_json> <candidate_id>..."
+                );
+            }
+            Path dcp = Path.of(args[0]);
+            int workerCount = Integer.parseInt(args[1]);
+            boolean lowerOnly = Boolean.parseBoolean(args[2]);
+            boolean skipRouteRepair = Boolean.parseBoolean(args[3]);
+            boolean skipTiming = Boolean.parseBoolean(args[4]);
+            boolean originalOnly = Boolean.parseBoolean(args[5]);
+            boolean skipOriginal = Boolean.parseBoolean(args[6]);
+            boolean inspectNetsOnly = Boolean.parseBoolean(args[7]);
+            String writeDcpDirRaw = args[8];
+            Path writeDcpDir = writeDcpDirRaw.isEmpty() ? null : Path.of(writeDcpDirRaw);
+            List<SandboxEditPlan> editPlans = new ArrayList<>();
+            List<Map<String, Object>> lowered = new ArrayList<>();
+            for (int index = 9; index < args.length; index += 2) {
+                Path planPath = Path.of(args[index]);
+                String candidateId = args[index + 1];
+                String planJson = Files.readString(planPath);
+                SandboxEditPlan editPlan = SandboxPlanLowering.fromPlanJson(planJson, candidateId);
+                editPlans.add(editPlan);
+                Map<String, Object> row = new LinkedHashMap<>();
+                row.put("candidate_id", candidateId);
+                row.put("plan_path", planPath.toString());
+                row.put("cell_clone_count", editPlan.cellClones().size());
+                row.put("cell_placement_count", editPlan.cellPlacements().size());
+                row.put("pin_disconnect_count", editPlan.pinDisconnects().size());
+                row.put("pin_connect_count", editPlan.pinConnects().size());
+                row.put("sink_move_count", editPlan.sinkMoves().size());
+                row.put("net_create_count", editPlan.netCreates().size());
+                row.put("net_unroute_count", editPlan.netUnroutes().size());
+                row.put("net_fanout_cut_count", editPlan.netFanoutCuts().size());
+                row.put("repair_scope", editPlan.repairScope().affectedNetNames());
+                row.put("expected_changed_cells", editPlan.expectedChangedCells());
+                row.put("expected_changed_nets", editPlan.expectedChangedNets());
+                row.put("expected_changed_sinks", editPlan.expectedChangedSinks());
+                lowered.add(row);
+            }
+            Map<String, Object> output = new LinkedHashMap<>();
+            output.put("status", "ok");
+            output.put("original_dcp", dcp.toString());
+            output.put("worker_count", workerCount);
+            output.put("lower_only", lowerOnly);
+            output.put("skip_route_repair", skipRouteRepair);
+            output.put("skip_timing", skipTiming);
+            output.put("original_only", originalOnly);
+            output.put("skip_original", skipOriginal);
+            output.put("inspect_nets_only", inspectNetsOnly);
+            output.put("write_dcp_dir", writeDcpDir == null ? "" : writeDcpDir.toString());
+            output.put("lowered_edit_plans", lowered);
+            if (lowerOnly) {
+                output.put("sandbox_result", Map.of());
+            } else if (inspectNetsOnly) {
+                output.put("net_diagnostics", inspectNets(dcp));
+                output.put("sandbox_result", Map.of());
+            } else if (!originalOnly && !skipOriginal && !skipRouteRepair && !skipTiming && writeDcpDir == null) {
+                SandboxResult result = new SandboxRunner().run(
+                    new SandboxRequest(dcp, editPlans, workerCount)
+                );
+                output.put("sandbox_result", result.toMap());
+            } else {
+                output.put(
+                    "sandbox_result",
+                    runStageReplay(
+                        dcp,
+                        editPlans,
+                        skipRouteRepair,
+                        skipTiming,
+                        writeDcpDir,
+                        originalOnly,
+                        skipOriginal
+                    )
+                );
+            }
+            System.out.println(EditJson.jsonValue(output, false));
+        } catch (Throwable exc) {
+            Map<String, Object> output = new LinkedHashMap<>();
+            output.put("status", "failed");
+            output.put("exception_class", exc.getClass().getName());
+            output.put("exception_message", exc.getMessage() == null ? "" : exc.getMessage());
+            System.out.println(EditJson.jsonValue(output, false));
+            System.exit(2);
+        }
+    }
+
+    private static Map<String, Object> runStageReplay(
+        Path dcp,
+        List<SandboxEditPlan> editPlans,
+        boolean skipRouteRepair,
+        boolean skipTiming,
+        Path writeDcpDir,
+        boolean originalOnly,
+        boolean skipOriginal
+    ) throws Exception {
+        List<Map<String, Object>> measurements = new ArrayList<>();
+        List<String> affectedNetUnion = SandboxWorker.affectedNetUnion(editPlans);
+        if (!skipOriginal) {
+            measurements.add(
+                measureStage(
+                    dcp,
+                    SandboxEditPlan.noop("original_noop"),
+                    true,
+                    true,
+                    skipTiming,
+                    writeDcpDir,
+                    affectedNetUnion
+                )
+            );
+        }
+        if (!originalOnly) {
+            for (SandboxEditPlan plan : editPlans) {
+                measurements.add(
+                    measureStage(
+                        dcp,
+                        plan,
+                        false,
+                        skipRouteRepair,
+                        skipTiming,
+                        writeDcpDir,
+                        plan == null || plan.repairScope() == null
+                            ? List.of()
+                            : plan.repairScope().affectedNetNames()
+                    )
+                );
+            }
+        }
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("status", "stage_replay");
+        result.put("measurements", measurements);
+        return result;
+    }
+
+    private static List<Map<String, Object>> inspectNets(Path dcp) {
+        Design design = Design.readCheckpoint(dcp);
+        List<Map<String, Object>> rows = new ArrayList<>();
+        for (com.xilinx.rapidwright.design.Net net : design.getNets()) {
+            if (net == null) {
+                continue;
+            }
+            Map<String, Object> row = new LinkedHashMap<>();
+            row.put("name", net.getName());
+            row.put("fanout", Math.max(0, net.getFanOut()));
+            row.put("pip_count", net.getPIPs() == null ? 0 : net.getPIPs().size());
+            row.put("source", net.getSource() == null ? "" : String.valueOf(net.getSource()));
+            row.put("type", net.getType() == null ? "" : String.valueOf(net.getType()));
+            rows.add(row);
+        }
+        rows.sort((left, right) -> Integer.compare(
+            ((Number) right.get("fanout")).intValue(),
+            ((Number) left.get("fanout")).intValue()
+        ));
+        return rows.size() > 32 ? rows.subList(0, 32) : rows;
+    }
+
+    private static Map<String, Object> measureStage(
+        Path dcp,
+        SandboxEditPlan plan,
+        boolean originalNoop,
+        boolean skipRouteRepair,
+        boolean skipTiming,
+        Path writeDcpDir,
+        List<String> timingNetNames
+    ) {
+        Map<String, Object> row = new LinkedHashMap<>();
+        String candidateId = plan == null || plan.candidateId().isEmpty()
+            ? "unnamed_sandbox_candidate"
+            : plan.candidateId();
+        row.put("candidate_id", candidateId);
+        row.put("original_noop", originalNoop);
+        long startNs = System.nanoTime();
+        try {
+            long readStart = System.nanoTime();
+            Design design = Design.readCheckpoint(dcp);
+            row.put("read_checkpoint_ms", elapsedMs(readStart));
+            long applyStart = System.nanoTime();
+            SandboxEditApplier.ApplySummary applySummary =
+                originalNoop ? new SandboxEditApplier.ApplySummary(0, 0, 0) : SandboxEditApplier.apply(design, plan);
+            row.put("apply_ms", elapsedMs(applyStart));
+            row.put("changed_cells", applySummary.changedCells());
+            row.put("changed_nets", applySummary.changedNets());
+            row.put("changed_sinks", applySummary.changedSinks());
+            Map<String, Object> routeEvidence = new LinkedHashMap<>();
+            if (originalNoop || skipRouteRepair || plan.repairScope() == null || !plan.repairScope().repairUnroutedPins()) {
+                routeEvidence.put("status", originalNoop ? "not_run" : "skipped");
+                routeEvidence.put("unrouted_pin_count_after", 0);
+            } else {
+                long routeStart = System.nanoTime();
+                RwRouteRepairEvidence evidence = plan.netFanoutCuts().isEmpty()
+                    ? RouteRepair.repairUnroutedPinsOnSelectedNetsWithRwRoute(
+                        design,
+                        plan.repairScope().affectedNetNames()
+                    )
+                    : RouteRepair.repairFanoutUnroutedPinsWithRwRoute(design);
+                row.put("route_repair_ms", elapsedMs(routeStart));
+                routeEvidence.putAll(evidence.toMap());
+                routeEvidence.put("status", evidence.status);
+                routeEvidence.put("unrouted_pin_count_after", evidence.afterPins.size());
+            }
+            row.put("route_repair_evidence", routeEvidence);
+            if (!skipTiming) {
+                long timingStart = System.nanoTime();
+                SandboxTimingMeasurement.TimingSnapshot timing =
+                    SandboxTimingMeasurement.measure(
+                        design,
+                        timingNetNames == null ? List.of() : timingNetNames
+                    );
+                row.put("timing_ms", elapsedMs(timingStart));
+                row.put("sandbox_rw_critical_path_delay_ps", timing.criticalPathDelayPs());
+                row.put("sandbox_rw_timing_scope", timing.timingScope());
+                row.put("sandbox_rw_timing_delay_source", timing.delaySource());
+                row.put("critical_path_pip_count", timing.criticalPathPipCount());
+                row.put("critical_path_span", timing.criticalPathSpan());
+                row.put("destination_or_new_net_fanout", timing.destinationOrNewNetFanout());
+                row.put("destination_or_new_net_span", timing.destinationOrNewNetSpan());
+                row.put("timing_exception_class", timing.exceptionClass());
+                row.put("timing_exception_message", timing.exceptionMessage());
+            }
+            if (writeDcpDir != null) {
+                Files.createDirectories(writeDcpDir);
+                Path out = writeDcpDir.resolve(safeFileName(candidateId) + ".dcp");
+                long writeStart = System.nanoTime();
+                design.writeCheckpoint(out);
+                row.put("write_checkpoint_ms", elapsedMs(writeStart));
+                row.put("written_dcp", out.toString());
+            }
+            row.put("complete", true);
+        } catch (Throwable exc) {
+            row.put("complete", false);
+            row.put("exception_class", exc.getClass().getName());
+            row.put("exception_message", exc.getMessage() == null ? "" : exc.getMessage());
+        }
+        row.put("total_ms", elapsedMs(startNs));
+        return row;
+    }
+
+    private static long elapsedMs(long startNs) {
+        return Math.max(0L, (System.nanoTime() - startNs) / 1_000_000L);
+    }
+
+    private static String safeFileName(String value) {
+        String cleaned = value == null ? "candidate" : value.replaceAll("[^A-Za-z0-9._-]+", "_");
+        if (cleaned.isEmpty()) {
+            return "candidate";
+        }
+        return cleaned.length() > 96 ? cleaned.substring(0, 96) : cleaned;
+    }
+}
+"""
+
+
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--dcp", required=True, type=Path, help="Original/input DCP to load in the sandbox")
+    parser.add_argument(
+        "--plan-json",
+        required=True,
+        action="append",
+        type=Path,
+        help="Clustered replication plan JSON. May be repeated. Wrapper files with replication_plan are accepted.",
+    )
+    parser.add_argument(
+        "--candidate-id",
+        action="append",
+        default=[],
+        help="Candidate id for the matching --plan-json. Defaults to a deterministic id from the plan.",
+    )
+    parser.add_argument("--worker-count", type=int, default=1)
+    parser.add_argument(
+        "--compile",
+        choices=("auto", "always", "never"),
+        default="auto",
+        help="Compile Java worker classes into tools/phase6/tmp/_sandbox_replay_classes.",
+    )
+    parser.add_argument(
+        "--output",
+        type=Path,
+        default=None,
+        help="Output JSON path. Defaults to tools/phase6/tmp/sandbox_replay_<timestamp>.json.",
+    )
+    parser.add_argument("--keep-normalized-plans", action="store_true")
+    parser.add_argument(
+        "--lower-only",
+        action="store_true",
+        help="Only lower plan JSON into SandboxEditPlan counts; do not load or edit a DCP.",
+    )
+    parser.add_argument(
+        "--skip-route-repair",
+        action="store_true",
+        help="Apply sandbox edits but skip RouteRepair; implies staged replay instead of SandboxRunner.",
+    )
+    parser.add_argument(
+        "--skip-timing",
+        action="store_true",
+        help="Skip RapidWright TimingManager measurement; implies staged replay instead of SandboxRunner.",
+    )
+    parser.add_argument(
+        "--write-dcp-dir",
+        type=Path,
+        default=None,
+        help="Write each replayed sandbox design DCP into this directory; implies staged replay.",
+    )
+    parser.add_argument(
+        "--original-only",
+        action="store_true",
+        help="In staged replay, measure only the original/no-op design.",
+    )
+    parser.add_argument(
+        "--skip-original",
+        action="store_true",
+        help="In staged replay, skip original/no-op and measure only edit plans.",
+    )
+    parser.add_argument(
+        "--inspect-nets-only",
+        action="store_true",
+        help="Load the DCP and report top fanout nets without applying edits or timing.",
+    )
+    return parser.parse_args()
+
+
+def discover_rapidwright_jar() -> Path:
+    sys.path.insert(0, str(REPO_ROOT / "src"))
+    from fpl26_agent.config import discover_rapidwright_jar as discover
+
+    return Path(discover())
+
+
+def normalize_plan(plan_path: Path, out_path: Path) -> tuple[Path, str]:
+    raw = json.loads(plan_path.read_text(encoding="utf-8"))
+    plan = raw.get("replication_plan") if isinstance(raw, dict) else None
+    if plan is None:
+        plan = raw
+    if not isinstance(plan, dict):
+        raise ValueError(f"{plan_path} does not contain a plan object")
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_text(json.dumps(plan, indent=2, sort_keys=False), encoding="utf-8")
+    candidate_id = default_candidate_id(plan, plan_path)
+    return out_path, candidate_id
+
+
+def default_candidate_id(plan: dict[str, Any], plan_path: Path) -> str:
+    replication_type = str(plan.get("replication_type") or "clustered_candidate")
+    selected = plan.get("selected_object") if isinstance(plan.get("selected_object"), dict) else {}
+    source_cell = str(selected.get("source_cell") or selected.get("logical_name") or "")
+    source_net = str(selected.get("source_net") or "")
+    placement_targets = plan.get("placement_targets") if isinstance(plan.get("placement_targets"), list) else []
+    placement = ""
+    if placement_targets and isinstance(placement_targets[0], dict):
+        first = placement_targets[0]
+        placement = f"{first.get('site') or first.get('placement_target_site') or ''}/{first.get('bel') or first.get('placement_target_bel') or ''}"
+    basis = "|".join(item for item in (replication_type, source_cell, source_net, placement) if item)
+    return basis or f"{replication_type}|{plan_path.stem}"
+
+
+def compile_java(classes_dir: Path, rapidwright_jar: Path, helper_source: Path) -> dict[str, Any]:
+    classes_dir.mkdir(parents=True, exist_ok=True)
+    source_list = classes_dir.parent / "sandbox_replay_sources.txt"
+    java_sources = sorted(str(path) for path in JAVA_SOURCE_ROOT.rglob("*.java"))
+    java_sources.append(str(helper_source))
+    source_list.write_text(
+        "\n".join([
+            "-cp",
+            str(rapidwright_jar),
+            "-d",
+            str(classes_dir),
+            *java_sources,
+        ]),
+        encoding="utf-8",
+    )
+    completed = subprocess.run(
+        ["javac", f"@{source_list}"],
+        cwd=REPO_ROOT,
+        check=False,
+        text=True,
+        capture_output=True,
+    )
+    result = {
+        "javac_returncode": completed.returncode,
+        "javac_stdout": completed.stdout,
+        "javac_stderr": completed.stderr,
+        "javac_source_list": str(source_list),
+    }
+    if completed.returncode != 0:
+        raise RuntimeError(json.dumps(result, sort_keys=True))
+    return result
+
+
+def parse_runner_stdout(stdout: str, stderr: str, returncode: int) -> dict[str, Any]:
+    stripped = stdout.strip()
+    if stripped:
+        try:
+            return json.loads(stripped)
+        except json.JSONDecodeError:
+            pass
+        for line in reversed(stripped.splitlines()):
+            candidate = line.strip()
+            if not candidate.startswith("{"):
+                continue
+            try:
+                parsed = json.loads(candidate)
+                parsed["java_stdout_prefix"] = stripped[: stripped.rfind(candidate)].rstrip()
+                return parsed
+            except json.JSONDecodeError:
+                continue
+    return {
+        "status": "failed",
+        "exception_class": "non_json_java_stdout",
+        "exception_message": "Java runner did not emit parseable JSON",
+        "java_returncode": returncode,
+        "java_stdout": stdout,
+        "java_stderr": stderr,
+    }
+
+
+def main() -> int:
+    args = parse_args()
+    dcp = args.dcp.resolve()
+    if not dcp.exists():
+        raise FileNotFoundError(dcp)
+    if args.candidate_id and len(args.candidate_id) != len(args.plan_json):
+        raise ValueError("--candidate-id must be supplied once per --plan-json")
+
+    timestamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+    work_dir = TMP_ROOT / f"_sandbox_replay_{timestamp}"
+    normalized_dir = work_dir / "plans"
+    source_dir = work_dir / "src" / "com" / "fpl26" / "rw" / "edit"
+    source_dir.mkdir(parents=True, exist_ok=True)
+    helper_source = source_dir / "SandboxReplayMain.java"
+    helper_source.write_text(textwrap.dedent(RUNNER_SOURCE).strip() + "\n", encoding="utf-8")
+
+    normalized_plans: list[Path] = []
+    candidate_ids: list[str] = []
+    for index, plan_path in enumerate(args.plan_json):
+        normalized, generated_id = normalize_plan(
+            plan_path.resolve(),
+            normalized_dir / f"plan_{index + 1:02d}.json",
+        )
+        normalized_plans.append(normalized)
+        candidate_ids.append(args.candidate_id[index] if args.candidate_id else generated_id)
+
+    rapidwright_jar = discover_rapidwright_jar()
+    classes_dir = TMP_ROOT / "_sandbox_replay_classes"
+    compile_result: dict[str, Any] | None = None
+    if args.compile == "always" or (args.compile == "auto" and not classes_dir.exists()):
+        try:
+            compile_result = compile_java(classes_dir, rapidwright_jar, helper_source)
+        except RuntimeError as exc:
+            parsed = {
+                "status": "failed",
+                "exception_class": "javac_failed",
+                "exception_message": str(exc),
+                "original_dcp": str(dcp),
+                "worker_count": args.worker_count,
+                "normalized_plan_paths": [str(path) for path in normalized_plans],
+                "class_dir": str(classes_dir),
+            }
+            output_path = args.output
+            if output_path is None:
+                output_path = TMP_ROOT / f"sandbox_replay_{timestamp}.json"
+            output_path = output_path.resolve()
+            output_path.parent.mkdir(parents=True, exist_ok=True)
+            output_path.write_text(json.dumps(parsed, indent=2, sort_keys=False), encoding="utf-8")
+            if not args.keep_normalized_plans:
+                shutil.rmtree(work_dir, ignore_errors=True)
+            print(output_path)
+            return 2
+    elif args.compile == "never" and not classes_dir.exists():
+        raise FileNotFoundError(f"classes dir missing; rerun with --compile auto: {classes_dir}")
+
+    java_args = [
+        "java",
+        "-cp",
+        os.pathsep.join([str(classes_dir), str(rapidwright_jar)]),
+        RUNNER_CLASS,
+        str(dcp),
+        str(args.worker_count),
+        str(bool(args.lower_only)).lower(),
+        str(bool(args.skip_route_repair)).lower(),
+        str(bool(args.skip_timing)).lower(),
+        str(bool(args.original_only)).lower(),
+        str(bool(args.skip_original)).lower(),
+        str(bool(args.inspect_nets_only)).lower(),
+        "" if args.write_dcp_dir is None else str(args.write_dcp_dir.resolve()),
+    ]
+    for plan_path, candidate_id in zip(normalized_plans, candidate_ids, strict=True):
+        java_args.extend([str(plan_path), candidate_id])
+
+    completed = subprocess.run(
+        java_args,
+        cwd=REPO_ROOT,
+        check=False,
+        text=True,
+        capture_output=True,
+    )
+    parsed = parse_runner_stdout(completed.stdout, completed.stderr, completed.returncode)
+    parsed["java_returncode"] = completed.returncode
+    parsed["java_stderr"] = completed.stderr
+    parsed["normalized_plan_paths"] = [str(path) for path in normalized_plans]
+    parsed["class_dir"] = str(classes_dir)
+    if compile_result is not None:
+        parsed["compile_result"] = compile_result
+
+    output_path = args.output
+    if output_path is None:
+        output_path = TMP_ROOT / f"sandbox_replay_{timestamp}.json"
+    output_path = output_path.resolve()
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    output_path.write_text(json.dumps(parsed, indent=2, sort_keys=False), encoding="utf-8")
+    if not args.keep_normalized_plans:
+        shutil.rmtree(work_dir, ignore_errors=True)
+    print(output_path)
+    return completed.returncode
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -722,6 +722,14 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("FunctionalProof", candidate_source)
         self.assertIn("safeForRanking", proof_source)
         self.assertIn("DEFAULT_GLOBAL_CONSIDERATION_CAP", consideration_source)
+        self.assertIn(
+            "balanced_tactic_quota_then_global_structural_fill_v1",
+            consideration_source,
+        )
+        self.assertIn("balancedTacticQuotaThenGlobalFill", consideration_source)
+        self.assertIn("final_consideration_selection_policy", consideration_source)
+        self.assertIn("final_consideration_active_tactic_count", consideration_source)
+        self.assertIn('"tactic_structural_leader"', consideration_source)
         self.assertNotIn("per_tactic_consideration_cap", consideration_source)
 
         forbidden_ranker_needles = (
@@ -1097,7 +1105,8 @@ class WorkerFeatureSourceTests(unittest.TestCase):
             "        Collection<ReplicationCandidateEnvelope> envelopes,\n"
             "        Collection<String> suppressedScopes,\n"
             "        SuppressedCandidateRecorder suppressedCandidateRecorder,\n"
-            "        PrunedCandidateRecorder prunedCandidateRecorder",
+            "        PrunedCandidateRecorder prunedCandidateRecorder,\n"
+            "        SandboxSelectionContext sandboxContext",
         )
 
         self.assertIn("public final class ReplicationCandidateEnvelope", envelope_source)
@@ -4699,7 +4708,7 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("clustered_sandbox_param_fields", edit_source)
         self.assertIn("scoring_threshold_param_fields", edit_source)
 
-    def test_generic_sandbox_package_is_tactic_agnostic_and_not_wired_yet(self) -> None:
+    def test_generic_sandbox_package_is_tactic_agnostic_and_wired_as_final_chooser(self) -> None:
         sandbox_root = JAVA_RW_ROOT / "sandbox"
         expected_files = {
             "SandboxEditPlan.java",
@@ -4718,6 +4727,7 @@ class WorkerFeatureSourceTests(unittest.TestCase):
             "SinkMoveOp.java",
             "NetCreateOp.java",
             "NetUnrouteOp.java",
+            "NetFanoutCutOp.java",
             "RouteRepairScopeSpec.java",
         }
         actual_files = {path.name for path in sandbox_root.glob("*.java")}
@@ -4736,6 +4746,7 @@ class WorkerFeatureSourceTests(unittest.TestCase):
             "SinkMoveOp",
             "NetCreateOp",
             "NetUnrouteOp",
+            "NetFanoutCutOp",
             "RouteRepairScopeSpec",
             "SandboxEditPlan",
             "SandboxRequest",
@@ -4752,7 +4763,6 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         ):
             self.assertNotIn(forbidden_import, sandbox_source)
         self.assertNotIn("TimingEstimateService", sandbox_source)
-        self.assertNotIn("TimingModel", sandbox_source)
         self.assertNotIn("getWorstSlack", sandbox_source)
 
         runner_source = java_source("sandbox", "SandboxRunner.java")
@@ -4761,21 +4771,78 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         comparator_source = java_source("sandbox", "SandboxComparator.java")
 
         self.assertIn("request.workerCount() != 1", runner_source)
-        self.assertIn("worker.measureOriginal(request.originalDcp())", runner_source)
+        self.assertIn("SandboxWorker.affectedNetUnion(request.editPlans())", runner_source)
         self.assertIn("SandboxComparator.chooseWinner", runner_source)
         self.assertIn("Design.readCheckpoint(originalDcp)", worker_source)
         self.assertIn("RouteRepair.repairUnroutedPinsOnSelectedNetsWithRwRoute", worker_source)
         self.assertIn("new TimingManager(design)", timing_source)
+        self.assertIn("new TimingManager(", timing_source)
+        self.assertIn("RWRouteConfig", timing_source)
+        self.assertIn("netsByName", timing_source)
         self.assertIn("getMaxDelayPath", timing_source)
         self.assertIn("graph.getDelay(criticalPath)", timing_source)
+        self.assertIn("boundedWorstBranchDelayPs", timing_source)
+        self.assertIn("model.calcDelay(source, sink, net)", timing_source)
+        self.assertIn("bounded_affected_net_timing_model_worst_branch", timing_source)
+        self.assertIn('"sandbox_rw_timing_scope"', sandbox_source)
+        self.assertIn('"sandbox_rw_timing_delay_source"', sandbox_source)
+        self.assertNotIn("TIMING_MANAGER_MAX_NET_FANOUT_GUARD", timing_source)
+        self.assertNotIn("sandbox_rw_timing_high_fanout_guard", timing_source)
+        self.assertIn("affectedNetUnion", worker_source)
+        self.assertIn("worker.measureOriginal(", runner_source)
         self.assertIn("completeAndRouted", comparator_source)
 
-        for production_source in (
-            java_source("edit", "ClusteredReplicationService.java"),
-            java_source("edit", "ReplicationCandidateEnvelope.java"),
+        selector_source = java_source("edit", "ReplicationCandidateEnvelope.java")
+        service_source = java_source("edit", "ClusteredReplicationService.java")
+        lowering_source = java_source("edit", "SandboxPlanLowering.java")
+        replay_script = REPO_ROOT / "tools" / "phase6" / "tmp" / "replay_generic_sandbox.py"
+        replay_source = replay_script.read_text(encoding="utf-8")
+
+        self.assertIn("SandboxSelectionContext", selector_source)
+        self.assertIn("SandboxRunner", selector_source)
+        self.assertIn("SandboxRequest(context.originalDcp()", selector_source)
+        self.assertIn("SandboxPlanLowering.fromPlanJson", selector_source)
+        self.assertIn("clustered_sandbox_infrastructure_failure", selector_source)
+        self.assertIn("clustered_sandbox_original_noop_wins", selector_source)
+        self.assertIn("CLUSTERED_SANDBOX_INFRASTRUCTURE_FAILURE", service_source)
+        self.assertIn("CLUSTERED_SANDBOX_ORIGINAL_NOOP_WINS", service_source)
+        self.assertIn("sandbox_rejection_evidence", service_source)
+        self.assertIn("recordSandboxRejectionEvidence", service_source)
+        self.assertLess(
+            service_source.index("CLUSTERED_SANDBOX_ORIGINAL_NOOP_WINS"),
+            service_source.index('"pre_apply_unknown_control_risk"'),
+        )
+        self.assertIn("attachSandboxSelectionDiagnostics", selector_source)
+        self.assertIn('"sandbox_results"', selector_source)
+        self.assertIn('"sandbox_rw_critical_path_delay_ps"', selector_source)
+        self.assertIn("SandboxSelectionContext.enabled", service_source)
+        self.assertIn("actionParams.clusteredSandboxEnabled", service_source)
+        self.assertIn("sourceIdentity.path", service_source)
+        self.assertIn("generic clustered sandbox", service_source)
+
+        self.assertIn("final class SandboxPlanLowering", lowering_source)
+        self.assertIn("SandboxEditPlan", lowering_source)
+        self.assertIn("CellCloneOp", lowering_source)
+        self.assertIn("SinkMoveOp", lowering_source)
+        self.assertIn("NetUnrouteOp", lowering_source)
+        self.assertTrue(replay_script.exists())
+        self.assertIn("SandboxReplayMain", replay_source)
+        self.assertIn("SandboxPlanLowering.fromPlanJson", replay_source)
+        self.assertIn("SandboxRunner", replay_source)
+        self.assertIn("never starts Vivado", replay_source)
+        self.assertIn("--original-only", replay_source)
+        self.assertIn("--skip-original", replay_source)
+        self.assertIn("--skip-route-repair", replay_source)
+        self.assertIn("--skip-timing", replay_source)
+        self.assertIn("--write-dcp-dir", replay_source)
+        self.assertNotIn("vivado", replay_source.lower().replace("never starts vivado", ""))
+        for forbidden_import in (
+            "com.fpl26.rw.edit.ff",
+            "com.fpl26.rw.edit.lut",
+            "com.fpl26.rw.edit.shortcone",
+            "com.fpl26.rw.edit.equivalent",
         ):
-            self.assertNotIn("com.fpl26.rw.sandbox", production_source)
-            self.assertNotIn("SandboxRunner", production_source)
+            self.assertNotIn(forbidden_import, lowering_source)
 
     def test_java_candidate_score_components_include_admission_tier_fields(self) -> None:
         model_source = java_source("edit", "ReplicationModels.java")

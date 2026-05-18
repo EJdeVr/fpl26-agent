@@ -5,22 +5,46 @@ import com.fpl26.rw.edit.RouteRepair;
 import com.xilinx.rapidwright.design.Design;
 
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 public final class SandboxWorker {
     public SandboxMeasurement measureOriginal(Path originalDcp) {
-        return measure(originalDcp, SandboxEditPlan.noop("original_noop"), true);
+        return measureOriginal(originalDcp, List.of());
+    }
+
+    public SandboxMeasurement measureOriginal(
+        Path originalDcp,
+        Collection<String> affectedNetNames
+    ) {
+        return measure(
+            originalDcp,
+            SandboxEditPlan.noop("original_noop"),
+            true,
+            affectedNetNames
+        );
     }
 
     public SandboxMeasurement runEdit(Path originalDcp, SandboxEditPlan plan) {
-        return measure(originalDcp, plan, false);
+        return measure(
+            originalDcp,
+            plan,
+            false,
+            plan == null || plan.repairScope() == null
+                ? List.of()
+                : plan.repairScope().affectedNetNames()
+        );
     }
 
     private SandboxMeasurement measure(
         Path originalDcp,
         SandboxEditPlan plan,
-        boolean originalNoop
+        boolean originalNoop,
+        Collection<String> timingNetNames
     ) {
         String candidateId = plan == null || plan.candidateId().isEmpty()
             ? "unnamed_sandbox_candidate"
@@ -32,13 +56,11 @@ public final class SandboxWorker {
                 : SandboxEditApplier.apply(sandboxDesign, plan);
             RouteRepairResult routeRepair = originalNoop
                 ? RouteRepairResult.notRun()
-                : repairSelectedNetsIfRequested(sandboxDesign, plan.repairScope());
+                : repairIfRequested(sandboxDesign, plan);
             SandboxTimingMeasurement.TimingSnapshot timing =
                 SandboxTimingMeasurement.measure(
                     sandboxDesign,
-                    plan == null || plan.repairScope() == null
-                        ? List.of()
-                        : plan.repairScope().affectedNetNames()
+                    timingNetNames == null ? List.of() : timingNetNames
                 );
             String exceptionClass = timing.exceptionClass();
             String exceptionMessage = timing.exceptionMessage();
@@ -52,6 +74,8 @@ public final class SandboxWorker {
                 0,
                 routeRepair.unroutedPinCountAfter(),
                 timing.criticalPathDelayPs(),
+                timing.timingScope(),
+                timing.delaySource(),
                 timing.criticalPathPipCount(),
                 timing.criticalPathSpan(),
                 timing.destinationOrNewNetFanout(),
@@ -73,15 +97,47 @@ public final class SandboxWorker {
         }
     }
 
-    private static RouteRepairResult repairSelectedNetsIfRequested(
+    public static List<String> affectedNetUnion(Collection<SandboxEditPlan> plans) {
+        Set<String> names = new LinkedHashSet<>();
+        if (plans != null) {
+            for (SandboxEditPlan plan : plans) {
+                if (plan == null || plan.repairScope() == null) {
+                    continue;
+                }
+                for (String name : plan.repairScope().affectedNetNames()) {
+                    if (name != null && !name.isEmpty()) {
+                        names.add(name);
+                    }
+                }
+            }
+        }
+        return new ArrayList<>(names);
+    }
+
+    private static RouteRepairResult repairIfRequested(
         Design sandboxDesign,
-        RouteRepairScopeSpec repairScope
+        SandboxEditPlan plan
     ) {
+        RouteRepairScopeSpec repairScope = plan == null ? null : plan.repairScope();
         if (
             repairScope == null
                 || !repairScope.repairUnroutedPins()
-                || repairScope.affectedNetNames().isEmpty()
         ) {
+            return RouteRepairResult.notRun();
+        }
+        if (plan != null && !plan.netFanoutCuts().isEmpty()) {
+            RwRouteRepairEvidence evidence = RouteRepair.repairFanoutUnroutedPinsWithRwRoute(
+                sandboxDesign
+            );
+            String routeStatus = routeStatus(evidence);
+            return new RouteRepairResult(
+                routeStatus,
+                routeRepairSucceeded(evidence, routeStatus),
+                evidence.afterPins.size(),
+                evidence.toMap()
+            );
+        }
+        if (repairScope.affectedNetNames().isEmpty()) {
             return RouteRepairResult.notRun();
         }
         RwRouteRepairEvidence evidence =
