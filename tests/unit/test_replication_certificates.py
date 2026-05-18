@@ -1382,6 +1382,39 @@ class ReplicationCertificateValidationTests(unittest.TestCase):
         self.assertIn("physical-to-logical", result.detail)
         self.assertIn("identity-only", result.detail)
 
+    def test_short_cone_certificate_allows_replica_pin_mapping_superset(self) -> None:
+        certificate = replication_certificate(
+            self.before,
+            self.after,
+            replication_type="short_cone_replication_v1",
+        )
+        rows = certificate["variant_proof"]["short_cone_clone"][
+            "cell_property_preservation"
+        ]
+        rows[0]["properties"]["replica_logical_pin_mapping"]["A6"] = "I1"
+        refresh_digest(certificate)
+
+        result = self._validate(certificate)
+
+        self.assertTrue(result.ok, result.detail)
+
+    def test_short_cone_certificate_rejects_replica_pin_mapping_missing_source_pin(self) -> None:
+        certificate = replication_certificate(
+            self.before,
+            self.after,
+            replication_type="short_cone_replication_v1",
+        )
+        rows = certificate["variant_proof"]["short_cone_clone"][
+            "cell_property_preservation"
+        ]
+        rows[0]["properties"]["replica_logical_pin_mapping"].pop("O6")
+        refresh_digest(certificate)
+
+        result = self._validate(certificate)
+
+        self.assertFalse(result.ok)
+        self.assertIn("cell_property_preservation", result.detail)
+
     def test_short_cone_certificate_rejects_bad_topology_semantics(self) -> None:
         cases = []
 

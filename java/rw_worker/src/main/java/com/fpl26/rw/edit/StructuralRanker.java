@@ -252,7 +252,28 @@ public final class StructuralRanker {
     }
 
     private static int compareGlobal(ClusteredCandidate left, ClusteredCandidate right) {
-        int comparison = compareCommonRelief(left, right);
+        int comparison = compareDesc(
+            left.impact().impactClass().rankPriority(),
+            right.impact().impactClass().rankPriority()
+        );
+        if (comparison != 0) {
+            return comparison;
+        }
+        comparison = compareDesc(
+            left.impact().movedCriticalSinkCount(),
+            right.impact().movedCriticalSinkCount()
+        );
+        if (comparison != 0) {
+            return comparison;
+        }
+        comparison = compareCriticalPathRank(left, right);
+        if (comparison != 0) {
+            return comparison;
+        }
+        comparison = compareDesc(
+            left.impact().sourceFanoutDrop(),
+            right.impact().sourceFanoutDrop()
+        );
         if (comparison != 0) {
             return comparison;
         }
@@ -277,6 +298,17 @@ public final class StructuralRanker {
             if (comparison != 0) {
                 return comparison;
             }
+        }
+        comparison = compareAsc(
+            left.editSize().totalChangedObjects(),
+            right.editSize().totalChangedObjects()
+        );
+        if (comparison != 0) {
+            return comparison;
+        }
+        comparison = compareDesc(left.impact().sourceSpanDrop(), right.impact().sourceSpanDrop());
+        if (comparison != 0) {
+            return comparison;
         }
         comparison = compareAsc(
             left.tactic().conservativeTieBreakerOrder(),

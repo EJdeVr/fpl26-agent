@@ -43,6 +43,31 @@ public final class ReplicationCandidateEnvelope {
         "structural_tactic_local_rank";
     private static final String CROSS_TACTIC_RANK_SCORE_UNITS =
         "normalized_timing_benefit_dimensionless";
+    private static final List<String> STRUCTURAL_ROOT_DIAGNOSTIC_KEYS = List.of(
+        "structural_rank_policy",
+        "structural_rank",
+        "tactic_local_structural_rank",
+        "structural_ranked_candidate_count",
+        "structural_ranked_candidates",
+        "structural_ranked_candidate_summary_limit",
+        "structural_leader_candidate_id",
+        "final_consideration_set",
+        "final_consideration_reasons",
+        "final_consideration_reason",
+        "final_consideration_included",
+        "final_consideration_candidate_count",
+        "final_consideration_global_cap",
+        "final_consideration_pruned_count",
+        "final_consideration_close_relief_ratio",
+        "final_consideration_equivalent_driver_safer_destination_relief_ratio",
+        "structural_summary_counters",
+        "timing_model_used_for_rank",
+        "proof_completeness_used_for_rank",
+        "sandbox_confidence_used_for_rank",
+        "cross_tactic_candidate_ranker",
+        "cross_tactic_final_rank",
+        "cross_tactic_ranked_candidate_count"
+    );
     private static final List<String> CROSS_TACTIC_RANK_TIE_BREAKERS = List.of(
         "timing_confidence_bucket",
         "critical_sink_moved",
@@ -1265,43 +1290,34 @@ public final class ReplicationCandidateEnvelope {
         SuppressedCandidateRecorder suppressedCandidateRecorder,
         PrunedCandidateRecorder prunedCandidateRecorder
     ) {
-        TimingAllocationSummary timingAllocation = allocateGlobalTimingEstimates(envelopes);
-        markInsufficientRankCandidates(envelopes);
-        List<ReplicationCandidateEnvelope> ranked = ranked(envelopes);
-        Map<String, Object> crossTacticCounters = crossTacticSummaryCounters(
+        List<EnvelopeStructuralCandidate> structuralCandidates =
+            structuralCandidatesForSelection(envelopes);
+        List<ClusteredCandidate> rankedCandidates = StructuralRanker.rankGlobally(
+            clusteredCandidates(structuralCandidates)
+        );
+        FinalConsiderationSetBuilder.Result considerationSet =
+            FinalConsiderationSetBuilder.defaultBuilder().build(rankedCandidates);
+        Map<String, ReplicationCandidateEnvelope> envelopesByCandidateId =
+            envelopesByCandidateId(structuralCandidates);
+        Map<String, Object> selectionCounters = structuralSelectionCounters(
             envelopes,
-            ranked,
-            timingAllocation
-        );
-        crossTacticCounters.put(
-            "equivalent_driver_sandbox_pruned_all_equivalent_driver_candidates",
-            false
-        );
-        crossTacticCounters.put(
-            "equivalent_driver_sandbox_pruned_equivalent_driver_count",
-            0
-        );
-        crossTacticCounters.put(
-            "equivalent_driver_current_wiring_timing_baseline_pruned_count",
-            0
-        );
-        crossTacticCounters.put(
-            "equivalent_driver_current_wiring_timing_baseline_confidence_incomplete_count",
-            0
+            rankedCandidates,
+            considerationSet
         );
         int rank = 0;
-        for (ReplicationCandidateEnvelope envelope : ranked) {
+        for (ClusteredCandidate candidate : rankedCandidates) {
             rank++;
-            envelope.attachCrossTacticSelectionDiagnostics(
-                rankedCandidateSummary(
-                    ranked,
-                    CROSS_TACTIC_RANKED_SUMMARY_LIMIT,
-                    rank
-                ),
-                crossTacticCounters,
+            ReplicationCandidateEnvelope envelope = envelopesByCandidateId.get(candidate.candidateId());
+            if (envelope == null) {
+                continue;
+            }
+            envelope.attachStructuralSelectionDiagnostics(
+                rankedStructuralCandidateSummary(rankedCandidates, rank),
+                considerationSet,
+                selectionCounters,
                 rank
             );
-            String planJson = envelope.buildPlanJson(rank, ranked.size());
+            String planJson = candidate.buildPlanJson(rank, rankedCandidates.size());
             String scopeDigest = optionalStringField(planJson, "scope_digest");
             if (suppressedScopes != null && suppressedScopes.contains(scopeDigest)) {
                 if (suppressedCandidateRecorder != null) {
@@ -1309,9 +1325,166 @@ public final class ReplicationCandidateEnvelope {
                 }
                 continue;
             }
-            return planJson;
+            return envelope.withStructuralRootDiagnostics(planJson);
         }
         return "";
+    }
+
+    private static List<EnvelopeStructuralCandidate> structuralCandidatesForSelection(
+        Collection<ReplicationCandidateEnvelope> envelopes
+    ) {
+        List<EnvelopeStructuralCandidate> candidates = new ArrayList<>();
+        if (envelopes == null) {
+            return candidates;
+        }
+        for (ReplicationCandidateEnvelope envelope : envelopes) {
+            if (envelope == null) {
+                continue;
+            }
+            ClusteredCandidate candidate = envelope.toStructuralClusteredCandidate();
+            if (candidate.rankable()) {
+                candidates.add(new EnvelopeStructuralCandidate(envelope, candidate));
+            }
+        }
+        return candidates;
+    }
+
+    private static List<ClusteredCandidate> clusteredCandidates(
+        List<EnvelopeStructuralCandidate> structuralCandidates
+    ) {
+        List<ClusteredCandidate> candidates = new ArrayList<>();
+        if (structuralCandidates == null) {
+            return candidates;
+        }
+        for (EnvelopeStructuralCandidate item : structuralCandidates) {
+            if (item != null && item.candidate != null) {
+                candidates.add(item.candidate);
+            }
+        }
+        return candidates;
+    }
+
+    private static Map<String, ReplicationCandidateEnvelope> envelopesByCandidateId(
+        List<EnvelopeStructuralCandidate> structuralCandidates
+    ) {
+        Map<String, ReplicationCandidateEnvelope> byId = new LinkedHashMap<>();
+        if (structuralCandidates == null) {
+            return byId;
+        }
+        for (EnvelopeStructuralCandidate item : structuralCandidates) {
+            if (item == null || item.candidate == null || item.envelope == null) {
+                continue;
+            }
+            byId.putIfAbsent(item.candidate.candidateId(), item.envelope);
+        }
+        return byId;
+    }
+
+    private static Map<String, Object> structuralSelectionCounters(
+        Collection<ReplicationCandidateEnvelope> envelopes,
+        List<ClusteredCandidate> rankedCandidates,
+        FinalConsiderationSetBuilder.Result considerationSet
+    ) {
+        Map<String, Object> counters = new LinkedHashMap<>();
+        Map<String, Integer> generatedByTactic = new LinkedHashMap<>();
+        Map<String, Integer> hardRejectByTactic = new LinkedHashMap<>();
+        Map<String, Integer> selectableByTactic = new LinkedHashMap<>();
+        int totalGenerated = 0;
+        int totalHardReject = 0;
+        if (envelopes != null) {
+            for (ReplicationCandidateEnvelope envelope : envelopes) {
+                if (envelope == null) {
+                    continue;
+                }
+                totalGenerated++;
+                increment(generatedByTactic, envelope.replicationType);
+                if (ReplicationModels.PlannerAdmissionTier.HARD_REJECT.name().equals(envelope.admissionTier)) {
+                    totalHardReject++;
+                    increment(hardRejectByTactic, envelope.replicationType);
+                }
+            }
+        }
+        if (rankedCandidates != null) {
+            for (ClusteredCandidate candidate : rankedCandidates) {
+                if (candidate != null) {
+                    increment(selectableByTactic, candidate.tactic().replicationType());
+                }
+            }
+        }
+        counters.put("summary_schema", "structural_candidate_counters_v1");
+        counters.put("generated_per_tactic", generatedByTactic);
+        counters.put("hard_rejects_per_tactic", hardRejectByTactic);
+        counters.put("selectable_per_tactic", selectableByTactic);
+        counters.put("total_generated_candidates", totalGenerated);
+        counters.put("total_hard_reject_candidates", totalHardReject);
+        counters.put(
+            "total_selectable_candidates",
+            rankedCandidates == null ? 0 : rankedCandidates.size()
+        );
+        counters.put("ranker_policy", StructuralRanker.POLICY);
+        counters.put("ranker_score_units", "structural_tuple_no_scalar_score");
+        counters.put(
+            "ranker_primary_signal",
+            "structural_impact_source_relief_added_burden_edit_size"
+        );
+        counters.put(
+            "vivado_attempt_policy",
+            "first_non_suppressed_structural_candidate_only"
+        );
+        counters.put(
+            "planned_vivado_attempts_from_ranker",
+            rankedCandidates == null || rankedCandidates.isEmpty() ? 0 : 1
+        );
+        counters.put(
+            "final_consideration_global_cap",
+            considerationSet == null ? 0 : considerationSet.globalConsiderationCap()
+        );
+        counters.put(
+            "final_consideration_pruned_count",
+            considerationSet == null ? 0 : considerationSet.prunedCount()
+        );
+        counters.put("timing_model_used_for_rank", false);
+        counters.put("proof_completeness_used_for_rank", false);
+        counters.put("sandbox_confidence_used_for_rank", false);
+        return counters;
+    }
+
+    private static List<Map<String, Object>> rankedStructuralCandidateSummary(
+        List<ClusteredCandidate> ranked,
+        int finalSelectedRank
+    ) {
+        List<Map<String, Object>> summary = new ArrayList<>();
+        if (ranked == null || ranked.isEmpty()) {
+            return summary;
+        }
+        int limit = Math.min(CROSS_TACTIC_RANKED_SUMMARY_LIMIT, ranked.size());
+        for (int index = 0; index < limit; index++) {
+            summary.add(structuralCandidateSummaryItem(ranked.get(index), index + 1, finalSelectedRank));
+        }
+        if (finalSelectedRank > limit && finalSelectedRank <= ranked.size()) {
+            Map<String, Object> selected = structuralCandidateSummaryItem(
+                ranked.get(finalSelectedRank - 1),
+                finalSelectedRank,
+                finalSelectedRank
+            );
+            selected.put("outside_top_summary", true);
+            summary.add(selected);
+        }
+        return summary;
+    }
+
+    private static Map<String, Object> structuralCandidateSummaryItem(
+        ClusteredCandidate candidate,
+        int rank,
+        int finalSelectedRank
+    ) {
+        Map<String, Object> item = FinalConsiderationSetBuilder.Result.compactCandidateSummary(
+            candidate
+        );
+        item.put("rank", rank);
+        item.put("selected", rank == finalSelectedRank);
+        item.put("candidate_summary_schema", "bounded_structural_ranked_candidate_summary_v1");
+        return item;
     }
 
     private static EquivalentDriverSandboxPruneResult applyEquivalentDriverSandboxPrune(
@@ -2000,6 +2173,244 @@ public final class ReplicationCandidateEnvelope {
         );
     }
 
+    private void attachStructuralSelectionDiagnostics(
+        List<Map<String, Object>> rankedSummary,
+        FinalConsiderationSetBuilder.Result considerationSet,
+        Map<String, Object> counters,
+        int finalSelectedRank
+    ) {
+        removeLegacyCrossTacticRankFields(tacticScoreComponents);
+        tacticScoreComponents.put("structural_rank_policy", StructuralRanker.POLICY);
+        tacticScoreComponents.put("structural_rank", Math.max(1, finalSelectedRank));
+        tacticScoreComponents.put("tactic_local_structural_rank", Math.max(1, finalSelectedRank));
+        tacticScoreComponents.put(
+            "structural_ranked_candidate_count",
+            considerationSet == null ? 0 : considerationSet.rankedCandidateCount()
+        );
+        tacticScoreComponents.put(
+            "structural_ranked_candidates",
+            rankedSummary == null ? List.of() : rankedSummary
+        );
+        tacticScoreComponents.put(
+            "structural_ranked_candidate_summary_limit",
+            CROSS_TACTIC_RANKED_SUMMARY_LIMIT
+        );
+        if (considerationSet != null) {
+            Map<String, Object> considerationEvidence = considerationSet.toMap();
+            tacticScoreComponents.putAll(considerationEvidence);
+            String candidateId = structuralCandidateId();
+            String reason = considerationSet.reasonsByCandidateId().getOrDefault(candidateId, "");
+            tacticScoreComponents.put("final_consideration_reason", reason);
+            tacticScoreComponents.put(
+                "structural_leader_candidate_id",
+                considerationEvidence.getOrDefault("structural_leader_candidate_id", "")
+            );
+            tacticScoreComponents.put(
+                "final_consideration_included",
+                considerationSet.reasonsByCandidateId().containsKey(candidateId)
+            );
+        } else {
+            tacticScoreComponents.put("final_consideration_set", List.of());
+            tacticScoreComponents.put("final_consideration_reason", "");
+            tacticScoreComponents.put("final_consideration_global_cap", 0);
+            tacticScoreComponents.put("final_consideration_pruned_count", 0);
+            tacticScoreComponents.put("final_consideration_included", false);
+        }
+        tacticScoreComponents.put(
+            "structural_summary_counters",
+            counters == null ? Map.of() : counters
+        );
+        tacticScoreComponents.put("timing_model_used_for_rank", false);
+        tacticScoreComponents.put("proof_completeness_used_for_rank", false);
+        tacticScoreComponents.put("sandbox_confidence_used_for_rank", false);
+        tacticScoreComponents.put(
+            "cross_tactic_candidate_ranker",
+            "structural_ranker_final_consideration_v1"
+        );
+        tacticScoreComponents.put("cross_tactic_final_rank", finalSelectedRank);
+        tacticScoreComponents.put(
+            "cross_tactic_ranked_candidate_count",
+            considerationSet == null ? 0 : considerationSet.rankedCandidateCount()
+        );
+    }
+
+    private String withStructuralRootDiagnostics(String planJson) {
+        if (planJson == null || planJson.isEmpty()) {
+            return planJson == null ? "" : planJson;
+        }
+        try {
+            Object parsed = EditJson.SimpleJsonParser.parse(planJson);
+            if (!(parsed instanceof Map<?, ?> parsedMap)) {
+                return planJson;
+            }
+            Map<String, Object> root = new LinkedHashMap<>();
+            for (Map.Entry<?, ?> entry : parsedMap.entrySet()) {
+                root.put(String.valueOf(entry.getKey()), entry.getValue());
+            }
+            removeLegacyCrossTacticRankFields(root);
+            for (String key : STRUCTURAL_ROOT_DIAGNOSTIC_KEYS) {
+                if (tacticScoreComponents.containsKey(key)) {
+                    root.put(key, tacticScoreComponents.get(key));
+                }
+            }
+            root.put(
+                "plan_digest",
+                ReplicationCertificateBuilder.replicationPlanDigest(
+                    EditJson.jsonValue(root, false)
+                )
+            );
+            return EditJson.jsonValue(root, false);
+        } catch (RuntimeException exc) {
+            return planJson;
+        }
+    }
+
+    private ClusteredCandidate toStructuralClusteredCandidate() {
+        ReplicationTactic tactic;
+        try {
+            tactic = ReplicationTactic.fromReplicationType(replicationType);
+        } catch (IllegalArgumentException exc) {
+            return new ClusteredCandidate(
+                structuralCandidateId(),
+                ReplicationTactic.FF_DRIVER_FANOUT_REPLICATION,
+                FunctionalProof.unsafe("unknown_replication_tactic_for_structural_rank"),
+                StructuralImpact.builder(StructuralImpactClass.SOURCE_RELIEF_ONLY).build(),
+                EditSize.none(),
+                CandidatePlanFactory.EMPTY,
+                tieBreaker,
+                Map.of("replication_type", replicationType)
+            );
+        }
+        boolean structuralEvidencePresent = StructuralRanker.POLICY.equals(
+            stringComponent(tacticScoreComponents, "structural_rank_policy")
+        );
+        FunctionalProof proof = structuralEvidencePresent && isSelectable()
+            ? FunctionalProof.safe()
+            : FunctionalProof.unsafe(
+                structuralEvidencePresent
+                    ? "candidate_not_selectable"
+                    : "missing_structural_rank_evidence"
+            );
+        StructuralImpact impact = StructuralImpact
+            .builder(structuralImpactClassFromComponents())
+            .criticalPathRank(intComponent(tacticScoreComponents, "critical_path_rank", 0))
+            .movedCriticalSinkCount(
+                intComponent(
+                    tacticScoreComponents,
+                    "moved_critical_sink_count",
+                    criticalSinkMoved ? 1 : 0
+                )
+            )
+            .sourceFanoutDrop(intComponent(tacticScoreComponents, "source_fanout_drop", 0))
+            .sourceSpanDrop(intComponent(tacticScoreComponents, "source_span_drop", 0))
+            .destinationFanout(
+                intComponent(tacticScoreComponents, "destination_fanout_before", 0),
+                intComponent(tacticScoreComponents, "destination_fanout_after", 0)
+            )
+            .destinationFanoutGrowth(
+                intComponent(
+                    tacticScoreComponents,
+                    "destination_fanout_growth",
+                    Math.max(
+                        0,
+                        intComponent(tacticScoreComponents, "destination_fanout_after", 0)
+                            - intComponent(tacticScoreComponents, "destination_fanout_before", 0)
+                    )
+                )
+            )
+            .destinationSpan(
+                intComponent(tacticScoreComponents, "destination_span_before", 0),
+                intComponent(tacticScoreComponents, "destination_span_after", 0)
+            )
+            .destinationSpanGrowth(
+                intComponent(
+                    tacticScoreComponents,
+                    "destination_span_growth",
+                    Math.max(
+                        0,
+                        intComponent(tacticScoreComponents, "destination_span_after", 0)
+                            - intComponent(tacticScoreComponents, "destination_span_before", 0)
+                    )
+                )
+            )
+            .destinationCriticalTouchCount(
+                intComponent(tacticScoreComponents, "destination_critical_touch_count", 0)
+            )
+            .movedOutsideDestinationFootprintCount(
+                intComponent(
+                    tacticScoreComponents,
+                    "moved_outside_destination_footprint_count",
+                    0
+                )
+            )
+            .placementQualityClass(
+                intComponent(tacticScoreComponents, "placement_quality_class", 0)
+            )
+            .boundaryRepairClass(
+                intComponent(tacticScoreComponents, "boundary_repair_class", 0)
+            )
+            .build();
+        return new ClusteredCandidate(
+            structuralCandidateId(),
+            tactic,
+            proof,
+            impact,
+            structuralEditSize(),
+            (finalRank, rankedCandidateCount) -> buildPlanJson(finalRank, rankedCandidateCount),
+            tieBreaker,
+            structuralBridgeEvidence()
+        );
+    }
+
+    private StructuralImpactClass structuralImpactClassFromComponents() {
+        String value = stringComponent(tacticScoreComponents, "structural_impact_class");
+        for (StructuralImpactClass impactClass : StructuralImpactClass.values()) {
+            if (impactClass.evidenceValue().equals(value) || impactClass.name().equals(value)) {
+                return impactClass;
+            }
+        }
+        return StructuralRanker.impactClass(
+            criticalSinkMoved,
+            stringComponent(tacticScoreComponents, "path_impact_proof_kind")
+        );
+    }
+
+    @SuppressWarnings("unchecked")
+    private EditSize structuralEditSize() {
+        Object value = tacticScoreComponents.get("edit_size");
+        if (value instanceof Map<?, ?> values) {
+            return EditSize.of(
+                mapInt(values, "changed_cell_count", changedCellCount),
+                mapInt(values, "changed_net_count", changedNetCount),
+                mapInt(values, "changed_sink_count", movedSinkCount),
+                mapInt(values, "changed_pin_count", movedSinkCount)
+            );
+        }
+        return EditSize.of(changedCellCount, changedNetCount, movedSinkCount, movedSinkCount);
+    }
+
+    private Map<String, Object> structuralBridgeEvidence() {
+        Map<String, Object> evidence = new LinkedHashMap<>();
+        evidence.put("replication_type", replicationType);
+        evidence.put("source_cell", sourceCellName);
+        evidence.put("source_net", sourceNetName);
+        evidence.put("driver_pin", driverPin);
+        evidence.put("planner_admission_tier", admissionTier);
+        return evidence;
+    }
+
+    private String structuralCandidateId() {
+        return replicationType
+            + "|"
+            + sourceCellName
+            + "|"
+            + sourceNetName
+            + "|"
+            + driverPin
+            + "|"
+            + tieBreaker;
+    }
+
     private static List<Map<String, Object>> rankedCandidateSummary(
         List<ReplicationCandidateEnvelope> ranked,
         int maxItems,
@@ -2423,6 +2834,14 @@ public final class ReplicationCandidateEnvelope {
             "rw_timing_pruned",
             timingPruned
         );
+        if (structuralRankMode(tacticScoreComponents)) {
+            this.crossTacticEffectiveRankScore = 0.0;
+            removeLegacyCrossTacticRankFields(tacticScoreComponents);
+            tacticScoreComponents.put("timing_model_used_for_rank", false);
+            tacticScoreComponents.put("proof_completeness_used_for_rank", false);
+            tacticScoreComponents.put("sandbox_confidence_used_for_rank", false);
+            return;
+        }
         RankEvidence rankEvidence = computeRankEvidence(
             plannerScore,
             this.admissionTier,
@@ -2434,6 +2853,54 @@ public final class ReplicationCandidateEnvelope {
         );
         this.crossTacticEffectiveRankScore = rankEvidence.effectiveRankScore;
         putCrossTacticRankEvidence(tacticScoreComponents, rankEvidence);
+    }
+
+    private static void removeLegacyCrossTacticRankFields(Map<String, Object> components) {
+        if (components == null || components.isEmpty()) {
+            return;
+        }
+        for (String key : List.of(
+            "cross_tactic_effective_rank_score",
+            "cross_tactic_ranker_policy",
+            "cross_tactic_rank_score_units",
+            "cross_tactic_rank_primary_signal",
+            "cross_tactic_rank_score_source",
+            "cross_tactic_rank_confidence_bucket",
+            "cross_tactic_rank_confidence_label",
+            "cross_tactic_incomplete_timing_fallback_used",
+            "cross_tactic_rank_penalties",
+            "cross_tactic_rank_active_config",
+            "cross_tactic_rank_active_defaults",
+            "cross_tactic_rank_tie_breakers",
+            "cross_tactic_pre_timing_rank",
+            "cross_tactic_timing_estimate_allocation_policy",
+            "cross_tactic_timing_estimate_allocation_stage",
+            "cross_tactic_timing_estimate_request_index",
+            "cross_tactic_timing_estimate_source_scope_key",
+            "cross_tactic_timing_estimate_requested_per_tactic",
+            "cross_tactic_timing_estimate_max_candidates",
+            "cross_tactic_timing_estimate_per_tactic_quota",
+            "cross_tactic_timing_estimate_skipped_duplicate_source_scope_count",
+            "cross_tactic_rank_score_below_selection_floor",
+            "cross_tactic_insufficient_rank_pruned",
+            "cross_tactic_insufficient_rank_score",
+            "cross_tactic_rank_score_margin",
+            "cross_tactic_min_selectable_rank_score",
+            "cross_tactic_min_selectable_rank_score_policy",
+            "cross_tactic_rank_score_floor_message"
+        )) {
+            components.remove(key);
+        }
+        for (String key : List.of(
+            "cross_tactic_changed_cell_rank_penalty",
+            "cross_tactic_changed_net_rank_penalty",
+            "cross_tactic_model_eligible_rank_penalty",
+            "cross_tactic_incomplete_timing_fallback_penalty",
+            "cross_tactic_critical_path_fallback_penalty",
+            "cross_tactic_critical_path_fallback_penalty_model"
+        )) {
+            components.remove(key);
+        }
     }
 
     private static TimingAllocationSummary allocateGlobalTimingEstimates(
@@ -3326,6 +3793,27 @@ public final class ReplicationCandidateEnvelope {
 
     private static String stringOrEmpty(String value) {
         return value == null ? "" : value;
+    }
+
+    private static int mapInt(Map<?, ?> values, String key, int fallback) {
+        if (values == null) {
+            return fallback;
+        }
+        Object value = values.get(key);
+        return value instanceof Number number ? number.intValue() : fallback;
+    }
+
+    private static final class EnvelopeStructuralCandidate {
+        private final ReplicationCandidateEnvelope envelope;
+        private final ClusteredCandidate candidate;
+
+        private EnvelopeStructuralCandidate(
+            ReplicationCandidateEnvelope envelope,
+            ClusteredCandidate candidate
+        ) {
+            this.envelope = envelope;
+            this.candidate = candidate;
+        }
     }
 
     private static final class RankEvidence {

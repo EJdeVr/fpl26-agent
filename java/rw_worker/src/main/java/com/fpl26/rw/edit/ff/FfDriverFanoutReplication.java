@@ -681,7 +681,10 @@ public final class FfDriverFanoutReplication {
             components,
             tieBreaker,
             (finalRank, rankedCandidateCount) -> {
-                components.put("cross_tactic_candidate_ranker", "replication_candidate_envelope_v1");
+                components.put(
+                    "cross_tactic_candidate_ranker",
+                    "structural_ranker_final_consideration_v1"
+                );
                 components.put("cross_tactic_final_rank", finalRank);
                 components.put("cross_tactic_ranked_candidate_count", rankedCandidateCount);
                 return candidate.toPlanJson(

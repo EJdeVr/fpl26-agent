@@ -178,7 +178,7 @@ public final class LutCellReplication {
                 replicaCell.addPinMapping(entry.getKey(), entry.getValue());
             }
             Map<String, String> copiedReplicaMapping = logicalPinMapping(replicaCell);
-            if (!logicalPinMapping.equals(copiedReplicaMapping)) {
+            if (!logicalPinMappingPreservesSource(logicalPinMapping, copiedReplicaMapping)) {
                 evidenceError = firstEvidenceError(
                     evidenceError,
                     "LUT replica physical-to-logical pin mapping does not match source: "
@@ -398,6 +398,26 @@ public final class LutCellReplication {
         }
         mapping.putAll(sourceCell.getPinMappingsP2L());
         return mapping;
+    }
+
+    public static boolean logicalPinMappingPreservesSource(
+        Map<String, String> sourceMapping,
+        Map<String, String> replicaMapping
+    ) {
+        if (sourceMapping == null || sourceMapping.isEmpty() || replicaMapping == null) {
+            return false;
+        }
+        for (Map.Entry<String, String> entry : sourceMapping.entrySet()) {
+            String sourcePhysicalPin = entry.getKey();
+            String sourceLogicalPin = entry.getValue();
+            if (sourcePhysicalPin == null || sourcePhysicalPin.isEmpty()) {
+                return false;
+            }
+            if (!sourceLogicalPin.equals(replicaMapping.get(sourcePhysicalPin))) {
+                return false;
+            }
+        }
+        return true;
     }
 
     public static List<String> connectedLutInputPins(Design design, Cell sourceCell) {

@@ -33,6 +33,7 @@ import static com.fpl26.rw.edit.PostMutationEvidence.firstEvidenceError;
 import static com.fpl26.rw.edit.PostMutationEvidence.pinNetEvidence;
 import static com.fpl26.rw.edit.PostMutationEvidence.postMutationEvidenceForDrivers;
 import static com.fpl26.rw.edit.lut.LutCellReplication.logicalPinMapping;
+import static com.fpl26.rw.edit.lut.LutCellReplication.logicalPinMappingPreservesSource;
 import static com.fpl26.rw.edit.lut.LutCellReplication.lutInit;
 import static com.fpl26.rw.edit.lut.LutCellReplication.sourcePhysicalDriverPin;
 import static com.fpl26.rw.edit.lut.LutCellReplication.uniqueStrings;
@@ -264,7 +265,7 @@ public final class ShortConeReplication {
                     cloneCell.addPinMapping(entry.getKey(), entry.getValue());
                 }
                 Map<String, String> replicaMapping = logicalPinMapping(cloneCell);
-                if (!sourceMapping.equals(replicaMapping)) {
+                if (!logicalPinMappingPreservesSource(sourceMapping, replicaMapping)) {
                     evidenceError = firstEvidenceError(
                         evidenceError,
                         "post_apply_replica_property_mismatch: short-cone replica physical-to-logical pin mapping does not match source: "

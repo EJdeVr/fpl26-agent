@@ -6,6 +6,9 @@ import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 
 public final class FinalConsiderationSetBuilder {
     public static final int DEFAULT_GLOBAL_CONSIDERATION_CAP = 8;
@@ -40,12 +43,22 @@ public final class FinalConsiderationSetBuilder {
     public Result build(Collection<ClusteredCandidate> candidates) {
         List<ClusteredCandidate> globallyRanked = StructuralRanker.rankGlobally(candidates);
         if (globallyRanked.isEmpty()) {
-            return new Result(Collections.emptyList(), Collections.emptyMap());
+            return new Result(
+                Collections.emptyList(),
+                Collections.emptyMap(),
+                "",
+                0,
+                globalConsiderationCap,
+                0,
+                closeReliefRatio,
+                equivalentDriverSaferDestinationReliefRatio
+            );
         }
 
         Map<String, ClusteredCandidate> selected = new LinkedHashMap<>();
         Map<String, String> reasons = new LinkedHashMap<>();
-        add(selected, reasons, globallyRanked.get(0), "global_structural_leader");
+        ClusteredCandidate structuralLeader = globallyRanked.get(0);
+        add(selected, reasons, structuralLeader, "global_structural_leader");
 
         for (ReplicationTactic tactic : ReplicationTactic.values()) {
             List<ClusteredCandidate> tacticRanked = StructuralRanker.rankForTactic(
@@ -70,10 +83,21 @@ public final class FinalConsiderationSetBuilder {
         }
 
         List<ClusteredCandidate> considerationSet = StructuralRanker.rankGlobally(selected.values());
+        int prunedCount = 0;
         if (considerationSet.size() > globalConsiderationCap) {
+            prunedCount = considerationSet.size() - globalConsiderationCap;
             considerationSet = new ArrayList<>(considerationSet.subList(0, globalConsiderationCap));
         }
-        return new Result(considerationSet, reasons);
+        return new Result(
+            considerationSet,
+            reasons,
+            structuralLeader.candidateId(),
+            globallyRanked.size(),
+            globalConsiderationCap,
+            prunedCount,
+            closeReliefRatio,
+            equivalentDriverSaferDestinationReliefRatio
+        );
     }
 
     private boolean closeToTacticLeader(
@@ -154,17 +178,40 @@ public final class FinalConsiderationSetBuilder {
     }
 
     public static final class Result {
+        private static final int MAX_LOGGED_IDENTIFIER_CHARS = 256;
+
         private final List<ClusteredCandidate> candidates;
         private final Map<String, String> reasonsByCandidateId;
+        private final String structuralLeaderCandidateId;
+        private final int rankedCandidateCount;
+        private final int globalConsiderationCap;
+        private final int prunedCount;
+        private final double closeReliefRatio;
+        private final double equivalentDriverSaferDestinationReliefRatio;
 
         private Result(
             List<ClusteredCandidate> candidates,
-            Map<String, String> reasonsByCandidateId
+            Map<String, String> reasonsByCandidateId,
+            String structuralLeaderCandidateId,
+            int rankedCandidateCount,
+            int globalConsiderationCap,
+            int prunedCount,
+            double closeReliefRatio,
+            double equivalentDriverSaferDestinationReliefRatio
         ) {
             this.candidates = Collections.unmodifiableList(new ArrayList<>(candidates));
             this.reasonsByCandidateId = Collections.unmodifiableMap(
                 new LinkedHashMap<>(reasonsByCandidateId)
             );
+            this.structuralLeaderCandidateId = structuralLeaderCandidateId == null
+                ? ""
+                : structuralLeaderCandidateId;
+            this.rankedCandidateCount = Math.max(0, rankedCandidateCount);
+            this.globalConsiderationCap = Math.max(1, globalConsiderationCap);
+            this.prunedCount = Math.max(0, prunedCount);
+            this.closeReliefRatio = closeReliefRatio;
+            this.equivalentDriverSaferDestinationReliefRatio =
+                equivalentDriverSaferDestinationReliefRatio;
         }
 
         public List<ClusteredCandidate> candidates() {
@@ -175,16 +222,92 @@ public final class FinalConsiderationSetBuilder {
             return reasonsByCandidateId;
         }
 
+        public String structuralLeaderCandidateId() {
+            return structuralLeaderCandidateId;
+        }
+
+        public int rankedCandidateCount() {
+            return rankedCandidateCount;
+        }
+
+        public int globalConsiderationCap() {
+            return globalConsiderationCap;
+        }
+
+        public int prunedCount() {
+            return prunedCount;
+        }
+
         public Map<String, Object> toMap() {
             Map<String, Object> values = new LinkedHashMap<>();
+            values.put(
+                "structural_leader_candidate_id",
+                loggedIdentifier(structuralLeaderCandidateId)
+            );
+            values.put("structural_ranked_candidate_count", rankedCandidateCount);
             values.put("final_consideration_candidate_count", candidates.size());
-            values.put("final_consideration_reasons", reasonsByCandidateId);
+            values.put("final_consideration_global_cap", globalConsiderationCap);
+            values.put("final_consideration_pruned_count", prunedCount);
+            values.put("final_consideration_close_relief_ratio", closeReliefRatio);
+            values.put(
+                "final_consideration_equivalent_driver_safer_destination_relief_ratio",
+                equivalentDriverSaferDestinationReliefRatio
+            );
+            values.put("final_consideration_reasons", compactReasons());
             List<Map<String, Object>> summaries = new ArrayList<>();
             for (ClusteredCandidate candidate : candidates) {
-                summaries.add(candidate.toSummaryMap());
+                summaries.add(compactCandidateSummary(candidate));
             }
             values.put("final_consideration_set", summaries);
             return values;
+        }
+
+        private Map<String, String> compactReasons() {
+            Map<String, String> compact = new LinkedHashMap<>();
+            for (Map.Entry<String, String> entry : reasonsByCandidateId.entrySet()) {
+                compact.put(loggedIdentifier(entry.getKey()), entry.getValue());
+            }
+            return compact;
+        }
+
+        public static Map<String, Object> compactCandidateSummary(
+            ClusteredCandidate candidate
+        ) {
+            Map<String, Object> summary = new LinkedHashMap<>();
+            if (candidate == null) {
+                return summary;
+            }
+            summary.put("candidate_id", loggedIdentifier(candidate.candidateId()));
+            summary.put("replication_type", candidate.tactic().replicationType());
+            summary.put("tactic", candidate.tactic().name());
+            summary.put("structural_impact", candidate.impact().toMap());
+            summary.put("edit_size", candidate.editSize().toMap());
+            summary.put("deterministic_key", loggedIdentifier(candidate.deterministicKey()));
+            return summary;
+        }
+
+        private static String loggedIdentifier(String value) {
+            if (value == null) {
+                return "";
+            }
+            if (value.length() <= MAX_LOGGED_IDENTIFIER_CHARS) {
+                return value;
+            }
+            return "sha256:" + sha256Hex(value) + ":length=" + value.length();
+        }
+
+        private static String sha256Hex(String value) {
+            try {
+                MessageDigest digest = MessageDigest.getInstance("SHA-256");
+                byte[] bytes = digest.digest(value.getBytes(StandardCharsets.UTF_8));
+                StringBuilder builder = new StringBuilder(bytes.length * 2);
+                for (byte item : bytes) {
+                    builder.append(String.format("%02x", item & 0xff));
+                }
+                return builder.toString();
+            } catch (NoSuchAlgorithmException exc) {
+                throw new IllegalStateException("SHA-256 digest unavailable", exc);
+            }
         }
     }
 }

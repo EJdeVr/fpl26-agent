@@ -2275,8 +2275,9 @@ def _short_cone_property_rows_match(
             or not _non_empty_string_mapping(properties.get("replica_logical_pin_mapping"))
         ):
             return False
-        if dict(properties.get("logical_pin_mapping")) != dict(  # type: ignore[arg-type]
-            properties.get("replica_logical_pin_mapping")  # type: ignore[arg-type]
+        if not _pin_mapping_preserves_source(
+            properties.get("logical_pin_mapping"),
+            properties.get("replica_logical_pin_mapping"),
         ):
             return False
         pair = (source_cell, replica_cell)
@@ -2339,7 +2340,7 @@ def _short_cone_mapped_output_pin_names_by_cell(
             continue
         logical_mapping = dict(logical_pin_mapping)  # type: ignore[arg-type]
         replica_mapping = dict(replica_logical_pin_mapping)  # type: ignore[arg-type]
-        if logical_mapping != replica_mapping:
+        if not _pin_mapping_preserves_source(logical_mapping, replica_mapping):
             continue
         output_pins_by_cell[source_cell] = {
             pin
@@ -2697,6 +2698,16 @@ def _pin_mapping_is_physical_to_logical(value: object) -> bool:
         return False
     mapping = dict(value)  # type: ignore[arg-type]
     return any(str(key) != str(item) for key, item in mapping.items())
+
+
+def _pin_mapping_preserves_source(source: object, replica: object) -> bool:
+    if not _pin_mapping_is_physical_to_logical(source):
+        return False
+    if not _pin_mapping_is_physical_to_logical(replica):
+        return False
+    source_mapping = dict(source)  # type: ignore[arg-type]
+    replica_mapping = dict(replica)  # type: ignore[arg-type]
+    return all(replica_mapping.get(key) == value for key, value in source_mapping.items())
 
 
 def _equivalent_boundary_pins_match(

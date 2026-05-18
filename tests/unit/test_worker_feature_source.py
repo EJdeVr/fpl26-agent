@@ -1093,7 +1093,11 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         )
         selector_source = function_body(
             envelope_source,
-            "public static String selectPlanJson",
+            "public static String selectPlanJson(\n"
+            "        Collection<ReplicationCandidateEnvelope> envelopes,\n"
+            "        Collection<String> suppressedScopes,\n"
+            "        SuppressedCandidateRecorder suppressedCandidateRecorder,\n"
+            "        PrunedCandidateRecorder prunedCandidateRecorder",
         )
 
         self.assertIn("public final class ReplicationCandidateEnvelope", envelope_source)
@@ -1166,7 +1170,16 @@ class WorkerFeatureSourceTests(unittest.TestCase):
             envelope_source.index("timingEstimateComplete"),
         )
         self.assertIn("isSelectable()", comparator_source)
-        self.assertIn("buildPlanJson(rank, ranked.size())", envelope_source)
+        self.assertIn("StructuralRanker.rankGlobally", selector_source)
+        self.assertIn("FinalConsiderationSetBuilder.defaultBuilder().build", selector_source)
+        self.assertIn("attachStructuralSelectionDiagnostics", selector_source)
+        self.assertIn("candidate.buildPlanJson(rank, rankedCandidates.size())", selector_source)
+        self.assertIn("withStructuralRootDiagnostics(planJson)", selector_source)
+        self.assertNotIn("allocateGlobalTimingEstimates", selector_source)
+        self.assertNotIn("markInsufficientRankCandidates", selector_source)
+        self.assertNotIn("crossTacticSummaryCounters", selector_source)
+        self.assertNotIn("ranked(envelopes)", selector_source)
+        self.assertNotIn("attachCrossTacticSelectionDiagnostics", selector_source)
         self.assertIn("suppressedScopes", selector_source)
         self.assertIn("cross_tactic_candidate_ranker", ff_source)
         self.assertIn("cross_tactic_candidate_ranker", lut_source)
@@ -1174,8 +1187,14 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("cross_tactic_candidate_ranker", cluster_source)
         self.assertIn("cross_tactic_final_rank", ff_source)
         self.assertIn("cross_tactic_ranked_candidate_count", lut_source)
-        self.assertIn("cross_tactic_ranked_candidate_summary", envelope_source)
-        self.assertIn("cross_tactic_summary_counters", envelope_source)
+        self.assertIn("structural_ranked_candidates", envelope_source)
+        self.assertIn("structural_summary_counters", envelope_source)
+        self.assertIn("structural_leader_candidate_id", envelope_source)
+        self.assertIn("final_consideration_set", envelope_source)
+        self.assertIn("final_consideration_global_cap", envelope_source)
+        self.assertIn("final_consideration_pruned_count", envelope_source)
+        self.assertIn("STRUCTURAL_ROOT_DIAGNOSTIC_KEYS", envelope_source)
+        self.assertIn("ReplicationCertificateBuilder.replicationPlanDigest", envelope_source)
         self.assertIn("generated_per_tactic", envelope_source)
         self.assertIn("timing_estimated_per_tactic", envelope_source)
         self.assertIn("timing_skipped_per_tactic", envelope_source)
@@ -1220,25 +1239,24 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         )
         self.assertIn("equivalent_driver_sandbox_pruned_all_equivalent_driver_candidates", envelope_source)
         self.assertIn("equivalent_driver_sandbox_pruned_equivalent_driver_count", envelope_source)
-        self.assertIn("markInsufficientRankCandidates", envelope_source)
-        self.assertIn("cross_tactic_insufficient_rank_score", envelope_source)
-        self.assertIn("cross_tactic_rank_score_below_selection_floor", envelope_source)
-        self.assertIn("diagnostic_floor_not_a_hard_gate_v1", envelope_source)
-        self.assertIn("ordering evidence only", envelope_source)
+        self.assertIn("removeLegacyCrossTacticRankFields", envelope_source)
+        self.assertIn("missing_structural_rank_evidence", envelope_source)
+        self.assertIn("structural_candidate_counters_v1", envelope_source)
         self.assertIn(
             "rw_timing_output_model_partial_boundary_normalized_benefit",
             envelope_source,
         )
-        self.assertIn("cross_tactic_min_selectable_rank_score", envelope_source)
-        self.assertIn("cross_tactic_rank_score_margin", envelope_source)
+        self.assertIn("timing_model_used_for_rank", envelope_source)
+        self.assertIn("proof_completeness_used_for_rank", envelope_source)
+        self.assertIn("sandbox_confidence_used_for_rank", envelope_source)
         self.assertNotIn(
             "positive_timing_benefit_or_configured_planner_fallback_margin_v1",
             envelope_source,
         )
         self.assertNotIn("markInsufficientRankScorePruned", envelope_source)
-        self.assertIn("markInsufficientRankScoreEvidence", envelope_source)
-        self.assertIn("rankerPolicy(tacticScoreComponents).modelEligiblePenalty", envelope_source)
-        self.assertIn("markInsufficientRankCandidates(envelopes", envelope_source)
+        self.assertIn("toStructuralClusteredCandidate", envelope_source)
+        self.assertIn("structuralCandidatesForSelection", envelope_source)
+        self.assertIn("envelopesByCandidateId", envelope_source)
         self.assertNotIn(
             "prunedCandidateRecorder.record(envelope, CROSS_TACTIC_INSUFFICIENT_RANK_SCORE)",
             envelope_source,
@@ -2333,7 +2351,11 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("sourceCell.getPinMappingsP2L()", mapping_source)
         self.assertIn("replicaCell.addPinMapping(entry.getKey(), entry.getValue())", lut_source)
         self.assertIn("logicalPinMapping(replicaCell)", lut_source)
-        self.assertIn("!logicalPinMapping.equals(copiedReplicaMapping)", lut_source)
+        self.assertIn(
+            "logicalPinMappingPreservesSource(logicalPinMapping, copiedReplicaMapping)",
+            lut_source,
+        )
+        self.assertIn("sourceLogicalPin.equals(replicaMapping.get(sourcePhysicalPin))", edit_source)
         self.assertIn("replica_logical_pin_mapping", proof_source)
 
     def test_lut_clone_apply_emits_rich_post_apply_topology_proof(self) -> None:
