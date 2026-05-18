@@ -1,10 +1,18 @@
 package com.fpl26.rw.edit.lut;
 
+import com.fpl26.rw.edit.CandidatePlanFactory;
+import com.fpl26.rw.edit.ClusteredCandidate;
+import com.fpl26.rw.edit.EditSize;
+import com.fpl26.rw.edit.FunctionalProof;
 import com.fpl26.rw.edit.ReplicationCandidateEnvelope;
 import com.fpl26.rw.edit.ReplicationModels.PlacementTarget;
 import com.fpl26.rw.edit.ReplicationModels.RecoveredSinkSet;
 import com.fpl26.rw.edit.ReplicationModels.ReplicationActionParams;
+import com.fpl26.rw.edit.ReplicationTactic;
 import com.fpl26.rw.edit.SinkPartitioning.SinkPartitionPlan;
+import com.fpl26.rw.edit.StructuralImpact;
+import com.fpl26.rw.edit.StructuralImpactClass;
+import com.fpl26.rw.edit.StructuralRanker;
 import com.fpl26.rw.edit.TimingEstimatePruning;
 import com.fpl26.rw.edit.TimingEstimateService;
 import com.fpl26.rw.edit.lut.LutReplicationScoring.LutCandidateScore;
@@ -14,14 +22,11 @@ import com.xilinx.rapidwright.design.Net;
 
 import java.util.ArrayList;
 import java.util.Collection;
-import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
 import static com.fpl26.rw.edit.PlacementSearch.placementTargetMaps;
-import static com.fpl26.rw.edit.lut.LutReplicationScoring.addRwTimingEstimateEvidence;
-import static com.fpl26.rw.edit.lut.LutReplicationScoring.addRwTimingEstimateSkipped;
 
 public final class LutCellReplicationPlanner {
     private LutCellReplicationPlanner() {
@@ -84,15 +89,10 @@ public final class LutCellReplicationPlanner {
         if (candidates == null || candidates.isEmpty()) {
             return List.of();
         }
-        List<LutReplicationPlanCandidate> geometryRanked =
-            LutReplicationPlanCandidate.ranked(candidates);
-        for (int index = 0; index < geometryRanked.size(); index++) {
-            geometryRanked.get(index).setGeometryRank(index + 1);
-        }
         List<LutReplicationPlanCandidate> ranked =
-            LutReplicationPlanCandidate.timingRankedIfEnabled(geometryRanked);
+            LutReplicationPlanCandidate.structuralRanked(candidates);
         for (int index = 0; index < ranked.size(); index++) {
-            ranked.get(index).setRwTimingRank(index + 1);
+            ranked.get(index).setStructuralRank(index + 1, ranked.size());
         }
         int rank = 0;
         List<Map<String, Object>> timingPrunedCandidates = new ArrayList<>();
@@ -149,7 +149,7 @@ public final class LutCellReplicationPlanner {
             candidate.sourceCellName,
             candidate.sourceNetName,
             candidate.driverPin,
-            candidate.score.score,
+            0.0,
             ReplicationCandidateEnvelope.stringComponent(
                 components,
                 "planner_admission_tier"
@@ -190,15 +190,9 @@ public final class LutCellReplicationPlanner {
                     searchSummary
                 );
             },
-            candidate.timingEstimateEnabled() && timingEstimateService != null
-                ? candidate.timingEstimateMaxCandidates()
-                : 0,
-            candidate.timingEstimateEnabled() && timingEstimateService != null
-                ? timingRank -> candidate.addTimingEstimateEvidence(timingEstimateService, timingRank)
-                : null,
-            candidate.timingEstimateEnabled() && timingEstimateService != null
-                ? (timingRank, reason) -> candidate.addTimingEstimateSkipped(timingRank, reason)
-                : null,
+            0,
+            null,
+            null,
             timingPrunedCandidateRecorder == null
                 ? null
                 : () -> timingPrunedCandidateRecorder.record(
@@ -358,128 +352,48 @@ public final class LutCellReplicationPlanner {
         public static List<LutReplicationPlanCandidate> ranked(
             List<LutReplicationPlanCandidate> candidates
         ) {
-            List<LutReplicationPlanCandidate> ranked = new ArrayList<>(candidates);
-            ranked.sort(
-                Comparator
-                    .comparingDouble((LutReplicationPlanCandidate candidate) -> candidate.score.score)
-                    .reversed()
-                    .thenComparing(
-                        candidate -> candidate.partition.criticalSinkMovedToReplica() ? 0 : 1
-                    )
-                    .thenComparing(
-                        Comparator.comparingInt(
-                            (LutReplicationPlanCandidate candidate) ->
-                                candidate.partition.replicaGroupPins.size()
-                        ).reversed()
-                    )
-                    .thenComparing(
-                        Comparator.comparingInt(
-                            (LutReplicationPlanCandidate candidate) ->
-                                candidate.placementTargets.size()
-                        )
-                    )
-                    .thenComparing(candidate -> candidate.sourceCellName)
-                    .thenComparing(candidate -> candidate.sourceNetName)
-                    .thenComparing(candidate -> candidate.partition.partitionKey())
-            );
-            return ranked;
+            return structuralRanked(candidates);
         }
 
-        public static List<LutReplicationPlanCandidate> timingRankedIfEnabled(
-            List<LutReplicationPlanCandidate> geometryRanked
+        public static List<LutReplicationPlanCandidate> structuralRanked(
+            List<LutReplicationPlanCandidate> candidates
         ) {
-            if (geometryRanked == null || geometryRanked.isEmpty()) {
+            if (candidates == null || candidates.isEmpty()) {
                 return List.of();
             }
-            if (!geometryRanked.get(0).timingEstimateUseForRanking()) {
-                return new ArrayList<>(geometryRanked);
+            Map<String, LutReplicationPlanCandidate> byId = new LinkedHashMap<>();
+            List<ClusteredCandidate> structuralCandidates = new ArrayList<>();
+            for (LutReplicationPlanCandidate candidate : candidates) {
+                ClusteredCandidate structuralCandidate = candidate.structuralCandidate();
+                byId.put(structuralCandidate.candidateId(), candidate);
+                structuralCandidates.add(structuralCandidate);
             }
-            int prefixSize = 0;
-            for (LutReplicationPlanCandidate candidate : geometryRanked) {
-                if (!candidate.hasTimingEstimateWithinBudget()) {
-                    break;
-                }
-                prefixSize++;
-            }
-            if (prefixSize <= 1) {
-                return new ArrayList<>(geometryRanked);
-            }
-            List<LutReplicationPlanCandidate> prefix =
-                new ArrayList<>(geometryRanked.subList(0, prefixSize));
-            List<LutReplicationPlanCandidate> complete = new ArrayList<>();
-            List<LutReplicationPlanCandidate> incomplete = new ArrayList<>();
-            for (LutReplicationPlanCandidate candidate : prefix) {
-                if (candidate.timingEstimateComplete()) {
-                    complete.add(candidate);
-                } else {
-                    incomplete.add(candidate);
+            List<ClusteredCandidate> rankedStructural =
+                StructuralRanker.rankForTactic(
+                    structuralCandidates,
+                    ReplicationTactic.LUT_CELL_REPLICATION
+                );
+            List<LutReplicationPlanCandidate> ranked = new ArrayList<>();
+            for (ClusteredCandidate structuralCandidate : rankedStructural) {
+                LutReplicationPlanCandidate candidate = byId.get(structuralCandidate.candidateId());
+                if (candidate != null) {
+                    ranked.add(candidate);
                 }
             }
-            complete.sort(
-                Comparator
-                    .comparingDouble(
-                        LutReplicationPlanCandidate::timingOrderingScoreOrFloor
-                    ).reversed()
-                    .thenComparingInt(LutReplicationPlanCandidate::geometryRank)
-            );
-            List<LutReplicationPlanCandidate> ranked = new ArrayList<>(complete);
-            ranked.addAll(incomplete);
-            ranked.addAll(geometryRanked.subList(prefixSize, geometryRanked.size()));
             return ranked;
-        }
-
-        private boolean timingEstimateEnabled() {
-            return actionParams != null && actionParams.timingEstimateEnabled;
-        }
-
-        private boolean timingEstimateUseForRanking() {
-            return actionParams != null
-                && actionParams.timingEstimateEnabled
-                && actionParams.timingEstimateUseForRanking;
-        }
-
-        private int timingEstimateMaxCandidates() {
-            return actionParams == null
-                ? 0
-                : Math.max(0, actionParams.timingEstimateMaxCandidates);
-        }
-
-        private void addTimingEstimateEvidence(
-            TimingEstimateService timingEstimateService,
-            int timingCandidateRank
-        ) {
-            addRwTimingEstimateEvidence(
-                design,
-                sourceCell,
-                sourceNet,
-                actionParams,
-                driverPin,
-                criticalSinkPin,
-                recovered,
-                partition,
-                placementTargets,
-                boundaryEvidenceByReplica,
-                score.components,
-                timingEstimateService,
-                timingCandidateRank
-            );
-        }
-
-        private void addTimingEstimateSkipped(int timingCandidateRank, String reason) {
-            addRwTimingEstimateSkipped(
-                actionParams,
-                score.components,
-                timingCandidateRank,
-                reason
-            );
         }
 
         private void setGeometryRank(int rank) {
             score.components.put("geometry_rank", rank);
         }
 
-        private void setRwTimingRank(int rank) {
-            score.components.put("rw_timing_rank", rank);
+        private void setStructuralRank(int rank, int candidateCount) {
+            StructuralRanker.putStructuralRankEvidence(
+                score.components,
+                structuralCandidate(),
+                rank,
+                candidateCount
+            );
         }
 
         private void setFinalSelectedRank(int rank) {
@@ -489,33 +403,6 @@ public final class LutCellReplicationPlanner {
         private int geometryRank() {
             Object value = score.components.get("geometry_rank");
             return value instanceof Number number ? number.intValue() : Integer.MAX_VALUE;
-        }
-
-        private boolean hasTimingEstimateWithinBudget() {
-            return score.components.containsKey("rw_timing_candidate_rank")
-                && !"timing_estimate_max_candidates_exhausted".equals(
-                    timingModelStatusReason()
-                );
-        }
-
-        private boolean timingEstimateComplete() {
-            return "complete".equals(String.valueOf(
-                score.components.getOrDefault("rw_timing_model_status", "")
-            ));
-        }
-
-        private String timingModelStatusReason() {
-            Object estimate = score.components.get("rw_timing_estimate");
-            if (estimate instanceof Map<?, ?> map) {
-                Object reason = map.get("model_status_reason");
-                return reason == null ? "" : String.valueOf(reason);
-            }
-            return "";
-        }
-
-        private double timingOrderingScoreOrFloor() {
-            Object value = score.components.get("rw_timing_candidate_ordering_score");
-            return value instanceof Number number ? number.doubleValue() : -Double.MAX_VALUE;
         }
 
         private boolean timingPruned() {
@@ -543,7 +430,10 @@ public final class LutCellReplicationPlanner {
             summary.put("rejection_reason", timingPruningReason());
             summary.put("message", timingPruningMessage());
             summary.put("geometry_rank", score.components.get("geometry_rank"));
-            summary.put("rw_timing_rank", score.components.get("rw_timing_rank"));
+            summary.put(
+                "tactic_local_structural_rank",
+                score.components.get("tactic_local_structural_rank")
+            );
             summary.put("final_selected_rank", score.components.get("final_selected_rank"));
             summary.put("rw_timing_pruning_evidence", timingPruningEvidence());
             return summary;
@@ -579,15 +469,13 @@ public final class LutCellReplicationPlanner {
                 new LinkedHashMap<>(selectedObjectExtras);
             rankedSelectedObjectExtras.put("lut_candidate_rank", candidateRank);
             rankedSelectedObjectExtras.put("lut_candidate_score", score.score);
-            rankedSelectedObjectExtras.put("geometry_rank", score.components.get("geometry_rank"));
-            rankedSelectedObjectExtras.put("rw_timing_rank", score.components.get("rw_timing_rank"));
+            putStructuralMetadata(rankedSelectedObjectExtras, score.components);
             rankedSelectedObjectExtras.put("final_selected_rank", candidateRank);
             rankedSelectedObjectExtras.put("lut_ranked_candidate_count", rankedCandidateCount);
             Map<String, Object> rankedPlannerMetadata = new LinkedHashMap<>(plannerMetadata);
             rankedPlannerMetadata.put("planner_score", score.score);
             rankedPlannerMetadata.put("lut_candidate_rank", candidateRank);
-            rankedPlannerMetadata.put("geometry_rank", score.components.get("geometry_rank"));
-            rankedPlannerMetadata.put("rw_timing_rank", score.components.get("rw_timing_rank"));
+            putStructuralMetadata(rankedPlannerMetadata, score.components);
             rankedPlannerMetadata.put("final_selected_rank", candidateRank);
             rankedPlannerMetadata.put("lut_ranked_candidate_count", rankedCandidateCount);
             rankedPlannerMetadata.put("lut_candidate_score_components", score.components);
@@ -615,6 +503,79 @@ public final class LutCellReplicationPlanner {
                 rankedPlannerMetadata
             );
         }
+
+        private ClusteredCandidate structuralCandidate() {
+            String tieBreaker = sourceCellName
+                + "|"
+                + sourceNetName
+                + "|"
+                + partition.partitionKey()
+                + "|"
+                + ReplicationCandidateEnvelope.placementTieBreaker(placementTargets);
+            StructuralImpact impact = StructuralImpact
+                .builder(structuralImpactClass())
+                .criticalPathRank(
+                    (int) Math.round(doubleComponent(score.components, "critical_path_index"))
+                )
+                .movedCriticalSinkCount(partition.criticalSinkMovedToReplica() ? 1 : 0)
+                .sourceFanoutDrop(partition.replicaGroupPins.size())
+                .sourceSpanDrop(StructuralRanker.sourceSpanDropClass(
+                    doubleComponent(score.components, "output_route_span_reduction")
+                ))
+                .placementQualityClass(StructuralRanker.placementQualityClass(
+                    doubleComponent(score.components, "placement_quality_score")
+                ))
+                .boundaryRepairClass(StructuralRanker.boundaryRepairClass(
+                    doubleComponent(score.components, "total_lut_input_boundary_cost")
+                ))
+                .build();
+            return new ClusteredCandidate(
+                "lut|" + tieBreaker,
+                ReplicationTactic.LUT_CELL_REPLICATION,
+                FunctionalProof.safe(),
+                impact,
+                EditSize.of(
+                    Math.max(1, placementTargets.size()),
+                    Math.max(1, placementTargets.size()),
+                    partition.replicaGroupPins.size(),
+                    partition.replicaGroupPins.size()
+                ),
+                CandidatePlanFactory.EMPTY,
+                tieBreaker,
+                Map.of()
+            );
+        }
+
+        private StructuralImpactClass structuralImpactClass() {
+            return StructuralRanker.impactClass(
+                partition.criticalSinkMovedToReplica(),
+                String.valueOf(score.components.getOrDefault("path_impact_proof_kind", ""))
+            );
+        }
+    }
+
+    private static void putStructuralMetadata(
+        Map<String, Object> metadata,
+        Map<String, Object> components
+    ) {
+        metadata.put("structural_rank_policy", components.getOrDefault("structural_rank_policy", ""));
+        metadata.put("structural_impact_class", components.getOrDefault("structural_impact_class", ""));
+        metadata.put("critical_path_rank", components.getOrDefault("critical_path_rank", 0));
+        metadata.put("source_fanout_drop", components.getOrDefault("source_fanout_drop", 0));
+        metadata.put("source_span_drop", components.getOrDefault("source_span_drop", 0));
+        metadata.put("placement_quality_class", components.getOrDefault("placement_quality_class", 0));
+        metadata.put("boundary_repair_class", components.getOrDefault("boundary_repair_class", 0));
+        metadata.put("edit_size", components.getOrDefault("edit_size", Map.of()));
+        metadata.put("structural_rank", components.getOrDefault("structural_rank", 0));
+        metadata.put(
+            "tactic_local_structural_rank",
+            components.getOrDefault("tactic_local_structural_rank", 0)
+        );
+    }
+
+    private static double doubleComponent(Map<String, Object> components, String key) {
+        Object value = components == null ? null : components.get(key);
+        return value instanceof Number number ? number.doubleValue() : 0.0;
     }
 
     private static List<Map<String, Object>> copyMapList(List<Map<String, Object>> maps) {

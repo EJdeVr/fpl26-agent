@@ -1,11 +1,18 @@
 package com.fpl26.rw.edit.shortcone;
 
+import com.fpl26.rw.edit.CandidatePlanFactory;
+import com.fpl26.rw.edit.ClusteredCandidate;
+import com.fpl26.rw.edit.EditSize;
+import com.fpl26.rw.edit.FunctionalProof;
 import com.fpl26.rw.edit.ReplicationCandidateEnvelope;
 import com.fpl26.rw.edit.ReplicationModels.PlacementTarget;
 import com.fpl26.rw.edit.ReplicationModels.RecoveredSinkSet;
 import com.fpl26.rw.edit.ReplicationModels.ReplicationActionParams;
+import com.fpl26.rw.edit.ReplicationTactic;
 import com.fpl26.rw.edit.SinkPartitioning.SinkPartitionPlan;
-import com.fpl26.rw.edit.TimingEstimateModels;
+import com.fpl26.rw.edit.StructuralImpact;
+import com.fpl26.rw.edit.StructuralImpactClass;
+import com.fpl26.rw.edit.StructuralRanker;
 import com.fpl26.rw.edit.TimingEstimatePruning;
 import com.fpl26.rw.edit.TimingEstimateService;
 import com.fpl26.rw.edit.shortcone.ShortConeBoundaryPlanner.ShortConeBoundaryPlan;
@@ -16,14 +23,11 @@ import com.xilinx.rapidwright.design.Net;
 
 import java.util.ArrayList;
 import java.util.Collection;
-import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
 import static com.fpl26.rw.edit.PlacementSearch.placementTargetMaps;
-import static com.fpl26.rw.edit.shortcone.ShortConeReplicationScoring.addRwTimingEstimateEvidence;
-import static com.fpl26.rw.edit.shortcone.ShortConeReplicationScoring.addRwTimingEstimateSkippedForShortCone;
 
 public final class ShortConeReplicationPlanner {
     private ShortConeReplicationPlanner() {
@@ -86,16 +90,11 @@ public final class ShortConeReplicationPlanner {
         if (candidates == null || candidates.isEmpty()) {
             return List.of();
         }
-        List<ShortConeReplicationPlanCandidate> geometryRanked =
-            ShortConeReplicationPlanCandidate.ranked(candidates);
-        for (int index = 0; index < geometryRanked.size(); index++) {
-            geometryRanked.get(index).setGeometryRank(index + 1);
-        }
-        recordTimingSearchCounters(searchSummary, 0, geometryRanked.size());
         List<ShortConeReplicationPlanCandidate> ranked =
-            ShortConeReplicationPlanCandidate.timingRankedIfEnabled(geometryRanked);
+            ShortConeReplicationPlanCandidate.structuralRanked(candidates);
+        recordTimingSearchCounters(searchSummary, 0, ranked.size());
         for (int index = 0; index < ranked.size(); index++) {
-            ranked.get(index).setRwTimingRank(index + 1);
+            ranked.get(index).setStructuralRank(index + 1, ranked.size());
         }
         int rank = 0;
         List<Map<String, Object>> timingPrunedCandidates = new ArrayList<>();
@@ -137,12 +136,6 @@ public final class ShortConeReplicationPlanner {
         Map<String, Object> searchSummary
     ) {
         Map<String, Object> components = candidate.score.components;
-        if (
-            Boolean.TRUE.equals(components.get("short_cone_model_positive_cap_bump_candidate"))
-                && (!candidate.timingEstimateEnabled() || timingEstimateService == null)
-        ) {
-            candidate.addTimingEstimateSkipped(0, "timing_estimate_unavailable");
-        }
         putCrossTacticRankerPolicy(components, candidate.actionParams);
         int changedCells = Math.max(1, candidate.placementTargets.size());
         int replicaCount = candidate.partition.replicaGroupPinSets.size();
@@ -162,7 +155,7 @@ public final class ShortConeReplicationPlanner {
             candidate.sourceCellName,
             candidate.sourceNetName,
             candidate.driverPin,
-            candidate.score.score,
+            0.0,
             ReplicationCandidateEnvelope.stringComponent(
                 components,
                 "planner_admission_tier"
@@ -203,15 +196,9 @@ public final class ShortConeReplicationPlanner {
                     searchSummary
                 );
             },
-            candidate.timingEstimateEnabled() && timingEstimateService != null
-                ? candidate.timingEstimateMaxCandidates()
-                : 0,
-            candidate.timingEstimateEnabled() && timingEstimateService != null
-                ? timingRank -> candidate.addTimingEstimateEvidence(timingEstimateService, timingRank)
-                : null,
-            candidate.timingEstimateEnabled() && timingEstimateService != null
-                ? (timingRank, reason) -> candidate.addTimingEstimateSkipped(timingRank, reason)
-                : null,
+            0,
+            null,
+            null,
             timingPrunedCandidateRecorder == null
                 ? null
                 : () -> timingPrunedCandidateRecorder.record(
@@ -360,135 +347,50 @@ public final class ShortConeReplicationPlanner {
         public static List<ShortConeReplicationPlanCandidate> ranked(
             List<ShortConeReplicationPlanCandidate> candidates
         ) {
-            List<ShortConeReplicationPlanCandidate> ranked = new ArrayList<>(candidates);
-            ranked.sort(
-                Comparator
-                    .comparingDouble((ShortConeReplicationPlanCandidate candidate) -> candidate.score.score)
-                    .reversed()
-                    .thenComparing(
-                        candidate -> candidate.partition.criticalSinkMovedToReplica() ? 0 : 1
-                    )
-                    .thenComparing(
-                        Comparator.comparingInt(
-                            (ShortConeReplicationPlanCandidate candidate) ->
-                                candidate.partition.replicaGroupPins.size()
-                        ).reversed()
-                    )
-                    .thenComparing(
-                        Comparator.comparingInt(
-                            (ShortConeReplicationPlanCandidate candidate) ->
-                                candidate.partition.replicaGroupPinSets.size()
-                        )
-                    )
-                    .thenComparing(
-                        Comparator.comparingInt(
-                            (ShortConeReplicationPlanCandidate candidate) ->
-                                candidate.cone == null ? 0 : candidate.cone.cellCount()
-                        )
-                    )
-                    .thenComparing(candidate -> candidate.sourceCellName)
-                    .thenComparing(candidate -> candidate.sourceNetName)
-                    .thenComparing(candidate -> candidate.partition.partitionKey())
-            );
-            return ranked;
+            return structuralRanked(candidates);
         }
 
-        public static List<ShortConeReplicationPlanCandidate> timingRankedIfEnabled(
-            List<ShortConeReplicationPlanCandidate> geometryRanked
+        public static List<ShortConeReplicationPlanCandidate> structuralRanked(
+            List<ShortConeReplicationPlanCandidate> candidates
         ) {
-            if (geometryRanked == null || geometryRanked.isEmpty()) {
+            if (candidates == null || candidates.isEmpty()) {
                 return List.of();
             }
-            if (!geometryRanked.get(0).timingEstimateUseForRanking()) {
-                return new ArrayList<>(geometryRanked);
+            Map<String, ShortConeReplicationPlanCandidate> byId = new LinkedHashMap<>();
+            List<ClusteredCandidate> structuralCandidates = new ArrayList<>();
+            for (ShortConeReplicationPlanCandidate candidate : candidates) {
+                ClusteredCandidate structuralCandidate = candidate.structuralCandidate();
+                byId.put(structuralCandidate.candidateId(), candidate);
+                structuralCandidates.add(structuralCandidate);
             }
-            int prefixSize = 0;
-            for (ShortConeReplicationPlanCandidate candidate : geometryRanked) {
-                if (!candidate.hasTimingEstimateWithinBudget()) {
-                    break;
-                }
-                prefixSize++;
-            }
-            if (prefixSize <= 1) {
-                return new ArrayList<>(geometryRanked);
-            }
-            List<ShortConeReplicationPlanCandidate> prefix =
-                new ArrayList<>(geometryRanked.subList(0, prefixSize));
-            List<ShortConeReplicationPlanCandidate> complete = new ArrayList<>();
-            List<ShortConeReplicationPlanCandidate> incomplete = new ArrayList<>();
-            for (ShortConeReplicationPlanCandidate candidate : prefix) {
-                if (candidate.timingEstimateComplete()) {
-                    complete.add(candidate);
-                } else {
-                    incomplete.add(candidate);
+            List<ClusteredCandidate> rankedStructural =
+                StructuralRanker.rankForTactic(
+                    structuralCandidates,
+                    ReplicationTactic.SHORT_CONE_REPLICATION
+                );
+            List<ShortConeReplicationPlanCandidate> ranked = new ArrayList<>();
+            for (ClusteredCandidate structuralCandidate : rankedStructural) {
+                ShortConeReplicationPlanCandidate candidate = byId.get(
+                    structuralCandidate.candidateId()
+                );
+                if (candidate != null) {
+                    ranked.add(candidate);
                 }
             }
-            complete.sort(
-                Comparator
-                    .comparingDouble(
-                        ShortConeReplicationPlanCandidate::timingOrderingScoreOrFloor
-                    ).reversed()
-                    .thenComparingInt(ShortConeReplicationPlanCandidate::geometryRank)
-            );
-            List<ShortConeReplicationPlanCandidate> ranked = new ArrayList<>(complete);
-            ranked.addAll(incomplete);
-            ranked.addAll(geometryRanked.subList(prefixSize, geometryRanked.size()));
             return ranked;
-        }
-
-        private boolean timingEstimateEnabled() {
-            return actionParams != null && actionParams.timingEstimateEnabled;
-        }
-
-        private boolean timingEstimateUseForRanking() {
-            return actionParams != null
-                && actionParams.timingEstimateEnabled
-                && actionParams.timingEstimateUseForRanking;
-        }
-
-        private int timingEstimateMaxCandidates() {
-            return actionParams == null
-                ? 0
-                : Math.max(0, actionParams.timingEstimateMaxCandidates);
-        }
-
-        private void addTimingEstimateEvidence(
-            TimingEstimateService timingEstimateService,
-            int timingCandidateRank
-        ) {
-            addRwTimingEstimateEvidence(
-                design,
-                sourceCell,
-                sourceNet,
-                actionParams,
-                driverPin,
-                criticalSinkPin,
-                recovered,
-                cone,
-                partition,
-                placementTargets,
-                boundaryPlan,
-                score.components,
-                timingEstimateService,
-                timingCandidateRank
-            );
-        }
-
-        private void addTimingEstimateSkipped(int timingCandidateRank, String reason) {
-            addRwTimingEstimateSkippedForShortCone(
-                actionParams,
-                score.components,
-                timingCandidateRank,
-                reason
-            );
         }
 
         private void setGeometryRank(int rank) {
             score.components.put("geometry_rank", rank);
         }
 
-        private void setRwTimingRank(int rank) {
-            score.components.put("rw_timing_rank", rank);
+        private void setStructuralRank(int rank, int candidateCount) {
+            StructuralRanker.putStructuralRankEvidence(
+                score.components,
+                structuralCandidate(),
+                rank,
+                candidateCount
+            );
         }
 
         private void setFinalSelectedRank(int rank) {
@@ -498,33 +400,6 @@ public final class ShortConeReplicationPlanner {
         private int geometryRank() {
             Object value = score.components.get("geometry_rank");
             return value instanceof Number number ? number.intValue() : Integer.MAX_VALUE;
-        }
-
-        private boolean hasTimingEstimateWithinBudget() {
-            return score.components.containsKey("rw_timing_candidate_rank")
-                && !"timing_estimate_max_candidates_exhausted".equals(
-                    timingModelStatusReason()
-                );
-        }
-
-        private boolean timingEstimateComplete() {
-            return TimingEstimateModels.MODEL_STATUS_COMPLETE.equals(String.valueOf(
-                score.components.getOrDefault("rw_timing_model_status", "")
-            ));
-        }
-
-        private String timingModelStatusReason() {
-            Object estimate = score.components.get("rw_timing_estimate");
-            if (estimate instanceof Map<?, ?> map) {
-                Object reason = map.get("model_status_reason");
-                return reason == null ? "" : String.valueOf(reason);
-            }
-            return "";
-        }
-
-        private double timingOrderingScoreOrFloor() {
-            Object value = score.components.get("rw_timing_candidate_ordering_score");
-            return value instanceof Number number ? number.doubleValue() : -Double.MAX_VALUE;
         }
 
         private boolean timingPruned() {
@@ -556,7 +431,10 @@ public final class ShortConeReplicationPlanner {
             summary.put("rejection_reason", timingPruningReason());
             summary.put("message", timingPruningMessage());
             summary.put("geometry_rank", score.components.get("geometry_rank"));
-            summary.put("rw_timing_rank", score.components.get("rw_timing_rank"));
+            summary.put(
+                "tactic_local_structural_rank",
+                score.components.get("tactic_local_structural_rank")
+            );
             summary.put("final_selected_rank", score.components.get("final_selected_rank"));
             summary.put("short_cone_candidate_score_components", score.components);
             summary.put("short_cone_timing_estimate", score.components.getOrDefault(
@@ -610,8 +488,7 @@ public final class ShortConeReplicationPlanner {
                 new LinkedHashMap<>(selectedObjectExtras);
             rankedSelectedObjectExtras.put("short_cone_candidate_rank", candidateRank);
             rankedSelectedObjectExtras.put("short_cone_candidate_score", score.score);
-            rankedSelectedObjectExtras.put("geometry_rank", score.components.get("geometry_rank"));
-            rankedSelectedObjectExtras.put("rw_timing_rank", score.components.get("rw_timing_rank"));
+            putStructuralMetadata(rankedSelectedObjectExtras, score.components);
             rankedSelectedObjectExtras.put("final_selected_rank", candidateRank);
             rankedSelectedObjectExtras.put("short_cone_ranked_candidate_count", rankedCandidateCount);
             rankedSelectedObjectExtras.put("short_cone_candidate_score_components", score.components);
@@ -633,8 +510,7 @@ public final class ShortConeReplicationPlanner {
             Map<String, Object> rankedPlannerMetadata = new LinkedHashMap<>(plannerMetadata);
             rankedPlannerMetadata.put("planner_score", score.score);
             rankedPlannerMetadata.put("short_cone_candidate_rank", candidateRank);
-            rankedPlannerMetadata.put("geometry_rank", score.components.get("geometry_rank"));
-            rankedPlannerMetadata.put("rw_timing_rank", score.components.get("rw_timing_rank"));
+            putStructuralMetadata(rankedPlannerMetadata, score.components);
             rankedPlannerMetadata.put("final_selected_rank", candidateRank);
             rankedPlannerMetadata.put("short_cone_ranked_candidate_count", rankedCandidateCount);
             rankedPlannerMetadata.put("short_cone_candidate_score_components", score.components);
@@ -662,7 +538,6 @@ public final class ShortConeReplicationPlanner {
             List<String> rankedReasonTags = new ArrayList<>(reasonTags);
             addUnique(rankedReasonTags, "ranked_short_cone_candidate_search_v1");
             addUnique(rankedReasonTags, "ranked_topology_benefit_candidate");
-            addUnique(rankedReasonTags, "timing_model_planner_evidence_only");
             return builder.build(
                 sourceCellName,
                 sourceNetName,
@@ -675,6 +550,84 @@ public final class ShortConeReplicationPlanner {
                 rankedPlannerMetadata
             );
         }
+
+        private ClusteredCandidate structuralCandidate() {
+            int coneCellCount = cone == null ? 1 : Math.max(1, cone.cellCount());
+            String tieBreaker = sourceCellName
+                + "|"
+                + sourceNetName
+                + "|"
+                + partition.partitionKey()
+                + "|"
+                + coneCellCount
+                + "|"
+                + ReplicationCandidateEnvelope.placementTieBreaker(placementTargets);
+            StructuralImpact impact = StructuralImpact
+                .builder(structuralImpactClass())
+                .criticalPathRank(
+                    (int) Math.round(doubleComponent(score.components, "critical_path_index"))
+                )
+                .movedCriticalSinkCount(partition.criticalSinkMovedToReplica() ? 1 : 0)
+                .sourceFanoutDrop(partition.replicaGroupPins.size())
+                .sourceSpanDrop(StructuralRanker.sourceSpanDropClass(
+                    doubleComponent(score.components, "output_route_span_reduction")
+                ))
+                .placementQualityClass(StructuralRanker.placementQualityClass(
+                    doubleComponent(score.components, "placement_quality_score")
+                ))
+                .boundaryRepairClass(StructuralRanker.boundaryRepairClass(
+                    doubleComponent(score.components, "total_short_cone_boundary_cost")
+                ))
+                .build();
+            int replicaCount = partition.replicaGroupPinSets.size();
+            int changedCells = Math.max(1, placementTargets.size());
+            return new ClusteredCandidate(
+                "short_cone|" + tieBreaker,
+                ReplicationTactic.SHORT_CONE_REPLICATION,
+                FunctionalProof.safe(),
+                impact,
+                EditSize.of(
+                    Math.max(changedCells, replicaCount * coneCellCount),
+                    Math.max(replicaCount, changedCells),
+                    partition.replicaGroupPins.size(),
+                    partition.replicaGroupPins.size()
+                ),
+                CandidatePlanFactory.EMPTY,
+                tieBreaker,
+                Map.of()
+            );
+        }
+
+        private StructuralImpactClass structuralImpactClass() {
+            return StructuralRanker.impactClass(
+                partition.criticalSinkMovedToReplica(),
+                String.valueOf(score.components.getOrDefault("path_impact_proof_kind", ""))
+            );
+        }
+    }
+
+    private static void putStructuralMetadata(
+        Map<String, Object> metadata,
+        Map<String, Object> components
+    ) {
+        metadata.put("structural_rank_policy", components.getOrDefault("structural_rank_policy", ""));
+        metadata.put("structural_impact_class", components.getOrDefault("structural_impact_class", ""));
+        metadata.put("critical_path_rank", components.getOrDefault("critical_path_rank", 0));
+        metadata.put("source_fanout_drop", components.getOrDefault("source_fanout_drop", 0));
+        metadata.put("source_span_drop", components.getOrDefault("source_span_drop", 0));
+        metadata.put("placement_quality_class", components.getOrDefault("placement_quality_class", 0));
+        metadata.put("boundary_repair_class", components.getOrDefault("boundary_repair_class", 0));
+        metadata.put("edit_size", components.getOrDefault("edit_size", Map.of()));
+        metadata.put("structural_rank", components.getOrDefault("structural_rank", 0));
+        metadata.put(
+            "tactic_local_structural_rank",
+            components.getOrDefault("tactic_local_structural_rank", 0)
+        );
+    }
+
+    private static double doubleComponent(Map<String, Object> components, String key) {
+        Object value = components == null ? null : components.get(key);
+        return value instanceof Number number ? number.doubleValue() : 0.0;
     }
 
     private static void addUnique(List<String> values, String value) {

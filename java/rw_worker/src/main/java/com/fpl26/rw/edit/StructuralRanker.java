@@ -3,7 +3,9 @@ package com.fpl26.rw.edit;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Comparator;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
 public final class StructuralRanker {
     public static final String POLICY = "structural_rank_v1";
@@ -63,6 +65,80 @@ public final class StructuralRanker {
         );
     }
 
+    public static StructuralImpactClass impactClass(
+        boolean criticalSinkMoved,
+        String pathImpactProofKind
+    ) {
+        if (criticalSinkMoved) {
+            return StructuralImpactClass.DIRECT_CRITICAL_SINK_MOVE;
+        }
+        String normalized = pathImpactProofKind == null ? "" : pathImpactProofKind.trim();
+        if (!normalized.isEmpty()
+            && !"none".equals(normalized)
+            && !"missing".equals(normalized)) {
+            return StructuralImpactClass.CRITICAL_BRANCH_LOAD_RELIEF;
+        }
+        return StructuralImpactClass.SOURCE_RELIEF_ONLY;
+    }
+
+    public static int sourceSpanDropClass(double spanDrop) {
+        if (!Double.isFinite(spanDrop) || spanDrop <= 0.0) {
+            return 0;
+        }
+        return (int) Math.round(spanDrop * 1000.0);
+    }
+
+    public static int placementQualityClass(double normalizedQuality) {
+        if (!Double.isFinite(normalizedQuality)) {
+            return Integer.MAX_VALUE;
+        }
+        double clamped = Math.max(0.0, Math.min(1.0, normalizedQuality));
+        return (int) Math.round((1.0 - clamped) * 1000000.0);
+    }
+
+    public static int boundaryRepairClass(double boundaryCost) {
+        if (!Double.isFinite(boundaryCost)) {
+            return Integer.MAX_VALUE;
+        }
+        return Math.max(0, (int) Math.round(Math.max(0.0, boundaryCost) * 1000.0));
+    }
+
+    public static void putStructuralRankEvidence(
+        Map<String, Object> components,
+        ClusteredCandidate candidate,
+        int rank,
+        int candidateCount
+    ) {
+        if (components == null || candidate == null) {
+            return;
+        }
+        StructuralImpact impact = candidate.impact();
+        components.put("structural_rank_policy", POLICY);
+        components.put("structural_impact_class", impact.impactClass().evidenceValue());
+        components.put("critical_path_rank", impact.criticalPathRank());
+        components.put("moved_critical_sink_count", impact.movedCriticalSinkCount());
+        components.put("source_fanout_drop", impact.sourceFanoutDrop());
+        components.put("source_span_drop", impact.sourceSpanDrop());
+        components.put("destination_fanout_before", impact.destinationFanoutBefore());
+        components.put("destination_fanout_after", impact.destinationFanoutAfter());
+        components.put("destination_fanout_growth", impact.destinationFanoutGrowth());
+        components.put("destination_span_before", impact.destinationSpanBefore());
+        components.put("destination_span_after", impact.destinationSpanAfter());
+        components.put("destination_span_growth", impact.destinationSpanGrowth());
+        components.put(
+            "destination_critical_touch_count",
+            impact.destinationCriticalTouchCount()
+        );
+        components.put("placement_quality_class", impact.placementQualityClass());
+        components.put("boundary_repair_class", impact.boundaryRepairClass());
+        components.put("edit_size", candidate.editSize().toMap());
+        components.put("structural_rank", Math.max(1, rank));
+        components.put("tactic_local_structural_rank", Math.max(1, rank));
+        components.put("structural_ranked_candidate_count", Math.max(0, candidateCount));
+        components.put("structural_rank_tie_breaker", candidate.deterministicKey());
+        components.put("structural_rank_summary", structuralRankSummary(candidate));
+    }
+
     private static List<ClusteredCandidate> rankableCandidates(
         Collection<ClusteredCandidate> candidates
     ) {
@@ -76,6 +152,16 @@ public final class StructuralRanker {
             }
         }
         return ranked;
+    }
+
+    private static Map<String, Object> structuralRankSummary(ClusteredCandidate candidate) {
+        Map<String, Object> summary = new LinkedHashMap<>();
+        summary.put("candidate_id", candidate.candidateId());
+        summary.put("replication_type", candidate.tactic().replicationType());
+        summary.put("structural_impact", candidate.impact().toMap());
+        summary.put("edit_size", candidate.editSize().toMap());
+        summary.put("deterministic_key", candidate.deterministicKey());
+        return summary;
     }
 
     private static int compareCloneReplication(
@@ -170,6 +256,10 @@ public final class StructuralRanker {
         if (comparison != 0) {
             return comparison;
         }
+        comparison = compareCriticalPathRank(left, right);
+        if (comparison != 0) {
+            return comparison;
+        }
         comparison = compareDesc(
             left.impact().sourceFanoutDrop(),
             right.impact().sourceFanoutDrop()
@@ -201,5 +291,19 @@ public final class StructuralRanker {
 
     private static int compareAsc(int left, int right) {
         return Integer.compare(left, right);
+    }
+
+    private static int compareCriticalPathRank(
+        ClusteredCandidate left,
+        ClusteredCandidate right
+    ) {
+        return compareAsc(
+            positiveRankOrMax(left.impact().criticalPathRank()),
+            positiveRankOrMax(right.impact().criticalPathRank())
+        );
+    }
+
+    private static int positiveRankOrMax(int value) {
+        return value > 0 ? value : Integer.MAX_VALUE;
     }
 }

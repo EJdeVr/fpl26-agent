@@ -5,6 +5,7 @@ import java.util.Map;
 
 public final class StructuralImpact {
     private final StructuralImpactClass impactClass;
+    private final int criticalPathRank;
     private final int movedCriticalSinkCount;
     private final int sourceFanoutDrop;
     private final int sourceSpanDrop;
@@ -20,6 +21,7 @@ public final class StructuralImpact {
 
     private StructuralImpact(Builder builder) {
         this.impactClass = builder.impactClass;
+        this.criticalPathRank = nonNegative(builder.criticalPathRank);
         this.movedCriticalSinkCount = nonNegative(builder.movedCriticalSinkCount);
         this.sourceFanoutDrop = nonNegative(builder.sourceFanoutDrop);
         this.sourceSpanDrop = nonNegative(builder.sourceSpanDrop);
@@ -43,6 +45,10 @@ public final class StructuralImpact {
 
     public StructuralImpactClass impactClass() {
         return impactClass;
+    }
+
+    public int criticalPathRank() {
+        return criticalPathRank;
     }
 
     public int movedCriticalSinkCount() {
@@ -96,6 +102,7 @@ public final class StructuralImpact {
     public Map<String, Object> toMap() {
         Map<String, Object> values = new LinkedHashMap<>();
         values.put("structural_impact_class", impactClass.evidenceValue());
+        values.put("critical_path_rank", criticalPathRank);
         values.put("moved_critical_sink_count", movedCriticalSinkCount);
         values.put("source_fanout_drop", sourceFanoutDrop);
         values.put("source_span_drop", sourceSpanDrop);
@@ -117,6 +124,7 @@ public final class StructuralImpact {
 
     public static final class Builder {
         private final StructuralImpactClass impactClass;
+        private int criticalPathRank;
         private int movedCriticalSinkCount;
         private int sourceFanoutDrop;
         private int sourceSpanDrop;
@@ -132,6 +140,11 @@ public final class StructuralImpact {
 
         private Builder(StructuralImpactClass impactClass) {
             this.impactClass = impactClass;
+        }
+
+        public Builder criticalPathRank(int criticalPathRank) {
+            this.criticalPathRank = criticalPathRank;
+            return this;
         }
 
         public Builder movedCriticalSinkCount(int movedCriticalSinkCount) {

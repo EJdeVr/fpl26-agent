@@ -1,12 +1,20 @@
 package com.fpl26.rw.edit.ff;
 
+import com.fpl26.rw.edit.CandidatePlanFactory;
+import com.fpl26.rw.edit.ClusteredCandidate;
+import com.fpl26.rw.edit.EditSize;
+import com.fpl26.rw.edit.FunctionalProof;
 import com.fpl26.rw.edit.PlacementSearch.FfPlacementTargetIndex;
 import com.fpl26.rw.edit.ReplicationCandidateEnvelope;
 import com.fpl26.rw.edit.ReplicationModels.PlacementTarget;
 import com.fpl26.rw.edit.ReplicationModels.RecoveredSinkSet;
 import com.fpl26.rw.edit.ReplicationModels.ReplicationActionParams;
 import com.fpl26.rw.edit.ReplicationModels.SinkSiteEvidence;
+import com.fpl26.rw.edit.ReplicationTactic;
 import com.fpl26.rw.edit.SourceSuspicionProof;
+import com.fpl26.rw.edit.StructuralImpact;
+import com.fpl26.rw.edit.StructuralImpactClass;
+import com.fpl26.rw.edit.StructuralRanker;
 import com.fpl26.rw.edit.TimingEstimatePruning;
 import com.fpl26.rw.edit.TimingEstimateService;
 import com.fpl26.rw.edit.ff.FfReplicationScoring.FfCandidateScore;
@@ -38,8 +46,6 @@ import static com.fpl26.rw.edit.PostMutationEvidence.connectedNetNameStrict;
 import static com.fpl26.rw.edit.ff.FfBoundaryPlanner.controlledFfBoundaryCostComponents;
 import static com.fpl26.rw.edit.ff.FfBoundaryPlanner.controlledFfBoundaryPreconditionError;
 import static com.fpl26.rw.edit.ff.FfBoundaryPlanner.resetPinForPrimitive;
-import static com.fpl26.rw.edit.ff.FfReplicationScoring.addRwTimingEstimateEvidence;
-import static com.fpl26.rw.edit.ff.FfReplicationScoring.addRwTimingEstimateSkipped;
 import static com.fpl26.rw.edit.ff.FfReplicationScoring.controlledFfDecisionFromReason;
 import static com.fpl26.rw.edit.ff.FfReplicationScoring.controlledFfPhysicalBenefitRejectionMessage;
 import static com.fpl26.rw.edit.ff.FfReplicationScoring.controlledFfPhysicalBenefitRejectionReason;
@@ -586,15 +592,10 @@ public final class FfDriverFanoutReplication {
         if (ffCandidates == null || ffCandidates.isEmpty()) {
             return List.of();
         }
-        List<FfReplicationPlanCandidate> geometryRanked =
-            FfReplicationPlanCandidate.ranked(ffCandidates);
-        for (int index = 0; index < geometryRanked.size(); index++) {
-            geometryRanked.get(index).setGeometryRank(index + 1);
-        }
         List<FfReplicationPlanCandidate> ranked =
-            FfReplicationPlanCandidate.timingRankedIfEnabled(geometryRanked);
+            FfReplicationPlanCandidate.structuralRanked(ffCandidates);
         for (int index = 0; index < ranked.size(); index++) {
-            ranked.get(index).setRwTimingRank(index + 1);
+            ranked.get(index).setStructuralRank(index + 1, ranked.size());
         }
         List<Map<String, Object>> timingPrunedCandidates = new ArrayList<>();
         List<ReplicationCandidateEnvelope> envelopes = new ArrayList<>();
@@ -649,7 +650,7 @@ public final class FfDriverFanoutReplication {
             candidate.sourceCellName,
             candidate.sourceNetName,
             candidate.driverPin,
-            candidate.score.score,
+            0.0,
             ReplicationCandidateEnvelope.stringComponent(
                 components,
                 "planner_admission_tier"
@@ -690,15 +691,9 @@ public final class FfDriverFanoutReplication {
                     searchSummary
                 );
             },
-            candidate.timingEstimateEnabled() && timingEstimateService != null
-                ? candidate.timingEstimateMaxCandidates()
-                : 0,
-            candidate.timingEstimateEnabled() && timingEstimateService != null
-                ? timingRank -> candidate.addTimingEstimateEvidence(timingEstimateService, timingRank)
-                : null,
-            candidate.timingEstimateEnabled() && timingEstimateService != null
-                ? (timingRank, reason) -> candidate.addTimingEstimateSkipped(timingRank, reason)
-                : null,
+            0,
+            null,
+            null,
             () -> diagnostics.rejectSynthetic(
                 candidate.timingPruningReason(),
                 candidate.timingPruningMessage(),
@@ -1274,140 +1269,48 @@ public final class FfDriverFanoutReplication {
         public static List<FfReplicationPlanCandidate> ranked(
             List<FfReplicationPlanCandidate> candidates
         ) {
-            List<FfReplicationPlanCandidate> ranked = new ArrayList<>(candidates);
-            ranked.sort((left, right) -> {
-                int scoreCompare = Double.compare(right.score.score, left.score.score);
-                if (scoreCompare != 0) {
-                    return scoreCompare;
-                }
-                int replicaLoadCompare = Integer.compare(
-                    right.partition.replicaGroupPins.size(),
-                    left.partition.replicaGroupPins.size()
-                );
-                if (replicaLoadCompare != 0) {
-                    return replicaLoadCompare;
-                }
-                int fanoutCompare = Integer.compare(
-                    right.partition.originalSinkPins.size(),
-                    left.partition.originalSinkPins.size()
-                );
-                if (fanoutCompare != 0) {
-                    return fanoutCompare;
-                }
-                int cellCompare = left.sourceCellName.compareTo(right.sourceCellName);
-                return cellCompare != 0
-                    ? cellCompare
-                    : left.sourceNetName.compareTo(right.sourceNetName);
-            });
-            return ranked;
+            return structuralRanked(candidates);
         }
 
-        public static List<FfReplicationPlanCandidate> timingRankedIfEnabled(
-            List<FfReplicationPlanCandidate> geometryRanked
+        public static List<FfReplicationPlanCandidate> structuralRanked(
+            List<FfReplicationPlanCandidate> candidates
         ) {
-            if (geometryRanked == null || geometryRanked.isEmpty()) {
+            if (candidates == null || candidates.isEmpty()) {
                 return List.of();
             }
-            if (!geometryRanked.get(0).timingEstimateUseForRanking()) {
-                return new ArrayList<>(geometryRanked);
+            Map<String, FfReplicationPlanCandidate> byId = new LinkedHashMap<>();
+            List<ClusteredCandidate> structuralCandidates = new ArrayList<>();
+            for (FfReplicationPlanCandidate candidate : candidates) {
+                ClusteredCandidate structuralCandidate = candidate.structuralCandidate();
+                byId.put(structuralCandidate.candidateId(), candidate);
+                structuralCandidates.add(structuralCandidate);
             }
-            int prefixSize = 0;
-            for (FfReplicationPlanCandidate candidate : geometryRanked) {
-                if (!candidate.hasTimingEstimateWithinBudget()) {
-                    break;
-                }
-                prefixSize++;
-            }
-            if (prefixSize <= 0) {
-                return new ArrayList<>(geometryRanked);
-            }
-            List<FfReplicationPlanCandidate> prefix =
-                new ArrayList<>(geometryRanked.subList(0, prefixSize));
-            for (FfReplicationPlanCandidate candidate : prefix) {
-                candidate.recordFfLocalEffectiveTimingRankEvidence();
-            }
-            if (prefixSize <= 1) {
-                return new ArrayList<>(geometryRanked);
-            }
-            prefix.sort((left, right) -> {
-                int scoreCompare = Double.compare(
-                    right.ffLocalEffectiveTimingRankScore(),
-                    left.ffLocalEffectiveTimingRankScore()
+            List<ClusteredCandidate> rankedStructural =
+                StructuralRanker.rankForTactic(
+                    structuralCandidates,
+                    ReplicationTactic.FF_DRIVER_FANOUT_REPLICATION
                 );
-                if (scoreCompare != 0) {
-                    return scoreCompare;
+            List<FfReplicationPlanCandidate> ranked = new ArrayList<>();
+            for (ClusteredCandidate structuralCandidate : rankedStructural) {
+                FfReplicationPlanCandidate candidate = byId.get(structuralCandidate.candidateId());
+                if (candidate != null) {
+                    ranked.add(candidate);
                 }
-                int plannerCompare = Double.compare(right.score.score, left.score.score);
-                if (plannerCompare != 0) {
-                    return plannerCompare;
-                }
-                int completenessCompare = Boolean.compare(
-                    right.timingEstimateComplete(),
-                    left.timingEstimateComplete()
-                );
-                if (completenessCompare != 0) {
-                    return completenessCompare;
-                }
-                return Integer.compare(left.geometryRank(), right.geometryRank());
-            });
-            List<FfReplicationPlanCandidate> ranked = new ArrayList<>(prefix);
-            ranked.addAll(geometryRanked.subList(prefixSize, geometryRanked.size()));
+            }
             return ranked;
-        }
-
-        private boolean timingEstimateEnabled() {
-            return actionParams != null && actionParams.timingEstimateEnabled;
-        }
-
-        private boolean timingEstimateUseForRanking() {
-            return actionParams != null
-                && actionParams.timingEstimateEnabled
-                && actionParams.timingEstimateUseForRanking;
-        }
-
-        private int timingEstimateMaxCandidates() {
-            return actionParams == null
-                ? 0
-                : Math.max(0, actionParams.timingEstimateMaxCandidates);
-        }
-
-        private void addTimingEstimateEvidence(
-            TimingEstimateService timingEstimateService,
-            int timingCandidateRank
-        ) {
-            addRwTimingEstimateEvidence(
-                design,
-                sourceCell,
-                sourceNet,
-                actionParams,
-                driverPin,
-                criticalSinkPin,
-                recovered,
-                partition,
-                placementTargets,
-                score.components,
-                timingEstimateService,
-                timingCandidateRank
-            );
-            recordFfLocalEffectiveTimingRankEvidence();
-        }
-
-        private void addTimingEstimateSkipped(int timingCandidateRank, String reason) {
-            addRwTimingEstimateSkipped(
-                actionParams,
-                score.components,
-                timingCandidateRank,
-                reason
-            );
-            recordFfLocalEffectiveTimingRankEvidence();
         }
 
         private void setGeometryRank(int rank) {
             score.components.put("geometry_rank", rank);
         }
 
-        private void setRwTimingRank(int rank) {
-            score.components.put("rw_timing_rank", rank);
+        private void setStructuralRank(int rank, int candidateCount) {
+            StructuralRanker.putStructuralRankEvidence(
+                score.components,
+                structuralCandidate(),
+                rank,
+                candidateCount
+            );
         }
 
         private void setFinalSelectedRank(int rank) {
@@ -1417,144 +1320,6 @@ public final class FfDriverFanoutReplication {
         private int geometryRank() {
             Object value = score.components.get("geometry_rank");
             return value instanceof Number number ? number.intValue() : Integer.MAX_VALUE;
-        }
-
-        private boolean hasTimingEstimateWithinBudget() {
-            return score.components.containsKey("rw_timing_candidate_rank")
-                && !"timing_estimate_max_candidates_exhausted".equals(
-                    timingModelStatusReason()
-                );
-        }
-
-        private boolean timingEstimateComplete() {
-            return "complete".equals(String.valueOf(
-                score.components.getOrDefault("rw_timing_model_status", "")
-            ));
-        }
-
-        private boolean outputTimingEstimateComplete() {
-            return "complete".equals(String.valueOf(
-                score.components.getOrDefault("rw_timing_output_model_status", "")
-            ));
-        }
-
-        private boolean timingEstimateUnavailable() {
-            return "unavailable".equals(String.valueOf(
-                score.components.getOrDefault("rw_timing_model_status", "")
-            ));
-        }
-
-        private String timingModelStatusReason() {
-            Object estimate = score.components.get("rw_timing_estimate");
-            if (estimate instanceof Map<?, ?> map) {
-                Object reason = map.get("model_status_reason");
-                return reason == null ? "" : String.valueOf(reason);
-            }
-            return "";
-        }
-
-        private double timingOrderingScoreOrFloor() {
-            Object value = score.components.get("rw_timing_candidate_ordering_score");
-            return value instanceof Number number ? number.doubleValue() : -Double.MAX_VALUE;
-        }
-
-        private boolean hasUsefulTimingOrderingScore() {
-            double timingScore = timingOrderingScoreOrFloor();
-            return Double.isFinite(timingScore) && timingScore != -Double.MAX_VALUE;
-        }
-
-        private double ffLocalEffectiveTimingRankScore() {
-            Object value = score.components.get("ff_local_effective_rank_score");
-            if (value instanceof Number number) {
-                return number.doubleValue();
-            }
-            return ffLocalRankEvidence().effectiveRankScore;
-        }
-
-        private void recordFfLocalEffectiveTimingRankEvidence() {
-            FfLocalRankEvidence evidence = ffLocalRankEvidence();
-            score.components.put(
-                "ff_local_ranker_policy",
-                "effective_timing_value_before_completeness_v1"
-            );
-            score.components.put(
-                "ff_local_effective_rank_score",
-                evidence.effectiveRankScore
-            );
-            score.components.put("ff_local_rank_score_source", evidence.scoreSource);
-            score.components.put(
-                "ff_local_incomplete_timing_fallback_used",
-                evidence.incompleteTimingFallbackUsed
-            );
-            score.components.put(
-                "ff_local_timing_estimate_complete",
-                timingEstimateComplete()
-            );
-            score.components.put(
-                "ff_local_timing_output_estimate_complete",
-                outputTimingEstimateComplete()
-            );
-            score.components.put(
-                "ff_local_timing_confidence",
-                score.components.getOrDefault("rw_timing_confidence", "")
-            );
-            score.components.put("ff_local_rank_penalties", evidence.penalties);
-        }
-
-        private FfLocalRankEvidence ffLocalRankEvidence() {
-            boolean complete = timingEstimateComplete();
-            boolean outputComplete = outputTimingEstimateComplete();
-            boolean usefulTimingScore = hasUsefulTimingOrderingScore();
-            double fallbackPenalty = ffLocalIncompleteTimingFallbackPenalty();
-            double baseScore;
-            String scoreSource;
-            boolean fallbackUsed = false;
-            if (usefulTimingScore && (complete || outputComplete)) {
-                baseScore = timingOrderingScoreOrFloor();
-                scoreSource = outputComplete && !complete
-                    ? "rw_timing_output_model_score"
-                    : "rw_timing_candidate_ordering_score";
-            } else if (usefulTimingScore && !timingEstimateUnavailable()) {
-                baseScore = timingOrderingScoreOrFloor();
-                scoreSource = "rw_timing_partial_candidate_ordering_score";
-            } else {
-                baseScore = score.score - fallbackPenalty;
-                scoreSource = "planner_score_incomplete_timing_fallback";
-                fallbackUsed = true;
-            }
-            Map<String, Object> penalties = new LinkedHashMap<>();
-            penalties.put(
-                "incomplete_timing_fallback_penalty",
-                fallbackUsed ? fallbackPenalty : 0.0
-            );
-            penalties.put("planner_score", score.score);
-            penalties.put("timing_estimate_complete_tiebreak", complete);
-            penalties.put(
-                "timing_estimate_confidence",
-                score.components.getOrDefault("rw_timing_confidence", "")
-            );
-            return new FfLocalRankEvidence(
-                roundedRankMetric(baseScore),
-                scoreSource,
-                fallbackUsed,
-                penalties
-            );
-        }
-
-        private double ffLocalIncompleteTimingFallbackPenalty() {
-            double penalty = actionParams == null
-                ? DEFAULT_FF_LOCAL_INCOMPLETE_TIMING_FALLBACK_PENALTY
-                : actionParams.crossTacticIncompleteTimingFallbackPenalty;
-            return Double.isFinite(penalty) && penalty >= 0.0
-                ? penalty
-                : DEFAULT_FF_LOCAL_INCOMPLETE_TIMING_FALLBACK_PENALTY;
-        }
-
-        private static double roundedRankMetric(double value) {
-            if (!Double.isFinite(value)) {
-                return value;
-            }
-            return Math.round(value * 1000000.0) / 1000000.0;
         }
 
         private boolean timingPruned() {
@@ -1582,7 +1347,10 @@ public final class FfDriverFanoutReplication {
             summary.put("rejection_reason", timingPruningReason());
             summary.put("message", timingPruningMessage());
             summary.put("geometry_rank", score.components.get("geometry_rank"));
-            summary.put("rw_timing_rank", score.components.get("rw_timing_rank"));
+            summary.put(
+                "tactic_local_structural_rank",
+                score.components.get("tactic_local_structural_rank")
+            );
             summary.put("final_selected_rank", score.components.get("final_selected_rank"));
             summary.put("rw_timing_pruning_evidence", timingPruningEvidence());
             return summary;
@@ -1618,20 +1386,8 @@ public final class FfDriverFanoutReplication {
             metadata.put("planner_score", score.score);
             metadata.put("candidate_rank", candidateRank);
             metadata.put("geometry_rank", score.components.get("geometry_rank"));
-            metadata.put("rw_timing_rank", score.components.get("rw_timing_rank"));
             metadata.put("final_selected_rank", candidateRank);
-            metadata.put(
-                "ff_local_effective_rank_score",
-                score.components.get("ff_local_effective_rank_score")
-            );
-            metadata.put(
-                "ff_local_rank_score_source",
-                score.components.getOrDefault("ff_local_rank_score_source", "")
-            );
-            metadata.put(
-                "ff_local_timing_confidence",
-                score.components.getOrDefault("ff_local_timing_confidence", "")
-            );
+            putStructuralMetadata(metadata, score.components);
             metadata.put("candidate_object_pool_count", candidateObjectPoolCount);
             metadata.put("planner_score_components", score.components);
             metadata.put("ff_search_summary", ffSearchSummary);
@@ -1662,24 +1418,73 @@ public final class FfDriverFanoutReplication {
             );
         }
 
-        private static final class FfLocalRankEvidence {
-            private final double effectiveRankScore;
-            private final String scoreSource;
-            private final boolean incompleteTimingFallbackUsed;
-            private final Map<String, Object> penalties;
-
-            private FfLocalRankEvidence(
-                double effectiveRankScore,
-                String scoreSource,
-                boolean incompleteTimingFallbackUsed,
-                Map<String, Object> penalties
-            ) {
-                this.effectiveRankScore = effectiveRankScore;
-                this.scoreSource = scoreSource == null ? "" : scoreSource;
-                this.incompleteTimingFallbackUsed = incompleteTimingFallbackUsed;
-                this.penalties = penalties == null ? Map.of() : new LinkedHashMap<>(penalties);
-            }
+        private ClusteredCandidate structuralCandidate() {
+            String tieBreaker = sourceCellName
+                + "|"
+                + sourceNetName
+                + "|"
+                + partition.partitionKey()
+                + "|"
+                + ReplicationCandidateEnvelope.placementTieBreaker(placementTargets);
+            StructuralImpact impact = StructuralImpact
+                .builder(structuralImpactClass())
+                .criticalPathRank(
+                    (int) Math.round(numericComponent(score.components, "critical_path_index"))
+                )
+                .movedCriticalSinkCount(partition.criticalSinkMovedToReplica() ? 1 : 0)
+                .sourceFanoutDrop(partition.replicaGroupPins.size())
+                .sourceSpanDrop(StructuralRanker.sourceSpanDropClass(
+                    numericComponent(score.components, "predicted_route_span_reduction")
+                ))
+                .placementQualityClass(StructuralRanker.placementQualityClass(
+                    numericComponent(score.components, "placement_quality_score")
+                ))
+                .boundaryRepairClass(StructuralRanker.boundaryRepairClass(
+                    numericComponent(score.components, "average_boundary_route_cost_per_replica")
+                ))
+                .build();
+            return new ClusteredCandidate(
+                "ff|" + tieBreaker,
+                ReplicationTactic.FF_DRIVER_FANOUT_REPLICATION,
+                FunctionalProof.safe(),
+                impact,
+                EditSize.of(
+                    Math.max(1, placementTargets.size()),
+                    Math.max(1, placementTargets.size()),
+                    partition.replicaGroupPins.size(),
+                    partition.replicaGroupPins.size()
+                ),
+                CandidatePlanFactory.EMPTY,
+                tieBreaker,
+                Map.of()
+            );
         }
+
+        private StructuralImpactClass structuralImpactClass() {
+            return StructuralRanker.impactClass(
+                partition.criticalSinkMovedToReplica(),
+                String.valueOf(score.components.getOrDefault("path_impact_proof_kind", ""))
+            );
+        }
+    }
+
+    private static void putStructuralMetadata(
+        Map<String, Object> metadata,
+        Map<String, Object> components
+    ) {
+        metadata.put("structural_rank_policy", components.getOrDefault("structural_rank_policy", ""));
+        metadata.put("structural_impact_class", components.getOrDefault("structural_impact_class", ""));
+        metadata.put("critical_path_rank", components.getOrDefault("critical_path_rank", 0));
+        metadata.put("source_fanout_drop", components.getOrDefault("source_fanout_drop", 0));
+        metadata.put("source_span_drop", components.getOrDefault("source_span_drop", 0));
+        metadata.put("placement_quality_class", components.getOrDefault("placement_quality_class", 0));
+        metadata.put("boundary_repair_class", components.getOrDefault("boundary_repair_class", 0));
+        metadata.put("edit_size", components.getOrDefault("edit_size", Map.of()));
+        metadata.put("structural_rank", components.getOrDefault("structural_rank", 0));
+        metadata.put(
+            "tactic_local_structural_rank",
+            components.getOrDefault("tactic_local_structural_rank", 0)
+        );
     }
 
     public static final class ControlledFfPlanAssessment {

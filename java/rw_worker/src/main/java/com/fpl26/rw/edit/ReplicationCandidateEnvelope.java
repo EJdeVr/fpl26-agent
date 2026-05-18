@@ -39,6 +39,8 @@ public final class ReplicationCandidateEnvelope {
         "hard_caps_reject_before_timing_budget_no_allocator_bypass_v1";
     private static final String CROSS_TACTIC_RANKER_POLICY =
         "normalized_timing_benefit_with_path_slack_fallback_v4";
+    private static final String STRUCTURAL_TACTIC_LOCAL_RANK_SOURCE =
+        "structural_tactic_local_rank";
     private static final String CROSS_TACTIC_RANK_SCORE_UNITS =
         "normalized_timing_benefit_dimensionless";
     private static final List<String> CROSS_TACTIC_RANK_TIE_BREAKERS = List.of(
@@ -480,40 +482,78 @@ public final class ReplicationCandidateEnvelope {
             tacticScoreComponents.getOrDefault("rw_timing_rank_penalty_score", 0.0)
         );
         evidence.put(
-            "ff_local_ranker_policy",
-            tacticScoreComponents.getOrDefault("ff_local_ranker_policy", "")
+            "structural_rank_policy",
+            tacticScoreComponents.getOrDefault("structural_rank_policy", "")
         );
         evidence.put(
-            "ff_local_effective_rank_score",
-            tacticScoreComponents.get("ff_local_effective_rank_score")
+            "structural_impact_class",
+            tacticScoreComponents.getOrDefault("structural_impact_class", "")
         );
         evidence.put(
-            "ff_local_rank_score_source",
-            tacticScoreComponents.getOrDefault("ff_local_rank_score_source", "")
+            "source_fanout_drop",
+            tacticScoreComponents.getOrDefault("source_fanout_drop", 0)
         );
         evidence.put(
-            "ff_local_incomplete_timing_fallback_used",
-            tacticScoreComponents.getOrDefault("ff_local_incomplete_timing_fallback_used", false)
+            "source_span_drop",
+            tacticScoreComponents.getOrDefault("source_span_drop", 0)
         );
         evidence.put(
-            "ff_local_timing_estimate_complete",
-            tacticScoreComponents.getOrDefault("ff_local_timing_estimate_complete", false)
+            "placement_quality_class",
+            tacticScoreComponents.getOrDefault("placement_quality_class", 0)
         );
         evidence.put(
-            "ff_local_timing_output_estimate_complete",
-            tacticScoreComponents.getOrDefault(
+            "boundary_repair_class",
+            tacticScoreComponents.getOrDefault("boundary_repair_class", 0)
+        );
+        evidence.put("edit_size", tacticScoreComponents.getOrDefault("edit_size", Map.of()));
+        evidence.put(
+            "structural_rank",
+            tacticScoreComponents.getOrDefault("structural_rank", 0)
+        );
+        evidence.put(
+            "tactic_local_structural_rank",
+            tacticScoreComponents.getOrDefault("tactic_local_structural_rank", 0)
+        );
+        if (!structuralRankMode(tacticScoreComponents)) {
+            evidence.put(
+                "ff_local_ranker_policy",
+                tacticScoreComponents.getOrDefault("ff_local_ranker_policy", "")
+            );
+            evidence.put(
+                "ff_local_effective_rank_score",
+                tacticScoreComponents.get("ff_local_effective_rank_score")
+            );
+            evidence.put(
+                "ff_local_rank_score_source",
+                tacticScoreComponents.getOrDefault("ff_local_rank_score_source", "")
+            );
+            evidence.put(
+                "ff_local_incomplete_timing_fallback_used",
+                tacticScoreComponents.getOrDefault(
+                    "ff_local_incomplete_timing_fallback_used",
+                    false
+                )
+            );
+            evidence.put(
+                "ff_local_timing_estimate_complete",
+                tacticScoreComponents.getOrDefault("ff_local_timing_estimate_complete", false)
+            );
+            evidence.put(
                 "ff_local_timing_output_estimate_complete",
-                false
-            )
-        );
-        evidence.put(
-            "ff_local_timing_confidence",
-            tacticScoreComponents.getOrDefault("ff_local_timing_confidence", "")
-        );
-        evidence.put(
-            "ff_local_rank_penalties",
-            tacticScoreComponents.getOrDefault("ff_local_rank_penalties", Map.of())
-        );
+                tacticScoreComponents.getOrDefault(
+                    "ff_local_timing_output_estimate_complete",
+                    false
+                )
+            );
+            evidence.put(
+                "ff_local_timing_confidence",
+                tacticScoreComponents.getOrDefault("ff_local_timing_confidence", "")
+            );
+            evidence.put(
+                "ff_local_rank_penalties",
+                tacticScoreComponents.getOrDefault("ff_local_rank_penalties", Map.of())
+            );
+        }
         evidence.put(
             "placement_quality_score",
             tacticScoreComponents.getOrDefault(
@@ -2964,6 +3004,7 @@ public final class ReplicationCandidateEnvelope {
                     (ReplicationCandidateEnvelope envelope) -> envelope.criticalSinkMoved
                 ).reversed()
             )
+            .thenComparingInt(ReplicationCandidateEnvelope::structuralRankOrMax)
             .thenComparing(
                 Comparator.comparingDouble(
                     ReplicationCandidateEnvelope::plannerFallbackTieBreaker
@@ -3061,6 +3102,27 @@ public final class ReplicationCandidateEnvelope {
         int changedNetCount,
         Map<String, Object> components
     ) {
+        if (structuralRankMode(components)) {
+            Map<String, Object> penalties = new LinkedHashMap<>();
+            penalties.put("admission_tier", admissionTier);
+            penalties.put("changed_cell_count", changedCellCount);
+            penalties.put("changed_net_count", changedNetCount);
+            penalties.put("structural_rank", intComponent(components, "structural_rank", 0));
+            penalties.put(
+                "tactic_local_structural_rank",
+                intComponent(components, "tactic_local_structural_rank", 0)
+            );
+            penalties.put("timing_model_used_for_rank", false);
+            return new RankEvidence(
+                0.0,
+                STRUCTURAL_TACTIC_LOCAL_RANK_SOURCE,
+                1,
+                "structural_rank",
+                false,
+                penalties,
+                rankerPolicy(components)
+            );
+        }
         String outputModelStatus = stringComponent(components, "rw_timing_output_model_status");
         boolean outputTimingComplete =
             TimingEstimateModels.MODEL_STATUS_COMPLETE.equals(outputModelStatus);
@@ -3234,6 +3296,18 @@ public final class ReplicationCandidateEnvelope {
     private double plannerFallbackTieBreaker() {
         String source = stringComponent(tacticScoreComponents, "cross_tactic_rank_score_source");
         return source.startsWith("planner_score_fallback") ? plannerScore : 0.0;
+    }
+
+    private int structuralRankOrMax() {
+        int rank = intComponent(tacticScoreComponents, "tactic_local_structural_rank", 0);
+        return rank > 0 ? rank : Integer.MAX_VALUE;
+    }
+
+    private static boolean structuralRankMode(Map<String, Object> components) {
+        return components != null
+            && StructuralRanker.POLICY.equals(
+                stringComponent(components, "structural_rank_policy")
+            );
     }
 
     private static double nonNegativeDoubleComponent(

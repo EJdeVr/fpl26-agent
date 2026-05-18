@@ -149,7 +149,7 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("applyEquivalentDriverRewire", apply_source)
         self.assertIn("applyShortConeReplication", apply_source)
         self.assertIn("suppressed_scope_digests", plan_source)
-        self.assertIn("FfReplicationPlanCandidate.ranked", edit_source)
+        self.assertIn("FfReplicationPlanCandidate.structuralRanked", edit_source)
         self.assertIn("planner_score", edit_source)
         self.assertIn("candidate_rank", edit_source)
         self.assertIn("placement_intent_evidence", apply_source)
@@ -737,7 +737,7 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertNotIn("StructuralRanker.rankGlobally", cluster_source)
         self.assertNotIn("FinalConsiderationSetBuilder", cluster_source)
 
-    def test_ff_timing_estimate_evidence_can_rank_bounded_candidates(self) -> None:
+    def test_ff_structural_local_rank_replaces_timing_ranker(self) -> None:
         ff_scoring_source = java_source("edit", "ff", "FfReplicationScoring.java")
         ff_driver_source = java_source("edit", "ff", "FfDriverFanoutReplication.java")
         score_source = function_body(
@@ -756,9 +756,9 @@ class WorkerFeatureSourceTests(unittest.TestCase):
             ff_driver_source,
             "public static List<ReplicationCandidateEnvelope> candidateEnvelopes",
         )
-        timing_rank_source = function_body(
+        structural_rank_source = function_body(
             ff_driver_source,
-            "public static List<FfReplicationPlanCandidate> timingRankedIfEnabled",
+            "public static List<FfReplicationPlanCandidate> structuralRanked",
         )
 
         self.assertIn("new DriverSplitTimingRequest", ff_scoring_source)
@@ -792,15 +792,7 @@ class WorkerFeatureSourceTests(unittest.TestCase):
             '"rw_timing_pruning_reason"',
             '"rw_timing_pruning_message"',
             '"rw_timing_pruning_evidence"',
-            '"geometry_rank"',
-            '"rw_timing_rank"',
             '"final_selected_rank"',
-            '"ff_local_ranker_policy"',
-            '"ff_local_effective_rank_score"',
-            '"ff_local_rank_score_source"',
-            '"ff_local_timing_estimate_complete"',
-            '"ff_local_timing_confidence"',
-            '"ff_local_rank_penalties"',
         ):
             self.assertIn(field, ff_scoring_source + ff_driver_source)
 
@@ -808,38 +800,33 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("candidateEnvelopes(ffCandidates", select_source)
         envelope_ranker_source = java_source("edit", "ReplicationCandidateEnvelope.java")
         self.assertIn("allocateGlobalTimingEstimates", envelope_ranker_source)
-        self.assertIn("candidate.timingEstimateMaxCandidates()", ff_driver_source)
-        self.assertIn("cross_tactic_timing_estimate_allocation", envelope_ranker_source)
-        self.assertIn("diversity_global_tactic_source_fill_v1", envelope_ranker_source)
-        self.assertIn("top_global_rank", envelope_ranker_source)
-        self.assertIn("per_tactic_quota_source_scope_dedup", envelope_ranker_source)
-        self.assertIn("final_rank_fill", envelope_ranker_source)
-        self.assertIn("timing_allocation_requested_per_tactic", envelope_ranker_source)
-        self.assertIn(
-            "timing_allocation_skipped_duplicate_source_scope_count",
-            envelope_ranker_source,
-        )
-        self.assertIn("timing_allocation_selected_candidate_ranks", envelope_ranker_source)
-        self.assertIn("cross_tactic_timing_estimate_source_scope_key", envelope_ranker_source)
-        self.assertIn("firstDiverseCandidate", envelope_ranker_source)
+        self.assertIn("STRUCTURAL_TACTIC_LOCAL_RANK_SOURCE", envelope_ranker_source)
+        self.assertIn("structuralRankMode", envelope_ranker_source)
+        self.assertIn("structuralRankOrMax", envelope_ranker_source)
+        self.assertIn("FfReplicationPlanCandidate.structuralRanked(ffCandidates)", envelope_source)
+        self.assertIn("StructuralRanker.rankForTactic", structural_rank_source)
+        self.assertIn("ReplicationTactic.FF_DRIVER_FANOUT_REPLICATION", structural_rank_source)
+        self.assertIn("StructuralRanker.putStructuralRankEvidence", ff_driver_source)
+        self.assertIn('"structural_rank_policy"', ff_driver_source)
+        self.assertIn('"structural_impact_class"', ff_driver_source)
+        self.assertIn('"critical_path_rank"', ff_driver_source)
+        self.assertIn('"source_fanout_drop"', ff_driver_source)
+        self.assertIn('"source_span_drop"', ff_driver_source)
+        self.assertIn('"placement_quality_class"', ff_driver_source)
+        self.assertIn('"boundary_repair_class"', ff_driver_source)
+        self.assertIn('"edit_size"', ff_driver_source)
+        self.assertIn('"tactic_local_structural_rank"', ff_driver_source)
         self.assertLess(
-            envelope_ranker_source.index("List<ReplicationCandidateEnvelope> ranked = ranked(envelopes)"),
-            envelope_ranker_source.index("requestTimingEstimate("),
+            envelope_source.index("FfReplicationPlanCandidate.structuralRanked(ffCandidates)"),
+            envelope_source.index("setStructuralRank"),
         )
-        self.assertIn("timingEstimateUseForRanking", timing_rank_source)
-        self.assertIn("!geometryRanked.get(0).timingEstimateUseForRanking()", timing_rank_source)
-        self.assertIn("timingEstimateComplete", timing_rank_source)
-        self.assertIn("timingOrderingScoreOrFloor", ff_driver_source)
-        self.assertIn("ffLocalEffectiveTimingRankScore", timing_rank_source)
-        self.assertIn("recordFfLocalEffectiveTimingRankEvidence", timing_rank_source)
-        self.assertNotIn("List<FfReplicationPlanCandidate> complete", timing_rank_source)
-        self.assertNotIn("ranked.addAll(incomplete)", timing_rank_source)
-        self.assertLess(
-            timing_rank_source.index("ffLocalEffectiveTimingRankScore()"),
-            timing_rank_source.index("timingEstimateComplete()"),
-        )
-        self.assertIn("-Double.MAX_VALUE", ff_driver_source)
-        self.assertIn("geometryRank", timing_rank_source)
+        self.assertNotIn("timingRankedIfEnabled", ff_driver_source)
+        self.assertNotIn("timingEstimateUseForRanking", ff_driver_source)
+        self.assertNotIn("timingOrderingScoreOrFloor", ff_driver_source)
+        self.assertNotIn("ffLocalEffectiveTimingRankScore", ff_driver_source)
+        self.assertNotIn("recordFfLocalEffectiveTimingRankEvidence", ff_driver_source)
+        self.assertNotIn("ff_local_effective_rank_score", ff_driver_source)
+        self.assertNotIn("rw_timing_rank", ff_driver_source)
         self.assertIn("MODEL_STATUS_COMPLETE", ff_scoring_source)
         self.assertIn("criticalSinkDistanceReduction < -geometrySlackRatio", ff_scoring_source)
         self.assertIn('"within_geometry_slack"', ff_scoring_source)
@@ -849,78 +836,7 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertNotIn("rw_timing_", ranked_source)
         self.assertNotIn("timingEstimate", ranked_source)
 
-    def test_ff_local_timing_ranker_uses_value_before_completeness(self) -> None:
-        ff_driver_source = java_source("edit", "ff", "FfDriverFanoutReplication.java")
-        envelope_source = java_source("edit", "ReplicationCandidateEnvelope.java")
-        service_source = java_source("edit", "ClusteredReplicationService.java")
-        timing_rank_source = function_body(
-            ff_driver_source,
-            "public static List<FfReplicationPlanCandidate> timingRankedIfEnabled",
-        )
-        evidence_source = function_body(
-            ff_driver_source,
-            "private FfLocalRankEvidence ffLocalRankEvidence",
-        )
-
-        self.assertIn("effective_timing_value_before_completeness_v1", ff_driver_source)
-        self.assertIn("ffLocalEffectiveTimingRankScore", timing_rank_source)
-        self.assertIn("plannerCompare", timing_rank_source)
-        self.assertIn("completenessCompare", timing_rank_source)
-        self.assertLess(
-            timing_rank_source.index("ffLocalEffectiveTimingRankScore()"),
-            timing_rank_source.index("completenessCompare"),
-        )
-        self.assertNotIn("List<FfReplicationPlanCandidate> complete", timing_rank_source)
-        self.assertNotIn("ranked.addAll(incomplete)", timing_rank_source)
-        self.assertIn("score.score - fallbackPenalty", evidence_source)
-        self.assertIn('"planner_score_incomplete_timing_fallback"', evidence_source)
-        self.assertIn('"rw_timing_candidate_ordering_score"', evidence_source)
-        self.assertIn('"rw_timing_partial_candidate_ordering_score"', evidence_source)
-        self.assertIn("ff_local_effective_rank_score", envelope_source)
-        self.assertIn("ff_local_rank_score_source", envelope_source)
-        self.assertIn("ff_local_timing_confidence", envelope_source)
-        synthetic_candidates = [
-            {
-                "name": "complete_but_poor",
-                "effective": 0.10,
-                "planner": 0.90,
-                "complete": True,
-                "geometry_rank": 1,
-            },
-            {
-                "name": "incomplete_but_better",
-                "effective": 0.20,
-                "planner": 0.50,
-                "complete": False,
-                "geometry_rank": 2,
-            },
-        ]
-        ranked = sorted(
-            synthetic_candidates,
-            key=lambda item: (
-                -item["effective"],
-                -item["planner"],
-                not item["complete"],
-                item["geometry_rank"],
-            ),
-        )
-        self.assertEqual(ranked[0]["name"], "incomplete_but_better")
-
-        tie_ranked = sorted(
-            [
-                dict(synthetic_candidates[0], name="complete_tie", effective=0.20, planner=0.50),
-                dict(synthetic_candidates[1], name="incomplete_tie"),
-            ],
-            key=lambda item: (
-                -item["effective"],
-                -item["planner"],
-                not item["complete"],
-                item["geometry_rank"],
-            ),
-        )
-        self.assertEqual(tie_ranked[0]["name"], "complete_tie")
-
-    def test_lut_timing_estimate_evidence_can_rank_bounded_candidates(self) -> None:
+    def test_lut_structural_local_rank_replaces_timing_ranker(self) -> None:
         edit_source = java_worker_sources()
         lut_scoring_source = java_source("edit", "lut", "LutReplicationScoring.java")
         lut_planner_source = java_source("edit", "lut", "LutCellReplicationPlanner.java")
@@ -940,9 +856,9 @@ class WorkerFeatureSourceTests(unittest.TestCase):
             lut_planner_source,
             "public static List<ReplicationCandidateEnvelope> candidateEnvelopes",
         )
-        timing_rank_source = function_body(
+        structural_rank_source = function_body(
             lut_planner_source,
-            "public static List<LutReplicationPlanCandidate> timingRankedIfEnabled",
+            "public static List<LutReplicationPlanCandidate> structuralRanked",
         )
         planner_source = function_body(
             edit_source,
@@ -977,8 +893,6 @@ class WorkerFeatureSourceTests(unittest.TestCase):
             '"rw_timing_pruning_reason"',
             '"rw_timing_pruning_message"',
             '"rw_timing_pruning_evidence"',
-            '"geometry_rank"',
-            '"rw_timing_rank"',
             '"final_selected_rank"',
         ):
             self.assertIn(field, lut_scoring_source + lut_planner_source)
@@ -987,32 +901,27 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("candidateEnvelopes(", select_source)
         envelope_ranker_source = java_source("edit", "ReplicationCandidateEnvelope.java")
         self.assertIn("allocateGlobalTimingEstimates", envelope_ranker_source)
-        self.assertIn("candidate.timingEstimateMaxCandidates()", lut_planner_source)
-        self.assertIn("cross_tactic_timing_estimate_allocation", envelope_ranker_source)
-        self.assertIn("diversity_global_tactic_source_fill_v1", envelope_ranker_source)
-        self.assertIn("top_global_rank", envelope_ranker_source)
-        self.assertIn("per_tactic_quota_source_scope_dedup", envelope_ranker_source)
-        self.assertIn("final_rank_fill", envelope_ranker_source)
-        self.assertIn("timing_allocation_requested_per_tactic", envelope_ranker_source)
-        self.assertIn(
-            "timing_allocation_skipped_duplicate_source_scope_count",
-            envelope_ranker_source,
-        )
-        self.assertIn("timing_allocation_selected_candidate_ranks", envelope_ranker_source)
-        self.assertIn("cross_tactic_timing_estimate_source_scope_key", envelope_ranker_source)
-        self.assertIn("firstDiverseCandidate", envelope_ranker_source)
+        self.assertIn("LutReplicationPlanCandidate.structuralRanked(candidates)", envelope_source)
+        self.assertIn("StructuralRanker.rankForTactic", structural_rank_source)
+        self.assertIn("ReplicationTactic.LUT_CELL_REPLICATION", structural_rank_source)
+        self.assertIn("StructuralRanker.putStructuralRankEvidence", lut_planner_source)
+        self.assertIn('"structural_rank_policy"', lut_planner_source)
+        self.assertIn('"structural_impact_class"', lut_planner_source)
+        self.assertIn('"critical_path_rank"', lut_planner_source)
+        self.assertIn('"source_fanout_drop"', lut_planner_source)
+        self.assertIn('"source_span_drop"', lut_planner_source)
+        self.assertIn('"placement_quality_class"', lut_planner_source)
+        self.assertIn('"boundary_repair_class"', lut_planner_source)
+        self.assertIn('"edit_size"', lut_planner_source)
+        self.assertIn('"tactic_local_structural_rank"', lut_planner_source)
         self.assertLess(
-            envelope_ranker_source.index("List<ReplicationCandidateEnvelope> ranked = ranked(envelopes)"),
-            envelope_ranker_source.index("requestTimingEstimate("),
+            envelope_source.index("LutReplicationPlanCandidate.structuralRanked(candidates)"),
+            envelope_source.index("setStructuralRank"),
         )
-        self.assertIn("timingEstimateUseForRanking", timing_rank_source)
-        self.assertIn("!geometryRanked.get(0).timingEstimateUseForRanking()", timing_rank_source)
-        self.assertIn("timingEstimateComplete", timing_rank_source)
-        self.assertIn("timingOrderingScoreOrFloor", timing_rank_source)
-        self.assertIn("List<LutReplicationPlanCandidate> complete", timing_rank_source)
-        self.assertIn("ranked.addAll(incomplete)", timing_rank_source)
-        self.assertIn("-Double.MAX_VALUE", lut_planner_source)
-        self.assertIn("geometryRank", timing_rank_source)
+        self.assertNotIn("timingRankedIfEnabled", lut_planner_source)
+        self.assertNotIn("timingEstimateUseForRanking", lut_planner_source)
+        self.assertNotIn("timingOrderingScoreOrFloor", lut_planner_source)
+        self.assertNotIn("rw_timing_rank", lut_planner_source)
         self.assertIn("boundaryPressure", lut_scoring_source)
         self.assertIn("MODEL_STATUS_COMPLETE", lut_scoring_source)
         self.assertIn("criticalSinkDistanceReduction < 0.0", lut_scoring_source)
@@ -1032,7 +941,7 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertNotIn("rw_timing_", ranked_source)
         self.assertNotIn("timingEstimate", ranked_source)
 
-    def test_short_cone_timing_estimate_evidence_ranks_bounded_candidates(self) -> None:
+    def test_short_cone_structural_local_rank_replaces_timing_ranker(self) -> None:
         edit_source = java_worker_sources()
         short_scoring_source = java_source(
             "edit", "shortcone", "ShortConeReplicationScoring.java"
@@ -1053,9 +962,9 @@ class WorkerFeatureSourceTests(unittest.TestCase):
             short_planner_source,
             "public static List<ReplicationCandidateEnvelope> candidateEnvelopes",
         )
-        timing_rank_source = function_body(
+        structural_rank_source = function_body(
             short_planner_source,
-            "public static List<ShortConeReplicationPlanCandidate> timingRankedIfEnabled",
+            "public static List<ShortConeReplicationPlanCandidate> structuralRanked",
         )
         planner_source = function_body(
             edit_source,
@@ -1095,8 +1004,6 @@ class WorkerFeatureSourceTests(unittest.TestCase):
             '"short_cone_candidate_rank"',
             '"short_cone_candidate_score"',
             '"short_cone_candidate_score_components"',
-            '"geometry_rank"',
-            '"rw_timing_rank"',
             '"final_selected_rank"',
             '"short_cone_search_summary"',
             '"short_cone_boundary_evidence"',
@@ -1111,32 +1018,27 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("candidateEnvelopes(", select_source)
         envelope_ranker_source = java_source("edit", "ReplicationCandidateEnvelope.java")
         self.assertIn("allocateGlobalTimingEstimates", envelope_ranker_source)
-        self.assertIn("candidate.timingEstimateMaxCandidates()", short_planner_source)
-        self.assertIn("cross_tactic_timing_estimate_allocation", envelope_ranker_source)
-        self.assertIn("diversity_global_tactic_source_fill_v1", envelope_ranker_source)
-        self.assertIn("top_global_rank", envelope_ranker_source)
-        self.assertIn("per_tactic_quota_source_scope_dedup", envelope_ranker_source)
-        self.assertIn("final_rank_fill", envelope_ranker_source)
-        self.assertIn("timing_allocation_requested_per_tactic", envelope_ranker_source)
-        self.assertIn(
-            "timing_allocation_skipped_duplicate_source_scope_count",
-            envelope_ranker_source,
-        )
-        self.assertIn("timing_allocation_selected_candidate_ranks", envelope_ranker_source)
-        self.assertIn("cross_tactic_timing_estimate_source_scope_key", envelope_ranker_source)
-        self.assertIn("firstDiverseCandidate", envelope_ranker_source)
+        self.assertIn("ShortConeReplicationPlanCandidate.structuralRanked(candidates)", envelope_source)
+        self.assertIn("StructuralRanker.rankForTactic", structural_rank_source)
+        self.assertIn("ReplicationTactic.SHORT_CONE_REPLICATION", structural_rank_source)
+        self.assertIn("StructuralRanker.putStructuralRankEvidence", short_planner_source)
+        self.assertIn('"structural_rank_policy"', short_planner_source)
+        self.assertIn('"structural_impact_class"', short_planner_source)
+        self.assertIn('"critical_path_rank"', short_planner_source)
+        self.assertIn('"source_fanout_drop"', short_planner_source)
+        self.assertIn('"source_span_drop"', short_planner_source)
+        self.assertIn('"placement_quality_class"', short_planner_source)
+        self.assertIn('"boundary_repair_class"', short_planner_source)
+        self.assertIn('"edit_size"', short_planner_source)
+        self.assertIn('"tactic_local_structural_rank"', short_planner_source)
         self.assertLess(
-            envelope_ranker_source.index("List<ReplicationCandidateEnvelope> ranked = ranked(envelopes)"),
-            envelope_ranker_source.index("requestTimingEstimate("),
+            envelope_source.index("ShortConeReplicationPlanCandidate.structuralRanked(candidates)"),
+            envelope_source.index("setStructuralRank"),
         )
-        self.assertIn("timingEstimateUseForRanking", timing_rank_source)
-        self.assertIn("!geometryRanked.get(0).timingEstimateUseForRanking()", timing_rank_source)
-        self.assertIn("timingEstimateComplete", timing_rank_source)
-        self.assertIn("timingOrderingScoreOrFloor", timing_rank_source)
-        self.assertIn("List<ShortConeReplicationPlanCandidate> complete", timing_rank_source)
-        self.assertIn("ranked.addAll(incomplete)", timing_rank_source)
-        self.assertIn("-Double.MAX_VALUE", short_planner_source)
-        self.assertIn("MODEL_STATUS_COMPLETE", short_planner_source)
+        self.assertNotIn("timingRankedIfEnabled", short_planner_source)
+        self.assertNotIn("timingEstimateUseForRanking", short_planner_source)
+        self.assertNotIn("timingOrderingScoreOrFloor", short_planner_source)
+        self.assertNotIn("rw_timing_rank", short_planner_source)
         self.assertIn("criticalSinkDistanceReduction < -geometrySlackRatio", short_scoring_source)
         self.assertIn('"within_geometry_slack"', short_scoring_source)
         self.assertIn("ShortConeReplicationPlanner.candidateEnvelopes", planner_source)
@@ -1934,7 +1836,9 @@ class WorkerFeatureSourceTests(unittest.TestCase):
             self.assertIn(soft_field, scoring_source)
         self.assertIn("model_eligible_short_cone_clone_candidate", scoring_source)
         self.assertIn("PlannerAdmissionTier.MODEL_ELIGIBLE", scoring_source)
-        self.assertIn("candidate.addTimingEstimateEvidence", planner_source)
+        self.assertIn("ShortConeReplicationPlanCandidate.structuralRanked(candidates)", planner_source)
+        self.assertIn("StructuralRanker.putStructuralRankEvidence", planner_source)
+        self.assertIn('"tactic_local_structural_rank"', planner_source)
         self.assertIn("return coneEvidenceOk && coneCellCount >= 1;", clustered_source)
 
     def test_short_cone_cap_bump_is_optional_model_positive_and_cap_safe(self) -> None:
@@ -1958,7 +1862,9 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("absolute_changed_caps_remain_hard", clustered_source)
         self.assertIn("annotateModelPositiveCapBumpCandidate", scoring_source)
         self.assertIn("finalizeModelPositiveCapBumpCandidate", scoring_source)
-        self.assertIn("timing_estimate_unavailable", java_source("edit", "shortcone", "ShortConeReplicationPlanner.java"))
+        short_planner_source = java_source("edit", "shortcone", "ShortConeReplicationPlanner.java")
+        self.assertNotIn("timing_estimate_unavailable", short_planner_source)
+        self.assertIn("ShortConeReplicationPlanCandidate.structuralRanked(candidates)", short_planner_source)
         self.assertIn("short_cone_model_positive_cap_bump_not_model_positive", scoring_source)
         self.assertIn("rw_timing_effective_benefit_ps", scoring_source)
         self.assertIn("rw_timing_output_model_status", scoring_source)
@@ -3822,7 +3728,9 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("model_eligible_lut_clone_candidate", lut_scoring_source)
         self.assertIn("PlannerAdmissionTier.MODEL_ELIGIBLE", lut_scoring_source)
         self.assertIn("TimingEstimatePruning.addDecision", lut_scoring_source)
-        self.assertIn("candidate.addTimingEstimateEvidence", lut_planner_source)
+        self.assertIn("LutReplicationPlanCandidate.structuralRanked(candidates)", lut_planner_source)
+        self.assertIn("StructuralRanker.putStructuralRankEvidence", lut_planner_source)
+        self.assertIn('"tactic_local_structural_rank"', lut_planner_source)
         self.assertIn("lut_search_summary", planner_source)
         self.assertIn("lutSearchSummary", planner_source)
         self.assertIn("dominantLutRejectionReason", planner_source)
@@ -4745,7 +4653,9 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("large_fanout_full_sink_count", message_source)
         self.assertIn("PlannerAdmissionTier.MODEL_ELIGIBLE", edit_source)
         self.assertIn("PlannerAdmissionTier.HARD_REJECT", edit_source)
-        self.assertIn("candidate.addTimingEstimateEvidence", edit_source)
+        self.assertIn("FfReplicationPlanCandidate.structuralRanked(ffCandidates)", edit_source)
+        self.assertIn("StructuralRanker.putStructuralRankEvidence", edit_source)
+        self.assertIn('"tactic_local_structural_rank"', edit_source)
 
     def test_clustered_replication_apply_proves_source_driver_pin_before_mutation(self) -> None:
         edit_source = java_worker_sources()
