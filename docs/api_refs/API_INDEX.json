@@ -306,10 +306,10 @@
     },
     {
       "id": "approximate_timing_candidate_ranking",
-      "title": "Approximate timing and candidate ranking",
+      "title": "Approximate timing diagnostics and sandbox critical-path proxy",
       "doc_path": "docs/api_refs/rapidwright/timing_model.md",
       "status": "verified",
-      "tags": ["timing", "estimate", "ranking"],
+      "tags": ["timing", "estimate", "sandbox"],
       "classes": ["TimingManager", "TimingGraph", "TimingModel"],
       "methods": ["getTimingGraph", "getTimingModel", "calcDelay"]
     },

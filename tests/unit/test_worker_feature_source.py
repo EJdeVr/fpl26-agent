@@ -4699,6 +4699,84 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("clustered_sandbox_param_fields", edit_source)
         self.assertIn("scoring_threshold_param_fields", edit_source)
 
+    def test_generic_sandbox_package_is_tactic_agnostic_and_not_wired_yet(self) -> None:
+        sandbox_root = JAVA_RW_ROOT / "sandbox"
+        expected_files = {
+            "SandboxEditPlan.java",
+            "SandboxRequest.java",
+            "SandboxResult.java",
+            "SandboxMeasurement.java",
+            "SandboxComparator.java",
+            "SandboxRunner.java",
+            "SandboxWorker.java",
+            "SandboxEditApplier.java",
+            "SandboxTimingMeasurement.java",
+            "CellCloneOp.java",
+            "CellPlaceOp.java",
+            "PinDisconnectOp.java",
+            "PinConnectOp.java",
+            "SinkMoveOp.java",
+            "NetCreateOp.java",
+            "NetUnrouteOp.java",
+            "RouteRepairScopeSpec.java",
+        }
+        actual_files = {path.name for path in sandbox_root.glob("*.java")}
+        self.assertTrue(expected_files.issubset(actual_files))
+        sandbox_source = "\n".join(
+            path.read_text(encoding="utf-8")
+            for path in sorted(sandbox_root.glob("*.java"))
+        )
+
+        self.assertIn("package com.fpl26.rw.sandbox;", sandbox_source)
+        for record_name in (
+            "CellCloneOp",
+            "CellPlaceOp",
+            "PinDisconnectOp",
+            "PinConnectOp",
+            "SinkMoveOp",
+            "NetCreateOp",
+            "NetUnrouteOp",
+            "RouteRepairScopeSpec",
+            "SandboxEditPlan",
+            "SandboxRequest",
+            "SandboxMeasurement",
+            "SandboxResult",
+        ):
+            self.assertIn(f"record {record_name}", sandbox_source)
+
+        for forbidden_import in (
+            "com.fpl26.rw.edit.ff",
+            "com.fpl26.rw.edit.lut",
+            "com.fpl26.rw.edit.shortcone",
+            "com.fpl26.rw.edit.equivalent",
+        ):
+            self.assertNotIn(forbidden_import, sandbox_source)
+        self.assertNotIn("TimingEstimateService", sandbox_source)
+        self.assertNotIn("TimingModel", sandbox_source)
+        self.assertNotIn("getWorstSlack", sandbox_source)
+
+        runner_source = java_source("sandbox", "SandboxRunner.java")
+        worker_source = java_source("sandbox", "SandboxWorker.java")
+        timing_source = java_source("sandbox", "SandboxTimingMeasurement.java")
+        comparator_source = java_source("sandbox", "SandboxComparator.java")
+
+        self.assertIn("request.workerCount() != 1", runner_source)
+        self.assertIn("worker.measureOriginal(request.originalDcp())", runner_source)
+        self.assertIn("SandboxComparator.chooseWinner", runner_source)
+        self.assertIn("Design.readCheckpoint(originalDcp)", worker_source)
+        self.assertIn("RouteRepair.repairUnroutedPinsOnSelectedNetsWithRwRoute", worker_source)
+        self.assertIn("new TimingManager(design)", timing_source)
+        self.assertIn("getMaxDelayPath", timing_source)
+        self.assertIn("graph.getDelay(criticalPath)", timing_source)
+        self.assertIn("completeAndRouted", comparator_source)
+
+        for production_source in (
+            java_source("edit", "ClusteredReplicationService.java"),
+            java_source("edit", "ReplicationCandidateEnvelope.java"),
+        ):
+            self.assertNotIn("com.fpl26.rw.sandbox", production_source)
+            self.assertNotIn("SandboxRunner", production_source)
+
     def test_java_candidate_score_components_include_admission_tier_fields(self) -> None:
         model_source = java_source("edit", "ReplicationModels.java")
         lut_scoring_source = java_source("edit", "lut", "LutReplicationScoring.java")

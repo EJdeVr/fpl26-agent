@@ -1,7 +1,7 @@
 # Timing Model
 
 ## Scope
-Approximate timing, critical-path extraction, and candidate ranking before Vivado signoff.
+Approximate timing diagnostics, post-repair sandbox critical-path proxies, and critical-path extraction before Vivado signoff.
 
 ## Verified classes and methods
 
@@ -20,6 +20,7 @@ Approximate timing, critical-path extraction, and candidate ranking before Vivad
 - `TimingGraph(Design)`
 - `TimingGraph.build(boolean isPartialRouting, Collection<Net> targetNets)`
 - `TimingGraph.addNetDelayEdges(Net)`
+- `TimingGraph.getMaxDelayPath()`
 - `TimingGraph.getDelay(GraphPath<TimingVertex, TimingEdge>)`
 - `TimingGraph.setTimingRequirement(float)`
 
@@ -38,14 +39,15 @@ Approximate timing, critical-path extraction, and candidate ranking before Vivad
   - `tim.getTimingGraph().getMaxDelayPath()`
 
 ## How to use it in this project
-- Rank ECO candidates before sending them to Vivado.
-- Estimate net delay deltas for moved sinks or replicated-driver clusters.
-- Extract worst-path proxies and critical connections.
-- Use geometry and fanout features alongside timing estimates, not instead of them.
+- Do not use RapidWright timing as clustered-replication planner rank truth.
+- Use structural evidence for planner ranking and Vivado for final signoff.
+- Use `TimingModel` evidence only as pruning/diagnostic evidence where configured.
+- Use `TimingManager`/`TimingGraph.getMaxDelayPath()` inside the optional generic sandbox after an edit has been applied and locally repaired, so every sandbox candidate is measured symmetrically.
+- Extract worst-path proxies and critical connections when the approximate/not-signoff caveat is logged.
 
 ## What it is good at
 - Fast approximate delay on UltraScale+.
-- Candidate screening and directional ranking.
+- Diagnostic candidate screening and post-repair sandbox comparison proxies.
 - Timing-driven routing support in `RWRoute`.
 
 ## What it is not

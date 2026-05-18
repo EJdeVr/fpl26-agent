@@ -1,10 +1,10 @@
 # Timing estimation and critical-path extraction
 
 ## Purpose
-Estimate net/path delay and extract critical-path information for ranking speculative ECO candidates.
+Estimate net/path delay and extract critical-path information for diagnostics and optional sandbox comparison.
 
 ## Project use
-Primary pre-Vivado ranking signal for deciding which candidates are worth repair/signoff.
+Not a clustered-replication planner ranking signal. Use structural ranking for planner selection, and use RapidWright timing only as pruning/diagnostic evidence or as a symmetric post-edit/post-repair sandbox proxy.
 
 ## Relevant RapidWright classes / methods / packages
 - `com.xilinx.rapidwright.timing.TimingManager`
@@ -12,6 +12,7 @@ Primary pre-Vivado ranking signal for deciding which candidates are worth repair
 - `TimingManager.getTimingModel()`
 - `TimingManager.calculateArrivalRequiredTimes()`
 - `TimingGraph.build(...)`
+- `TimingGraph.getMaxDelayPath()`
 - `TimingGraph.getDelay(...)`
 - `TimingModel.calcDelay(...)`
 - Official example: `ReportTimingExample`
@@ -40,6 +41,7 @@ Primary pre-Vivado ranking signal for deciding which candidates are worth repair
 | `TimingManager.getTimingGraph` | `getTimingGraph()` | `TimingGraph` | verified | `read_only` after construction |
 | `TimingManager.getTimingModel` | `getTimingModel()` | `TimingModel` | verified | `read_only` |
 | `TimingManager.calculateArrivalRequiredTimes` | `calculateArrivalRequiredTimes()` | updated timing data | verified | mutates timing-analysis state |
+| `TimingGraph.getMaxDelayPath` | `getMaxDelayPath()` | critical graph path | verified | `read_only` after timing graph construction |
 | `TimingGraph.getDelay` | `getDelay(...)` | numeric delay | verified | `read_only` |
 | `TimingModel.calcDelay` | `calcDelay(...)` | numeric delay | verified | `read_only` |
 
@@ -50,7 +52,7 @@ Primary pre-Vivado ranking signal for deciding which candidates are worth repair
 ## Output objects
 - Approximate path/net delays
 - Critical-path proxies
-- Ranking features
+- Diagnostic/sandbox comparison features
 
 ## Side effects
 - Builds and updates RapidWright timing-analysis state.
@@ -58,7 +60,7 @@ Primary pre-Vivado ranking signal for deciding which candidates are worth repair
 
 ## Failure modes
 - Timing model lacks hold-time estimation.
-- Candidate ranking disagrees with Vivado signoff.
+- Timing proxy disagrees with Vivado signoff.
 - Partially routed candidates produce misleading estimates.
 
 ## Caveats
@@ -69,7 +71,8 @@ Primary pre-Vivado ranking signal for deciding which candidates are worth repair
 ## Example pattern
 ```java
 TimingManager tm = new TimingManager(design);
-float est = tm.getTimingModel().calcDelay(srcPin, sinkPin, net);
+tm.calculateArrivalRequiredTimes();
+float delay = tm.getTimingGraph().getDelay(tm.getTimingGraph().getMaxDelayPath());
 ```
 
 ## Sources
