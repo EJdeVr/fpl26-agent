@@ -1,0 +1,190 @@
+package com.fpl26.rw.edit;
+
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+public final class FinalConsiderationSetBuilder {
+    public static final int DEFAULT_GLOBAL_CONSIDERATION_CAP = 8;
+    public static final double DEFAULT_CLOSE_RELIEF_RATIO = 0.90;
+    public static final double DEFAULT_ED_SAFER_DESTINATION_RELIEF_RATIO = 0.75;
+
+    private final int globalConsiderationCap;
+    private final double closeReliefRatio;
+    private final double equivalentDriverSaferDestinationReliefRatio;
+
+    public FinalConsiderationSetBuilder(
+        int globalConsiderationCap,
+        double closeReliefRatio,
+        double equivalentDriverSaferDestinationReliefRatio
+    ) {
+        this.globalConsiderationCap = Math.max(1, globalConsiderationCap);
+        this.closeReliefRatio = normalizeRatio(closeReliefRatio, DEFAULT_CLOSE_RELIEF_RATIO);
+        this.equivalentDriverSaferDestinationReliefRatio = normalizeRatio(
+            equivalentDriverSaferDestinationReliefRatio,
+            DEFAULT_ED_SAFER_DESTINATION_RELIEF_RATIO
+        );
+    }
+
+    public static FinalConsiderationSetBuilder defaultBuilder() {
+        return new FinalConsiderationSetBuilder(
+            DEFAULT_GLOBAL_CONSIDERATION_CAP,
+            DEFAULT_CLOSE_RELIEF_RATIO,
+            DEFAULT_ED_SAFER_DESTINATION_RELIEF_RATIO
+        );
+    }
+
+    public Result build(Collection<ClusteredCandidate> candidates) {
+        List<ClusteredCandidate> globallyRanked = StructuralRanker.rankGlobally(candidates);
+        if (globallyRanked.isEmpty()) {
+            return new Result(Collections.emptyList(), Collections.emptyMap());
+        }
+
+        Map<String, ClusteredCandidate> selected = new LinkedHashMap<>();
+        Map<String, String> reasons = new LinkedHashMap<>();
+        add(selected, reasons, globallyRanked.get(0), "global_structural_leader");
+
+        for (ReplicationTactic tactic : ReplicationTactic.values()) {
+            List<ClusteredCandidate> tacticRanked = StructuralRanker.rankForTactic(
+                globallyRanked,
+                tactic
+            );
+            if (tacticRanked.isEmpty()) {
+                continue;
+            }
+            ClusteredCandidate tacticLeader = tacticRanked.get(0);
+            add(selected, reasons, tacticLeader, "tactic_structural_leader");
+            for (ClusteredCandidate candidate : tacticRanked) {
+                if (candidate == tacticLeader) {
+                    continue;
+                }
+                if (closeToTacticLeader(candidate, tacticLeader)) {
+                    add(selected, reasons, candidate, "close_to_tactic_leader");
+                } else if (lowerRiskNondominatedAlternative(candidate, tacticLeader)) {
+                    add(selected, reasons, candidate, "nondominated_lower_risk_alternative");
+                }
+            }
+        }
+
+        List<ClusteredCandidate> considerationSet = StructuralRanker.rankGlobally(selected.values());
+        if (considerationSet.size() > globalConsiderationCap) {
+            considerationSet = new ArrayList<>(considerationSet.subList(0, globalConsiderationCap));
+        }
+        return new Result(considerationSet, reasons);
+    }
+
+    private boolean closeToTacticLeader(
+        ClusteredCandidate candidate,
+        ClusteredCandidate tacticLeader
+    ) {
+        if (candidate.tactic() == ReplicationTactic.EQUIVALENT_DRIVER_REWIRE) {
+            return atLeastRatio(
+                candidate.impact().sourceFanoutDrop(),
+                tacticLeader.impact().sourceFanoutDrop(),
+                closeReliefRatio
+            ) || atLeastRatio(
+                candidate.impact().sourceSpanDrop(),
+                tacticLeader.impact().sourceSpanDrop(),
+                closeReliefRatio
+            );
+        }
+        return atLeastRatio(
+            candidate.impact().sourceFanoutDrop(),
+            tacticLeader.impact().sourceFanoutDrop(),
+            closeReliefRatio
+        ) || atLeastRatio(
+            candidate.impact().sourceSpanDrop(),
+            tacticLeader.impact().sourceSpanDrop(),
+            closeReliefRatio
+        );
+    }
+
+    private boolean lowerRiskNondominatedAlternative(
+        ClusteredCandidate candidate,
+        ClusteredCandidate tacticLeader
+    ) {
+        if (candidate.tactic() != ReplicationTactic.EQUIVALENT_DRIVER_REWIRE) {
+            return false;
+        }
+        boolean closeEnoughRelief = atLeastRatio(
+            candidate.impact().sourceFanoutDrop(),
+            tacticLeader.impact().sourceFanoutDrop(),
+            equivalentDriverSaferDestinationReliefRatio
+        ) || atLeastRatio(
+            candidate.impact().sourceSpanDrop(),
+            tacticLeader.impact().sourceSpanDrop(),
+            equivalentDriverSaferDestinationReliefRatio
+        );
+        return closeEnoughRelief
+            && StructuralRanker.compareDestinationBurden(candidate, tacticLeader) < 0;
+    }
+
+    private static void add(
+        Map<String, ClusteredCandidate> selected,
+        Map<String, String> reasons,
+        ClusteredCandidate candidate,
+        String reason
+    ) {
+        if (candidate == null) {
+            return;
+        }
+        String key = candidate.candidateId();
+        if (key.isEmpty()) {
+            key = candidate.tactic().replicationType() + ":" + candidate.deterministicKey();
+        }
+        selected.putIfAbsent(key, candidate);
+        reasons.putIfAbsent(key, reason);
+    }
+
+    private static boolean atLeastRatio(int value, int leaderValue, double ratio) {
+        if (leaderValue <= 0) {
+            return value >= leaderValue;
+        }
+        return value >= (int) Math.ceil(leaderValue * ratio);
+    }
+
+    private static double normalizeRatio(double ratio, double fallback) {
+        if (Double.isNaN(ratio) || ratio <= 0.0 || ratio > 1.0) {
+            return fallback;
+        }
+        return ratio;
+    }
+
+    public static final class Result {
+        private final List<ClusteredCandidate> candidates;
+        private final Map<String, String> reasonsByCandidateId;
+
+        private Result(
+            List<ClusteredCandidate> candidates,
+            Map<String, String> reasonsByCandidateId
+        ) {
+            this.candidates = Collections.unmodifiableList(new ArrayList<>(candidates));
+            this.reasonsByCandidateId = Collections.unmodifiableMap(
+                new LinkedHashMap<>(reasonsByCandidateId)
+            );
+        }
+
+        public List<ClusteredCandidate> candidates() {
+            return candidates;
+        }
+
+        public Map<String, String> reasonsByCandidateId() {
+            return reasonsByCandidateId;
+        }
+
+        public Map<String, Object> toMap() {
+            Map<String, Object> values = new LinkedHashMap<>();
+            values.put("final_consideration_candidate_count", candidates.size());
+            values.put("final_consideration_reasons", reasonsByCandidateId);
+            List<Map<String, Object>> summaries = new ArrayList<>();
+            for (ClusteredCandidate candidate : candidates) {
+                summaries.add(candidate.toSummaryMap());
+            }
+            values.put("final_consideration_set", summaries);
+            return values;
+        }
+    }
+}

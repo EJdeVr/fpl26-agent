@@ -683,6 +683,60 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertNotIn("new TimingEstimateService()", lut_planner_source)
         self.assertNotIn("TimingEstimateService", lut_apply_source)
 
+    def test_structural_candidate_ranker_scaffold_is_unwired_and_timing_free(self) -> None:
+        expected_files = (
+            "ClusteredCandidate.java",
+            "FunctionalProof.java",
+            "StructuralImpact.java",
+            "StructuralImpactClass.java",
+            "EditSize.java",
+            "ReplicationTactic.java",
+            "StructuralRanker.java",
+            "FinalConsiderationSetBuilder.java",
+            "StructuralRankEvidence.java",
+            "CandidatePlanFactory.java",
+        )
+        for file_name in expected_files:
+            with self.subTest(file_name=file_name):
+                self.assertTrue((JAVA_RW_ROOT / "edit" / file_name).exists())
+
+        ranker_source = java_source("edit", "StructuralRanker.java")
+        impact_class_source = java_source("edit", "StructuralImpactClass.java")
+        candidate_source = java_source("edit", "ClusteredCandidate.java")
+        proof_source = java_source("edit", "FunctionalProof.java")
+        consideration_source = java_source("edit", "FinalConsiderationSetBuilder.java")
+        envelope_source = java_source("edit", "ReplicationCandidateEnvelope.java")
+        cluster_source = java_source("edit", "ClusteredReplicationService.java")
+
+        self.assertIn("public final class StructuralRanker", ranker_source)
+        self.assertIn("rankForTactic", ranker_source)
+        self.assertIn("rankGlobally", ranker_source)
+        self.assertIn("compareEquivalentDriver", ranker_source)
+        self.assertIn("compareCloneReplication", ranker_source)
+        self.assertIn("DIRECT_CRITICAL_SINK_MOVE", impact_class_source)
+        self.assertIn("CRITICAL_BRANCH_LOAD_RELIEF", impact_class_source)
+        self.assertIn("SOURCE_RELIEF_ONLY", impact_class_source)
+        self.assertIn("FunctionalProof", candidate_source)
+        self.assertIn("safeForRanking", proof_source)
+        self.assertIn("DEFAULT_GLOBAL_CONSIDERATION_CAP", consideration_source)
+        self.assertNotIn("per_tactic_consideration_cap", consideration_source)
+
+        forbidden_ranker_needles = (
+            "TimingEstimateService",
+            "TimingEstimateModels",
+            "TimingModel",
+            "rw_timing_",
+            "cross_tactic_effective_rank_score",
+        )
+        for needle in forbidden_ranker_needles:
+            with self.subTest(needle=needle):
+                self.assertNotIn(needle, ranker_source)
+
+        self.assertIn("public static String selectPlanJson", envelope_source)
+        self.assertIn("ReplicationCandidateEnvelope.selectPlanJson", cluster_source)
+        self.assertNotIn("StructuralRanker.rankGlobally", cluster_source)
+        self.assertNotIn("FinalConsiderationSetBuilder", cluster_source)
+
     def test_ff_timing_estimate_evidence_can_rank_bounded_candidates(self) -> None:
         ff_scoring_source = java_source("edit", "ff", "FfReplicationScoring.java")
         ff_driver_source = java_source("edit", "ff", "FfDriverFanoutReplication.java")
