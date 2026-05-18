@@ -1391,8 +1391,6 @@ public final class ShortConeReplicationScoring {
     ) {
         Map<String, Object> params = new LinkedHashMap<>();
         params.put("timing_estimate_enabled", actionParams != null && actionParams.timingEstimateEnabled);
-        params.put("timing_estimate_max_candidates", actionParams == null ? 0 : actionParams.timingEstimateMaxCandidates);
-        params.put("timing_estimate_use_for_ranking", actionParams != null && actionParams.timingEstimateUseForRanking);
         params.put("timing_estimate_use_for_pruning", actionParams != null && actionParams.timingEstimateUseForPruning);
         params.put(
             "timing_estimate_strong_unfavorable_margin_ps",

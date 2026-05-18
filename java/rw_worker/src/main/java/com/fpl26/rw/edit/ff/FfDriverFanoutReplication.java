@@ -715,20 +715,24 @@ public final class FfDriverFanoutReplication {
             return;
         }
         components.put(
-            "cross_tactic_incomplete_timing_fallback_penalty",
-            actionParams.crossTacticIncompleteTimingFallbackPenalty
+            "clustered_sandbox_enabled",
+            actionParams.clusteredSandboxEnabled
         );
         components.put(
-            "cross_tactic_model_eligible_rank_penalty",
-            actionParams.crossTacticModelEligibleRankPenalty
+            "clustered_sandbox_worker_count",
+            actionParams.clusteredSandboxWorkerCount
         );
         components.put(
-            "cross_tactic_changed_cell_rank_penalty",
-            actionParams.crossTacticChangedCellRankPenalty
+            "clustered_sandbox_global_candidate_cap",
+            actionParams.clusteredSandboxGlobalCandidateCap
         );
         components.put(
-            "cross_tactic_changed_net_rank_penalty",
-            actionParams.crossTacticChangedNetRankPenalty
+            "clustered_sandbox_close_relief_ratio",
+            actionParams.clusteredSandboxCloseReliefRatio
+        );
+        components.put(
+            "clustered_sandbox_safer_destination_relief_ratio",
+            actionParams.clusteredSandboxSaferDestinationReliefRatio
         );
     }
 

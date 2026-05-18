@@ -713,7 +713,7 @@ class ReplicationCertificateValidationTests(unittest.TestCase):
             "rw_timing_expected_effective_benefit_ps": 42.0,
             "rw_timing_candidate_ordering_score": 0.375,
             "rw_timing_rank_penalty_reason": "",
-            "equivalent_driver_post_rewire_sandbox_enabled": True,
+            "equivalent_driver_ed_only_sandbox_removed": True,
             "equivalent_driver_sandbox_status": "complete",
             "equivalent_driver_sandbox_effective_benefit_ps": -12.5,
             "equivalent_driver_sandbox_regression_detected": True,

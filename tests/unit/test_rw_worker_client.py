@@ -201,7 +201,8 @@ class RwWorkerClientUnitTests(unittest.TestCase):
         self.assertEqual(params["action_id"], "replicate.clustered.small")
         self.assertEqual(params["action_params"]["max_replicas"], 1)
         self.assertTrue(params["action_params"]["timing_estimate_enabled"])
-        self.assertTrue(params["action_params"]["timing_estimate_use_for_ranking"])
+        self.assertFalse(params["action_params"]["clustered_sandbox_enabled"])
+        self.assertNotIn("timing_estimate_use_for_ranking", params["action_params"])
         self.assertEqual(params["contest_critical_paths"][0]["path_index"], 1)
         self.assertEqual(params["feature_snapshot"]["fanout_cluster_score_max"], 0.9)
         self.assertEqual(
@@ -1586,12 +1587,15 @@ def clustered_replication_params():
         "repair_mode": "targeted_nets_delay",
         "timeout_sec": 180,
         "timing_estimate_enabled": True,
-        "timing_estimate_max_candidates": 4,
-        "timing_estimate_use_for_ranking": True,
         "timing_estimate_use_for_pruning": False,
         "timing_estimate_strong_unfavorable_margin_ps": 150.0,
         "timing_estimate_max_boundary_to_output_ratio": 1.5,
         "timing_estimate_geometry_slack_ratio": 0.10,
+        "clustered_sandbox_enabled": False,
+        "clustered_sandbox_worker_count": 1,
+        "clustered_sandbox_global_candidate_cap": 8,
+        "clustered_sandbox_close_relief_ratio": 0.90,
+        "clustered_sandbox_safer_destination_relief_ratio": 0.75,
         "lut_min_moved_sink_fraction": 0.05,
         "lut_min_moved_sinks_per_replica": 2,
         "lut_boundary_benefit_gate_mode": "timing_prune_only",
@@ -1610,11 +1614,6 @@ def clustered_replication_params():
         "short_cone_model_positive_cap_bump_max_extra_replicas": 1,
         "short_cone_model_positive_cap_bump_min_benefit_ps": 50.0,
         "short_cone_model_positive_cap_bump_max_candidates": 1,
-        "cross_tactic_incomplete_timing_fallback_penalty": 0.15,
-        "cross_tactic_model_eligible_rank_penalty": 0.02,
-        "cross_tactic_changed_cell_rank_penalty": 0.0,
-        "cross_tactic_changed_net_rank_penalty": 0.0,
-        "equivalent_driver_post_rewire_sandbox_enabled": True,
     }
 
 

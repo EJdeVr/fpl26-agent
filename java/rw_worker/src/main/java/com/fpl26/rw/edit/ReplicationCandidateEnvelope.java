@@ -1296,7 +1296,7 @@ public final class ReplicationCandidateEnvelope {
             clusteredCandidates(structuralCandidates)
         );
         FinalConsiderationSetBuilder.Result considerationSet =
-            FinalConsiderationSetBuilder.defaultBuilder().build(rankedCandidates);
+            FinalConsiderationSetBuilder.fromCandidates(rankedCandidates).build(rankedCandidates);
         Map<String, ReplicationCandidateEnvelope> envelopesByCandidateId =
             envelopesByCandidateId(structuralCandidates);
         Map<String, Object> selectionCounters = structuralSelectionCounters(

@@ -73,11 +73,13 @@ class ClusteredReplicationPlanningTests(unittest.TestCase):
         self.assertEqual(small.cluster_policy, medium.cluster_policy)
         self.assertEqual(small.repair_mode, medium.repair_mode)
         self.assertTrue(small.timing_estimate_enabled)
-        self.assertTrue(small.timing_estimate_use_for_ranking)
         self.assertFalse(small.timing_estimate_use_for_pruning)
-        self.assertEqual(small.timing_estimate_max_candidates, 4)
-        self.assertEqual(medium.timing_estimate_max_candidates, 12)
         self.assertEqual(small.timing_estimate_geometry_slack_ratio, 0.10)
+        self.assertFalse(small.clustered_sandbox_enabled)
+        self.assertEqual(small.clustered_sandbox_worker_count, 1)
+        self.assertEqual(small.clustered_sandbox_global_candidate_cap, 8)
+        self.assertEqual(small.clustered_sandbox_close_relief_ratio, 0.90)
+        self.assertEqual(small.clustered_sandbox_safer_destination_relief_ratio, 0.75)
         self.assertEqual(small.lut_min_moved_sink_fraction, 0.05)
         self.assertEqual(small.lut_min_moved_sinks_per_replica, 2)
         self.assertEqual(small.lut_boundary_benefit_gate_mode, "timing_prune_only")
@@ -96,28 +98,27 @@ class ClusteredReplicationPlanningTests(unittest.TestCase):
         self.assertEqual(small.short_cone_model_positive_cap_bump_max_extra_replicas, 1)
         self.assertEqual(small.short_cone_model_positive_cap_bump_min_benefit_ps, 50.0)
         self.assertEqual(small.short_cone_model_positive_cap_bump_max_candidates, 1)
-        self.assertEqual(small.cross_tactic_incomplete_timing_fallback_penalty, 0.15)
-        self.assertEqual(small.cross_tactic_model_eligible_rank_penalty, 0.02)
-        self.assertEqual(small.cross_tactic_changed_cell_rank_penalty, 0.0)
-        self.assertEqual(small.cross_tactic_changed_net_rank_penalty, 0.0)
-        self.assertTrue(small.equivalent_driver_post_rewire_sandbox_enabled)
         self.assertIn("timing_estimate_enabled", small.to_action_params())
         self.assertIn("lut_min_moved_sink_fraction", small.to_action_params())
         self.assertIn("timing_estimate_pruning_mode", small.to_action_params())
         self.assertIn("load_relief_path_impact_enabled", small.to_action_params())
         self.assertIn("short_cone_model_positive_cap_bump_enabled", small.to_action_params())
-        self.assertIn("cross_tactic_incomplete_timing_fallback_penalty", small.to_action_params())
-        self.assertIn(
+        self.assertIn("clustered_sandbox_enabled", small.to_action_params())
+        for old_key in (
+            "timing_estimate_max_candidates",
+            "timing_estimate_use_for_ranking",
+            "cross_tactic_incomplete_timing_fallback_penalty",
+            "cross_tactic_model_eligible_rank_penalty",
+            "cross_tactic_changed_cell_rank_penalty",
+            "cross_tactic_changed_net_rank_penalty",
             "equivalent_driver_post_rewire_sandbox_enabled",
-            small.to_action_params(),
-        )
+        ):
+            self.assertNotIn(old_key, small.to_action_params())
         self.assertIn("timing_estimate_enabled", small.selected_planner_caps())
         self.assertLessEqual(small.max_replicas, medium.max_replicas)
         self.assertLessEqual(small.max_sink_groups, medium.max_sink_groups)
-        self.assertLessEqual(
-            small.timing_estimate_max_candidates,
-            medium.timing_estimate_max_candidates,
-        )
+        self.assertEqual(small.clustered_sandbox_global_candidate_cap, 8)
+        self.assertEqual(medium.clustered_sandbox_global_candidate_cap, 8)
 
     def test_param_normalization_clamps_profile_hard_caps(self) -> None:
         params = {
@@ -133,7 +134,8 @@ class ClusteredReplicationPlanningTests(unittest.TestCase):
             "max_changed_nets": 999,
             "placement_search_radius_tiles": 999,
             "timeout_sec": 999,
-            "timing_estimate_max_candidates": 999,
+            "clustered_sandbox_worker_count": 999,
+            "clustered_sandbox_global_candidate_cap": 999,
         }
 
         small = normalize_clustered_replication_params(
@@ -148,14 +150,20 @@ class ClusteredReplicationPlanningTests(unittest.TestCase):
         self.assertEqual(small.max_replicas, 1)
         self.assertEqual(small.max_sink_groups, 2)
         self.assertEqual(small.timeout_sec, 240)
-        self.assertEqual(small.timing_estimate_max_candidates, 4)
+        self.assertEqual(small.clustered_sandbox_worker_count, 1)
+        self.assertEqual(small.clustered_sandbox_global_candidate_cap, 8)
         self.assertEqual(medium.max_replicas, 32)
         self.assertEqual(medium.max_sink_groups, 33)
         self.assertEqual(medium.timeout_sec, 420)
-        self.assertEqual(medium.timing_estimate_max_candidates, 12)
+        self.assertEqual(medium.clustered_sandbox_worker_count, 1)
+        self.assertEqual(medium.clustered_sandbox_global_candidate_cap, 8)
         self.assertIn("max_replicas_capped", small.cap_reason_tags())
         self.assertIn("timeout_sec_capped", medium.cap_reason_tags())
-        self.assertIn("timing_estimate_max_candidates_capped", small.cap_reason_tags())
+        self.assertIn("clustered_sandbox_worker_count_capped", small.cap_reason_tags())
+        self.assertIn(
+            "clustered_sandbox_global_candidate_cap_capped",
+            small.cap_reason_tags(),
+        )
 
     def test_invalid_params_fail_closed(self) -> None:
         with self.assertRaisesRegex(ValueError, "unsupported_replication_type"):
@@ -168,6 +176,20 @@ class ClusteredReplicationPlanningTests(unittest.TestCase):
                 action_id=ActionId.REPLICATE_CLUSTERED_SMALL.value,
                 params={**_base_params(), "hidden_knob": 1},
             )
+        for old_key, old_value in (
+            ("timing_estimate_max_candidates", 4),
+            ("timing_estimate_use_for_ranking", True),
+            ("cross_tactic_incomplete_timing_fallback_penalty", 0.15),
+            ("cross_tactic_model_eligible_rank_penalty", 0.02),
+            ("cross_tactic_changed_cell_rank_penalty", 0.0),
+            ("cross_tactic_changed_net_rank_penalty", 0.0),
+            ("equivalent_driver_post_rewire_sandbox_enabled", True),
+        ):
+            with self.assertRaisesRegex(ValueError, "unsupported_replication_param"):
+                normalize_clustered_replication_params(
+                    action_id=ActionId.REPLICATE_CLUSTERED_SMALL.value,
+                    params={**_base_params(), old_key: old_value},
+                )
         with self.assertRaisesRegex(ValueError, "invalid_replication_limit"):
             normalize_clustered_replication_params(
                 action_id=ActionId.REPLICATE_CLUSTERED_SMALL.value,
@@ -1169,12 +1191,15 @@ def _base_params() -> dict:
         "repair_mode": "targeted_nets_delay",
         "timeout_sec": 180,
         "timing_estimate_enabled": True,
-        "timing_estimate_max_candidates": 4,
-        "timing_estimate_use_for_ranking": True,
         "timing_estimate_use_for_pruning": False,
         "timing_estimate_strong_unfavorable_margin_ps": 150.0,
         "timing_estimate_max_boundary_to_output_ratio": 1.5,
         "timing_estimate_geometry_slack_ratio": 0.10,
+        "clustered_sandbox_enabled": False,
+        "clustered_sandbox_worker_count": 1,
+        "clustered_sandbox_global_candidate_cap": 8,
+        "clustered_sandbox_close_relief_ratio": 0.90,
+        "clustered_sandbox_safer_destination_relief_ratio": 0.75,
         "lut_min_moved_sink_fraction": 0.05,
         "lut_min_moved_sinks_per_replica": 2,
         "lut_boundary_benefit_gate_mode": "timing_prune_only",
@@ -1193,11 +1218,6 @@ def _base_params() -> dict:
         "short_cone_model_positive_cap_bump_max_extra_replicas": 1,
         "short_cone_model_positive_cap_bump_min_benefit_ps": 50.0,
         "short_cone_model_positive_cap_bump_max_candidates": 1,
-        "cross_tactic_incomplete_timing_fallback_penalty": 0.15,
-        "cross_tactic_model_eligible_rank_penalty": 0.02,
-        "cross_tactic_changed_cell_rank_penalty": 0.0,
-        "cross_tactic_changed_net_rank_penalty": 0.0,
-        "equivalent_driver_post_rewire_sandbox_enabled": True,
     }
 
 
@@ -1215,7 +1235,6 @@ def _medium_params() -> dict:
         "max_changed_nets": 24,
         "placement_search_radius_tiles": 30,
         "timeout_sec": 300,
-        "timing_estimate_max_candidates": 12,
     }
 
 

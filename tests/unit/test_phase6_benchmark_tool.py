@@ -33,25 +33,15 @@ class Phase6BenchmarkToolTests(unittest.TestCase):
             )
         )
 
-    def test_disable_equivalent_driver_sandbox_overrides_forced_entry_only(self) -> None:
+    def test_disable_equivalent_driver_sandbox_fails_closed(self) -> None:
         tool = _load_tool_module()
 
-        catalog = tool.scenario_catalog(
-            tool.ActionId.REPLICATE_CLUSTERED_MEDIUM.value,
-            clustered_replication_type=tool.EQUIVALENT_DRIVER_REWIRE,
-            disable_equivalent_driver_sandbox=True,
-        )
-
-        self.assertIsNotNone(catalog)
-        entry = catalog[0]
-        self.assertEqual(
-            entry.params["allowed_replication_types"],
-            [tool.EQUIVALENT_DRIVER_REWIRE],
-        )
-        self.assertIs(
-            entry.params["equivalent_driver_post_rewire_sandbox_enabled"],
-            False,
-        )
+        with self.assertRaisesRegex(ValueError, "obsolete"):
+            tool.scenario_catalog(
+                tool.ActionId.REPLICATE_CLUSTERED_MEDIUM.value,
+                clustered_replication_type=tool.EQUIVALENT_DRIVER_REWIRE,
+                disable_equivalent_driver_sandbox=True,
+            )
 
 
 def _load_tool_module():

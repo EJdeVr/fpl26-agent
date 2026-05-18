@@ -174,12 +174,15 @@ public final class ReplicationModels {
         public final String repairMode;
         public final int timeoutSec;
         public final boolean timingEstimateEnabled;
-        public final int timingEstimateMaxCandidates;
-        public final boolean timingEstimateUseForRanking;
         public final boolean timingEstimateUseForPruning;
         public final double timingEstimateStrongUnfavorableMarginPs;
         public final double timingEstimateMaxBoundaryToOutputRatio;
         public final double timingEstimateGeometrySlackRatio;
+        public final boolean clusteredSandboxEnabled;
+        public final int clusteredSandboxWorkerCount;
+        public final int clusteredSandboxGlobalCandidateCap;
+        public final double clusteredSandboxCloseReliefRatio;
+        public final double clusteredSandboxSaferDestinationReliefRatio;
         public final double lutMinMovedSinkFraction;
         public final int lutMinMovedSinksPerReplica;
         public final String lutBoundaryBenefitGateMode;
@@ -198,11 +201,6 @@ public final class ReplicationModels {
         public final int shortConeModelPositiveCapBumpMaxExtraReplicas;
         public final double shortConeModelPositiveCapBumpMinBenefitPs;
         public final int shortConeModelPositiveCapBumpMaxCandidates;
-        public final double crossTacticIncompleteTimingFallbackPenalty;
-        public final double crossTacticModelEligibleRankPenalty;
-        public final double crossTacticChangedCellRankPenalty;
-        public final double crossTacticChangedNetRankPenalty;
-        public final boolean equivalentDriverPostRewireSandboxEnabled;
 
         private ReplicationActionParams(
             List<String> allowedReplicationTypes,
@@ -221,12 +219,15 @@ public final class ReplicationModels {
             String repairMode,
             int timeoutSec,
             boolean timingEstimateEnabled,
-            int timingEstimateMaxCandidates,
-            boolean timingEstimateUseForRanking,
             boolean timingEstimateUseForPruning,
             double timingEstimateStrongUnfavorableMarginPs,
             double timingEstimateMaxBoundaryToOutputRatio,
             double timingEstimateGeometrySlackRatio,
+            boolean clusteredSandboxEnabled,
+            int clusteredSandboxWorkerCount,
+            int clusteredSandboxGlobalCandidateCap,
+            double clusteredSandboxCloseReliefRatio,
+            double clusteredSandboxSaferDestinationReliefRatio,
             double lutMinMovedSinkFraction,
             int lutMinMovedSinksPerReplica,
             String lutBoundaryBenefitGateMode,
@@ -244,12 +245,7 @@ public final class ReplicationModels {
             boolean shortConeModelPositiveCapBumpEnabled,
             int shortConeModelPositiveCapBumpMaxExtraReplicas,
             double shortConeModelPositiveCapBumpMinBenefitPs,
-            int shortConeModelPositiveCapBumpMaxCandidates,
-            double crossTacticIncompleteTimingFallbackPenalty,
-            double crossTacticModelEligibleRankPenalty,
-            double crossTacticChangedCellRankPenalty,
-            double crossTacticChangedNetRankPenalty,
-            boolean equivalentDriverPostRewireSandboxEnabled
+            int shortConeModelPositiveCapBumpMaxCandidates
         ) {
             this.allowedReplicationTypes = allowedReplicationTypes;
             this.maxCandidateObjects = maxCandidateObjects;
@@ -267,12 +263,16 @@ public final class ReplicationModels {
             this.repairMode = repairMode;
             this.timeoutSec = timeoutSec;
             this.timingEstimateEnabled = timingEstimateEnabled;
-            this.timingEstimateMaxCandidates = timingEstimateMaxCandidates;
-            this.timingEstimateUseForRanking = timingEstimateUseForRanking;
             this.timingEstimateUseForPruning = timingEstimateUseForPruning;
             this.timingEstimateStrongUnfavorableMarginPs = timingEstimateStrongUnfavorableMarginPs;
             this.timingEstimateMaxBoundaryToOutputRatio = timingEstimateMaxBoundaryToOutputRatio;
             this.timingEstimateGeometrySlackRatio = timingEstimateGeometrySlackRatio;
+            this.clusteredSandboxEnabled = clusteredSandboxEnabled;
+            this.clusteredSandboxWorkerCount = clusteredSandboxWorkerCount;
+            this.clusteredSandboxGlobalCandidateCap = clusteredSandboxGlobalCandidateCap;
+            this.clusteredSandboxCloseReliefRatio = clusteredSandboxCloseReliefRatio;
+            this.clusteredSandboxSaferDestinationReliefRatio =
+                clusteredSandboxSaferDestinationReliefRatio;
             this.lutMinMovedSinkFraction = lutMinMovedSinkFraction;
             this.lutMinMovedSinksPerReplica = lutMinMovedSinksPerReplica;
             this.lutBoundaryBenefitGateMode = lutBoundaryBenefitGateMode;
@@ -296,13 +296,6 @@ public final class ReplicationModels {
                 shortConeModelPositiveCapBumpMinBenefitPs;
             this.shortConeModelPositiveCapBumpMaxCandidates =
                 shortConeModelPositiveCapBumpMaxCandidates;
-            this.crossTacticIncompleteTimingFallbackPenalty =
-                crossTacticIncompleteTimingFallbackPenalty;
-            this.crossTacticModelEligibleRankPenalty = crossTacticModelEligibleRankPenalty;
-            this.crossTacticChangedCellRankPenalty = crossTacticChangedCellRankPenalty;
-            this.crossTacticChangedNetRankPenalty = crossTacticChangedNetRankPenalty;
-            this.equivalentDriverPostRewireSandboxEnabled =
-                equivalentDriverPostRewireSandboxEnabled;
         }
 
         public static ReplicationActionParams fromJson(String json) {
@@ -323,12 +316,18 @@ public final class ReplicationModels {
                 JsonSupport.requiredStringField(json, "repair_mode"),
                 JsonSupport.requiredIntField(json, "timeout_sec"),
                 JsonSupport.requiredBooleanField(json, "timing_estimate_enabled"),
-                JsonSupport.requiredIntField(json, "timing_estimate_max_candidates"),
-                JsonSupport.requiredBooleanField(json, "timing_estimate_use_for_ranking"),
                 JsonSupport.requiredBooleanField(json, "timing_estimate_use_for_pruning"),
                 JsonSupport.requiredDoubleField(json, "timing_estimate_strong_unfavorable_margin_ps"),
                 JsonSupport.requiredDoubleField(json, "timing_estimate_max_boundary_to_output_ratio"),
                 JsonSupport.requiredDoubleField(json, "timing_estimate_geometry_slack_ratio"),
+                JsonSupport.requiredBooleanField(json, "clustered_sandbox_enabled"),
+                JsonSupport.requiredIntField(json, "clustered_sandbox_worker_count"),
+                JsonSupport.requiredIntField(json, "clustered_sandbox_global_candidate_cap"),
+                JsonSupport.requiredDoubleField(json, "clustered_sandbox_close_relief_ratio"),
+                JsonSupport.requiredDoubleField(
+                    json,
+                    "clustered_sandbox_safer_destination_relief_ratio"
+                ),
                 JsonSupport.requiredDoubleField(json, "lut_min_moved_sink_fraction"),
                 JsonSupport.requiredIntField(json, "lut_min_moved_sinks_per_replica"),
                 JsonSupport.requiredStringField(json, "lut_boundary_benefit_gate_mode"),
@@ -361,17 +360,6 @@ public final class ReplicationModels {
                 JsonSupport.requiredIntField(
                     json,
                     "short_cone_model_positive_cap_bump_max_candidates"
-                ),
-                JsonSupport.requiredDoubleField(
-                    json,
-                    "cross_tactic_incomplete_timing_fallback_penalty"
-                ),
-                JsonSupport.requiredDoubleField(json, "cross_tactic_model_eligible_rank_penalty"),
-                JsonSupport.requiredDoubleField(json, "cross_tactic_changed_cell_rank_penalty"),
-                JsonSupport.requiredDoubleField(json, "cross_tactic_changed_net_rank_penalty"),
-                JsonSupport.requiredBooleanField(
-                    json,
-                    "equivalent_driver_post_rewire_sandbox_enabled"
                 )
             );
         }
@@ -394,8 +382,6 @@ public final class ReplicationModels {
             values.put("repair_mode", repairMode);
             values.put("timeout_sec", timeoutSec);
             values.put("timing_estimate_enabled", timingEstimateEnabled);
-            values.put("timing_estimate_max_candidates", timingEstimateMaxCandidates);
-            values.put("timing_estimate_use_for_ranking", timingEstimateUseForRanking);
             values.put("timing_estimate_use_for_pruning", timingEstimateUseForPruning);
             values.put(
                 "timing_estimate_strong_unfavorable_margin_ps",
@@ -408,6 +394,20 @@ public final class ReplicationModels {
             values.put(
                 "timing_estimate_geometry_slack_ratio",
                 timingEstimateGeometrySlackRatio
+            );
+            values.put("clustered_sandbox_enabled", clusteredSandboxEnabled);
+            values.put("clustered_sandbox_worker_count", clusteredSandboxWorkerCount);
+            values.put(
+                "clustered_sandbox_global_candidate_cap",
+                clusteredSandboxGlobalCandidateCap
+            );
+            values.put(
+                "clustered_sandbox_close_relief_ratio",
+                clusteredSandboxCloseReliefRatio
+            );
+            values.put(
+                "clustered_sandbox_safer_destination_relief_ratio",
+                clusteredSandboxSaferDestinationReliefRatio
             );
             values.put("lut_min_moved_sink_fraction", lutMinMovedSinkFraction);
             values.put("lut_min_moved_sinks_per_replica", lutMinMovedSinksPerReplica);
@@ -447,26 +447,6 @@ public final class ReplicationModels {
             values.put(
                 "short_cone_model_positive_cap_bump_max_candidates",
                 shortConeModelPositiveCapBumpMaxCandidates
-            );
-            values.put(
-                "cross_tactic_incomplete_timing_fallback_penalty",
-                crossTacticIncompleteTimingFallbackPenalty
-            );
-            values.put(
-                "cross_tactic_model_eligible_rank_penalty",
-                crossTacticModelEligibleRankPenalty
-            );
-            values.put(
-                "cross_tactic_changed_cell_rank_penalty",
-                crossTacticChangedCellRankPenalty
-            );
-            values.put(
-                "cross_tactic_changed_net_rank_penalty",
-                crossTacticChangedNetRankPenalty
-            );
-            values.put(
-                "equivalent_driver_post_rewire_sandbox_enabled",
-                equivalentDriverPostRewireSandboxEnabled
             );
             return values;
         }

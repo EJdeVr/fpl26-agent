@@ -293,7 +293,7 @@ public final class EquivalentDriverPostRewireSandboxTiming {
 
     private static Map<String, Object> baseEvidence(boolean enabled) {
         Map<String, Object> evidence = new LinkedHashMap<>();
-        evidence.put("equivalent_driver_post_rewire_sandbox_enabled", enabled);
+        evidence.put("equivalent_driver_ed_only_sandbox_removed", !enabled);
         evidence.put("equivalent_driver_sandbox_design_state", DESIGN_STATE);
         evidence.put("equivalent_driver_sandbox_mutated_store_design", false);
         evidence.put("equivalent_driver_sandbox_written_checkpoint", false);

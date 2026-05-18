@@ -1639,6 +1639,12 @@ def main() -> int:
     records_json = args.records.resolve() if args.records else output_dir / f"phase6_recipe_benchmark_{run_id}.json"
     summary_path = args.summary.resolve() if args.summary else output_dir / f"phase6_recipe_benchmark_{run_id}.md"
     scenarios = parse_scenarios(args.scenarios)
+    if args.disable_equivalent_driver_sandbox:
+        print(
+            "ERROR: --disable-equivalent-driver-sandbox is obsolete; "
+            "the ED-only sandbox action param has been removed."
+        )
+        return 2
 
     dcp_paths, skipped_dcp_paths = discover_dcps(
         args.benchmarks_root.resolve(),
@@ -1654,8 +1660,6 @@ def main() -> int:
         "Clustered replication algorithm: "
         f"{clustered_replication_type or 'auto'}"
     )
-    if args.disable_equivalent_driver_sandbox:
-        print("Experiment override: equivalent-driver sandbox disabled")
     if args.keep_rejected_candidates:
         print("Experiment override: rejected candidate DCPs will be preserved")
     if skipped_dcp_paths:
@@ -1787,9 +1791,8 @@ def parse_args() -> argparse.Namespace:
         "--disable-equivalent-driver-sandbox",
         action="store_true",
         help=(
-            "Experimental clustered-replication override: set "
-            "equivalent_driver_post_rewire_sandbox_enabled=false in the selected "
-            "action preset for this benchmark run. Defaults remain unchanged."
+            "Obsolete: the ED-only sandbox config was removed. This option now "
+            "fails closed instead of injecting legacy action params."
         ),
     )
     parser.add_argument(
@@ -2243,6 +2246,11 @@ def scenario_catalog(
     clustered_replication_type: str | None,
     disable_equivalent_driver_sandbox: bool = False,
 ) -> tuple[ActionCatalogEntry, ...] | None:
+    if disable_equivalent_driver_sandbox:
+        raise ValueError(
+            "disable_equivalent_driver_sandbox is obsolete; ED-only sandbox "
+            "action params are no longer supported"
+        )
     if scenario == POLICY_SCENARIO:
         catalog = phase6_policy_catalog()
         if clustered_replication_type is not None:
@@ -2250,8 +2258,6 @@ def scenario_catalog(
                 catalog,
                 clustered_replication_type=clustered_replication_type,
             )
-        if disable_equivalent_driver_sandbox:
-            catalog = override_equivalent_driver_sandbox(catalog, enabled=False)
         return catalog
     catalog = build_action_catalog()
     entry = entry_by_id(catalog, scenario)
@@ -2262,10 +2268,6 @@ def scenario_catalog(
             entry,
             clustered_replication_type=clustered_replication_type,
         )
-    if disable_equivalent_driver_sandbox and is_clustered_replication_action(
-        entry.action_id
-    ):
-        entry = override_entry_equivalent_driver_sandbox(entry, enabled=False)
     return (entry,)
 
 
@@ -2317,29 +2319,6 @@ def restrict_entry_clustered_replication(
 ) -> ActionCatalogEntry:
     params = dict(entry.params)
     params["allowed_replication_types"] = [clustered_replication_type]
-    return replace(entry, params=params)
-
-
-def override_equivalent_driver_sandbox(
-    catalog: tuple[ActionCatalogEntry, ...],
-    *,
-    enabled: bool,
-) -> tuple[ActionCatalogEntry, ...]:
-    return tuple(
-        override_entry_equivalent_driver_sandbox(entry, enabled=enabled)
-        if is_clustered_replication_action(entry.action_id)
-        else entry
-        for entry in catalog
-    )
-
-
-def override_entry_equivalent_driver_sandbox(
-    entry: ActionCatalogEntry,
-    *,
-    enabled: bool,
-) -> ActionCatalogEntry:
-    params = dict(entry.params)
-    params["equivalent_driver_post_rewire_sandbox_enabled"] = enabled
     return replace(entry, params=params)
 
 

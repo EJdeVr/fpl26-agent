@@ -46,12 +46,15 @@ _CLUSTERED_REPLICATION_ACTION_PARAM_FIELDS = (
     "repair_mode",
     "timeout_sec",
     "timing_estimate_enabled",
-    "timing_estimate_max_candidates",
-    "timing_estimate_use_for_ranking",
     "timing_estimate_use_for_pruning",
     "timing_estimate_strong_unfavorable_margin_ps",
     "timing_estimate_max_boundary_to_output_ratio",
     "timing_estimate_geometry_slack_ratio",
+    "clustered_sandbox_enabled",
+    "clustered_sandbox_worker_count",
+    "clustered_sandbox_global_candidate_cap",
+    "clustered_sandbox_close_relief_ratio",
+    "clustered_sandbox_safer_destination_relief_ratio",
     "lut_min_moved_sink_fraction",
     "lut_min_moved_sinks_per_replica",
     "lut_boundary_benefit_gate_mode",
@@ -70,11 +73,6 @@ _CLUSTERED_REPLICATION_ACTION_PARAM_FIELDS = (
     "short_cone_model_positive_cap_bump_max_extra_replicas",
     "short_cone_model_positive_cap_bump_min_benefit_ps",
     "short_cone_model_positive_cap_bump_max_candidates",
-    "cross_tactic_incomplete_timing_fallback_penalty",
-    "cross_tactic_model_eligible_rank_penalty",
-    "cross_tactic_changed_cell_rank_penalty",
-    "cross_tactic_changed_net_rank_penalty",
-    "equivalent_driver_post_rewire_sandbox_enabled",
 )
 _CLUSTERED_REPLICATION_INT_PARAM_FIELDS = (
     "max_candidate_objects",
@@ -88,7 +86,8 @@ _CLUSTERED_REPLICATION_INT_PARAM_FIELDS = (
     "max_changed_nets",
     "placement_search_radius_tiles",
     "timeout_sec",
-    "timing_estimate_max_candidates",
+    "clustered_sandbox_worker_count",
+    "clustered_sandbox_global_candidate_cap",
     "lut_min_moved_sinks_per_replica",
     "ff_green_fanout_threshold",
     "ff_model_eligible_min_fanout",
@@ -99,26 +98,23 @@ _CLUSTERED_REPLICATION_INT_PARAM_FIELDS = (
 _CLUSTERED_REPLICATION_BOOL_PARAM_FIELDS = (
     "only_use_empty_sites",
     "timing_estimate_enabled",
-    "timing_estimate_use_for_ranking",
     "timing_estimate_use_for_pruning",
+    "clustered_sandbox_enabled",
     "load_relief_path_impact_enabled",
     "load_relief_requires_timing_model",
     "short_cone_model_positive_cap_bump_enabled",
-    "equivalent_driver_post_rewire_sandbox_enabled",
 )
 _CLUSTERED_REPLICATION_NUMBER_PARAM_FIELDS = (
     "timing_estimate_strong_unfavorable_margin_ps",
     "timing_estimate_max_boundary_to_output_ratio",
     "timing_estimate_geometry_slack_ratio",
+    "clustered_sandbox_close_relief_ratio",
+    "clustered_sandbox_safer_destination_relief_ratio",
     "lut_min_moved_sink_fraction",
     "short_cone_min_marginal_benefit_per_replica",
     "load_relief_min_route_span_reduction",
     "load_relief_min_moved_branch_outlier_score",
     "short_cone_model_positive_cap_bump_min_benefit_ps",
-    "cross_tactic_incomplete_timing_fallback_penalty",
-    "cross_tactic_model_eligible_rank_penalty",
-    "cross_tactic_changed_cell_rank_penalty",
-    "cross_tactic_changed_net_rank_penalty",
 )
 _CLUSTERED_REPLICATION_MODE_PARAM_FIELDS = (
     "lut_boundary_benefit_gate_mode",
@@ -1911,6 +1907,21 @@ def _validate_clustered_replication_action_params(
         raise RwWorkerClientError(
             f"{context}.timing_estimate_geometry_slack_ratio must be non-negative"
         )
+    for field_name in (
+        "clustered_sandbox_close_relief_ratio",
+        "clustered_sandbox_safer_destination_relief_ratio",
+    ):
+        field_value = float(values[field_name])
+        if field_value <= 0.0 or field_value > 1.0:
+            raise RwWorkerClientError(f"{context}.{field_name} must be in (0, 1]")
+    if (
+        float(values["clustered_sandbox_safer_destination_relief_ratio"])
+        > float(values["clustered_sandbox_close_relief_ratio"])
+    ):
+        raise RwWorkerClientError(
+            f"{context}.clustered_sandbox_safer_destination_relief_ratio "
+            "must be <= clustered_sandbox_close_relief_ratio"
+        )
     if float(values["lut_min_moved_sink_fraction"]) < 0.0:
         raise RwWorkerClientError(
             f"{context}.lut_min_moved_sink_fraction must be non-negative"
@@ -1931,14 +1942,6 @@ def _validate_clustered_replication_action_params(
         raise RwWorkerClientError(
             f"{context}.short_cone_model_positive_cap_bump_min_benefit_ps must be non-negative"
         )
-    for field_name in (
-        "cross_tactic_incomplete_timing_fallback_penalty",
-        "cross_tactic_model_eligible_rank_penalty",
-        "cross_tactic_changed_cell_rank_penalty",
-        "cross_tactic_changed_net_rank_penalty",
-    ):
-        if float(values[field_name]) < 0.0:
-            raise RwWorkerClientError(f"{context}.{field_name} must be non-negative")
     if int(values["ff_model_eligible_min_fanout"]) > int(values["ff_green_fanout_threshold"]):
         raise RwWorkerClientError(
             f"{context}.ff_model_eligible_min_fanout must be <= ff_green_fanout_threshold"

@@ -40,6 +40,35 @@ public final class FinalConsiderationSetBuilder {
         );
     }
 
+    public static FinalConsiderationSetBuilder fromCandidates(
+        Collection<? extends ClusteredCandidate> candidates
+    ) {
+        if (candidates == null) {
+            return defaultBuilder();
+        }
+        for (ClusteredCandidate candidate : candidates) {
+            if (candidate == null || candidate.evidence() == null) {
+                continue;
+            }
+            Map<String, Object> evidence = candidate.evidence();
+            return new FinalConsiderationSetBuilder(
+                intValue(
+                    evidence.get("clustered_sandbox_global_candidate_cap"),
+                    DEFAULT_GLOBAL_CONSIDERATION_CAP
+                ),
+                doubleValue(
+                    evidence.get("clustered_sandbox_close_relief_ratio"),
+                    DEFAULT_CLOSE_RELIEF_RATIO
+                ),
+                doubleValue(
+                    evidence.get("clustered_sandbox_safer_destination_relief_ratio"),
+                    DEFAULT_ED_SAFER_DESTINATION_RELIEF_RATIO
+                )
+            );
+        }
+        return defaultBuilder();
+    }
+
     public Result build(Collection<ClusteredCandidate> candidates) {
         List<ClusteredCandidate> globallyRanked = StructuralRanker.rankGlobally(candidates);
         if (globallyRanked.isEmpty()) {
@@ -175,6 +204,20 @@ public final class FinalConsiderationSetBuilder {
             return fallback;
         }
         return ratio;
+    }
+
+    private static int intValue(Object value, int fallback) {
+        if (value instanceof Number number) {
+            return number.intValue();
+        }
+        return fallback;
+    }
+
+    private static double doubleValue(Object value, double fallback) {
+        if (value instanceof Number number) {
+            return number.doubleValue();
+        }
+        return fallback;
     }
 
     public static final class Result {

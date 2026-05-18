@@ -1171,7 +1171,7 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         )
         self.assertIn("isSelectable()", comparator_source)
         self.assertIn("StructuralRanker.rankGlobally", selector_source)
-        self.assertIn("FinalConsiderationSetBuilder.defaultBuilder().build", selector_source)
+        self.assertIn("FinalConsiderationSetBuilder.fromCandidates", selector_source)
         self.assertIn("attachStructuralSelectionDiagnostics", selector_source)
         self.assertIn("candidate.buildPlanJson(rank, rankedCandidates.size())", selector_source)
         self.assertIn("withStructuralRootDiagnostics(planJson)", selector_source)
@@ -4632,7 +4632,7 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("selectedPlannerCaps.sameSemantics", contract_source)
         self.assertIn("replication_plan.action_id", contract_source)
 
-    def test_java_replication_action_params_include_timing_estimate_config(self) -> None:
+    def test_java_replication_action_params_include_structural_budget_config(self) -> None:
         model_source = java_source("edit", "ReplicationModels.java")
         edit_source = java_worker_sources()
         validate_source = function_body(
@@ -4642,13 +4642,16 @@ class WorkerFeatureSourceTests(unittest.TestCase):
 
         for field in (
             "timing_estimate_enabled",
-            "timing_estimate_max_candidates",
-            "timing_estimate_use_for_ranking",
             "timing_estimate_use_for_pruning",
             "timing_estimate_strong_unfavorable_margin_ps",
             "timing_estimate_max_boundary_to_output_ratio",
             "timing_estimate_geometry_slack_ratio",
             "timing_estimate_pruning_mode",
+            "clustered_sandbox_enabled",
+            "clustered_sandbox_worker_count",
+            "clustered_sandbox_global_candidate_cap",
+            "clustered_sandbox_close_relief_ratio",
+            "clustered_sandbox_safer_destination_relief_ratio",
             "lut_min_moved_sink_fraction",
             "lut_min_moved_sinks_per_replica",
             "lut_boundary_benefit_gate_mode",
@@ -4666,14 +4669,21 @@ class WorkerFeatureSourceTests(unittest.TestCase):
             "short_cone_model_positive_cap_bump_max_extra_replicas",
             "short_cone_model_positive_cap_bump_min_benefit_ps",
             "short_cone_model_positive_cap_bump_max_candidates",
+        ):
+            self.assertIn(field, model_source)
+            self.assertIn(field, validate_source)
+
+        for old_field in (
+            "timing_estimate_max_candidates",
+            "timing_estimate_use_for_ranking",
             "cross_tactic_incomplete_timing_fallback_penalty",
             "cross_tactic_model_eligible_rank_penalty",
             "cross_tactic_changed_cell_rank_penalty",
             "cross_tactic_changed_net_rank_penalty",
             "equivalent_driver_post_rewire_sandbox_enabled",
         ):
-            self.assertIn(field, model_source)
-            self.assertIn(field, validate_source)
+            self.assertNotIn(old_field, model_source)
+            self.assertNotIn(old_field, validate_source)
 
         self.assertIn("timingEstimateEnabled", model_source)
         self.assertIn("lutMinMovedSinkFraction", model_source)
@@ -4681,11 +4691,12 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("shortConeMinMarginalBenefitPerReplica", model_source)
         self.assertIn("loadReliefPathImpactEnabled", model_source)
         self.assertIn("shortConeModelPositiveCapBumpEnabled", model_source)
-        self.assertIn("equivalentDriverPostRewireSandboxEnabled", model_source)
+        self.assertIn("clusteredSandboxGlobalCandidateCap", model_source)
         self.assertIn("JsonSupport.requiredDoubleField", model_source)
         self.assertIn("Double.isFinite", validate_source)
         self.assertIn('List.of("strong_only", "boundary_hard", "score_only")', validate_source)
         self.assertIn("timing_estimate_param_fields", edit_source)
+        self.assertIn("clustered_sandbox_param_fields", edit_source)
         self.assertIn("scoring_threshold_param_fields", edit_source)
 
     def test_java_candidate_score_components_include_admission_tier_fields(self) -> None:

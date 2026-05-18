@@ -56,11 +56,27 @@ class ActionPresetConfigTests(unittest.TestCase):
         self.assertTrue(medium_params["timing_estimate_enabled"])
         self.assertTrue(small_params["only_use_empty_sites"])
         self.assertFalse(medium_params["only_use_empty_sites"])
-        self.assertEqual(small_params["timing_estimate_max_candidates"], 4)
-        self.assertEqual(medium_params["timing_estimate_max_candidates"], 12)
-        self.assertTrue(small_params["timing_estimate_use_for_ranking"])
         self.assertTrue(small_params["timing_estimate_use_for_pruning"])
         self.assertTrue(medium_params["timing_estimate_use_for_pruning"])
+        for old_key in (
+            "timing_estimate_max_candidates",
+            "timing_estimate_use_for_ranking",
+            "cross_tactic_incomplete_timing_fallback_penalty",
+            "cross_tactic_model_eligible_rank_penalty",
+            "cross_tactic_changed_cell_rank_penalty",
+            "cross_tactic_changed_net_rank_penalty",
+            "equivalent_driver_post_rewire_sandbox_enabled",
+        ):
+            self.assertNotIn(old_key, small_params)
+            self.assertNotIn(old_key, medium_params)
+        self.assertFalse(small_params["clustered_sandbox_enabled"])
+        self.assertEqual(small_params["clustered_sandbox_worker_count"], 1)
+        self.assertEqual(small_params["clustered_sandbox_global_candidate_cap"], 8)
+        self.assertEqual(small_params["clustered_sandbox_close_relief_ratio"], 0.90)
+        self.assertEqual(
+            small_params["clustered_sandbox_safer_destination_relief_ratio"],
+            0.75,
+        )
         self.assertEqual(small.timing_estimate_strong_unfavorable_margin_ps, 150.0)
         self.assertEqual(small.timing_estimate_max_boundary_to_output_ratio, 1.5)
         self.assertEqual(small.timing_estimate_geometry_slack_ratio, 0.10)
@@ -97,11 +113,6 @@ class ActionPresetConfigTests(unittest.TestCase):
             small_params["short_cone_model_positive_cap_bump_max_candidates"],
             1,
         )
-        self.assertEqual(small_params["cross_tactic_incomplete_timing_fallback_penalty"], 0.15)
-        self.assertEqual(small_params["cross_tactic_model_eligible_rank_penalty"], 0.02)
-        self.assertEqual(small_params["cross_tactic_changed_cell_rank_penalty"], 0.0)
-        self.assertEqual(small_params["cross_tactic_changed_net_rank_penalty"], 0.0)
-        self.assertTrue(small_params["equivalent_driver_post_rewire_sandbox_enabled"])
         self.assertEqual(medium_params["max_candidate_objects"], 32)
         self.assertEqual(medium_params["max_paths_scanned"], 32)
         self.assertEqual(medium_params["max_candidate_sinks"], 96)
@@ -112,18 +123,11 @@ class ActionPresetConfigTests(unittest.TestCase):
         self.assertEqual(medium_params["load_relief_min_moved_branch_outlier_score"], 0.20)
         self.assertFalse(medium_params["load_relief_requires_timing_model"])
         self.assertFalse(medium_params["short_cone_model_positive_cap_bump_enabled"])
-        self.assertEqual(medium_params["cross_tactic_incomplete_timing_fallback_penalty"], 0.15)
-        self.assertEqual(medium_params["cross_tactic_model_eligible_rank_penalty"], 0.02)
-        self.assertEqual(medium_params["cross_tactic_changed_cell_rank_penalty"], 0.0)
-        self.assertEqual(medium_params["cross_tactic_changed_net_rank_penalty"], 0.0)
-        self.assertTrue(medium_params["equivalent_driver_post_rewire_sandbox_enabled"])
         self.assertLessEqual(small.max_replicas, medium.max_replicas)
         self.assertLessEqual(small.max_sink_groups, medium.max_sink_groups)
         self.assertLessEqual(small.placement_search_radius_tiles, medium.placement_search_radius_tiles)
-        self.assertLessEqual(
-            small.timing_estimate_max_candidates,
-            medium.timing_estimate_max_candidates,
-        )
+        self.assertEqual(small.clustered_sandbox_global_candidate_cap, 8)
+        self.assertEqual(medium.clustered_sandbox_global_candidate_cap, 8)
 
     def test_p7_detour_move_presets_are_complete_exact_hash_contracts(self) -> None:
         path = repo_root() / "configs" / "action_presets.yaml"

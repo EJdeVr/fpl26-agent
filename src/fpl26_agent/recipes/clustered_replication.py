@@ -98,7 +98,10 @@ MAX_CHANGED_CELLS_CAPPED = "max_changed_cells_capped"
 MAX_CHANGED_NETS_CAPPED = "max_changed_nets_capped"
 PLACEMENT_SEARCH_RADIUS_CAPPED = "placement_search_radius_tiles_capped"
 TIMEOUT_SEC_CAPPED = "timeout_sec_capped"
-TIMING_ESTIMATE_MAX_CANDIDATES_CAPPED = "timing_estimate_max_candidates_capped"
+CLUSTERED_SANDBOX_WORKER_COUNT_CAPPED = "clustered_sandbox_worker_count_capped"
+CLUSTERED_SANDBOX_GLOBAL_CANDIDATE_CAP_CAPPED = (
+    "clustered_sandbox_global_candidate_cap_capped"
+)
 
 
 @dataclass(frozen=True)
@@ -114,7 +117,8 @@ class ClusteredReplicationHardCaps:
     max_changed_nets: int
     placement_search_radius_tiles: int
     timeout_sec: int
-    timing_estimate_max_candidates: int
+    clustered_sandbox_worker_count: int
+    clustered_sandbox_global_candidate_cap: int
 
 
 # Presets are the policy surface. These code constants are hard safety caps for
@@ -133,7 +137,8 @@ P6_REPLICATION_HARD_CAPS_BY_ACTION = {
         max_changed_nets=10,
         placement_search_radius_tiles=16,
         timeout_sec=240,
-        timing_estimate_max_candidates=4,
+        clustered_sandbox_worker_count=1,
+        clustered_sandbox_global_candidate_cap=8,
     ),
     REPLICATE_CLUSTERED_MEDIUM: ClusteredReplicationHardCaps(
         max_candidate_objects=48,
@@ -147,7 +152,8 @@ P6_REPLICATION_HARD_CAPS_BY_ACTION = {
         max_changed_nets=40,
         placement_search_radius_tiles=40,
         timeout_sec=420,
-        timing_estimate_max_candidates=12,
+        clustered_sandbox_worker_count=1,
+        clustered_sandbox_global_candidate_cap=8,
     ),
 }
 
@@ -163,7 +169,8 @@ _CAP_FIELDS = (
     "max_changed_nets",
     "placement_search_radius_tiles",
     "timeout_sec",
-    "timing_estimate_max_candidates",
+    "clustered_sandbox_worker_count",
+    "clustered_sandbox_global_candidate_cap",
 )
 _CAP_REASON_BY_FIELD = {
     "max_candidate_objects": MAX_CANDIDATE_OBJECTS_CAPPED,
@@ -177,17 +184,25 @@ _CAP_REASON_BY_FIELD = {
     "max_changed_nets": MAX_CHANGED_NETS_CAPPED,
     "placement_search_radius_tiles": PLACEMENT_SEARCH_RADIUS_CAPPED,
     "timeout_sec": TIMEOUT_SEC_CAPPED,
-    "timing_estimate_max_candidates": TIMING_ESTIMATE_MAX_CANDIDATES_CAPPED,
+    "clustered_sandbox_worker_count": CLUSTERED_SANDBOX_WORKER_COUNT_CAPPED,
+    "clustered_sandbox_global_candidate_cap": (
+        CLUSTERED_SANDBOX_GLOBAL_CANDIDATE_CAP_CAPPED
+    ),
 }
 
 _TIMING_ESTIMATE_FIELDS = (
     "timing_estimate_enabled",
-    "timing_estimate_max_candidates",
-    "timing_estimate_use_for_ranking",
     "timing_estimate_use_for_pruning",
     "timing_estimate_strong_unfavorable_margin_ps",
     "timing_estimate_max_boundary_to_output_ratio",
     "timing_estimate_geometry_slack_ratio",
+)
+_CLUSTERED_SANDBOX_FIELDS = (
+    "clustered_sandbox_enabled",
+    "clustered_sandbox_worker_count",
+    "clustered_sandbox_global_candidate_cap",
+    "clustered_sandbox_close_relief_ratio",
+    "clustered_sandbox_safer_destination_relief_ratio",
 )
 _SCORING_THRESHOLD_FIELDS = (
     "lut_min_moved_sink_fraction",
@@ -208,11 +223,6 @@ _SCORING_THRESHOLD_FIELDS = (
     "short_cone_model_positive_cap_bump_max_extra_replicas",
     "short_cone_model_positive_cap_bump_min_benefit_ps",
     "short_cone_model_positive_cap_bump_max_candidates",
-    "cross_tactic_incomplete_timing_fallback_penalty",
-    "cross_tactic_model_eligible_rank_penalty",
-    "cross_tactic_changed_cell_rank_penalty",
-    "cross_tactic_changed_net_rank_penalty",
-    "equivalent_driver_post_rewire_sandbox_enabled",
 )
 
 
@@ -234,12 +244,15 @@ class ClusteredReplicationNormalizedParams:
     repair_mode: str
     timeout_sec: int
     timing_estimate_enabled: bool
-    timing_estimate_max_candidates: int
-    timing_estimate_use_for_ranking: bool
     timing_estimate_use_for_pruning: bool
     timing_estimate_strong_unfavorable_margin_ps: float
     timing_estimate_max_boundary_to_output_ratio: float
     timing_estimate_geometry_slack_ratio: float
+    clustered_sandbox_enabled: bool
+    clustered_sandbox_worker_count: int
+    clustered_sandbox_global_candidate_cap: int
+    clustered_sandbox_close_relief_ratio: float
+    clustered_sandbox_safer_destination_relief_ratio: float
     lut_min_moved_sink_fraction: float
     lut_min_moved_sinks_per_replica: int
     lut_boundary_benefit_gate_mode: str
@@ -258,11 +271,6 @@ class ClusteredReplicationNormalizedParams:
     short_cone_model_positive_cap_bump_max_extra_replicas: int
     short_cone_model_positive_cap_bump_min_benefit_ps: float
     short_cone_model_positive_cap_bump_max_candidates: int
-    cross_tactic_incomplete_timing_fallback_penalty: float
-    cross_tactic_model_eligible_rank_penalty: float
-    cross_tactic_changed_cell_rank_penalty: float
-    cross_tactic_changed_net_rank_penalty: float
-    equivalent_driver_post_rewire_sandbox_enabled: bool
     action_id: str
     requested_caps: Mapping[str, int]
 
@@ -299,8 +307,6 @@ class ClusteredReplicationNormalizedParams:
             "repair_mode": self.repair_mode,
             "timeout_sec": self.timeout_sec,
             "timing_estimate_enabled": self.timing_estimate_enabled,
-            "timing_estimate_max_candidates": self.timing_estimate_max_candidates,
-            "timing_estimate_use_for_ranking": self.timing_estimate_use_for_ranking,
             "timing_estimate_use_for_pruning": self.timing_estimate_use_for_pruning,
             "timing_estimate_strong_unfavorable_margin_ps": (
                 self.timing_estimate_strong_unfavorable_margin_ps
@@ -310,6 +316,17 @@ class ClusteredReplicationNormalizedParams:
             ),
             "timing_estimate_geometry_slack_ratio": (
                 self.timing_estimate_geometry_slack_ratio
+            ),
+            "clustered_sandbox_enabled": self.clustered_sandbox_enabled,
+            "clustered_sandbox_worker_count": self.clustered_sandbox_worker_count,
+            "clustered_sandbox_global_candidate_cap": (
+                self.clustered_sandbox_global_candidate_cap
+            ),
+            "clustered_sandbox_close_relief_ratio": (
+                self.clustered_sandbox_close_relief_ratio
+            ),
+            "clustered_sandbox_safer_destination_relief_ratio": (
+                self.clustered_sandbox_safer_destination_relief_ratio
             ),
             "lut_min_moved_sink_fraction": self.lut_min_moved_sink_fraction,
             "lut_min_moved_sinks_per_replica": self.lut_min_moved_sinks_per_replica,
@@ -344,21 +361,6 @@ class ClusteredReplicationNormalizedParams:
             ),
             "short_cone_model_positive_cap_bump_max_candidates": (
                 self.short_cone_model_positive_cap_bump_max_candidates
-            ),
-            "cross_tactic_incomplete_timing_fallback_penalty": (
-                self.cross_tactic_incomplete_timing_fallback_penalty
-            ),
-            "cross_tactic_model_eligible_rank_penalty": (
-                self.cross_tactic_model_eligible_rank_penalty
-            ),
-            "cross_tactic_changed_cell_rank_penalty": (
-                self.cross_tactic_changed_cell_rank_penalty
-            ),
-            "cross_tactic_changed_net_rank_penalty": (
-                self.cross_tactic_changed_net_rank_penalty
-            ),
-            "equivalent_driver_post_rewire_sandbox_enabled": (
-                self.equivalent_driver_post_rewire_sandbox_enabled
             ),
         }
 
@@ -574,6 +576,7 @@ def normalize_clustered_replication_params(
         "repair_mode",
         "timeout_sec",
         *_TIMING_ESTIMATE_FIELDS,
+        *_CLUSTERED_SANDBOX_FIELDS,
         *_SCORING_THRESHOLD_FIELDS,
     }
     if set(params) - allowed_fields:
@@ -617,10 +620,6 @@ def normalize_clustered_replication_params(
         params.get("timing_estimate_enabled"),
         UNSUPPORTED_REPLICATION_PARAM,
     )
-    timing_estimate_use_for_ranking = _required_bool(
-        params.get("timing_estimate_use_for_ranking"),
-        UNSUPPORTED_REPLICATION_PARAM,
-    )
     timing_estimate_use_for_pruning = _required_bool(
         params.get("timing_estimate_use_for_pruning"),
         UNSUPPORTED_REPLICATION_PARAM,
@@ -637,6 +636,23 @@ def normalize_clustered_replication_params(
         params.get("timing_estimate_geometry_slack_ratio"),
         INVALID_REPLICATION_LIMIT,
     )
+    clustered_sandbox_enabled = _required_bool(
+        params.get("clustered_sandbox_enabled"),
+        UNSUPPORTED_REPLICATION_PARAM,
+    )
+    clustered_sandbox_close_relief_ratio = _finite_ratio(
+        params.get("clustered_sandbox_close_relief_ratio"),
+        INVALID_REPLICATION_LIMIT,
+    )
+    clustered_sandbox_safer_destination_relief_ratio = _finite_ratio(
+        params.get("clustered_sandbox_safer_destination_relief_ratio"),
+        INVALID_REPLICATION_LIMIT,
+    )
+    if (
+        clustered_sandbox_safer_destination_relief_ratio
+        > clustered_sandbox_close_relief_ratio
+    ):
+        raise ValueError(INVALID_REPLICATION_LIMIT)
     lut_min_moved_sink_fraction = _finite_nonnegative_number(
         params.get("lut_min_moved_sink_fraction"),
         INVALID_REPLICATION_LIMIT,
@@ -715,37 +731,21 @@ def normalize_clustered_replication_params(
         params.get("short_cone_model_positive_cap_bump_max_candidates"),
         INVALID_REPLICATION_LIMIT,
     )
-    cross_tactic_incomplete_timing_fallback_penalty = _finite_nonnegative_number(
-        params.get("cross_tactic_incomplete_timing_fallback_penalty"),
-        INVALID_REPLICATION_LIMIT,
-    )
-    cross_tactic_model_eligible_rank_penalty = _finite_nonnegative_number(
-        params.get("cross_tactic_model_eligible_rank_penalty"),
-        INVALID_REPLICATION_LIMIT,
-    )
-    cross_tactic_changed_cell_rank_penalty = _finite_nonnegative_number(
-        params.get("cross_tactic_changed_cell_rank_penalty"),
-        INVALID_REPLICATION_LIMIT,
-    )
-    cross_tactic_changed_net_rank_penalty = _finite_nonnegative_number(
-        params.get("cross_tactic_changed_net_rank_penalty"),
-        INVALID_REPLICATION_LIMIT,
-    )
-    equivalent_driver_post_rewire_sandbox_enabled = _required_bool(
-        params.get("equivalent_driver_post_rewire_sandbox_enabled"),
-        "equivalent_driver_post_rewire_sandbox_enabled",
-    )
     return ClusteredReplicationNormalizedParams(
         allowed_replication_types=allowed_types,
         cluster_policy=cluster_policy,
         only_use_empty_sites=only_use_empty_sites,
         repair_mode=repair_mode,
         timing_estimate_enabled=timing_estimate_enabled,
-        timing_estimate_use_for_ranking=timing_estimate_use_for_ranking,
         timing_estimate_use_for_pruning=timing_estimate_use_for_pruning,
         timing_estimate_strong_unfavorable_margin_ps=timing_estimate_strong_unfavorable_margin_ps,
         timing_estimate_max_boundary_to_output_ratio=timing_estimate_max_boundary_to_output_ratio,
         timing_estimate_geometry_slack_ratio=timing_estimate_geometry_slack_ratio,
+        clustered_sandbox_enabled=clustered_sandbox_enabled,
+        clustered_sandbox_close_relief_ratio=clustered_sandbox_close_relief_ratio,
+        clustered_sandbox_safer_destination_relief_ratio=(
+            clustered_sandbox_safer_destination_relief_ratio
+        ),
         lut_min_moved_sink_fraction=lut_min_moved_sink_fraction,
         lut_min_moved_sinks_per_replica=lut_min_moved_sinks_per_replica,
         lut_boundary_benefit_gate_mode=lut_boundary_benefit_gate_mode,
@@ -773,15 +773,6 @@ def normalize_clustered_replication_params(
         ),
         short_cone_model_positive_cap_bump_max_candidates=(
             short_cone_model_positive_cap_bump_max_candidates
-        ),
-        cross_tactic_incomplete_timing_fallback_penalty=(
-            cross_tactic_incomplete_timing_fallback_penalty
-        ),
-        cross_tactic_model_eligible_rank_penalty=cross_tactic_model_eligible_rank_penalty,
-        cross_tactic_changed_cell_rank_penalty=cross_tactic_changed_cell_rank_penalty,
-        cross_tactic_changed_net_rank_penalty=cross_tactic_changed_net_rank_penalty,
-        equivalent_driver_post_rewire_sandbox_enabled=(
-            equivalent_driver_post_rewire_sandbox_enabled
         ),
         action_id=action_id,
         requested_caps=requested_caps,
@@ -1693,6 +1684,13 @@ def _finite_nonnegative_number(value: Any, reason_code: str) -> float:
 def _finite_positive_number(value: Any, reason_code: str) -> float:
     result = _finite_nonnegative_number(value, reason_code)
     if result <= 0.0:
+        raise ValueError(reason_code)
+    return result
+
+
+def _finite_ratio(value: Any, reason_code: str) -> float:
+    result = _finite_positive_number(value, reason_code)
+    if result > 1.0:
         raise ValueError(reason_code)
     return result
 

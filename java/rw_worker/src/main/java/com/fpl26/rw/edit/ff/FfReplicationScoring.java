@@ -363,7 +363,7 @@ public final class FfReplicationScoring {
         }
         components.put("rw_timing_thresholds", timingThresholds(actionParams));
         components.put("rw_timing_candidate_rank", timingCandidateRank);
-        components.put("rw_timing_used_for_ranking", actionParams.timingEstimateUseForRanking);
+        components.put("rw_timing_used_for_ranking", false);
         components.put("rw_timing_used_for_pruning", false);
         if (timingEstimateService == null) {
             addRwTimingEstimateUnavailable(
@@ -1165,8 +1165,6 @@ public final class FfReplicationScoring {
     ) {
         Map<String, Object> thresholds = new LinkedHashMap<>();
         thresholds.put("timing_estimate_enabled", actionParams.timingEstimateEnabled);
-        thresholds.put("timing_estimate_max_candidates", actionParams.timingEstimateMaxCandidates);
-        thresholds.put("timing_estimate_use_for_ranking", actionParams.timingEstimateUseForRanking);
         thresholds.put("timing_estimate_use_for_pruning", actionParams.timingEstimateUseForPruning);
         thresholds.put(
             "timing_estimate_strong_unfavorable_margin_ps",

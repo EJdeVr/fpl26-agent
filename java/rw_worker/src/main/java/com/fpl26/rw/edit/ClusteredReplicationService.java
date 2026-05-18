@@ -694,7 +694,8 @@ public final class ClusteredReplicationService {
             "max_changed_nets",
             "placement_search_radius_tiles",
             "timeout_sec",
-            "timing_estimate_max_candidates",
+            "clustered_sandbox_worker_count",
+            "clustered_sandbox_global_candidate_cap",
             "lut_min_moved_sinks_per_replica",
             "ff_green_fanout_threshold",
             "ff_model_eligible_min_fanout",
@@ -711,17 +712,13 @@ public final class ClusteredReplicationService {
         JsonSupport.requiredStringField(actionParamsJson, "repair_mode");
         JsonSupport.requiredBooleanField(actionParamsJson, "only_use_empty_sites");
         JsonSupport.requiredBooleanField(actionParamsJson, "timing_estimate_enabled");
-        JsonSupport.requiredBooleanField(actionParamsJson, "timing_estimate_use_for_ranking");
         JsonSupport.requiredBooleanField(actionParamsJson, "timing_estimate_use_for_pruning");
+        JsonSupport.requiredBooleanField(actionParamsJson, "clustered_sandbox_enabled");
         JsonSupport.requiredBooleanField(actionParamsJson, "load_relief_path_impact_enabled");
         JsonSupport.requiredBooleanField(actionParamsJson, "load_relief_requires_timing_model");
         JsonSupport.requiredBooleanField(
             actionParamsJson,
             "short_cone_model_positive_cap_bump_enabled"
-        );
-        JsonSupport.requiredBooleanField(
-            actionParamsJson,
-            "equivalent_driver_post_rewire_sandbox_enabled"
         );
         double strongUnfavorableMarginPs = JsonSupport.requiredDoubleField(
             actionParamsJson,
@@ -748,6 +745,30 @@ public final class ClusteredReplicationService {
         if (!Double.isFinite(geometrySlackRatio) || geometrySlackRatio < 0.0) {
             throw new IllegalArgumentException(
                 "timing_estimate_geometry_slack_ratio must be non-negative"
+            );
+        }
+        double clusteredSandboxCloseReliefRatio = JsonSupport.requiredDoubleField(
+            actionParamsJson,
+            "clustered_sandbox_close_relief_ratio"
+        );
+        double clusteredSandboxSaferDestinationReliefRatio = JsonSupport.requiredDoubleField(
+            actionParamsJson,
+            "clustered_sandbox_safer_destination_relief_ratio"
+        );
+        if (!validRatio(clusteredSandboxCloseReliefRatio)) {
+            throw new IllegalArgumentException(
+                "clustered_sandbox_close_relief_ratio must be in (0, 1]"
+            );
+        }
+        if (!validRatio(clusteredSandboxSaferDestinationReliefRatio)) {
+            throw new IllegalArgumentException(
+                "clustered_sandbox_safer_destination_relief_ratio must be in (0, 1]"
+            );
+        }
+        if (clusteredSandboxSaferDestinationReliefRatio > clusteredSandboxCloseReliefRatio) {
+            throw new IllegalArgumentException(
+                "clustered_sandbox_safer_destination_relief_ratio must be <= "
+                    + "clustered_sandbox_close_relief_ratio"
             );
         }
         double lutMinMovedSinkFraction = JsonSupport.requiredDoubleField(
@@ -798,17 +819,6 @@ public final class ClusteredReplicationService {
                 "short_cone_model_positive_cap_bump_min_benefit_ps must be non-negative"
             );
         }
-        for (String fieldName : List.of(
-            "cross_tactic_incomplete_timing_fallback_penalty",
-            "cross_tactic_model_eligible_rank_penalty",
-            "cross_tactic_changed_cell_rank_penalty",
-            "cross_tactic_changed_net_rank_penalty"
-        )) {
-            double value = JsonSupport.requiredDoubleField(actionParamsJson, fieldName);
-            if (!Double.isFinite(value) || value < 0.0) {
-                throw new IllegalArgumentException(fieldName + " must be non-negative");
-            }
-        }
         int ffGreenFanoutThreshold = JsonSupport.requiredIntField(
             actionParamsJson,
             "ff_green_fanout_threshold"
@@ -853,6 +863,10 @@ public final class ClusteredReplicationService {
         if (!allowedValues.contains(value)) {
             throw new IllegalArgumentException(fieldName + " has unsupported mode");
         }
+    }
+
+    private static boolean validRatio(double value) {
+        return Double.isFinite(value) && value > 0.0 && value <= 1.0;
     }
 
     public static String replicationPlannerContractJson(
@@ -919,13 +933,18 @@ public final class ClusteredReplicationService {
             ))
             + ",\"timing_estimate_param_fields\":" + stringArrayJson(List.of(
                 "timing_estimate_enabled",
-                "timing_estimate_max_candidates",
-                "timing_estimate_use_for_ranking",
                 "timing_estimate_use_for_pruning",
                 "timing_estimate_strong_unfavorable_margin_ps",
                 "timing_estimate_max_boundary_to_output_ratio",
                 "timing_estimate_geometry_slack_ratio",
                 "timing_estimate_pruning_mode"
+            ))
+            + ",\"clustered_sandbox_param_fields\":" + stringArrayJson(List.of(
+                "clustered_sandbox_enabled",
+                "clustered_sandbox_worker_count",
+                "clustered_sandbox_global_candidate_cap",
+                "clustered_sandbox_close_relief_ratio",
+                "clustered_sandbox_safer_destination_relief_ratio"
             ))
             + ",\"scoring_threshold_param_fields\":" + stringArrayJson(List.of(
                 "lut_min_moved_sink_fraction",
@@ -944,12 +963,7 @@ public final class ClusteredReplicationService {
                 "short_cone_model_positive_cap_bump_enabled",
                 "short_cone_model_positive_cap_bump_max_extra_replicas",
                 "short_cone_model_positive_cap_bump_min_benefit_ps",
-                "short_cone_model_positive_cap_bump_max_candidates",
-                "cross_tactic_incomplete_timing_fallback_penalty",
-                "cross_tactic_model_eligible_rank_penalty",
-                "cross_tactic_changed_cell_rank_penalty",
-                "cross_tactic_changed_net_rank_penalty",
-                "equivalent_driver_post_rewire_sandbox_enabled"
+                "short_cone_model_positive_cap_bump_max_candidates"
             ))
             + ",\"equivalent_driver_index_summary\":"
             + jsonValue(diagnostics.equivalentDriverIndexSummary(), false)
@@ -1010,12 +1024,15 @@ public final class ClusteredReplicationService {
             + "\"repair_mode\":\"targeted_nets_delay\","
             + "\"timeout_sec\":120,"
             + "\"timing_estimate_enabled\":true,"
-            + "\"timing_estimate_max_candidates\":4,"
-            + "\"timing_estimate_use_for_ranking\":false,"
             + "\"timing_estimate_use_for_pruning\":false,"
             + "\"timing_estimate_strong_unfavorable_margin_ps\":150.0,"
             + "\"timing_estimate_max_boundary_to_output_ratio\":1.5,"
             + "\"timing_estimate_geometry_slack_ratio\":0.10,"
+            + "\"clustered_sandbox_enabled\":false,"
+            + "\"clustered_sandbox_worker_count\":1,"
+            + "\"clustered_sandbox_global_candidate_cap\":8,"
+            + "\"clustered_sandbox_close_relief_ratio\":0.90,"
+            + "\"clustered_sandbox_safer_destination_relief_ratio\":0.75,"
             + "\"lut_min_moved_sink_fraction\":0.05,"
             + "\"lut_min_moved_sinks_per_replica\":2,"
             + "\"lut_boundary_benefit_gate_mode\":\"timing_prune_only\","
@@ -1033,12 +1050,7 @@ public final class ClusteredReplicationService {
             + "\"short_cone_model_positive_cap_bump_enabled\":false,"
             + "\"short_cone_model_positive_cap_bump_max_extra_replicas\":1,"
             + "\"short_cone_model_positive_cap_bump_min_benefit_ps\":50.0,"
-            + "\"short_cone_model_positive_cap_bump_max_candidates\":1,"
-            + "\"cross_tactic_incomplete_timing_fallback_penalty\":0.15,"
-            + "\"cross_tactic_model_eligible_rank_penalty\":0.02,"
-            + "\"cross_tactic_changed_cell_rank_penalty\":0.0,"
-            + "\"cross_tactic_changed_net_rank_penalty\":0.0,"
-            + "\"equivalent_driver_post_rewire_sandbox_enabled\":true"
+            + "\"short_cone_model_positive_cap_bump_max_candidates\":1"
             + "}";
         ReplicationActionParams actionParams = ReplicationActionParams.fromJson(paramsJson);
         CheckpointIdentityRequest sourceIdentity = CheckpointIdentityRequest.fromJson(identityJson);
@@ -1249,16 +1261,6 @@ public final class ClusteredReplicationService {
         int remainingLutCandidateTopologyBudget = Math.max(1, actionParams.maxCandidateObjects);
         int remainingEquivalentDriverCandidateBudget =
             Math.max(1, actionParams.maxCandidateObjects);
-        if (
-            allowedReplicationTypes.contains(EQUIVALENT_DRIVER_REWIRE)
-                && actionParams.timingEstimateEnabled
-                && actionParams.timingEstimateMaxCandidates > 0
-        ) {
-            remainingEquivalentDriverCandidateBudget = Math.min(
-                remainingEquivalentDriverCandidateBudget,
-                Math.max(1, actionParams.timingEstimateMaxCandidates)
-            );
-        }
         double worstCriticalPathSlackNs =
             CriticalNetEvidence.worstSlackNs(criticalPathObjects);
         List<CriticalNetEvidence> criticalNetEvidence =
@@ -3064,15 +3066,7 @@ public final class ClusteredReplicationService {
         ReplicationActionParams actionParams,
         int remainingBudget
     ) {
-        int budget = Math.max(0, remainingBudget);
-        if (
-            actionParams == null
-                || !actionParams.timingEstimateEnabled
-                || actionParams.timingEstimateMaxCandidates <= 0
-        ) {
-            return budget;
-        }
-        return Math.max(1, Math.min(budget, actionParams.timingEstimateMaxCandidates));
+        return Math.max(0, remainingBudget);
     }
 
     private static Map<String, Object> equivalentDriverPreSandboxEvidence(
@@ -3686,6 +3680,7 @@ public final class ClusteredReplicationService {
             "equivalent_driver_sandbox_policy",
             "ed_only_sandbox_confidence_gate_removed_structural_rank_v1"
         );
+        putClusteredSandboxBudgetPolicy(components, actionParams);
         components.putIfAbsent("equivalent_driver_sandbox_candidate_rank", 0);
         components.putIfAbsent("equivalent_driver_pruned_after_sandbox", false);
         components.putIfAbsent("equivalent_driver_prune_reason", "");
@@ -3693,10 +3688,6 @@ public final class ClusteredReplicationService {
         components.put("equivalent_driver_changed_cell_count", 0);
         components.put("equivalent_driver_changed_net_count", 2);
         components.put("equivalent_driver_max_moved_group_sink_count", partition.maxReplicaGroupSize());
-        components.put(
-            "equivalent_driver_post_rewire_sandbox_enabled",
-            actionParams != null && actionParams.equivalentDriverPostRewireSandboxEnabled
-        );
         putCriticalPathFallbackEvidence(components, evidence, actionParams);
         putEquivalentDriverNoGainDiagnosis(components);
         String tieBreaker = sourceCellName + "|" + sourceNetName + "|" + partition.partitionKey();
@@ -3787,13 +3778,9 @@ public final class ClusteredReplicationService {
         }
         components.put("rw_timing_thresholds", equivalentTimingThresholds(actionParams));
         components.put("rw_timing_candidate_rank", timingCandidateRank);
-        components.put("rw_timing_used_for_ranking", actionParams.timingEstimateUseForRanking);
+        components.put("rw_timing_used_for_ranking", false);
         components.put("rw_timing_used_for_pruning", false);
         components.put("rw_timing_equivalent_driver_method", "pre_apply_existing_alternative_driver_v1");
-        components.put(
-            "equivalent_driver_post_rewire_sandbox_enabled",
-            actionParams.equivalentDriverPostRewireSandboxEnabled
-        );
         if (
             timingEstimateService == null
                 || sourceCell == null
@@ -3895,7 +3882,8 @@ public final class ClusteredReplicationService {
             return;
         }
         Map<String, Object> sandboxEvidence;
-        if (!actionParams.equivalentDriverPostRewireSandboxEnabled) {
+        boolean edOnlySandboxEnabled = false;
+        if (!edOnlySandboxEnabled) {
             sandboxEvidence = EquivalentDriverPostRewireSandboxTiming.disabledEvidence();
         } else if (
             !ReplicationCandidateEnvelope.booleanComponent(
@@ -3907,7 +3895,6 @@ public final class ClusteredReplicationService {
             sandboxEvidence = new LinkedHashMap<>(
                 EquivalentDriverPostRewireSandboxTiming.disabledEvidence()
             );
-            sandboxEvidence.put("equivalent_driver_post_rewire_sandbox_enabled", true);
             sandboxEvidence.put(
                 "equivalent_driver_sandbox_status",
                 "deferred_until_equivalent_driver_rank_leader"
@@ -3923,7 +3910,6 @@ public final class ClusteredReplicationService {
             sandboxEvidence = new LinkedHashMap<>(
                 EquivalentDriverPostRewireSandboxTiming.disabledEvidence()
             );
-            sandboxEvidence.put("equivalent_driver_post_rewire_sandbox_enabled", true);
             sandboxEvidence.put("equivalent_driver_sandbox_status", "skipped_candidate_budget_exhausted");
             sandboxEvidence.put("equivalent_driver_sandbox_status_reason", "fixed_sandbox_candidate_budget_1");
         } else {
@@ -4314,10 +4300,7 @@ public final class ClusteredReplicationService {
             "rw_timing_rank_penalty_reason",
             components.getOrDefault("rw_timing_rank_penalty_reason", "")
         );
-        diagnosis.put(
-            "equivalent_driver_post_rewire_sandbox_enabled",
-            components.getOrDefault("equivalent_driver_post_rewire_sandbox_enabled", false)
-        );
+        diagnosis.put("equivalent_driver_ed_only_sandbox_removed", true);
         diagnosis.put(
             "equivalent_driver_sandbox_status",
             components.getOrDefault("equivalent_driver_sandbox_status", "")
@@ -4344,8 +4327,6 @@ public final class ClusteredReplicationService {
     ) {
         Map<String, Object> thresholds = new LinkedHashMap<>();
         thresholds.put("timing_estimate_enabled", actionParams.timingEstimateEnabled);
-        thresholds.put("timing_estimate_max_candidates", actionParams.timingEstimateMaxCandidates);
-        thresholds.put("timing_estimate_use_for_ranking", actionParams.timingEstimateUseForRanking);
         thresholds.put("timing_estimate_use_for_pruning", actionParams.timingEstimateUseForPruning);
         thresholds.put(
             "timing_estimate_strong_unfavorable_margin_ps",
@@ -4359,10 +4340,6 @@ public final class ClusteredReplicationService {
         thresholds.put(
             "equivalent_driver_timing_model",
             "pre_apply_existing_alternative_driver_v1"
-        );
-        thresholds.put(
-            "equivalent_driver_post_rewire_sandbox_enabled",
-            actionParams.equivalentDriverPostRewireSandboxEnabled
         );
         return thresholds;
     }
@@ -5985,8 +5962,6 @@ public final class ClusteredReplicationService {
     private static Map<String, Object> shortConeTimingParams(ReplicationActionParams actionParams) {
         Map<String, Object> params = new LinkedHashMap<>();
         params.put("timing_estimate_enabled", actionParams != null && actionParams.timingEstimateEnabled);
-        params.put("timing_estimate_max_candidates", actionParams == null ? 0 : actionParams.timingEstimateMaxCandidates);
-        params.put("timing_estimate_use_for_ranking", actionParams != null && actionParams.timingEstimateUseForRanking);
         params.put("timing_estimate_use_for_pruning", actionParams != null && actionParams.timingEstimateUseForPruning);
         params.put(
             "timing_estimate_strong_unfavorable_margin_ps",
@@ -6119,23 +6094,33 @@ public final class ClusteredReplicationService {
             "short_cone_model_positive_cap_bump_max_candidates",
             actionParams == null ? 1 : actionParams.shortConeModelPositiveCapBumpMaxCandidates
         );
-        thresholds.put(
-            "cross_tactic_incomplete_timing_fallback_penalty",
-            actionParams == null ? 0.15 : actionParams.crossTacticIncompleteTimingFallbackPenalty
-        );
-        thresholds.put(
-            "cross_tactic_model_eligible_rank_penalty",
-            actionParams == null ? 0.02 : actionParams.crossTacticModelEligibleRankPenalty
-        );
-        thresholds.put(
-            "cross_tactic_changed_cell_rank_penalty",
-            actionParams == null ? 0.0 : actionParams.crossTacticChangedCellRankPenalty
-        );
-        thresholds.put(
-            "cross_tactic_changed_net_rank_penalty",
-            actionParams == null ? 0.0 : actionParams.crossTacticChangedNetRankPenalty
-        );
         return thresholds;
+    }
+
+    private static void putClusteredSandboxBudgetPolicy(
+        Map<String, Object> components,
+        ReplicationActionParams actionParams
+    ) {
+        if (components == null || actionParams == null) {
+            return;
+        }
+        components.put("clustered_sandbox_enabled", actionParams.clusteredSandboxEnabled);
+        components.put(
+            "clustered_sandbox_worker_count",
+            actionParams.clusteredSandboxWorkerCount
+        );
+        components.put(
+            "clustered_sandbox_global_candidate_cap",
+            actionParams.clusteredSandboxGlobalCandidateCap
+        );
+        components.put(
+            "clustered_sandbox_close_relief_ratio",
+            actionParams.clusteredSandboxCloseReliefRatio
+        );
+        components.put(
+            "clustered_sandbox_safer_destination_relief_ratio",
+            actionParams.clusteredSandboxSaferDestinationReliefRatio
+        );
     }
 
     private static Map<String, Object> shortConeActiveCaps(ReplicationActionParams actionParams) {
