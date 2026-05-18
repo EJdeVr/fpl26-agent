@@ -6,9 +6,13 @@ import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 
 public final class StructuralRanker {
     public static final String POLICY = "structural_rank_v1";
+    private static final int MAX_LOGGED_TIE_BREAKER_CHARS = 256;
 
     private StructuralRanker() {
     }
@@ -53,15 +57,29 @@ public final class StructuralRanker {
             return comparison;
         }
         comparison = compareAsc(
+            left.impact().destinationFanoutAfter(),
+            right.impact().destinationFanoutAfter()
+        );
+        if (comparison != 0) {
+            return comparison;
+        }
+        comparison = compareAsc(
             left.impact().destinationFanoutGrowth(),
             right.impact().destinationFanoutGrowth()
         );
         if (comparison != 0) {
             return comparison;
         }
-        return compareAsc(
+        comparison = compareAsc(
             left.impact().destinationSpanGrowth(),
             right.impact().destinationSpanGrowth()
+        );
+        if (comparison != 0) {
+            return comparison;
+        }
+        return compareAsc(
+            left.impact().movedOutsideDestinationFootprintCount(),
+            right.impact().movedOutsideDestinationFootprintCount()
         );
     }
 
@@ -129,13 +147,17 @@ public final class StructuralRanker {
             "destination_critical_touch_count",
             impact.destinationCriticalTouchCount()
         );
+        components.put(
+            "moved_outside_destination_footprint_count",
+            impact.movedOutsideDestinationFootprintCount()
+        );
         components.put("placement_quality_class", impact.placementQualityClass());
         components.put("boundary_repair_class", impact.boundaryRepairClass());
         components.put("edit_size", candidate.editSize().toMap());
         components.put("structural_rank", Math.max(1, rank));
         components.put("tactic_local_structural_rank", Math.max(1, rank));
         components.put("structural_ranked_candidate_count", Math.max(0, candidateCount));
-        components.put("structural_rank_tie_breaker", candidate.deterministicKey());
+        components.put("structural_rank_tie_breaker", loggedTieBreaker(candidate.deterministicKey()));
         components.put("structural_rank_summary", structuralRankSummary(candidate));
     }
 
@@ -156,12 +178,37 @@ public final class StructuralRanker {
 
     private static Map<String, Object> structuralRankSummary(ClusteredCandidate candidate) {
         Map<String, Object> summary = new LinkedHashMap<>();
-        summary.put("candidate_id", candidate.candidateId());
+        summary.put("candidate_id", loggedTieBreaker(candidate.candidateId()));
         summary.put("replication_type", candidate.tactic().replicationType());
         summary.put("structural_impact", candidate.impact().toMap());
         summary.put("edit_size", candidate.editSize().toMap());
-        summary.put("deterministic_key", candidate.deterministicKey());
+        summary.put("deterministic_key", loggedTieBreaker(candidate.deterministicKey()));
         return summary;
+    }
+
+    private static String loggedTieBreaker(String deterministicKey) {
+        if (deterministicKey == null) {
+            return "";
+        }
+        if (deterministicKey.length() <= MAX_LOGGED_TIE_BREAKER_CHARS) {
+            return deterministicKey;
+        }
+        return "sha256:" + sha256Hex(deterministicKey)
+            + ":length=" + deterministicKey.length();
+    }
+
+    private static String sha256Hex(String value) {
+        try {
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+            byte[] bytes = digest.digest(value.getBytes(StandardCharsets.UTF_8));
+            StringBuilder builder = new StringBuilder(bytes.length * 2);
+            for (byte item : bytes) {
+                builder.append(String.format("%02x", item & 0xff));
+            }
+            return builder.toString();
+        } catch (NoSuchAlgorithmException exc) {
+            throw new IllegalStateException("SHA-256 digest unavailable", exc);
+        }
     }
 
     private static int compareCloneReplication(

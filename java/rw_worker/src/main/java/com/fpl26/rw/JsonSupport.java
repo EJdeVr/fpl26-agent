@@ -247,12 +247,40 @@ public final class JsonSupport {
     }
 
     public static String optionalStringField(String json, String fieldName) {
-        Pattern pattern = Pattern.compile("\"" + Pattern.quote(fieldName) + "\"\\s*:\\s*\"((?:\\\\.|[^\"])*)\"");
-        Matcher matcher = pattern.matcher(json);
-        if (!matcher.find()) {
+        int nameIndex = json.indexOf("\"" + fieldName + "\"");
+        if (nameIndex < 0) {
             return "";
         }
-        return unescape(matcher.group(1));
+        int colonIndex = json.indexOf(':', nameIndex);
+        if (colonIndex < 0) {
+            return "";
+        }
+        int startIndex = colonIndex + 1;
+        while (startIndex < json.length() && Character.isWhitespace(json.charAt(startIndex))) {
+            startIndex++;
+        }
+        if (startIndex >= json.length() || json.charAt(startIndex) != '"') {
+            return "";
+        }
+        StringBuilder value = new StringBuilder();
+        boolean escaping = false;
+        for (int index = startIndex + 1; index < json.length(); index++) {
+            char ch = json.charAt(index);
+            if (escaping) {
+                value.append('\\').append(ch);
+                escaping = false;
+                continue;
+            }
+            if (ch == '\\') {
+                escaping = true;
+                continue;
+            }
+            if (ch == '"') {
+                return unescape(value.toString());
+            }
+            value.append(ch);
+        }
+        return "";
     }
 
     public static String escape(String value) {

@@ -909,8 +909,11 @@ public final class ReplicationCandidateEnvelope {
             tacticScoreComponents.getOrDefault("equivalent_driver_pre_sandbox_evidence", Map.of())
         );
         evidence.put(
-            "equivalent_driver_pre_sandbox_rank_score",
-            tacticScoreComponents.getOrDefault("equivalent_driver_pre_sandbox_rank_score", null)
+            "equivalent_driver_pre_sandbox_planner_score_diagnostic",
+            tacticScoreComponents.getOrDefault(
+                "equivalent_driver_pre_sandbox_planner_score_diagnostic",
+                null
+            )
         );
         evidence.put(
             "equivalent_driver_pre_sandbox_confidence",
@@ -1263,13 +1266,8 @@ public final class ReplicationCandidateEnvelope {
         PrunedCandidateRecorder prunedCandidateRecorder
     ) {
         TimingAllocationSummary timingAllocation = allocateGlobalTimingEstimates(envelopes);
-        EquivalentDriverCurrentWiringBaselineResult currentWiringBaselineResult =
-            applyEquivalentDriverCurrentWiringTimingBaseline(envelopes, prunedCandidateRecorder);
         markInsufficientRankCandidates(envelopes);
         List<ReplicationCandidateEnvelope> ranked = ranked(envelopes);
-        EquivalentDriverSandboxPruneResult pruneResult =
-            applyEquivalentDriverSandboxPrune(envelopes, ranked, prunedCandidateRecorder);
-        ranked = pruneResult.rankedAfterPrune;
         Map<String, Object> crossTacticCounters = crossTacticSummaryCounters(
             envelopes,
             ranked,
@@ -1277,19 +1275,19 @@ public final class ReplicationCandidateEnvelope {
         );
         crossTacticCounters.put(
             "equivalent_driver_sandbox_pruned_all_equivalent_driver_candidates",
-            pruneResult.prunedAllEquivalentDrivers
+            false
         );
         crossTacticCounters.put(
             "equivalent_driver_sandbox_pruned_equivalent_driver_count",
-            pruneResult.prunedEquivalentDriverCount
+            0
         );
         crossTacticCounters.put(
             "equivalent_driver_current_wiring_timing_baseline_pruned_count",
-            currentWiringBaselineResult.prunedCount
+            0
         );
         crossTacticCounters.put(
             "equivalent_driver_current_wiring_timing_baseline_confidence_incomplete_count",
-            currentWiringBaselineResult.incompleteConfidenceCount
+            0
         );
         int rank = 0;
         for (ReplicationCandidateEnvelope envelope : ranked) {
@@ -1771,9 +1769,9 @@ public final class ReplicationCandidateEnvelope {
             stringComponent(leader.tacticScoreComponents, "equivalent_driver_pre_sandbox_confidence")
         );
         evidence.put(
-            "equivalent_driver_pre_sandbox_rank_score",
+            "equivalent_driver_pre_sandbox_planner_score_diagnostic",
             leader.tacticScoreComponents.getOrDefault(
-                "equivalent_driver_pre_sandbox_rank_score",
+                "equivalent_driver_pre_sandbox_planner_score_diagnostic",
                 null
             )
         );

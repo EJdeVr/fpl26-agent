@@ -16,6 +16,7 @@ public final class StructuralImpact {
     private final int destinationSpanAfter;
     private final int destinationSpanGrowth;
     private final int destinationCriticalTouchCount;
+    private final int movedOutsideDestinationFootprintCount;
     private final int placementQualityClass;
     private final int boundaryRepairClass;
 
@@ -32,6 +33,8 @@ public final class StructuralImpact {
         this.destinationSpanAfter = nonNegative(builder.destinationSpanAfter);
         this.destinationSpanGrowth = nonNegative(builder.destinationSpanGrowth);
         this.destinationCriticalTouchCount = nonNegative(builder.destinationCriticalTouchCount);
+        this.movedOutsideDestinationFootprintCount =
+            nonNegative(builder.movedOutsideDestinationFootprintCount);
         this.placementQualityClass = nonNegative(builder.placementQualityClass);
         this.boundaryRepairClass = nonNegative(builder.boundaryRepairClass);
     }
@@ -91,6 +94,10 @@ public final class StructuralImpact {
         return destinationCriticalTouchCount;
     }
 
+    public int movedOutsideDestinationFootprintCount() {
+        return movedOutsideDestinationFootprintCount;
+    }
+
     public int placementQualityClass() {
         return placementQualityClass;
     }
@@ -113,6 +120,10 @@ public final class StructuralImpact {
         values.put("destination_span_after", destinationSpanAfter);
         values.put("destination_span_growth", destinationSpanGrowth);
         values.put("destination_critical_touch_count", destinationCriticalTouchCount);
+        values.put(
+            "moved_outside_destination_footprint_count",
+            movedOutsideDestinationFootprintCount
+        );
         values.put("placement_quality_class", placementQualityClass);
         values.put("boundary_repair_class", boundaryRepairClass);
         return values;
@@ -135,6 +146,7 @@ public final class StructuralImpact {
         private int destinationSpanAfter;
         private int destinationSpanGrowth;
         private int destinationCriticalTouchCount;
+        private int movedOutsideDestinationFootprintCount;
         private int placementQualityClass;
         private int boundaryRepairClass;
 
@@ -188,6 +200,14 @@ public final class StructuralImpact {
 
         public Builder destinationCriticalTouchCount(int destinationCriticalTouchCount) {
             this.destinationCriticalTouchCount = destinationCriticalTouchCount;
+            return this;
+        }
+
+        public Builder movedOutsideDestinationFootprintCount(
+            int movedOutsideDestinationFootprintCount
+        ) {
+            this.movedOutsideDestinationFootprintCount =
+                movedOutsideDestinationFootprintCount;
             return this;
         }
 

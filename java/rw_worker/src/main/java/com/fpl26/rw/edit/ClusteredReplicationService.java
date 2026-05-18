@@ -146,6 +146,8 @@ public final class ClusteredReplicationService {
         "equivalent_driver_current_wiring_timing_baseline_wins";
     private static final String EQUIVALENT_DRIVER_CURRENT_WIRING_TIMING_CONFIDENCE_INCOMPLETE =
         "equivalent_driver_current_wiring_timing_baseline_confidence_incomplete";
+    private static final String EQUIVALENT_DRIVER_CURRENT_WIRING_STRUCTURAL_BASELINE_WINS =
+        "equivalent_driver_current_wiring_structural_baseline_wins";
     private static final String ECOTOOLS_TOPOLOGY_PRECONDITION_FAILED =
         "ecotools_topology_precondition_failed";
     private static final int EQUIVALENT_DRIVER_PRE_SANDBOX_RANK_TRACE_LIMIT = 16;
@@ -2607,6 +2609,9 @@ public final class ClusteredReplicationService {
     }
 
     private static String equivalentDriverSandboxPruneMessage(String reason) {
+        if (EQUIVALENT_DRIVER_CURRENT_WIRING_STRUCTURAL_BASELINE_WINS.equals(reason)) {
+            return "equivalent-driver mutation did not beat the current-wiring no-op baseline under structural two-net ranking";
+        }
         if (EQUIVALENT_DRIVER_CURRENT_WIRING_TIMING_BASELINE_WINS.equals(reason)) {
             return "equivalent-driver mutation did not beat the current-wiring no-op baseline under conservative TimingModel ordering";
         }
@@ -2849,6 +2854,9 @@ public final class ClusteredReplicationService {
             criticalPathTouchIndex
         ));
         planCandidates.sort(EquivalentDriverPlanCandidate::compareRanked);
+        for (int index = 0; index < planCandidates.size(); index++) {
+            planCandidates.get(index).putStructuralRankEvidence(index + 1, planCandidates.size());
+        }
         annotateEquivalentDriverPreSandboxRanks(planCandidates);
         EquivalentDriverPlanCandidate bestCandidate = planCandidates.get(0);
         if (bestCandidate.currentWiringBaseline) {
@@ -2859,8 +2867,8 @@ public final class ClusteredReplicationService {
                 "current_wiring_baseline_wins"
             );
             diagnostics.reject(
-                "equivalent_driver_current_wiring_baseline_wins",
-                "equivalent-driver current wiring baseline ranked above all mutation candidates; equivalent-driver contributes no candidate for this planning pass",
+                EQUIVALENT_DRIVER_CURRENT_WIRING_STRUCTURAL_BASELINE_WINS,
+                "equivalent-driver current wiring structural baseline ranked above all mutation candidates; equivalent-driver contributes no candidate for this planning pass",
                 evidence,
                 sourceNet,
                 sourceCell,
@@ -3193,6 +3201,18 @@ public final class ClusteredReplicationService {
             "affected_net_critical_path_touch_count",
             destinationVictimEvidence.getOrDefault("source_net_critical_path_touch_count", 0)
         );
+        evidence.put(
+            "affected_net_route_footprint_span",
+            destinationVictimEvidence.getOrDefault("source_route_footprint_span", 0.0)
+        );
+        evidence.put(
+            "affected_net_post_move_route_footprint_span",
+            destinationVictimEvidence.getOrDefault("source_post_move_route_footprint_span", 0.0)
+        );
+        evidence.put(
+            "affected_net_route_footprint_drop",
+            destinationVictimEvidence.getOrDefault("source_route_footprint_drop", 0.0)
+        );
         evidence.put("moved_sink_count", partition == null ? 0 : partition.replicaGroupPins.size());
         evidence.put("retained_sink_count", partition == null ? 0 : partition.originalSinkPins.size());
         evidence.put(
@@ -3226,7 +3246,8 @@ public final class ClusteredReplicationService {
         evidence.put("candidate_cap_status", capSafe ? "within_caps" : "rejected_or_incomplete_cap_proof");
         evidence.put("pre_sandbox_confidence_bucket", confidenceBucket);
         evidence.put("pre_sandbox_confidence_rank", confidenceRank);
-        evidence.put("pre_sandbox_rank_score", score == null ? 0.0 : score.plannerScore);
+        evidence.put("proof_completeness_used_for_rank", false);
+        evidence.put("pre_sandbox_planner_score_diagnostic", score == null ? 0.0 : score.plannerScore);
         evidence.put("current_wiring_candidate_present", true);
         evidence.put("current_wiring_candidate_rank_score", 0.0);
         evidence.put("current_wiring_candidate_is_mutation", false);
@@ -3271,10 +3292,11 @@ public final class ClusteredReplicationService {
         Map<String, Object> rankComponents = new LinkedHashMap<>();
         rankComponents.put(
             "ordering_policy",
-            "confidence_then_two_net_destination_victim_risk_then_planner_score_v2"
+            "structural_two_net_source_relief_vs_destination_burden_v1"
         );
         rankComponents.put("confidence_bucket", confidenceBucket);
         rankComponents.put("confidence_rank", confidenceRank);
+        rankComponents.put("proof_completeness_used_for_rank", false);
         rankComponents.put("structural_proof_complete", structuralProofComplete);
         rankComponents.put("affected_net_valid", affectedNetValid);
         rankComponents.put("selected_net_valid", selectedNetValid);
@@ -3309,10 +3331,10 @@ public final class ClusteredReplicationService {
         );
         rankComponents.put("current_wiring_candidate_present", true);
         rankComponents.put("current_wiring_candidate_rank_score", 0.0);
-        rankComponents.put("planner_score", score == null ? 0.0 : score.plannerScore);
+        rankComponents.put("planner_score_diagnostic_not_rank_truth", score == null ? 0.0 : score.plannerScore);
         rankComponents.put("no_extra_sandbox_runs", true);
         rankComponents.put("not_signoff_truth", true);
-        evidence.put("pre_sandbox_rank_score_components", rankComponents);
+        evidence.put("structural_rank_components", rankComponents);
         return evidence;
     }
 
@@ -3330,6 +3352,12 @@ public final class ClusteredReplicationService {
             partition == null ? List.of() : partition.replicaGroupPins,
             recovered == null ? Map.of() : recovered.sinkSiteEvidence
         );
+        SiteFootprint retainedFootprint = SiteFootprint.fromSinkPins(
+            partition == null ? List.of() : partition.originalSinkPins,
+            recovered == null ? Map.of() : recovered.sinkSiteEvidence
+        );
+        SiteFootprint postMoveSourceFootprint =
+            SiteFootprint.fromSourcePin(sourceNet).union(retainedFootprint);
         SiteFootprint postMoveDestinationFootprint =
             destinationFootprint.union(movedFootprint);
         int movedSinkCount = partition == null ? 0 : partition.replicaGroupPins.size();
@@ -3364,6 +3392,11 @@ public final class ClusteredReplicationService {
         evidence.put("destination_existing_pip_count", equivalentDriverPipCount(selectedNet));
         evidence.put("source_route_pip_count", equivalentDriverPipCount(sourceNet));
         evidence.put("source_route_footprint_span", sourceFootprint.span());
+        evidence.put("source_post_move_route_footprint_span", postMoveSourceFootprint.span());
+        evidence.put(
+            "source_route_footprint_drop",
+            roundedSignedMetric(Math.max(0.0, sourceFootprint.span() - postMoveSourceFootprint.span()))
+        );
         evidence.put("destination_route_footprint_span", destinationFootprint.span());
         evidence.put("moved_sink_footprint_span", movedFootprint.span());
         evidence.put("destination_post_move_route_footprint_span",
@@ -3546,8 +3579,31 @@ public final class ClusteredReplicationService {
             {"pre_sandbox_rank_trace_policy", "equivalent_driver_pre_sandbox_rank_trace_policy"},
             {"pre_sandbox_ranked_candidate_trace", "equivalent_driver_pre_sandbox_ranked_candidate_trace"},
             {"pre_sandbox_confidence_bucket", "equivalent_driver_pre_sandbox_confidence"},
-            {"pre_sandbox_rank_score", "equivalent_driver_pre_sandbox_rank_score"},
-            {"pre_sandbox_rank_score_components", "equivalent_driver_pre_sandbox_rank_score_components"}
+            {"proof_completeness_used_for_rank", "proof_completeness_used_for_rank"},
+            {"pre_sandbox_planner_score_diagnostic", "equivalent_driver_pre_sandbox_planner_score_diagnostic"},
+            {"structural_rank_components", "equivalent_driver_structural_rank_components"},
+            {"structural_rank_policy", "structural_rank_policy"},
+            {"structural_impact_class", "structural_impact_class"},
+            {"moved_critical_sink_count", "moved_critical_sink_count"},
+            {"source_fanout_drop", "source_fanout_drop"},
+            {"source_span_drop", "source_span_drop"},
+            {"destination_fanout_before", "destination_fanout_before"},
+            {"destination_fanout_after", "destination_fanout_after"},
+            {"destination_fanout_growth", "destination_fanout_growth"},
+            {"destination_span_before", "destination_span_before"},
+            {"destination_span_after", "destination_span_after"},
+            {"destination_span_growth", "destination_span_growth"},
+            {"destination_critical_touch_count", "destination_critical_touch_count"},
+            {"moved_outside_destination_footprint_count", "moved_outside_destination_footprint_count"},
+            {"edit_size", "edit_size"},
+            {"structural_rank", "structural_rank"},
+            {"tactic_local_structural_rank", "tactic_local_structural_rank"},
+            {"structural_ranked_candidate_count", "structural_ranked_candidate_count"},
+            {"structural_rank_summary", "structural_rank_summary"},
+            {"equivalent_driver_structural_rank_policy", "equivalent_driver_structural_rank_policy"},
+            {"equivalent_driver_rank_truth", "equivalent_driver_rank_truth"},
+            {"timing_model_used_for_rank", "timing_model_used_for_rank"},
+            {"sandbox_confidence_used_for_rank", "sandbox_confidence_used_for_rank"}
         };
         for (String[] mapping : fieldMappings) {
             copyEquivalentDriverPreSandboxEvidenceField(
@@ -3620,7 +3676,7 @@ public final class ClusteredReplicationService {
         components.put("rw_timing_pruned", false);
         components.put(
             "equivalent_driver_ranker_policy",
-            "bounded_scored_equivalent_driver_v1+two_net_repartition_destination_burden_v1+current_wiring_rank_trace_v1"
+            "structural_two_net_repartition_no_timing_model_v1"
         );
         if (preSandboxEvidence != null && !preSandboxEvidence.isEmpty()) {
             components.put("equivalent_driver_pre_sandbox_evidence", new LinkedHashMap<>(preSandboxEvidence));
@@ -3628,7 +3684,7 @@ public final class ClusteredReplicationService {
         }
         components.putIfAbsent(
             "equivalent_driver_sandbox_policy",
-            "fixed_one_top_ranked_equivalent_driver_candidate_v1"
+            "ed_only_sandbox_confidence_gate_removed_structural_rank_v1"
         );
         components.putIfAbsent("equivalent_driver_sandbox_candidate_rank", 0);
         components.putIfAbsent("equivalent_driver_pruned_after_sandbox", false);
@@ -3695,31 +3751,10 @@ public final class ClusteredReplicationService {
                     metadata
                 );
             },
-            actionParams.timingEstimateMaxCandidates,
-            timingRank -> addEquivalentDriverTimingEstimateEvidence(
-                actionParams,
-                components,
-                timingRank,
-                timingEstimateService,
-                sourceCell,
-                sourceNet,
-                design,
-                evidence,
-                recovered,
-                partition,
-                alternative,
-                store,
-                sourceIdentity,
-                equivalentDriverSandboxTimingUsed
-            ),
-            (timingRank, reason) -> addEquivalentDriverTimingEstimateSkipped(
-                actionParams,
-                components,
-                timingRank,
-                reason
-            ),
-            () -> {
-            }
+            0,
+            null,
+            null,
+            null
         );
     }
 
@@ -4906,7 +4941,9 @@ public final class ClusteredReplicationService {
         );
         entry.put(
             "candidate_beats_current_wiring_baseline",
-            candidate != null && !candidate.currentWiringBaseline && candidate.beatsCurrentWiringBaseline()
+            candidate != null
+                && !candidate.currentWiringBaseline
+                && candidate.structurallyBeatsCurrentWiringBaseline()
         );
         entry.put("source_net", evidence.getOrDefault("source_net", ""));
         entry.put("selected_net", evidence.getOrDefault("selected_net", ""));
@@ -4915,9 +4952,10 @@ public final class ClusteredReplicationService {
         entry.put("retained_sink_count", evidence.getOrDefault("retained_sink_count", 0));
         entry.put("expected_worst_moved_sink_delta", evidence.getOrDefault("expected_worst_moved_sink_delta", null));
         entry.put("expected_average_moved_sink_delta", evidence.getOrDefault("expected_average_moved_sink_delta", null));
-        entry.put("pre_sandbox_confidence_bucket", evidence.getOrDefault("pre_sandbox_confidence_bucket", ""));
-        entry.put("pre_sandbox_confidence_rank", evidence.getOrDefault("pre_sandbox_confidence_rank", 0));
-        entry.put("pre_sandbox_rank_score", evidence.getOrDefault("pre_sandbox_rank_score", 0.0));
+        entry.put("structural_impact_class", evidence.getOrDefault("structural_impact_class", ""));
+        entry.put("structural_rank", evidence.getOrDefault("structural_rank", 0));
+        entry.put("source_fanout_drop", evidence.getOrDefault("source_fanout_drop", 0));
+        entry.put("source_span_drop", evidence.getOrDefault("source_span_drop", 0));
         entry.put(
             "selected_net_existing_sink_count",
             evidence.getOrDefault("selected_net_existing_sink_count", 0)
@@ -4947,7 +4985,7 @@ public final class ClusteredReplicationService {
         private final SinkPartitionPlan partition;
         private final EquivalentDriverScore score;
         private final Map<String, Object> preSandboxEvidence;
-        private final int preSandboxConfidenceRank;
+        private final ClusteredCandidate structuralCandidate;
         private final boolean currentWiringBaseline;
 
         private EquivalentDriverPlanCandidate(
@@ -4972,12 +5010,8 @@ public final class ClusteredReplicationService {
             this.preSandboxEvidence = preSandboxEvidence == null
                 ? Map.of()
                 : new LinkedHashMap<>(preSandboxEvidence);
-            this.preSandboxConfidenceRank = intEvidence(
-                this.preSandboxEvidence,
-                "pre_sandbox_confidence_rank",
-                0
-            );
             this.currentWiringBaseline = currentWiringBaseline;
+            this.structuralCandidate = buildStructuralCandidate();
         }
 
         private static EquivalentDriverPlanCandidate currentWiringBaseline(
@@ -4998,11 +5032,8 @@ public final class ClusteredReplicationService {
             evidence.put("current_wiring_candidate_present", true);
             evidence.put("current_wiring_candidate_is_mutation", false);
             evidence.put("current_wiring_candidate_role", "equivalent_driver_abstain_baseline");
-            evidence.put("current_wiring_candidate_rank_score", 0.0);
             evidence.put("current_wiring_candidate_won", false);
-            evidence.put("current_wiring_candidate_decision", "ranked_against_mutation_candidates");
-            evidence.put("pre_sandbox_confidence_bucket", "complete");
-            evidence.put("pre_sandbox_confidence_rank", 3);
+            evidence.put("current_wiring_candidate_decision", "structural_baseline_ranked_against_mutations");
             evidence.put("selected_net", sourceNet == null ? "" : sourceNet.getName());
             evidence.put("selected_net_route_status", equivalentDriverRouteStatus(sourceNet));
             evidence.put("selected_net_sink_count", sinkCount);
@@ -5050,16 +5081,12 @@ public final class ClusteredReplicationService {
                 )
             );
             evidence.put(
-                "pre_sandbox_rank_score_components",
+                "structural_rank_components",
                 Map.of(
                     "ordering_policy",
-                    "current_wiring_baseline_vs_two_net_repartition_v1",
+                    "current_wiring_structural_baseline_vs_two_net_repartition_v1",
                     "current_wiring_candidate_present",
                     true,
-                    "current_wiring_candidate_rank_score",
-                    0.0,
-                    "timing_estimate_max_candidates",
-                    actionParams == null ? 0 : actionParams.timingEstimateMaxCandidates,
                     "not_signoff_truth",
                     true
                 )
@@ -5079,94 +5106,17 @@ public final class ClusteredReplicationService {
         ) {
             if (left.currentWiringBaseline != right.currentWiringBaseline) {
                 EquivalentDriverPlanCandidate real = left.currentWiringBaseline ? right : left;
-                boolean realBeatsBaseline = real.beatsCurrentWiringBaseline();
+                boolean realBeatsBaseline = real.structurallyBeatsCurrentWiringBaseline();
                 if (!realBeatsBaseline) {
                     return left.currentWiringBaseline ? -1 : 1;
                 }
                 return left.currentWiringBaseline ? 1 : -1;
             }
-            int confidenceCompare = Integer.compare(
-                right.preSandboxConfidenceRank,
-                left.preSandboxConfidenceRank
-            );
-            if (confidenceCompare != 0) {
-                return confidenceCompare;
-            }
-            boolean leftCritical = left.score != null && left.score.criticalSinkMoved;
-            boolean rightCritical = right.score != null && right.score.criticalSinkMoved;
-            if (leftCritical != rightCritical) {
-                return leftCritical ? -1 : 1;
-            }
-            int expectedWorstCompare = compareNullableDescending(
-                numberOrNull(left.preSandboxEvidence.get("expected_worst_moved_sink_delta")),
-                numberOrNull(right.preSandboxEvidence.get("expected_worst_moved_sink_delta"))
-            );
-            if (expectedWorstCompare != 0) {
-                return expectedWorstCompare;
-            }
-            int movedCompare = Integer.compare(
-                right.score == null ? 0 : right.score.movedSinkCount,
-                left.score == null ? 0 : left.score.movedSinkCount
-            );
-            if (movedCompare != 0) {
-                return movedCompare;
-            }
-            int criticalTouchCompare = Integer.compare(
-                intEvidence(left.preSandboxEvidence, "selected_net_critical_path_touch_count", Integer.MAX_VALUE),
-                intEvidence(right.preSandboxEvidence, "selected_net_critical_path_touch_count", Integer.MAX_VALUE)
-            );
-            if (criticalTouchCompare != 0) {
-                return criticalTouchCompare;
-            }
-            int outsideFootprintCompare = Integer.compare(
-                intEvidence(
-                    left.preSandboxEvidence,
-                    "moved_sink_outside_selected_net_footprint_count",
-                    Integer.MAX_VALUE
-                ),
-                intEvidence(
-                    right.preSandboxEvidence,
-                    "moved_sink_outside_selected_net_footprint_count",
-                    Integer.MAX_VALUE
-                )
-            );
-            if (outsideFootprintCompare != 0) {
-                return outsideFootprintCompare;
-            }
-            int footprintGrowthCompare = compareNullableAscending(
-                numberOrNull(left.preSandboxEvidence.get("selected_net_route_footprint_growth")),
-                numberOrNull(right.preSandboxEvidence.get("selected_net_route_footprint_growth"))
-            );
-            if (footprintGrowthCompare != 0) {
-                return footprintGrowthCompare;
-            }
-            int postMoveFanoutCompare = Integer.compare(
-                intEvidence(left.preSandboxEvidence, "selected_net_post_move_sink_count", Integer.MAX_VALUE),
-                intEvidence(right.preSandboxEvidence, "selected_net_post_move_sink_count", Integer.MAX_VALUE)
-            );
-            if (postMoveFanoutCompare != 0) {
-                return postMoveFanoutCompare;
-            }
-            int existingFanoutCompare = Integer.compare(
-                intEvidence(left.preSandboxEvidence, "selected_net_existing_sink_count", Integer.MAX_VALUE),
-                intEvidence(right.preSandboxEvidence, "selected_net_existing_sink_count", Integer.MAX_VALUE)
-            );
-            if (existingFanoutCompare != 0) {
-                return existingFanoutCompare;
-            }
-            int pipCompare = Integer.compare(
-                intEvidence(left.preSandboxEvidence, "selected_net_pip_count", Integer.MAX_VALUE),
-                intEvidence(right.preSandboxEvidence, "selected_net_pip_count", Integer.MAX_VALUE)
-            );
-            if (pipCompare != 0) {
-                return pipCompare;
-            }
-            int scoreCompare = Double.compare(
-                right.score == null ? 0.0 : right.score.plannerScore,
-                left.score == null ? 0.0 : left.score.plannerScore
-            );
-            if (scoreCompare != 0) {
-                return scoreCompare;
+            int structuralCompare = StructuralRanker.comparatorFor(
+                ReplicationTactic.EQUIVALENT_DRIVER_REWIRE
+            ).compare(left.structuralCandidate, right.structuralCandidate);
+            if (structuralCompare != 0) {
+                return structuralCompare;
             }
             int alternativeCellCompare = safeEquivalentString(
                 left.alternative == null || left.alternative.alternativeCell == null
@@ -5198,14 +5148,148 @@ public final class ClusteredReplicationService {
                 ));
         }
 
-        private boolean beatsCurrentWiringBaseline() {
+        private boolean structurallyBeatsCurrentWiringBaseline() {
             if (currentWiringBaseline || score == null) {
                 return false;
             }
-            if (preSandboxConfidenceRank <= 0 || score.movedSinkCount <= 0) {
+            if (score.movedSinkCount <= 0) {
                 return false;
             }
-            return score.plannerScore > 0.0;
+            return structuralCandidate.impact().sourceFanoutDrop() > 0
+                || structuralCandidate.impact().sourceSpanDrop() > 0
+                || structuralCandidate.impact().movedCriticalSinkCount() > 0;
+        }
+
+        private void putStructuralRankEvidence(int rank, int candidateCount) {
+            StructuralRanker.putStructuralRankEvidence(
+                preSandboxEvidence,
+                structuralCandidate,
+                rank,
+                candidateCount
+            );
+            preSandboxEvidence.put(
+                "equivalent_driver_structural_rank_policy",
+                StructuralRanker.POLICY + "+two_net_repartition_no_timing_model_v1"
+            );
+            preSandboxEvidence.put(
+                "equivalent_driver_rank_truth",
+                "structural_two_net_repartition"
+            );
+            preSandboxEvidence.put("timing_model_used_for_rank", false);
+            preSandboxEvidence.put("sandbox_confidence_used_for_rank", false);
+        }
+
+        private ClusteredCandidate buildStructuralCandidate() {
+            StructuralImpact impact = StructuralImpact.builder(structuralImpactClass())
+                .criticalPathRank(1)
+                .movedCriticalSinkCount(intEvidence(
+                    preSandboxEvidence,
+                    "moved_sink_critical_path_touch_count",
+                    0
+                ))
+                .sourceFanoutDrop(currentWiringBaseline ? 0 : score == null ? 0 : score.movedSinkCount)
+                .sourceSpanDrop(StructuralRanker.sourceSpanDropClass(numberEvidence(
+                    preSandboxEvidence,
+                    "affected_net_route_footprint_drop",
+                    numberEvidenceFromVictim("source_route_footprint_drop")
+                )))
+                .destinationFanout(
+                    intEvidence(preSandboxEvidence, "selected_net_existing_sink_count", 0),
+                    intEvidence(preSandboxEvidence, "selected_net_post_move_sink_count", 0)
+                )
+                .destinationSpan(
+                    StructuralRanker.sourceSpanDropClass(numberEvidence(
+                        preSandboxEvidence,
+                        "selected_net_route_footprint_span",
+                        0.0
+                    )),
+                    StructuralRanker.sourceSpanDropClass(numberEvidence(
+                        preSandboxEvidence,
+                        "selected_net_post_move_route_footprint_span",
+                        0.0
+                    ))
+                )
+                .destinationSpanGrowth(StructuralRanker.sourceSpanDropClass(numberEvidence(
+                    preSandboxEvidence,
+                    "selected_net_route_footprint_growth",
+                    0.0
+                )))
+                .destinationCriticalTouchCount(intEvidence(
+                    preSandboxEvidence,
+                    "selected_net_critical_path_touch_count",
+                    0
+                ))
+                .movedOutsideDestinationFootprintCount(intEvidence(
+                    preSandboxEvidence,
+                    "moved_sink_outside_selected_net_footprint_count",
+                    0
+                ))
+                .build();
+            return new ClusteredCandidate(
+                currentWiringBaseline
+                    ? "equivalent_driver_current_wiring_noop"
+                    : "equivalent_driver|"
+                        + safeEquivalentObject(preSandboxEvidence.get("source_net"))
+                        + "|"
+                        + safeEquivalentObject(preSandboxEvidence.get("selected_net"))
+                        + "|"
+                        + safeEquivalentString(partition == null ? "" : partition.partitionKey()),
+                ReplicationTactic.EQUIVALENT_DRIVER_REWIRE,
+                FunctionalProof.safe(),
+                impact,
+                EditSize.of(
+                    0,
+                    currentWiringBaseline ? 0 : 2,
+                    currentWiringBaseline ? 0 : score == null ? 0 : score.movedSinkCount,
+                    currentWiringBaseline ? 0 : score == null ? 0 : score.movedSinkCount
+                ),
+                CandidatePlanFactory.EMPTY,
+                safeEquivalentObject(preSandboxEvidence.get("source_net"))
+                    + "|"
+                    + safeEquivalentObject(preSandboxEvidence.get("selected_net"))
+                    + "|"
+                    + safeEquivalentString(partition == null ? "" : partition.partitionKey()),
+                preSandboxEvidence
+            );
+        }
+
+        private StructuralImpactClass structuralImpactClass() {
+            if (
+                score != null
+                    && (
+                        score.criticalSinkMoved
+                            || intEvidence(preSandboxEvidence, "moved_sink_critical_path_touch_count", 0) > 0
+                    )
+            ) {
+                return StructuralImpactClass.DIRECT_CRITICAL_SINK_MOVE;
+            }
+            if (
+                intEvidence(preSandboxEvidence, "affected_net_critical_path_touch_count", 0) > 0
+                    || intEvidence(preSandboxEvidence, "retained_sink_critical_path_touch_count", 0) > 0
+            ) {
+                return StructuralImpactClass.CRITICAL_BRANCH_LOAD_RELIEF;
+            }
+            return StructuralImpactClass.SOURCE_RELIEF_ONLY;
+        }
+
+        private double numberEvidenceFromVictim(String key) {
+            Object rawVictim = preSandboxEvidence.get("destination_victim_evidence");
+            if (rawVictim instanceof Map<?, ?> victim) {
+                Object value = victim.get(key);
+                if (value instanceof Number number) {
+                    return number.doubleValue();
+                }
+            }
+            return 0.0;
+        }
+
+        private static double numberEvidence(
+            Map<String, Object> evidence,
+            String key,
+            double fallback
+        ) {
+            Object value = evidence == null ? null : evidence.get(key);
+            return value instanceof Number number ? number.doubleValue() : fallback;
         }
 
         private static int compareNullableDescending(Double left, Double right) {
@@ -5245,6 +5329,10 @@ public final class ClusteredReplicationService {
 
         private static String safeEquivalentString(String value) {
             return value == null ? "" : value;
+        }
+
+        private static String safeEquivalentObject(Object value) {
+            return value == null ? "" : String.valueOf(value);
         }
     }
 
@@ -7539,6 +7627,13 @@ public final class ClusteredReplicationService {
             return footprint;
         }
 
+        private static SiteFootprint fromSourcePin(Net net) {
+            if (net == null) {
+                return empty();
+            }
+            return empty().include(PlacementSearch.SitePoint.fromSitePin(net.getSource()));
+        }
+
         private static SiteFootprint fromSinkPins(
             Collection<String> pins,
             Map<String, SinkSiteEvidence> sinkSiteEvidence
@@ -9475,6 +9570,12 @@ public final class ClusteredReplicationService {
                 return "pre_apply_unknown_control_risk";
             }
             if (rejectedCounts.getOrDefault(
+                EQUIVALENT_DRIVER_CURRENT_WIRING_STRUCTURAL_BASELINE_WINS,
+                0
+            ) > 0) {
+                return EQUIVALENT_DRIVER_CURRENT_WIRING_STRUCTURAL_BASELINE_WINS;
+            }
+            if (rejectedCounts.getOrDefault(
                 EQUIVALENT_DRIVER_SANDBOX_REGRESSION,
                 0
             ) > 0) {
@@ -9562,6 +9663,7 @@ public final class ClusteredReplicationService {
                 "rw_timing_estimate_boundary_cost_exceeds_output_savings",
                 "rw_timing_estimate_no_marginal_replica_benefit",
                 "cross_tactic_insufficient_rank_score",
+                EQUIVALENT_DRIVER_CURRENT_WIRING_STRUCTURAL_BASELINE_WINS,
                 EQUIVALENT_DRIVER_SANDBOX_REGRESSION,
                 EQUIVALENT_DRIVER_SANDBOX_CONFIDENCE_INCOMPLETE,
                 EQUIVALENT_DRIVER_CURRENT_WIRING_TIMING_BASELINE_WINS,

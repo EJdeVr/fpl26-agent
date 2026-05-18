@@ -713,6 +713,9 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("rankGlobally", ranker_source)
         self.assertIn("compareEquivalentDriver", ranker_source)
         self.assertIn("compareCloneReplication", ranker_source)
+        self.assertIn("MAX_LOGGED_TIE_BREAKER_CHARS", ranker_source)
+        self.assertIn("loggedTieBreaker(candidate.candidateId())", ranker_source)
+        self.assertIn("loggedTieBreaker(candidate.deterministicKey())", ranker_source)
         self.assertIn("DIRECT_CRITICAL_SINK_MOVE", impact_class_source)
         self.assertIn("CRITICAL_BRANCH_LOAD_RELIEF", impact_class_source)
         self.assertIn("SOURCE_RELIEF_ONLY", impact_class_source)
@@ -736,6 +739,18 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("ReplicationCandidateEnvelope.selectPlanJson", cluster_source)
         self.assertNotIn("StructuralRanker.rankGlobally", cluster_source)
         self.assertNotIn("FinalConsiderationSetBuilder", cluster_source)
+
+    def test_worker_json_string_field_parser_avoids_regex_plan_payload_scan(self) -> None:
+        json_support_source = java_source("JsonSupport.java")
+        optional_string_body = function_body(
+            json_support_source,
+            "public static String optionalStringField",
+        )
+
+        self.assertIn("json.indexOf", optional_string_body)
+        self.assertIn("StringBuilder value", optional_string_body)
+        self.assertNotIn("Pattern.compile", optional_string_body)
+        self.assertNotIn("Matcher matcher", optional_string_body)
 
     def test_ff_structural_local_rank_replaces_timing_ranker(self) -> None:
         ff_scoring_source = java_source("edit", "ff", "FfReplicationScoring.java")
@@ -1194,16 +1209,17 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("placementTieBreaker(candidate.placementTargets)", ff_source)
         self.assertIn("placementTieBreaker(candidate.placementTargets)", lut_source)
         self.assertIn("placementTieBreaker(candidate.placementTargets)", short_source)
-        self.assertIn("applyEquivalentDriverSandboxPrune", envelope_source)
-        self.assertIn("equivalent_driver_post_rewire_sandbox_regression", envelope_source)
-        self.assertIn("equivalent_driver_sandbox_candidate_checked", envelope_source)
+        selector_source = function_body(
+            envelope_source,
+            "public static String selectPlanJson",
+        )
+        self.assertNotIn("applyEquivalentDriverSandboxPrune(", selector_source)
+        self.assertNotIn(
+            "applyEquivalentDriverCurrentWiringTimingBaseline(",
+            selector_source,
+        )
         self.assertIn("equivalent_driver_sandbox_pruned_all_equivalent_driver_candidates", envelope_source)
         self.assertIn("equivalent_driver_sandbox_pruned_equivalent_driver_count", envelope_source)
-        self.assertIn("equivalent_driver_sandbox_pruned_index", envelope_source)
-        self.assertIn("equivalent_driver_sandbox_leader_evidence", envelope_source)
-        self.assertIn("equivalentDriverSandboxLeaderEvidence", envelope_source)
-        self.assertIn("cross_tactic_rank_before_sandbox", envelope_source)
-        self.assertIn("cross_tactic_rank_after_sandbox", envelope_source)
         self.assertIn("markInsufficientRankCandidates", envelope_source)
         self.assertIn("cross_tactic_insufficient_rank_score", envelope_source)
         self.assertIn("cross_tactic_rank_score_below_selection_floor", envelope_source)
@@ -1222,10 +1238,7 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertNotIn("markInsufficientRankScorePruned", envelope_source)
         self.assertIn("markInsufficientRankScoreEvidence", envelope_source)
         self.assertIn("rankerPolicy(tacticScoreComponents).modelEligiblePenalty", envelope_source)
-        self.assertLess(
-            envelope_source.index("markInsufficientRankCandidates(envelopes"),
-            envelope_source.index("applyEquivalentDriverSandboxPrune"),
-        )
+        self.assertIn("markInsufficientRankCandidates(envelopes", envelope_source)
         self.assertNotIn(
             "prunedCandidateRecorder.record(envelope, CROSS_TACTIC_INSUFFICIENT_RANK_SCORE)",
             envelope_source,
@@ -1246,14 +1259,15 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("equivalentDriverEnvelope", cluster_source)
         self.assertIn("buildEquivalentDriverIndex", cluster_source)
         self.assertIn("collectEquivalentDriverCandidateEnvelopes", cluster_source)
-        self.assertIn("bounded_scored_equivalent_driver_v1", cluster_source)
-        self.assertIn("two_net_repartition_destination_burden_v1", cluster_source)
+        self.assertIn("structural_two_net_repartition_no_timing_model_v1", cluster_source)
+        self.assertIn("two_net_repartition_no_timing_model_v1", cluster_source)
         self.assertIn("equivalent_driver_moved_group_exceeds_max_candidate_sinks", cluster_source)
         self.assertIn("equivalent_driver_sink_proof_exceeds_runtime_cap", cluster_source)
         self.assertIn("equivalentDriverPreSandboxEvidence", cluster_source)
         self.assertIn("equivalent_driver_pre_sandbox_evidence", cluster_source)
         self.assertIn("equivalent_driver_pre_sandbox_evidence", envelope_source)
-        self.assertIn("equivalent_driver_pre_sandbox_rank_score", envelope_source)
+        self.assertIn("equivalent_driver_pre_sandbox_planner_score_diagnostic", cluster_source)
+        self.assertNotIn('"equivalent_driver_pre_sandbox_rank_score"', cluster_source)
         self.assertIn("equivalent_driver_pre_sandbox_confidence", envelope_source)
         self.assertIn("equivalent_driver_selected_net_route_status", envelope_source)
         self.assertIn("equivalent_driver_selected_net", envelope_source)
@@ -1265,39 +1279,37 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("equivalent_driver_expected_average_moved_sink_delta", envelope_source)
         self.assertIn("equivalent_driver_proof_source", envelope_source)
         self.assertIn("equivalent_driver_partition_cap_reason", envelope_source)
-        self.assertIn("fixed_one_top_ranked_equivalent_driver_candidate_v1", cluster_source)
-        self.assertIn("fixed_one_top_ranked_equivalent_driver_candidate_v1", envelope_source)
+        self.assertIn("ed_only_sandbox_confidence_gate_removed_structural_rank_v1", cluster_source)
         self.assertIn(
-            "confidence_then_two_net_destination_victim_risk_then_planner_score_v2",
+            "structural_two_net_source_relief_vs_destination_burden_v1",
             cluster_source,
         )
         equivalent_compare_source = function_body(
             cluster_source,
             "private static int compareRanked",
         )
-        self.assertLess(
-            equivalent_compare_source.index("preSandboxConfidenceRank"),
-            equivalent_compare_source.index("plannerScore"),
-        )
-        self.assertIn("expected_worst_moved_sink_delta", equivalent_compare_source)
-        self.assertLess(
-            equivalent_compare_source.index("selected_net_post_move_sink_count"),
-            equivalent_compare_source.index("plannerScore"),
-        )
+        self.assertNotIn("preSandboxConfidenceRank", equivalent_compare_source)
+        self.assertNotIn("expected_worst_moved_sink_delta", equivalent_compare_source)
+        self.assertNotIn("plannerScore", equivalent_compare_source)
+        self.assertIn("StructuralRanker.comparatorFor", equivalent_compare_source)
+        self.assertIn("ReplicationTactic.EQUIVALENT_DRIVER_REWIRE", equivalent_compare_source)
         self.assertIn("currentWiringBaseline", equivalent_compare_source)
-        self.assertIn("beatsCurrentWiringBaseline", equivalent_compare_source)
-        self.assertIn("equivalent_driver_current_wiring_baseline_wins", cluster_source)
+        self.assertIn("structurallyBeatsCurrentWiringBaseline", equivalent_compare_source)
+        self.assertIn("equivalent_driver_current_wiring_structural_baseline_wins", cluster_source)
         self.assertIn("equivalent_driver_current_wiring_candidate_present", cluster_source)
         self.assertIn("annotateEquivalentDriverPreSandboxRanks", cluster_source)
         self.assertIn("equivalentDriverPreSandboxRankedTrace", cluster_source)
         self.assertIn("current_wiring_candidate_pre_sandbox_rank", cluster_source)
         self.assertIn("equivalent_driver_current_wiring_candidate_pre_sandbox_rank", envelope_source)
         self.assertIn("equivalent_driver_pre_sandbox_ranked_candidate_trace", envelope_source)
-        self.assertIn("applyEquivalentDriverCurrentWiringTimingBaseline", envelope_source)
-        self.assertIn("equivalent_driver_current_wiring_timing_baseline_wins", envelope_source)
-        self.assertIn("equivalent_driver_current_wiring_timing_baseline_wins", cluster_source)
-        self.assertIn("equivalent_driver_current_wiring_timing_baseline_policy", envelope_source)
-        self.assertIn("no_op_abstain_compared_after_conservative_ed_timing_v1", envelope_source)
+        self.assertNotIn(
+            "applyEquivalentDriverCurrentWiringTimingBaseline(",
+            selector_source,
+        )
+        self.assertNotIn(
+            "no_op_abstain_compared_after_conservative_ed_timing_v1",
+            cluster_source,
+        )
         self.assertIn("equivalent_driver_selected_net_post_move_sink_count", envelope_source)
         self.assertIn("equivalent_driver_selected_net_critical_path_touch_count", envelope_source)
         self.assertIn("equivalent_driver_selected_net_route_footprint_growth", envelope_source)
@@ -1306,9 +1318,9 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("equivalent_driver_destination_burden_ordering_evidence", envelope_source)
         self.assertIn("equivalent_driver_destination_victim_regression_status", envelope_source)
         self.assertIn("measured_current_dcp_destination_victim_risk_v1", cluster_source)
-        self.assertIn("selected_net_critical_path_touch_count", equivalent_compare_source)
-        self.assertIn("moved_sink_outside_selected_net_footprint_count", equivalent_compare_source)
-        self.assertIn("selected_net_route_footprint_growth", equivalent_compare_source)
+        self.assertIn("selected_net_critical_path_touch_count", cluster_source)
+        self.assertIn("moved_sink_outside_selected_net_footprint_count", cluster_source)
+        self.assertIn("selected_net_route_footprint_growth", cluster_source)
         self.assertIn("ShortConeReplicationPlanner.candidateEnvelopes", planner_source)
         self.assertIn("LutCellReplicationPlanner.candidateEnvelopes", planner_source)
         self.assertIn("ReplicationCandidateEnvelope.selectPlanJson", planner_source)
@@ -1441,12 +1453,9 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("sourceInit.equals(alternativeInit)", edit_source)
         self.assertIn("!inputNetByPin.equals(alternativeInputNetByPin)", edit_source)
 
-    def test_equivalent_driver_uses_pre_apply_timing_model_ranking(self) -> None:
+    def test_equivalent_driver_uses_structural_two_net_ranking_without_timing_model(self) -> None:
         cluster_source = java_source("edit", "ClusteredReplicationService.java")
         envelope_source = java_source("edit", "ReplicationCandidateEnvelope.java")
-        model_source = java_source("edit", "TimingEstimateModels.java")
-        service_source = java_source("edit", "TimingEstimateService.java")
-        pruning_source = java_source("edit", "TimingEstimatePruning.java")
         promotion_gate_source = (
             REPO_ROOT
             / "src"
@@ -1455,154 +1464,66 @@ class WorkerFeatureSourceTests(unittest.TestCase):
             / "promotion_gate.py"
         ).read_text(encoding="utf-8")
 
-        self.assertIn("CandidateDriverEndpoint", model_source)
-        self.assertIn("candidateDriversByGroupId", model_source)
-        self.assertIn("candidateOnlySinkPinsByGroupId", model_source)
-        self.assertIn('"equivalent_driver_status"', model_source)
-        self.assertIn("rw_timing_equivalent_driver_status", cluster_source)
-        self.assertIn("pre_apply_existing_alternative_driver_v1", cluster_source)
-        self.assertIn("new CandidateDriverEndpoint", cluster_source)
-        self.assertIn("new DriverSplitTimingRequest", cluster_source)
-        self.assertIn("timingEstimateService.estimateDriverSplit(design, request)", cluster_source)
-        self.assertIn("TimingEstimatePruning.addDecision(actionParams, components)", cluster_source)
-        self.assertIn("equivalentTimingThresholds", cluster_source)
-        self.assertIn("equivalentDriverEmissionBudget", cluster_source)
-        self.assertIn("actionParams.timingEstimateMaxCandidates", cluster_source)
-        self.assertIn("remainingEquivalentDriverCandidateBudget = Math.min", cluster_source)
-        self.assertIn("alternativeExistingSinkPins", cluster_source)
-        self.assertIn("RouteRepair.sitePinIdentity(sink)", cluster_source)
-        self.assertNotIn("sink.getName();\n            if (!name.isEmpty() && seen.add(name))", cluster_source)
-        self.assertIn("maxCandidateOnlyDelay", cluster_source)
-        self.assertIn("rw_timing_equivalent_driver_output_after_including_existing_alt_sinks_ps", cluster_source)
-        self.assertIn("rw_timing_equivalent_driver_existing_alt_delay_used_for_ordering", cluster_source)
-        self.assertIn("rw_timing_equivalent_driver_optimistic_benefit_ps", cluster_source)
-        self.assertIn("rw_timing_equivalent_driver_conservative_effective_benefit_ps", cluster_source)
-        self.assertIn("min_output_critical_marginal_two_net_v1", cluster_source)
-        self.assertIn("maximin_output_critical_marginal_two_net_v1", cluster_source)
-        self.assertIn("absolute_delay_only_no_before_after_regression_pair", cluster_source)
-        timing_metrics_source = function_body(
+        collect_source = function_body(
             cluster_source,
-            "private static void addEquivalentDriverTimingEstimateMetrics",
+            "private static int collectEquivalentDriverCandidateEnvelopes",
         )
-        self.assertIn("Double outputAfterPs = movedOutputAfterPs", timing_metrics_source)
-        self.assertIn(
-            '"rw_timing_equivalent_driver_existing_alt_delay_used_for_ordering"',
-            timing_metrics_source,
+        compare_source = function_body(
+            cluster_source,
+            "private static int compareRanked",
         )
-        self.assertIn("candidateNetForAssignment", service_source)
-        self.assertIn("resolveReplicaDriverPin", service_source)
-        self.assertIn("equivalent_driver_candidate_only", service_source)
-        self.assertIn("equivalentDriverStatus", service_source)
-        self.assertIn("rw_timing_not_post_route_signoff", cluster_source)
-        self.assertIn("DESIGN_STATE_PRE_APPLY_PLANNING", cluster_source)
-        self.assertIn("EquivalentDriverPostRewireSandboxTiming", cluster_source)
-        self.assertIn("equivalent_driver_post_rewire_sandbox_enabled", cluster_source)
-        self.assertIn("equivalent_driver_sandbox_design_state", java_source("edit", "equivalent", "EquivalentDriverPostRewireSandboxTiming.java"))
-        self.assertIn("pre_vivado_planner_sandbox", java_source("edit", "equivalent", "EquivalentDriverPostRewireSandboxTiming.java"))
-        self.assertIn("Design.readCheckpoint(checkpointPath)", java_source("edit", "equivalent", "EquivalentDriverPostRewireSandboxTiming.java"))
-        self.assertIn("store.requireCurrentForIdentity", java_source("edit", "equivalent", "EquivalentDriverPostRewireSandboxTiming.java"))
-        self.assertIn(
-            "repairUnroutedPinsOnSelectedNetsWithRwRoute",
-            java_source("edit", "RouteRepair.java"),
-        )
-        self.assertIn(
-            "repairUnroutedPinsOnSelectedNetsWithRwRoute",
-            java_source("edit", "equivalent", "EquivalentDriverPostRewireSandboxTiming.java"),
-        )
-        self.assertIn("equivalent_driver_sandbox_effective_benefit_ps", java_source("edit", "equivalent", "EquivalentDriverPostRewireSandboxTiming.java"))
-        self.assertIn("equivalent_driver_sandbox_worst_moved_sink_benefit_ps", java_source("edit", "equivalent", "EquivalentDriverPostRewireSandboxTiming.java"))
-        self.assertIn("equivalent_driver_sandbox_moved_sink_regression_ps", java_source("edit", "equivalent", "EquivalentDriverPostRewireSandboxTiming.java"))
-        self.assertIn("min_primary_and_worst_moved_minus_victim_v2", java_source("edit", "equivalent", "EquivalentDriverPostRewireSandboxTiming.java"))
-        self.assertIn("AtomicBoolean equivalentDriverSandboxTimingUsed", cluster_source)
-        self.assertIn("fixed_sandbox_candidate_budget_1", cluster_source)
-        self.assertIn("deferred_until_equivalent_driver_rank_leader", cluster_source)
-        self.assertIn("equivalent_driver_sandbox_candidate_rank", envelope_source)
-        self.assertIn("equivalent_driver_pruned_after_sandbox", envelope_source)
-        self.assertIn("equivalent_driver_prune_reason", envelope_source)
         equivalent_envelope_source = function_body(
             cluster_source,
             "private static ReplicationCandidateEnvelope equivalentDriverEnvelope",
         )
-        self.assertIn(
-            "actionParams != null && actionParams.equivalentDriverPostRewireSandboxEnabled",
-            equivalent_envelope_source,
+
+        self.assertIn("structural_two_net_repartition_no_timing_model_v1", cluster_source)
+        self.assertIn("StructuralRanker.comparatorFor", compare_source)
+        self.assertIn("ReplicationTactic.EQUIVALENT_DRIVER_REWIRE", compare_source)
+        self.assertIn("structurallyBeatsCurrentWiringBaseline", compare_source)
+        self.assertIn("equivalent_driver_current_wiring_structural_baseline_wins", cluster_source)
+        self.assertIn("EquivalentDriverPlanCandidate.currentWiringBaseline", collect_source)
+        self.assertIn("putStructuralRankEvidence", collect_source)
+        self.assertIn("source_route_footprint_drop", cluster_source)
+        self.assertIn("destination_fanout_after", cluster_source)
+        self.assertIn("destination_span_growth", cluster_source)
+        self.assertIn("moved_outside_destination_footprint_count", cluster_source)
+        self.assertIn("proof_completeness_used_for_rank", cluster_source)
+        self.assertIn("timing_model_used_for_rank", cluster_source)
+        self.assertIn("sandbox_confidence_used_for_rank", cluster_source)
+        self.assertIn("ed_only_sandbox_confidence_gate_removed_structural_rank_v1", cluster_source)
+        self.assertNotIn("preSandboxConfidenceRank", cluster_source)
+        self.assertNotIn("confidence_then_two_net_destination_victim_risk_then_planner_score_v2", cluster_source)
+        self.assertNotIn('"equivalent_driver_pre_sandbox_rank_score"', cluster_source)
+        self.assertNotIn("new CandidateDriverEndpoint", equivalent_envelope_source)
+        self.assertNotIn("new DriverSplitTimingRequest", equivalent_envelope_source)
+        self.assertNotIn("timingEstimateService.estimateDriverSplit", equivalent_envelope_source)
+        self.assertIn("0,\n            null,\n            null,\n            null", equivalent_envelope_source)
+
+        selector_source = function_body(
+            envelope_source,
+            "public static String selectPlanJson",
         )
-        self.assertLess(
-            equivalent_envelope_source.index(
-                '"equivalent_driver_post_rewire_sandbox_enabled"'
-            ),
-            equivalent_envelope_source.index("return new ReplicationCandidateEnvelope"),
+        self.assertNotIn("applyEquivalentDriverSandboxPrune(", selector_source)
+        self.assertNotIn(
+            "applyEquivalentDriverCurrentWiringTimingBaseline(",
+            selector_source,
         )
-        self.assertIn(
-            "equivalent_driver_force_post_rewire_sandbox_timing",
-            java_source("edit", "ReplicationCandidateEnvelope.java"),
-        )
-        self.assertIn("equivalent_driver_no_gain_diagnosis", cluster_source)
-        self.assertIn("equivalent_driver_no_gain_diagnosis", java_source("edit", "equivalent", "EquivalentDriverRewire.java"))
+        self.assertNotIn("forceEquivalentDriverSandboxTimingForLeader", selector_source)
+        self.assertNotIn("equivalentDriverCurrentWiringTimingBaselineComparison", selector_source)
+
         self.assertIn("_diagnose_equivalent_driver_no_gain_rejection_reason", promotion_gate_source)
         self.assertIn("equivalent_driver_alternative_fanout_growth_dominates_source_relief", promotion_gate_source)
-        self.assertIn(
-            '"equivalent_driver_post_rewire_sandbox_regression"',
-            cluster_source,
-        )
-        self.assertIn(
-            '"equivalent_driver_post_rewire_sandbox_confidence_incomplete"',
-            cluster_source,
-        )
-        self.assertIn("PrunedCandidateRecorder", java_source("edit", "ReplicationCandidateEnvelope.java"))
-        self.assertIn(
-            "equivalent_driver_sandbox_confidence_required",
-            java_source("edit", "ReplicationCandidateEnvelope.java"),
-        )
-        self.assertIn(
-            "equivalent_driver_sandbox_confidence_failure_kind",
-            java_source("edit", "ReplicationCandidateEnvelope.java"),
-        )
-        sandbox_prune_source = function_body(
-            java_source("edit", "ReplicationCandidateEnvelope.java"),
-            "private static EquivalentDriverSandboxPruneResult applyEquivalentDriverSandboxPrune",
-        )
-        self.assertIn("sandboxEnabled && !sandboxComplete", sandbox_prune_source)
-        self.assertIn(
-            "EQUIVALENT_DRIVER_SANDBOX_CONFIDENCE_INCOMPLETE",
-            sandbox_prune_source,
-        )
-        self.assertIn("pruneEquivalentDriverCandidates(", sandbox_prune_source)
-        self.assertNotIn(
-            "equivalent_driver_sandbox_incomplete_non_blocking_fallback",
-            java_source("edit", "ReplicationCandidateEnvelope.java"),
-        )
-        self.assertNotIn(
-            '"equivalent_driver_post_rewire_sandbox_unavailable"',
-            java_source("edit", "ReplicationCandidateEnvelope.java"),
-        )
-        self.assertNotIn(
-            '"equivalent_driver_post_rewire_sandbox_unavailable"',
-            cluster_source,
-        )
         final_rejection_source = function_body(
             cluster_source,
             "private String finalPlanningRejectionReason",
         )
         self.assertIn(
-            "EQUIVALENT_DRIVER_SANDBOX_CONFIDENCE_INCOMPLETE",
+            "EQUIVALENT_DRIVER_CURRENT_WIRING_STRUCTURAL_BASELINE_WINS",
             final_rejection_source,
-        )
-        self.assertLess(
-            final_rejection_source.index("EQUIVALENT_DRIVER_SANDBOX_REGRESSION"),
-            final_rejection_source.index('"short_cone_discovery_failed"'),
-        )
-        timing_prune_source = function_body(
-            cluster_source,
-            "private String dominantTimingPruningReason",
-        )
-        self.assertIn(
-            "EQUIVALENT_DRIVER_SANDBOX_CONFIDENCE_INCOMPLETE",
-            timing_prune_source,
         )
         self.assertNotIn("sourceNet.getDesign()", cluster_source)
         self.assertNotIn("rw_timing", promotion_gate_source)
-        self.assertIn("REASON_NO_MARGINAL_REPLICA_BENEFIT", pruning_source)
 
     def test_equivalent_driver_sandbox_effective_benefit_accounts_for_all_moved_sinks(self) -> None:
         sandbox_source = java_source(
