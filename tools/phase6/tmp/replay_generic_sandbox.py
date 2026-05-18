@@ -268,8 +268,8 @@ public final class SandboxReplayMain {
                     );
                 row.put("timing_ms", elapsedMs(timingStart));
                 row.put("sandbox_rw_critical_path_delay_ps", timing.criticalPathDelayPs());
-                row.put("sandbox_rw_timing_scope", timing.timingScope());
-                row.put("sandbox_rw_timing_delay_source", timing.delaySource());
+                row.put("sandbox_rw_measurement_scope", timing.timingScope());
+                row.put("sandbox_rw_delay_source", timing.delaySource());
                 row.put("critical_path_pip_count", timing.criticalPathPipCount());
                 row.put("critical_path_span", timing.criticalPathSpan());
                 row.put("destination_or_new_net_fanout", timing.destinationOrNewNetFanout());

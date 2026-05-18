@@ -787,14 +787,6 @@ public final class PlacementSearch {
                 "boundary_input_route_cost_status",
                 boundaryInputRouteCost > 0.0 ? "estimated_from_boundary_evidence" : "not_available"
             );
-            evidence.put(
-                "rw_timing_output_estimate_ps",
-                rwTimingOutputEstimatePs == null ? null : roundedMetric(rwTimingOutputEstimatePs)
-            );
-            evidence.put(
-                "rw_timing_output_estimate_status",
-                rwTimingOutputEstimatePs == null ? "not_run" : "available"
-            );
             evidence.putAll(PlacementTargetEvidence.aggregate(List.of(evidence)));
             result.add(evidence);
         }

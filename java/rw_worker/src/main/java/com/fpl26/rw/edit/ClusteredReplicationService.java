@@ -22,11 +22,6 @@ import com.fpl26.rw.edit.equivalent.EquivalentDriverRewire.EquivalentDriverCandi
 import com.fpl26.rw.edit.equivalent.EquivalentDriverRewire.EquivalentDriverIndex;
 import com.fpl26.rw.edit.equivalent.EquivalentDriverRewire.EquivalentDriverPlanData;
 import com.fpl26.rw.edit.equivalent.EquivalentDriverRewire.EquivalentDriverScore;
-import com.fpl26.rw.edit.equivalent.EquivalentDriverPostRewireSandboxTiming;
-import com.fpl26.rw.edit.TimingEstimateModels.CandidateDriverEndpoint;
-import com.fpl26.rw.edit.TimingEstimateModels.DriverSplitSinkTimingEstimate;
-import com.fpl26.rw.edit.TimingEstimateModels.DriverSplitTimingEstimate;
-import com.fpl26.rw.edit.TimingEstimateModels.DriverSplitTimingRequest;
 import com.fpl26.rw.edit.ff.FfControlledCloneApplier;
 import com.fpl26.rw.edit.ff.FfControlledCloneApplier.ControlledFfCloneResult;
 import com.fpl26.rw.edit.ff.FfDriverFanoutReplication;
@@ -73,7 +68,6 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
-import java.util.concurrent.atomic.AtomicBoolean;
 
 import static com.fpl26.rw.edit.EditErrors.error;
 import static com.fpl26.rw.edit.EditJson.intMapJson;
@@ -138,14 +132,6 @@ public final class ClusteredReplicationService {
     private static final String LUT_CELL_REPLICATION = "lut_cell_replication_v1";
     private static final String EQUIVALENT_DRIVER_REWIRE = "equivalent_driver_rewire_v1";
     private static final String SHORT_CONE_REPLICATION = "short_cone_replication_v1";
-    private static final String EQUIVALENT_DRIVER_SANDBOX_REGRESSION =
-        "equivalent_driver_post_rewire_sandbox_regression";
-    private static final String EQUIVALENT_DRIVER_SANDBOX_CONFIDENCE_INCOMPLETE =
-        "equivalent_driver_post_rewire_sandbox_confidence_incomplete";
-    private static final String EQUIVALENT_DRIVER_CURRENT_WIRING_TIMING_BASELINE_WINS =
-        "equivalent_driver_current_wiring_timing_baseline_wins";
-    private static final String EQUIVALENT_DRIVER_CURRENT_WIRING_TIMING_CONFIDENCE_INCOMPLETE =
-        "equivalent_driver_current_wiring_timing_baseline_confidence_incomplete";
     private static final String EQUIVALENT_DRIVER_CURRENT_WIRING_STRUCTURAL_BASELINE_WINS =
         "equivalent_driver_current_wiring_structural_baseline_wins";
     private static final String ECOTOOLS_TOPOLOGY_PRECONDITION_FAILED =
@@ -153,11 +139,9 @@ public final class ClusteredReplicationService {
     private static final int EQUIVALENT_DRIVER_PRE_SANDBOX_RANK_TRACE_LIMIT = 16;
 
     private final DcpStore store;
-    private final TimingEstimateService timingEstimateService;
 
     public ClusteredReplicationService(DcpStore store) {
         this.store = store;
-        this.timingEstimateService = new TimingEstimateService();
     }
 
     public String plan(String paramsJson) {
@@ -239,8 +223,7 @@ public final class ClusteredReplicationService {
                     allowedReplicationTypes,
                     criticalPathObjects,
                     suppressedScopeDigests,
-                    plannerDiagnostics,
-                    timingEstimateService
+                    plannerDiagnostics
                 );
                 if (!plan.isEmpty()) {
                     return "\"status\":\"ok\",\"replication_plan\":" + plan;
@@ -1238,8 +1221,7 @@ public final class ClusteredReplicationService {
         List<String> allowedReplicationTypes,
         List<String> criticalPathObjects,
         List<String> suppressedScopeDigests,
-        PlannerDiagnostics diagnostics,
-        TimingEstimateService timingEstimateService
+        PlannerDiagnostics diagnostics
     ) {
         ReplicationActionParams actionParams = ReplicationActionParams.fromJson(actionParamsJson);
         Set<String> suppressedScopes = new LinkedHashSet<>(suppressedScopeDigests);
@@ -1259,7 +1241,6 @@ public final class ClusteredReplicationService {
                 allowedReplicationTypes.contains(EQUIVALENT_DRIVER_REWIRE),
                 diagnostics
             );
-        AtomicBoolean equivalentDriverSandboxTimingUsed = new AtomicBoolean(false);
         int remainingLutCandidateTopologyBudget = Math.max(1, actionParams.maxCandidateObjects);
         int remainingEquivalentDriverCandidateBudget =
             Math.max(1, actionParams.maxCandidateObjects);
@@ -1583,9 +1564,6 @@ public final class ClusteredReplicationService {
                             recovered,
                             diagnostics,
                             equivalentDriverCandidates,
-                            timingEstimateService,
-                            store,
-                            equivalentDriverSandboxTimingUsed,
                             criticalPathTouchIndex,
                             remainingEquivalentDriverCandidateBudget
                         );
@@ -2033,23 +2011,6 @@ public final class ClusteredReplicationService {
                                     evidence,
                                     actionParams
                                 );
-                                if (capBumpCandidate) {
-                                    ShortConeReplicationScoring.annotateModelPositiveCapBumpCandidate(
-                                        score.components,
-                                        actionParams,
-                                        withCapBumpEvidence(
-                                            capBumpEvidence,
-                                            Map.of(
-                                                "actual_placement_target_count",
-                                                targets.size(),
-                                                "expected_placement_target_count",
-                                                expectedPlacementTargetCount,
-                                                "estimated_changed_net_count",
-                                                estimatedChangedNetCount
-                                            )
-                                        )
-                                    );
-                                }
                                 score.components.put(
                                     "source_classification_name_hits",
                                     shortConeSourceClass.toMap().getOrDefault(
@@ -2490,7 +2451,6 @@ public final class ClusteredReplicationService {
         candidateEnvelopes.addAll(FfDriverFanoutReplication.candidateEnvelopes(
             ffCandidates,
             diagnostics,
-            timingEstimateService,
             (
                 sourceCellName,
                 sourceNetName,
@@ -2527,7 +2487,6 @@ public final class ClusteredReplicationService {
                 diagnostics,
                 actionParams
             ),
-            timingEstimateService,
             (
                 sourceCellName,
                 sourceNetName,
@@ -2553,13 +2512,11 @@ public final class ClusteredReplicationService {
                 selectedObjectExtras,
                 reasonTags,
                 plannerMetadata
-            ),
-            diagnostics::rejectSynthetic
+            )
         ));
         candidateEnvelopes.addAll(LutCellReplicationPlanner.candidateEnvelopes(
             lutCandidates,
             diagnostics.lutSearchSummary(lutCandidates.size(), lutCandidates.size()),
-            timingEstimateService,
             (
                 sourceCellName,
                 sourceNetName,
@@ -2585,8 +2542,7 @@ public final class ClusteredReplicationService {
                 selectedObjectExtras,
                 reasonTags,
                 plannerMetadata
-            ),
-            diagnostics::rejectSynthetic
+            )
         ));
         attachEquivalentDriverIndexSummary(
             candidateEnvelopes,
@@ -2628,19 +2584,7 @@ public final class ClusteredReplicationService {
         if (EQUIVALENT_DRIVER_CURRENT_WIRING_STRUCTURAL_BASELINE_WINS.equals(reason)) {
             return "equivalent-driver mutation did not beat the current-wiring no-op baseline under structural two-net ranking";
         }
-        if (EQUIVALENT_DRIVER_CURRENT_WIRING_TIMING_BASELINE_WINS.equals(reason)) {
-            return "equivalent-driver mutation did not beat the current-wiring no-op baseline under conservative TimingModel ordering";
-        }
-        if (EQUIVALENT_DRIVER_CURRENT_WIRING_TIMING_CONFIDENCE_INCOMPLETE.equals(reason)) {
-            return "equivalent-driver sandbox is disabled and conservative TimingModel evidence is incomplete, so the mutation cannot prove it beats current wiring";
-        }
-        if (EQUIVALENT_DRIVER_SANDBOX_REGRESSION.equals(reason)) {
-            return "top equivalent-driver post-rewire sandbox timing showed no effective improvement; pruning equivalent-driver tactic for this planning pass";
-        }
-        if (EQUIVALENT_DRIVER_SANDBOX_CONFIDENCE_INCOMPLETE.equals(reason)) {
-            return "top equivalent-driver post-rewire sandbox timing was not complete; pruning equivalent-driver tactic for this planning pass";
-        }
-        return "top equivalent-driver post-rewire sandbox timing did not provide trusted rank evidence; pruning equivalent-driver tactic for this planning pass";
+        return "clustered replication candidate was rejected by structural planning or the generic sandbox final chooser";
     }
 
     private static int collectEquivalentDriverCandidateEnvelopes(
@@ -2655,9 +2599,6 @@ public final class ClusteredReplicationService {
         RecoveredSinkSet recovered,
         PlannerDiagnostics diagnostics,
         List<ReplicationCandidateEnvelope> equivalentDriverCandidates,
-        TimingEstimateService timingEstimateService,
-        DcpStore store,
-        AtomicBoolean equivalentDriverSandboxTimingUsed,
         CriticalPathTouchIndex criticalPathTouchIndex,
         int remainingBudget
     ) {
@@ -2941,10 +2882,7 @@ public final class ClusteredReplicationService {
                 evidence,
                 recovered,
                 candidate.alternative,
-                candidate.preSandboxEvidence,
-                timingEstimateService,
-                store,
-                equivalentDriverSandboxTimingUsed
+                candidate.preSandboxEvidence
             ));
             remaining--;
         }
@@ -3634,6 +3572,17 @@ public final class ClusteredReplicationService {
         }
     }
 
+    private static void putEquivalentDriverNoGainDiagnosis(Map<String, Object> components) {
+        if (components == null) {
+            return;
+        }
+        components.put(
+            "equivalent_driver_no_gain_diagnosis_policy",
+            "structural_two_net_rank_then_optional_generic_sandbox_v1"
+        );
+        components.put("equivalent_driver_pre_apply_rank_is_structural_only", true);
+    }
+
     private static ReplicationCandidateEnvelope equivalentDriverEnvelope(
         String actionId,
         CheckpointIdentityRequest sourceIdentity,
@@ -3651,10 +3600,7 @@ public final class ClusteredReplicationService {
         CriticalNetEvidence evidence,
         RecoveredSinkSet recovered,
         EquivalentDriverCandidate alternative,
-        Map<String, Object> preSandboxEvidence,
-        TimingEstimateService timingEstimateService,
-        DcpStore store,
-        AtomicBoolean equivalentDriverSandboxTimingUsed
+        Map<String, Object> preSandboxEvidence
     ) {
         Map<String, Object> components = new LinkedHashMap<>(
             score == null ? Map.of() : score.components
@@ -3677,11 +3623,6 @@ public final class ClusteredReplicationService {
         components.put("critical_sink_moved_to_replica", criticalSinkMoved);
         components.put("moved_sink_count", movedSinkCount);
         components.put("selected_replica_count", 0);
-        components.put("rw_timing_model_status", "");
-        components.put("rw_timing_candidate_ordering_score", null);
-        components.put("rw_timing_effective_benefit_ps", null);
-        components.put("rw_timing_equivalent_driver_status", TimingEstimateModels.MODEL_STATUS_UNAVAILABLE);
-        components.put("rw_timing_pruned", false);
         components.put(
             "equivalent_driver_ranker_policy",
             "structural_two_net_repartition_no_timing_model_v1"
@@ -3764,1093 +3705,6 @@ public final class ClusteredReplicationService {
             null,
             null
         );
-    }
-
-    private static void addEquivalentDriverTimingEstimateEvidence(
-        ReplicationActionParams actionParams,
-        Map<String, Object> components,
-        int timingCandidateRank,
-        TimingEstimateService timingEstimateService,
-        Cell sourceCell,
-        Net sourceNet,
-        Design design,
-        CriticalNetEvidence evidence,
-        RecoveredSinkSet recovered,
-        SinkPartitionPlan partition,
-        EquivalentDriverCandidate alternative,
-        DcpStore store,
-        CheckpointIdentityRequest sourceIdentity,
-        AtomicBoolean equivalentDriverSandboxTimingUsed
-    ) {
-        if (
-            actionParams == null
-                || !actionParams.timingEstimateEnabled
-                || components == null
-                || components.containsKey("rw_timing_estimate")
-        ) {
-            return;
-        }
-        components.put("rw_timing_thresholds", equivalentTimingThresholds(actionParams));
-        components.put("rw_timing_candidate_rank", timingCandidateRank);
-        components.put("rw_timing_used_for_ranking", false);
-        components.put("rw_timing_used_for_pruning", false);
-        components.put("rw_timing_equivalent_driver_method", "pre_apply_existing_alternative_driver_v1");
-        if (
-            timingEstimateService == null
-                || sourceCell == null
-                || sourceNet == null
-                || design == null
-                || evidence == null
-                || partition == null
-                || alternative == null
-                || alternative.alternativeCell == null
-                || alternative.alternativeNet == null
-        ) {
-            addEquivalentDriverTimingEstimateUnavailable(
-                actionParams,
-                components,
-                TimingEstimateModels.MODEL_STATUS_INCOMPLETE,
-                "timing_estimate_not_run"
-            );
-            return;
-        }
-        try {
-            Map<String, CandidateDriverEndpoint> candidateDrivers = Map.of(
-                "replica_0",
-                new CandidateDriverEndpoint(
-                    "replica_0",
-                    alternative.alternativeCell,
-                    alternative.driverPin,
-                    alternative.alternativeNet
-                )
-            );
-            Map<String, List<String>> candidateOnlySinks = Map.of(
-                "replica_0",
-                alternativeExistingSinkPins(alternative.alternativeNet)
-            );
-            DriverSplitTimingRequest request = new DriverSplitTimingRequest(
-                sourceCell,
-                evidence.sourcePinName == null || evidence.sourcePinName.isEmpty()
-                    ? sourceCell.getName() + "/O"
-                    : evidence.sourcePinName,
-                sourceNet,
-                partition.originalSinkPins,
-                List.of(new SinkGroup("replica_0", partition.replicaGroupPins)),
-                List.of(),
-                candidateDrivers,
-                candidateOnlySinks,
-                List.of(),
-                evidence.sinkPinName
-            );
-            DriverSplitTimingEstimate estimate =
-                timingEstimateService.estimateDriverSplit(design, request);
-            addEquivalentDriverTimingEstimateMetrics(
-                components,
-                estimate,
-                actionParams,
-                candidateOnlySinks.getOrDefault("replica_0", List.of()).size()
-            );
-            addEquivalentDriverPostRewireSandboxEvidence(
-                components,
-                actionParams,
-                store,
-                sourceIdentity,
-                timingEstimateService,
-                request,
-                estimate,
-                sourceCell,
-                sourceNet,
-                evidence,
-                recovered,
-                partition,
-                alternative,
-                equivalentDriverSandboxTimingUsed
-            );
-        } catch (RuntimeException exc) {
-            addEquivalentDriverTimingEstimateUnavailable(
-                actionParams,
-                components,
-                TimingEstimateModels.MODEL_STATUS_UNAVAILABLE,
-                "timing_estimate_exception: " + exc.getMessage()
-            );
-        }
-    }
-
-    private static void addEquivalentDriverPostRewireSandboxEvidence(
-        Map<String, Object> components,
-        ReplicationActionParams actionParams,
-        DcpStore store,
-        CheckpointIdentityRequest sourceIdentity,
-        TimingEstimateService timingEstimateService,
-        DriverSplitTimingRequest preliminaryRequest,
-        DriverSplitTimingEstimate preliminaryEstimate,
-        Cell sourceCell,
-        Net sourceNet,
-        CriticalNetEvidence evidence,
-        RecoveredSinkSet recovered,
-        SinkPartitionPlan partition,
-        EquivalentDriverCandidate alternative,
-        AtomicBoolean equivalentDriverSandboxTimingUsed
-    ) {
-        if (components == null || actionParams == null) {
-            return;
-        }
-        Map<String, Object> sandboxEvidence;
-        boolean edOnlySandboxEnabled = false;
-        if (!edOnlySandboxEnabled) {
-            sandboxEvidence = EquivalentDriverPostRewireSandboxTiming.disabledEvidence();
-        } else if (
-            !ReplicationCandidateEnvelope.booleanComponent(
-                components,
-                "equivalent_driver_force_post_rewire_sandbox_timing",
-                false
-            )
-        ) {
-            sandboxEvidence = new LinkedHashMap<>(
-                EquivalentDriverPostRewireSandboxTiming.disabledEvidence()
-            );
-            sandboxEvidence.put(
-                "equivalent_driver_sandbox_status",
-                "deferred_until_equivalent_driver_rank_leader"
-            );
-            sandboxEvidence.put(
-                "equivalent_driver_sandbox_status_reason",
-                "fixed_sandbox_candidate_budget_1"
-            );
-        } else if (
-            equivalentDriverSandboxTimingUsed != null
-                && !equivalentDriverSandboxTimingUsed.compareAndSet(false, true)
-        ) {
-            sandboxEvidence = new LinkedHashMap<>(
-                EquivalentDriverPostRewireSandboxTiming.disabledEvidence()
-            );
-            sandboxEvidence.put("equivalent_driver_sandbox_status", "skipped_candidate_budget_exhausted");
-            sandboxEvidence.put("equivalent_driver_sandbox_status_reason", "fixed_sandbox_candidate_budget_1");
-        } else {
-            String sourceDriverPin = evidence == null
-                || evidence.sourcePinName == null
-                || evidence.sourcePinName.isEmpty()
-                    ? sourceCell == null ? "" : sourceCell.getName() + "/O"
-                    : evidence.sourcePinName;
-            EquivalentDriverPlanData planData = new EquivalentDriverPlanData(
-                EQUIVALENT_DRIVER_REWIRE,
-                sourceCell == null ? "" : sourceCell.getName(),
-                sourceNet == null ? "" : sourceNet.getName(),
-                sourceDriverPin,
-                alternative == null || alternative.alternativeCell == null
-                    ? ""
-                    : alternative.alternativeCell.getName(),
-                alternative == null || alternative.alternativeNet == null
-                    ? ""
-                    : alternative.alternativeNet.getName(),
-                alternative == null ? "" : alternative.driverPin,
-                sinkGroupsForPartition(partition),
-                actionParams.clusterPolicy,
-                actionParams.repairMode,
-                recovered,
-                false,
-                null,
-                components
-            );
-            sandboxEvidence = EquivalentDriverPostRewireSandboxTiming.estimate(
-                store,
-                sourceIdentity == null ? null : sourceIdentity.path,
-                sourceIdentity == null ? -1L : sourceIdentity.byteCount,
-                sourceIdentity == null ? "" : sourceIdentity.sha256,
-                planData,
-                ClusteredReplicationService::moveSinkGroupToNet,
-                timingEstimateService,
-                preliminaryRequest,
-                preliminaryEstimate
-            );
-        }
-        components.put("equivalent_driver_post_rewire_sandbox_timing", sandboxEvidence);
-        for (Map.Entry<String, Object> entry : sandboxEvidence.entrySet()) {
-            components.put(entry.getKey(), entry.getValue());
-        }
-        putEquivalentDriverNoGainDiagnosis(components);
-    }
-
-    private static List<SinkGroup> sinkGroupsForPartition(SinkPartitionPlan partition) {
-        if (partition == null) {
-            return List.of();
-        }
-        List<SinkGroup> groups = new ArrayList<>();
-        groups.add(new SinkGroup("original", partition.originalGroupPins));
-        for (int index = 0; index < partition.replicaGroupPinSets.size(); index++) {
-            groups.add(new SinkGroup("replica_" + index, partition.replicaGroupPinSets.get(index)));
-        }
-        return groups;
-    }
-
-    private static void addEquivalentDriverTimingEstimateSkipped(
-        ReplicationActionParams actionParams,
-        Map<String, Object> components,
-        int timingCandidateRank,
-        String reason
-    ) {
-        if (
-            actionParams == null
-                || !actionParams.timingEstimateEnabled
-                || components == null
-                || components.containsKey("rw_timing_estimate")
-        ) {
-            return;
-        }
-        components.put("rw_timing_thresholds", equivalentTimingThresholds(actionParams));
-        components.put("rw_timing_candidate_rank", timingCandidateRank);
-        components.put("rw_timing_used_for_ranking", false);
-        components.put("rw_timing_used_for_pruning", false);
-        addEquivalentDriverTimingEstimateUnavailable(
-            actionParams,
-            components,
-            TimingEstimateModels.MODEL_STATUS_INCOMPLETE,
-            reason
-        );
-    }
-
-    private static void addEquivalentDriverTimingEstimateMetrics(
-        Map<String, Object> components,
-        DriverSplitTimingEstimate estimate,
-        ReplicationActionParams actionParams,
-        int alternativeExistingSinkCount
-    ) {
-        Double outputBeforePs = maxOriginalDelay(estimate.sinkEstimates, false);
-        Double movedOutputAfterPs = maxCandidateDelay(estimate.sinkEstimates, false);
-        Double outputAfterIncludingExistingPs = maxCandidateDelay(estimate.sinkEstimates, true);
-        Double existingAltMaxDelayPs = maxCandidateOnlyDelay(estimate.sinkEstimates);
-        Double outputAfterPs = movedOutputAfterPs;
-        Double outputImprovementPs = outputBeforePs == null || outputAfterPs == null
-            ? null
-            : roundedSignedMetric(outputBeforePs - outputAfterPs);
-        Double outputRelativeImprovement =
-            outputBeforePs == null || outputAfterPs == null || outputBeforePs <= 0.0
-                ? null
-                : roundedSignedMetric((outputBeforePs - outputAfterPs) / outputBeforePs);
-        Double movedOutputImprovementPs = outputBeforePs == null || movedOutputAfterPs == null
-            ? null
-            : roundedSignedMetric(outputBeforePs - movedOutputAfterPs);
-        Double criticalSinkImprovementPs = criticalSinkImprovementPs(estimate.sinkEstimates);
-        Double criticalSinkRelativeImprovement =
-            criticalSinkRelativeImprovement(estimate.sinkEstimates);
-        Double expectedWorstMovedSinkDelta =
-            equivalentDriverWorstMovedSinkImprovementPs(estimate.sinkEstimates);
-        Double expectedAverageMovedSinkDelta =
-            equivalentDriverAverageMovedSinkImprovementPs(estimate.sinkEstimates);
-        Double worstRetainedSinkRisk =
-            equivalentDriverWorstRetainedSinkRiskPs(estimate.sinkEstimates);
-        List<Map<String, Object>> marginalReplicaBenefits =
-            equivalentMarginalReplicaBenefits(estimate, alternativeExistingSinkCount);
-        Double marginalReplicaBenefitPs = maxMarginalReplicaBenefitPs(marginalReplicaBenefits);
-        Double marginalReplicaOrderingSignal =
-            marginalReplicaOrderingSignal(marginalReplicaBenefits);
-        Double optimisticTimingBenefitPs = effectiveTimingBenefitPs(
-            outputImprovementPs,
-            criticalSinkImprovementPs,
-            marginalReplicaBenefitPs
-        );
-        Double effectiveTimingBenefitPs = equivalentDriverConservativeTimingBenefitPs(
-            outputImprovementPs,
-            criticalSinkImprovementPs,
-            marginalReplicaBenefitPs
-        );
-        int unresolvedCount = unresolvedTimingCount(estimate);
-        Double orderingScore = equivalentDriverTimingCandidateOrderingScore(
-            estimate.modelStatus,
-            outputRelativeImprovement,
-            effectiveTimingBenefitPs,
-            criticalSinkRelativeImprovement,
-            marginalReplicaOrderingSignal,
-            unresolvedCount
-        );
-        components.put("rw_timing_estimate", estimate.toMap());
-        components.put("rw_timing_design_state", TimingEstimateModels.DESIGN_STATE_PRE_APPLY_PLANNING);
-        components.put("rw_timing_not_post_route_signoff", true);
-        components.put("rw_timing_model_status", estimate.modelStatus);
-        components.put("rw_timing_output_model_status", estimate.outputModelStatus);
-        components.put("rw_timing_boundary_model_status", estimate.boundaryModelStatus);
-        components.put("rw_timing_baseline_status", estimate.baselineStatus);
-        components.put("rw_timing_equivalent_driver_status", estimate.equivalentDriverStatus);
-        components.put("rw_timing_confidence", estimate.timingConfidence);
-        components.put(
-            "rw_timing_calc_failure_samples",
-            estimate.timingCalculationFailureSamples.stream()
-                .map(TimingEstimateModels.TimingCalculationFailureSample::toMap)
-                .toList()
-        );
-        components.put("rw_timing_output_before_ps", outputBeforePs);
-        components.put("rw_timing_output_after_ps", outputAfterPs);
-        components.put("rw_timing_output_improvement_ps", outputImprovementPs);
-        components.put("rw_timing_output_relative_improvement", outputRelativeImprovement);
-        components.put(
-            "rw_timing_equivalent_driver_output_after_including_existing_alt_sinks_ps",
-            outputAfterIncludingExistingPs
-        );
-        components.put(
-            "rw_timing_equivalent_driver_existing_alt_max_delay_ps",
-            existingAltMaxDelayPs
-        );
-        components.put(
-            "rw_timing_equivalent_driver_existing_alt_delay_used_for_ordering",
-            false
-        );
-        components.put(
-            "rw_timing_equivalent_driver_existing_alt_delay_status",
-            "absolute_delay_only_no_before_after_regression_pair"
-        );
-        components.put(
-            "rw_timing_equivalent_driver_destination_existing_sink_regression_ps",
-            null
-        );
-        components.put(
-            "rw_timing_equivalent_driver_destination_existing_sink_regression_status",
-            "unavailable_pre_apply_no_mutated_route_tree"
-        );
-        components.put("rw_timing_equivalent_driver_moved_output_after_ps", movedOutputAfterPs);
-        components.put(
-            "rw_timing_equivalent_driver_moved_output_improvement_ps",
-            movedOutputImprovementPs
-        );
-        components.put(
-            "rw_timing_equivalent_driver_existing_alt_sink_count",
-            alternativeExistingSinkCount
-        );
-        components.put("rw_timing_critical_sink_improvement_ps", criticalSinkImprovementPs);
-        components.put(
-            "rw_timing_critical_sink_relative_improvement",
-            criticalSinkRelativeImprovement
-        );
-        components.put("equivalent_driver_expected_worst_moved_sink_delta", expectedWorstMovedSinkDelta);
-        components.put("equivalent_driver_expected_average_moved_sink_delta", expectedAverageMovedSinkDelta);
-        components.put("equivalent_driver_worst_retained_sink_risk", worstRetainedSinkRisk);
-        refreshEquivalentDriverPreSandboxTimingEvidence(
-            components,
-            expectedWorstMovedSinkDelta,
-            expectedAverageMovedSinkDelta,
-            worstRetainedSinkRisk
-        );
-        components.put("rw_timing_boundary_added_ps", null);
-        components.put("rw_timing_boundary_to_output_ratio", null);
-        components.put("rw_timing_marginal_replica_benefits", marginalReplicaBenefits);
-        components.put("rw_timing_marginal_replica_benefit_ps", marginalReplicaBenefitPs);
-        components.put(
-            "rw_timing_equivalent_driver_optimistic_benefit_ps",
-            optimisticTimingBenefitPs
-        );
-        components.put(
-            "rw_timing_equivalent_driver_conservative_effective_benefit_ps",
-            effectiveTimingBenefitPs
-        );
-        components.put(
-            "rw_timing_equivalent_driver_effective_benefit_policy",
-            "min_output_critical_marginal_two_net_v1"
-        );
-        components.put("rw_timing_effective_benefit_ps", effectiveTimingBenefitPs);
-        components.put("rw_timing_boundary_to_effective_benefit_ratio", null);
-        components.put("rw_timing_candidate_ordering_score", orderingScore);
-        components.put(
-            "rw_timing_candidate_ordering_score_components",
-            equivalentTimingOrderingScoreComponents(
-                estimate.modelStatus,
-                outputRelativeImprovement,
-                outputImprovementPs,
-                effectiveTimingBenefitPs,
-                criticalSinkRelativeImprovement,
-                marginalReplicaOrderingSignal,
-                existingAltMaxDelayPs,
-                unresolvedCount,
-                orderingScore
-            )
-        );
-        components.put("rw_timing_unresolved_count", unresolvedCount);
-        TimingEstimatePruning.addDecision(actionParams, components);
-        putEquivalentDriverNoGainDiagnosis(components);
-    }
-
-    private static void addEquivalentDriverTimingEstimateUnavailable(
-        ReplicationActionParams actionParams,
-        Map<String, Object> components,
-        String modelStatus,
-        String reason
-    ) {
-        Map<String, Object> estimate = new LinkedHashMap<>();
-        estimate.put("estimate_method", TimingEstimateModels.ESTIMATE_METHOD);
-        estimate.put("model_scope", TimingEstimateModels.MODEL_SCOPE);
-        estimate.put("not_signoff_truth", true);
-        estimate.put("design_state", TimingEstimateModels.DESIGN_STATE_PRE_APPLY_PLANNING);
-        estimate.put("not_post_route_signoff", true);
-        estimate.put("baseline_status", TimingEstimateModels.BASELINE_STATUS_NOT_RUN);
-        estimate.put("model_status", modelStatus);
-        estimate.put("model_status_reason", reason == null ? "" : reason);
-        estimate.put("output_model_status", TimingEstimateModels.MODEL_STATUS_INCOMPLETE);
-        estimate.put("boundary_model_status", TimingEstimateModels.MODEL_STATUS_UNAVAILABLE);
-        estimate.put("equivalent_driver_status", TimingEstimateModels.MODEL_STATUS_INCOMPLETE);
-        estimate.put("timing_confidence", "unavailable");
-        components.put("rw_timing_estimate", estimate);
-        components.put("rw_timing_design_state", TimingEstimateModels.DESIGN_STATE_PRE_APPLY_PLANNING);
-        components.put("rw_timing_not_post_route_signoff", true);
-        components.put("rw_timing_model_status", modelStatus);
-        components.put("rw_timing_output_model_status", TimingEstimateModels.MODEL_STATUS_INCOMPLETE);
-        components.put("rw_timing_boundary_model_status", TimingEstimateModels.MODEL_STATUS_UNAVAILABLE);
-        components.put("rw_timing_baseline_status", TimingEstimateModels.BASELINE_STATUS_NOT_RUN);
-        components.put("rw_timing_equivalent_driver_status", TimingEstimateModels.MODEL_STATUS_INCOMPLETE);
-        components.put("rw_timing_confidence", "unavailable");
-        components.put("rw_timing_calc_failure_samples", List.of());
-        components.put("rw_timing_output_before_ps", null);
-        components.put("rw_timing_output_after_ps", null);
-        components.put("rw_timing_output_improvement_ps", null);
-        components.put("rw_timing_output_relative_improvement", null);
-        components.put("rw_timing_critical_sink_improvement_ps", null);
-        components.put("rw_timing_critical_sink_relative_improvement", null);
-        components.put("rw_timing_boundary_added_ps", null);
-        components.put("rw_timing_boundary_to_output_ratio", null);
-        components.put("rw_timing_marginal_replica_benefits", List.of());
-        components.put("rw_timing_marginal_replica_benefit_ps", null);
-        components.put("rw_timing_effective_benefit_ps", null);
-        components.put("rw_timing_boundary_to_effective_benefit_ratio", null);
-        components.put("rw_timing_candidate_ordering_score", null);
-        components.put("rw_timing_candidate_ordering_score_components", Map.of());
-        components.put("rw_timing_unresolved_count", 0);
-        components.put("rw_timing_pruned", false);
-        components.put("rw_timing_pruning_reason", "");
-        components.put("rw_timing_pruning_message", "");
-        components.put("rw_timing_pruning_evidence", Map.of());
-        components.put("rw_timing_pruning_incomplete_estimate_not_pruned", true);
-        components.put(
-            "rw_timing_pruning_mode",
-            actionParams == null ? "strong_only" : actionParams.timingEstimatePruningMode
-        );
-        components.put("rw_timing_rank_penalty_reason", "");
-        components.put("rw_timing_rank_penalty_score", 0.0);
-        components.put("rw_timing_rank_penalty_applied", false);
-        components.put("rw_timing_rank_penalty_message", "");
-        putEquivalentDriverNoGainDiagnosis(components);
-    }
-
-    private static void putEquivalentDriverNoGainDiagnosis(
-        Map<String, Object> components
-    ) {
-        if (components == null) {
-            return;
-        }
-        Map<String, Object> diagnosis = new LinkedHashMap<>();
-        diagnosis.put("diagnosis_schema", "equivalent_driver_no_gain_diagnosis_v1");
-        diagnosis.put("diagnosis_scope", "pre_vivado_candidate_expectation");
-        diagnosis.put("source_fanout_relief", components.getOrDefault("source_fanout_reduction", 0.0));
-        diagnosis.put(
-            "source_route_span_reduction",
-            components.getOrDefault("source_route_span_reduction", 0.0)
-        );
-        diagnosis.put(
-            "alternative_driver_distance_benefit",
-            components.getOrDefault("alternative_driver_distance_benefit", 0.0)
-        );
-        diagnosis.put(
-            "alternative_net_fanout_before",
-            components.getOrDefault("alternative_net_fanout_before", 0)
-        );
-        diagnosis.put(
-            "alternative_net_fanout_growth_count",
-            components.getOrDefault("alternative_net_fanout_growth_count", 0)
-        );
-        diagnosis.put(
-            "alternative_net_fanout_growth_penalty",
-            components.getOrDefault("alternative_net_fanout_growth_penalty", 0.0)
-        );
-        diagnosis.put(
-            "destination_existing_sink_count",
-            components.getOrDefault("equivalent_driver_selected_net_existing_sink_count",
-                components.getOrDefault("equivalent_driver_destination_existing_sink_count", 0))
-        );
-        diagnosis.put(
-            "destination_post_move_sink_count",
-            components.getOrDefault("equivalent_driver_selected_net_post_move_sink_count",
-                components.getOrDefault("equivalent_driver_destination_post_move_sink_count", 0))
-        );
-        diagnosis.put(
-            "destination_route_pip_count",
-            components.getOrDefault("equivalent_driver_selected_net_pip_count",
-                components.getOrDefault("equivalent_driver_destination_route_tree_pip_count", 0))
-        );
-        diagnosis.put(
-            "destination_victim_regression_status",
-            components.getOrDefault(
-                "equivalent_driver_destination_victim_regression_status",
-                components.getOrDefault(
-                    "rw_timing_equivalent_driver_destination_existing_sink_regression_status",
-                    ""
-                )
-            )
-        );
-        diagnosis.put(
-            "current_wiring_candidate_present",
-            components.getOrDefault("equivalent_driver_current_wiring_candidate_present", false)
-        );
-        diagnosis.put(
-            "current_wiring_candidate_won",
-            components.getOrDefault("equivalent_driver_current_wiring_candidate_won", false)
-        );
-        diagnosis.put(
-            "critical_sink_moved_to_alternative",
-            components.getOrDefault("critical_sink_moved_to_alternative", false)
-        );
-        diagnosis.put(
-            "rw_timing_model_status",
-            components.getOrDefault("rw_timing_model_status", "")
-        );
-        diagnosis.put(
-            "rw_timing_output_model_status",
-            components.getOrDefault("rw_timing_output_model_status", "")
-        );
-        diagnosis.put(
-            "rw_timing_expected_effective_benefit_ps",
-            components.get("rw_timing_effective_benefit_ps")
-        );
-        diagnosis.put(
-            "rw_timing_candidate_ordering_score",
-            components.get("rw_timing_candidate_ordering_score")
-        );
-        diagnosis.put(
-            "rw_timing_rank_penalty_reason",
-            components.getOrDefault("rw_timing_rank_penalty_reason", "")
-        );
-        diagnosis.put("equivalent_driver_ed_only_sandbox_removed", true);
-        diagnosis.put(
-            "equivalent_driver_sandbox_status",
-            components.getOrDefault("equivalent_driver_sandbox_status", "")
-        );
-        diagnosis.put(
-            "equivalent_driver_sandbox_effective_benefit_ps",
-            components.get("equivalent_driver_sandbox_effective_benefit_ps")
-        );
-        diagnosis.put(
-            "equivalent_driver_sandbox_regression_detected",
-            components.getOrDefault("equivalent_driver_sandbox_regression_detected", false)
-        );
-        diagnosis.put("rw_timing_not_post_route_signoff", true);
-        diagnosis.put("vivado_fmax_result", "pending_promotion_gate");
-        diagnosis.put(
-            "final_truth",
-            "vivado_promotion_gate_contest_fmax_route_hold_pulse_equivalence"
-        );
-        components.put("equivalent_driver_no_gain_diagnosis", diagnosis);
-    }
-
-    private static Map<String, Object> equivalentTimingThresholds(
-        ReplicationActionParams actionParams
-    ) {
-        Map<String, Object> thresholds = new LinkedHashMap<>();
-        thresholds.put("timing_estimate_enabled", actionParams.timingEstimateEnabled);
-        thresholds.put("timing_estimate_use_for_pruning", actionParams.timingEstimateUseForPruning);
-        thresholds.put(
-            "timing_estimate_strong_unfavorable_margin_ps",
-            actionParams.timingEstimateStrongUnfavorableMarginPs
-        );
-        thresholds.put(
-            "timing_estimate_max_boundary_to_output_ratio",
-            actionParams.timingEstimateMaxBoundaryToOutputRatio
-        );
-        thresholds.put("timing_estimate_pruning_mode", actionParams.timingEstimatePruningMode);
-        thresholds.put(
-            "equivalent_driver_timing_model",
-            "pre_apply_existing_alternative_driver_v1"
-        );
-        return thresholds;
-    }
-
-    private static List<String> alternativeExistingSinkPins(Net alternativeNet) {
-        if (alternativeNet == null || alternativeNet.getSinkPins() == null) {
-            return List.of();
-        }
-        List<String> pins = new ArrayList<>();
-        Set<String> seen = new LinkedHashSet<>();
-        for (SitePinInst sink : alternativeNet.getSinkPins()) {
-            String name = RouteRepair.sitePinIdentity(sink);
-            if (!name.isEmpty() && seen.add(name)) {
-                pins.add(name);
-            }
-        }
-        return pins;
-    }
-
-    private static Double maxOriginalDelay(
-        List<DriverSplitSinkTimingEstimate> estimates,
-        boolean includeCandidateOnly
-    ) {
-        Double maxDelay = null;
-        for (DriverSplitSinkTimingEstimate estimate : estimates) {
-            if (
-                estimate == null
-                    || estimate.originalDelayPs == null
-                    || (!includeCandidateOnly && isCandidateOnlyEstimate(estimate))
-            ) {
-                continue;
-            }
-            maxDelay = maxDelay == null
-                ? estimate.originalDelayPs
-                : Math.max(maxDelay, estimate.originalDelayPs);
-        }
-        return maxDelay == null ? null : roundedMetric(maxDelay);
-    }
-
-    private static Double maxCandidateDelay(
-        List<DriverSplitSinkTimingEstimate> estimates,
-        boolean includeCandidateOnly
-    ) {
-        Double maxDelay = null;
-        for (DriverSplitSinkTimingEstimate estimate : estimates) {
-            if (
-                estimate == null
-                    || estimate.candidateDelayPs == null
-                    || (!includeCandidateOnly && isCandidateOnlyEstimate(estimate))
-            ) {
-                continue;
-            }
-            maxDelay = maxDelay == null
-                ? estimate.candidateDelayPs
-                : Math.max(maxDelay, estimate.candidateDelayPs);
-        }
-        return maxDelay == null ? null : roundedMetric(maxDelay);
-    }
-
-    private static boolean isCandidateOnlyEstimate(DriverSplitSinkTimingEstimate estimate) {
-        return estimate != null && estimate.originalDelayPs == null;
-    }
-
-    private static Double maxCandidateOnlyDelay(
-        List<DriverSplitSinkTimingEstimate> estimates
-    ) {
-        Double maxDelay = null;
-        for (DriverSplitSinkTimingEstimate estimate : estimates == null
-            ? List.<DriverSplitSinkTimingEstimate>of()
-            : estimates) {
-            if (!isCandidateOnlyEstimate(estimate) || estimate.candidateDelayPs == null) {
-                continue;
-            }
-            maxDelay = maxDelay == null
-                ? estimate.candidateDelayPs
-                : Math.max(maxDelay, estimate.candidateDelayPs);
-        }
-        return maxDelay == null ? null : roundedMetric(maxDelay);
-    }
-
-    private static Double criticalSinkImprovementPs(
-        List<DriverSplitSinkTimingEstimate> estimates
-    ) {
-        for (DriverSplitSinkTimingEstimate estimate : estimates) {
-            if (
-                estimate != null
-                    && estimate.criticalSink
-                    && estimate.originalDelayPs != null
-                    && estimate.candidateDelayPs != null
-            ) {
-                return roundedSignedMetric(estimate.originalDelayPs - estimate.candidateDelayPs);
-            }
-        }
-        return null;
-    }
-
-    private static Double criticalSinkRelativeImprovement(
-        List<DriverSplitSinkTimingEstimate> estimates
-    ) {
-        for (DriverSplitSinkTimingEstimate estimate : estimates) {
-            if (
-                estimate != null
-                    && estimate.criticalSink
-                    && estimate.originalDelayPs != null
-                    && estimate.candidateDelayPs != null
-                    && estimate.originalDelayPs > 0.0
-            ) {
-                return roundedSignedMetric(
-                    (estimate.originalDelayPs - estimate.candidateDelayPs)
-                        / estimate.originalDelayPs
-                );
-            }
-        }
-        return null;
-    }
-
-    private static Double equivalentDriverWorstMovedSinkImprovementPs(
-        List<DriverSplitSinkTimingEstimate> estimates
-    ) {
-        Double worst = null;
-        for (DriverSplitSinkTimingEstimate estimate : estimates == null
-            ? List.<DriverSplitSinkTimingEstimate>of()
-            : estimates) {
-            if (!equivalentDriverMovedSinkEstimate(estimate)) {
-                continue;
-            }
-            double improvement = estimate.originalDelayPs - estimate.candidateDelayPs;
-            worst = worst == null ? improvement : Math.min(worst, improvement);
-        }
-        return worst == null ? null : roundedSignedMetric(worst);
-    }
-
-    private static Double equivalentDriverAverageMovedSinkImprovementPs(
-        List<DriverSplitSinkTimingEstimate> estimates
-    ) {
-        double total = 0.0;
-        int count = 0;
-        for (DriverSplitSinkTimingEstimate estimate : estimates == null
-            ? List.<DriverSplitSinkTimingEstimate>of()
-            : estimates) {
-            if (!equivalentDriverMovedSinkEstimate(estimate)) {
-                continue;
-            }
-            total += estimate.originalDelayPs - estimate.candidateDelayPs;
-            count++;
-        }
-        return count == 0 ? null : roundedSignedMetric(total / (double) count);
-    }
-
-    private static Double equivalentDriverWorstRetainedSinkRiskPs(
-        List<DriverSplitSinkTimingEstimate> estimates
-    ) {
-        Double worstRisk = null;
-        for (DriverSplitSinkTimingEstimate estimate : estimates == null
-            ? List.<DriverSplitSinkTimingEstimate>of()
-            : estimates) {
-            if (
-                estimate == null
-                    || !"original".equals(estimate.groupId)
-                    || estimate.originalDelayPs == null
-                    || estimate.candidateDelayPs == null
-            ) {
-                continue;
-            }
-            double regression = estimate.candidateDelayPs - estimate.originalDelayPs;
-            worstRisk = worstRisk == null ? regression : Math.max(worstRisk, regression);
-        }
-        return worstRisk == null ? null : roundedSignedMetric(worstRisk);
-    }
-
-    private static boolean equivalentDriverMovedSinkEstimate(
-        DriverSplitSinkTimingEstimate estimate
-    ) {
-        return estimate != null
-            && estimate.groupId != null
-            && estimate.groupId.startsWith("replica_")
-            && estimate.originalDelayPs != null
-            && estimate.candidateDelayPs != null;
-    }
-
-    private static void refreshEquivalentDriverPreSandboxTimingEvidence(
-        Map<String, Object> components,
-        Double expectedWorstMovedSinkDelta,
-        Double expectedAverageMovedSinkDelta,
-        Double worstRetainedSinkRisk
-    ) {
-        if (components == null) {
-            return;
-        }
-        Object rawEvidence = components.get("equivalent_driver_pre_sandbox_evidence");
-        if (!(rawEvidence instanceof Map<?, ?> rawMap)) {
-            return;
-        }
-        Map<String, Object> evidence = new LinkedHashMap<>();
-        for (Map.Entry<?, ?> entry : rawMap.entrySet()) {
-            if (entry.getKey() != null) {
-                evidence.put(String.valueOf(entry.getKey()), entry.getValue());
-            }
-        }
-        evidence.put("expected_worst_moved_sink_delta", expectedWorstMovedSinkDelta);
-        evidence.put("expected_average_moved_sink_delta", expectedAverageMovedSinkDelta);
-        evidence.put("worst_retained_sink_risk", worstRetainedSinkRisk);
-        evidence.put("expected_moved_sink_delta_source", "pre_apply_timing_model");
-        Object rawComponents = evidence.get("pre_sandbox_rank_score_components");
-        if (rawComponents instanceof Map<?, ?> rawComponentMap) {
-            Map<String, Object> rankComponents = new LinkedHashMap<>();
-            for (Map.Entry<?, ?> entry : rawComponentMap.entrySet()) {
-                if (entry.getKey() != null) {
-                    rankComponents.put(String.valueOf(entry.getKey()), entry.getValue());
-                }
-            }
-            rankComponents.put("expected_worst_moved_sink_delta", expectedWorstMovedSinkDelta);
-            rankComponents.put("expected_average_moved_sink_delta", expectedAverageMovedSinkDelta);
-            rankComponents.put("worst_retained_sink_risk", worstRetainedSinkRisk);
-            evidence.put("pre_sandbox_rank_score_components", rankComponents);
-        }
-        components.put("equivalent_driver_pre_sandbox_evidence", evidence);
-        copyEquivalentDriverPreSandboxEvidenceFields(components, evidence);
-    }
-
-    private static List<Map<String, Object>> equivalentMarginalReplicaBenefits(
-        DriverSplitTimingEstimate estimate,
-        int alternativeExistingSinkCount
-    ) {
-        Double before = maxOriginalDelay(estimate.sinkEstimates, false);
-        Double afterMovedOnly = maxCandidateDelay(estimate.sinkEstimates, false);
-        Double afterIncludingExisting = maxCandidateDelay(estimate.sinkEstimates, true);
-        Double improvement = before == null || afterMovedOnly == null
-            ? null
-            : roundedSignedMetric(before - afterMovedOnly);
-        Double movedOnlyImprovement = before == null || afterMovedOnly == null
-            ? null
-            : roundedSignedMetric(before - afterMovedOnly);
-        Double contribution = before == null || before <= 0.0 || improvement == null
-            ? null
-            : roundedSignedMetric(improvement / before);
-        int movedResolved = 0;
-        int movedUnresolved = 0;
-        for (DriverSplitSinkTimingEstimate sinkEstimate : estimate.sinkEstimates) {
-            if (isCandidateOnlyEstimate(sinkEstimate)) {
-                continue;
-            }
-            if (sinkEstimate.originalDelayPs != null && sinkEstimate.candidateDelayPs != null) {
-                movedResolved++;
-            } else {
-                movedUnresolved++;
-            }
-        }
-        Map<String, Object> benefit = new LinkedHashMap<>();
-        benefit.put("replica_id", "replica_0");
-        benefit.put("group_id", "replica_0");
-        benefit.put("moved_sink_count", movedResolved + movedUnresolved);
-        benefit.put("resolved_moved_sink_count", movedResolved);
-        benefit.put("unresolved_moved_sink_count", movedUnresolved);
-        benefit.put("alternative_existing_sink_count", alternativeExistingSinkCount);
-        benefit.put("output_before_ps", before);
-        benefit.put("output_after_ps", afterMovedOnly);
-        benefit.put("output_after_including_existing_alt_sinks_ps", afterIncludingExisting);
-        benefit.put("moved_output_after_ps", afterMovedOnly);
-        benefit.put("output_improvement_ps", improvement);
-        benefit.put("moved_output_improvement_ps", movedOnlyImprovement);
-        benefit.put("ordering_score_contribution", contribution);
-        benefit.put("existing_alt_delay_used_for_ordering", false);
-        benefit.put(
-            "existing_alt_delay_status",
-            "absolute_delay_only_no_before_after_regression_pair"
-        );
-        benefit.put("not_signoff_truth", true);
-        return List.of(benefit);
-    }
-
-    private static Double maxMarginalReplicaBenefitPs(
-        List<Map<String, Object>> marginalReplicaBenefits
-    ) {
-        Double best = null;
-        for (Map<String, Object> benefit : marginalReplicaBenefits) {
-            Double improvement = numberOrNull(benefit.get("output_improvement_ps"));
-            if (improvement == null) {
-                continue;
-            }
-            best = best == null ? improvement : Math.max(best, improvement);
-        }
-        return best == null ? null : roundedSignedMetric(best);
-    }
-
-    private static Double marginalReplicaOrderingSignal(
-        List<Map<String, Object>> marginalReplicaBenefits
-    ) {
-        double total = 0.0;
-        int count = 0;
-        for (Map<String, Object> benefit : marginalReplicaBenefits) {
-            Double contribution = numberOrNull(benefit.get("ordering_score_contribution"));
-            if (contribution == null) {
-                continue;
-            }
-            total += contribution;
-            count++;
-        }
-        return count == 0 ? null : roundedSignedMetric(total / (double) count);
-    }
-
-    private static Double effectiveTimingBenefitPs(
-        Double outputImprovementPs,
-        Double criticalSinkImprovementPs,
-        Double marginalReplicaBenefitPs
-    ) {
-        Double effective = null;
-        for (Double value : new Double[] {
-            outputImprovementPs,
-            criticalSinkImprovementPs,
-            marginalReplicaBenefitPs
-        }) {
-            if (value == null) {
-                continue;
-            }
-            effective = effective == null ? value : Math.max(effective, value);
-        }
-        return effective == null ? null : roundedSignedMetric(effective);
-    }
-
-    private static Double equivalentDriverConservativeTimingBenefitPs(
-        Double outputImprovementPs,
-        Double criticalSinkImprovementPs,
-        Double marginalReplicaBenefitPs
-    ) {
-        Double effective = null;
-        for (Double value : new Double[] {
-            outputImprovementPs,
-            criticalSinkImprovementPs,
-            marginalReplicaBenefitPs
-        }) {
-            if (value == null) {
-                continue;
-            }
-            effective = effective == null ? value : Math.min(effective, value);
-        }
-        return effective == null ? null : roundedSignedMetric(effective);
-    }
-
-    private static int unresolvedTimingCount(DriverSplitTimingEstimate estimate) {
-        if (estimate == null) {
-            return 0;
-        }
-        return Math.max(
-            0,
-            estimate.unresolvedSourceNetCount
-                + estimate.unresolvedOriginalPinCount
-                + estimate.unresolvedCandidatePinCount
-                + estimate.unresolvedBoundaryNetCount
-                + estimate.timingCalculationFailureCount
-                + estimate.duplicateMovedSinkCount
-        );
-    }
-
-    private static Double timingCandidateOrderingScore(
-        String modelStatus,
-        Double outputRelativeImprovement,
-        Double effectiveTimingBenefitPs,
-        Double boundaryAddedPs,
-        Double boundaryToEffectiveBenefitRatio,
-        Double criticalSinkRelativeImprovement,
-        Double marginalReplicaOrderingSignal,
-        int unresolvedCount
-    ) {
-        double total = 0.0;
-        int terms = 0;
-        if (outputRelativeImprovement != null) {
-            total += outputRelativeImprovement;
-            terms++;
-        }
-        if (criticalSinkRelativeImprovement != null) {
-            total += criticalSinkRelativeImprovement;
-            terms++;
-        }
-        if (marginalReplicaOrderingSignal != null) {
-            total += marginalReplicaOrderingSignal;
-            terms++;
-        }
-        Double boundaryPressure = equivalentBoundaryPressure(
-            effectiveTimingBenefitPs,
-            boundaryAddedPs,
-            boundaryToEffectiveBenefitRatio
-        );
-        if (boundaryPressure != null) {
-            total -= boundaryPressure;
-            terms++;
-        }
-        if (terms == 0) {
-            return null;
-        }
-        double score = total / (double) terms;
-        if (!TimingEstimateModels.MODEL_STATUS_COMPLETE.equals(modelStatus)) {
-            score -= Math.min(1.0, Math.max(0, unresolvedCount) / 16.0);
-        }
-        return roundedSignedMetric(score);
-    }
-
-    private static Double equivalentDriverTimingCandidateOrderingScore(
-        String modelStatus,
-        Double outputRelativeImprovement,
-        Double effectiveTimingBenefitPs,
-        Double criticalSinkRelativeImprovement,
-        Double marginalReplicaOrderingSignal,
-        int unresolvedCount
-    ) {
-        if (outputRelativeImprovement == null) {
-            return timingCandidateOrderingScore(
-                modelStatus,
-                outputRelativeImprovement,
-                effectiveTimingBenefitPs,
-                null,
-                null,
-                criticalSinkRelativeImprovement,
-                marginalReplicaOrderingSignal,
-                unresolvedCount
-            );
-        }
-        Double score = outputRelativeImprovement;
-        if (criticalSinkRelativeImprovement != null) {
-            score = Math.min(score, criticalSinkRelativeImprovement);
-        }
-        if (marginalReplicaOrderingSignal != null) {
-            score = Math.min(score, marginalReplicaOrderingSignal);
-        }
-        if (effectiveTimingBenefitPs != null && effectiveTimingBenefitPs <= 0.0) {
-            score = Math.min(score, 0.0);
-        }
-        if (!TimingEstimateModels.MODEL_STATUS_COMPLETE.equals(modelStatus)) {
-            score -= Math.min(1.0, Math.max(0, unresolvedCount) / 16.0);
-        }
-        return roundedSignedMetric(score);
-    }
-
-    private static Map<String, Object> equivalentTimingOrderingScoreComponents(
-        String modelStatus,
-        Double outputRelativeImprovement,
-        Double outputImprovementPs,
-        Double effectiveTimingBenefitPs,
-        Double criticalSinkRelativeImprovement,
-        Double marginalReplicaOrderingSignal,
-        Double existingAltMaxDelayPs,
-        int unresolvedCount,
-        Double orderingScore
-    ) {
-        Map<String, Object> components = new LinkedHashMap<>();
-        components.put("model_status", modelStatus);
-        components.put("output_relative_improvement", outputRelativeImprovement);
-        components.put("output_improvement_ps", outputImprovementPs);
-        components.put("effective_timing_benefit_ps", effectiveTimingBenefitPs);
-        components.put(
-            "equivalent_driver_effective_benefit_policy",
-            "min_output_critical_marginal_two_net_v1"
-        );
-        components.put(
-            "equivalent_driver_ordering_policy",
-            "maximin_output_critical_marginal_two_net_v1"
-        );
-        components.put(
-            "output_improvement_required_for_positive_ordering",
-            true
-        );
-        components.put("critical_sink_relative_improvement", criticalSinkRelativeImprovement);
-        components.put("marginal_replica_ordering_signal", marginalReplicaOrderingSignal);
-        components.put("existing_alt_max_delay_ps", existingAltMaxDelayPs);
-        components.put(
-            "existing_alt_delay_used_for_ordering",
-            false
-        );
-        components.put(
-            "destination_existing_sink_regression_status",
-            "unavailable_pre_apply_no_mutated_route_tree"
-        );
-        components.put("boundary_added_ps", null);
-        components.put("boundary_to_effective_benefit_ratio", null);
-        components.put("boundary_pressure", null);
-        components.put("unresolved_count", unresolvedCount);
-        components.put("ordering_score", orderingScore);
-        components.put("equivalent_driver_timing_model", "pre_apply_existing_alternative_driver_v1");
-        components.put("not_signoff_truth", true);
-        return components;
-    }
-
-    private static Double equivalentBoundaryPressure(
-        Double effectiveTimingBenefitPs,
-        Double boundaryAddedPs,
-        Double boundaryToEffectiveBenefitRatio
-    ) {
-        if (boundaryToEffectiveBenefitRatio != null) {
-            return boundaryToEffectiveBenefitRatio;
-        }
-        if (boundaryAddedPs == null || boundaryAddedPs <= 0.0) {
-            return null;
-        }
-        if (effectiveTimingBenefitPs != null && effectiveTimingBenefitPs > 0.0) {
-            return roundedSignedMetric(boundaryAddedPs / effectiveTimingBenefitPs);
-        }
-        return 1.0;
     }
 
     private static Double numberOrNull(Object value) {
@@ -5366,122 +4220,25 @@ public final class ClusteredReplicationService {
         if (actionParams == null || !actionParams.shortConeModelPositiveCapBumpEnabled) {
             return selected;
         }
-        int coneCellCount = cone == null ? 0 : Math.max(1, cone.cellCount());
-        int bumpedReplicaLimit = Math.min(
-            Math.max(1, uncappedReplicaLimit),
-            Math.max(1, ordinaryReplicaLimit)
-                + Math.max(0, actionParams.shortConeModelPositiveCapBumpMaxExtraReplicas)
+        Map<String, Object> removedEvidence = new LinkedHashMap<>();
+        removedEvidence.put("candidate_scope", "short_cone_clone");
+        removedEvidence.put("short_cone_model_positive_cap_bump_enabled", true);
+        removedEvidence.put(
+            "rejection_reason",
+            "short_cone_model_positive_cap_bump_removed_with_timing_ranker"
         );
-        Map<String, Object> baseEvidence = shortConeCapBumpBaseEvidence(
-            actionParams,
-            coneCellCount,
-            ordinaryReplicaLimit,
-            uncappedReplicaLimit,
-            bumpedReplicaLimit
+        removedEvidence.put(
+            "message",
+            "Short-cone model-positive cap-bump candidates depended on the removed "
+                + "pre-apply TimingModel rank/prune path."
         );
-        if (bumpedReplicaLimit <= ordinaryReplicaLimit) {
-            if (diagnostics != null) {
-                diagnostics.recordShortConeCapBumpRejected(
-                    "short_cone_model_positive_cap_bump_no_replica_headroom",
-                    baseEvidence
-                );
-            }
-            return selected;
-        }
-        Set<String> ordinaryKeys = new LinkedHashSet<>();
-        for (SinkPartitionPlan partition : ordinaryPartitions == null ? List.<SinkPartitionPlan>of() : ordinaryPartitions) {
-            if (partition != null) {
-                ordinaryKeys.add(partition.partitionKey());
-            }
-        }
-        List<SinkPartitionPlan> bumpedPartitions = SinkPartitionPlan.candidatePartitions(
-            recovered,
-            evidence == null ? "" : evidence.sinkPinName(),
-            actionParams.clusterPolicy,
-            bumpedReplicaLimit,
-            Math.max(1, actionParams.maxSinkGroups),
-            sourceCell
-        );
-        int maxCandidates = Math.max(
-            1,
-            actionParams.shortConeModelPositiveCapBumpMaxCandidates
-        );
-        for (SinkPartitionPlan partition : bumpedPartitions) {
-            if (partition == null) {
-                continue;
-            }
-            int selectedReplicaCount = partition.replicaGroupPinSets.size();
-            if (selectedReplicaCount <= ordinaryReplicaLimit
-                || ordinaryKeys.contains(partition.partitionKey())) {
-                continue;
-            }
-            int expectedPlacementTargetCount = selectedReplicaCount * coneCellCount;
-            int estimatedChangedNetCount = shortConeEstimatedChangedNetCount(
-                selectedReplicaCount,
-                expectedPlacementTargetCount
+        if (diagnostics != null) {
+            diagnostics.recordShortConeCapBumpRejected(
+                "short_cone_model_positive_cap_bump_removed_with_timing_ranker",
+                removedEvidence
             );
-            Map<String, Object> partitionEvidence = new LinkedHashMap<>(baseEvidence);
-            partitionEvidence.put("candidate_scope", "short_cone_clone");
-            partitionEvidence.put(
-                "cap_bump_stage",
-                "second_stage_model_positive_gate"
-            );
-            partitionEvidence.put("short_cone_sink_partition_key", partition.partitionKey());
-            partitionEvidence.put("short_cone_selected_replica_count", selectedReplicaCount);
-            partitionEvidence.put("moved_sink_count", partition.replicaGroupPins.size());
-            partitionEvidence.put("expected_placement_target_count", expectedPlacementTargetCount);
-            partitionEvidence.put("estimated_changed_net_count", estimatedChangedNetCount);
-            partitionEvidence.put("partition", partition);
-            if (diagnostics != null) {
-                diagnostics.recordShortConeCapBumpConsidered(partitionEvidence);
-            }
-            if (selected.size() >= maxCandidates) {
-                if (diagnostics != null) {
-                    diagnostics.recordShortConeCapBumpRejected(
-                        "short_cone_model_positive_cap_bump_candidate_budget_exhausted",
-                        partitionEvidence
-                    );
-                }
-                continue;
-            }
-            selected.put(partition.partitionKey(), partitionEvidence);
         }
         return selected;
-    }
-
-    private static Map<String, Object> shortConeCapBumpBaseEvidence(
-        ReplicationActionParams actionParams,
-        int coneCellCount,
-        int ordinaryReplicaLimit,
-        int uncappedReplicaLimit,
-        int bumpedReplicaLimit
-    ) {
-        Map<String, Object> evidence = new LinkedHashMap<>();
-        evidence.put(
-            "short_cone_model_positive_cap_bump_enabled",
-            actionParams != null && actionParams.shortConeModelPositiveCapBumpEnabled
-        );
-        evidence.put(
-            "short_cone_model_positive_cap_bump_max_extra_replicas",
-            actionParams == null ? 0 : actionParams.shortConeModelPositiveCapBumpMaxExtraReplicas
-        );
-        evidence.put(
-            "short_cone_model_positive_cap_bump_min_benefit_ps",
-            actionParams == null ? 0.0 : actionParams.shortConeModelPositiveCapBumpMinBenefitPs
-        );
-        evidence.put(
-            "short_cone_model_positive_cap_bump_max_candidates",
-            actionParams == null ? 0 : actionParams.shortConeModelPositiveCapBumpMaxCandidates
-        );
-        evidence.put("ordinary_replica_limit", ordinaryReplicaLimit);
-        evidence.put("uncapped_replica_limit", uncappedReplicaLimit);
-        evidence.put("bumped_replica_limit", bumpedReplicaLimit);
-        evidence.put("cone_cell_count", coneCellCount);
-        evidence.put("max_changed_cells", actionParams == null ? 0 : actionParams.maxChangedCells);
-        evidence.put("max_changed_nets", actionParams == null ? 0 : actionParams.maxChangedNets);
-        evidence.put("absolute_changed_caps_remain_hard", true);
-        evidence.put("not_signoff_truth", true);
-        return evidence;
     }
 
     private static int shortConeEstimatedChangedNetCount(
@@ -9486,14 +8243,8 @@ public final class ClusteredReplicationService {
         private Map<String, Integer> timingPruneReasonCounts() {
             Map<String, Integer> counts = new LinkedHashMap<>();
             for (String reason : List.of(
-                "short_cone_timing_estimate_strongly_unfavorable",
                 "short_cone_boundary_cost_unfavorable",
-                "short_cone_clone_count_no_marginal_benefit",
-                "rw_timing_estimate_strongly_unfavorable",
-                "rw_timing_estimate_boundary_cost_exceeds_output_savings",
-                "rw_timing_estimate_no_marginal_replica_benefit",
-                EQUIVALENT_DRIVER_SANDBOX_REGRESSION,
-                EQUIVALENT_DRIVER_SANDBOX_CONFIDENCE_INCOMPLETE
+                "short_cone_clone_count_no_marginal_benefit"
             )) {
                 int count = rejectedCounts.getOrDefault(reason, 0);
                 if (count > 0) {
@@ -9641,36 +8392,11 @@ public final class ClusteredReplicationService {
             ) > 0) {
                 return EQUIVALENT_DRIVER_CURRENT_WIRING_STRUCTURAL_BASELINE_WINS;
             }
-            if (rejectedCounts.getOrDefault(
-                EQUIVALENT_DRIVER_SANDBOX_REGRESSION,
-                0
-            ) > 0) {
-                return EQUIVALENT_DRIVER_SANDBOX_REGRESSION;
-            }
-            if (rejectedCounts.getOrDefault(
-                EQUIVALENT_DRIVER_SANDBOX_CONFIDENCE_INCOMPLETE,
-                0
-            ) > 0) {
-                return EQUIVALENT_DRIVER_SANDBOX_CONFIDENCE_INCOMPLETE;
-            }
-            if (rejectedCounts.getOrDefault(
-                EQUIVALENT_DRIVER_CURRENT_WIRING_TIMING_BASELINE_WINS,
-                0
-            ) > 0) {
-                return EQUIVALENT_DRIVER_CURRENT_WIRING_TIMING_BASELINE_WINS;
-            }
-            if (rejectedCounts.getOrDefault(
-                EQUIVALENT_DRIVER_CURRENT_WIRING_TIMING_CONFIDENCE_INCOMPLETE,
-                0
-            ) > 0) {
-                return EQUIVALENT_DRIVER_CURRENT_WIRING_TIMING_CONFIDENCE_INCOMPLETE;
-            }
             for (String shortConeReason : List.of(
                 "short_cone_source_control_like",
                 "short_cone_boundary_unresolved",
                 "short_cone_boundary_fixed_route",
                 "short_cone_boundary_cost_unfavorable",
-                "short_cone_timing_estimate_strongly_unfavorable",
                 "short_cone_internal_cost_dominates_output_savings",
                 "short_cone_clone_count_no_marginal_benefit",
                 "short_cone_no_legal_cone_placement",
@@ -9722,20 +8448,12 @@ public final class ClusteredReplicationService {
             String dominantReason = "";
             int dominantCount = 0;
             for (String reason : List.of(
-                "short_cone_timing_estimate_strongly_unfavorable",
                 "short_cone_boundary_cost_unfavorable",
                 "short_cone_clone_count_no_marginal_benefit",
-                "rw_timing_estimate_strongly_unfavorable",
-                "rw_timing_estimate_boundary_cost_exceeds_output_savings",
-                "rw_timing_estimate_no_marginal_replica_benefit",
                 "cross_tactic_insufficient_rank_score",
                 ReplicationCandidateEnvelope.CLUSTERED_SANDBOX_INFRASTRUCTURE_FAILURE,
                 ReplicationCandidateEnvelope.CLUSTERED_SANDBOX_ORIGINAL_NOOP_WINS,
-                EQUIVALENT_DRIVER_CURRENT_WIRING_STRUCTURAL_BASELINE_WINS,
-                EQUIVALENT_DRIVER_SANDBOX_REGRESSION,
-                EQUIVALENT_DRIVER_SANDBOX_CONFIDENCE_INCOMPLETE,
-                EQUIVALENT_DRIVER_CURRENT_WIRING_TIMING_BASELINE_WINS,
-                EQUIVALENT_DRIVER_CURRENT_WIRING_TIMING_CONFIDENCE_INCOMPLETE
+                EQUIVALENT_DRIVER_CURRENT_WIRING_STRUCTURAL_BASELINE_WINS
             )) {
                 int count = rejectedCounts.getOrDefault(reason, 0);
                 if (count > dominantCount) {

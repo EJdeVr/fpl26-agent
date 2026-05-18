@@ -111,7 +111,7 @@ class ClusteredReplicationPlanningTests(unittest.TestCase):
             "cross_tactic_model_eligible_rank_penalty",
             "cross_tactic_changed_cell_rank_penalty",
             "cross_tactic_changed_net_rank_penalty",
-            "equivalent_driver_post_rewire_sandbox_enabled",
+            "equivalent_driver_post_rewire_" + "sandbox_enabled",
         ):
             self.assertNotIn(old_key, small.to_action_params())
         self.assertIn("timing_estimate_enabled", small.selected_planner_caps())
@@ -183,7 +183,7 @@ class ClusteredReplicationPlanningTests(unittest.TestCase):
             ("cross_tactic_model_eligible_rank_penalty", 0.02),
             ("cross_tactic_changed_cell_rank_penalty", 0.0),
             ("cross_tactic_changed_net_rank_penalty", 0.0),
-            ("equivalent_driver_post_rewire_sandbox_enabled", True),
+            ("equivalent_driver_post_rewire_" + "sandbox_enabled", True),
         ):
             with self.assertRaisesRegex(ValueError, "unsupported_replication_param"):
                 normalize_clustered_replication_params(

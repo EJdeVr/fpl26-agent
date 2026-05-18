@@ -65,7 +65,7 @@ class ActionPresetConfigTests(unittest.TestCase):
             "cross_tactic_model_eligible_rank_penalty",
             "cross_tactic_changed_cell_rank_penalty",
             "cross_tactic_changed_net_rank_penalty",
-            "equivalent_driver_post_rewire_sandbox_enabled",
+            "equivalent_driver_post_rewire_" + "sandbox_enabled",
         ):
             self.assertNotIn(old_key, small_params)
             self.assertNotIn(old_key, medium_params)

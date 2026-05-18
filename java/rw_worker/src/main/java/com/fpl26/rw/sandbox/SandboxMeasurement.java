@@ -12,8 +12,8 @@ public record SandboxMeasurement(
     int unresolvedPinCount,
     int unroutedPinCount,
     Double sandboxRwCriticalPathDelayPs,
-    String sandboxRwTimingScope,
-    String sandboxRwTimingDelaySource,
+    String sandboxRwMeasurementScope,
+    String sandboxRwDelaySource,
     int criticalPathPipCount,
     int criticalPathSpan,
     int destinationOrNewNetFanout,
@@ -28,8 +28,8 @@ public record SandboxMeasurement(
     public SandboxMeasurement {
         candidateId = safeString(candidateId);
         routeRepairStatus = safeString(routeRepairStatus);
-        sandboxRwTimingScope = safeString(sandboxRwTimingScope);
-        sandboxRwTimingDelaySource = safeString(sandboxRwTimingDelaySource);
+        sandboxRwMeasurementScope = safeString(sandboxRwMeasurementScope);
+        sandboxRwDelaySource = safeString(sandboxRwDelaySource);
         unresolvedPinCount = Math.max(0, unresolvedPinCount);
         unroutedPinCount = Math.max(0, unroutedPinCount);
         criticalPathPipCount = Math.max(0, criticalPathPipCount);
@@ -93,8 +93,8 @@ public record SandboxMeasurement(
         values.put("unresolved_pin_count", unresolvedPinCount);
         values.put("unrouted_pin_count", unroutedPinCount);
         values.put("sandbox_rw_critical_path_delay_ps", sandboxRwCriticalPathDelayPs);
-        values.put("sandbox_rw_timing_scope", sandboxRwTimingScope);
-        values.put("sandbox_rw_timing_delay_source", sandboxRwTimingDelaySource);
+        values.put("sandbox_rw_measurement_scope", sandboxRwMeasurementScope);
+        values.put("sandbox_rw_delay_source", sandboxRwDelaySource);
         values.put("critical_path_pip_count", criticalPathPipCount);
         values.put("critical_path_span", criticalPathSpan);
         values.put("destination_or_new_net_fanout", destinationOrNewNetFanout);

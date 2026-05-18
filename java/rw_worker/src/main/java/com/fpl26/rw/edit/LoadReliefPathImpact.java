@@ -14,16 +14,9 @@ public final class LoadReliefPathImpact {
         "strict_geometric_load_relief";
     public static final String KIND_LOAD_RELIEF_GEOMETRY_ONLY =
         KIND_STRICT_GEOMETRIC_LOAD_RELIEF;
-    public static final String KIND_LOAD_RELIEF_PENDING_TIMING_MODEL =
-        "load_relief_pending_timing_model";
-    public static final String KIND_LOAD_RELIEF_TIMING_MODEL = "load_relief_timing_model";
     public static final String KIND_MISSING = "none";
     public static final String FLAG_STRICT_GEOMETRIC_LOAD_RELIEF =
         "strict_geometric_load_relief";
-    public static final String FLAG_LOAD_RELIEF_PENDING_TIMING_MODEL =
-        "load_relief_pending_timing_model";
-    public static final String REASON_NO_LOAD_RELIEF_PATH_IMPACT =
-        "rw_timing_estimate_no_load_relief_path_impact";
 
     private LoadReliefPathImpact() {
     }
@@ -51,7 +44,7 @@ public final class LoadReliefPathImpact {
     }
 
     public static boolean requiresTimingModel(ReplicationActionParams actionParams) {
-        return actionParams == null || actionParams.loadReliefRequiresTimingModel;
+        return false;
     }
 
     public static boolean criticalSinkRemainsOriginal(SinkPartitionPlan partition) {
@@ -112,9 +105,7 @@ public final class LoadReliefPathImpact {
         if (!strictPreTimingEligible) {
             return KIND_MISSING;
         }
-        return requiresTimingModel(actionParams)
-            ? KIND_LOAD_RELIEF_PENDING_TIMING_MODEL
-            : KIND_STRICT_GEOMETRIC_LOAD_RELIEF;
+        return KIND_STRICT_GEOMETRIC_LOAD_RELIEF;
     }
 
     public static boolean preTimingAdmission(
@@ -131,7 +122,7 @@ public final class LoadReliefPathImpact {
         boolean strictPreTimingEligible
     ) {
         return criticalSinkMoved
-            || (strictPreTimingEligible && !requiresTimingModel(actionParams));
+            || strictPreTimingEligible;
     }
 
     public static Map<String, Object> evidence(
@@ -200,89 +191,6 @@ public final class LoadReliefPathImpact {
         }
         components.put("load_relief_timing_estimated_benefit_ps", timingEstimatedBenefitPs);
         components.put("load_relief_path_impact_evidence", evidence);
-    }
-
-    public static void finalizeTimingProof(
-        Map<String, Object> components,
-        ReplicationActionParams actionParams,
-        String tacticPrefix,
-        String plannerDecisionKey,
-        String noPathImpactReason
-    ) {
-        if (
-            components == null
-                || actionParams == null
-                || !requiresTimingModel(actionParams)
-                || !KIND_LOAD_RELIEF_PENDING_TIMING_MODEL.equals(
-                    String.valueOf(components.getOrDefault("path_impact_proof_kind", ""))
-                )
-        ) {
-            return;
-        }
-        Double benefit = numberOrNull(components.get("rw_timing_critical_sink_improvement_ps"));
-        components.put("load_relief_timing_estimated_benefit_ps", benefit);
-        components.put("rw_timing_load_relief_original_critical_sink_benefit_ps", benefit);
-        Map<String, Object> evidence = mapComponent(components, "load_relief_path_impact_evidence");
-        evidence.put("load_relief_timing_estimated_benefit_ps", benefit);
-        evidence.put(
-            "rw_timing_output_model_status",
-            components.getOrDefault("rw_timing_output_model_status", "")
-        );
-        evidence.put(
-            "rw_timing_baseline_status",
-            components.getOrDefault("rw_timing_baseline_status", "")
-        );
-        if (benefit != null && benefit > 0.0) {
-            components.put("path_impact_proof_kind", KIND_LOAD_RELIEF_TIMING_MODEL);
-            evidence.put("path_impact_proof_kind", KIND_LOAD_RELIEF_TIMING_MODEL);
-            putTacticPathImpact(
-                components,
-                tacticPrefix,
-                true,
-                "load_relief_on_original_critical_net"
-            );
-            components.put("load_relief_path_impact_evidence", evidence);
-            return;
-        }
-
-        components.put("path_impact_proof_kind", KIND_MISSING);
-        evidence.put("path_impact_proof_kind", KIND_MISSING);
-        putTacticPathImpact(components, tacticPrefix, false, KIND_MISSING);
-        components.put("load_relief_path_impact_evidence", evidence);
-        components.put(plannerDecisionKey, noPathImpactReason);
-        components.put("pre_apply_admission_status", "rejected");
-        ReplicationModels.putPlannerAdmissionEvidence(
-            components,
-            ReplicationModels.PlannerAdmissionTier.HARD_REJECT,
-            noPathImpactReason,
-            List.of(),
-            ""
-        );
-        components.put("rw_timing_pruned", true);
-        components.put("rw_timing_pruning_reason", REASON_NO_LOAD_RELIEF_PATH_IMPACT);
-        components.put(
-            "rw_timing_pruning_message",
-            "Configured load-relief path-impact proof requires a positive pre-apply "
-                + "TimingModel estimate for the original critical sink."
-        );
-        components.put("planner_budget_rejection_reason", noPathImpactReason);
-        Map<String, Object> pruningEvidence = new LinkedHashMap<>();
-        pruningEvidence.put("reason", REASON_NO_LOAD_RELIEF_PATH_IMPACT);
-        pruningEvidence.put("not_signoff_truth", true);
-        pruningEvidence.put("approximate_planner_evidence", true);
-        pruningEvidence.put("path_impact_proof_kind", KIND_MISSING);
-        pruningEvidence.put("load_relief_timing_estimated_benefit_ps", benefit);
-        pruningEvidence.put(
-            "thresholds",
-            Map.of(
-                "load_relief_requires_timing_model", true,
-                "load_relief_min_route_span_reduction", minRouteSpanReduction(actionParams),
-                "load_relief_min_fanout_drop", minFanoutDrop(actionParams),
-                "load_relief_min_moved_branch_outlier_score",
-                minMovedBranchOutlierScore(actionParams)
-            )
-        );
-        components.put("rw_timing_pruning_evidence", pruningEvidence);
     }
 
     public static double movedBranchOutlierScore(SinkPartitionPlan partition) {
@@ -463,12 +371,7 @@ public final class LoadReliefPathImpact {
             );
             String kind = proofKind(actionParams, criticalSinkMoved, strictEligible);
             List<String> flags = strictEligible
-                ? timingModelRequired
-                    ? List.of(
-                        FLAG_STRICT_GEOMETRIC_LOAD_RELIEF,
-                        FLAG_LOAD_RELIEF_PENDING_TIMING_MODEL
-                    )
-                    : List.of(FLAG_STRICT_GEOMETRIC_LOAD_RELIEF)
+                ? List.of(FLAG_STRICT_GEOMETRIC_LOAD_RELIEF)
                 : List.of();
             return new LoadReliefProof(
                 criticalSinkPin,
@@ -543,8 +446,8 @@ public final class LoadReliefPathImpact {
             );
             evidence.put("load_relief_moved_branch_distance", round(movedBranchDistance));
             evidence.put("load_relief_thresholds", thresholdsMap());
-            evidence.put("load_relief_path_impact_enabled", pathImpactEnabled);
-            evidence.put("load_relief_requires_timing_model", timingModelRequired);
+        evidence.put("load_relief_path_impact_enabled", pathImpactEnabled);
+        evidence.put("load_relief_requires_timing_model", false);
             evidence.put("load_relief_min_route_span_reduction", round(minRouteSpanReduction));
             evidence.put("load_relief_min_fanout_drop", minFanoutDrop);
             evidence.put(
@@ -574,7 +477,7 @@ public final class LoadReliefPathImpact {
                 "load_relief_min_moved_branch_outlier_score",
                 round(minMovedBranchOutlierScore)
             );
-            thresholds.put("load_relief_requires_timing_model", timingModelRequired);
+            thresholds.put("load_relief_requires_timing_model", false);
             return thresholds;
         }
     }
@@ -590,9 +493,7 @@ public final class LoadReliefPathImpact {
         if (!strictEligible) {
             return KIND_MISSING;
         }
-        return requiresTimingModel(actionParams)
-            ? KIND_LOAD_RELIEF_PENDING_TIMING_MODEL
-            : KIND_STRICT_GEOMETRIC_LOAD_RELIEF;
+        return KIND_STRICT_GEOMETRIC_LOAD_RELIEF;
     }
 
     private static String rejectionReason(
@@ -637,40 +538,6 @@ public final class LoadReliefPathImpact {
             return "load_relief_boundary_proof_not_clean";
         }
         return "";
-    }
-
-    private static void putTacticPathImpact(
-        Map<String, Object> components,
-        String tacticPrefix,
-        boolean pathImpactProof,
-        String status
-    ) {
-        if (tacticPrefix == null || tacticPrefix.isEmpty()) {
-            return;
-        }
-        components.put(tacticPrefix + "_path_impact_proof", pathImpactProof);
-        components.put(tacticPrefix + "_path_impact_proof_status", status);
-        components.put(tacticPrefix + "_load_relief_path_impact", pathImpactProof);
-    }
-
-    private static Map<String, Object> mapComponent(
-        Map<String, Object> components,
-        String key
-    ) {
-        Object value = components.get(key);
-        Map<String, Object> result = new LinkedHashMap<>();
-        if (value instanceof Map<?, ?> map) {
-            for (Map.Entry<?, ?> entry : map.entrySet()) {
-                if (entry.getKey() != null) {
-                    result.put(String.valueOf(entry.getKey()), entry.getValue());
-                }
-            }
-        }
-        return result;
-    }
-
-    private static Double numberOrNull(Object value) {
-        return value instanceof Number number ? number.doubleValue() : null;
     }
 
     private static double groupDistanceFromCritical(

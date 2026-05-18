@@ -15,8 +15,6 @@ import com.fpl26.rw.edit.SourceSuspicionProof;
 import com.fpl26.rw.edit.StructuralImpact;
 import com.fpl26.rw.edit.StructuralImpactClass;
 import com.fpl26.rw.edit.StructuralRanker;
-import com.fpl26.rw.edit.TimingEstimatePruning;
-import com.fpl26.rw.edit.TimingEstimateService;
 import com.fpl26.rw.edit.ff.FfReplicationScoring.FfCandidateScore;
 import com.fpl26.rw.edit.SinkPartitioning.SinkPartitionPlan;
 import com.fpl26.rw.edit.ff.FfSourceClassifier.FfSourceClassEvidence;
@@ -567,11 +565,10 @@ public final class FfDriverFanoutReplication {
         List<FfReplicationPlanCandidate> ffCandidates,
         Set<String> suppressedScopes,
         Diagnostics diagnostics,
-        TimingEstimateService timingEstimateService,
         PlanJsonBuilder builder
     ) {
         return ReplicationCandidateEnvelope.selectPlanJson(
-            candidateEnvelopes(ffCandidates, diagnostics, timingEstimateService, builder),
+            candidateEnvelopes(ffCandidates, diagnostics, builder),
             suppressedScopes,
             (candidate, scopeDigest) -> diagnostics.rejectSynthetic(
                 "suppressed_replication_scope",
@@ -586,7 +583,6 @@ public final class FfDriverFanoutReplication {
     public static List<ReplicationCandidateEnvelope> candidateEnvelopes(
         List<FfReplicationPlanCandidate> ffCandidates,
         Diagnostics diagnostics,
-        TimingEstimateService timingEstimateService,
         PlanJsonBuilder builder
     ) {
         if (ffCandidates == null || ffCandidates.isEmpty()) {
@@ -597,31 +593,15 @@ public final class FfDriverFanoutReplication {
         for (int index = 0; index < ranked.size(); index++) {
             ranked.get(index).setStructuralRank(index + 1, ranked.size());
         }
-        List<Map<String, Object>> timingPrunedCandidates = new ArrayList<>();
         List<ReplicationCandidateEnvelope> envelopes = new ArrayList<>();
         for (int index = 0; index < ranked.size(); index++) {
             FfReplicationPlanCandidate candidate = ranked.get(index);
             candidate.setFinalSelectedRank(index + 1);
-            if (candidate.timingPruned()) {
-                timingPrunedCandidates.add(candidate.timingPruningSummary());
-                diagnostics.rejectSynthetic(
-                    candidate.timingPruningReason(),
-                    candidate.timingPruningMessage(),
-                    candidate.sourceCellName,
-                    candidate.sourceNetName,
-                    candidate.timingPruningDiagnosticEvidence()
-                );
-                continue;
-            }
             envelopes.add(ffEnvelope(
                 candidate,
                 diagnostics,
-                timingEstimateService,
                 builder,
-                timingPrunedSearchSummary(
-                    diagnostics.ffSearchSummary(ffCandidates.size(), ranked.size()),
-                    timingPrunedCandidates
-                )
+                diagnostics.ffSearchSummary(ffCandidates.size(), ranked.size())
             ));
         }
         return envelopes;
@@ -630,7 +610,6 @@ public final class FfDriverFanoutReplication {
     private static ReplicationCandidateEnvelope ffEnvelope(
         FfReplicationPlanCandidate candidate,
         Diagnostics diagnostics,
-        TimingEstimateService timingEstimateService,
         PlanJsonBuilder builder,
         Map<String, Object> searchSummary
     ) {
@@ -664,20 +643,10 @@ public final class FfDriverFanoutReplication {
             candidate.placementTargets.size(),
             changedCells,
             changedNets,
-            ReplicationCandidateEnvelope.stringComponent(
-                components,
-                "rw_timing_model_status"
-            ),
-            ReplicationCandidateEnvelope.doubleComponent(
-                components,
-                "rw_timing_candidate_ordering_score",
-                -Double.MAX_VALUE
-            ),
-            ReplicationCandidateEnvelope.optionalDoubleComponent(
-                components,
-                "rw_timing_effective_benefit_ps"
-            ),
-            candidate.timingPruned(),
+            "",
+            -Double.MAX_VALUE,
+            null,
+            false,
             components,
             tieBreaker,
             (finalRank, rankedCandidateCount) -> {
@@ -697,13 +666,7 @@ public final class FfDriverFanoutReplication {
             0,
             null,
             null,
-            () -> diagnostics.rejectSynthetic(
-                candidate.timingPruningReason(),
-                candidate.timingPruningMessage(),
-                candidate.sourceCellName,
-                candidate.sourceNetName,
-                candidate.timingPruningDiagnosticEvidence()
-            )
+            null
         );
     }
 
@@ -734,40 +697,6 @@ public final class FfDriverFanoutReplication {
             "clustered_sandbox_safer_destination_relief_ratio",
             actionParams.clusteredSandboxSaferDestinationReliefRatio
         );
-    }
-
-    private static Map<String, Object> timingPrunedSearchSummary(
-        Map<String, Object> searchSummary,
-        List<Map<String, Object>> timingPrunedCandidates
-    ) {
-        if (timingPrunedCandidates == null || timingPrunedCandidates.isEmpty()) {
-            return searchSummary;
-        }
-        Map<String, Object> summary = new LinkedHashMap<>(
-            searchSummary == null ? Map.of() : searchSummary
-        );
-        summary.put("rw_timing_pruned_candidate_count", timingPrunedCandidates.size());
-        summary.put("rw_timing_pruned_candidate_samples", sampleMaps(timingPrunedCandidates, 8));
-        return summary;
-    }
-
-    private static List<Map<String, Object>> sampleMaps(
-        List<Map<String, Object>> values,
-        int maxItems
-    ) {
-        List<Map<String, Object>> sample = new ArrayList<>();
-        if (values == null || maxItems <= 0) {
-            return sample;
-        }
-        for (Map<String, Object> value : values) {
-            if (value != null) {
-                sample.add(value);
-            }
-            if (sample.size() >= maxItems) {
-                break;
-            }
-        }
-        return sample;
     }
 
     public static String ffDriverFanoutPlanPreconditionError(
@@ -1327,60 +1256,6 @@ public final class FfDriverFanoutReplication {
         private int geometryRank() {
             Object value = score.components.get("geometry_rank");
             return value instanceof Number number ? number.intValue() : Integer.MAX_VALUE;
-        }
-
-        private boolean timingPruned() {
-            return Boolean.TRUE.equals(score.components.get("rw_timing_pruned"));
-        }
-
-        private String timingPruningReason() {
-            Object value = score.components.get("rw_timing_pruning_reason");
-            return value instanceof String reason && !reason.isEmpty()
-                ? reason
-                : "rw_timing_estimate_strongly_unfavorable";
-        }
-
-        private String timingPruningMessage() {
-            Object value = score.components.get("rw_timing_pruning_message");
-            return value instanceof String message && !message.isEmpty()
-                ? message
-                : "Approximate RapidWright TimingModel planner evidence pruned this candidate.";
-        }
-
-        private Map<String, Object> timingPruningSummary() {
-            Map<String, Object> summary = new LinkedHashMap<>();
-            summary.put("source_cell", sourceCellName);
-            summary.put("source_net", sourceNetName);
-            summary.put("rejection_reason", timingPruningReason());
-            summary.put("message", timingPruningMessage());
-            summary.put("geometry_rank", score.components.get("geometry_rank"));
-            summary.put(
-                "tactic_local_structural_rank",
-                score.components.get("tactic_local_structural_rank")
-            );
-            summary.put("final_selected_rank", score.components.get("final_selected_rank"));
-            summary.put("rw_timing_pruning_evidence", timingPruningEvidence());
-            return summary;
-        }
-
-        private Map<String, Object> timingPruningDiagnosticEvidence() {
-            Map<String, Object> evidence = new LinkedHashMap<>();
-            evidence.put("candidate_scope", "ff_driver_fanout_replication");
-            evidence.put("planner_score_components", score.components);
-            evidence.put("rw_timing_pruning_evidence", timingPruningEvidence());
-            return evidence;
-        }
-
-        private Map<String, Object> timingPruningEvidence() {
-            Object value = score.components.get("rw_timing_pruning_evidence");
-            if (value instanceof Map<?, ?> map && !map.isEmpty()) {
-                Map<String, Object> evidence = new LinkedHashMap<>();
-                for (Map.Entry<?, ?> entry : map.entrySet()) {
-                    evidence.put(String.valueOf(entry.getKey()), entry.getValue());
-                }
-                return evidence;
-            }
-            return TimingEstimatePruning.pruningEvidence(score.components);
         }
 
         private String toPlanJson(

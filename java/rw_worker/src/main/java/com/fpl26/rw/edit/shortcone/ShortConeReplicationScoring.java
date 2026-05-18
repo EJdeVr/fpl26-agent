@@ -10,8 +10,6 @@ import com.fpl26.rw.edit.ReplicationModels.RecoveredSinkSet;
 import com.fpl26.rw.edit.ReplicationModels.ReplicationActionParams;
 import com.fpl26.rw.edit.SinkPartitioning.SinkPartitionPlan;
 import com.fpl26.rw.edit.SourceSuspicionProof;
-import com.fpl26.rw.edit.TimingEstimateModels;
-import com.fpl26.rw.edit.TimingEstimateService;
 import com.fpl26.rw.edit.shortcone.ShortConeBoundaryPlanner.ShortConeBoundaryPlan;
 import com.fpl26.rw.edit.shortcone.ShortConeSourceClassifier.ShortConeSourceClassEvidence;
 import com.xilinx.rapidwright.design.Cell;
@@ -32,7 +30,6 @@ import static com.fpl26.rw.edit.PlacementSearch.putPlacementQualityEvidence;
 import static com.fpl26.rw.edit.PlacementSearch.sinkBoundingSpan;
 import static com.fpl26.rw.edit.PlacementSearch.targetClockRegion;
 import static com.fpl26.rw.edit.PlacementSearch.totalDistance;
-import static com.fpl26.rw.edit.lut.LutReplicationScoring.addRwTimingEstimateSkipped;
 
 public final class ShortConeReplicationScoring {
     private static final double SHORT_CONE_BOUNDARY_COST_DOMINANCE_MULTIPLIER = 1.0;
@@ -202,9 +199,6 @@ public final class ShortConeReplicationScoring {
             borderlineGeometry,
             !criticalSinkMoved && loadReliefPreTimingEligible
         );
-        if (LoadReliefPathImpact.KIND_LOAD_RELIEF_PENDING_TIMING_MODEL.equals(pathImpactProofKind)) {
-            softScoringFlags.add("load_relief_pending_timing_model");
-        }
         if (!criticalSinkMoved && loadReliefPreTimingEligible) {
             softScoringFlags.add(LoadReliefPathImpact.FLAG_STRICT_GEOMETRIC_LOAD_RELIEF);
         }
@@ -393,14 +387,9 @@ public final class ShortConeReplicationScoring {
         components.put("root_placement_targets", placementTargetMaps(rootTargets));
         putPlacementQualityEvidence(components, rootTargets, boundaryInputTimingCost, null);
         components.put("grouped_sink_proof_count", recovered == null ? 0 : recovered.groupedSinkProofs.size());
-        components.put("unresolved_timing_estimate_count", 0);
-        components.put("timing_model_evidence_scope", TimingEstimateModels.MODEL_SCOPE);
-        components.put("timing_model_evidence_kind", "planner_evidence_only");
         components.put("not_signoff_truth", true);
         components.put("short_cone_topology_thresholds", shortConeTopologyThresholds(actionParams));
         components.put("short_cone_active_caps", shortConeActiveCaps(actionParams, maxConeCells, maxConeDepth));
-        components.put("timing_estimate_params", timingEstimateParams(actionParams));
-        components.put("short_cone_timing_estimate_thresholds", timingEstimateParams(actionParams));
         addPreTimingGeometryEvidence(
             components,
             actionParams,
@@ -448,307 +437,6 @@ public final class ShortConeReplicationScoring {
             rejectionReason,
             rejectionMessage
         );
-    }
-
-    public static void addRwTimingEstimateEvidence(
-        Design design,
-        Cell sourceCell,
-        Net sourceNet,
-        ReplicationActionParams actionParams,
-        String sourceDriverPin,
-        String criticalSinkPin,
-        RecoveredSinkSet recovered,
-        ShortConeModel cone,
-        SinkPartitionPlan partition,
-        List<PlacementTarget> targets,
-        ShortConeBoundaryPlan boundaryPlan,
-        Map<String, Object> components,
-        TimingEstimateService timingEstimateService,
-        int timingCandidateRank
-    ) {
-        List<PlacementTarget> rootTargets = rootPlacementTargets(
-            partition,
-            targets,
-            sourceCell == null ? "" : sourceCell.getName()
-        );
-        List<Map<String, Object>> boundaryEvidence = boundaryPlan == null
-            ? List.of()
-            : List.of(boundaryPlan.toMap());
-        components.put("short_cone_rw_timing_root_placement_targets", placementTargetMaps(rootTargets));
-        components.put("short_cone_rw_timing_cone_cell_count", cone == null ? 0 : cone.cellCount());
-        components.put("short_cone_rw_timing_boundary_plan", boundaryPlan == null ? Map.of() : boundaryPlan.toMap());
-        com.fpl26.rw.edit.lut.LutReplicationScoring.addRwTimingEstimateEvidence(
-            design,
-            sourceCell,
-            sourceNet,
-            actionParams,
-            sourceDriverPin,
-            criticalSinkPin,
-            recovered,
-            partition,
-            rootTargets,
-            boundaryEvidence,
-            components,
-            timingEstimateService,
-            timingCandidateRank
-        );
-        components.put("output_side_timing_model_estimate_saved",
-            components.containsKey("rw_timing_estimate"));
-        components.put("critical_moved_sink_timing_estimate", criticalMovedSinkTimingEstimate(components));
-        components.put("boundary_input_timing_cost", firstNonNull(
-            components.get("rw_timing_boundary_added_ps"),
-            components.get("boundary_input_timing_cost")
-        ));
-        putPlacementQualityEvidence(
-            components,
-            rootTargets,
-            doubleValue(components.get("boundary_input_timing_cost")),
-            numberOrNull(components.get("rw_timing_output_after_ps"))
-        );
-        components.put("unresolved_timing_estimate_count",
-            components.getOrDefault("rw_timing_unresolved_count", 0));
-        components.put("timing_model_evidence_scope", TimingEstimateModels.MODEL_SCOPE);
-        components.put("timing_model_evidence_kind", "planner_evidence_only");
-        components.put("not_signoff_truth", true);
-        LoadReliefPathImpact.finalizeTimingProof(
-            components,
-            actionParams,
-            "short_cone",
-            "short_cone_planner_decision",
-            "short_cone_no_path_impact_proof"
-        );
-        finalizeModelPositiveCapBumpCandidate(components, actionParams);
-        addShortConeTimingAliases(components);
-    }
-
-    public static void addRwTimingEstimateSkippedForShortCone(
-        ReplicationActionParams actionParams,
-        Map<String, Object> components,
-        int timingCandidateRank,
-        String reason
-    ) {
-        addRwTimingEstimateSkipped(actionParams, components, timingCandidateRank, reason);
-        if (components == null) {
-            return;
-        }
-        components.put("output_side_timing_model_estimate_saved",
-            components.containsKey("rw_timing_estimate"));
-        components.put("critical_moved_sink_timing_estimate", criticalMovedSinkTimingEstimate(components));
-        components.put("unresolved_timing_estimate_count",
-            components.getOrDefault("rw_timing_unresolved_count", 0));
-        components.put("timing_model_evidence_scope", TimingEstimateModels.MODEL_SCOPE);
-        components.put("timing_model_evidence_kind", "planner_evidence_only");
-        components.put("not_signoff_truth", true);
-        LoadReliefPathImpact.finalizeTimingProof(
-            components,
-            actionParams,
-            "short_cone",
-            "short_cone_planner_decision",
-            "short_cone_no_path_impact_proof"
-        );
-        finalizeModelPositiveCapBumpCandidate(components, actionParams);
-        addShortConeTimingAliases(components);
-    }
-
-    public static void annotateModelPositiveCapBumpCandidate(
-        Map<String, Object> components,
-        ReplicationActionParams actionParams,
-        Map<String, Object> capBumpEvidence
-    ) {
-        if (components == null) {
-            return;
-        }
-        Map<String, Object> evidence = cleanEvidenceMap(capBumpEvidence);
-        evidence.put("status", "pending_timing_model");
-        evidence.put("requires_model_positive_timing", true);
-        evidence.put("not_signoff_truth", true);
-        components.put("short_cone_model_positive_cap_bump_candidate", true);
-        components.put("short_cone_model_positive_cap_bump_status", "pending_timing_model");
-        components.put("short_cone_model_positive_cap_bump_evidence", evidence);
-        components.put(
-            "short_cone_model_positive_cap_bump_min_benefit_ps",
-            actionParams == null ? 0.0 : actionParams.shortConeModelPositiveCapBumpMinBenefitPs
-        );
-        List<String> flags = componentStringList(
-            components,
-            "short_cone_soft_scoring_flags"
-        );
-        if (!flags.contains("short_cone_model_positive_cap_bump_pending")) {
-            flags.add("short_cone_model_positive_cap_bump_pending");
-        }
-        components.put("short_cone_soft_scoring_flags", flags);
-        components.put("short_cone_soft_scoring_flag_count", flags.size());
-        if (String.valueOf(components.getOrDefault("hard_rejection_reason", "")).isEmpty()) {
-            ReplicationModels.putPlannerAdmissionEvidence(
-                components,
-                ReplicationModels.PlannerAdmissionTier.MODEL_ELIGIBLE,
-                "",
-                flags,
-                "short_cone_model_positive_cap_bump_pending"
-            );
-            components.put(
-                "short_cone_planner_decision",
-                "model_eligible_short_cone_model_positive_cap_bump_candidate"
-            );
-            components.put("pre_apply_admission_status", "planned");
-        }
-    }
-
-    private static void finalizeModelPositiveCapBumpCandidate(
-        Map<String, Object> components,
-        ReplicationActionParams actionParams
-    ) {
-        if (
-            components == null
-                || !Boolean.TRUE.equals(
-                    components.get("short_cone_model_positive_cap_bump_candidate")
-                )
-        ) {
-            return;
-        }
-        double minBenefitPs = actionParams == null
-            ? 0.0
-            : Math.max(0.0, actionParams.shortConeModelPositiveCapBumpMinBenefitPs);
-        Double effectiveBenefitPs = numberOrNull(
-            components.get("rw_timing_effective_benefit_ps")
-        );
-        boolean timingUsable = TimingEstimateModels.MODEL_STATUS_COMPLETE.equals(
-            String.valueOf(components.getOrDefault("rw_timing_model_status", ""))
-        ) || TimingEstimateModels.MODEL_STATUS_COMPLETE.equals(
-            String.valueOf(components.getOrDefault("rw_timing_output_model_status", ""))
-        );
-        Map<String, Object> evidence = cleanEvidenceMap(
-            mapComponent(components, "short_cone_model_positive_cap_bump_evidence")
-        );
-        evidence.put("rw_timing_model_status", components.getOrDefault("rw_timing_model_status", ""));
-        evidence.put(
-            "rw_timing_output_model_status",
-            components.getOrDefault("rw_timing_output_model_status", "")
-        );
-        evidence.put("rw_timing_effective_benefit_ps", effectiveBenefitPs);
-        evidence.put("min_benefit_ps", minBenefitPs);
-        evidence.put("timing_usable", timingUsable);
-        if (timingUsable && effectiveBenefitPs != null && effectiveBenefitPs >= minBenefitPs) {
-            evidence.put("status", "model_positive");
-            components.put("short_cone_model_positive_cap_bump_status", "model_positive");
-            components.put("short_cone_model_positive_cap_bump_evidence", evidence);
-            return;
-        }
-        String reason = "short_cone_model_positive_cap_bump_not_model_positive";
-        evidence.put("status", "rejected");
-        evidence.put("rejection_reason", reason);
-        components.put("short_cone_model_positive_cap_bump_status", "rejected");
-        components.put("short_cone_model_positive_cap_bump_evidence", evidence);
-        components.put("short_cone_planner_decision", reason);
-        components.put("short_cone_rejection_reason", reason);
-        components.put("pre_apply_admission_status", "rejected");
-        ReplicationModels.putPlannerAdmissionEvidence(
-            components,
-            ReplicationModels.PlannerAdmissionTier.HARD_REJECT,
-            reason,
-            List.of(),
-            ""
-        );
-        components.put("rw_timing_pruned", true);
-        components.put("rw_timing_pruning_reason", reason);
-        components.put(
-            "rw_timing_pruning_message",
-            "Short-cone changed-cell cap bump requires complete or output-complete "
-                + "model-positive pre-apply TimingModel evidence."
-        );
-        components.put("planner_budget_rejection_reason", reason);
-        components.put(
-            "rw_timing_pruning_evidence",
-            Map.of(
-                "reason",
-                reason,
-                "not_signoff_truth",
-                true,
-                "approximate_planner_evidence",
-                true,
-                "short_cone_model_positive_cap_bump_evidence",
-                evidence
-            )
-        );
-    }
-
-    private static Object firstNonNull(Object first, Object second) {
-        return first == null ? second : first;
-    }
-
-    private static Double numberOrNull(Object value) {
-        return value instanceof Number number ? number.doubleValue() : null;
-    }
-
-    private static Map<String, Object> mapComponent(
-        Map<String, Object> components,
-        String key
-    ) {
-        Object value = components == null ? null : components.get(key);
-        if (!(value instanceof Map<?, ?> source)) {
-            return Map.of();
-        }
-        Map<String, Object> result = new LinkedHashMap<>();
-        for (Map.Entry<?, ?> entry : source.entrySet()) {
-            if (entry.getKey() != null) {
-                result.put(String.valueOf(entry.getKey()), entry.getValue());
-            }
-        }
-        return result;
-    }
-
-    private static Map<String, Object> cleanEvidenceMap(Map<String, Object> source) {
-        Map<String, Object> result = new LinkedHashMap<>();
-        if (source == null) {
-            return result;
-        }
-        for (Map.Entry<String, Object> entry : source.entrySet()) {
-            if (!"partition".equals(entry.getKey())) {
-                result.put(entry.getKey(), entry.getValue());
-            }
-        }
-        return result;
-    }
-
-    private static List<String> componentStringList(
-        Map<String, Object> components,
-        String key
-    ) {
-        List<String> values = new ArrayList<>();
-        Object value = components == null ? null : components.get(key);
-        if (value instanceof Iterable<?> iterable) {
-            for (Object item : iterable) {
-                if (item != null) {
-                    String text = String.valueOf(item);
-                    if (!text.isEmpty() && !values.contains(text)) {
-                        values.add(text);
-                    }
-                }
-            }
-        }
-        return values;
-    }
-
-    private static Map<String, Object> criticalMovedSinkTimingEstimate(
-        Map<String, Object> components
-    ) {
-        Map<String, Object> evidence = new LinkedHashMap<>();
-        evidence.put("critical_sink_pin", components == null ? "" : components.get("critical_sink_pin"));
-        evidence.put(
-            "critical_sink_moved_to_replica",
-            components != null && Boolean.TRUE.equals(components.get("critical_sink_moved_to_replica"))
-        );
-        evidence.put(
-            "rw_timing_critical_sink_improvement_ps",
-            components == null ? null : components.get("rw_timing_critical_sink_improvement_ps")
-        );
-        evidence.put(
-            "rw_timing_critical_sink_relative_improvement",
-            components == null ? null : components.get("rw_timing_critical_sink_relative_improvement")
-        );
-        evidence.put("not_signoff_truth", true);
-        evidence.put("model_scope", TimingEstimateModels.MODEL_SCOPE);
-        return evidence;
     }
 
     private static List<PlacementTarget> rootPlacementTargets(
@@ -1196,73 +884,6 @@ public final class ShortConeReplicationScoring {
         return evidence;
     }
 
-    private static void addShortConeTimingAliases(Map<String, Object> components) {
-        if (components == null) {
-            return;
-        }
-        if (components.containsKey("rw_timing_estimate")) {
-            components.put("short_cone_timing_estimate", components.get("rw_timing_estimate"));
-        }
-        components.put(
-            "short_cone_timing_estimate_model_status",
-            components.getOrDefault("rw_timing_model_status", "")
-        );
-        components.put(
-            "short_cone_timing_estimate_thresholds",
-            components.getOrDefault(
-                "rw_timing_thresholds",
-                components.getOrDefault("short_cone_timing_estimate_thresholds", Map.of())
-            )
-        );
-        components.put(
-            "short_cone_timing_estimate_pruned",
-            Boolean.TRUE.equals(components.get("rw_timing_pruned"))
-        );
-        components.put(
-            "short_cone_timing_pruning_incomplete_estimate_not_pruned",
-            Boolean.TRUE.equals(components.get("rw_timing_pruning_incomplete_estimate_not_pruned"))
-        );
-        components.put(
-            "short_cone_timing_rank_penalty_reason",
-            components.getOrDefault("rw_timing_rank_penalty_reason", "")
-        );
-        components.put(
-            "short_cone_timing_rank_penalty_score",
-            components.getOrDefault("rw_timing_rank_penalty_score", 0.0)
-        );
-        if (Boolean.TRUE.equals(components.get("rw_timing_pruned"))) {
-            String alias = shortConeTimingPruningReason(
-                String.valueOf(components.getOrDefault("rw_timing_pruning_reason", ""))
-            );
-            components.put("short_cone_timing_pruning_reason", alias);
-            components.put(
-                "short_cone_timing_pruning_message",
-                components.getOrDefault("rw_timing_pruning_message", "")
-            );
-            components.put(
-                "short_cone_timing_pruning_evidence",
-                components.getOrDefault("rw_timing_pruning_evidence", Map.of())
-            );
-            components.put("planner_budget_rejection_reason", alias);
-        } else {
-            components.putIfAbsent("short_cone_timing_pruning_reason", "");
-            components.putIfAbsent("short_cone_timing_pruning_message", "");
-            components.putIfAbsent("short_cone_timing_pruning_evidence", Map.of());
-        }
-    }
-
-    public static String shortConeTimingPruningReason(String rwTimingReason) {
-        return switch (rwTimingReason == null ? "" : rwTimingReason) {
-            case "rw_timing_estimate_strongly_unfavorable" ->
-                "short_cone_timing_estimate_strongly_unfavorable";
-            case "rw_timing_estimate_boundary_cost_exceeds_output_savings" ->
-                "short_cone_boundary_cost_unfavorable";
-            case "rw_timing_estimate_no_marginal_replica_benefit" ->
-                "short_cone_clone_count_no_marginal_benefit";
-            default -> rwTimingReason == null ? "" : rwTimingReason;
-        };
-    }
-
     private static Map<String, Object> shortConePreApplyAdmission(
         ShortConeSourceClassEvidence sourceClass,
         ShortConeBoundaryPlan boundaryPlan
@@ -1384,67 +1005,6 @@ public final class ShortConeReplicationScoring {
         caps.put("placement_search_radius_tiles", actionParams == null ? 0 : actionParams.placementSearchRadiusTiles);
         caps.put("only_use_empty_sites", actionParams != null && actionParams.onlyUseEmptySites);
         return caps;
-    }
-
-    private static Map<String, Object> timingEstimateParams(
-        ReplicationActionParams actionParams
-    ) {
-        Map<String, Object> params = new LinkedHashMap<>();
-        params.put("timing_estimate_enabled", actionParams != null && actionParams.timingEstimateEnabled);
-        params.put("timing_estimate_use_for_pruning", actionParams != null && actionParams.timingEstimateUseForPruning);
-        params.put(
-            "timing_estimate_strong_unfavorable_margin_ps",
-            actionParams == null ? 0.0 : actionParams.timingEstimateStrongUnfavorableMarginPs
-        );
-        params.put(
-            "timing_estimate_max_boundary_to_output_ratio",
-            actionParams == null ? 0.0 : actionParams.timingEstimateMaxBoundaryToOutputRatio
-        );
-        params.put(
-            "timing_estimate_geometry_slack_ratio",
-            actionParams == null ? 0.0 : actionParams.timingEstimateGeometrySlackRatio
-        );
-        params.put(
-            "timing_estimate_pruning_mode",
-            actionParams == null ? "strong_only" : actionParams.timingEstimatePruningMode
-        );
-        params.put(
-            "load_relief_path_impact_enabled",
-            actionParams != null && actionParams.loadReliefPathImpactEnabled
-        );
-        params.put(
-            "load_relief_min_route_span_reduction",
-            actionParams == null ? 0.02 : actionParams.loadReliefMinRouteSpanReduction
-        );
-        params.put(
-            "load_relief_min_fanout_drop",
-            actionParams == null ? 1 : actionParams.loadReliefMinFanoutDrop
-        );
-        params.put(
-            "load_relief_min_moved_branch_outlier_score",
-            actionParams == null ? 0.20 : actionParams.loadReliefMinMovedBranchOutlierScore
-        );
-        params.put(
-            "load_relief_requires_timing_model",
-            actionParams == null || actionParams.loadReliefRequiresTimingModel
-        );
-        params.put(
-            "short_cone_model_positive_cap_bump_enabled",
-            actionParams != null && actionParams.shortConeModelPositiveCapBumpEnabled
-        );
-        params.put(
-            "short_cone_model_positive_cap_bump_max_extra_replicas",
-            actionParams == null ? 1 : actionParams.shortConeModelPositiveCapBumpMaxExtraReplicas
-        );
-        params.put(
-            "short_cone_model_positive_cap_bump_min_benefit_ps",
-            actionParams == null ? 50.0 : actionParams.shortConeModelPositiveCapBumpMinBenefitPs
-        );
-        params.put(
-            "short_cone_model_positive_cap_bump_max_candidates",
-            actionParams == null ? 1 : actionParams.shortConeModelPositiveCapBumpMaxCandidates
-        );
-        return params;
     }
 
     private static int intValue(Object value) {
