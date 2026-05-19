@@ -19,7 +19,6 @@ import com.xilinx.rapidwright.design.Design;
 import com.xilinx.rapidwright.design.Net;
 
 import java.util.ArrayList;
-import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -42,23 +41,6 @@ public final class LutCellReplicationPlanner {
             Map<String, Object> selectedObjectExtras,
             List<String> reasonTags,
             Map<String, Object> plannerMetadata
-        );
-    }
-
-    public static String selectPlanJson(
-        List<LutReplicationPlanCandidate> candidates,
-        Collection<String> suppressedScopes,
-        Map<String, Object> searchSummary,
-        PlanJsonBuilder builder
-    ) {
-        return ReplicationCandidateEnvelope.selectPlanJson(
-            candidateEnvelopes(
-                candidates,
-                searchSummary,
-                builder
-            ),
-            suppressedScopes,
-            null
         );
     }
 
@@ -267,12 +249,6 @@ public final class LutCellReplicationPlanner {
             this.boundaryEvidenceByReplica = copyMapList(boundaryEvidenceByReplica);
         }
 
-        public static List<LutReplicationPlanCandidate> ranked(
-            List<LutReplicationPlanCandidate> candidates
-        ) {
-            return structuralRanked(candidates);
-        }
-
         public static List<LutReplicationPlanCandidate> structuralRanked(
             List<LutReplicationPlanCandidate> candidates
         ) {
@@ -301,10 +277,6 @@ public final class LutCellReplicationPlanner {
             return ranked;
         }
 
-        private void setGeometryRank(int rank) {
-            score.components.put("geometry_rank", rank);
-        }
-
         private void setStructuralRank(int rank, int candidateCount) {
             StructuralRanker.putStructuralRankEvidence(
                 score.components,
@@ -316,11 +288,6 @@ public final class LutCellReplicationPlanner {
 
         private void setFinalSelectedRank(int rank) {
             score.components.put("final_selected_rank", rank);
-        }
-
-        private int geometryRank() {
-            Object value = score.components.get("geometry_rank");
-            return value instanceof Number number ? number.intValue() : Integer.MAX_VALUE;
         }
 
         private String toPlanJson(
@@ -461,42 +428,4 @@ public final class LutCellReplicationPlanner {
         }
     }
 
-    private static String optionalStringField(String json, String fieldName) {
-        String marker = "\"" + fieldName + "\"";
-        int key = json.indexOf(marker);
-        if (key < 0) {
-            return "";
-        }
-        int colon = json.indexOf(':', key + marker.length());
-        if (colon < 0) {
-            return "";
-        }
-        int index = colon + 1;
-        while (index < json.length() && Character.isWhitespace(json.charAt(index))) {
-            index++;
-        }
-        if (index >= json.length() || json.charAt(index) != '"') {
-            return "";
-        }
-        index++;
-        StringBuilder value = new StringBuilder();
-        boolean escaped = false;
-        while (index < json.length()) {
-            char ch = json.charAt(index++);
-            if (escaped) {
-                value.append(ch);
-                escaped = false;
-                continue;
-            }
-            if (ch == '\\') {
-                escaped = true;
-                continue;
-            }
-            if (ch == '"') {
-                return value.toString();
-            }
-            value.append(ch);
-        }
-        return "";
-    }
 }
