@@ -13,17 +13,6 @@ import java.util.Map;
 import java.util.Set;
 
 public final class SandboxWorker {
-    public SandboxMeasurement measureOriginal(Path originalDcp) {
-        return measureOriginal(originalDcp, List.of());
-    }
-
-    public SandboxMeasurement measureOriginal(
-        Path originalDcp,
-        Collection<String> affectedNetNames
-    ) {
-        return measureOriginal(originalDcp, affectedNetNames, 0);
-    }
-
     public SandboxMeasurement measureOriginal(
         Path originalDcp,
         Collection<String> affectedNetNames,
@@ -36,10 +25,6 @@ public final class SandboxWorker {
             affectedNetNames,
             candidateOrder
         );
-    }
-
-    public SandboxMeasurement runEdit(Path originalDcp, SandboxEditPlan plan) {
-        return runEdit(originalDcp, plan, 0);
     }
 
     public SandboxMeasurement runEdit(Path originalDcp, SandboxEditPlan plan, int candidateOrder) {

@@ -193,10 +193,6 @@ public final class SandboxTimingMeasurement {
         String exceptionClass,
         String exceptionMessage
     ) {
-        public boolean timingAvailable() {
-            return criticalPathDelayPs != null && Double.isFinite(criticalPathDelayPs);
-        }
-
         public static TimingSnapshot failure(String exceptionClass, String exceptionMessage) {
             return new TimingSnapshot(
                 null,
