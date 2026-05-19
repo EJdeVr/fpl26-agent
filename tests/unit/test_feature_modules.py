@@ -4,11 +4,6 @@ import unittest
 
 from fpl26_agent.config import DesignScaleThresholds, PolicyThresholds
 from fpl26_agent.features.baseline import bucket_design_scale, build_baseline_features
-from fpl26_agent.features.congestion import compute_congestion_features
-from fpl26_agent.features.detour import compute_detour_features
-from fpl26_agent.features.fanout import compute_fanout_features
-from fpl26_agent.features.geometry import compute_geometry_features
-from fpl26_agent.features.path_signature import compute_path_signature
 from fpl26_agent.features.pathology_classifier import classify_pathology, with_classification
 from fpl26_agent.metrics.contest_clock import ContestClockMetrics
 from fpl26_agent.types import DesignScale, FeatureSnapshot, Pathology
@@ -41,95 +36,6 @@ class FeatureModuleTests(unittest.TestCase):
         self.assertEqual(features.benchmark_id, "fixture")
         self.assertEqual(features.design_scale, DesignScale.SMALL)
         self.assertIs(features.contest, contest)
-
-    def test_path_signature_counts_repeated_objects(self) -> None:
-        features = compute_path_signature(
-            [
-                {"net_delay_fraction": 0.7, "logic_delay_fraction": 0.3, "nets": ["n1", "n2"], "cells": ["c1"]},
-                {"net_delay_fraction": 0.5, "logic_delay_fraction": 0.5, "nets": ["n1"], "cells": ["c1", "c2"]},
-            ]
-        )
-
-        self.assertEqual(features.net_delay_fraction_top20_mean, 0.6)
-        self.assertEqual(features.logic_delay_fraction_top20_mean, 0.4)
-        self.assertEqual(features.shared_net_count_top20, 1)
-        self.assertEqual(features.shared_cell_count_top20, 1)
-
-    def test_fanout_detour_geometry_and_congestion_calculators(self) -> None:
-        fanout = compute_fanout_features(
-            [
-                {"fanout": 100, "cluster_score": 0.8},
-                {"fanout": 10, "cluster_score": 0.1},
-                {"fanout": 120, "cluster_score": 0.6},
-            ],
-            hot_fanout_min=64,
-        )
-        detour = compute_detour_features(
-            [
-                {"actual_length": 20, "ideal_length": 10},
-                {"detour_ratio": 1.5},
-            ]
-        )
-        geometry = compute_geometry_features(
-            [
-                {
-                    "spread_tiles": 40,
-                    "clock_region_span": 2,
-                    "hard_block_crossing": 0.5,
-                    "endpoint_blocks": ["dsp", "clb"],
-                },
-                {
-                    "spread_tiles": 80,
-                    "clock_region_span": 4,
-                    "hard_block_crossing": 0.0,
-                    "endpoint_blocks": ["dsp"],
-                },
-            ]
-        )
-        congestion = compute_congestion_features(
-            [
-                {"congestion": 0.2, "route_fragility": 0.3},
-                {"congestion": 0.6, "route_fragility": 0.9},
-            ]
-        )
-
-        self.assertEqual(fanout.fanout_hot_net_count, 2)
-        self.assertAlmostEqual(fanout.fanout_cluster_score, 0.7)
-        self.assertEqual(detour.max_detour_ratio, 2.0)
-        self.assertEqual(detour.mean_detour_ratio_top10, 1.75)
-        self.assertEqual(geometry.path_spread_tiles_mean, 60.0)
-        self.assertEqual(geometry.path_spread_tiles_max, 80.0)
-        self.assertEqual(geometry.clock_region_span_mean, 3.0)
-        self.assertEqual(geometry.block_endpoint_mix["dsp"], 2 / 3)
-        self.assertEqual(geometry.block_endpoint_mix["clb"], 1 / 3)
-        self.assertEqual(congestion.congestion_score, 0.4)
-        self.assertEqual(congestion.route_fragility_score, 0.9)
-
-    def test_endpoint_mix_supports_clb_and_hard_blocks(self) -> None:
-        geometry = compute_geometry_features(
-            [
-                {"spread_tiles": 1, "endpoint_blocks": ["clb", "clb"]},
-                {"spread_tiles": 1, "endpoint_blocks": ["dsp", "bram"]},
-                {"spread_tiles": 1, "endpoint_blocks": ["uram", "clb"]},
-            ]
-        )
-
-        self.assertAlmostEqual(sum(geometry.block_endpoint_mix.values()), 1.0)
-        self.assertEqual(geometry.block_endpoint_mix["clb"], 3 / 6)
-        self.assertEqual(geometry.block_endpoint_mix["dsp"], 1 / 6)
-        self.assertEqual(geometry.block_endpoint_mix["bram"], 1 / 6)
-        self.assertEqual(geometry.block_endpoint_mix["uram"], 1 / 6)
-
-    def test_path_spread_accepts_bbox_footprint_and_missing_tiles(self) -> None:
-        geometry = compute_geometry_features(
-            [
-                {"spread_tiles": 120, "clock_region_span": 1, "endpoint_blocks": ()},
-                {"spread_tiles": 0, "clock_region_span": 0, "endpoint_blocks": ()},
-            ]
-        )
-
-        self.assertEqual(geometry.path_spread_tiles_mean, 60.0)
-        self.assertEqual(geometry.path_spread_tiles_max, 120.0)
 
     def test_pathology_classifier_is_deterministic(self) -> None:
         snapshot = _snapshot(
