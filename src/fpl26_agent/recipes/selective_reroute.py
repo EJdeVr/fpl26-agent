@@ -789,18 +789,6 @@ def _make_plan(
     )
 
 
-def _select_hot_branches(
-    paths: tuple[ContestCriticalPath, ...],
-    max_branches: int,
-) -> tuple[RerouteBranchEvidence, ...]:
-    selected, _, _ = _select_hot_branches_ranked(
-        paths,
-        max_branches=max_branches,
-        max_candidate_branches=MAX_CANDIDATE_BRANCHES,
-    )
-    return selected
-
-
 def _select_hot_branches_ranked(
     paths: tuple[ContestCriticalPath, ...],
     *,
@@ -933,14 +921,6 @@ def _repeated_physical_branches(
     if max_branches is None:
         return representatives
     return representatives[:max_branches]
-
-
-def _ranked_distinct_branches(
-    candidates: Iterable[RerouteBranchEvidence],
-    *,
-    max_branches: int,
-) -> tuple[RerouteBranchEvidence, ...]:
-    return _ordered_distinct_branch_pool(candidates)[:max_branches]
 
 
 def _ordered_distinct_branch_pool(
