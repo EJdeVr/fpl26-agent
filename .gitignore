@@ -15,6 +15,7 @@ tools/phase4/_work/
 tools/phase4/__pycache__/
 tools/phase4/outputs/
 tools/phase5/reroute_sandbox/
+tools/code_health/
 tools/phase7/*
 !tools/phase7/run_recipe_portfolio_benchmark.py
 
