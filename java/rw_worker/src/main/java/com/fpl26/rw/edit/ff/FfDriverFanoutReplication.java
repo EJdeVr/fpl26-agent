@@ -61,7 +61,6 @@ public final class FfDriverFanoutReplication {
     private static final String SHORT_CONE_REPLICATION = "short_cone_replication_v1";
     private static final int DEFAULT_FF_GREEN_FANOUT_THRESHOLD = 4;
     private static final int DEFAULT_FF_MODEL_ELIGIBLE_MIN_FANOUT = 2;
-    private static final double DEFAULT_FF_LOCAL_INCOMPLETE_TIMING_FALLBACK_PENALTY = 0.10;
 
     private FfDriverFanoutReplication() {
     }
@@ -468,12 +467,7 @@ public final class FfDriverFanoutReplication {
                             targets,
                             fallbackScore,
                             true,
-                            design,
-                            sourceCell,
-                            sourceNet,
-                            actionParams,
-                            recovered,
-                            evidence.sinkPinName()
+                            actionParams
                         );
                     }
                     continue;
@@ -541,12 +535,7 @@ public final class FfDriverFanoutReplication {
                     targets,
                     score,
                     false,
-                    design,
-                    sourceCell,
-                    sourceNet,
-                    actionParams,
-                    recovered,
-                    evidence.sinkPinName()
+                    actionParams
                 ));
                 diagnostics.recordControlledFfCandidateAccepted(score.components);
             }
@@ -1139,12 +1128,7 @@ public final class FfDriverFanoutReplication {
         public final List<PlacementTarget> placementTargets;
         public final FfCandidateScore score;
         public final boolean fallbackBaselineOnly;
-        private final Design design;
-        private final Cell sourceCell;
-        private final Net sourceNet;
         private final ReplicationActionParams actionParams;
-        private final RecoveredSinkSet recovered;
-        private final String criticalSinkPin;
 
         public FfReplicationPlanCandidate(
             String sourceCellName,
@@ -1163,12 +1147,7 @@ public final class FfDriverFanoutReplication {
                 placementTargets,
                 score,
                 fallbackBaselineOnly,
-                null,
-                null,
-                null,
-                null,
-                null,
-                ""
+                null
             );
         }
 
@@ -1180,12 +1159,7 @@ public final class FfDriverFanoutReplication {
             List<PlacementTarget> placementTargets,
             FfCandidateScore score,
             boolean fallbackBaselineOnly,
-            Design design,
-            Cell sourceCell,
-            Net sourceNet,
-            ReplicationActionParams actionParams,
-            RecoveredSinkSet recovered,
-            String criticalSinkPin
+            ReplicationActionParams actionParams
         ) {
             this.sourceCellName = sourceCellName;
             this.sourceNetName = sourceNetName;
@@ -1194,18 +1168,7 @@ public final class FfDriverFanoutReplication {
             this.placementTargets = new ArrayList<>(placementTargets);
             this.score = score;
             this.fallbackBaselineOnly = fallbackBaselineOnly;
-            this.design = design;
-            this.sourceCell = sourceCell;
-            this.sourceNet = sourceNet;
             this.actionParams = actionParams;
-            this.recovered = recovered;
-            this.criticalSinkPin = criticalSinkPin == null ? "" : criticalSinkPin;
-        }
-
-        public static List<FfReplicationPlanCandidate> ranked(
-            List<FfReplicationPlanCandidate> candidates
-        ) {
-            return structuralRanked(candidates);
         }
 
         public static List<FfReplicationPlanCandidate> structuralRanked(
@@ -1236,10 +1199,6 @@ public final class FfDriverFanoutReplication {
             return ranked;
         }
 
-        private void setGeometryRank(int rank) {
-            score.components.put("geometry_rank", rank);
-        }
-
         private void setStructuralRank(int rank, int candidateCount) {
             StructuralRanker.putStructuralRankEvidence(
                 score.components,
@@ -1251,11 +1210,6 @@ public final class FfDriverFanoutReplication {
 
         private void setFinalSelectedRank(int rank) {
             score.components.put("final_selected_rank", rank);
-        }
-
-        private int geometryRank() {
-            Object value = score.components.get("geometry_rank");
-            return value instanceof Number number ? number.intValue() : Integer.MAX_VALUE;
         }
 
         private String toPlanJson(
