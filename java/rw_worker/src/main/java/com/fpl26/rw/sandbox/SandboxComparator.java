@@ -20,8 +20,8 @@ public final class SandboxComparator {
      *   3. Use a tiny deadband so numerical noise becomes inconclusive.
      *
      * Route repair/apply failures and unresolvable skeletons are not alternate
-     * rank signals. They make the optional sandbox inconclusive, and the caller
-     * falls back to the structural leader that was already computed.
+     * rank signals. They make the optional sandbox inconclusive; the caller then
+     * uses the structural leader that was already computed by the base planner.
      */
     public static Decision chooseWinner(List<SandboxMeasurement> measurements) {
         if (measurements == null || measurements.isEmpty()) {

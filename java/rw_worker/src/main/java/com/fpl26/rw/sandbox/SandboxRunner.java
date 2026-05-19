@@ -52,11 +52,11 @@ public final class SandboxRunner {
 
     private static List<SandboxJob> jobsFor(SandboxRequest request) {
         /*
-         * Compare each edit with a no-op using the same generic timing anchors.
-         * That keeps no-op fair without building one large union corridor across
-         * unrelated candidates. If either side of a pair cannot apply, route, or
-         * resolve Vivado skeleton timing, the optional sandbox is inconclusive
-         * instead of switching to another timing model.
+         * Compare each edit with a no-op using the same generic timing intent.
+         * That keeps no-op fair without building one large union timing region
+         * across unrelated candidates. If either side of a pair cannot apply,
+         * route, or resolve Vivado skeleton timing, the optional sandbox is
+         * inconclusive instead of switching to another timing model.
          */
         List<SandboxJob> jobs = new ArrayList<>();
         int order = 0;

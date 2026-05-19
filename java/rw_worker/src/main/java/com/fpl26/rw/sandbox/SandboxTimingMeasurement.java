@@ -43,12 +43,12 @@ public final class SandboxTimingMeasurement {
      *   - A RapidWright Design copy after optional sandbox edit and route repair.
      *
      * It deliberately does not ask RapidWright for the max path in the whole
-     * design, or even the max path in a corridor. That can choose an unchanged
-     * side path and make the sandbox compare the wrong object. Instead it builds
-     * a bounded TimingGraph from the selected skeleton nets plus edit anchors and
-     * measures only the known Vivado start/end skeletons. If no selected skeleton
-     * can be resolved, the result is unavailable and the caller treats the
-     * optional sandbox as inconclusive.
+     * design, or for a max path in a candidate-local net region. Those queries
+     * can choose unchanged side paths and make the sandbox compare the wrong
+     * object. Instead it builds a bounded TimingGraph from selected Vivado path
+     * skeleton nets plus SandboxTimingIntent anchors/remaps, then measures only
+     * the known Vivado start/end skeletons. If no selected skeleton can be
+     * resolved, the optional sandbox returns an inconclusive measurement.
      */
     public static TimingSnapshot measure(Design design, SandboxEditPlan plan) {
         if (design == null) {
