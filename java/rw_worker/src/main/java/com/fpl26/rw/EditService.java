@@ -1,7 +1,5 @@
 package com.fpl26.rw;
 
-import com.fpl26.rw.dto.EditRequest;
-import com.fpl26.rw.dto.EditResponse;
 import com.fpl26.rw.edit.ClusteredReplicationService;
 import com.fpl26.rw.edit.DetourMoveService;
 import com.fpl26.rw.edit.RouteLocalizationService;
@@ -20,10 +18,6 @@ public final class EditService {
         this.clusteredReplication = new ClusteredReplicationService(store);
         this.detourMove = new DetourMoveService(store);
         this.routeLocalization = new RouteLocalizationService(store);
-    }
-
-    public EditResponse describeShell(EditRequest request) {
-        return new EditResponse(request.editId, false, List.of(), "Use schema-backed edit commands");
     }
 
     public String clusteredReplicationPlan(String paramsJson) {
