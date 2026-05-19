@@ -39,6 +39,8 @@ public final class SandboxTimingMeasurement {
                     corridor.totalPipCount(),
                     corridor.maxFanout(),
                     corridor.maxPipCount(),
+                    corridor.criticalPathCount(),
+                    corridor.criticalPathSegmentCount(),
                     corridor.missingNetCount(),
                     corridor.skippedClockOrStaticNetCount()
                 );
@@ -81,6 +83,8 @@ public final class SandboxTimingMeasurement {
                 corridor.totalPipCount(),
                 corridor.maxFanout(),
                 corridor.maxPipCount(),
+                corridor.criticalPathCount(),
+                corridor.criticalPathSegmentCount(),
                 corridor.missingNetCount(),
                 corridor.skippedClockOrStaticNetCount(),
                 "",
@@ -152,6 +156,8 @@ public final class SandboxTimingMeasurement {
         int corridorTotalPipCount,
         int corridorMaxFanout,
         int corridorMaxPipCount,
+        int corridorCriticalPathCount,
+        int corridorCriticalPathSegmentCount,
         int corridorMissingNetCount,
         int corridorSkippedClockOrStaticNetCount,
         String exceptionClass,
@@ -173,6 +179,8 @@ public final class SandboxTimingMeasurement {
                 0,
                 0,
                 0,
+                0,
+                0,
                 exceptionClass == null ? "" : exceptionClass,
                 exceptionMessage == null ? "" : exceptionMessage
             );
@@ -185,6 +193,8 @@ public final class SandboxTimingMeasurement {
             int corridorTotalPipCount,
             int corridorMaxFanout,
             int corridorMaxPipCount,
+            int corridorCriticalPathCount,
+            int corridorCriticalPathSegmentCount,
             int corridorMissingNetCount,
             int corridorSkippedClockOrStaticNetCount
         ) {
@@ -201,6 +211,8 @@ public final class SandboxTimingMeasurement {
                 corridorTotalPipCount,
                 corridorMaxFanout,
                 corridorMaxPipCount,
+                corridorCriticalPathCount,
+                corridorCriticalPathSegmentCount,
                 corridorMissingNetCount,
                 corridorSkippedClockOrStaticNetCount,
                 "",

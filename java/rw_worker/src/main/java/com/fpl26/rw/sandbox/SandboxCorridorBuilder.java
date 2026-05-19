@@ -1,5 +1,7 @@
 package com.fpl26.rw.sandbox;
 
+import com.fpl26.rw.context.WorkerCriticalPath;
+import com.fpl26.rw.context.WorkerCriticalPathSegment;
 import com.xilinx.rapidwright.design.Cell;
 import com.xilinx.rapidwright.design.Design;
 import com.xilinx.rapidwright.design.Net;
@@ -29,6 +31,8 @@ final class SandboxCorridorBuilder {
                 0,
                 0,
                 0,
+                0,
+                0,
                 0
             );
         }
@@ -36,7 +40,23 @@ final class SandboxCorridorBuilder {
             ? SandboxTimingCorridor.empty()
             : corridor;
         Set<String> requestedNames = new LinkedHashSet<>();
-        addAll(requestedNames, safeCorridor.criticalPathNetNames());
+        int criticalPathCount = 0;
+        int criticalPathSegmentCount = 0;
+        for (WorkerCriticalPath path : safeCorridor.criticalPaths()) {
+            if (path == null) {
+                continue;
+            }
+            criticalPathCount++;
+            for (WorkerCriticalPathSegment segment : path.segments()) {
+                if (segment == null) {
+                    continue;
+                }
+                criticalPathSegmentCount++;
+                if (!segment.netName().isEmpty()) {
+                    requestedNames.add(segment.netName());
+                }
+            }
+        }
         addAll(requestedNames, safeCorridor.sourceNetNames());
         addAll(requestedNames, safeCorridor.createdOrDestinationNetNames());
         addAll(requestedNames, safeCorridor.boundaryInputNetNames());
@@ -74,6 +94,8 @@ final class SandboxCorridorBuilder {
                     totalPips + pips,
                     Math.max(maxFanout, fanout),
                     Math.max(maxPips, pips),
+                    criticalPathCount,
+                    criticalPathSegmentCount,
                     missingNetCount,
                     skippedClockOrStaticCount
                 );
@@ -86,6 +108,8 @@ final class SandboxCorridorBuilder {
                     totalPips + pips,
                     Math.max(maxFanout, fanout),
                     Math.max(maxPips, pips),
+                    criticalPathCount,
+                    criticalPathSegmentCount,
                     missingNetCount,
                     skippedClockOrStaticCount
                 );
@@ -102,6 +126,8 @@ final class SandboxCorridorBuilder {
                     totalPips,
                     maxFanout,
                     maxPips,
+                    criticalPathCount,
+                    criticalPathSegmentCount,
                     missingNetCount,
                     skippedClockOrStaticCount
                 );
@@ -114,6 +140,8 @@ final class SandboxCorridorBuilder {
                     totalPips,
                     maxFanout,
                     maxPips,
+                    criticalPathCount,
+                    criticalPathSegmentCount,
                     missingNetCount,
                     skippedClockOrStaticCount
                 );
@@ -127,6 +155,8 @@ final class SandboxCorridorBuilder {
                 0,
                 0,
                 0,
+                criticalPathCount,
+                criticalPathSegmentCount,
                 missingNetCount,
                 skippedClockOrStaticCount
             );
@@ -139,6 +169,8 @@ final class SandboxCorridorBuilder {
             totalPips,
             maxFanout,
             maxPips,
+            criticalPathCount,
+            criticalPathSegmentCount,
             missingNetCount,
             skippedClockOrStaticCount
         );
@@ -200,6 +232,8 @@ final class SandboxCorridorBuilder {
         int totalPipCount,
         int maxFanout,
         int maxPipCount,
+        int criticalPathCount,
+        int criticalPathSegmentCount,
         int missingNetCount,
         int skippedClockOrStaticNetCount
     ) {
@@ -214,6 +248,8 @@ final class SandboxCorridorBuilder {
             int totalPipCount,
             int maxFanout,
             int maxPipCount,
+            int criticalPathCount,
+            int criticalPathSegmentCount,
             int missingNetCount,
             int skippedClockOrStaticNetCount
         ) {
@@ -225,6 +261,8 @@ final class SandboxCorridorBuilder {
                 Math.max(0, totalPipCount),
                 Math.max(0, maxFanout),
                 Math.max(0, maxPipCount),
+                Math.max(0, criticalPathCount),
+                Math.max(0, criticalPathSegmentCount),
                 Math.max(0, missingNetCount),
                 Math.max(0, skippedClockOrStaticNetCount)
             );

@@ -371,10 +371,8 @@ class RwWorkerClient:
             params={
                 "checkpoint": checkpoint.to_dict(),
                 "feature_extraction": feature_extraction.to_dict(),
-                "contest_critical_paths": [
-                    path.to_dict() for path in contest_critical_paths
-                ],
             },
+            timing_context=worker_timing_context_payload(contest_critical_paths),
             timeout_sec=self.feature_timeout_sec,
         )
         validate_feature_response(response.result, checkpoint)
@@ -440,12 +438,10 @@ class RwWorkerClient:
                 "action_id": action_id,
                 "action_params": dict(action_params),
                 "source_checkpoint_identity": source_identity,
-                "contest_critical_paths": [
-                    path.to_dict() for path in contest_critical_paths
-                ],
                 "feature_snapshot": dict(feature_snapshot or {}),
                 "suppressed_scope_digests": suppressed,
             },
+            timing_context=worker_timing_context_payload(contest_critical_paths),
             timeout_sec=self.checkpoint_timeout_sec,
         )
         validate_clustered_replication_plan_response(response.result)
@@ -484,12 +480,10 @@ class RwWorkerClient:
                 "action_id": action_id,
                 "action_params": normalized_action_params,
                 "source_checkpoint_identity": source_identity,
-                "contest_critical_paths": [
-                    path.to_dict() for path in contest_critical_paths
-                ],
                 "feature_snapshot": snapshot_payload,
                 "suppressed_scope_digests": suppressed,
             },
+            timing_context=worker_timing_context_payload(contest_critical_paths),
             timeout_sec=self.checkpoint_timeout_sec,
         )
         validate_detour_move_plan_response(response.result)
@@ -623,6 +617,7 @@ class RwWorkerClient:
         method: str,
         *,
         params: Mapping[str, Any] | None = None,
+        timing_context: Mapping[str, Any] | None = None,
         timeout_sec: int | float | None = None,
     ) -> RwWorkerResponse:
         self._ensure_started()
@@ -636,6 +631,8 @@ class RwWorkerClient:
             "method": method,
             "params": dict(params or {}),
         }
+        if timing_context is not None:
+            payload["timing_context"] = dict(timing_context)
         process.stdin.write(json.dumps(payload, separators=(",", ":"), allow_nan=False) + "\n")
         process.stdin.flush()
         response = self._read_response(request_id, timeout_sec or self.request_timeout_sec)
@@ -738,6 +735,15 @@ def resolve_worker_path(value: str | Path, *, project_root: Path) -> Path:
 
 def normalize_worker_path(value: str | Path) -> str:
     return Path(value).expanduser().resolve().as_posix()
+
+
+def worker_timing_context_payload(
+    contest_critical_paths: Sequence[ContestCriticalPath],
+) -> dict[str, Any]:
+    return {
+        "critical_path_source": CRITICAL_PATH_SOURCE,
+        "critical_paths": [path.to_dict() for path in contest_critical_paths],
+    }
 
 
 def resolve_executable(executable: str) -> str:

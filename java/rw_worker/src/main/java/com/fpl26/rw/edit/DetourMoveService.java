@@ -3,6 +3,8 @@ package com.fpl26.rw.edit;
 import com.fpl26.rw.DcpStore;
 import com.fpl26.rw.JsonSupport;
 import com.fpl26.rw.TimingGraphService;
+import com.fpl26.rw.context.WorkerCriticalPath;
+import com.fpl26.rw.context.WorkerTimingContext;
 import com.fpl26.rw.edit.ReplicationModels.PlacementTarget;
 import com.xilinx.rapidwright.design.Cell;
 import com.xilinx.rapidwright.design.Design;
@@ -318,17 +320,13 @@ public final class DetourMoveService {
         }
     }
 
-    public String plan(String paramsJson) {
+    public String plan(String paramsJson, WorkerTimingContext timingContext) {
         String actionId = JsonSupport.requiredStringField(paramsJson, "action_id");
         String sourceIdentityJson = JsonSupport.requiredObjectField(
             paramsJson,
             "source_checkpoint_identity"
         );
         String actionParamsJson = JsonSupport.requiredObjectField(paramsJson, "action_params");
-        String contestPathsJson = JsonSupport.requiredArrayField(
-            paramsJson,
-            "contest_critical_paths"
-        );
         String featureSnapshotJson = JsonSupport.requiredObjectField(paramsJson, "feature_snapshot");
         List<String> suppressedScopeDigests = optionalStringArrayField(
             paramsJson,
@@ -368,7 +366,7 @@ public final class DetourMoveService {
         }
         List<TimingGraphService.ContestPath> contestPaths;
         try {
-            contestPaths = parseContestPaths(contestPathsJson);
+            contestPaths = contestPathsFromContext(timingContext);
         } catch (RuntimeException exc) {
             return error(
                 "detour_move_planning_malformed_timing_evidence",
@@ -873,27 +871,31 @@ public final class DetourMoveService {
         }
     }
 
-    private static List<TimingGraphService.ContestPath> parseContestPaths(String pathsJson) {
-        List<String> pathObjects = JsonSupport.objectArrayItems(pathsJson);
+    private static List<TimingGraphService.ContestPath> contestPathsFromContext(
+        WorkerTimingContext timingContext
+    ) {
+        WorkerTimingContext safeContext = timingContext == null
+            ? WorkerTimingContext.empty()
+            : timingContext;
         List<TimingGraphService.ContestPath> paths = new ArrayList<>();
-        for (String pathJson : pathObjects) {
+        for (WorkerCriticalPath path : safeContext.criticalPaths()) {
             paths.add(
                 new TimingGraphService.ContestPath(
-                    JsonSupport.requiredIntField(pathJson, "path_index"),
-                    JsonSupport.requiredDoubleField(pathJson, "slack_ns"),
-                    JsonSupport.requiredDoubleField(pathJson, "requirement_ns"),
-                    JsonSupport.requiredDoubleField(pathJson, "datapath_delay_ns"),
-                    JsonSupport.requiredDoubleField(pathJson, "net_delay_ns"),
-                    JsonSupport.requiredDoubleField(pathJson, "logic_delay_ns"),
-                    JsonSupport.requiredIntField(pathJson, "logic_levels"),
-                    JsonSupport.requiredStringField(pathJson, "group"),
-                    JsonSupport.requiredStringField(pathJson, "startpoint_pin"),
-                    JsonSupport.requiredStringField(pathJson, "endpoint_pin"),
-                    JsonSupport.stringArrayField(pathJson, "pins"),
-                    JsonSupport.stringArrayField(pathJson, "cells"),
-                    JsonSupport.stringArrayField(pathJson, "nets"),
-                    JsonSupport.stringArrayField(pathJson, "net_source_pins"),
-                    JsonSupport.stringArrayField(pathJson, "net_sink_pins")
+                    path.pathIndex(),
+                    path.slackNs(),
+                    path.requirementNs(),
+                    path.datapathDelayNs(),
+                    path.netDelayNs(),
+                    path.logicDelayNs(),
+                    path.logicLevels(),
+                    path.group(),
+                    path.startpointPin(),
+                    path.endpointPin(),
+                    path.pinNames(),
+                    path.cellNames(),
+                    path.netNames(),
+                    path.netSourcePinNames(),
+                    path.netSinkPinNames()
                 )
             );
         }

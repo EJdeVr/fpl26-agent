@@ -2,6 +2,7 @@ package com.fpl26.rw.edit;
 
 import com.fpl26.rw.DcpStore;
 import com.fpl26.rw.JsonSupport;
+import com.fpl26.rw.context.WorkerTimingContext;
 
 import com.fpl26.rw.edit.ReplicationModels.LogicalPin;
 import com.fpl26.rw.edit.ReplicationModels.PlacementTarget;
@@ -144,7 +145,7 @@ public final class ClusteredReplicationService {
         this.store = store;
     }
 
-    public String plan(String paramsJson) {
+    public String plan(String paramsJson, WorkerTimingContext timingContext) {
         String actionId = JsonSupport.requiredStringField(paramsJson, "action_id");
         if (!isClusteredReplicationAction(actionId)) {
             return error("unsupported_replication_action", "unsupported action_id: " + actionId);
@@ -154,12 +155,14 @@ public final class ClusteredReplicationService {
             "source_checkpoint_identity"
         );
         String actionParamsJson = JsonSupport.requiredObjectField(paramsJson, "action_params");
-        String criticalPathArray = JsonSupport.requiredArrayField(paramsJson, "contest_critical_paths");
-        List<String> criticalPathObjects = JsonSupport.objectArrayItems(criticalPathArray);
+        WorkerTimingContext safeTimingContext = timingContext == null
+            ? WorkerTimingContext.empty()
+            : timingContext;
+        List<String> criticalPathObjects = safeTimingContext.pathJsonObjects();
         if (criticalPathObjects.isEmpty()) {
             return error(
                 "empty_replication_timing_evidence",
-                "contest_critical_paths is empty"
+                "timing_context.critical_paths is empty"
             );
         }
         List<String> suppressedScopeDigests = optionalStringArrayField(
@@ -223,7 +226,8 @@ public final class ClusteredReplicationService {
                     allowedReplicationTypes,
                     criticalPathObjects,
                     suppressedScopeDigests,
-                    plannerDiagnostics
+                    plannerDiagnostics,
+                    safeTimingContext
                 );
                 if (!plan.isEmpty()) {
                     return "\"status\":\"ok\",\"replication_plan\":" + plan;
@@ -1221,7 +1225,8 @@ public final class ClusteredReplicationService {
         List<String> allowedReplicationTypes,
         List<String> criticalPathObjects,
         List<String> suppressedScopeDigests,
-        PlannerDiagnostics diagnostics
+        PlannerDiagnostics diagnostics,
+        WorkerTimingContext timingContext
     ) {
         ReplicationActionParams actionParams = ReplicationActionParams.fromJson(actionParamsJson);
         Set<String> suppressedScopes = new LinkedHashSet<>(suppressedScopeDigests);
@@ -2569,7 +2574,7 @@ public final class ClusteredReplicationService {
                 ? ReplicationCandidateEnvelope.SandboxSelectionContext.enabled(
                     sourceIdentity.path,
                     actionParams.clusteredSandboxWorkerCount,
-                    sandboxCriticalPathNetNames(criticalPathObjects)
+                    timingContext
                 )
                 : ReplicationCandidateEnvelope.SandboxSelectionContext.disabled()
         );
@@ -4280,33 +4285,6 @@ public final class ClusteredReplicationService {
     private static void addUnique(List<String> values, String value) {
         if (value != null && !value.isEmpty() && !values.contains(value)) {
             values.add(value);
-        }
-    }
-
-    private static List<String> sandboxCriticalPathNetNames(List<String> criticalPathObjects) {
-        List<String> names = new ArrayList<>();
-        if (criticalPathObjects == null) {
-            return names;
-        }
-        for (String pathJson : criticalPathObjects) {
-            if (pathJson == null || pathJson.isEmpty()) {
-                continue;
-            }
-            for (String netName : criticalPathNetNames(pathJson)) {
-                addUnique(names, netName);
-            }
-            if (!names.isEmpty()) {
-                break;
-            }
-        }
-        return names;
-    }
-
-    private static List<String> criticalPathNetNames(String pathJson) {
-        try {
-            return JsonSupport.stringArrayField(pathJson, "nets");
-        } catch (IllegalArgumentException exc) {
-            return List.of();
         }
     }
 

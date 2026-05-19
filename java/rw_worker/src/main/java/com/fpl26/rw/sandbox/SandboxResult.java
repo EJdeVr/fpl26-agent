@@ -15,6 +15,8 @@ public record SandboxResult(
     int workerCount,
     String executionMode,
     int parallelCandidateCount,
+    int criticalPathCount,
+    List<Integer> criticalPathIndices,
     String decisionKind,
     String decisionReason,
     String decisionMessage
@@ -32,6 +34,8 @@ public record SandboxResult(
         workerCount = Math.max(1, workerCount);
         executionMode = executionMode == null ? "" : executionMode;
         parallelCandidateCount = Math.max(0, parallelCandidateCount);
+        criticalPathCount = Math.max(0, criticalPathCount);
+        criticalPathIndices = criticalPathIndices == null ? List.of() : List.copyOf(criticalPathIndices);
         decisionKind = decisionKind == null ? "" : decisionKind;
         decisionReason = decisionReason == null ? "" : decisionReason;
         decisionMessage = decisionMessage == null ? "" : decisionMessage;
@@ -48,6 +52,8 @@ public record SandboxResult(
             1,
             "failed",
             0,
+            0,
+            List.of(),
             "infrastructure_failure",
             "clustered_sandbox_infrastructure_failure",
             exceptionMessage
@@ -88,6 +94,8 @@ public record SandboxResult(
         values.put("worker_count", workerCount);
         values.put("execution_mode", executionMode);
         values.put("parallel_candidate_count", parallelCandidateCount);
+        values.put("critical_path_count", criticalPathCount);
+        values.put("critical_path_indices", criticalPathIndices);
         values.put("decision_kind", decisionKind);
         values.put("decision_reason", decisionReason);
         values.put("decision_message", decisionMessage);

@@ -3,6 +3,7 @@ package com.fpl26.rw;
 import com.fpl26.rw.edit.ClusteredReplicationService;
 import com.fpl26.rw.edit.DetourMoveService;
 import com.fpl26.rw.edit.RouteLocalizationService;
+import com.fpl26.rw.context.WorkerTimingContext;
 
 import java.io.IOException;
 import java.util.List;
@@ -20,16 +21,16 @@ public final class EditService {
         this.routeLocalization = new RouteLocalizationService(store);
     }
 
-    public String clusteredReplicationPlan(String paramsJson) {
-        return clusteredReplication.plan(paramsJson);
+    public String clusteredReplicationPlan(String paramsJson, WorkerTimingContext timingContext) {
+        return clusteredReplication.plan(paramsJson, timingContext);
     }
 
     public String clusteredReplicationApply(String paramsJson) {
         return clusteredReplication.apply(paramsJson);
     }
 
-    public String detourMovePlan(String paramsJson) {
-        return detourMove.plan(paramsJson);
+    public String detourMovePlan(String paramsJson, WorkerTimingContext timingContext) {
+        return detourMove.plan(paramsJson, timingContext);
     }
 
     public String detourMoveApply(String paramsJson) {

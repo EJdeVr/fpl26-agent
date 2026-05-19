@@ -1,5 +1,8 @@
 package com.fpl26.rw;
 
+import com.fpl26.rw.context.WorkerTimingContext;
+import com.fpl26.rw.context.WorkerTimingContextParser;
+
 import java.io.BufferedReader;
 import java.io.BufferedWriter;
 import java.io.IOException;
@@ -60,6 +63,8 @@ public final class RwWorkerServer {
             return false;
         }
         try {
+            WorkerTimingContext timingContext =
+                WorkerTimingContextParser.parse(request.timingContextJson);
             switch (request.method) {
                 case "health":
                     writeOk(
@@ -90,7 +95,11 @@ public final class RwWorkerServer {
                     ));
                     return false;
                 case "get_feature_snapshot":
-                    writeOk(writer, request.id, featureService.getFeatureSnapshot(request.paramsJson));
+                    writeOk(
+                        writer,
+                        request.id,
+                        featureService.getFeatureSnapshot(request.paramsJson, timingContext)
+                    );
                     return false;
                 case "selective_reroute_localize_unroute":
                     writeOk(
@@ -103,14 +112,14 @@ public final class RwWorkerServer {
                     writeOk(
                         writer,
                         request.id,
-                        editService.clusteredReplicationPlan(request.paramsJson)
+                        editService.clusteredReplicationPlan(request.paramsJson, timingContext)
                     );
                     return false;
                 case "detour_move_plan":
                     writeOk(
                         writer,
                         request.id,
-                        editService.detourMovePlan(request.paramsJson)
+                        editService.detourMovePlan(request.paramsJson, timingContext)
                     );
                     return false;
                 case "detour_move_apply":
@@ -148,7 +157,8 @@ public final class RwWorkerServer {
         String id = JsonSupport.requiredStringField(line, "id");
         String method = JsonSupport.requiredStringField(line, "method");
         String paramsJson = JsonSupport.requiredObjectField(line, "params");
-        return new WorkerRequest(id, method, paramsJson);
+        String timingContextJson = JsonSupport.optionalObjectField(line, "timing_context");
+        return new WorkerRequest(id, method, paramsJson, timingContextJson);
     }
 
     private static void writeOk(BufferedWriter writer, String id, String resultJson) throws IOException {
@@ -177,11 +187,18 @@ public final class RwWorkerServer {
         private final String id;
         private final String method;
         private final String paramsJson;
+        private final String timingContextJson;
 
-        private WorkerRequest(String id, String method, String paramsJson) {
+        private WorkerRequest(
+            String id,
+            String method,
+            String paramsJson,
+            String timingContextJson
+        ) {
             this.id = id;
             this.method = method;
             this.paramsJson = paramsJson;
+            this.timingContextJson = timingContextJson == null ? "" : timingContextJson;
         }
     }
 }

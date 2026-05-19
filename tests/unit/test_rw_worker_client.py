@@ -203,7 +203,10 @@ class RwWorkerClientUnitTests(unittest.TestCase):
         self.assertTrue(params["action_params"]["timing_estimate_enabled"])
         self.assertFalse(params["action_params"]["clustered_sandbox_enabled"])
         self.assertNotIn("timing_estimate_use_for_ranking", params["action_params"])
-        self.assertEqual(params["contest_critical_paths"][0]["path_index"], 1)
+        self.assertNotIn("contest_critical_paths", params)
+        timing_context = request.call_args.kwargs["timing_context"]
+        self.assertEqual(timing_context["critical_path_source"], "vivado_contest_paths")
+        self.assertEqual(timing_context["critical_paths"][0]["path_index"], 1)
         self.assertEqual(params["feature_snapshot"]["fanout_cluster_score_max"], 0.9)
         self.assertEqual(
             params["suppressed_scope_digests"],
@@ -256,7 +259,10 @@ class RwWorkerClientUnitTests(unittest.TestCase):
         self.assertEqual(params["action_id"], "move.detour_guided")
         self.assertEqual(params["action_params"]["max_moved_cells"], 1)
         self.assertEqual(params["action_params"]["repair_mode"], "targeted_nets_delay")
-        self.assertEqual(params["contest_critical_paths"][0]["path_index"], 1)
+        self.assertNotIn("contest_critical_paths", params)
+        timing_context = request.call_args.kwargs["timing_context"]
+        self.assertEqual(timing_context["critical_path_source"], "vivado_contest_paths")
+        self.assertEqual(timing_context["critical_paths"][0]["path_index"], 1)
         self.assertEqual(params["feature_snapshot"]["max_detour_ratio"], 3.2)
         self.assertEqual(
             params["suppressed_scope_digests"],
@@ -694,7 +700,10 @@ class RwWorkerClientUnitTests(unittest.TestCase):
             params["feature_extraction"]["design_scale"]["medium_lut_ff_max"],
             200_000,
         )
-        self.assertEqual(params["contest_critical_paths"][0]["path_index"], 1)
+        self.assertNotIn("contest_critical_paths", params)
+        timing_context = request.call_args.kwargs["timing_context"]
+        self.assertEqual(timing_context["critical_path_source"], "vivado_contest_paths")
+        self.assertEqual(timing_context["critical_paths"][0]["path_index"], 1)
         self.assertEqual(request.call_args.kwargs["timeout_sec"], 33)
 
     def test_normalize_worker_path_returns_absolute_posix_string(self) -> None:

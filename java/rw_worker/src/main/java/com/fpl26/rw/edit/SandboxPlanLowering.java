@@ -1,5 +1,6 @@
 package com.fpl26.rw.edit;
 
+import com.fpl26.rw.context.WorkerTimingContext;
 import com.fpl26.rw.sandbox.CellCloneOp;
 import com.fpl26.rw.sandbox.CellPlaceOp;
 import com.fpl26.rw.sandbox.NetCreateOp;
@@ -26,15 +27,15 @@ final class SandboxPlanLowering {
     private SandboxPlanLowering() {
     }
 
-    static SandboxEditPlan fromPlanJson(String planJson, String candidateId) {
-        return fromPlanJson(planJson, candidateId, List.of());
-    }
-
     static SandboxEditPlan fromPlanJson(
         String planJson,
         String candidateId,
-        List<String> criticalPathNetNames
+        WorkerTimingContext timingContext
     ) {
+        if (timingContext == null) {
+            throw new IllegalArgumentException("sandbox lowering requires WorkerTimingContext");
+        }
+        WorkerTimingContext safeTimingContext = timingContext;
         Object parsed = EditJson.SimpleJsonParser.parse(planJson);
         if (!(parsed instanceof Map<?, ?> rawPlan)) {
             throw new IllegalArgumentException("sandbox lowering requires object replication plan");
@@ -175,7 +176,7 @@ final class SandboxPlanLowering {
             netFanoutCuts,
             new RouteRepairScopeSpec(new ArrayList<>(affectedNets), true),
             new SandboxTimingCorridor(
-                criticalPathNetNames,
+                safeTimingContext.criticalPaths(),
                 new ArrayList<>(sourceNetNames),
                 new ArrayList<>(createdOrDestinationNetNames),
                 new ArrayList<>(boundaryInputNetNames),

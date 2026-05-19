@@ -95,6 +95,8 @@ public final class SandboxWorker {
                 timing.corridorTotalPipCount(),
                 timing.corridorMaxFanout(),
                 timing.corridorMaxPipCount(),
+                timing.corridorCriticalPathCount(),
+                timing.corridorCriticalPathSegmentCount(),
                 timing.corridorMissingNetCount(),
                 timing.corridorSkippedClockOrStaticNetCount(),
                 timing.criticalPathPipCount(),

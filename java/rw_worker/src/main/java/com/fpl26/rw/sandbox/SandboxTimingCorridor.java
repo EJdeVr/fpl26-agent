@@ -1,10 +1,12 @@
 package com.fpl26.rw.sandbox;
 
+import com.fpl26.rw.context.WorkerCriticalPath;
+
 import java.util.Collection;
 import java.util.List;
 
 public record SandboxTimingCorridor(
-    List<String> criticalPathNetNames,
+    List<WorkerCriticalPath> criticalPaths,
     List<String> sourceNetNames,
     List<String> createdOrDestinationNetNames,
     List<String> boundaryInputNetNames,
@@ -12,7 +14,7 @@ public record SandboxTimingCorridor(
     List<String> victimExistingNetNames
 ) {
     public SandboxTimingCorridor {
-        criticalPathNetNames = copyStrings(criticalPathNetNames);
+        criticalPaths = criticalPaths == null ? List.of() : List.copyOf(criticalPaths);
         sourceNetNames = copyStrings(sourceNetNames);
         createdOrDestinationNetNames = copyStrings(createdOrDestinationNetNames);
         boundaryInputNetNames = copyStrings(boundaryInputNetNames);

@@ -1,5 +1,6 @@
 package com.fpl26.rw.edit;
 
+import com.fpl26.rw.context.WorkerTimingContext;
 import com.fpl26.rw.sandbox.SandboxEditPlan;
 import com.fpl26.rw.sandbox.SandboxMeasurement;
 import com.fpl26.rw.sandbox.SandboxRequest;
@@ -24,6 +25,8 @@ public final class ReplicationCandidateEnvelope {
         "clustered_sandbox_corridor_timing_unavailable";
     public static final String CLUSTERED_SANDBOX_CORRIDOR_TIMING_TIE =
         "clustered_sandbox_corridor_timing_tie";
+    public static final String CLUSTERED_SANDBOX_MISSING_TIMING_CONTEXT =
+        "missing_or_invalid_timing_context";
 
     private static final int STRUCTURAL_SUMMARY_LIMIT = 8;
     private static final List<String> ROOT_DIAGNOSTIC_KEYS = List.of(
@@ -50,6 +53,12 @@ public final class ReplicationCandidateEnvelope {
         "proof_completeness_used_for_rank",
         "sandbox_confidence_used_for_rank",
         "sandbox_enabled",
+        "sandbox_executed",
+        "sandbox_skip_reason",
+        "selected_by",
+        "sandbox_timing_mode",
+        "sandbox_critical_path_count",
+        "sandbox_critical_path_indices",
         "sandbox_worker_count",
         "sandbox_execution_mode",
         "sandbox_parallel_candidate_count",
@@ -343,6 +352,18 @@ public final class ReplicationCandidateEnvelope {
         SandboxSelectionContext context = sandboxContext == null
             ? SandboxSelectionContext.disabled()
             : sandboxContext;
+        if (context.enabled() && !context.hasUsableTimingContext()) {
+            return selectStructuralLeaderAfterSkippedSandbox(
+                rankedCandidates,
+                considerationSet,
+                envelopesByCandidateId,
+                selectionCounters,
+                suppressedScopes,
+                suppressedCandidateRecorder,
+                context,
+                CLUSTERED_SANDBOX_MISSING_TIMING_CONTEXT
+            );
+        }
         if (context.enabled()) {
             return selectPlanJsonWithSandbox(
                 rankedCandidates,
@@ -378,6 +399,53 @@ public final class ReplicationCandidateEnvelope {
                 candidate.candidateId(),
                 "",
                 ""
+            );
+            String planJson = candidate.buildPlanJson(rank, rankedCandidates.size());
+            String scopeDigest = optionalStringField(planJson, "scope_digest");
+            if (suppressedScopes != null && suppressedScopes.contains(scopeDigest)) {
+                if (suppressedCandidateRecorder != null) {
+                    suppressedCandidateRecorder.record(envelope, scopeDigest);
+                }
+                continue;
+            }
+            return envelope.withStructuralRootDiagnostics(planJson);
+        }
+        return "";
+    }
+
+    private static String selectStructuralLeaderAfterSkippedSandbox(
+        List<ClusteredCandidate> rankedCandidates,
+        FinalConsiderationSetBuilder.Result considerationSet,
+        Map<String, ReplicationCandidateEnvelope> envelopesByCandidateId,
+        Map<String, Object> selectionCounters,
+        Collection<String> suppressedScopes,
+        SuppressedCandidateRecorder suppressedCandidateRecorder,
+        SandboxSelectionContext context,
+        String skipReason
+    ) {
+        int rank = 0;
+        for (ClusteredCandidate candidate : rankedCandidates) {
+            rank++;
+            ReplicationCandidateEnvelope envelope = envelopesByCandidateId.get(
+                candidate.candidateId()
+            );
+            if (envelope == null) {
+                continue;
+            }
+            envelope.attachStructuralSelectionDiagnostics(
+                rankedStructuralCandidateSummary(rankedCandidates, rank),
+                considerationSet,
+                selectionCounters,
+                rank
+            );
+            envelope.attachSandboxSelectionDiagnostics(
+                true,
+                context == null ? 1 : context.workerCount(),
+                considerationSet == null ? 0 : considerationSet.candidates().size(),
+                null,
+                candidate.candidateId(),
+                skipReason,
+                "sandbox_skipped_structural_leader_used"
             );
             String planJson = candidate.buildPlanJson(rank, rankedCandidates.size());
             String scopeDigest = optionalStringField(planJson, "scope_digest");
@@ -439,7 +507,7 @@ public final class ReplicationCandidateEnvelope {
                 SandboxEditPlan editPlan = SandboxPlanLowering.fromPlanJson(
                     planJson,
                     candidate.candidateId(),
-                    context.criticalPathNetNames()
+                    context.timingContext()
                 );
                 String operationKey = sandboxEditPlanOperationKey(editPlan);
                 if (!editPlanOperationKeys.add(operationKey)) {
@@ -463,7 +531,12 @@ public final class ReplicationCandidateEnvelope {
             }
         }
         SandboxResult result = new SandboxRunner().run(
-            new SandboxRequest(context.originalDcp(), editPlans, context.workerCount())
+            new SandboxRequest(
+                context.originalDcp(),
+                editPlans,
+                context.workerCount(),
+                context.timingContext()
+            )
         );
         if (SandboxResult.STATUS_INCONCLUSIVE.equals(result.status())) {
             return selectStructuralLeaderAfterInconclusiveSandbox(
@@ -915,6 +988,23 @@ public final class ReplicationCandidateEnvelope {
         String failureKind
     ) {
         tacticScoreComponents.put("sandbox_enabled", enabled);
+        tacticScoreComponents.put("sandbox_executed", result != null);
+        tacticScoreComponents.put(
+            "sandbox_skip_reason",
+            result == null && enabled ? stringOrEmpty(failureReason) : ""
+        );
+        tacticScoreComponents.put(
+            "selected_by",
+            result == null
+                ? "structural_leader"
+                : result.originalNoopWon()
+                    ? "sandbox_original_noop"
+                    : "sandbox_final_chooser"
+        );
+        tacticScoreComponents.put(
+            "sandbox_timing_mode",
+            result == null && enabled ? "not_executed" : "critical_path_corridor"
+        );
         tacticScoreComponents.put(
             "sandbox_worker_count",
             result == null ? Math.max(1, workerCount) : result.workerCount()
@@ -954,6 +1044,14 @@ public final class ReplicationCandidateEnvelope {
         tacticScoreComponents.put(
             "sandbox_decision_message",
             result == null ? "" : result.decisionMessage()
+        );
+        tacticScoreComponents.put(
+            "sandbox_critical_path_count",
+            result == null ? 0 : result.criticalPathCount()
+        );
+        tacticScoreComponents.put(
+            "sandbox_critical_path_indices",
+            result == null ? List.of() : result.criticalPathIndices()
         );
         SandboxMeasurement original = result == null ? null : result.originalNoopMeasurement();
         SandboxMeasurement selected = result == null ? null : result.selectedMeasurement();
@@ -1293,40 +1391,36 @@ public final class ReplicationCandidateEnvelope {
         private final boolean enabled;
         private final Path originalDcp;
         private final int workerCount;
-        private final List<String> criticalPathNetNames;
+        private final WorkerTimingContext timingContext;
 
         private SandboxSelectionContext(
             boolean enabled,
             Path originalDcp,
             int workerCount,
-            List<String> criticalPathNetNames
+            WorkerTimingContext timingContext
         ) {
             this.enabled = enabled;
             this.originalDcp = originalDcp;
             this.workerCount = Math.max(1, workerCount);
-            this.criticalPathNetNames = criticalPathNetNames == null
-                ? List.of()
-                : List.copyOf(criticalPathNetNames);
+            this.timingContext = timingContext == null
+                ? WorkerTimingContext.empty()
+                : timingContext;
         }
 
         public static SandboxSelectionContext disabled() {
-            return new SandboxSelectionContext(false, null, 1, List.of());
-        }
-
-        public static SandboxSelectionContext enabled(Path originalDcp, int workerCount) {
-            return new SandboxSelectionContext(true, originalDcp, workerCount, List.of());
+            return new SandboxSelectionContext(false, null, 1, WorkerTimingContext.empty());
         }
 
         public static SandboxSelectionContext enabled(
             Path originalDcp,
             int workerCount,
-            List<String> criticalPathNetNames
+            WorkerTimingContext timingContext
         ) {
             return new SandboxSelectionContext(
                 true,
                 originalDcp,
                 workerCount,
-                criticalPathNetNames
+                timingContext
             );
         }
 
@@ -1342,8 +1436,12 @@ public final class ReplicationCandidateEnvelope {
             return workerCount;
         }
 
-        public List<String> criticalPathNetNames() {
-            return criticalPathNetNames;
+        public boolean hasUsableTimingContext() {
+            return timingContext != null && timingContext.hasCriticalPaths();
+        }
+
+        public WorkerTimingContext timingContext() {
+            return timingContext;
         }
     }
 

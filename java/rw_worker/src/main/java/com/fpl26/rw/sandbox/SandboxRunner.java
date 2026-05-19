@@ -42,6 +42,8 @@ public final class SandboxRunner {
             workerCount,
             executionMode,
             parallelCandidateCount,
+            request.timingContext().criticalPathCount(),
+            request.timingContext().criticalPathIndices(),
             decision.decisionKind(),
             decision.decisionReason(),
             decision.decisionMessage()

@@ -37,6 +37,8 @@ import com.fpl26.rw.sandbox.SandboxResult;
 import com.fpl26.rw.sandbox.SandboxRunner;
 import com.fpl26.rw.sandbox.SandboxTimingMeasurement;
 import com.fpl26.rw.sandbox.SandboxWorker;
+import com.fpl26.rw.context.WorkerTimingContext;
+import com.fpl26.rw.context.WorkerTimingContextParser;
 
 import com.fpl26.rw.edit.ReplicationModels.RwRouteRepairEvidence;
 import com.fpl26.rw.edit.RouteRepair;
@@ -56,10 +58,11 @@ public final class SandboxReplayMain {
 
     public static void main(String[] args) throws Exception {
         try {
-            if (args.length < 11 || ((args.length - 9) % 2) != 0) {
+            if (args.length < 12 || ((args.length - 10) % 2) != 0) {
                 throw new IllegalArgumentException(
                     "usage: SandboxReplayMain <dcp> <worker_count> <lower_only> "
                         + "<skip_route_repair> <skip_timing> <write_dcp_dir_or_empty> "
+                        + "<timing_context_json_or_empty> "
                         + "<plan_json> <candidate_id>..."
                 );
             }
@@ -73,13 +76,21 @@ public final class SandboxReplayMain {
             boolean inspectNetsOnly = Boolean.parseBoolean(args[7]);
             String writeDcpDirRaw = args[8];
             Path writeDcpDir = writeDcpDirRaw.isEmpty() ? null : Path.of(writeDcpDirRaw);
+            String timingContextRaw = args[9];
+            WorkerTimingContext timingContext = timingContextRaw.isEmpty()
+                ? WorkerTimingContext.empty()
+                : WorkerTimingContextParser.parse(Files.readString(Path.of(timingContextRaw)));
             List<SandboxEditPlan> editPlans = new ArrayList<>();
             List<Map<String, Object>> lowered = new ArrayList<>();
-            for (int index = 9; index < args.length; index += 2) {
+            for (int index = 10; index < args.length; index += 2) {
                 Path planPath = Path.of(args[index]);
                 String candidateId = args[index + 1];
                 String planJson = Files.readString(planPath);
-                SandboxEditPlan editPlan = SandboxPlanLowering.fromPlanJson(planJson, candidateId);
+                SandboxEditPlan editPlan = SandboxPlanLowering.fromPlanJson(
+                    planJson,
+                    candidateId,
+                    timingContext
+                );
                 editPlans.add(editPlan);
                 Map<String, Object> row = new LinkedHashMap<>();
                 row.put("candidate_id", candidateId);
@@ -109,6 +120,9 @@ public final class SandboxReplayMain {
             output.put("skip_original", skipOriginal);
             output.put("inspect_nets_only", inspectNetsOnly);
             output.put("write_dcp_dir", writeDcpDir == null ? "" : writeDcpDir.toString());
+            output.put("timing_context_path", timingContextRaw);
+            output.put("timing_context_critical_path_count", timingContext.criticalPathCount());
+            output.put("timing_context_critical_path_indices", timingContext.criticalPathIndices());
             output.put("lowered_edit_plans", lowered);
             if (lowerOnly) {
                 output.put("sandbox_result", Map.of());
@@ -117,7 +131,7 @@ public final class SandboxReplayMain {
                 output.put("sandbox_result", Map.of());
             } else if (!originalOnly && !skipOriginal && !skipRouteRepair && !skipTiming && writeDcpDir == null) {
                 SandboxResult result = new SandboxRunner().run(
-                    new SandboxRequest(dcp, editPlans, workerCount)
+                    new SandboxRequest(dcp, editPlans, workerCount, timingContext)
                 );
                 output.put("sandbox_result", result.toMap());
             } else {
@@ -339,6 +353,15 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument("--worker-count", type=int, default=1)
     parser.add_argument(
+        "--timing-context-json",
+        type=Path,
+        default=None,
+        help=(
+            "Worker timing context JSON with critical_paths, a raw contest_critical_paths "
+            "array, or a wrapper containing contest_critical_paths. Required for timing replay."
+        ),
+    )
+    parser.add_argument(
         "--compile",
         choices=("auto", "always", "never"),
         default="auto",
@@ -408,6 +431,31 @@ def normalize_plan(plan_path: Path, out_path: Path) -> tuple[Path, str]:
     out_path.write_text(json.dumps(plan, indent=2, sort_keys=False), encoding="utf-8")
     candidate_id = default_candidate_id(plan, plan_path)
     return out_path, candidate_id
+
+
+def normalize_timing_context(context_path: Path, out_path: Path) -> Path:
+    raw = json.loads(context_path.read_text(encoding="utf-8"))
+    if isinstance(raw, dict) and isinstance(raw.get("critical_paths"), list):
+        context = raw
+    elif isinstance(raw, dict) and isinstance(raw.get("contest_critical_paths"), list):
+        context = {
+            "critical_path_source": "vivado_contest_paths",
+            "critical_paths": raw["contest_critical_paths"],
+        }
+    elif isinstance(raw, list):
+        context = {
+            "critical_path_source": "vivado_contest_paths",
+            "critical_paths": raw,
+        }
+    else:
+        raise ValueError(
+            f"{context_path} must contain timing_context.critical_paths or contest_critical_paths"
+        )
+    if not context.get("critical_paths"):
+        raise ValueError(f"{context_path} does not contain any critical paths")
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_text(json.dumps(context, indent=2, sort_keys=False), encoding="utf-8")
+    return out_path
 
 
 def default_candidate_id(plan: dict[str, Any], plan_path: Path) -> str:
@@ -491,6 +539,9 @@ def main() -> int:
         raise FileNotFoundError(dcp)
     if args.candidate_id and len(args.candidate_id) != len(args.plan_json):
         raise ValueError("--candidate-id must be supplied once per --plan-json")
+    timing_required = not (args.lower_only or args.inspect_nets_only or args.skip_timing)
+    if timing_required and args.timing_context_json is None:
+        raise ValueError("--timing-context-json is required when replay timing is enabled")
 
     timestamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
     work_dir = TMP_ROOT / f"_sandbox_replay_{timestamp}"
@@ -509,6 +560,12 @@ def main() -> int:
         )
         normalized_plans.append(normalized)
         candidate_ids.append(args.candidate_id[index] if args.candidate_id else generated_id)
+    timing_context_path: Path | None = None
+    if args.timing_context_json is not None:
+        timing_context_path = normalize_timing_context(
+            args.timing_context_json.resolve(),
+            work_dir / "timing_context.json",
+        )
 
     rapidwright_jar = discover_rapidwright_jar()
     classes_dir = TMP_ROOT / "_sandbox_replay_classes"
@@ -524,6 +581,7 @@ def main() -> int:
                 "original_dcp": str(dcp),
                 "worker_count": args.worker_count,
                 "normalized_plan_paths": [str(path) for path in normalized_plans],
+                "timing_context_path": "" if timing_context_path is None else str(timing_context_path),
                 "class_dir": str(classes_dir),
             }
             output_path = args.output
@@ -553,6 +611,7 @@ def main() -> int:
         str(bool(args.skip_original)).lower(),
         str(bool(args.inspect_nets_only)).lower(),
         "" if args.write_dcp_dir is None else str(args.write_dcp_dir.resolve()),
+        "" if timing_context_path is None else str(timing_context_path),
     ]
     for plan_path, candidate_id in zip(normalized_plans, candidate_ids, strict=True):
         java_args.extend([str(plan_path), candidate_id])
@@ -568,6 +627,7 @@ def main() -> int:
     parsed["java_returncode"] = completed.returncode
     parsed["java_stderr"] = completed.stderr
     parsed["normalized_plan_paths"] = [str(path) for path in normalized_plans]
+    parsed["timing_context_path"] = "" if timing_context_path is None else str(timing_context_path)
     parsed["class_dir"] = str(classes_dir)
     if compile_result is not None:
         parsed["compile_result"] = compile_result

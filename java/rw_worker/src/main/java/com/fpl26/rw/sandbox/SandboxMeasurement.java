@@ -21,6 +21,8 @@ public record SandboxMeasurement(
     int sandboxCorridorTotalPipCount,
     int sandboxCorridorMaxFanout,
     int sandboxCorridorMaxPipCount,
+    int sandboxCorridorCriticalPathCount,
+    int sandboxCorridorCriticalPathSegmentCount,
     int sandboxCorridorMissingNetCount,
     int sandboxCorridorSkippedClockOrStaticNetCount,
     int criticalPathPipCount,
@@ -52,6 +54,11 @@ public record SandboxMeasurement(
         sandboxCorridorTotalPipCount = Math.max(0, sandboxCorridorTotalPipCount);
         sandboxCorridorMaxFanout = Math.max(0, sandboxCorridorMaxFanout);
         sandboxCorridorMaxPipCount = Math.max(0, sandboxCorridorMaxPipCount);
+        sandboxCorridorCriticalPathCount = Math.max(0, sandboxCorridorCriticalPathCount);
+        sandboxCorridorCriticalPathSegmentCount = Math.max(
+            0,
+            sandboxCorridorCriticalPathSegmentCount
+        );
         sandboxCorridorMissingNetCount = Math.max(0, sandboxCorridorMissingNetCount);
         sandboxCorridorSkippedClockOrStaticNetCount = Math.max(
             0,
@@ -166,6 +173,8 @@ public record SandboxMeasurement(
             0,
             0,
             0,
+            0,
+            0,
             startedAtEpochMs,
             endedAtEpochMs,
             durationMs,
@@ -196,6 +205,11 @@ public record SandboxMeasurement(
         values.put("sandbox_corridor_total_pip_count", sandboxCorridorTotalPipCount);
         values.put("sandbox_corridor_max_fanout", sandboxCorridorMaxFanout);
         values.put("sandbox_corridor_max_pip_count", sandboxCorridorMaxPipCount);
+        values.put("sandbox_corridor_critical_path_count", sandboxCorridorCriticalPathCount);
+        values.put(
+            "sandbox_corridor_critical_path_segment_count",
+            sandboxCorridorCriticalPathSegmentCount
+        );
         values.put("sandbox_corridor_missing_net_count", sandboxCorridorMissingNetCount);
         values.put(
             "sandbox_corridor_skipped_clock_or_static_net_count",
