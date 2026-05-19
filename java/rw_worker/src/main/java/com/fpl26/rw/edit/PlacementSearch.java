@@ -658,20 +658,6 @@ public final class PlacementSearch {
         return count == 0 ? 0.0 : bounded(total / (double) count);
     }
 
-    public static boolean placementTargetHasLegalBelSiteWireProof(
-        Design design,
-        Cell sourceCell,
-        PlacementTarget target,
-        boolean onlyUseEmptySites
-    ) {
-        return placementTargetLegalityProof(
-            design,
-            sourceCell,
-            target,
-            onlyUseEmptySites
-        ).legal;
-    }
-
     public static String placementTargetLegalityRejectionReason(
         Design design,
         Cell sourceCell,

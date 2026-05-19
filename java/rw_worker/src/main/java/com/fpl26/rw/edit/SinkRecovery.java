@@ -599,10 +599,6 @@ public final class SinkRecovery {
         return match;
     }
 
-    private static String safeString(String value) {
-        return value == null ? "" : value;
-    }
-
     private static List<Map<String, Object>> sampleMaps(
         Collection<Map<String, Object>> values,
         int maxItems
