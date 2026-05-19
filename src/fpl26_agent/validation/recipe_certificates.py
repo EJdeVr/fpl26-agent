@@ -2233,19 +2233,6 @@ def _replica_output_nets(value: object) -> set[str]:
     return nets
 
 
-def _replica_map_entries_for_driver_cell(
-    value: object,
-    driver_cell: str,
-) -> list[Mapping[str, object]]:
-    if not isinstance(value, list) or not driver_cell:
-        return []
-    entries: list[Mapping[str, object]] = []
-    for item in value:
-        if isinstance(item, Mapping) and item.get("replica_driver_cell") == driver_cell:
-            entries.append(item)
-    return entries
-
-
 def _short_cone_property_rows_match(
     value: object,
     expected_clone_pairs: set[tuple[str, str]],
@@ -2768,33 +2755,6 @@ def _reassignment_covers_exact_drivers(
                 return False
             seen.add(pin)
     return seen == original_pins
-
-
-def _short_cone_sink_reassignment_matches_root_driver(
-    value: object,
-    source_driver_pin: object,
-    root_replica_driver_pin: object,
-    original_pins: set[str],
-) -> bool:
-    if (
-        not isinstance(value, Mapping)
-        or not isinstance(source_driver_pin, str)
-        or not source_driver_pin
-        or not isinstance(root_replica_driver_pin, str)
-        or not root_replica_driver_pin
-        or not original_pins
-    ):
-        return False
-    expected_drivers = {source_driver_pin, root_replica_driver_pin}
-    if set(value.keys()) != expected_drivers:
-        return False
-    source_group = set(_string_list(value.get(source_driver_pin)))
-    replica_group = set(_string_list(value.get(root_replica_driver_pin)))
-    if not source_group or not replica_group:
-        return False
-    if source_group & replica_group:
-        return False
-    return source_group | replica_group == original_pins
 
 
 def _short_cone_sink_reassignment_matches_root_drivers(
