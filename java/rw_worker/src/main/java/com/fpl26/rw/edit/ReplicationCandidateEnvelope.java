@@ -21,10 +21,10 @@ public final class ReplicationCandidateEnvelope {
         "clustered_sandbox_infrastructure_failure";
     public static final String CLUSTERED_SANDBOX_ORIGINAL_NOOP_WINS =
         "clustered_sandbox_original_noop_wins";
-    public static final String CLUSTERED_SANDBOX_CORRIDOR_TIMING_UNAVAILABLE =
-        "clustered_sandbox_corridor_timing_unavailable";
-    public static final String CLUSTERED_SANDBOX_CORRIDOR_TIMING_TIE =
-        "clustered_sandbox_corridor_timing_tie";
+    public static final String CLUSTERED_SANDBOX_SKELETON_TIMING_UNAVAILABLE =
+        "clustered_sandbox_vivado_skeleton_timing_unavailable";
+    public static final String CLUSTERED_SANDBOX_SKELETON_TIMING_TIE =
+        "clustered_sandbox_vivado_skeleton_timing_tie";
     public static final String CLUSTERED_SANDBOX_MISSING_TIMING_CONTEXT =
         "missing_or_invalid_timing_context";
 
@@ -67,7 +67,7 @@ public final class ReplicationCandidateEnvelope {
         "sandbox_results",
         "sandbox_selected_candidate_id",
         "sandbox_noop_won",
-        "sandbox_rw_critical_path_delay_ps",
+        "sandbox_vivado_skeleton_worst_delay_ps",
         "sandbox_status",
         "sandbox_decision_kind",
         "sandbox_decision_reason",
@@ -547,7 +547,7 @@ public final class ReplicationCandidateEnvelope {
                 editPlans.size(),
                 result,
                 result.decisionReason().isEmpty()
-                    ? CLUSTERED_SANDBOX_CORRIDOR_TIMING_UNAVAILABLE
+                    ? CLUSTERED_SANDBOX_SKELETON_TIMING_UNAVAILABLE
                     : result.decisionReason(),
                 result.decisionKind().isEmpty()
                     ? "planner_confidence_inconclusive_structural_leader_used"
@@ -1003,7 +1003,7 @@ public final class ReplicationCandidateEnvelope {
         );
         tacticScoreComponents.put(
             "sandbox_timing_mode",
-            result == null && enabled ? "not_executed" : "critical_path_corridor"
+            result == null && enabled ? "not_executed" : "vivado_path_skeleton_delta"
         );
         tacticScoreComponents.put(
             "sandbox_worker_count",
@@ -1067,8 +1067,8 @@ public final class ReplicationCandidateEnvelope {
         }
         tacticScoreComponents.put("sandbox_results", rows);
         tacticScoreComponents.put(
-            "sandbox_rw_critical_path_delay_ps",
-            selected == null ? null : selected.sandboxRwCriticalPathDelayPs()
+            "sandbox_vivado_skeleton_worst_delay_ps",
+            selected == null ? null : selected.sandboxVivadoSkeletonWorstDelayPs()
         );
     }
 

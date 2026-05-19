@@ -21,6 +21,8 @@ Approximate timing diagnostics, post-repair sandbox critical-path proxies, and c
 - `TimingGraph.build(boolean isPartialRouting, Collection<Net> targetNets)`
 - `TimingGraph.addNetDelayEdges(Net)`
 - `TimingGraph.getMaxDelayPath()`
+- `TimingGraph.getTimingPath(String, String)`
+- `TimingGraph.getTimingEdgeOfPath(List<String>)`
 - `TimingGraph.getDelay(GraphPath<TimingVertex, TimingEdge>)`
 - `TimingGraph.setTimingRequirement(float)`
 
@@ -42,8 +44,9 @@ Approximate timing diagnostics, post-repair sandbox critical-path proxies, and c
 - Do not use RapidWright timing as clustered-replication planner rank truth.
 - Use structural evidence for planner ranking and Vivado for final signoff.
 - Use `TimingModel` evidence only as pruning/diagnostic evidence where configured.
-- Use `TimingManager`/`TimingGraph.getMaxDelayPath()` inside the optional generic sandbox after an edit has been applied and locally repaired, so every sandbox candidate is measured symmetrically.
-- Extract worst-path proxies and critical connections when the approximate/not-signoff caveat is logged.
+- Do not use `TimingGraph.getMaxDelayPath()` as the generic sandbox selector. It can select an unchanged side path inside a bounded net set.
+- Use the worker-level Vivado critical path skeletons with `TimingGraph.getTimingEdgeOfPath(orderedPinNames)` inside the optional generic sandbox after an edit has been applied and locally repaired.
+- Compare paired no-op/edit skeleton delay deltas. If the skeleton cannot be resolved, the optional sandbox is inconclusive and structural ranking proceeds.
 
 ## What it is good at
 - Fast approximate delay on UltraScale+.

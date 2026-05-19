@@ -13,6 +13,8 @@ Not a clustered-replication planner ranking signal. Use structural ranking for p
 - `TimingManager.calculateArrivalRequiredTimes()`
 - `TimingGraph.build(...)`
 - `TimingGraph.getMaxDelayPath()`
+- `TimingGraph.getTimingPath(String, String)`
+- `TimingGraph.getTimingEdgeOfPath(List<String>)`
 - `TimingGraph.getDelay(...)`
 - `TimingModel.calcDelay(...)`
 - Official example: `ReportTimingExample`
@@ -42,6 +44,8 @@ Not a clustered-replication planner ranking signal. Use structural ranking for p
 | `TimingManager.getTimingModel` | `getTimingModel()` | `TimingModel` | verified | `read_only` |
 | `TimingManager.calculateArrivalRequiredTimes` | `calculateArrivalRequiredTimes()` | updated timing data | verified | mutates timing-analysis state |
 | `TimingGraph.getMaxDelayPath` | `getMaxDelayPath()` | critical graph path | verified | `read_only` after timing graph construction |
+| `TimingGraph.getTimingPath` | `getTimingPath(String, String)` | graph path between named timing pins | verified | `read_only` after timing graph construction |
+| `TimingGraph.getTimingEdgeOfPath` | `getTimingEdgeOfPath(List<String>)` | timing edges for an ordered named-pin skeleton | verified | `read_only`; prints debug text, so worker wrappers must suppress stdout/stderr |
 | `TimingGraph.getDelay` | `getDelay(...)` | numeric delay | verified | `read_only` |
 | `TimingModel.calcDelay` | `calcDelay(...)` | numeric delay | verified | `read_only` |
 
@@ -67,12 +71,24 @@ Not a clustered-replication planner ranking signal. Use structural ranking for p
 - Approximate only.
 - Official docs explicitly state no hold-time estimation.
 - Use Vivado for final timing truth.
+- Do not use `getMaxDelayPath()` as the optional generic sandbox selector; the sandbox should compare paired no-op/edit delays on the worker-level Vivado critical-path skeletons.
 
 ## Example pattern
 ```java
 TimingManager tm = new TimingManager(design);
 tm.calculateArrivalRequiredTimes();
 float delay = tm.getTimingGraph().getDelay(tm.getTimingGraph().getMaxDelayPath());
+```
+
+Sandbox skeleton pattern:
+```java
+TimingManager tm = new TimingManager(design, null, config, null, boundedNets, true);
+tm.calculateArrivalRequiredTimes();
+List<TimingEdge> edges = tm.getTimingGraph().getTimingEdgeOfPath(orderedPinNames);
+float delay = 0.0f;
+for (TimingEdge edge : edges) {
+    delay += edge.getDelay();
+}
 ```
 
 ## Sources

@@ -1,6 +1,7 @@
 package com.fpl26.rw.sandbox;
 
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 
 public record SandboxMeasurement(
@@ -13,22 +14,21 @@ public record SandboxMeasurement(
     String routeRepairStatus,
     int unresolvedPinCount,
     int unroutedPinCount,
-    Double sandboxRwCriticalPathDelayPs,
-    String sandboxRwMeasurementScope,
-    String sandboxRwDelaySource,
-    String sandboxCorridorStatus,
-    int sandboxCorridorNetCount,
-    int sandboxCorridorTotalPipCount,
-    int sandboxCorridorMaxFanout,
-    int sandboxCorridorMaxPipCount,
-    int sandboxCorridorCriticalPathCount,
-    int sandboxCorridorCriticalPathSegmentCount,
-    int sandboxCorridorMissingNetCount,
-    int sandboxCorridorSkippedClockOrStaticNetCount,
-    int criticalPathPipCount,
-    int criticalPathSpan,
-    int destinationOrNewNetFanout,
-    int destinationOrNewNetSpan,
+    Double sandboxVivadoSkeletonWorstDelayPs,
+    String sandboxTimingMode,
+    String sandboxTimingStatus,
+    List<Integer> selectedPathIndices,
+    int resolvedPathCount,
+    int unresolvedPathCount,
+    int resolvedSegmentCount,
+    int unresolvedSegmentCount,
+    boolean selectedPathTouchedEdit,
+    int selectedPathEditedSegmentCount,
+    String capStatus,
+    String capReason,
+    String capObject,
+    int capValue,
+    int capLimit,
     int changedCells,
     int changedNets,
     int changedSinks,
@@ -40,34 +40,32 @@ public record SandboxMeasurement(
     String exceptionMessage,
     Map<String, Object> routeRepairEvidence
 ) {
+    /*
+     * A complete measurement means the edit/no-op ran on an isolated Design
+     * copy, route repair left no unresolved pins, and the selected Vivado
+     * critical-path skeletons resolved through an anchor touched by the edit.
+     * Any miss is logged as validity evidence, not as a secondary rank signal.
+     */
     public SandboxMeasurement {
         candidateId = safeString(candidateId);
         candidateOrder = Math.max(0, candidateOrder);
         comparisonGroupId = safeString(comparisonGroupId);
         routeRepairStatus = safeString(routeRepairStatus);
-        sandboxRwMeasurementScope = safeString(sandboxRwMeasurementScope);
-        sandboxRwDelaySource = safeString(sandboxRwDelaySource);
-        sandboxCorridorStatus = safeString(sandboxCorridorStatus);
         unresolvedPinCount = Math.max(0, unresolvedPinCount);
         unroutedPinCount = Math.max(0, unroutedPinCount);
-        sandboxCorridorNetCount = Math.max(0, sandboxCorridorNetCount);
-        sandboxCorridorTotalPipCount = Math.max(0, sandboxCorridorTotalPipCount);
-        sandboxCorridorMaxFanout = Math.max(0, sandboxCorridorMaxFanout);
-        sandboxCorridorMaxPipCount = Math.max(0, sandboxCorridorMaxPipCount);
-        sandboxCorridorCriticalPathCount = Math.max(0, sandboxCorridorCriticalPathCount);
-        sandboxCorridorCriticalPathSegmentCount = Math.max(
-            0,
-            sandboxCorridorCriticalPathSegmentCount
-        );
-        sandboxCorridorMissingNetCount = Math.max(0, sandboxCorridorMissingNetCount);
-        sandboxCorridorSkippedClockOrStaticNetCount = Math.max(
-            0,
-            sandboxCorridorSkippedClockOrStaticNetCount
-        );
-        criticalPathPipCount = Math.max(0, criticalPathPipCount);
-        criticalPathSpan = Math.max(0, criticalPathSpan);
-        destinationOrNewNetFanout = Math.max(0, destinationOrNewNetFanout);
-        destinationOrNewNetSpan = Math.max(0, destinationOrNewNetSpan);
+        sandboxTimingMode = safeString(sandboxTimingMode);
+        sandboxTimingStatus = safeString(sandboxTimingStatus);
+        selectedPathIndices = selectedPathIndices == null ? List.of() : List.copyOf(selectedPathIndices);
+        resolvedPathCount = Math.max(0, resolvedPathCount);
+        unresolvedPathCount = Math.max(0, unresolvedPathCount);
+        resolvedSegmentCount = Math.max(0, resolvedSegmentCount);
+        unresolvedSegmentCount = Math.max(0, unresolvedSegmentCount);
+        selectedPathEditedSegmentCount = Math.max(0, selectedPathEditedSegmentCount);
+        capStatus = safeString(capStatus);
+        capReason = safeString(capReason);
+        capObject = safeString(capObject);
+        capValue = Math.max(0, capValue);
+        capLimit = Math.max(0, capLimit);
         changedCells = Math.max(0, changedCells);
         changedNets = Math.max(0, changedNets);
         changedSinks = Math.max(0, changedSinks);
@@ -85,8 +83,10 @@ public record SandboxMeasurement(
             && routeRepairSucceeded
             && unresolvedPinCount == 0
             && unroutedPinCount == 0
-            && sandboxRwCriticalPathDelayPs != null
-            && Double.isFinite(sandboxRwCriticalPathDelayPs);
+            && sandboxVivadoSkeletonWorstDelayPs != null
+            && Double.isFinite(sandboxVivadoSkeletonWorstDelayPs)
+            && resolvedPathCount > 0
+            && selectedPathTouchedEdit;
     }
 
     public static SandboxMeasurement failure(
@@ -159,17 +159,16 @@ public record SandboxMeasurement(
             null,
             "",
             "",
+            List.of(),
+            0,
+            0,
+            0,
+            0,
+            false,
+            0,
             "",
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
+            "",
+            "",
             0,
             0,
             0,
@@ -196,29 +195,21 @@ public record SandboxMeasurement(
         values.put("route_repair_status", routeRepairStatus);
         values.put("unresolved_pin_count", unresolvedPinCount);
         values.put("unrouted_pin_count", unroutedPinCount);
-        values.put("sandbox_rw_critical_path_delay_ps", sandboxRwCriticalPathDelayPs);
-        values.put("sandbox_corridor_critical_path_delay_ps", sandboxRwCriticalPathDelayPs);
-        values.put("sandbox_rw_measurement_scope", sandboxRwMeasurementScope);
-        values.put("sandbox_rw_delay_source", sandboxRwDelaySource);
-        values.put("sandbox_corridor_status", sandboxCorridorStatus);
-        values.put("sandbox_corridor_net_count", sandboxCorridorNetCount);
-        values.put("sandbox_corridor_total_pip_count", sandboxCorridorTotalPipCount);
-        values.put("sandbox_corridor_max_fanout", sandboxCorridorMaxFanout);
-        values.put("sandbox_corridor_max_pip_count", sandboxCorridorMaxPipCount);
-        values.put("sandbox_corridor_critical_path_count", sandboxCorridorCriticalPathCount);
-        values.put(
-            "sandbox_corridor_critical_path_segment_count",
-            sandboxCorridorCriticalPathSegmentCount
-        );
-        values.put("sandbox_corridor_missing_net_count", sandboxCorridorMissingNetCount);
-        values.put(
-            "sandbox_corridor_skipped_clock_or_static_net_count",
-            sandboxCorridorSkippedClockOrStaticNetCount
-        );
-        values.put("critical_path_pip_count", criticalPathPipCount);
-        values.put("critical_path_span", criticalPathSpan);
-        values.put("destination_or_new_net_fanout", destinationOrNewNetFanout);
-        values.put("destination_or_new_net_span", destinationOrNewNetSpan);
+        values.put("sandbox_vivado_skeleton_worst_delay_ps", sandboxVivadoSkeletonWorstDelayPs);
+        values.put("sandbox_timing_mode", sandboxTimingMode);
+        values.put("sandbox_timing_status", sandboxTimingStatus);
+        values.put("selected_path_indices", selectedPathIndices);
+        values.put("resolved_path_count", resolvedPathCount);
+        values.put("unresolved_path_count", unresolvedPathCount);
+        values.put("resolved_segment_count", resolvedSegmentCount);
+        values.put("unresolved_segment_count", unresolvedSegmentCount);
+        values.put("selected_path_touched_edit", selectedPathTouchedEdit);
+        values.put("selected_path_edited_segment_count", selectedPathEditedSegmentCount);
+        values.put("cap_status", capStatus);
+        values.put("cap_reason", capReason);
+        values.put("cap_object", capObject);
+        values.put("cap_value", capValue);
+        values.put("cap_limit", capLimit);
         values.put("changed_cells", changedCells);
         values.put("changed_nets", changedNets);
         values.put("changed_sinks", changedSinks);

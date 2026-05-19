@@ -13,6 +13,17 @@ public record SandboxTimingCorridor(
     List<String> movedSinkPinNames,
     List<String> victimExistingNetNames
 ) {
+    /*
+     * Generic timing input for the sandbox. The critical paths come from the
+     * worker-level Vivado timing context; the remaining lists are edit anchors
+     * supplied by tactic lowering. The sandbox uses them to select bounded
+     * Vivado path skeletons and resolve those skeletons after a sandbox edit.
+     *
+     * This record deliberately carries roles rather than tactic names. FF, LUT,
+     * short-cone, ED, and future edits all describe the nets they relieve, the
+     * nets they create or burden, and the moved sink pins. The timing engine then
+     * applies one generic skeleton-delta rule.
+     */
     public SandboxTimingCorridor {
         criticalPaths = criticalPaths == null ? List.of() : List.copyOf(criticalPaths);
         sourceNetNames = copyStrings(sourceNetNames);

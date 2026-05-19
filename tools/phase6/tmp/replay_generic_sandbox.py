@@ -285,20 +285,23 @@ public final class SandboxReplayMain {
             if (!skipTiming) {
                 long timingStart = System.nanoTime();
                 SandboxTimingMeasurement.TimingSnapshot timing =
-                    SandboxTimingMeasurement.measure(design, plan.timingCorridor());
+                    SandboxTimingMeasurement.measure(design, plan);
                 row.put("timing_ms", elapsedMs(timingStart));
-                row.put("sandbox_rw_critical_path_delay_ps", timing.criticalPathDelayPs());
-                row.put("sandbox_rw_measurement_scope", timing.timingScope());
-                row.put("sandbox_rw_delay_source", timing.delaySource());
-                row.put("sandbox_corridor_status", timing.corridorStatus());
-                row.put("sandbox_corridor_net_count", timing.corridorNetCount());
-                row.put("sandbox_corridor_total_pip_count", timing.corridorTotalPipCount());
-                row.put("sandbox_corridor_max_fanout", timing.corridorMaxFanout());
-                row.put("sandbox_corridor_max_pip_count", timing.corridorMaxPipCount());
-                row.put("critical_path_pip_count", timing.criticalPathPipCount());
-                row.put("critical_path_span", timing.criticalPathSpan());
-                row.put("destination_or_new_net_fanout", timing.destinationOrNewNetFanout());
-                row.put("destination_or_new_net_span", timing.destinationOrNewNetSpan());
+                row.put("sandbox_vivado_skeleton_worst_delay_ps", timing.skeletonWorstDelayPs());
+                row.put("sandbox_timing_mode", timing.timingMode());
+                row.put("sandbox_timing_status", timing.timingStatus());
+                row.put("selected_path_indices", timing.selectedPathIndices());
+                row.put("resolved_path_count", timing.resolvedPathCount());
+                row.put("unresolved_path_count", timing.unresolvedPathCount());
+                row.put("resolved_segment_count", timing.resolvedSegmentCount());
+                row.put("unresolved_segment_count", timing.unresolvedSegmentCount());
+                row.put("selected_path_touched_edit", timing.selectedPathTouchedEdit());
+                row.put("selected_path_edited_segment_count", timing.selectedPathEditedSegmentCount());
+                row.put("cap_status", timing.capStatus());
+                row.put("cap_reason", timing.capReason());
+                row.put("cap_object", timing.capObject());
+                row.put("cap_value", timing.capValue());
+                row.put("cap_limit", timing.capLimit());
                 row.put("timing_exception_class", timing.exceptionClass());
                 row.put("timing_exception_message", timing.exceptionMessage());
             }

@@ -1,18 +1,28 @@
 package com.fpl26.rw.sandbox;
 
-import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
 public final class SandboxComparator {
-    private static final String DECISION_KIND_EDIT_WINS = "corridor_edit_winner";
-    private static final String DECISION_KIND_NOOP_WINS = "corridor_noop_winner";
-    private static final String DECISION_KIND_INCONCLUSIVE = "corridor_timing_inconclusive";
+    private static final double TIMING_DELTA_EPSILON_PS = 2.0d;
+    private static final String DECISION_KIND_EDIT_WINS = "vivado_skeleton_edit_winner";
+    private static final String DECISION_KIND_NOOP_WINS = "vivado_skeleton_noop_winner";
+    private static final String DECISION_KIND_INCONCLUSIVE = "vivado_skeleton_timing_inconclusive";
 
     private SandboxComparator() {
     }
 
+    /*
+     * Sandbox selection is intentionally narrow:
+     *   1. Pair every edited measurement with its own no-op measurement.
+     *   2. Compare only the Vivado critical-path skeleton delay delta.
+     *   3. Use a tiny deadband so numerical noise becomes inconclusive.
+     *
+     * Route repair/apply failures and unresolvable skeletons are not alternate
+     * rank signals. They make the optional sandbox inconclusive, and the caller
+     * falls back to the structural leader that was already computed.
+     */
     public static Decision chooseWinner(List<SandboxMeasurement> measurements) {
         if (measurements == null || measurements.isEmpty()) {
             return Decision.inconclusive(
@@ -32,26 +42,27 @@ public final class SandboxComparator {
         }
         if (bestPair == null) {
             return Decision.inconclusive(
-                "clustered_sandbox_corridor_timing_unavailable",
-                "no sandbox candidate had both no-op and edited corridor timing measurements"
+                "clustered_sandbox_vivado_skeleton_timing_unavailable",
+                "no sandbox candidate had both no-op and edited Vivado skeleton timing measurements"
             );
         }
-        double deltaPs = bestPair.edit().sandboxRwCriticalPathDelayPs()
-            - bestPair.noop().sandboxRwCriticalPathDelayPs();
-        if (deltaPs < 0.0d) {
+        double deltaPs = deltaPs(bestPair);
+        if (deltaPs < -TIMING_DELTA_EPSILON_PS) {
             return new Decision(
                 SandboxResult.STATUS_OK,
                 bestPair.edit().candidateId(),
                 false,
                 DECISION_KIND_EDIT_WINS,
                 "",
-                "edited corridor delay improved by " + deltaPs + " ps"
+                "edited Vivado skeleton delay improved by " + deltaPs + " ps"
             );
         }
-        if (deltaPs == 0.0d) {
+        if (Math.abs(deltaPs) <= TIMING_DELTA_EPSILON_PS) {
             return Decision.inconclusive(
-                "clustered_sandbox_corridor_timing_tie",
-                "best edited candidate and paired no-op had identical corridor delay"
+                "clustered_sandbox_vivado_skeleton_timing_tie",
+                "best edited candidate and paired no-op were within "
+                    + TIMING_DELTA_EPSILON_PS
+                    + " ps"
             );
         }
         return new Decision(
@@ -60,7 +71,7 @@ public final class SandboxComparator {
             true,
             DECISION_KIND_NOOP_WINS,
             "clustered_sandbox_original_noop_wins",
-            "no-op corridor delay was not worse than the best edited candidate"
+            "no-op Vivado skeleton delay was better than the best edited candidate"
         );
     }
 
@@ -92,32 +103,12 @@ public final class SandboxComparator {
         if (deltaCompare != 0) {
             return deltaCompare;
         }
-        return measurementComparator().compare(left.edit(), right.edit());
+        return left.edit().candidateId().compareTo(right.edit().candidateId());
     }
 
     private static double deltaPs(Pair pair) {
-        return pair.edit().sandboxRwCriticalPathDelayPs()
-            - pair.noop().sandboxRwCriticalPathDelayPs();
-    }
-
-    private static Comparator<SandboxMeasurement> measurementComparator() {
-        return Comparator
-            .comparingDouble(SandboxComparator::criticalPathDelaySortKey)
-            .thenComparingInt(SandboxMeasurement::criticalPathPipCount)
-            .thenComparingInt(SandboxMeasurement::criticalPathSpan)
-            .thenComparingInt(SandboxMeasurement::destinationOrNewNetFanout)
-            .thenComparingInt(SandboxMeasurement::destinationOrNewNetSpan)
-            .thenComparingInt(SandboxComparator::editSize)
-            .thenComparing(SandboxMeasurement::candidateId);
-    }
-
-    private static double criticalPathDelaySortKey(SandboxMeasurement measurement) {
-        Double delay = measurement.sandboxRwCriticalPathDelayPs();
-        return delay == null || !Double.isFinite(delay) ? Double.POSITIVE_INFINITY : delay;
-    }
-
-    private static int editSize(SandboxMeasurement measurement) {
-        return measurement.changedCells() + measurement.changedNets() + measurement.changedSinks();
+        return pair.edit().sandboxVivadoSkeletonWorstDelayPs()
+            - pair.noop().sandboxVivadoSkeletonWorstDelayPs();
     }
 
     private record Pair(SandboxMeasurement noop, SandboxMeasurement edit) {

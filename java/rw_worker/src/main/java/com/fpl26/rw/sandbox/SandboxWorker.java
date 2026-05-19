@@ -71,7 +71,7 @@ public final class SandboxWorker {
             SandboxTimingMeasurement.TimingSnapshot timing =
                 SandboxTimingMeasurement.measure(
                     sandboxDesign,
-                    plan == null ? SandboxTimingCorridor.empty() : plan.timingCorridor()
+                    plan
                 );
             String exceptionClass = timing.exceptionClass();
             String exceptionMessage = timing.exceptionMessage();
@@ -87,22 +87,21 @@ public final class SandboxWorker {
                 routeRepair.routeRepairStatus(),
                 0,
                 routeRepair.unroutedPinCountAfter(),
-                timing.criticalPathDelayPs(),
-                timing.timingScope(),
-                timing.delaySource(),
-                timing.corridorStatus(),
-                timing.corridorNetCount(),
-                timing.corridorTotalPipCount(),
-                timing.corridorMaxFanout(),
-                timing.corridorMaxPipCount(),
-                timing.corridorCriticalPathCount(),
-                timing.corridorCriticalPathSegmentCount(),
-                timing.corridorMissingNetCount(),
-                timing.corridorSkippedClockOrStaticNetCount(),
-                timing.criticalPathPipCount(),
-                timing.criticalPathSpan(),
-                timing.destinationOrNewNetFanout(),
-                timing.destinationOrNewNetSpan(),
+                timing.skeletonWorstDelayPs(),
+                timing.timingMode(),
+                timing.timingStatus(),
+                timing.selectedPathIndices(),
+                timing.resolvedPathCount(),
+                timing.unresolvedPathCount(),
+                timing.resolvedSegmentCount(),
+                timing.unresolvedSegmentCount(),
+                timing.selectedPathTouchedEdit(),
+                timing.selectedPathEditedSegmentCount(),
+                timing.capStatus(),
+                timing.capReason(),
+                timing.capObject(),
+                timing.capValue(),
+                timing.capLimit(),
                 applySummary.changedCells(),
                 applySummary.changedNets(),
                 applySummary.changedSinks(),
@@ -114,7 +113,7 @@ public final class SandboxWorker {
                     routeSucceeded,
                     0,
                     routeRepair.unroutedPinCountAfter(),
-                    timing.criticalPathDelayPs(),
+                    timing.skeletonWorstDelayPs(),
                     exceptionClass
                 ),
                 exceptionClass,
@@ -143,7 +142,7 @@ public final class SandboxWorker {
         boolean routeSucceeded,
         int unresolvedPinCount,
         int unroutedPinCount,
-        Double criticalPathDelayPs,
+        Double skeletonDelayPs,
         String exceptionClass
     ) {
         if (!applySucceeded) {
@@ -155,7 +154,7 @@ public final class SandboxWorker {
         if (unresolvedPinCount > 0 || unroutedPinCount > 0) {
             return "unrouted_or_unresolved_pins";
         }
-        if (criticalPathDelayPs == null || !Double.isFinite(criticalPathDelayPs)) {
+        if (skeletonDelayPs == null || !Double.isFinite(skeletonDelayPs)) {
             return exceptionClass == null || exceptionClass.isEmpty()
                 ? "timing_measurement_unavailable"
                 : "timing_measurement_failed";
