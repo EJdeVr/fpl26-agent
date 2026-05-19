@@ -2,14 +2,12 @@ package com.fpl26.rw.sandbox;
 
 import com.xilinx.rapidwright.design.Design;
 import com.xilinx.rapidwright.design.Net;
-import com.xilinx.rapidwright.design.SitePinInst;
 import com.xilinx.rapidwright.device.PIP;
 import com.xilinx.rapidwright.device.Tile;
 import com.xilinx.rapidwright.rwroute.RWRouteConfig;
 import com.xilinx.rapidwright.timing.TimingEdge;
 import com.xilinx.rapidwright.timing.TimingGraph;
 import com.xilinx.rapidwright.timing.TimingManager;
-import com.xilinx.rapidwright.timing.TimingModel;
 import com.xilinx.rapidwright.timing.TimingVertex;
 
 import org.jgrapht.GraphPath;
@@ -23,7 +21,7 @@ public final class SandboxTimingMeasurement {
     private SandboxTimingMeasurement() {
     }
 
-    public static TimingSnapshot measure(Design design, Collection<String> destinationOrNewNetNames) {
+    public static TimingSnapshot measure(Design design, SandboxTimingCorridor timingCorridor) {
         if (design == null) {
             return TimingSnapshot.failure(
                 "java.lang.IllegalArgumentException",
@@ -31,45 +29,60 @@ public final class SandboxTimingMeasurement {
             );
         }
         try {
-            Set<Net> timingNets = netsByName(design, destinationOrNewNetNames);
-            TimingManager manager = timingNets.isEmpty()
-                ? new TimingManager(design)
-                : new TimingManager(
-                    design,
-                    null,
-                    new RWRouteConfig(new String[] {}),
-                    null,
-                    timingNets,
-                    true
+            SandboxCorridorBuilder.Corridor corridor =
+                SandboxCorridorBuilder.build(design, timingCorridor);
+            if (!corridor.usable()) {
+                return TimingSnapshot.unavailable(
+                    corridor.status(),
+                    corridor.reason(),
+                    corridor.netCount(),
+                    corridor.totalPipCount(),
+                    corridor.maxFanout(),
+                    corridor.maxPipCount(),
+                    corridor.missingNetCount(),
+                    corridor.skippedClockOrStaticNetCount()
                 );
+            }
+            Set<Net> timingNets = new LinkedHashSet<>(corridor.nets());
+            TimingManager manager = new TimingManager(
+                design,
+                null,
+                new RWRouteConfig(new String[] {}),
+                null,
+                timingNets,
+                true
+            );
             manager.calculateArrivalRequiredTimes();
             TimingGraph graph = manager.getTimingGraph();
             GraphPath<TimingVertex, TimingEdge> criticalPath = graph.getMaxDelayPath();
             Double criticalPathDelayPs = criticalPath == null
                 ? null
                 : Double.valueOf(graph.getDelay(criticalPath));
-            String delaySource = timingNets.isEmpty()
-                ? "full_timing_graph_max_path"
-                : "bounded_affected_net_timing_graph_max_path";
-            if (criticalPathDelayPs == null && !timingNets.isEmpty()) {
-                criticalPathDelayPs = boundedWorstBranchDelayPs(design, timingNets);
-                delaySource = criticalPathDelayPs == null
-                    ? "bounded_affected_net_timing_unavailable"
-                    : "bounded_affected_net_timing_model_worst_branch";
-            }
+            String delaySource = criticalPathDelayPs == null
+                ? "bounded_critical_corridor_timing_graph_unavailable"
+                : "bounded_critical_corridor_timing_graph_max_path";
             RouteFootprint criticalFootprint = criticalPathFootprint(criticalPath);
-            RouteFootprint destinationFootprint = netFootprint(design, destinationOrNewNetNames);
-            if (criticalFootprint.pipCount() == 0 && !timingNets.isEmpty()) {
-                criticalFootprint = destinationFootprint;
+            RouteFootprint corridorFootprint = footprint(timingNets);
+            if (criticalFootprint.pipCount() == 0) {
+                criticalFootprint = corridorFootprint;
             }
             return new TimingSnapshot(
                 criticalPathDelayPs,
                 criticalFootprint.pipCount(),
                 criticalFootprint.span(),
-                destinationFootprint.fanout(),
-                destinationFootprint.span(),
-                timingNets.isEmpty() ? "full_design" : "affected_nets",
+                corridorFootprint.fanout(),
+                corridorFootprint.span(),
+                "critical_corridor",
                 delaySource,
+                criticalPathDelayPs == null
+                    ? "corridor_timing_graph_no_max_path"
+                    : "ok",
+                corridor.netCount(),
+                corridor.totalPipCount(),
+                corridor.maxFanout(),
+                corridor.maxPipCount(),
+                corridor.missingNetCount(),
+                corridor.skippedClockOrStaticNetCount(),
                 "",
                 ""
             );
@@ -94,62 +107,6 @@ public final class SandboxTimingMeasurement {
             }
         }
         return footprint(nets);
-    }
-
-    private static RouteFootprint netFootprint(
-        Design design,
-        Collection<String> netNames
-    ) {
-        return footprint(netsByName(design, netNames));
-    }
-
-    private static Set<Net> netsByName(Design design, Collection<String> netNames) {
-        Set<Net> nets = new LinkedHashSet<>();
-        if (design == null || netNames == null || netNames.isEmpty()) {
-            return nets;
-        }
-        for (String netName : netNames) {
-            if (netName == null || netName.isEmpty()) {
-                continue;
-            }
-            Net net = design.getNet(netName);
-            if (net != null) {
-                nets.add(net);
-            }
-        }
-        return nets;
-    }
-
-    private static Double boundedWorstBranchDelayPs(Design design, Collection<Net> nets) {
-        if (design == null || nets == null || nets.isEmpty()) {
-            return null;
-        }
-        TimingModel model = new TimingModel(design.getDevice());
-        model.build();
-        Double worstDelay = null;
-        for (Net net : nets) {
-            if (net == null || net.getSource() == null || net.getSinkPins() == null) {
-                continue;
-            }
-            SitePinInst source = net.getSource();
-            for (SitePinInst sink : net.getSinkPins()) {
-                if (sink == null) {
-                    continue;
-                }
-                try {
-                    float delay = model.calcDelay(source, sink, net);
-                    if (Float.isFinite(delay)) {
-                        worstDelay = worstDelay == null
-                            ? Double.valueOf(delay)
-                            : Double.valueOf(Math.max(worstDelay.doubleValue(), delay));
-                    }
-                } catch (RuntimeException ignored) {
-                    // Keep the sandbox comparison bounded; unsupported branch arcs
-                    // simply do not contribute to the worst-branch proxy.
-                }
-            }
-        }
-        return worstDelay;
     }
 
     private static RouteFootprint footprint(Collection<Net> nets) {
@@ -190,6 +147,13 @@ public final class SandboxTimingMeasurement {
         int destinationOrNewNetSpan,
         String timingScope,
         String delaySource,
+        String corridorStatus,
+        int corridorNetCount,
+        int corridorTotalPipCount,
+        int corridorMaxFanout,
+        int corridorMaxPipCount,
+        int corridorMissingNetCount,
+        int corridorSkippedClockOrStaticNetCount,
         String exceptionClass,
         String exceptionMessage
     ) {
@@ -202,8 +166,45 @@ public final class SandboxTimingMeasurement {
                 0,
                 "",
                 "",
+                "timing_exception",
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
                 exceptionClass == null ? "" : exceptionClass,
                 exceptionMessage == null ? "" : exceptionMessage
+            );
+        }
+
+        public static TimingSnapshot unavailable(
+            String corridorStatus,
+            String corridorReason,
+            int corridorNetCount,
+            int corridorTotalPipCount,
+            int corridorMaxFanout,
+            int corridorMaxPipCount,
+            int corridorMissingNetCount,
+            int corridorSkippedClockOrStaticNetCount
+        ) {
+            return new TimingSnapshot(
+                null,
+                0,
+                0,
+                0,
+                0,
+                "critical_corridor",
+                "bounded_critical_corridor_timing_unavailable",
+                corridorStatus == null ? "" : corridorStatus,
+                corridorNetCount,
+                corridorTotalPipCount,
+                corridorMaxFanout,
+                corridorMaxPipCount,
+                corridorMissingNetCount,
+                corridorSkippedClockOrStaticNetCount,
+                "",
+                corridorReason == null ? "" : corridorReason
             );
         }
     }

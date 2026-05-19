@@ -2568,7 +2568,8 @@ public final class ClusteredReplicationService {
             actionParams.clusteredSandboxEnabled
                 ? ReplicationCandidateEnvelope.SandboxSelectionContext.enabled(
                     sourceIdentity.path,
-                    actionParams.clusteredSandboxWorkerCount
+                    actionParams.clusteredSandboxWorkerCount,
+                    sandboxCriticalPathNetNames(criticalPathObjects)
                 )
                 : ReplicationCandidateEnvelope.SandboxSelectionContext.disabled()
         );
@@ -2580,6 +2581,16 @@ public final class ClusteredReplicationService {
         }
         if (ReplicationCandidateEnvelope.CLUSTERED_SANDBOX_INFRASTRUCTURE_FAILURE.equals(reason)) {
             return "generic clustered sandbox failed due to infrastructure/code evidence, not a valid planner confidence rejection";
+        }
+        if (
+            ReplicationCandidateEnvelope.CLUSTERED_SANDBOX_CORRIDOR_TIMING_UNAVAILABLE.equals(
+                reason
+            )
+        ) {
+            return "generic clustered sandbox critical-corridor timing was inconclusive, so structural ranking selected the candidate";
+        }
+        if (ReplicationCandidateEnvelope.CLUSTERED_SANDBOX_CORRIDOR_TIMING_TIE.equals(reason)) {
+            return "generic clustered sandbox critical-corridor timing tied no-op and edit, so structural ranking selected the candidate";
         }
         if (EQUIVALENT_DRIVER_CURRENT_WIRING_STRUCTURAL_BASELINE_WINS.equals(reason)) {
             return "equivalent-driver mutation did not beat the current-wiring no-op baseline under structural two-net ranking";
@@ -4269,6 +4280,33 @@ public final class ClusteredReplicationService {
     private static void addUnique(List<String> values, String value) {
         if (value != null && !value.isEmpty() && !values.contains(value)) {
             values.add(value);
+        }
+    }
+
+    private static List<String> sandboxCriticalPathNetNames(List<String> criticalPathObjects) {
+        List<String> names = new ArrayList<>();
+        if (criticalPathObjects == null) {
+            return names;
+        }
+        for (String pathJson : criticalPathObjects) {
+            if (pathJson == null || pathJson.isEmpty()) {
+                continue;
+            }
+            for (String netName : criticalPathNetNames(pathJson)) {
+                addUnique(names, netName);
+            }
+            if (!names.isEmpty()) {
+                break;
+            }
+        }
+        return names;
+    }
+
+    private static List<String> criticalPathNetNames(String pathJson) {
+        try {
+            return JsonSupport.stringArrayField(pathJson, "nets");
+        } catch (IllegalArgumentException exc) {
+            return List.of();
         }
     }
 
@@ -7842,6 +7880,9 @@ public final class ClusteredReplicationService {
                 copySandboxEvidenceField(evidence, envelope, "sandbox_noop_won");
                 copySandboxEvidenceField(evidence, envelope, "sandbox_rw_critical_path_delay_ps");
                 copySandboxEvidenceField(evidence, envelope, "sandbox_status");
+                copySandboxEvidenceField(evidence, envelope, "sandbox_decision_kind");
+                copySandboxEvidenceField(evidence, envelope, "sandbox_decision_reason");
+                copySandboxEvidenceField(evidence, envelope, "sandbox_decision_message");
                 copySandboxEvidenceField(evidence, envelope, "sandbox_failure_reason");
                 copySandboxEvidenceField(evidence, envelope, "sandbox_failure_classification");
                 copySandboxEvidenceField(evidence, envelope, "sandbox_failure_kind");

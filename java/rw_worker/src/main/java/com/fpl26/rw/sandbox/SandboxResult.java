@@ -14,10 +14,14 @@ public record SandboxResult(
     String exceptionMessage,
     int workerCount,
     String executionMode,
-    int parallelCandidateCount
+    int parallelCandidateCount,
+    String decisionKind,
+    String decisionReason,
+    String decisionMessage
 ) {
     public static final String STATUS_OK = "ok";
     public static final String STATUS_FAILED = "failed";
+    public static final String STATUS_INCONCLUSIVE = "inconclusive";
 
     public SandboxResult {
         status = status == null ? "" : status;
@@ -28,6 +32,9 @@ public record SandboxResult(
         workerCount = Math.max(1, workerCount);
         executionMode = executionMode == null ? "" : executionMode;
         parallelCandidateCount = Math.max(0, parallelCandidateCount);
+        decisionKind = decisionKind == null ? "" : decisionKind;
+        decisionReason = decisionReason == null ? "" : decisionReason;
+        decisionMessage = decisionMessage == null ? "" : decisionMessage;
     }
 
     public static SandboxResult failed(String exceptionClass, String exceptionMessage) {
@@ -40,17 +47,26 @@ public record SandboxResult(
             exceptionMessage,
             1,
             "failed",
-            0
+            0,
+            "infrastructure_failure",
+            "clustered_sandbox_infrastructure_failure",
+            exceptionMessage
         );
     }
 
     public SandboxMeasurement originalNoopMeasurement() {
+        SandboxMeasurement firstNoop = null;
         for (SandboxMeasurement measurement : measurements) {
             if (measurement.originalNoop()) {
-                return measurement;
+                if (firstNoop == null) {
+                    firstNoop = measurement;
+                }
+                if (measurement.completeAndRouted()) {
+                    return measurement;
+                }
             }
         }
-        return null;
+        return firstNoop;
     }
 
     public SandboxMeasurement selectedMeasurement() {
@@ -72,6 +88,9 @@ public record SandboxResult(
         values.put("worker_count", workerCount);
         values.put("execution_mode", executionMode);
         values.put("parallel_candidate_count", parallelCandidateCount);
+        values.put("decision_kind", decisionKind);
+        values.put("decision_reason", decisionReason);
+        values.put("decision_message", decisionMessage);
         List<Map<String, Object>> rows = new ArrayList<>();
         for (SandboxMeasurement measurement : measurements) {
             rows.add(measurement.toMap());

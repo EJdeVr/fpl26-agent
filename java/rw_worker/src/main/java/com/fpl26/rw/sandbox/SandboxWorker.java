@@ -5,37 +5,46 @@ import com.fpl26.rw.edit.RouteRepair;
 import com.xilinx.rapidwright.design.Design;
 
 import java.nio.file.Path;
-import java.util.ArrayList;
-import java.util.Collection;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 
 public final class SandboxWorker {
     public SandboxMeasurement measureOriginal(
         Path originalDcp,
-        Collection<String> affectedNetNames,
-        int candidateOrder
+        SandboxEditPlan noopPlan,
+        int candidateOrder,
+        String comparisonGroupId
     ) {
         return measure(
             originalDcp,
-            SandboxEditPlan.noop("original_noop"),
+            noopPlan == null ? SandboxEditPlan.noop("original_noop") : noopPlan,
             true,
-            affectedNetNames,
-            candidateOrder
+            candidateOrder,
+            comparisonGroupId
         );
     }
 
     public SandboxMeasurement runEdit(Path originalDcp, SandboxEditPlan plan, int candidateOrder) {
+        return runEdit(
+            originalDcp,
+            plan,
+            candidateOrder,
+            plan == null ? "" : plan.candidateId()
+        );
+    }
+
+    public SandboxMeasurement runEdit(
+        Path originalDcp,
+        SandboxEditPlan plan,
+        int candidateOrder,
+        String comparisonGroupId
+    ) {
         return measure(
             originalDcp,
             plan,
             false,
-            plan == null || plan.repairScope() == null
-                ? List.of()
-                : plan.repairScope().affectedNetNames(),
-            candidateOrder
+            candidateOrder,
+            comparisonGroupId
         );
     }
 
@@ -43,8 +52,8 @@ public final class SandboxWorker {
         Path originalDcp,
         SandboxEditPlan plan,
         boolean originalNoop,
-        Collection<String> timingNetNames,
-        int candidateOrder
+        int candidateOrder,
+        String comparisonGroupId
     ) {
         String candidateId = plan == null || plan.candidateId().isEmpty()
             ? "unnamed_sandbox_candidate"
@@ -62,7 +71,7 @@ public final class SandboxWorker {
             SandboxTimingMeasurement.TimingSnapshot timing =
                 SandboxTimingMeasurement.measure(
                     sandboxDesign,
-                    timingNetNames == null ? List.of() : timingNetNames
+                    plan == null ? SandboxTimingCorridor.empty() : plan.timingCorridor()
                 );
             String exceptionClass = timing.exceptionClass();
             String exceptionMessage = timing.exceptionMessage();
@@ -71,6 +80,7 @@ public final class SandboxWorker {
             return new SandboxMeasurement(
                 candidateId,
                 candidateOrder,
+                comparisonGroupId,
                 originalNoop,
                 true,
                 routeSucceeded,
@@ -80,6 +90,13 @@ public final class SandboxWorker {
                 timing.criticalPathDelayPs(),
                 timing.timingScope(),
                 timing.delaySource(),
+                timing.corridorStatus(),
+                timing.corridorNetCount(),
+                timing.corridorTotalPipCount(),
+                timing.corridorMaxFanout(),
+                timing.corridorMaxPipCount(),
+                timing.corridorMissingNetCount(),
+                timing.corridorSkippedClockOrStaticNetCount(),
                 timing.criticalPathPipCount(),
                 timing.criticalPathSpan(),
                 timing.destinationOrNewNetFanout(),
@@ -107,6 +124,7 @@ public final class SandboxWorker {
             return SandboxMeasurement.failure(
                 candidateId,
                 candidateOrder,
+                comparisonGroupId,
                 originalNoop,
                 "infrastructure_exception",
                 exc.getClass().getName(),
@@ -145,23 +163,6 @@ public final class SandboxWorker {
 
     private static long elapsedMs(long startedNs) {
         return Math.max(0L, (System.nanoTime() - startedNs) / 1_000_000L);
-    }
-
-    public static List<String> affectedNetUnion(Collection<SandboxEditPlan> plans) {
-        Set<String> names = new LinkedHashSet<>();
-        if (plans != null) {
-            for (SandboxEditPlan plan : plans) {
-                if (plan == null || plan.repairScope() == null) {
-                    continue;
-                }
-                for (String name : plan.repairScope().affectedNetNames()) {
-                    if (name != null && !name.isEmpty()) {
-                        names.add(name);
-                    }
-                }
-            }
-        }
-        return new ArrayList<>(names);
     }
 
     private static RouteRepairResult repairIfRequested(

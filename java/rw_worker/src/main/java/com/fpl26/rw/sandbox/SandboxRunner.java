@@ -31,42 +31,54 @@ public final class SandboxRunner {
                 .comparingInt(SandboxMeasurement::candidateOrder)
                 .thenComparing(SandboxMeasurement::candidateId)
         );
-        SandboxMeasurement winner = SandboxComparator.chooseWinner(measurements);
+        SandboxComparator.Decision decision = SandboxComparator.chooseWinner(measurements);
         return new SandboxResult(
-            SandboxResult.STATUS_OK,
-            winner.candidateId(),
-            winner.originalNoop(),
+            decision.status(),
+            decision.selectedCandidateId(),
+            decision.originalNoopWon(),
             measurements,
             "",
             "",
             workerCount,
             executionMode,
-            parallelCandidateCount
+            parallelCandidateCount,
+            decision.decisionKind(),
+            decision.decisionReason(),
+            decision.decisionMessage()
         );
     }
 
     private static List<SandboxJob> jobsFor(SandboxRequest request) {
         List<SandboxJob> jobs = new ArrayList<>();
-        jobs.add(
-            new SandboxJob(
-                0,
-                true,
-                SandboxEditPlan.noop("original_noop"),
-                SandboxWorker.affectedNetUnion(request.editPlans())
-            )
-        );
-        int order = 1;
+        int order = 0;
         for (SandboxEditPlan plan : request.editPlans()) {
+            if (plan == null) {
+                continue;
+            }
+            String comparisonGroupId = plan.candidateId();
+            SandboxEditPlan noopPlan = SandboxEditPlan.noop(
+                "original_noop|" + comparisonGroupId,
+                plan.timingCorridor()
+            );
+            jobs.add(
+                new SandboxJob(
+                    order++,
+                    true,
+                    noopPlan,
+                    comparisonGroupId
+                )
+            );
             jobs.add(
                 new SandboxJob(
                     order++,
                     false,
                     plan,
-                    plan == null || plan.repairScope() == null
-                        ? List.of()
-                        : plan.repairScope().affectedNetNames()
+                    comparisonGroupId
                 )
             );
+        }
+        if (jobs.isEmpty()) {
+            jobs.add(new SandboxJob(0, true, SandboxEditPlan.noop("original_noop"), ""));
         }
         return jobs;
     }
@@ -123,11 +135,17 @@ public final class SandboxRunner {
         if (job.originalNoop()) {
             return worker.measureOriginal(
                 request.originalDcp(),
-                job.timingNetNames(),
-                job.candidateOrder()
+                job.plan(),
+                job.candidateOrder(),
+                job.comparisonGroupId()
             );
         }
-        return worker.runEdit(request.originalDcp(), job.plan(), job.candidateOrder());
+        return worker.runEdit(
+            request.originalDcp(),
+            job.plan(),
+            job.candidateOrder(),
+            job.comparisonGroupId()
+        );
     }
 
     private static SandboxMeasurement jobFailure(SandboxJob job, Throwable exc) {
@@ -137,6 +155,7 @@ public final class SandboxRunner {
                 ? "unnamed_sandbox_candidate"
                 : job.plan().candidateId(),
             job.candidateOrder(),
+            job.comparisonGroupId(),
             job.originalNoop(),
             "infrastructure_exception",
             exc.getClass().getName(),
@@ -151,10 +170,10 @@ public final class SandboxRunner {
         int candidateOrder,
         boolean originalNoop,
         SandboxEditPlan plan,
-        List<String> timingNetNames
+        String comparisonGroupId
     ) {
         private SandboxJob {
-            timingNetNames = timingNetNames == null ? List.of() : List.copyOf(timingNetNames);
+            comparisonGroupId = comparisonGroupId == null ? "" : comparisonGroupId;
         }
     }
 }

@@ -13,6 +13,7 @@ public record SandboxEditPlan(
     List<NetUnrouteOp> netUnroutes,
     List<NetFanoutCutOp> netFanoutCuts,
     RouteRepairScopeSpec repairScope,
+    SandboxTimingCorridor timingCorridor,
     int expectedChangedCells,
     int expectedChangedNets,
     int expectedChangedSinks,
@@ -29,6 +30,7 @@ public record SandboxEditPlan(
         netUnroutes = netUnroutes == null ? List.of() : List.copyOf(netUnroutes);
         netFanoutCuts = netFanoutCuts == null ? List.of() : List.copyOf(netFanoutCuts);
         repairScope = repairScope == null ? RouteRepairScopeSpec.none() : repairScope;
+        timingCorridor = timingCorridor == null ? SandboxTimingCorridor.empty() : timingCorridor;
         expectedChangedCells = Math.max(0, expectedChangedCells);
         expectedChangedNets = Math.max(0, expectedChangedNets);
         expectedChangedSinks = Math.max(0, expectedChangedSinks);
@@ -36,6 +38,10 @@ public record SandboxEditPlan(
     }
 
     public static SandboxEditPlan noop(String candidateId) {
+        return noop(candidateId, SandboxTimingCorridor.empty());
+    }
+
+    public static SandboxEditPlan noop(String candidateId, SandboxTimingCorridor timingCorridor) {
         return new SandboxEditPlan(
             candidateId,
             List.of(),
@@ -47,6 +53,7 @@ public record SandboxEditPlan(
             List.of(),
             List.of(),
             RouteRepairScopeSpec.none(),
+            timingCorridor,
             0,
             0,
             0,

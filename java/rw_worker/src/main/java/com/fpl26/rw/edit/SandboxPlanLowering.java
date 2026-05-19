@@ -9,6 +9,7 @@ import com.fpl26.rw.sandbox.PinConnectOp;
 import com.fpl26.rw.sandbox.PinDisconnectOp;
 import com.fpl26.rw.sandbox.RouteRepairScopeSpec;
 import com.fpl26.rw.sandbox.SandboxEditPlan;
+import com.fpl26.rw.sandbox.SandboxTimingCorridor;
 import com.fpl26.rw.sandbox.SinkMoveOp;
 
 import java.util.ArrayList;
@@ -26,6 +27,14 @@ final class SandboxPlanLowering {
     }
 
     static SandboxEditPlan fromPlanJson(String planJson, String candidateId) {
+        return fromPlanJson(planJson, candidateId, List.of());
+    }
+
+    static SandboxEditPlan fromPlanJson(
+        String planJson,
+        String candidateId,
+        List<String> criticalPathNetNames
+    ) {
         Object parsed = EditJson.SimpleJsonParser.parse(planJson);
         if (!(parsed instanceof Map<?, ?> rawPlan)) {
             throw new IllegalArgumentException("sandbox lowering requires object replication plan");
@@ -51,9 +60,16 @@ final class SandboxPlanLowering {
         List<PinConnectOp> pinConnects = new ArrayList<>();
         Set<String> pinConnectKeys = new LinkedHashSet<>();
         Set<String> affectedNets = new LinkedHashSet<>();
+        Set<String> sourceNetNames = new LinkedHashSet<>();
+        Set<String> createdOrDestinationNetNames = new LinkedHashSet<>();
+        Set<String> boundaryInputNetNames = new LinkedHashSet<>();
+        Set<String> movedSinkPinNames = new LinkedHashSet<>();
+        Set<String> victimExistingNetNames = new LinkedHashSet<>();
         if (!sourceNet.isEmpty()) {
             affectedNets.add(sourceNet);
+            sourceNetNames.add(sourceNet);
         }
+        collectMovedSinkPins(sinkClusters, movedSinkPinNames);
 
         int selectedReplicaCount = intValue(plan.get("selected_replica_count"), 0);
         if (usesFanoutOptimizationFallback(replicationType, plan)) {
@@ -70,6 +86,8 @@ final class SandboxPlanLowering {
                 throw new IllegalArgumentException("equivalent-driver sandbox plan lacks alternative_net");
             }
             affectedNets.add(targetNet);
+            createdOrDestinationNetNames.add(targetNet);
+            victimExistingNetNames.add(targetNet);
             sinkMoves.addAll(sinkMovesForTarget(sinkClusters, sourceNet, targetNet, "replica_"));
         } else {
             Map<String, String> replicaNetById = new LinkedHashMap<>();
@@ -114,6 +132,7 @@ final class SandboxPlanLowering {
                     }
                     addPinConnect(pinConnects, pinConnectKeys, cloneName, logicalPin, boundaryNet);
                     affectedNets.add(boundaryNet);
+                    boundaryInputNetNames.add(boundaryNet);
                 }
                 boolean rootLike = targetSourceCell.equals(sourceCell)
                     || "lut_cell_replication_v1".equals(replicationType)
@@ -124,6 +143,7 @@ final class SandboxPlanLowering {
                     netCreates.add(new NetCreateOp(replicaNet));
                     addPinConnect(pinConnects, pinConnectKeys, cloneName, outputPin, replicaNet);
                     affectedNets.add(replicaNet);
+                    createdOrDestinationNetNames.add(replicaNet);
                 }
                 if (selectedReplicaCount > 0 && replicaNetById.size() >= selectedReplicaCount) {
                     // Short-cone plans may have multiple cell placements per copy; keep parsing
@@ -154,11 +174,39 @@ final class SandboxPlanLowering {
             netUnroutes,
             netFanoutCuts,
             new RouteRepairScopeSpec(new ArrayList<>(affectedNets), true),
+            new SandboxTimingCorridor(
+                criticalPathNetNames,
+                new ArrayList<>(sourceNetNames),
+                new ArrayList<>(createdOrDestinationNetNames),
+                new ArrayList<>(boundaryInputNetNames),
+                new ArrayList<>(movedSinkPinNames),
+                new ArrayList<>(victimExistingNetNames)
+            ),
             cellClones.size(),
             affectedNets.size(),
             changedSinkCount,
             firstNonEmpty(stringValue(plan.get("plan_digest")), stringValue(plan.get("scope_digest")))
         );
+    }
+
+    private static void collectMovedSinkPins(
+        List<Map<String, Object>> sinkClusters,
+        Set<String> movedSinkPinNames
+    ) {
+        if (sinkClusters == null || movedSinkPinNames == null) {
+            return;
+        }
+        for (Map<String, Object> group : sinkClusters) {
+            String clusterId = stringValue(group.get("cluster_id"));
+            if (!clusterId.startsWith("replica_")) {
+                continue;
+            }
+            for (String sinkPin : stringList(group.get("sink_pins"))) {
+                if (sinkPin != null && !sinkPin.isEmpty()) {
+                    movedSinkPinNames.add(sinkPin);
+                }
+            }
+        }
     }
 
     private static boolean usesFanoutOptimizationFallback(

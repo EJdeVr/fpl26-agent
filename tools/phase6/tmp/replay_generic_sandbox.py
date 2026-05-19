@@ -155,19 +155,32 @@ public final class SandboxReplayMain {
         boolean skipOriginal
     ) throws Exception {
         List<Map<String, Object>> measurements = new ArrayList<>();
-        List<String> affectedNetUnion = SandboxWorker.affectedNetUnion(editPlans);
         if (!skipOriginal) {
-            measurements.add(
-                measureStage(
-                    dcp,
-                    SandboxEditPlan.noop("original_noop"),
-                    true,
-                    true,
-                    skipTiming,
-                    writeDcpDir,
-                    affectedNetUnion
-                )
-            );
+            if (editPlans.isEmpty()) {
+                measurements.add(
+                    measureStage(
+                        dcp,
+                        SandboxEditPlan.noop("original_noop"),
+                        true,
+                        true,
+                        skipTiming,
+                        writeDcpDir
+                    )
+                );
+            } else {
+                for (SandboxEditPlan plan : editPlans) {
+                    measurements.add(
+                        measureStage(
+                            dcp,
+                            SandboxEditPlan.noop("original_noop|" + plan.candidateId(), plan.timingCorridor()),
+                            true,
+                            true,
+                            skipTiming,
+                            writeDcpDir
+                        )
+                    );
+                }
+            }
         }
         if (!originalOnly) {
             for (SandboxEditPlan plan : editPlans) {
@@ -178,10 +191,7 @@ public final class SandboxReplayMain {
                         false,
                         skipRouteRepair,
                         skipTiming,
-                        writeDcpDir,
-                        plan == null || plan.repairScope() == null
-                            ? List.of()
-                            : plan.repairScope().affectedNetNames()
+                        writeDcpDir
                     )
                 );
             }
@@ -220,8 +230,7 @@ public final class SandboxReplayMain {
         boolean originalNoop,
         boolean skipRouteRepair,
         boolean skipTiming,
-        Path writeDcpDir,
-        List<String> timingNetNames
+        Path writeDcpDir
     ) {
         Map<String, Object> row = new LinkedHashMap<>();
         String candidateId = plan == null || plan.candidateId().isEmpty()
@@ -262,14 +271,16 @@ public final class SandboxReplayMain {
             if (!skipTiming) {
                 long timingStart = System.nanoTime();
                 SandboxTimingMeasurement.TimingSnapshot timing =
-                    SandboxTimingMeasurement.measure(
-                        design,
-                        timingNetNames == null ? List.of() : timingNetNames
-                    );
+                    SandboxTimingMeasurement.measure(design, plan.timingCorridor());
                 row.put("timing_ms", elapsedMs(timingStart));
                 row.put("sandbox_rw_critical_path_delay_ps", timing.criticalPathDelayPs());
                 row.put("sandbox_rw_measurement_scope", timing.timingScope());
                 row.put("sandbox_rw_delay_source", timing.delaySource());
+                row.put("sandbox_corridor_status", timing.corridorStatus());
+                row.put("sandbox_corridor_net_count", timing.corridorNetCount());
+                row.put("sandbox_corridor_total_pip_count", timing.corridorTotalPipCount());
+                row.put("sandbox_corridor_max_fanout", timing.corridorMaxFanout());
+                row.put("sandbox_corridor_max_pip_count", timing.corridorMaxPipCount());
                 row.put("critical_path_pip_count", timing.criticalPathPipCount());
                 row.put("critical_path_span", timing.criticalPathSpan());
                 row.put("destination_or_new_net_fanout", timing.destinationOrNewNetFanout());
