@@ -268,46 +268,11 @@ public final class EquivalentDriverRewire {
         );
     }
 
-    public static EquivalentDriverIndex buildEquivalentDriverIndex(Design design) {
-        return EquivalentDriverIndex.build(design);
-    }
-
     public static EquivalentDriverIndex buildEquivalentDriverIndex(
         Design design,
         LogicalNetIndex logicalNetIndex
     ) {
         return EquivalentDriverIndex.build(design, logicalNetIndex);
-    }
-
-    public static EquivalentDriverCandidate findEquivalentDriver(
-        Design design,
-        Cell sourceCell,
-        Net sourceNet
-    ) {
-        for (Cell candidate : design.getCells()) {
-            if (candidate == null || candidate.getName().equals(sourceCell.getName())) {
-                continue;
-            }
-            if (!LutCellReplication.isSupportedLutCell(candidate)) {
-                continue;
-            }
-            Map<String, Object> proof = equivalentStructuralProof(design, sourceCell, candidate);
-            if (proof.isEmpty()) {
-                continue;
-            }
-            String outputPin = "O";
-            String netName = connectedNetNameStrict(design, candidate.getName(), outputPin);
-            Net alternativeNet = netName == null ? null : design.getNet(netName);
-            if (equivalentAlternativeNetSafetyError(sourceNet, alternativeNet) != null) {
-                continue;
-            }
-            return new EquivalentDriverCandidate(
-                candidate,
-                alternativeNet,
-                candidate.getName() + "/" + outputPin
-            );
-        }
-        return null;
     }
 
     public static EquivalentDriverScore scoreCandidate(
