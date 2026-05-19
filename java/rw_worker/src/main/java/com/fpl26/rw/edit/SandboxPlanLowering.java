@@ -6,11 +6,13 @@ import com.fpl26.rw.sandbox.CellPlaceOp;
 import com.fpl26.rw.sandbox.NetCreateOp;
 import com.fpl26.rw.sandbox.NetFanoutCutOp;
 import com.fpl26.rw.sandbox.NetUnrouteOp;
+import com.fpl26.rw.sandbox.NetRemap;
+import com.fpl26.rw.sandbox.PathPinRemap;
 import com.fpl26.rw.sandbox.PinConnectOp;
 import com.fpl26.rw.sandbox.PinDisconnectOp;
 import com.fpl26.rw.sandbox.RouteRepairScopeSpec;
 import com.fpl26.rw.sandbox.SandboxEditPlan;
-import com.fpl26.rw.sandbox.SandboxTimingCorridor;
+import com.fpl26.rw.sandbox.SandboxTimingIntent;
 import com.fpl26.rw.sandbox.SinkMoveOp;
 
 import java.util.ArrayList;
@@ -61,16 +63,19 @@ final class SandboxPlanLowering {
         List<PinConnectOp> pinConnects = new ArrayList<>();
         Set<String> pinConnectKeys = new LinkedHashSet<>();
         Set<String> affectedNets = new LinkedHashSet<>();
-        Set<String> sourceNetNames = new LinkedHashSet<>();
+        Set<String> reroutedNetNames = new LinkedHashSet<>();
+        Set<String> movedCellNames = new LinkedHashSet<>();
+        Set<String> movedPinNames = new LinkedHashSet<>();
         Set<String> createdOrDestinationNetNames = new LinkedHashSet<>();
-        Set<String> boundaryInputNetNames = new LinkedHashSet<>();
+        Set<String> boundaryNetNames = new LinkedHashSet<>();
         Set<String> movedSinkPinNames = new LinkedHashSet<>();
-        Set<String> victimExistingNetNames = new LinkedHashSet<>();
+        Set<String> burdenedExistingNetNames = new LinkedHashSet<>();
+        List<PathPinRemap> pathPinRemaps = new ArrayList<>();
+        List<NetRemap> netRemaps = new ArrayList<>();
         if (!sourceNet.isEmpty()) {
             affectedNets.add(sourceNet);
-            sourceNetNames.add(sourceNet);
         }
-        collectMovedSinkPins(sinkClusters, movedSinkPinNames);
+        collectMovedSinkPins(sinkClusters, movedSinkPinNames, movedCellNames, movedPinNames);
 
         int selectedReplicaCount = intValue(plan.get("selected_replica_count"), 0);
         if (usesFanoutOptimizationFallback(replicationType, plan)) {
@@ -88,7 +93,10 @@ final class SandboxPlanLowering {
             }
             affectedNets.add(targetNet);
             createdOrDestinationNetNames.add(targetNet);
-            victimExistingNetNames.add(targetNet);
+            burdenedExistingNetNames.add(targetNet);
+            if (!sourceNet.isEmpty()) {
+                netRemaps.add(new NetRemap(sourceNet, targetNet));
+            }
             sinkMoves.addAll(sinkMovesForTarget(sinkClusters, sourceNet, targetNet, "replica_"));
         } else {
             Map<String, String> replicaNetById = new LinkedHashMap<>();
@@ -119,6 +127,7 @@ final class SandboxPlanLowering {
                 }
                 cellClones.add(new CellCloneOp(targetSourceCell, cloneName, primitiveType, Map.of()));
                 cellPlacements.add(new CellPlaceOp(cloneName, site, bel, Map.of()));
+                movedCellNames.add(cloneName);
                 for (Map<String, Object> wire : requiredSiteWireEvidence(target)) {
                     String logicalPin = stringValue(wire.get("logical_pin"));
                     String boundaryNet = stringValue(wire.get("source_boundary_net"));
@@ -133,7 +142,9 @@ final class SandboxPlanLowering {
                     }
                     addPinConnect(pinConnects, pinConnectKeys, cloneName, logicalPin, boundaryNet);
                     affectedNets.add(boundaryNet);
-                    boundaryInputNetNames.add(boundaryNet);
+                    boundaryNetNames.add(boundaryNet);
+                    movedPinNames.add(cloneName + "/" + logicalPin);
+                    addPathPinRemap(pathPinRemaps, targetSourceCell, cloneName, logicalPin);
                 }
                 boolean rootLike = targetSourceCell.equals(sourceCell)
                     || "lut_cell_replication_v1".equals(replicationType)
@@ -145,6 +156,11 @@ final class SandboxPlanLowering {
                     addPinConnect(pinConnects, pinConnectKeys, cloneName, outputPin, replicaNet);
                     affectedNets.add(replicaNet);
                     createdOrDestinationNetNames.add(replicaNet);
+                    movedPinNames.add(cloneName + "/" + outputPin);
+                    addPathPinRemap(pathPinRemaps, targetSourceCell, cloneName, outputPin);
+                    if (!sourceNet.isEmpty()) {
+                        netRemaps.add(new NetRemap(sourceNet, replicaNet));
+                    }
                 }
                 if (selectedReplicaCount > 0 && replicaNetById.size() >= selectedReplicaCount) {
                     // Short-cone plans may have multiple cell placements per copy; keep parsing
@@ -161,6 +177,7 @@ final class SandboxPlanLowering {
         for (String affectedNet : affectedNets) {
             if (!affectedNet.isEmpty()) {
                 netUnroutes.add(new NetUnrouteOp(affectedNet));
+                reroutedNetNames.add(affectedNet);
             }
         }
         int changedSinkCount = sinkMoves.size();
@@ -175,13 +192,18 @@ final class SandboxPlanLowering {
             netUnroutes,
             netFanoutCuts,
             new RouteRepairScopeSpec(new ArrayList<>(affectedNets), true),
-            new SandboxTimingCorridor(
+            new SandboxTimingIntent(
                 safeTimingContext.criticalPaths(),
-                new ArrayList<>(sourceNetNames),
-                new ArrayList<>(createdOrDestinationNetNames),
-                new ArrayList<>(boundaryInputNetNames),
+                new ArrayList<>(affectedNets),
+                new ArrayList<>(reroutedNetNames),
+                new ArrayList<>(movedCellNames),
+                new ArrayList<>(movedPinNames),
                 new ArrayList<>(movedSinkPinNames),
-                new ArrayList<>(victimExistingNetNames)
+                new ArrayList<>(createdOrDestinationNetNames),
+                new ArrayList<>(burdenedExistingNetNames),
+                new ArrayList<>(boundaryNetNames),
+                pathPinRemaps,
+                netRemaps
             ),
             cellClones.size(),
             affectedNets.size(),
@@ -192,7 +214,9 @@ final class SandboxPlanLowering {
 
     private static void collectMovedSinkPins(
         List<Map<String, Object>> sinkClusters,
-        Set<String> movedSinkPinNames
+        Set<String> movedSinkPinNames,
+        Set<String> movedCellNames,
+        Set<String> movedPinNames
     ) {
         if (sinkClusters == null || movedSinkPinNames == null) {
             return;
@@ -205,9 +229,36 @@ final class SandboxPlanLowering {
             for (String sinkPin : stringList(group.get("sink_pins"))) {
                 if (sinkPin != null && !sinkPin.isEmpty()) {
                     movedSinkPinNames.add(sinkPin);
+                    if (movedPinNames != null) {
+                        movedPinNames.add(sinkPin);
+                    }
+                    LogicalPinParts parts = splitLogicalPin(sinkPin);
+                    if (parts.valid() && movedCellNames != null) {
+                        movedCellNames.add(parts.cellName);
+                    }
                 }
             }
         }
+    }
+
+    private static void addPathPinRemap(
+        List<PathPinRemap> remaps,
+        String sourceCell,
+        String replacementCell,
+        String logicalPin
+    ) {
+        if (
+            remaps == null
+                || sourceCell == null
+                || sourceCell.isEmpty()
+                || replacementCell == null
+                || replacementCell.isEmpty()
+                || logicalPin == null
+                || logicalPin.isEmpty()
+        ) {
+            return;
+        }
+        remaps.add(new PathPinRemap(sourceCell + "/" + logicalPin, replacementCell + "/" + logicalPin));
     }
 
     private static boolean usesFanoutOptimizationFallback(

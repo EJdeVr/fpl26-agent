@@ -67,7 +67,7 @@ public final class SandboxRunner {
             String comparisonGroupId = plan.candidateId();
             SandboxEditPlan noopPlan = SandboxEditPlan.noop(
                 "original_noop|" + comparisonGroupId,
-                plan.timingCorridor()
+                plan.timingIntent()
             );
             jobs.add(
                 new SandboxJob(

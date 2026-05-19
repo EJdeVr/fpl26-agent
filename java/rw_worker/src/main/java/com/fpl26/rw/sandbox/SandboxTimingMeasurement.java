@@ -58,17 +58,17 @@ public final class SandboxTimingMeasurement {
             );
         }
         try {
-            SandboxTimingCorridor timingCorridor = plan == null
-                ? SandboxTimingCorridor.empty()
-                : plan.timingCorridor();
-            SandboxTimingCorridor safeCorridor = timingCorridor == null
-                ? SandboxTimingCorridor.empty()
-                : timingCorridor;
-            PathSelection selection = selectPaths(safeCorridor);
+            SandboxTimingIntent timingIntent = plan == null
+                ? SandboxTimingIntent.empty()
+                : plan.timingIntent();
+            SandboxTimingIntent safeIntent = timingIntent == null
+                ? SandboxTimingIntent.empty()
+                : timingIntent;
+            PathSelection selection = selectPaths(safeIntent);
             if (!selection.usable()) {
                 return TimingSnapshot.unavailable(selection.status(), selection.reason());
             }
-            NetSelection nets = resolveTimingNets(design, safeCorridor, selection.paths());
+            NetSelection nets = resolveTimingNets(design, safeIntent, selection.paths());
             if (!nets.usable()) {
                 return TimingSnapshot.capUnavailable(
                     nets.status(),
@@ -202,11 +202,11 @@ public final class SandboxTimingMeasurement {
         if (path == null) {
             return List.of();
         }
-        Map<String, String> activeCloneCells = activeCloneCells(plan, path);
+        Map<String, String> pinRemaps = pathPinRemaps(plan);
         List<String> pins = new ArrayList<>();
         for (WorkerCriticalPathSegment segment : path.segments()) {
-            String sourcePin = resolvedSourcePin(design, segment, activeCloneCells);
-            String sinkPin = resolvedSinkPin(segment, activeCloneCells);
+            String sourcePin = resolvedSourcePin(design, segment, pinRemaps);
+            String sinkPin = resolvedSinkPin(design, segment, pinRemaps);
             if (!sourcePin.isEmpty()) {
                 pins.add(sourcePin);
             }
@@ -217,62 +217,31 @@ public final class SandboxTimingMeasurement {
         return dedupeConsecutivePins(pins);
     }
 
-    private static Map<String, String> activeCloneCells(
-        SandboxEditPlan plan,
-        WorkerCriticalPath path
-    ) {
-        Map<String, String> clones = cloneCells(plan);
-        if (clones.isEmpty() || path == null) {
+    private static Map<String, String> pathPinRemaps(SandboxEditPlan plan) {
+        if (plan == null || plan.timingIntent().pathPinRemaps().isEmpty()) {
             return Map.of();
         }
-        Set<String> movedPins = movedSinkPins(plan);
-        Map<String, String> active = new LinkedHashMap<>();
-        for (WorkerCriticalPathSegment segment : path.segments()) {
+        Map<String, String> remaps = new LinkedHashMap<>();
+        for (PathPinRemap remap : plan.timingIntent().pathPinRemaps()) {
             if (
-                movedPins.contains(segment.sinkPinName())
-                    && clones.containsKey(cellName(segment.sourcePinName()))
+                remap != null
+                    && !remap.originalPinName().isEmpty()
+                    && !remap.replacementPinName().isEmpty()
             ) {
-                String sourceCell = cellName(segment.sourcePinName());
-                active.put(sourceCell, clones.get(sourceCell));
+                remaps.putIfAbsent(remap.originalPinName(), remap.replacementPinName());
             }
         }
-        return Map.copyOf(active);
-    }
-
-    private static Map<String, String> cloneCells(SandboxEditPlan plan) {
-        if (plan == null || plan.cellClones().isEmpty()) {
-            return Map.of();
-        }
-        Map<String, String> clones = new LinkedHashMap<>();
-        for (CellCloneOp op : plan.cellClones()) {
-            if (!op.sourceCellName().isEmpty() && !op.cloneCellName().isEmpty()) {
-                clones.put(op.sourceCellName(), op.cloneCellName());
-            }
-        }
-        return Map.copyOf(clones);
-    }
-
-    private static Set<String> movedSinkPins(SandboxEditPlan plan) {
-        if (plan == null || plan.sinkMoves().isEmpty()) {
-            return Set.of();
-        }
-        Set<String> pins = new LinkedHashSet<>();
-        for (SinkMoveOp op : plan.sinkMoves()) {
-            if (!op.sinkCellName().isEmpty() && !op.sinkPinName().isEmpty()) {
-                pins.add(op.sinkCellName() + "/" + op.sinkPinName());
-            }
-        }
-        return Set.copyOf(pins);
+        return Map.copyOf(remaps);
     }
 
     private static String resolvedSourcePin(
         Design design,
         WorkerCriticalPathSegment segment,
-        Map<String, String> activeCloneCells
+        Map<String, String> pinRemaps
     ) {
-        String cloned = cloneEquivalentPin(segment.sourcePinName(), activeCloneCells);
-        if (!cloned.isEmpty()) {
-            return cloned;
+        String remapped = remappedPinIfPresent(design, segment.sourcePinName(), pinRemaps);
+        if (!remapped.isEmpty()) {
+            return remapped;
         }
         Net currentNet = currentSegmentNet(design, segment);
         String currentSource = logicalSourcePin(design, currentNet);
@@ -280,24 +249,24 @@ public final class SandboxTimingMeasurement {
     }
 
     private static String resolvedSinkPin(
+        Design design,
         WorkerCriticalPathSegment segment,
-        Map<String, String> activeCloneCells
+        Map<String, String> pinRemaps
     ) {
-        String cloned = cloneEquivalentPin(segment.sinkPinName(), activeCloneCells);
-        return cloned.isEmpty() ? segment.sinkPinName() : cloned;
+        String remapped = remappedPinIfPresent(design, segment.sinkPinName(), pinRemaps);
+        return remapped.isEmpty() ? segment.sinkPinName() : remapped;
     }
 
-    private static String cloneEquivalentPin(
+    private static String remappedPinIfPresent(
+        Design design,
         String logicalPin,
-        Map<String, String> activeCloneCells
+        Map<String, String> pinRemaps
     ) {
-        String cellName = cellName(logicalPin);
-        String pinName = pinName(logicalPin);
-        if (cellName.isEmpty() || pinName.isEmpty()) {
+        if (logicalPin == null || logicalPin.isEmpty() || pinRemaps == null || pinRemaps.isEmpty()) {
             return "";
         }
-        String cloneCell = activeCloneCells.get(cellName);
-        return cloneCell == null || cloneCell.isEmpty() ? "" : cloneCell + "/" + pinName;
+        String replacement = pinRemaps.get(logicalPin);
+        return logicalPinExists(design, replacement) ? replacement : "";
     }
 
     private static List<String> dedupeConsecutivePins(List<String> pins) {
@@ -315,15 +284,15 @@ public final class SandboxTimingMeasurement {
         return List.copyOf(deduped);
     }
 
-    private static PathSelection selectPaths(SandboxTimingCorridor corridor) {
-        List<WorkerCriticalPath> uniquePaths = uniqueCriticalPaths(corridor.criticalPaths());
+    private static PathSelection selectPaths(SandboxTimingIntent intent) {
+        List<WorkerCriticalPath> uniquePaths = uniqueCriticalPaths(intent.criticalPaths());
         if (uniquePaths.isEmpty()) {
             return PathSelection.unavailable(
                 "skeleton_no_critical_paths",
                 "sandbox timing requires at least one Vivado critical path skeleton"
             );
         }
-        AnchorSet anchors = AnchorSet.from(corridor);
+        AnchorSet anchors = AnchorSet.from(intent);
         List<WorkerCriticalPath> selected = new ArrayList<>();
         selected.add(uniquePaths.get(0));
         for (WorkerCriticalPath path : uniquePaths) {
@@ -413,6 +382,8 @@ public final class SandboxTimingMeasurement {
                 anchors.netNames().contains(segment.netName())
                     || anchors.pinNames().contains(segment.sourcePinName())
                     || anchors.pinNames().contains(segment.sinkPinName())
+                    || anchors.cellNames().contains(cellName(segment.sourcePinName()))
+                    || anchors.cellNames().contains(cellName(segment.sinkPinName()))
             ) {
                 count++;
             }
@@ -422,7 +393,7 @@ public final class SandboxTimingMeasurement {
 
     private static NetSelection resolveTimingNets(
         Design design,
-        SandboxTimingCorridor corridor,
+        SandboxTimingIntent intent,
         List<WorkerCriticalPath> selectedPaths
     ) {
         LinkedHashSet<Net> nets = new LinkedHashSet<>();
@@ -431,10 +402,10 @@ public final class SandboxTimingMeasurement {
                 addNet(nets, currentSegmentNet(design, segment));
             }
         }
-        for (String netName : AnchorSet.from(corridor).netNames()) {
+        for (String netName : AnchorSet.from(intent).netNames()) {
             addNet(nets, design.getNet(netName));
         }
-        for (String movedSinkPin : corridor.movedSinkPinNames()) {
+        for (String movedSinkPin : intent.movedSinkPinNames()) {
             addNet(nets, connectedNet(design, movedSinkPin));
         }
         if (nets.isEmpty()) {
@@ -546,6 +517,28 @@ public final class SandboxTimingMeasurement {
         }
     }
 
+    private static boolean logicalPinExists(Design design, String logicalPin) {
+        if (design == null || logicalPin == null || logicalPin.isEmpty()) {
+            return false;
+        }
+        int slash = logicalPin.lastIndexOf('/');
+        if (slash <= 0 || slash >= logicalPin.length() - 1) {
+            return false;
+        }
+        Cell cell = design.getCell(logicalPin.substring(0, slash));
+        if (cell == null) {
+            return false;
+        }
+        String pin = logicalPin.substring(slash + 1);
+        try {
+            return cell.getPinMappingsL2P().containsKey(pin)
+                || cell.getPinMappingsP2L().containsKey(pin)
+                || cell.getSiteWireNameFromLogicalPin(pin) != null;
+        } catch (RuntimeException exc) {
+            return false;
+        }
+    }
+
     private static String logicalSourcePin(Design design, Net net) {
         if (design == null || net == null || net.getSource() == null) {
             return "";
@@ -579,16 +572,6 @@ public final class SandboxTimingMeasurement {
         }
         int slash = logicalPin.lastIndexOf('/');
         return slash <= 0 ? "" : logicalPin.substring(0, slash);
-    }
-
-    private static String pinName(String logicalPin) {
-        if (logicalPin == null) {
-            return "";
-        }
-        int slash = logicalPin.lastIndexOf('/');
-        return slash < 0 || slash >= logicalPin.length() - 1
-            ? ""
-            : logicalPin.substring(slash + 1);
     }
 
     private static void addNet(Set<Net> nets, Net net) {
@@ -802,23 +785,47 @@ public final class SandboxTimingMeasurement {
         }
     }
 
-    private record AnchorSet(Set<String> netNames, Set<String> pinNames) {
-        private static AnchorSet from(SandboxTimingCorridor corridor) {
+    private record AnchorSet(Set<String> netNames, Set<String> pinNames, Set<String> cellNames) {
+        private static AnchorSet from(SandboxTimingIntent intent) {
             LinkedHashSet<String> netNames = new LinkedHashSet<>();
             LinkedHashSet<String> pinNames = new LinkedHashSet<>();
-            if (corridor == null) {
-                return new AnchorSet(Set.of(), Set.of());
+            LinkedHashSet<String> cellNames = new LinkedHashSet<>();
+            if (intent == null) {
+                return new AnchorSet(Set.of(), Set.of(), Set.of());
             }
-            addAll(netNames, corridor.sourceNetNames());
-            addAll(netNames, corridor.createdOrDestinationNetNames());
-            addAll(netNames, corridor.boundaryInputNetNames());
-            addAll(netNames, corridor.victimExistingNetNames());
-            addAll(pinNames, corridor.movedSinkPinNames());
-            return new AnchorSet(Set.copyOf(netNames), Set.copyOf(pinNames));
+            addAll(netNames, intent.affectedNetNames());
+            addAll(netNames, intent.reroutedNetNames());
+            addAll(netNames, intent.createdOrDestinationNetNames());
+            addAll(netNames, intent.burdenedExistingNetNames());
+            addAll(netNames, intent.boundaryNetNames());
+            addAll(pinNames, intent.movedPinNames());
+            addAll(pinNames, intent.movedSinkPinNames());
+            addAll(cellNames, intent.movedCellNames());
+            for (PathPinRemap remap : intent.pathPinRemaps()) {
+                if (remap != null) {
+                    if (!remap.originalPinName().isEmpty()) {
+                        pinNames.add(remap.originalPinName());
+                    }
+                    if (!remap.replacementPinName().isEmpty()) {
+                        pinNames.add(remap.replacementPinName());
+                    }
+                }
+            }
+            for (NetRemap remap : intent.netRemaps()) {
+                if (remap != null) {
+                    if (!remap.originalNetName().isEmpty()) {
+                        netNames.add(remap.originalNetName());
+                    }
+                    if (!remap.replacementNetName().isEmpty()) {
+                        netNames.add(remap.replacementNetName());
+                    }
+                }
+            }
+            return new AnchorSet(Set.copyOf(netNames), Set.copyOf(pinNames), Set.copyOf(cellNames));
         }
 
         private boolean empty() {
-            return netNames.isEmpty() && pinNames.isEmpty();
+            return netNames.isEmpty() && pinNames.isEmpty() && cellNames.isEmpty();
         }
     }
 

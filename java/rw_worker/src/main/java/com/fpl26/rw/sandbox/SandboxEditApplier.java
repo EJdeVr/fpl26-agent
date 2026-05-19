@@ -92,8 +92,14 @@ public final class SandboxEditApplier {
                 continue;
             }
             Cell cell = requiredCell(design, op.cellName());
+            if (op.siteName().equals(cell.getSiteName()) && op.belName().equals(cell.getBELName())) {
+                continue;
+            }
             Site site = requiredSite(design, op.siteName());
             BEL bel = requiredBel(site, op.belName());
+            if (cell.getSiteInst() != null) {
+                cell.unplace();
+            }
             if (!design.placeCell(cell, site, bel, op.pinMappings())) {
                 throw new IllegalStateException(
                     "sandbox placement failed: " + op.cellName() + " -> " + op.siteName() + "/" + op.belName()

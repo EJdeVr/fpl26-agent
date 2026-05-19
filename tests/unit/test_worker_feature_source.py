@@ -3847,7 +3847,7 @@ class WorkerFeatureSourceTests(unittest.TestCase):
 
     def test_generic_sandbox_package_is_tactic_agnostic_and_wired_as_final_chooser(self) -> None:
         sandbox_root = JAVA_RW_ROOT / "sandbox"
-        expected_files = {"SandboxEditPlan.java", "SandboxRequest.java", "SandboxResult.java", "SandboxMeasurement.java", "SandboxComparator.java", "SandboxRunner.java", "SandboxWorker.java", "SandboxEditApplier.java", "SandboxTimingMeasurement.java", "SandboxTimingCorridor.java", "CellCloneOp.java", "CellPlaceOp.java", "PinDisconnectOp.java", "PinConnectOp.java", "SinkMoveOp.java", "NetCreateOp.java", "NetUnrouteOp.java", "NetFanoutCutOp.java", "RouteRepairScopeSpec.java"}
+        expected_files = {"SandboxEditPlan.java", "SandboxRequest.java", "SandboxResult.java", "SandboxMeasurement.java", "SandboxComparator.java", "SandboxRunner.java", "SandboxWorker.java", "SandboxEditApplier.java", "SandboxTimingMeasurement.java", "SandboxTimingIntent.java", "SandboxPlanProvider.java", "PathPinRemap.java", "NetRemap.java", "CellCloneOp.java", "CellPlaceOp.java", "PinDisconnectOp.java", "PinConnectOp.java", "SinkMoveOp.java", "NetCreateOp.java", "NetUnrouteOp.java", "NetFanoutCutOp.java", "RouteRepairScopeSpec.java"}
         actual_files = {path.name for path in sandbox_root.glob("*.java")}
         self.assertTrue(expected_files.issubset(actual_files))
         sandbox_source = "\n".join(path.read_text(encoding="utf-8") for path in sorted(sandbox_root.glob("*.java")))
@@ -3864,8 +3864,9 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("critical_paths", context_source)
         self.assertIn("net_source_pins", context_source)
         self.assertIn("net_sink_pins", context_source)
-        for record_name in ("CellCloneOp", "CellPlaceOp", "PinDisconnectOp", "PinConnectOp", "SinkMoveOp", "NetCreateOp", "NetUnrouteOp", "NetFanoutCutOp", "RouteRepairScopeSpec", "SandboxEditPlan", "SandboxRequest", "SandboxMeasurement", "SandboxResult"):
+        for record_name in ("CellCloneOp", "CellPlaceOp", "PinDisconnectOp", "PinConnectOp", "SinkMoveOp", "NetCreateOp", "NetUnrouteOp", "NetFanoutCutOp", "RouteRepairScopeSpec", "PathPinRemap", "NetRemap", "SandboxTimingIntent", "SandboxEditPlan", "SandboxRequest", "SandboxMeasurement", "SandboxResult"):
             self.assertIn(f"record {record_name}", sandbox_source)
+        self.assertIn("interface SandboxPlanProvider", sandbox_source)
         for forbidden_import in ("com.fpl26.rw.edit.ff", "com.fpl26.rw.edit.lut", "com.fpl26.rw.edit.shortcone", "com.fpl26.rw.edit.equivalent"):
             self.assertNotIn(forbidden_import, sandbox_source)
         self.assertNotIn("Timing" + "EstimateService", sandbox_source)
@@ -3882,8 +3883,21 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("SandboxComparator.chooseWinner", runner_source)
         self.assertIn("Design.readCheckpoint(originalDcp)", worker_source)
         self.assertIn("RouteRepair.repairUnroutedPinsOnSelectedNetsWithRwRoute", worker_source)
-        self.assertIn("SandboxTimingCorridor", sandbox_source)
+        self.assertIn("SandboxTimingIntent", sandbox_source)
         self.assertIn("List<WorkerCriticalPath> criticalPaths", sandbox_source)
+        for intent_field in (
+            "affectedNetNames",
+            "reroutedNetNames",
+            "movedCellNames",
+            "movedPinNames",
+            "movedSinkPinNames",
+            "createdOrDestinationNetNames",
+            "burdenedExistingNetNames",
+            "boundaryNetNames",
+            "pathPinRemaps",
+            "netRemaps",
+        ):
+            self.assertIn(intent_field, sandbox_source)
         self.assertIn("vivado_path_skeleton_delta", timing_source)
         self.assertIn("getTimingEdgeOfPath", timing_source)
         self.assertIn("new TimingManager(", timing_source)
@@ -3959,6 +3973,9 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("sandbox_failure_classification", selector_source)
         self.assertIn("static SandboxEditPlan fromPlanJson", lowering_source)
         self.assertIn("WorkerTimingContext", lowering_source)
+        self.assertIn("new SandboxTimingIntent", lowering_source)
+        self.assertIn("new PathPinRemap", lowering_source)
+        self.assertIn("new NetRemap", lowering_source)
         self.assertNotIn("fromPlanJson(String planJson, String candidateId)", lowering_source)
         self.assertNotIn(
             "public SandboxRequest(Path originalDcp, List<SandboxEditPlan> editPlans, int workerCount)",
@@ -3970,6 +3987,10 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("--timing-context-json", replay_source)
         self.assertIn("WorkerTimingContextParser", replay_source)
         self.assertIn("new SandboxRequest(dcp, editPlans, workerCount, timingContext)", replay_source)
+        self.assertIn("--synthetic-plan", replay_source)
+        self.assertIn("reroute_first_critical_net", replay_source)
+        self.assertIn("same_site_move_first_critical_cell", replay_source)
+        self.assertIn("move_first_critical_cell_to_empty_site", replay_source)
         self.assertIn("sandbox_vivado_skeleton_worst_delay_ps", replay_source)
         self.assertIn("sandbox_timing_mode", replay_source)
         self.assertIn("selected_path_touched_edit", replay_source)

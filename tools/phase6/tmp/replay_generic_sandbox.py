@@ -35,15 +35,24 @@ import com.fpl26.rw.sandbox.SandboxMeasurement;
 import com.fpl26.rw.sandbox.SandboxRequest;
 import com.fpl26.rw.sandbox.SandboxResult;
 import com.fpl26.rw.sandbox.SandboxRunner;
+import com.fpl26.rw.sandbox.SandboxTimingIntent;
 import com.fpl26.rw.sandbox.SandboxTimingMeasurement;
 import com.fpl26.rw.sandbox.SandboxWorker;
+import com.fpl26.rw.sandbox.CellPlaceOp;
+import com.fpl26.rw.sandbox.NetUnrouteOp;
+import com.fpl26.rw.sandbox.RouteRepairScopeSpec;
 import com.fpl26.rw.context.WorkerTimingContext;
 import com.fpl26.rw.context.WorkerTimingContextParser;
+import com.fpl26.rw.context.WorkerCriticalPath;
+import com.fpl26.rw.context.WorkerCriticalPathSegment;
 
 import com.fpl26.rw.edit.ReplicationModels.RwRouteRepairEvidence;
 import com.fpl26.rw.edit.RouteRepair;
 
+import com.xilinx.rapidwright.design.Cell;
 import com.xilinx.rapidwright.design.Design;
+import com.xilinx.rapidwright.design.Net;
+import com.xilinx.rapidwright.device.Site;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -83,18 +92,15 @@ public final class SandboxReplayMain {
             List<SandboxEditPlan> editPlans = new ArrayList<>();
             List<Map<String, Object>> lowered = new ArrayList<>();
             for (int index = 10; index < args.length; index += 2) {
-                Path planPath = Path.of(args[index]);
+                String planSpec = args[index];
                 String candidateId = args[index + 1];
-                String planJson = Files.readString(planPath);
-                SandboxEditPlan editPlan = SandboxPlanLowering.fromPlanJson(
-                    planJson,
-                    candidateId,
-                    timingContext
-                );
+                SandboxEditPlan editPlan = planSpec.startsWith("synthetic:")
+                    ? syntheticPlan(dcp, planSpec.substring("synthetic:".length()), candidateId, timingContext)
+                    : SandboxPlanLowering.fromPlanJson(Files.readString(Path.of(planSpec)), candidateId, timingContext);
                 editPlans.add(editPlan);
                 Map<String, Object> row = new LinkedHashMap<>();
                 row.put("candidate_id", candidateId);
-                row.put("plan_path", planPath.toString());
+                row.put("plan_path", planSpec);
                 row.put("cell_clone_count", editPlan.cellClones().size());
                 row.put("cell_placement_count", editPlan.cellPlacements().size());
                 row.put("pin_disconnect_count", editPlan.pinDisconnects().size());
@@ -186,7 +192,7 @@ public final class SandboxReplayMain {
                     measurements.add(
                         measureStage(
                             dcp,
-                            SandboxEditPlan.noop("original_noop|" + plan.candidateId(), plan.timingCorridor()),
+                            SandboxEditPlan.noop("original_noop|" + plan.candidateId(), plan.timingIntent()),
                             true,
                             true,
                             skipTiming,
@@ -214,6 +220,243 @@ public final class SandboxReplayMain {
         result.put("status", "stage_replay");
         result.put("measurements", measurements);
         return result;
+    }
+
+    private static SandboxEditPlan syntheticPlan(
+        Path dcp,
+        String kind,
+        String candidateId,
+        WorkerTimingContext timingContext
+    ) {
+        Design design = Design.readCheckpoint(dcp);
+        WorkerCriticalPathSegment segment = firstResolvedCriticalSegment(design, timingContext);
+        if (segment == null) {
+            throw new IllegalArgumentException("synthetic sandbox plan requires a resolvable critical-path net");
+        }
+        String netName = segment.netName();
+        if ("reroute_first_critical_net".equals(kind)) {
+            return new SandboxEditPlan(
+                candidateId,
+                List.of(),
+                List.of(),
+                List.of(),
+                List.of(),
+                List.of(),
+                List.of(),
+                List.of(new NetUnrouteOp(netName)),
+                List.of(),
+                new RouteRepairScopeSpec(List.of(netName), true),
+                new SandboxTimingIntent(
+                    timingContext.criticalPaths(),
+                    List.of(netName),
+                    List.of(netName),
+                    List.of(),
+                    List.of(),
+                    List.of(),
+                    List.of(),
+                    List.of(),
+                    List.of(),
+                    List.of(),
+                    List.of()
+                ),
+                0,
+                1,
+                0,
+                "synthetic_reroute_first_critical_net"
+            );
+        }
+        if ("same_site_move_first_critical_cell".equals(kind)) {
+            String pinName = firstExistingPin(design, segment.sourcePinName(), segment.sinkPinName());
+            if (pinName.isEmpty()) {
+                throw new IllegalArgumentException("synthetic site move requires a resolvable critical-path pin");
+            }
+            Cell cell = design.getCell(cellName(pinName));
+            if (cell == null || cell.getSiteName() == null || cell.getBELName() == null) {
+                throw new IllegalArgumentException("synthetic site move requires a placed critical-path cell");
+            }
+            return new SandboxEditPlan(
+                candidateId,
+                List.of(),
+                List.of(new CellPlaceOp(cell.getName(), cell.getSiteName(), cell.getBELName(), Map.of())),
+                List.of(),
+                List.of(),
+                List.of(),
+                List.of(),
+                List.of(),
+                List.of(),
+                RouteRepairScopeSpec.none(),
+                new SandboxTimingIntent(
+                    timingContext.criticalPaths(),
+                    List.of(netName),
+                    List.of(),
+                    List.of(cell.getName()),
+                    List.of(pinName),
+                    List.of(),
+                    List.of(),
+                    List.of(),
+                    List.of(),
+                    List.of(),
+                    List.of()
+                ),
+                1,
+                0,
+                0,
+                "synthetic_same_site_move_first_critical_cell"
+            );
+        }
+        if ("move_first_critical_cell_to_empty_site".equals(kind)) {
+            String pinName = firstExistingPin(design, segment.sourcePinName(), segment.sinkPinName());
+            if (pinName.isEmpty()) {
+                throw new IllegalArgumentException("synthetic site move requires a resolvable critical-path pin");
+            }
+            Cell cell = design.getCell(cellName(pinName));
+            Site target = firstEmptyCompatibleSite(design, cell);
+            if (cell == null || target == null || cell.getBELName() == null) {
+                throw new IllegalArgumentException("synthetic site move could not find an empty compatible target site");
+            }
+            List<String> affectedNets = criticalPathNetsTouchingCell(timingContext, cell.getName());
+            if (affectedNets.isEmpty()) {
+                affectedNets = List.of(netName);
+            }
+            List<String> movedPins = criticalPathPinsTouchingCell(timingContext, cell.getName());
+            if (movedPins.isEmpty()) {
+                movedPins = List.of(pinName);
+            }
+            return new SandboxEditPlan(
+                candidateId,
+                List.of(),
+                List.of(new CellPlaceOp(cell.getName(), target.getName(), cell.getBELName(), Map.of())),
+                List.of(),
+                List.of(),
+                List.of(),
+                List.of(),
+                affectedNets.stream().map(NetUnrouteOp::new).toList(),
+                List.of(),
+                new RouteRepairScopeSpec(affectedNets, true),
+                new SandboxTimingIntent(
+                    timingContext.criticalPaths(),
+                    affectedNets,
+                    affectedNets,
+                    List.of(cell.getName()),
+                    movedPins,
+                    List.of(),
+                    List.of(),
+                    List.of(),
+                    List.of(),
+                    List.of(),
+                    List.of()
+                ),
+                1,
+                affectedNets.size(),
+                0,
+                "synthetic_move_first_critical_cell_to_empty_site"
+            );
+        }
+        throw new IllegalArgumentException("unknown synthetic sandbox plan: " + kind);
+    }
+
+    private static Site firstEmptyCompatibleSite(Design design, Cell cell) {
+        if (design == null || cell == null || cell.getSite() == null || cell.getBELName() == null) {
+            return null;
+        }
+        Map<com.xilinx.rapidwright.device.SiteTypeEnum, java.util.Set<String>> placements =
+            cell.getCompatiblePlacements(design.getDevice());
+        Site best = null;
+        int bestDistance = Integer.MAX_VALUE;
+        for (Site site : design.getDevice().getAllSites()) {
+            if (site == null || site.equals(cell.getSite()) || design.getSiteInstFromSite(site) != null) {
+                continue;
+            }
+            java.util.Set<String> belNames = placements.get(site.getSiteTypeEnum());
+            if (belNames == null || !belNames.contains(cell.getBELName()) || site.getBEL(cell.getBELName()) == null) {
+                continue;
+            }
+            int distance = Math.abs(site.getInstanceX() - cell.getSite().getInstanceX())
+                + Math.abs(site.getInstanceY() - cell.getSite().getInstanceY());
+            if (distance < bestDistance) {
+                best = site;
+                bestDistance = distance;
+            }
+        }
+        return best;
+    }
+
+    private static List<String> criticalPathNetsTouchingCell(
+        WorkerTimingContext timingContext,
+        String cellName
+    ) {
+        List<String> nets = new ArrayList<>();
+        for (WorkerCriticalPath path : timingContext.criticalPaths()) {
+            for (WorkerCriticalPathSegment segment : path.segments()) {
+                if (
+                    cellName.equals(cellName(segment.sourcePinName()))
+                        || cellName.equals(cellName(segment.sinkPinName()))
+                ) {
+                    if (!segment.netName().isEmpty() && !nets.contains(segment.netName())) {
+                        nets.add(segment.netName());
+                    }
+                }
+            }
+        }
+        return nets;
+    }
+
+    private static List<String> criticalPathPinsTouchingCell(
+        WorkerTimingContext timingContext,
+        String cellName
+    ) {
+        List<String> pins = new ArrayList<>();
+        for (WorkerCriticalPath path : timingContext.criticalPaths()) {
+            for (WorkerCriticalPathSegment segment : path.segments()) {
+                if (cellName.equals(cellName(segment.sourcePinName())) && !pins.contains(segment.sourcePinName())) {
+                    pins.add(segment.sourcePinName());
+                }
+                if (cellName.equals(cellName(segment.sinkPinName())) && !pins.contains(segment.sinkPinName())) {
+                    pins.add(segment.sinkPinName());
+                }
+            }
+        }
+        return pins;
+    }
+
+    private static WorkerCriticalPathSegment firstResolvedCriticalSegment(
+        Design design,
+        WorkerTimingContext timingContext
+    ) {
+        for (WorkerCriticalPath path : timingContext.criticalPaths()) {
+            for (WorkerCriticalPathSegment segment : path.segments()) {
+                Net net = segment.netName().isEmpty() ? null : design.getNet(segment.netName());
+                if (net != null && !isClockOrStatic(net)) {
+                    return segment;
+                }
+            }
+        }
+        return null;
+    }
+
+    private static String firstExistingPin(Design design, String first, String second) {
+        for (String pin : List.of(first, second)) {
+            if (!pin.isEmpty() && design.getCell(cellName(pin)) != null) {
+                return pin;
+            }
+        }
+        return "";
+    }
+
+    private static boolean isClockOrStatic(Net net) {
+        if (net == null) {
+            return true;
+        }
+        try {
+            return net.isClockNet() || net.isStaticNet();
+        } catch (RuntimeException exc) {
+            return false;
+        }
+    }
+
+    private static String cellName(String logicalPin) {
+        int slash = logicalPin == null ? -1 : logicalPin.lastIndexOf('/');
+        return slash <= 0 ? "" : logicalPin.substring(0, slash);
     }
 
     private static List<Map<String, Object>> inspectNets(Path dcp) {
@@ -343,10 +586,20 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--dcp", required=True, type=Path, help="Original/input DCP to load in the sandbox")
     parser.add_argument(
         "--plan-json",
-        required=True,
         action="append",
         type=Path,
         help="Clustered replication plan JSON. May be repeated. Wrapper files with replication_plan are accepted.",
+    )
+    parser.add_argument(
+        "--synthetic-plan",
+        action="append",
+        choices=(
+            "reroute_first_critical_net",
+            "same_site_move_first_critical_cell",
+            "move_first_critical_cell_to_empty_site",
+        ),
+        default=[],
+        help="Fabricate a generic sandbox edit plan from the first critical path in the timing context.",
     )
     parser.add_argument(
         "--candidate-id",
@@ -540,8 +793,11 @@ def main() -> int:
     dcp = args.dcp.resolve()
     if not dcp.exists():
         raise FileNotFoundError(dcp)
-    if args.candidate_id and len(args.candidate_id) != len(args.plan_json):
-        raise ValueError("--candidate-id must be supplied once per --plan-json")
+    plan_count = len(args.plan_json or []) + len(args.synthetic_plan or [])
+    if plan_count == 0:
+        raise ValueError("provide at least one --plan-json or --synthetic-plan")
+    if args.candidate_id and len(args.candidate_id) != plan_count:
+        raise ValueError("--candidate-id must be supplied once per --plan-json/--synthetic-plan")
     timing_required = not (args.lower_only or args.inspect_nets_only or args.skip_timing)
     if timing_required and args.timing_context_json is None:
         raise ValueError("--timing-context-json is required when replay timing is enabled")
@@ -554,15 +810,24 @@ def main() -> int:
     helper_source = source_dir / "SandboxReplayMain.java"
     helper_source.write_text(textwrap.dedent(RUNNER_SOURCE).strip() + "\n", encoding="utf-8")
 
-    normalized_plans: list[Path] = []
+    plan_specs: list[str] = []
     candidate_ids: list[str] = []
-    for index, plan_path in enumerate(args.plan_json):
+    plan_jsons = args.plan_json or []
+    for index, plan_path in enumerate(plan_jsons):
         normalized, generated_id = normalize_plan(
             plan_path.resolve(),
             normalized_dir / f"plan_{index + 1:02d}.json",
         )
-        normalized_plans.append(normalized)
+        plan_specs.append(str(normalized))
         candidate_ids.append(args.candidate_id[index] if args.candidate_id else generated_id)
+    for index, synthetic in enumerate(args.synthetic_plan or []):
+        offset = len(plan_jsons) + index
+        plan_specs.append("synthetic:" + synthetic)
+        candidate_ids.append(
+            args.candidate_id[offset]
+            if args.candidate_id
+            else "synthetic_" + synthetic
+        )
     timing_context_path: Path | None = None
     if args.timing_context_json is not None:
         timing_context_path = normalize_timing_context(
@@ -583,7 +848,7 @@ def main() -> int:
                 "exception_message": str(exc),
                 "original_dcp": str(dcp),
                 "worker_count": args.worker_count,
-                "normalized_plan_paths": [str(path) for path in normalized_plans],
+                "normalized_plan_paths": plan_specs,
                 "timing_context_path": "" if timing_context_path is None else str(timing_context_path),
                 "class_dir": str(classes_dir),
             }
@@ -616,8 +881,8 @@ def main() -> int:
         "" if args.write_dcp_dir is None else str(args.write_dcp_dir.resolve()),
         "" if timing_context_path is None else str(timing_context_path),
     ]
-    for plan_path, candidate_id in zip(normalized_plans, candidate_ids, strict=True):
-        java_args.extend([str(plan_path), candidate_id])
+    for plan_spec, candidate_id in zip(plan_specs, candidate_ids, strict=True):
+        java_args.extend([plan_spec, candidate_id])
 
     completed = subprocess.run(
         java_args,
@@ -629,7 +894,7 @@ def main() -> int:
     parsed = parse_runner_stdout(completed.stdout, completed.stderr, completed.returncode)
     parsed["java_returncode"] = completed.returncode
     parsed["java_stderr"] = completed.stderr
-    parsed["normalized_plan_paths"] = [str(path) for path in normalized_plans]
+    parsed["normalized_plan_paths"] = plan_specs
     parsed["timing_context_path"] = "" if timing_context_path is None else str(timing_context_path)
     parsed["class_dir"] = str(classes_dir)
     if compile_result is not None:
