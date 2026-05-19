@@ -103,19 +103,6 @@ def admit_action(
     )
 
 
-def feature_reason_for_action(
-    action_id: str,
-    snapshot: FeatureSnapshot,
-    thresholds: PolicyThresholds,
-) -> str:
-    return _feature_reason_for_action(
-        action_id,
-        snapshot,
-        thresholds,
-        action_params={},
-    )
-
-
 def _feature_reason_for_action(
     action_id: str,
     snapshot: FeatureSnapshot,
