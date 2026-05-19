@@ -201,13 +201,7 @@ public final class ShortConeReplicationPlanner {
         public final List<String> reasonTags;
         public final Map<String, Object> plannerMetadata;
         public final ShortConeCandidateScore score;
-        private final Design design;
-        private final Cell sourceCell;
-        private final Net sourceNet;
         private final ReplicationActionParams actionParams;
-        private final RecoveredSinkSet recovered;
-        private final String criticalSinkPin;
-        private final ShortConeBoundaryPlan boundaryPlan;
 
         public ShortConeReplicationPlanCandidate(
             String sourceCellName,
@@ -238,19 +232,7 @@ public final class ShortConeReplicationPlanner {
             this.reasonTags = new ArrayList<>(reasonTags);
             this.plannerMetadata = new LinkedHashMap<>(plannerMetadata);
             this.score = score;
-            this.design = design;
-            this.sourceCell = sourceCell;
-            this.sourceNet = sourceNet;
             this.actionParams = actionParams;
-            this.recovered = recovered;
-            this.criticalSinkPin = criticalSinkPin == null ? "" : criticalSinkPin;
-            this.boundaryPlan = boundaryPlan;
-        }
-
-        public static List<ShortConeReplicationPlanCandidate> ranked(
-            List<ShortConeReplicationPlanCandidate> candidates
-        ) {
-            return structuralRanked(candidates);
         }
 
         public static List<ShortConeReplicationPlanCandidate> structuralRanked(
@@ -283,10 +265,6 @@ public final class ShortConeReplicationPlanner {
             return ranked;
         }
 
-        private void setGeometryRank(int rank) {
-            score.components.put("geometry_rank", rank);
-        }
-
         private void setStructuralRank(int rank, int candidateCount) {
             StructuralRanker.putStructuralRankEvidence(
                 score.components,
@@ -298,11 +276,6 @@ public final class ShortConeReplicationPlanner {
 
         private void setFinalSelectedRank(int rank) {
             score.components.put("final_selected_rank", rank);
-        }
-
-        private int geometryRank() {
-            Object value = score.components.get("geometry_rank");
-            return value instanceof Number number ? number.intValue() : Integer.MAX_VALUE;
         }
 
         private String toPlanJson(
