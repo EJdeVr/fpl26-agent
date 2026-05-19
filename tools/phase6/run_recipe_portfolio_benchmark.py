@@ -2624,12 +2624,6 @@ def classify_phase6_safety(
     )
 
 
-def classify_phase5_safety(**kwargs) -> SafetyClassification:
-    kwargs.setdefault("replication_certificate_records", [])
-    kwargs.setdefault("clustered_replication_type", None)
-    return classify_phase6_safety(**kwargs)
-
-
 def thread_budget_to_dict(thread_budget: object | None) -> dict[str, int] | None:
     if thread_budget is None:
         return None
