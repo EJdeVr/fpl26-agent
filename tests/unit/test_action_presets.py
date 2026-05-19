@@ -71,7 +71,7 @@ class ActionPresetConfigTests(unittest.TestCase):
             self.assertNotIn(old_key, medium_params)
         self.assertFalse(small_params["clustered_sandbox_enabled"])
         self.assertEqual(small_params["clustered_sandbox_worker_count"], 1)
-        self.assertEqual(small_params["clustered_sandbox_global_candidate_cap"], 8)
+        self.assertEqual(small_params["clustered_sandbox_global_candidate_cap"], 5)
         self.assertEqual(small_params["clustered_sandbox_close_relief_ratio"], 0.90)
         self.assertEqual(
             small_params["clustered_sandbox_safer_destination_relief_ratio"],
@@ -114,7 +114,7 @@ class ActionPresetConfigTests(unittest.TestCase):
             1,
         )
         self.assertEqual(medium_params["max_candidate_objects"], 32)
-        self.assertEqual(medium_params["max_paths_scanned"], 32)
+        self.assertEqual(medium_params["max_paths_scanned"], 64)
         self.assertEqual(medium_params["max_candidate_sinks"], 96)
         self.assertEqual(medium_params["lut_min_moved_sink_fraction"], 0.05)
         self.assertEqual(medium_params["timing_estimate_pruning_mode"], "strong_only")
@@ -126,8 +126,8 @@ class ActionPresetConfigTests(unittest.TestCase):
         self.assertLessEqual(small.max_replicas, medium.max_replicas)
         self.assertLessEqual(small.max_sink_groups, medium.max_sink_groups)
         self.assertLessEqual(small.placement_search_radius_tiles, medium.placement_search_radius_tiles)
-        self.assertEqual(small.clustered_sandbox_global_candidate_cap, 8)
-        self.assertEqual(medium.clustered_sandbox_global_candidate_cap, 8)
+        self.assertEqual(small.clustered_sandbox_global_candidate_cap, 5)
+        self.assertEqual(medium.clustered_sandbox_global_candidate_cap, 5)
 
     def test_p7_detour_move_presets_are_complete_exact_hash_contracts(self) -> None:
         path = repo_root() / "configs" / "action_presets.yaml"

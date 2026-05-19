@@ -1429,6 +1429,17 @@ class CountingRwWorker:
         repair_scope = result.get("repair_scope")
         if isinstance(repair_scope, dict):
             call["repair_scope"] = repair_scope
+        ff_clone_method_evidence = result.get("ff_clone_method_evidence")
+        if isinstance(ff_clone_method_evidence, dict):
+            ff_clone_method = str(ff_clone_method_evidence.get("method") or "")
+            call["ff_clone_method"] = ff_clone_method
+            call["ff_clone_method_evidence"] = ff_clone_method_evidence
+            call["ff_fanout_optimization_fallback_used"] = (
+                ff_clone_method == "fanout_optimization_cut_fanout_v1"
+            )
+            call["ff_fanout_optimization_fallback_reason"] = str(
+                ff_clone_method_evidence.get("fallback_reason") or ""
+            )
         artifact = self._clustered_replication_artifact(
             "apply",
             len(self.clustered_replication_apply_calls),

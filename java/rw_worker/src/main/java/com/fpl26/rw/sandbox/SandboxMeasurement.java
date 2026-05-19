@@ -42,9 +42,10 @@ public record SandboxMeasurement(
 ) {
     /*
      * A complete measurement means the edit/no-op ran on an isolated Design
-     * copy, route repair left no unresolved pins, and the selected Vivado
-     * critical-path skeletons resolved through an anchor touched by the edit.
-     * Any miss is logged as validity evidence, not as a secondary rank signal.
+     * copy, route repair left no unresolved pins, and the fixed Vivado
+     * critical-path ensemble resolved in RapidWright. The edit may touch none
+     * of those paths; that produces a zero/tie style comparison instead of a
+     * separate timing fallback or method-specific validity rule.
      */
     public SandboxMeasurement {
         candidateId = safeString(candidateId);
@@ -85,8 +86,7 @@ public record SandboxMeasurement(
             && unroutedPinCount == 0
             && sandboxVivadoSkeletonWorstDelayPs != null
             && Double.isFinite(sandboxVivadoSkeletonWorstDelayPs)
-            && resolvedPathCount > 0
-            && selectedPathTouchedEdit;
+            && resolvedPathCount > 0;
     }
 
     public static SandboxMeasurement failure(
@@ -196,6 +196,7 @@ public record SandboxMeasurement(
         values.put("unresolved_pin_count", unresolvedPinCount);
         values.put("unrouted_pin_count", unroutedPinCount);
         values.put("sandbox_vivado_skeleton_worst_delay_ps", sandboxVivadoSkeletonWorstDelayPs);
+        values.put("sandbox_worst_rw_path_delay_ps", sandboxVivadoSkeletonWorstDelayPs);
         values.put("sandbox_timing_mode", sandboxTimingMode);
         values.put("sandbox_timing_status", sandboxTimingStatus);
         values.put("selected_path_indices", selectedPathIndices);

@@ -13,11 +13,16 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 
 public final class FinalConsiderationSetBuilder {
-    public static final int DEFAULT_GLOBAL_CONSIDERATION_CAP = 8;
+    public static final int DEFAULT_GLOBAL_CONSIDERATION_CAP = 11;
     public static final double DEFAULT_CLOSE_RELIEF_RATIO = 0.90;
     public static final double DEFAULT_ED_SAFER_DESTINATION_RELIEF_RATIO = 0.75;
     public static final String SELECTION_POLICY =
-        "balanced_tactic_quota_then_global_structural_fill_v1";
+        "leader_then_family_diverse_structural_fill_v1";
+
+    @FunctionalInterface
+    public interface SandboxEntryResolver {
+        SandboxCandidateEntry resolve(ClusteredCandidate candidate, int structuralRank);
+    }
 
     private final int globalConsiderationCap;
     private final double closeReliefRatio;
@@ -79,6 +84,8 @@ public final class FinalConsiderationSetBuilder {
             return new Result(
                 Collections.emptyList(),
                 Collections.emptyMap(),
+                Collections.emptyList(),
+                Collections.emptyList(),
                 "",
                 0,
                 globalConsiderationCap,
@@ -93,6 +100,8 @@ public final class FinalConsiderationSetBuilder {
         Map<String, String> reasons = new LinkedHashMap<>();
         ClusteredCandidate structuralLeader = globallyRanked.get(0);
         add(selected, reasons, structuralLeader, "global_structural_leader");
+        List<ClusteredCandidate> priorityCandidates = new ArrayList<>();
+        Map<String, String> priorityReasons = new LinkedHashMap<>();
 
         for (ReplicationTactic tactic : ReplicationTactic.values()) {
             List<ClusteredCandidate> tacticRanked = StructuralRanker.rankForTactic(
@@ -109,25 +118,60 @@ public final class FinalConsiderationSetBuilder {
                     continue;
                 }
                 if (closeToTacticLeader(candidate, tacticLeader)) {
-                    add(selected, reasons, candidate, "close_to_tactic_leader");
+                    addPriority(priorityCandidates, priorityReasons, candidate, "close_to_tactic_leader");
                 } else if (lowerRiskNondominatedAlternative(candidate, tacticLeader)) {
-                    add(selected, reasons, candidate, "nondominated_lower_risk_alternative");
+                    addPriority(
+                        priorityCandidates,
+                        priorityReasons,
+                        candidate,
+                        "nondominated_lower_risk_alternative"
+                    );
                 }
             }
         }
 
+        fillByFamilyDiversity(
+            selected,
+            reasons,
+            priorityCandidates,
+            priorityReasons,
+            globalConsiderationCap,
+            1,
+            "priority_family_diverse_candidate"
+        );
+        fillByFamilyDiversity(
+            selected,
+            reasons,
+            globallyRanked,
+            Map.of(),
+            globalConsiderationCap,
+            1,
+            "family_diverse_structural_fill"
+        );
+        fillByFamilyDiversity(
+            selected,
+            reasons,
+            globallyRanked,
+            Map.of(),
+            globalConsiderationCap,
+            2,
+            "second_candidate_for_existing_family"
+        );
+        fillRawStructural(
+            selected,
+            reasons,
+            globallyRanked,
+            globalConsiderationCap,
+            "raw_structural_fill"
+        );
         List<ClusteredCandidate> considerationSet = StructuralRanker.rankGlobally(selected.values());
         int activeTacticCount = activeTacticCount(considerationSet);
-        int prunedCount = 0;
-        if (considerationSet.size() > globalConsiderationCap) {
-            List<ClusteredCandidate> retained =
-                balancedTacticQuotaThenGlobalFill(considerationSet, globalConsiderationCap);
-            prunedCount = considerationSet.size() - retained.size();
-            considerationSet = StructuralRanker.rankGlobally(retained);
-        }
+        int prunedCount = Math.max(0, globallyRanked.size() - considerationSet.size());
         return new Result(
             considerationSet,
             reasons,
+            Collections.emptyList(),
+            Collections.emptyList(),
             structuralLeader.candidateId(),
             globallyRanked.size(),
             globalConsiderationCap,
@@ -138,59 +182,713 @@ public final class FinalConsiderationSetBuilder {
         );
     }
 
-    private static List<ClusteredCandidate> balancedTacticQuotaThenGlobalFill(
-        List<ClusteredCandidate> globallyRanked,
-        int globalCap
+    public Result buildSandboxPool(
+        Collection<SandboxCandidateEntry> candidateEntries,
+        int rankedCandidateCount,
+        String structuralLeaderCandidateId
     ) {
-        if (globallyRanked == null || globallyRanked.isEmpty() || globalCap <= 0) {
-            return List.of();
+        List<SandboxCandidateEntry> rankedEntries = sandboxEntriesByRank(candidateEntries);
+        if (rankedEntries.isEmpty()) {
+            return new Result(
+                Collections.emptyList(),
+                Collections.emptyMap(),
+                Collections.emptyList(),
+                Collections.emptyList(),
+                structuralLeaderCandidateId,
+                Math.max(0, rankedCandidateCount),
+                globalConsiderationCap,
+                Math.max(0, rankedCandidateCount),
+                0,
+                closeReliefRatio,
+                equivalentDriverSaferDestinationReliefRatio
+            );
         }
-        List<ReplicationTactic> activeTactics = activeTactics(globallyRanked);
-        if (activeTactics.isEmpty()) {
-            return List.of();
+
+        DedupedSandboxEntries deduped = dedupeSandboxEntries(rankedEntries);
+        List<SandboxCandidateEntry> uniqueRanked = deduped.entries();
+        Map<String, SandboxCandidateEntry> selected = new LinkedHashMap<>();
+        Map<String, String> reasons = new LinkedHashMap<>();
+        List<Map<String, Object>> omittedTacticLeaders = new ArrayList<>();
+
+        addEntryWithCap(
+            selected,
+            reasons,
+            uniqueRanked.get(0),
+            "global_structural_leader",
+            omittedTacticLeaders,
+            false
+        );
+
+        List<SandboxCandidateEntry> tacticLeaders = tacticLeadersByGlobalRank(uniqueRanked);
+        for (SandboxCandidateEntry tacticLeader : tacticLeaders) {
+            addEntryWithCap(
+                selected,
+                reasons,
+                tacticLeader,
+                "tactic_structural_leader",
+                omittedTacticLeaders,
+                true
+            );
         }
-        Map<ReplicationTactic, List<ClusteredCandidate>> rankedByTactic =
-            new LinkedHashMap<>();
-        int maxTacticCandidateCount = 0;
-        for (ReplicationTactic tactic : activeTactics) {
-            List<ClusteredCandidate> tacticRanked =
-                StructuralRanker.rankForTactic(globallyRanked, tactic);
-            rankedByTactic.put(tactic, tacticRanked);
-            maxTacticCandidateCount = Math.max(maxTacticCandidateCount, tacticRanked.size());
-        }
-        Set<String> retainedKeys = new LinkedHashSet<>();
-        for (int index = 0; index < maxTacticCandidateCount; index++) {
-            for (ReplicationTactic tactic : activeTactics) {
-                if (retainedKeys.size() >= globalCap) {
-                    break;
-                }
-                List<ClusteredCandidate> tacticRanked = rankedByTactic.get(tactic);
-                if (tacticRanked == null || index >= tacticRanked.size()) {
+
+        List<SandboxCandidateEntry> priorityEntries = new ArrayList<>();
+        Map<String, String> priorityReasons = new LinkedHashMap<>();
+        for (ReplicationTactic tactic : ReplicationTactic.values()) {
+            List<SandboxCandidateEntry> tacticRanked = sandboxEntriesForTactic(uniqueRanked, tactic);
+            if (tacticRanked.isEmpty()) {
+                continue;
+            }
+            ClusteredCandidate tacticLeader = tacticRanked.get(0).candidate();
+            for (SandboxCandidateEntry entry : tacticRanked) {
+                ClusteredCandidate candidate = entry.candidate();
+                if (candidate == tacticLeader) {
                     continue;
                 }
-                retainedKeys.add(candidateKey(tacticRanked.get(index)));
-            }
-            if (retainedKeys.size() >= globalCap) {
-                break;
+                String key = candidateKey(candidate);
+                if (closeToTacticLeader(candidate, tacticLeader)) {
+                    addSandboxPriority(
+                        priorityEntries,
+                        priorityReasons,
+                        entry,
+                        "close_to_tactic_leader"
+                    );
+                } else if (lowerRiskNondominatedAlternative(candidate, tacticLeader)) {
+                    addSandboxPriority(
+                        priorityEntries,
+                        priorityReasons,
+                        entry,
+                        "nondominated_lower_risk_alternative"
+                    );
+                } else {
+                    priorityReasons.putIfAbsent(key, "");
+                }
             }
         }
-        for (ClusteredCandidate candidate : globallyRanked) {
-            if (retainedKeys.size() >= globalCap) {
-                break;
-            }
-            retainedKeys.add(candidateKey(candidate));
+
+        fillSandboxByFamilyDiversity(
+            selected,
+            reasons,
+            priorityEntries,
+            priorityReasons,
+            1,
+            "priority_family_diverse_candidate"
+        );
+        fillSandboxByFamilyDiversity(
+            selected,
+            reasons,
+            uniqueRanked,
+            Map.of(),
+            1,
+            "family_diverse_structural_fill"
+        );
+        fillSandboxByFamilyDiversity(
+            selected,
+            reasons,
+            uniqueRanked,
+            Map.of(),
+            2,
+            "second_candidate_for_existing_family"
+        );
+        fillSandboxRawStructural(
+            selected,
+            reasons,
+            uniqueRanked,
+            "raw_structural_fill"
+        );
+
+        List<ClusteredCandidate> candidates = new ArrayList<>();
+        for (SandboxCandidateEntry entry : selected.values()) {
+            candidates.add(entry.candidate());
         }
-        List<ClusteredCandidate> retained = new ArrayList<>();
-        for (ClusteredCandidate candidate : globallyRanked) {
-            if (retainedKeys.contains(candidateKey(candidate))) {
-                retained.add(candidate);
+        List<ClusteredCandidate> considerationSet = StructuralRanker.rankGlobally(candidates);
+        int activeTacticCount = activeTacticCount(considerationSet);
+        int rankedCount = Math.max(Math.max(0, rankedCandidateCount), rankedEntries.size());
+        int prunedCount = Math.max(0, rankedCount - considerationSet.size());
+        return new Result(
+            considerationSet,
+            reasons,
+            deduped.dedupedCandidateRows(),
+            omittedTacticLeaders,
+            structuralLeaderCandidateId,
+            rankedCount,
+            globalConsiderationCap,
+            prunedCount,
+            activeTacticCount,
+            closeReliefRatio,
+            equivalentDriverSaferDestinationReliefRatio
+        );
+    }
+
+    public Result buildSandboxPoolLazily(
+        Collection<ClusteredCandidate> candidates,
+        int rankedCandidateCount,
+        String structuralLeaderCandidateId,
+        SandboxEntryResolver entryResolver
+    ) {
+        List<ClusteredCandidate> globallyRanked = StructuralRanker.rankGlobally(candidates);
+        if (globallyRanked.isEmpty() || entryResolver == null) {
+            return new Result(
+                Collections.emptyList(),
+                Collections.emptyMap(),
+                Collections.emptyList(),
+                Collections.emptyList(),
+                structuralLeaderCandidateId,
+                Math.max(0, rankedCandidateCount),
+                globalConsiderationCap,
+                Math.max(0, rankedCandidateCount),
+                0,
+                closeReliefRatio,
+                equivalentDriverSaferDestinationReliefRatio
+            );
+        }
+
+        Map<String, Integer> rankByCandidateKey = structuralRankByCandidateKey(globallyRanked);
+        LazySandboxEntries lazyEntries = new LazySandboxEntries(entryResolver);
+        Map<String, SandboxCandidateEntry> selected = new LinkedHashMap<>();
+        Map<String, String> reasons = new LinkedHashMap<>();
+        List<Map<String, Object>> omittedTacticLeaders = new ArrayList<>();
+
+        addLazyEntryWithCap(
+            selected,
+            reasons,
+            lazyEntries,
+            rankByCandidateKey,
+            globallyRanked.get(0),
+            "global_structural_leader",
+            omittedTacticLeaders,
+            false
+        );
+
+        List<ClusteredCandidate> tacticLeaders = tacticLeadersByGlobalRankFromCandidates(
+            globallyRanked
+        );
+        for (ClusteredCandidate tacticLeader : tacticLeaders) {
+            addLazyEntryWithCap(
+                selected,
+                reasons,
+                lazyEntries,
+                rankByCandidateKey,
+                tacticLeader,
+                "tactic_structural_leader",
+                omittedTacticLeaders,
+                true
+            );
+        }
+
+        List<ClusteredCandidate> priorityCandidates = new ArrayList<>();
+        Map<String, String> priorityReasons = new LinkedHashMap<>();
+        for (ReplicationTactic tactic : ReplicationTactic.values()) {
+            List<ClusteredCandidate> tacticRanked = candidatesForTactic(globallyRanked, tactic);
+            if (tacticRanked.isEmpty()) {
+                continue;
+            }
+            ClusteredCandidate tacticLeader = tacticRanked.get(0);
+            for (ClusteredCandidate candidate : tacticRanked) {
+                if (candidate == tacticLeader) {
+                    continue;
+                }
+                String key = candidateKey(candidate);
+                if (closeToTacticLeader(candidate, tacticLeader)) {
+                    addPriority(priorityCandidates, priorityReasons, candidate, "close_to_tactic_leader");
+                } else if (lowerRiskNondominatedAlternative(candidate, tacticLeader)) {
+                    addPriority(
+                        priorityCandidates,
+                        priorityReasons,
+                        candidate,
+                        "nondominated_lower_risk_alternative"
+                    );
+                } else {
+                    priorityReasons.putIfAbsent(key, "");
+                }
             }
         }
-        return retained;
+
+        fillLazyByFamilyDiversity(
+            selected,
+            reasons,
+            lazyEntries,
+            rankByCandidateKey,
+            priorityCandidates,
+            priorityReasons,
+            1,
+            "priority_family_diverse_candidate"
+        );
+        fillLazyByFamilyDiversity(
+            selected,
+            reasons,
+            lazyEntries,
+            rankByCandidateKey,
+            globallyRanked,
+            Map.of(),
+            1,
+            "family_diverse_structural_fill"
+        );
+        fillLazyByFamilyDiversity(
+            selected,
+            reasons,
+            lazyEntries,
+            rankByCandidateKey,
+            globallyRanked,
+            Map.of(),
+            2,
+            "second_candidate_for_existing_family"
+        );
+        fillLazyRawStructural(
+            selected,
+            reasons,
+            lazyEntries,
+            rankByCandidateKey,
+            globallyRanked,
+            "raw_structural_fill"
+        );
+
+        List<ClusteredCandidate> sandboxCandidates = new ArrayList<>();
+        for (SandboxCandidateEntry entry : selected.values()) {
+            sandboxCandidates.add(entry.candidate());
+        }
+        List<ClusteredCandidate> considerationSet = StructuralRanker.rankGlobally(sandboxCandidates);
+        int activeTacticCount = activeTacticCount(considerationSet);
+        int rankedCount = Math.max(Math.max(0, rankedCandidateCount), globallyRanked.size());
+        int prunedCount = Math.max(0, rankedCount - considerationSet.size());
+        return new Result(
+            considerationSet,
+            reasons,
+            lazyEntries.dedupedCandidateRows(),
+            omittedTacticLeaders,
+            structuralLeaderCandidateId,
+            rankedCount,
+            globalConsiderationCap,
+            prunedCount,
+            activeTacticCount,
+            closeReliefRatio,
+            equivalentDriverSaferDestinationReliefRatio
+        );
     }
 
     private static int activeTacticCount(Collection<ClusteredCandidate> candidates) {
         return activeTactics(candidates).size();
+    }
+
+    private static Map<String, Integer> structuralRankByCandidateKey(
+        List<ClusteredCandidate> rankedCandidates
+    ) {
+        Map<String, Integer> ranks = new LinkedHashMap<>();
+        if (rankedCandidates == null) {
+            return ranks;
+        }
+        int rank = 0;
+        for (ClusteredCandidate candidate : rankedCandidates) {
+            if (candidate == null) {
+                continue;
+            }
+            rank++;
+            ranks.putIfAbsent(candidateKey(candidate), rank);
+        }
+        return ranks;
+    }
+
+    private record DedupedSandboxEntries(
+        List<SandboxCandidateEntry> entries,
+        List<Map<String, Object>> dedupedCandidateRows
+    ) {
+        private DedupedSandboxEntries {
+            entries = entries == null ? List.of() : List.copyOf(entries);
+            dedupedCandidateRows = dedupedCandidateRows == null
+                ? List.of()
+                : List.copyOf(dedupedCandidateRows);
+        }
+    }
+
+    private static final class LazySandboxEntries {
+        private final SandboxEntryResolver resolver;
+        private final Set<String> attemptedCandidateKeys = new LinkedHashSet<>();
+        private final Map<String, SandboxCandidateEntry> entriesByCandidateKey =
+            new LinkedHashMap<>();
+        private final Map<String, SandboxCandidateEntry> entriesByOperation =
+            new LinkedHashMap<>();
+        private final List<Map<String, Object>> dedupedCandidateRows = new ArrayList<>();
+
+        private LazySandboxEntries(SandboxEntryResolver resolver) {
+            this.resolver = resolver;
+        }
+
+        private SandboxCandidateEntry resolveUnique(
+            ClusteredCandidate candidate,
+            int structuralRank
+        ) {
+            if (candidate == null || resolver == null) {
+                return null;
+            }
+            String candidateKey = candidateKey(candidate);
+            SandboxCandidateEntry existing = entriesByCandidateKey.get(candidateKey);
+            if (existing != null) {
+                return existing;
+            }
+            if (!attemptedCandidateKeys.add(candidateKey)) {
+                return null;
+            }
+            SandboxCandidateEntry entry = resolver.resolve(
+                candidate,
+                Math.max(1, structuralRank)
+            );
+            if (entry == null) {
+                return null;
+            }
+            String operationKey = entry.operationKey().isEmpty()
+                ? candidateKey(entry.candidate())
+                : entry.operationKey();
+            SandboxCandidateEntry kept = entriesByOperation.get(operationKey);
+            if (kept != null) {
+                Map<String, Object> row = new LinkedHashMap<>();
+                row.put("dropped_candidate_id", Result.loggedIdentifier(entry.candidate().candidateId()));
+                row.put("kept_candidate_id", Result.loggedIdentifier(kept.candidate().candidateId()));
+                row.put("operation_key_digest", "sha256:" + Result.sha256Hex(operationKey));
+                row.put("reason", "duplicate_sandbox_operation");
+                dedupedCandidateRows.add(row);
+                return null;
+            }
+            entriesByOperation.put(operationKey, entry);
+            entriesByCandidateKey.put(candidateKey(entry.candidate()), entry);
+            return entry;
+        }
+
+        private List<Map<String, Object>> dedupedCandidateRows() {
+            return List.copyOf(dedupedCandidateRows);
+        }
+    }
+
+    private List<SandboxCandidateEntry> sandboxEntriesByRank(
+        Collection<SandboxCandidateEntry> entries
+    ) {
+        List<SandboxCandidateEntry> ranked = new ArrayList<>();
+        if (entries != null) {
+            for (SandboxCandidateEntry entry : entries) {
+                if (entry != null && entry.candidate() != null && entry.candidate().rankable()) {
+                    ranked.add(entry);
+                }
+            }
+        }
+        ranked.sort((left, right) -> {
+            int rankCompare = Integer.compare(left.structuralRank(), right.structuralRank());
+            if (rankCompare != 0) {
+                return rankCompare;
+            }
+            return candidateKey(left.candidate()).compareTo(candidateKey(right.candidate()));
+        });
+        return ranked;
+    }
+
+    private static DedupedSandboxEntries dedupeSandboxEntries(
+        List<SandboxCandidateEntry> rankedEntries
+    ) {
+        Map<String, SandboxCandidateEntry> entriesByOperation = new LinkedHashMap<>();
+        List<Map<String, Object>> dedupedRows = new ArrayList<>();
+        for (SandboxCandidateEntry entry : rankedEntries) {
+            String operationKey = entry.operationKey().isEmpty()
+                ? candidateKey(entry.candidate())
+                : entry.operationKey();
+            SandboxCandidateEntry kept = entriesByOperation.get(operationKey);
+            if (kept == null) {
+                entriesByOperation.put(operationKey, entry);
+                continue;
+            }
+            Map<String, Object> row = new LinkedHashMap<>();
+            row.put("dropped_candidate_id", Result.loggedIdentifier(entry.candidate().candidateId()));
+            row.put("kept_candidate_id", Result.loggedIdentifier(kept.candidate().candidateId()));
+            row.put("operation_key_digest", "sha256:" + Result.sha256Hex(operationKey));
+            row.put("reason", "duplicate_sandbox_operation");
+            dedupedRows.add(row);
+        }
+        return new DedupedSandboxEntries(
+            new ArrayList<>(entriesByOperation.values()),
+            dedupedRows
+        );
+    }
+
+    private static List<SandboxCandidateEntry> tacticLeadersByGlobalRank(
+        List<SandboxCandidateEntry> rankedEntries
+    ) {
+        Map<ReplicationTactic, SandboxCandidateEntry> leaders = new LinkedHashMap<>();
+        for (SandboxCandidateEntry entry : rankedEntries) {
+            leaders.putIfAbsent(entry.candidate().tactic(), entry);
+        }
+        List<SandboxCandidateEntry> ordered = new ArrayList<>(leaders.values());
+        ordered.sort((left, right) -> Integer.compare(left.structuralRank(), right.structuralRank()));
+        return ordered;
+    }
+
+    private static List<SandboxCandidateEntry> sandboxEntriesForTactic(
+        List<SandboxCandidateEntry> rankedEntries,
+        ReplicationTactic tactic
+    ) {
+        List<SandboxCandidateEntry> tacticEntries = new ArrayList<>();
+        for (SandboxCandidateEntry entry : rankedEntries) {
+            if (entry.candidate().tactic() == tactic) {
+                tacticEntries.add(entry);
+            }
+        }
+        tacticEntries.sort((left, right) -> Integer.compare(left.structuralRank(), right.structuralRank()));
+        return tacticEntries;
+    }
+
+    private static List<ClusteredCandidate> tacticLeadersByGlobalRankFromCandidates(
+        List<ClusteredCandidate> rankedCandidates
+    ) {
+        Map<ReplicationTactic, ClusteredCandidate> leaders = new LinkedHashMap<>();
+        if (rankedCandidates != null) {
+            for (ClusteredCandidate candidate : rankedCandidates) {
+                if (candidate != null) {
+                    leaders.putIfAbsent(candidate.tactic(), candidate);
+                }
+            }
+        }
+        List<ClusteredCandidate> ordered = new ArrayList<>(leaders.values());
+        ordered.sort((left, right) -> candidateKey(left).compareTo(candidateKey(right)));
+        Map<String, Integer> ranks = structuralRankByCandidateKey(rankedCandidates);
+        ordered.sort((left, right) -> Integer.compare(
+            ranks.getOrDefault(candidateKey(left), Integer.MAX_VALUE),
+            ranks.getOrDefault(candidateKey(right), Integer.MAX_VALUE)
+        ));
+        return ordered;
+    }
+
+    private static List<ClusteredCandidate> candidatesForTactic(
+        List<ClusteredCandidate> rankedCandidates,
+        ReplicationTactic tactic
+    ) {
+        List<ClusteredCandidate> tacticCandidates = new ArrayList<>();
+        if (rankedCandidates != null) {
+            for (ClusteredCandidate candidate : rankedCandidates) {
+                if (candidate != null && candidate.tactic() == tactic) {
+                    tacticCandidates.add(candidate);
+                }
+            }
+        }
+        return tacticCandidates;
+    }
+
+    private void addLazyEntryWithCap(
+        Map<String, SandboxCandidateEntry> selected,
+        Map<String, String> reasons,
+        LazySandboxEntries lazyEntries,
+        Map<String, Integer> rankByCandidateKey,
+        ClusteredCandidate candidate,
+        String reason,
+        List<Map<String, Object>> omittedTacticLeaders,
+        boolean logOmittedTacticLeader
+    ) {
+        if (candidate == null || selected.containsKey(candidateKey(candidate))) {
+            return;
+        }
+        if (selected.size() >= globalConsiderationCap) {
+            if (logOmittedTacticLeader) {
+                Map<String, Object> omitted = new LinkedHashMap<>();
+                omitted.put("candidate_id", Result.loggedIdentifier(candidate.candidateId()));
+                omitted.put("tactic", candidate.tactic().name());
+                omitted.put("reason", "sandbox_global_cap_reached");
+                omittedTacticLeaders.add(omitted);
+            }
+            return;
+        }
+        SandboxCandidateEntry entry = lazyEntries.resolveUnique(
+            candidate,
+            rankByCandidateKey.getOrDefault(candidateKey(candidate), 0)
+        );
+        if (entry == null) {
+            return;
+        }
+        String key = candidateKey(entry.candidate());
+        selected.put(key, entry);
+        reasons.putIfAbsent(key, reason);
+    }
+
+    private void addEntryWithCap(
+        Map<String, SandboxCandidateEntry> selected,
+        Map<String, String> reasons,
+        SandboxCandidateEntry entry,
+        String reason,
+        List<Map<String, Object>> omittedTacticLeaders,
+        boolean logOmittedTacticLeader
+    ) {
+        if (entry == null || selected.containsKey(candidateKey(entry.candidate()))) {
+            return;
+        }
+        if (selected.size() >= globalConsiderationCap) {
+            if (logOmittedTacticLeader) {
+                Map<String, Object> omitted = new LinkedHashMap<>();
+                omitted.put("candidate_id", Result.loggedIdentifier(entry.candidate().candidateId()));
+                omitted.put("tactic", entry.candidate().tactic().name());
+                omitted.put("reason", "sandbox_global_cap_reached");
+                omittedTacticLeaders.add(omitted);
+            }
+            return;
+        }
+        String key = candidateKey(entry.candidate());
+        selected.put(key, entry);
+        reasons.putIfAbsent(key, reason);
+    }
+
+    private void fillLazyByFamilyDiversity(
+        Map<String, SandboxCandidateEntry> selected,
+        Map<String, String> reasons,
+        LazySandboxEntries lazyEntries,
+        Map<String, Integer> rankByCandidateKey,
+        List<ClusteredCandidate> ranked,
+        Map<String, String> candidateReasons,
+        int maxPerFamily,
+        String defaultReason
+    ) {
+        if (selected.size() >= globalConsiderationCap || ranked == null || ranked.isEmpty()) {
+            return;
+        }
+        Map<String, Integer> familyCounts = familyCountsFromEntries(selected.values());
+        for (ClusteredCandidate candidate : ranked) {
+            if (candidate == null || selected.size() >= globalConsiderationCap) {
+                break;
+            }
+            String candidateKey = candidateKey(candidate);
+            if (selected.containsKey(candidateKey)) {
+                continue;
+            }
+            String familyKey = sandboxFamilyKey(candidate);
+            int count = familyCounts.getOrDefault(familyKey, 0);
+            if (count >= Math.max(1, maxPerFamily)) {
+                continue;
+            }
+            SandboxCandidateEntry entry = lazyEntries.resolveUnique(
+                candidate,
+                rankByCandidateKey.getOrDefault(candidateKey, 0)
+            );
+            if (entry == null) {
+                continue;
+            }
+            selected.put(candidateKey, entry);
+            reasons.putIfAbsent(
+                candidateKey,
+                candidateReasons.getOrDefault(candidateKey, defaultReason)
+            );
+            familyCounts.put(familyKey, count + 1);
+        }
+    }
+
+    private void fillLazyRawStructural(
+        Map<String, SandboxCandidateEntry> selected,
+        Map<String, String> reasons,
+        LazySandboxEntries lazyEntries,
+        Map<String, Integer> rankByCandidateKey,
+        List<ClusteredCandidate> ranked,
+        String reason
+    ) {
+        if (selected.size() >= globalConsiderationCap || ranked == null || ranked.isEmpty()) {
+            return;
+        }
+        for (ClusteredCandidate candidate : ranked) {
+            if (candidate == null || selected.size() >= globalConsiderationCap) {
+                break;
+            }
+            String key = candidateKey(candidate);
+            if (selected.containsKey(key)) {
+                continue;
+            }
+            SandboxCandidateEntry entry = lazyEntries.resolveUnique(
+                candidate,
+                rankByCandidateKey.getOrDefault(key, 0)
+            );
+            if (entry == null) {
+                continue;
+            }
+            selected.put(key, entry);
+            reasons.putIfAbsent(key, reason);
+        }
+    }
+
+    private static void addSandboxPriority(
+        List<SandboxCandidateEntry> entries,
+        Map<String, String> reasons,
+        SandboxCandidateEntry entry,
+        String reason
+    ) {
+        if (entry == null) {
+            return;
+        }
+        String key = candidateKey(entry.candidate());
+        if (!reasons.containsKey(key)) {
+            entries.add(entry);
+            reasons.put(key, reason);
+        }
+    }
+
+    private void fillSandboxByFamilyDiversity(
+        Map<String, SandboxCandidateEntry> selected,
+        Map<String, String> reasons,
+        List<SandboxCandidateEntry> ranked,
+        Map<String, String> candidateReasons,
+        int maxPerFamily,
+        String defaultReason
+    ) {
+        if (selected.size() >= globalConsiderationCap || ranked == null || ranked.isEmpty()) {
+            return;
+        }
+        Map<String, Integer> familyCounts = familyCountsFromEntries(selected.values());
+        for (SandboxCandidateEntry entry : ranked) {
+            if (entry == null || selected.size() >= globalConsiderationCap) {
+                break;
+            }
+            String candidateKey = candidateKey(entry.candidate());
+            if (selected.containsKey(candidateKey)) {
+                continue;
+            }
+            String familyKey = sandboxFamilyKey(entry.candidate());
+            int count = familyCounts.getOrDefault(familyKey, 0);
+            if (count >= Math.max(1, maxPerFamily)) {
+                continue;
+            }
+            selected.put(candidateKey, entry);
+            reasons.putIfAbsent(
+                candidateKey,
+                candidateReasons.getOrDefault(candidateKey, defaultReason)
+            );
+            familyCounts.put(familyKey, count + 1);
+        }
+    }
+
+    private void fillSandboxRawStructural(
+        Map<String, SandboxCandidateEntry> selected,
+        Map<String, String> reasons,
+        List<SandboxCandidateEntry> ranked,
+        String reason
+    ) {
+        if (selected.size() >= globalConsiderationCap || ranked == null || ranked.isEmpty()) {
+            return;
+        }
+        for (SandboxCandidateEntry entry : ranked) {
+            if (entry == null || selected.size() >= globalConsiderationCap) {
+                break;
+            }
+            String key = candidateKey(entry.candidate());
+            if (selected.containsKey(key)) {
+                continue;
+            }
+            selected.put(key, entry);
+            reasons.putIfAbsent(key, reason);
+        }
+    }
+
+    private static Map<String, Integer> familyCountsFromEntries(
+        Collection<SandboxCandidateEntry> entries
+    ) {
+        Map<String, Integer> counts = new LinkedHashMap<>();
+        if (entries == null) {
+            return counts;
+        }
+        for (SandboxCandidateEntry entry : entries) {
+            if (entry == null) {
+                continue;
+            }
+            String familyKey = sandboxFamilyKey(entry.candidate());
+            counts.put(familyKey, counts.getOrDefault(familyKey, 0) + 1);
+        }
+        return counts;
     }
 
     private static List<ReplicationTactic> activeTactics(
@@ -273,6 +971,119 @@ public final class FinalConsiderationSetBuilder {
         reasons.putIfAbsent(key, reason);
     }
 
+    private static void addPriority(
+        List<ClusteredCandidate> candidates,
+        Map<String, String> reasons,
+        ClusteredCandidate candidate,
+        String reason
+    ) {
+        if (candidate == null) {
+            return;
+        }
+        String key = candidateKey(candidate);
+        if (!reasons.containsKey(key)) {
+            candidates.add(candidate);
+            reasons.put(key, reason);
+        }
+    }
+
+    private static void fillByFamilyDiversity(
+        Map<String, ClusteredCandidate> selected,
+        Map<String, String> reasons,
+        List<ClusteredCandidate> ranked,
+        Map<String, String> candidateReasons,
+        int cap,
+        int maxPerFamily,
+        String defaultReason
+    ) {
+        if (selected.size() >= cap || ranked == null || ranked.isEmpty()) {
+            return;
+        }
+        Map<String, Integer> familyCounts = familyCounts(selected.values());
+        for (ClusteredCandidate candidate : ranked) {
+            if (candidate == null || selected.size() >= cap) {
+                break;
+            }
+            String candidateKey = candidateKey(candidate);
+            if (selected.containsKey(candidateKey)) {
+                continue;
+            }
+            String familyKey = sandboxFamilyKey(candidate);
+            int count = familyCounts.getOrDefault(familyKey, 0);
+            if (count >= Math.max(1, maxPerFamily)) {
+                continue;
+            }
+            add(
+                selected,
+                reasons,
+                candidate,
+                candidateReasons.getOrDefault(candidateKey, defaultReason)
+            );
+            familyCounts.put(familyKey, count + 1);
+        }
+    }
+
+    private static void fillRawStructural(
+        Map<String, ClusteredCandidate> selected,
+        Map<String, String> reasons,
+        List<ClusteredCandidate> ranked,
+        int cap,
+        String reason
+    ) {
+        if (selected.size() >= cap || ranked == null || ranked.isEmpty()) {
+            return;
+        }
+        for (ClusteredCandidate candidate : ranked) {
+            if (candidate == null || selected.size() >= cap) {
+                break;
+            }
+            add(selected, reasons, candidate, reason);
+        }
+    }
+
+    private static Map<String, Integer> familyCounts(
+        Collection<ClusteredCandidate> candidates
+    ) {
+        Map<String, Integer> counts = new LinkedHashMap<>();
+        if (candidates == null) {
+            return counts;
+        }
+        for (ClusteredCandidate candidate : candidates) {
+            String familyKey = sandboxFamilyKey(candidate);
+            counts.put(familyKey, counts.getOrDefault(familyKey, 0) + 1);
+        }
+        return counts;
+    }
+
+    private static String sandboxFamilyKey(ClusteredCandidate candidate) {
+        if (candidate == null) {
+            return "";
+        }
+        String explicitFamily = candidate.sandboxFamilyKey();
+        if (!explicitFamily.isEmpty()) {
+            return explicitFamily;
+        }
+        if (candidate.tactic() == ReplicationTactic.EQUIVALENT_DRIVER_REWIRE) {
+            String sourceNet = stringEvidence(candidate, "source_net");
+            String destinationNet = stringEvidence(candidate, "selected_net");
+            if (destinationNet.isEmpty()) {
+                destinationNet = stringEvidence(candidate, "alternative_net");
+            }
+            if (!sourceNet.isEmpty() || !destinationNet.isEmpty()) {
+                return "ed|" + sourceNet + "|" + destinationNet;
+            }
+        }
+        return candidate.tactic().replicationType() + "|" + candidate.deterministicKey();
+    }
+
+    private static String stringEvidence(ClusteredCandidate candidate, String key) {
+        if (candidate == null || candidate.evidence() == null || key == null) {
+            return "";
+        }
+        Object value = candidate.evidence().get(key);
+        return value == null ? "" : String.valueOf(value);
+    }
+
     private static String candidateKey(ClusteredCandidate candidate) {
         if (candidate == null) {
             return "";
@@ -317,6 +1128,8 @@ public final class FinalConsiderationSetBuilder {
 
         private final List<ClusteredCandidate> candidates;
         private final Map<String, String> reasonsByCandidateId;
+        private final List<Map<String, Object>> dedupedSandboxCandidates;
+        private final List<Map<String, Object>> omittedTacticLeaders;
         private final String structuralLeaderCandidateId;
         private final int rankedCandidateCount;
         private final int globalConsiderationCap;
@@ -328,6 +1141,8 @@ public final class FinalConsiderationSetBuilder {
         private Result(
             List<ClusteredCandidate> candidates,
             Map<String, String> reasonsByCandidateId,
+            List<Map<String, Object>> dedupedSandboxCandidates,
+            List<Map<String, Object>> omittedTacticLeaders,
             String structuralLeaderCandidateId,
             int rankedCandidateCount,
             int globalConsiderationCap,
@@ -340,6 +1155,8 @@ public final class FinalConsiderationSetBuilder {
             this.reasonsByCandidateId = Collections.unmodifiableMap(
                 new LinkedHashMap<>(reasonsByCandidateId)
             );
+            this.dedupedSandboxCandidates = immutableRows(dedupedSandboxCandidates);
+            this.omittedTacticLeaders = immutableRows(omittedTacticLeaders);
             this.structuralLeaderCandidateId = structuralLeaderCandidateId == null
                 ? ""
                 : structuralLeaderCandidateId;
@@ -394,6 +1211,8 @@ public final class FinalConsiderationSetBuilder {
                 equivalentDriverSaferDestinationReliefRatio
             );
             values.put("final_consideration_reasons", compactReasons());
+            values.put("sandbox_deduped_candidates", dedupedSandboxCandidates);
+            values.put("sandbox_omitted_tactic_leaders", omittedTacticLeaders);
             List<Map<String, Object>> summaries = new ArrayList<>();
             for (ClusteredCandidate candidate : candidates) {
                 summaries.add(compactCandidateSummary(candidate));
@@ -423,7 +1242,26 @@ public final class FinalConsiderationSetBuilder {
             summary.put("structural_impact", candidate.impact().toMap());
             summary.put("edit_size", candidate.editSize().toMap());
             summary.put("deterministic_key", loggedIdentifier(candidate.deterministicKey()));
+            Object admissionTier = candidate.evidence().get("planner_admission_tier");
+            if (admissionTier != null && !String.valueOf(admissionTier).isEmpty()) {
+                summary.put("planner_admission_tier", String.valueOf(admissionTier));
+            }
+            String familyKey = sandboxFamilyKey(candidate);
+            if (!familyKey.isEmpty()) {
+                summary.put("sandbox_family_key", loggedIdentifier(familyKey));
+            }
             return summary;
+        }
+
+        private static List<Map<String, Object>> immutableRows(List<Map<String, Object>> rows) {
+            if (rows == null || rows.isEmpty()) {
+                return List.of();
+            }
+            List<Map<String, Object>> copy = new ArrayList<>();
+            for (Map<String, Object> row : rows) {
+                copy.add(Collections.unmodifiableMap(new LinkedHashMap<>(row)));
+            }
+            return Collections.unmodifiableList(copy);
         }
 
         private static String loggedIdentifier(String value) {

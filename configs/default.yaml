@@ -33,7 +33,7 @@ rw_worker:
   feature_timeout_sec: 60
 
 feature_extraction:
-  critical_path_count: 20
+  critical_path_count: 64
   detour_top_n: 10
   high_fanout_min: 100
   route_fragility_detour_ratio_min: 1.0

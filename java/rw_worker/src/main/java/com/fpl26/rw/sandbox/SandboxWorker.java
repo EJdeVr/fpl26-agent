@@ -9,6 +9,8 @@ import java.util.List;
 import java.util.Map;
 
 public final class SandboxWorker {
+    private static final Object DESIGN_READ_LOCK = new Object();
+
     public SandboxMeasurement measureOriginal(
         Path originalDcp,
         SandboxEditPlan noopPlan,
@@ -61,7 +63,7 @@ public final class SandboxWorker {
         long startedAtEpochMs = System.currentTimeMillis();
         long startedNs = System.nanoTime();
         try {
-            Design sandboxDesign = Design.readCheckpoint(originalDcp);
+            Design sandboxDesign = readSandboxDesign(originalDcp);
             SandboxEditApplier.ApplySummary applySummary = originalNoop
                 ? new SandboxEditApplier.ApplySummary(0, 0, 0)
                 : SandboxEditApplier.apply(sandboxDesign, plan);
@@ -137,6 +139,19 @@ public final class SandboxWorker {
         }
     }
 
+    private static Design readSandboxDesign(Path originalDcp) {
+        /*
+         * Keep the worker designs independent, but serialize RapidWright's
+         * checkpoint import. Parallel imports of the same DCP/EDIF bundle can
+         * race inside RapidWright/Vivado EDIF handling and report a readable
+         * sidecar as unusable. Once the Design is loaded, edit application,
+         * route repair, and skeleton timing run independently per worker.
+         */
+        synchronized (DESIGN_READ_LOCK) {
+            return Design.readCheckpoint(originalDcp);
+        }
+    }
+
     private static String failureClassification(
         boolean applySucceeded,
         boolean routeSucceeded,
@@ -177,7 +192,10 @@ public final class SandboxWorker {
         ) {
             return RouteRepairResult.notRun();
         }
-        if (plan != null && !plan.netFanoutCuts().isEmpty()) {
+        if (
+            plan != null
+                && (!plan.netFanoutCuts().isEmpty() || !plan.controlledFfClones().isEmpty())
+        ) {
             RwRouteRepairEvidence evidence = RouteRepair.repairFanoutUnroutedPinsWithRwRoute(
                 sandboxDesign
             );

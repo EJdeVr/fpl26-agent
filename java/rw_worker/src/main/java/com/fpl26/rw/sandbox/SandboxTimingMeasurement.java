@@ -24,12 +24,12 @@ import java.util.Map;
 import java.util.Set;
 
 public final class SandboxTimingMeasurement {
-    public static final String TIMING_MODE = "vivado_path_skeleton_delta";
+    public static final String TIMING_MODE = "vivado_path_ensemble_rw_exact_delta";
 
-    private static final int MAX_SELECTED_PATHS = 8;
-    private static final int MAX_SELECTED_SEGMENTS = 96;
-    private static final int MAX_TIMING_NETS = 128;
-    private static final int MAX_TIMING_TOTAL_PIPS = 12_000;
+    private static final int MAX_SELECTED_PATHS = 96;
+    private static final int MAX_SELECTED_SEGMENTS = 1024;
+    private static final int MAX_TIMING_NETS = 512;
+    private static final int MAX_TIMING_TOTAL_PIPS = 64_000;
     private static final int MAX_SINGLE_NET_FANOUT = 2_048;
     private static final int MAX_SINGLE_NET_PIPS = 12_000;
 
@@ -45,10 +45,11 @@ public final class SandboxTimingMeasurement {
      * It deliberately does not ask RapidWright for the max path in the whole
      * design, or for a max path in a candidate-local net region. Those queries
      * can choose unchanged side paths and make the sandbox compare the wrong
-     * object. Instead it builds a bounded TimingGraph from selected Vivado path
-     * skeleton nets plus SandboxTimingIntent anchors/remaps, then measures only
-     * the known Vivado start/end skeletons. If no selected skeleton can be
-     * resolved, the optional sandbox returns an inconclusive measurement.
+     * object. Instead it builds a bounded TimingGraph from the fixed top-K
+     * Vivado critical-path ensemble plus SandboxTimingIntent remaps, then
+     * measures those same ordered skeletons for no-op and edit copies. The
+     * intent anchors are resolution hints for edited nets/pins, not filters
+     * that decide which paths get timed.
      */
     public static TimingSnapshot measure(Design design, SandboxEditPlan plan) {
         if (design == null) {
@@ -292,20 +293,14 @@ public final class SandboxTimingMeasurement {
                 "sandbox timing requires at least one Vivado critical path skeleton"
             );
         }
-        AnchorSet anchors = AnchorSet.from(intent);
         List<WorkerCriticalPath> selected = new ArrayList<>();
-        selected.add(uniquePaths.get(0));
         for (WorkerCriticalPath path : uniquePaths) {
-            if (selected.contains(path)) {
-                continue;
-            }
-            if (pathTouchesAnchors(path, anchors)) {
-                selected.add(path);
-            }
+            selected.add(path);
             if (selected.size() >= MAX_SELECTED_PATHS) {
                 break;
             }
         }
+        AnchorSet anchors = AnchorSet.from(intent);
         int totalSegments = 0;
         int editedSegments = 0;
         boolean touchedEdit = false;
@@ -366,10 +361,6 @@ public final class SandboxTimingMeasurement {
                 .append(segment.sinkPinName());
         }
         return builder.toString();
-    }
-
-    private static boolean pathTouchesAnchors(WorkerCriticalPath path, AnchorSet anchors) {
-        return editedSegmentCount(path, anchors) > 0;
     }
 
     private static int editedSegmentCount(WorkerCriticalPath path, AnchorSet anchors) {

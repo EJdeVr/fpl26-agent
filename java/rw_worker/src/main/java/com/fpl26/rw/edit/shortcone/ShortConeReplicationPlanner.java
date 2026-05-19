@@ -9,6 +9,7 @@ import com.fpl26.rw.edit.ReplicationModels.PlacementTarget;
 import com.fpl26.rw.edit.ReplicationModels.RecoveredSinkSet;
 import com.fpl26.rw.edit.ReplicationModels.ReplicationActionParams;
 import com.fpl26.rw.edit.ReplicationTactic;
+import com.fpl26.rw.edit.ClusteredSandboxEditPlanFactory;
 import com.fpl26.rw.edit.SinkPartitioning.SinkPartitionPlan;
 import com.fpl26.rw.edit.StructuralImpact;
 import com.fpl26.rw.edit.StructuralImpactClass;
@@ -112,6 +113,15 @@ public final class ShortConeReplicationPlanner {
             + coneCellCount
             + "|"
             + ReplicationCandidateEnvelope.placementTieBreaker(candidate.placementTargets);
+        components.put(
+            "sandbox_family_key",
+            "short_cone|"
+                + candidate.sourceNetName
+                + "|"
+                + candidate.partition.partitionKey()
+                + "|"
+                + coneCellCount
+        );
         return new ReplicationCandidateEnvelope(
             "short_cone_replication_v1",
             candidate.sourceCellName,
@@ -154,6 +164,22 @@ public final class ShortConeReplicationPlanner {
                     searchSummary
                 );
             },
+            (finalRank, rankedCandidateCount, timingContext) ->
+                ClusteredSandboxEditPlanFactory.fromClusteredPlanFields(
+                    "short_cone|" + tieBreaker,
+                    timingContext,
+                    "short_cone_replication_v1",
+                    "short_cone",
+                    candidate.sourceCellName,
+                    candidate.sourceNetName,
+                    candidate.driverPin,
+                    replicaCount,
+                    candidate.partition,
+                    placementTargetMaps(candidate.placementTargets),
+                    candidate.selectedObjectExtras,
+                    candidate.actionParams.toMap(),
+                    tieBreaker
+                ),
             0,
             null,
             null,
@@ -378,7 +404,15 @@ public final class ShortConeReplicationPlanner {
                 ),
                 CandidatePlanFactory.EMPTY,
                 tieBreaker,
-                Map.of()
+                Map.of(
+                    "sandbox_family_key",
+                    "short_cone|"
+                        + sourceNetName
+                        + "|"
+                        + partition.partitionKey()
+                        + "|"
+                        + coneCellCount
+                )
             );
         }
 

@@ -137,12 +137,12 @@ P6_REPLICATION_HARD_CAPS_BY_ACTION = {
         max_changed_nets=10,
         placement_search_radius_tiles=16,
         timeout_sec=240,
-        clustered_sandbox_worker_count=6,
-        clustered_sandbox_global_candidate_cap=8,
+        clustered_sandbox_worker_count=8,
+        clustered_sandbox_global_candidate_cap=5,
     ),
     REPLICATE_CLUSTERED_MEDIUM: ClusteredReplicationHardCaps(
         max_candidate_objects=48,
-        max_paths_scanned=32,
+        max_paths_scanned=64,
         max_candidate_sinks=160,
         max_sink_groups=33,
         max_replicas=32,
@@ -152,8 +152,8 @@ P6_REPLICATION_HARD_CAPS_BY_ACTION = {
         max_changed_nets=40,
         placement_search_radius_tiles=40,
         timeout_sec=420,
-        clustered_sandbox_worker_count=6,
-        clustered_sandbox_global_candidate_cap=8,
+        clustered_sandbox_worker_count=8,
+        clustered_sandbox_global_candidate_cap=5,
     ),
 }
 

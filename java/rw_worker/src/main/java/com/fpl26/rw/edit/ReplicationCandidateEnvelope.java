@@ -6,15 +6,14 @@ import com.fpl26.rw.sandbox.SandboxMeasurement;
 import com.fpl26.rw.sandbox.SandboxRequest;
 import com.fpl26.rw.sandbox.SandboxResult;
 import com.fpl26.rw.sandbox.SandboxRunner;
+import com.fpl26.rw.sandbox.SandboxTimingMeasurement;
 
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.LinkedHashMap;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 
 public final class ReplicationCandidateEnvelope {
     public static final String CLUSTERED_SANDBOX_INFRASTRUCTURE_FAILURE =
@@ -48,6 +47,8 @@ public final class ReplicationCandidateEnvelope {
         "final_consideration_pruned_count",
         "final_consideration_close_relief_ratio",
         "final_consideration_equivalent_driver_safer_destination_relief_ratio",
+        "sandbox_deduped_candidates",
+        "sandbox_omitted_tactic_leaders",
         "structural_summary_counters",
         "timing_model_used_for_rank",
         "proof_completeness_used_for_rank",
@@ -57,6 +58,7 @@ public final class ReplicationCandidateEnvelope {
         "sandbox_skip_reason",
         "selected_by",
         "sandbox_timing_mode",
+        "sandbox_path_ensemble_size",
         "sandbox_critical_path_count",
         "sandbox_critical_path_indices",
         "sandbox_worker_count",
@@ -68,6 +70,9 @@ public final class ReplicationCandidateEnvelope {
         "sandbox_selected_candidate_id",
         "sandbox_noop_won",
         "sandbox_vivado_skeleton_worst_delay_ps",
+        "noop_worst_rw_delay_ps",
+        "edit_worst_rw_delay_ps",
+        "sandbox_delta_ps",
         "sandbox_status",
         "sandbox_decision_kind",
         "sandbox_decision_reason",
@@ -83,6 +88,15 @@ public final class ReplicationCandidateEnvelope {
     @FunctionalInterface
     public interface PlanJsonFactory {
         String buildPlanJson(int finalSelectedRank, int rankedCandidateCount);
+    }
+
+    @FunctionalInterface
+    public interface SandboxPlanFactory {
+        SandboxEditPlan buildSandboxEditPlan(
+            int finalSelectedRank,
+            int rankedCandidateCount,
+            WorkerTimingContext timingContext
+        );
     }
 
     @FunctionalInterface
@@ -109,6 +123,7 @@ public final class ReplicationCandidateEnvelope {
     public final Map<String, Object> tacticScoreComponents;
     public final String tieBreaker;
     private final PlanJsonFactory planJsonFactory;
+    private final SandboxPlanFactory sandboxPlanFactory;
 
     public ReplicationCandidateEnvelope(
         String replicationType,
@@ -149,6 +164,7 @@ public final class ReplicationCandidateEnvelope {
             tacticScoreComponents,
             tieBreaker,
             planJsonFactory,
+            null,
             0,
             null,
             null,
@@ -175,6 +191,7 @@ public final class ReplicationCandidateEnvelope {
         Map<String, Object> tacticScoreComponents,
         String tieBreaker,
         PlanJsonFactory planJsonFactory,
+        SandboxPlanFactory sandboxPlanFactory,
         int unusedBudget,
         Object unusedEstimator,
         Object unusedSkipper,
@@ -196,6 +213,58 @@ public final class ReplicationCandidateEnvelope {
             : tacticScoreComponents;
         this.tieBreaker = stringOrEmpty(tieBreaker);
         this.planJsonFactory = planJsonFactory;
+        this.sandboxPlanFactory = sandboxPlanFactory;
+    }
+
+    public ReplicationCandidateEnvelope(
+        String replicationType,
+        String sourceCellName,
+        String sourceNetName,
+        String driverPin,
+        double plannerScore,
+        String admissionTier,
+        boolean criticalSinkMoved,
+        int movedSinkCount,
+        int replicaCount,
+        int changedCellCount,
+        int changedNetCount,
+        String unusedStatus,
+        double unusedOrderingScore,
+        Double unusedBenefit,
+        boolean prunedByRemovedRanker,
+        Map<String, Object> tacticScoreComponents,
+        String tieBreaker,
+        PlanJsonFactory planJsonFactory,
+        int unusedBudget,
+        Object unusedEstimator,
+        Object unusedSkipper,
+        Runnable unusedPrunedRecorder
+    ) {
+        this(
+            replicationType,
+            sourceCellName,
+            sourceNetName,
+            driverPin,
+            plannerScore,
+            admissionTier,
+            criticalSinkMoved,
+            movedSinkCount,
+            replicaCount,
+            changedCellCount,
+            changedNetCount,
+            unusedStatus,
+            unusedOrderingScore,
+            unusedBenefit,
+            prunedByRemovedRanker,
+            tacticScoreComponents,
+            tieBreaker,
+            planJsonFactory,
+            null,
+            unusedBudget,
+            unusedEstimator,
+            unusedSkipper,
+            unusedPrunedRecorder
+        );
     }
 
     public String buildPlanJson(int finalSelectedRank, int rankedCandidateCount) {
@@ -203,6 +272,21 @@ public final class ReplicationCandidateEnvelope {
             return "";
         }
         return planJsonFactory.buildPlanJson(finalSelectedRank, rankedCandidateCount);
+    }
+
+    public SandboxEditPlan buildSandboxEditPlan(
+        int finalSelectedRank,
+        int rankedCandidateCount,
+        WorkerTimingContext timingContext
+    ) {
+        if (sandboxPlanFactory == null) {
+            return null;
+        }
+        return sandboxPlanFactory.buildSandboxEditPlan(
+            finalSelectedRank,
+            rankedCandidateCount,
+            timingContext
+        );
     }
 
     public Map<String, Object> toEvidenceMap() {
@@ -470,65 +554,92 @@ public final class ReplicationCandidateEnvelope {
         PrunedCandidateRecorder prunedCandidateRecorder,
         SandboxSelectionContext context
     ) {
-        Map<String, Integer> rankByCandidateId = rankedRankByCandidateId(rankedCandidates);
-        Map<String, CandidateSandboxPlan> sandboxPlansById = new LinkedHashMap<>();
-        List<SandboxEditPlan> editPlans = new ArrayList<>();
-        Set<String> editPlanOperationKeys = new LinkedHashSet<>();
         ReplicationCandidateEnvelope structuralLeaderEnvelope = leaderEnvelope(
             rankedCandidates,
             envelopesByCandidateId
         );
-        for (ClusteredCandidate candidate : considerationSet.candidates()) {
-            ReplicationCandidateEnvelope envelope = envelopesByCandidateId.get(
-                candidate.candidateId()
-            );
-            if (envelope == null) {
-                continue;
-            }
-            int rank = rankByCandidateId.getOrDefault(candidate.candidateId(), 0);
-            if (rank <= 0) {
-                continue;
-            }
-            envelope.attachStructuralSelectionDiagnostics(
-                rankedStructuralCandidateSummary(rankedCandidates, rank),
+        Map<String, SandboxCandidateEntry> sandboxEntriesByCandidateId = new LinkedHashMap<>();
+        FinalConsiderationSetBuilder.Result sandboxPool;
+        try {
+            sandboxPool = FinalConsiderationSetBuilder
+                .fromCandidates(rankedCandidates)
+                .buildSandboxPoolLazily(
+                    rankedCandidates,
+                    rankedCandidates.size(),
+                    considerationSet.structuralLeaderCandidateId(),
+                    (candidate, rank) -> {
+                        ReplicationCandidateEnvelope envelope = envelopesByCandidateId.get(
+                            candidate.candidateId()
+                        );
+                        if (envelope == null || rank <= 0) {
+                            return null;
+                        }
+                        String planJson = candidate.buildPlanJson(rank, rankedCandidates.size());
+                        String scopeDigest = optionalStringField(planJson, "scope_digest");
+                        if (suppressedScopes != null && suppressedScopes.contains(scopeDigest)) {
+                            if (suppressedCandidateRecorder != null) {
+                                suppressedCandidateRecorder.record(envelope, scopeDigest);
+                            }
+                            return null;
+                        }
+                        SandboxEditPlan editPlan = candidate.buildSandboxEditPlan(
+                            rank,
+                            rankedCandidates.size(),
+                            context.timingContext()
+                        );
+                        if (editPlan == null) {
+                            return null;
+                        }
+                        String operationKey = sandboxEditPlanOperationKey(editPlan);
+                        SandboxCandidateEntry entry = new SandboxCandidateEntry(
+                            candidate,
+                            envelope,
+                            editPlan,
+                            operationKey,
+                            rank,
+                            planJson
+                        );
+                        sandboxEntriesByCandidateId.put(candidate.candidateId(), entry);
+                        return entry;
+                    }
+                );
+        } catch (RuntimeException exc) {
+            return failSandboxInfrastructure(
+                structuralLeaderEnvelope,
+                context,
                 considerationSet,
-                selectionCounters,
-                rank
+                prunedCandidateRecorder,
+                null,
+                exc.getClass().getName(),
+                exc.getMessage() == null ? "" : exc.getMessage()
             );
-            String planJson = candidate.buildPlanJson(rank, rankedCandidates.size());
-            String scopeDigest = optionalStringField(planJson, "scope_digest");
-            if (suppressedScopes != null && suppressedScopes.contains(scopeDigest)) {
-                if (suppressedCandidateRecorder != null) {
-                    suppressedCandidateRecorder.record(envelope, scopeDigest);
-                }
+        }
+        Map<String, Object> sandboxSelectionCounters = structuralSelectionCounters(
+            envelopesByCandidateId.values(),
+            rankedCandidates,
+            sandboxPool
+        );
+        Map<String, CandidateSandboxPlan> sandboxPlansById = new LinkedHashMap<>();
+        List<SandboxEditPlan> editPlans = new ArrayList<>();
+        for (ClusteredCandidate candidate : sandboxPool.candidates()) {
+            SandboxCandidateEntry entry = sandboxEntriesByCandidateId.get(candidate.candidateId());
+            if (entry == null || entry.envelope() == null) {
                 continue;
             }
-            try {
-                SandboxEditPlan editPlan = SandboxPlanLowering.fromPlanJson(
-                    planJson,
-                    candidate.candidateId(),
-                    context.timingContext()
-                );
-                String operationKey = sandboxEditPlanOperationKey(editPlan);
-                if (!editPlanOperationKeys.add(operationKey)) {
-                    continue;
-                }
-                editPlans.add(editPlan);
-                sandboxPlansById.put(
-                    candidate.candidateId(),
-                    new CandidateSandboxPlan(candidate, envelope, rank, planJson)
-                );
-            } catch (RuntimeException exc) {
-                return failSandboxInfrastructure(
-                    structuralLeaderEnvelope == null ? envelope : structuralLeaderEnvelope,
-                    context,
-                    considerationSet,
-                    prunedCandidateRecorder,
-                    null,
-                    exc.getClass().getName(),
-                    exc.getMessage() == null ? "" : exc.getMessage()
-                );
-            }
+            CandidateSandboxPlan sandboxPlan = new CandidateSandboxPlan(
+                candidate,
+                entry.envelope(),
+                entry.structuralRank(),
+                entry.planJson()
+            );
+            sandboxPlan.envelope.attachStructuralSelectionDiagnostics(
+                rankedStructuralCandidateSummary(rankedCandidates, sandboxPlan.rank),
+                sandboxPool,
+                sandboxSelectionCounters,
+                sandboxPlan.rank
+            );
+            sandboxPlansById.put(candidate.candidateId(), sandboxPlan);
+            editPlans.add(entry.editPlan());
         }
         SandboxResult result = new SandboxRunner().run(
             new SandboxRequest(
@@ -544,6 +655,8 @@ public final class ReplicationCandidateEnvelope {
                 sandboxPlansById,
                 structuralLeaderEnvelope,
                 context,
+                sandboxPool,
+                sandboxSelectionCounters,
                 editPlans.size(),
                 result,
                 result.decisionReason().isEmpty()
@@ -556,18 +669,25 @@ public final class ReplicationCandidateEnvelope {
         }
         SandboxMeasurement original = result.originalNoopMeasurement();
         if (!SandboxResult.STATUS_OK.equals(result.status())) {
+            SandboxMeasurement failureMeasurement = sandboxFailureMeasurement(result);
             String exceptionClass = !result.exceptionClass().isEmpty()
                 ? result.exceptionClass()
-                : original == null ? "missing_original_noop_measurement" : original.exceptionClass();
+                : failureMeasurement == null || failureMeasurement.exceptionClass().isEmpty()
+                    ? result.decisionKind().isEmpty()
+                        ? "sandbox_execution_failed"
+                        : result.decisionKind()
+                    : failureMeasurement.exceptionClass();
             String exceptionMessage = !result.exceptionMessage().isEmpty()
                 ? result.exceptionMessage()
-                : original == null
-                    ? "sandbox original_noop measurement is missing"
-                    : original.exceptionMessage();
+                : failureMeasurement == null || failureMeasurement.exceptionMessage().isEmpty()
+                    ? result.decisionMessage().isEmpty()
+                        ? "sandbox measurement failed"
+                        : result.decisionMessage()
+                    : failureMeasurement.exceptionMessage();
             return failSandboxInfrastructure(
                 structuralLeaderEnvelope,
                 context,
-                considerationSet,
+                sandboxPool,
                 prunedCandidateRecorder,
                 result,
                 exceptionClass,
@@ -599,7 +719,7 @@ public final class ReplicationCandidateEnvelope {
             return failSandboxInfrastructure(
                 structuralLeaderEnvelope,
                 context,
-                considerationSet,
+                sandboxPool,
                 prunedCandidateRecorder,
                 result,
                 "missing_sandbox_winner_candidate",
@@ -609,8 +729,8 @@ public final class ReplicationCandidateEnvelope {
         }
         selected.envelope.attachStructuralSelectionDiagnostics(
             rankedStructuralCandidateSummary(rankedCandidates, selected.rank),
-            considerationSet,
-            selectionCounters,
+            sandboxPool,
+            sandboxSelectionCounters,
             selected.rank
         );
         selected.envelope.attachSandboxSelectionDiagnostics(
@@ -630,6 +750,8 @@ public final class ReplicationCandidateEnvelope {
         Map<String, CandidateSandboxPlan> sandboxPlansById,
         ReplicationCandidateEnvelope structuralLeaderEnvelope,
         SandboxSelectionContext context,
+        FinalConsiderationSetBuilder.Result considerationSet,
+        Map<String, Object> selectionCounters,
         int candidateCount,
         SandboxResult result,
         String failureReason,
@@ -652,6 +774,14 @@ public final class ReplicationCandidateEnvelope {
             ? structuralLeaderEnvelope
             : selected.envelope;
         if (envelope != null) {
+            if (selected != null) {
+                envelope.attachStructuralSelectionDiagnostics(
+                    rankedStructuralCandidateSummary(rankedCandidates, selected.rank),
+                    considerationSet,
+                    selectionCounters,
+                    selected.rank
+                );
+            }
             envelope.attachSandboxSelectionDiagnostics(
                 true,
                 context == null ? 1 : context.workerCount(),
@@ -675,6 +805,8 @@ public final class ReplicationCandidateEnvelope {
             + plan.cellClones()
             + "|placements="
             + plan.cellPlacements()
+            + "|controlled_ff_clones="
+            + plan.controlledFfClones()
             + "|disconnects="
             + plan.pinDisconnects()
             + "|connects="
@@ -709,7 +841,7 @@ public final class ReplicationCandidateEnvelope {
                 context == null ? 1 : context.workerCount(),
                 considerationSet == null ? 0 : considerationSet.candidates().size(),
                 failure,
-                "original_noop",
+                sandboxFailureSelectedCandidateId(failure),
                 CLUSTERED_SANDBOX_INFRASTRUCTURE_FAILURE,
                 "infrastructure_failure"
             );
@@ -721,6 +853,37 @@ public final class ReplicationCandidateEnvelope {
             }
         }
         return "";
+    }
+
+    private static SandboxMeasurement sandboxFailureMeasurement(SandboxResult result) {
+        if (result == null) {
+            return null;
+        }
+        SandboxMeasurement selected = result.selectedMeasurement();
+        if (selected != null && !selected.completeAndRouted()) {
+            return selected;
+        }
+        for (SandboxMeasurement measurement : result.measurements()) {
+            if (measurement != null && !measurement.originalNoop() && !measurement.completeAndRouted()) {
+                return measurement;
+            }
+        }
+        SandboxMeasurement original = result.originalNoopMeasurement();
+        if (original != null && !original.completeAndRouted()) {
+            return original;
+        }
+        return selected == null ? original : selected;
+    }
+
+    private static String sandboxFailureSelectedCandidateId(SandboxResult result) {
+        SandboxMeasurement measurement = sandboxFailureMeasurement(result);
+        if (measurement != null && !measurement.candidateId().isEmpty()) {
+            return measurement.candidateId();
+        }
+        if (result != null && !result.selectedCandidateId().isEmpty()) {
+            return result.selectedCandidateId();
+        }
+        return "original_noop";
     }
 
     private static Map<String, Integer> rankedRankByCandidateId(
@@ -997,13 +1160,17 @@ public final class ReplicationCandidateEnvelope {
             "selected_by",
             result == null
                 ? "structural_leader"
-                : result.originalNoopWon()
+                : SandboxResult.STATUS_FAILED.equals(result.status())
+                    ? "sandbox_failed"
+                : SandboxResult.STATUS_INCONCLUSIVE.equals(result.status())
+                    ? "structural_leader"
+                    : result.originalNoopWon()
                     ? "sandbox_original_noop"
                     : "sandbox_final_chooser"
         );
         tacticScoreComponents.put(
             "sandbox_timing_mode",
-            result == null && enabled ? "not_executed" : "vivado_path_skeleton_delta"
+            result == null && enabled ? "not_executed" : SandboxTimingMeasurement.TIMING_MODE
         );
         tacticScoreComponents.put(
             "sandbox_worker_count",
@@ -1056,19 +1223,37 @@ public final class ReplicationCandidateEnvelope {
         SandboxMeasurement original = result == null ? null : result.originalNoopMeasurement();
         SandboxMeasurement selected = result == null ? null : result.selectedMeasurement();
         tacticScoreComponents.put(
+            "sandbox_path_ensemble_size",
+            original == null ? 0 : original.selectedPathIndices().size()
+        );
+        tacticScoreComponents.put(
             "sandbox_original_noop_result",
             original == null ? Map.of() : original.toMap()
         );
         List<Map<String, Object>> rows = new ArrayList<>();
         if (result != null) {
             for (SandboxMeasurement measurement : result.measurements()) {
-                rows.add(measurement.toMap());
+                if (!measurement.originalNoop()) {
+                    rows.add(measurement.toMap());
+                }
             }
         }
         tacticScoreComponents.put("sandbox_results", rows);
         tacticScoreComponents.put(
             "sandbox_vivado_skeleton_worst_delay_ps",
             selected == null ? null : selected.sandboxVivadoSkeletonWorstDelayPs()
+        );
+        tacticScoreComponents.put(
+            "noop_worst_rw_delay_ps",
+            result == null ? null : result.noopWorstRwDelayPs()
+        );
+        tacticScoreComponents.put(
+            "edit_worst_rw_delay_ps",
+            result == null ? null : result.editWorstRwDelayPs()
+        );
+        tacticScoreComponents.put(
+            "sandbox_delta_ps",
+            result == null ? null : result.sandboxDeltaPs()
         );
     }
 
@@ -1133,6 +1318,7 @@ public final class ReplicationCandidateEnvelope {
                 StructuralImpact.builder(StructuralImpactClass.SOURCE_RELIEF_ONLY).build(),
                 EditSize.none(),
                 CandidatePlanFactory.EMPTY,
+                CandidateSandboxPlanFactory.EMPTY,
                 tieBreaker,
                 Map.of("replication_type", replicationType)
             );
@@ -1213,6 +1399,11 @@ public final class ReplicationCandidateEnvelope {
             impact,
             structuralEditSize(),
             (finalRank, rankedCandidateCount) -> buildPlanJson(finalRank, rankedCandidateCount),
+            (finalRank, rankedCandidateCount, timingContext) -> buildSandboxEditPlan(
+                finalRank,
+                rankedCandidateCount,
+                timingContext
+            ),
             tieBreaker,
             structuralBridgeEvidence()
         );
@@ -1253,7 +1444,7 @@ public final class ReplicationCandidateEnvelope {
         evidence.put("planner_admission_tier", admissionTier);
         evidence.put(
             "clustered_sandbox_global_candidate_cap",
-            tacticScoreComponents.getOrDefault("clustered_sandbox_global_candidate_cap", 8)
+            tacticScoreComponents.getOrDefault("clustered_sandbox_global_candidate_cap", 11)
         );
         evidence.put(
             "clustered_sandbox_close_relief_ratio",
@@ -1266,7 +1457,23 @@ public final class ReplicationCandidateEnvelope {
                 0.75
             )
         );
+        copyStructuralBridgeEvidence(evidence, "sandbox_family_key");
+        copyStructuralBridgeEvidence(evidence, "selected_net");
+        copyStructuralBridgeEvidence(evidence, "alternative_net");
+        copyStructuralBridgeEvidence(evidence, "equivalent_driver_destination_family_key");
         return evidence;
+    }
+
+    private void copyStructuralBridgeEvidence(Map<String, Object> evidence, String key) {
+        if (
+            evidence == null
+                || key == null
+                || key.isEmpty()
+                || !tacticScoreComponents.containsKey(key)
+        ) {
+            return;
+        }
+        evidence.put(key, tacticScoreComponents.get(key));
     }
 
     private String structuralCandidateId() {

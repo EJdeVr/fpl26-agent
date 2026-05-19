@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import shutil
+import subprocess
+import textwrap
 import unittest
 from pathlib import Path
 
@@ -53,6 +55,462 @@ class ClusteredReplicationPlanningTests(unittest.TestCase):
     def tearDown(self) -> None:
         shutil.rmtree(self.root, ignore_errors=True)
 
+    def test_sandbox_comparator_failed_edit_prevents_noop_win(self) -> None:
+        javac = shutil.which("javac")
+        java = shutil.which("java")
+        if javac is None or java is None:
+            self.skipTest("javac/java not available")
+        classes = self.root / "sandbox_comparator_classes"
+        classes.mkdir(parents=True)
+        harness = self.root / "SandboxComparatorHarness.java"
+        harness.write_text(
+            textwrap.dedent(
+                """
+                import com.fpl26.rw.sandbox.SandboxComparator;
+                import com.fpl26.rw.sandbox.SandboxMeasurement;
+                import com.fpl26.rw.sandbox.SandboxResult;
+                import java.util.List;
+                import java.util.Map;
+
+                public final class SandboxComparatorHarness {
+                    private static SandboxMeasurement clean(
+                        String candidateId,
+                        int order,
+                        boolean originalNoop,
+                        double delayPs
+                    ) {
+                        return new SandboxMeasurement(
+                            candidateId,
+                            order,
+                            candidateId,
+                            originalNoop,
+                            true,
+                            true,
+                            originalNoop ? "not_run" : "partial_repair_run",
+                            0,
+                            0,
+                            delayPs,
+                            "vivado_path_ensemble_rw_exact_delta",
+                            "ok",
+                            List.of(0),
+                            1,
+                            0,
+                            4,
+                            0,
+                            !originalNoop,
+                            originalNoop ? 0 : 1,
+                            "ok",
+                            "",
+                            "",
+                            0,
+                            0,
+                            originalNoop ? 0 : 1,
+                            originalNoop ? 0 : 1,
+                            originalNoop ? 0 : 1,
+                            1L,
+                            2L,
+                            1L,
+                            "none",
+                            "",
+                            "",
+                            Map.of()
+                        );
+                    }
+
+                    private static SandboxMeasurement failedEdit(String candidateId, int order) {
+                        return new SandboxMeasurement(
+                            candidateId,
+                            order,
+                            candidateId,
+                            false,
+                            false,
+                            false,
+                            "failed",
+                            0,
+                            0,
+                            null,
+                            "",
+                            "",
+                            List.of(),
+                            0,
+                            0,
+                            0,
+                            0,
+                            false,
+                            0,
+                            "",
+                            "",
+                            "",
+                            0,
+                            0,
+                            0,
+                            0,
+                            0,
+                            1L,
+                            2L,
+                            1L,
+                            "apply_failed",
+                            "java.lang.IllegalStateException",
+                            "synthetic edit apply failure",
+                            Map.of()
+                        );
+                    }
+
+                    private static void check(boolean condition, String message) {
+                        if (!condition) {
+                            throw new AssertionError(message);
+                        }
+                    }
+
+                    public static void main(String[] args) {
+                        SandboxComparator.Decision failed = SandboxComparator.chooseWinner(
+                            List.of(
+                                clean("original_noop", 0, true, 100.0),
+                                failedEdit("failed_edit", 1),
+                                clean("worse_edit", 2, false, 125.0)
+                            )
+                        );
+                        check(
+                            SandboxResult.STATUS_FAILED.equals(failed.status()),
+                            "failed edit must make sandbox comparison fail"
+                        );
+                        check(
+                            "failed_edit".equals(failed.selectedCandidateId()),
+                            "failed edit should be identified as the failed measurement"
+                        );
+                        check(
+                            "clustered_sandbox_edit_measurement_failed".equals(
+                                failed.decisionReason()
+                            ),
+                            "failed edit should not become a no-op win reason"
+                        );
+                        check(!failed.originalNoopWon(), "failed edit must not mark no-op as winner");
+
+                        SandboxComparator.Decision noop = SandboxComparator.chooseWinner(
+                            List.of(
+                                clean("original_noop", 0, true, 100.0),
+                                clean("worse_edit_a", 1, false, 120.0),
+                                clean("worse_edit_b", 2, false, 130.0)
+                            )
+                        );
+                        check(SandboxResult.STATUS_OK.equals(noop.status()), "clean comparison should be ok");
+                        check(noop.originalNoopWon(), "no-op should win when every edit is clean and worse");
+                        check(
+                            "clustered_sandbox_original_noop_wins".equals(noop.decisionReason()),
+                            "clean no-op win should keep no-op reason"
+                        );
+
+                        SandboxComparator.Decision tiedEdits = SandboxComparator.chooseWinner(
+                            List.of(
+                                clean("original_noop", 0, true, 100.0),
+                                clean("z_first_by_pool_order", 1, false, 80.0),
+                                clean("a_second_by_id_only", 2, false, 80.0)
+                            )
+                        );
+                        check(SandboxResult.STATUS_OK.equals(tiedEdits.status()), "edit tie comparison should be ok");
+                        check(
+                            "z_first_by_pool_order".equals(tiedEdits.selectedCandidateId()),
+                            "equal-delay edit tie should preserve sandbox pool order, not candidate id order"
+                        );
+                    }
+                }
+                """
+            ),
+            encoding="utf-8",
+        )
+        sandbox_root = Path("java/rw_worker/src/main/java/com/fpl26/rw/sandbox")
+        compile_command = [
+            javac,
+            "-d",
+            str(classes),
+            str(sandbox_root / "SandboxMeasurement.java"),
+            str(sandbox_root / "SandboxResult.java"),
+            str(sandbox_root / "SandboxComparator.java"),
+            str(harness),
+        ]
+        subprocess.run(compile_command, check=True, capture_output=True, text=True)
+        subprocess.run(
+            [java, "-cp", str(classes), "SandboxComparatorHarness"],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+
+    def test_sandbox_pool_is_lazy_bounded_and_dedupes_before_fill(self) -> None:
+        javac = shutil.which("javac")
+        java = shutil.which("java")
+        if javac is None or java is None:
+            self.skipTest("javac/java not available")
+        classes = self.root / "sandbox_pool_classes"
+        classes.mkdir(parents=True)
+        stubs = self.root / "stubs"
+        (stubs / "com/fpl26/rw/context").mkdir(parents=True)
+        (stubs / "com/fpl26/rw/sandbox").mkdir(parents=True)
+        (stubs / "com/fpl26/rw/edit").mkdir(parents=True)
+        (stubs / "com/fpl26/rw/context/WorkerTimingContext.java").write_text(
+            "package com.fpl26.rw.context; public final class WorkerTimingContext {}\n",
+            encoding="utf-8",
+        )
+        (stubs / "com/fpl26/rw/sandbox/SandboxEditPlan.java").write_text(
+            textwrap.dedent(
+                """
+                package com.fpl26.rw.sandbox;
+                public final class SandboxEditPlan {
+                    private final String candidateId;
+                    public SandboxEditPlan(String candidateId) {
+                        this.candidateId = candidateId == null ? "" : candidateId;
+                    }
+                    public String candidateId() { return candidateId; }
+                    public SandboxEditPlan withCandidateId(String candidateId) {
+                        return new SandboxEditPlan(candidateId);
+                    }
+                }
+                """
+            ),
+            encoding="utf-8",
+        )
+        (stubs / "com/fpl26/rw/edit/ReplicationCandidateEnvelope.java").write_text(
+            "package com.fpl26.rw.edit; public final class ReplicationCandidateEnvelope {}\n",
+            encoding="utf-8",
+        )
+        harness = self.root / "SandboxPoolHarness.java"
+        harness.write_text(
+            textwrap.dedent(
+                """
+                package com.fpl26.rw.edit;
+
+                import com.fpl26.rw.sandbox.SandboxEditPlan;
+                import java.util.LinkedHashMap;
+                import java.util.List;
+                import java.util.Map;
+
+                public final class SandboxPoolHarness {
+                    private static void check(boolean condition, String message) {
+                        if (!condition) {
+                            throw new AssertionError(message);
+                        }
+                    }
+
+                    private static ClusteredCandidate candidate(
+                        String id,
+                        ReplicationTactic tactic,
+                        int fanoutDrop,
+                        String family
+                    ) {
+                        return candidate(id, tactic, fanoutDrop, family, "VIVADO_ELIGIBLE", true);
+                    }
+
+                    private static ClusteredCandidate candidate(
+                        String id,
+                        ReplicationTactic tactic,
+                        int fanoutDrop,
+                        String family,
+                        String admissionTier,
+                        boolean rankable
+                    ) {
+                        Map<String, Object> evidence = new LinkedHashMap<>();
+                        evidence.put("sandbox_family_key", family);
+                        if (admissionTier != null && !admissionTier.isEmpty()) {
+                            evidence.put("planner_admission_tier", admissionTier);
+                        }
+                        StructuralImpact impact = StructuralImpact
+                            .builder(StructuralImpactClass.CRITICAL_BRANCH_LOAD_RELIEF)
+                            .movedCriticalSinkCount(1)
+                            .sourceFanoutDrop(fanoutDrop)
+                            .sourceSpanDrop(fanoutDrop)
+                            .build();
+                        return new ClusteredCandidate(
+                            id,
+                            tactic,
+                            rankable ? FunctionalProof.safe() : FunctionalProof.unsafe("hard_reject"),
+                            impact,
+                            EditSize.of(1, 1, 1, 1),
+                            (rank, count) -> "{\\"scope_digest\\":\\"" + id + "\\"}",
+                            (rank, count, timingContext) -> new SandboxEditPlan(id),
+                            id,
+                            evidence
+                        );
+                    }
+
+                    public static void main(String[] args) {
+                        List<ClusteredCandidate> candidates = List.of(
+                            candidate("ff_leader", ReplicationTactic.FF_DRIVER_FANOUT_REPLICATION, 100, "ff|a"),
+                            candidate("lut_duplicate", ReplicationTactic.LUT_CELL_REPLICATION, 90, "lut|b"),
+                            candidate("ed_refill", ReplicationTactic.EQUIVALENT_DRIVER_REWIRE, 80, "ed|c"),
+                            candidate("short_refill", ReplicationTactic.SHORT_CONE_REPLICATION, 70, "short|d"),
+                            candidate("late_never_resolved", ReplicationTactic.LUT_CELL_REPLICATION, 60, "lut|e")
+                        );
+                        Map<String, String> operationKeys = Map.of(
+                            "ff_leader", "same_operation",
+                            "lut_duplicate", "same_operation",
+                            "ed_refill", "ed_operation",
+                            "short_refill", "short_operation",
+                            "late_never_resolved", "late_operation"
+                        );
+                        Map<String, Integer> resolveCounts = new LinkedHashMap<>();
+                        FinalConsiderationSetBuilder builder = new FinalConsiderationSetBuilder(
+                            3,
+                            0.90,
+                            0.75
+                        );
+                        FinalConsiderationSetBuilder.Result result = builder.buildSandboxPoolLazily(
+                            candidates,
+                            candidates.size(),
+                            "ff_leader",
+                            (candidate, rank) -> {
+                                resolveCounts.put(
+                                    candidate.candidateId(),
+                                    resolveCounts.getOrDefault(candidate.candidateId(), 0) + 1
+                                );
+                                return new SandboxCandidateEntry(
+                                    candidate,
+                                    new ReplicationCandidateEnvelope(),
+                                    new SandboxEditPlan(candidate.candidateId()),
+                                    operationKeys.get(candidate.candidateId()),
+                                    rank,
+                                    "{\\"scope_digest\\":\\"" + candidate.candidateId() + "\\"}"
+                                );
+                            }
+                        );
+
+                        check(result.candidates().size() == 3, "sandbox cap must be hard");
+                        check(
+                            result.candidates().stream().anyMatch(c -> c.candidateId().equals("ff_leader")),
+                            "global leader should be kept"
+                        );
+                        check(
+                            result.candidates().stream().noneMatch(c -> c.candidateId().equals("lut_duplicate")),
+                            "duplicate operation should not enter final sandbox pool"
+                        );
+                        check(
+                            result.candidates().stream().anyMatch(c -> c.candidateId().equals("short_refill")),
+                            "slot freed by duplicate should be refilled by next unique candidate"
+                        );
+                        check(
+                            result.toMap().get("sandbox_deduped_candidates").toString().contains("lut_duplicate"),
+                            "duplicate should be logged before final pool execution"
+                        );
+                        check(
+                            !resolveCounts.containsKey("late_never_resolved"),
+                            "lazy pool builder should stop resolving after the hard cap is filled"
+                        );
+
+                        FinalConsiderationSetBuilder.Result capResult =
+                            new FinalConsiderationSetBuilder(2, 0.90, 0.75).buildSandboxPoolLazily(
+                                candidates,
+                                candidates.size(),
+                                "ff_leader",
+                                (candidate, rank) -> new SandboxCandidateEntry(
+                                    candidate,
+                                    new ReplicationCandidateEnvelope(),
+                                    new SandboxEditPlan(candidate.candidateId()),
+                                    candidate.candidateId() + "_operation",
+                                    rank,
+                                    "{}"
+                                )
+                            );
+                        check(capResult.candidates().size() == 2, "tactic leaders must not exceed cap");
+                        check(
+                            capResult.toMap().get("sandbox_omitted_tactic_leaders").toString()
+                                .contains("sandbox_global_cap_reached"),
+                            "omitted tactic leaders should be logged when cap is reached"
+                        );
+
+                        List<ClusteredCandidate> admissionCandidates = List.of(
+                            candidate(
+                                "ed_model_eligible",
+                                ReplicationTactic.EQUIVALENT_DRIVER_REWIRE,
+                                100,
+                                "ed|model",
+                                "MODEL_ELIGIBLE",
+                                true
+                            ),
+                            candidate(
+                                "ed_missing_tier",
+                                ReplicationTactic.EQUIVALENT_DRIVER_REWIRE,
+                                90,
+                                "ed|missing",
+                                "",
+                                true
+                            ),
+                            candidate(
+                                "ed_hard_reject",
+                                ReplicationTactic.EQUIVALENT_DRIVER_REWIRE,
+                                1000,
+                                "ed|hard",
+                                "HARD_REJECT",
+                                false
+                            )
+                        );
+                        FinalConsiderationSetBuilder.Result admissionResult =
+                            new FinalConsiderationSetBuilder(5, 0.90, 0.75).buildSandboxPoolLazily(
+                                admissionCandidates,
+                                admissionCandidates.size(),
+                                "ed_model_eligible",
+                                (candidate, rank) -> new SandboxCandidateEntry(
+                                    candidate,
+                                    new ReplicationCandidateEnvelope(),
+                                    new SandboxEditPlan(candidate.candidateId()),
+                                    candidate.candidateId() + "_operation",
+                                    rank,
+                                    "{}"
+                                )
+                            );
+                        String admissionEvidence = admissionResult.toMap().toString();
+                        check(
+                            admissionResult.candidates().stream()
+                                .anyMatch(c -> c.candidateId().equals("ed_model_eligible")),
+                            "MODEL_ELIGIBLE ED candidate with exact sandbox plan should be sandboxable"
+                        );
+                        check(
+                            admissionResult.candidates().stream()
+                                .anyMatch(c -> c.candidateId().equals("ed_missing_tier")),
+                            "missing admission tier should not starve an otherwise sandboxable candidate"
+                        );
+                        check(
+                            admissionResult.candidates().stream()
+                                .noneMatch(c -> c.candidateId().equals("ed_hard_reject")),
+                            "HARD_REJECT candidate should remain excluded from sandbox pool"
+                        );
+                        check(
+                            admissionEvidence.contains("planner_admission_tier=MODEL_ELIGIBLE"),
+                            "sandbox pool evidence should report MODEL_ELIGIBLE tier"
+                        );
+                    }
+                }
+                """
+            ),
+            encoding="utf-8",
+        )
+        edit_root = Path("java/rw_worker/src/main/java/com/fpl26/rw/edit")
+        compile_command = [
+            javac,
+            "-d",
+            str(classes),
+            str(stubs / "com/fpl26/rw/context/WorkerTimingContext.java"),
+            str(stubs / "com/fpl26/rw/sandbox/SandboxEditPlan.java"),
+            str(stubs / "com/fpl26/rw/edit/ReplicationCandidateEnvelope.java"),
+            str(edit_root / "CandidatePlanFactory.java"),
+            str(edit_root / "CandidateSandboxPlanFactory.java"),
+            str(edit_root / "ClusteredCandidate.java"),
+            str(edit_root / "EditSize.java"),
+            str(edit_root / "FinalConsiderationSetBuilder.java"),
+            str(edit_root / "FunctionalProof.java"),
+            str(edit_root / "ReplicationTactic.java"),
+            str(edit_root / "SandboxCandidateEntry.java"),
+            str(edit_root / "StructuralImpact.java"),
+            str(edit_root / "StructuralImpactClass.java"),
+            str(edit_root / "StructuralRanker.java"),
+            str(harness),
+        ]
+        subprocess.run(compile_command, check=True, capture_output=True, text=True)
+        subprocess.run(
+            [java, "-cp", str(classes), "com.fpl26.rw.edit.SandboxPoolHarness"],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+
     def test_normalized_params_are_deterministic_explicit_cap_profiles(self) -> None:
         small = normalize_clustered_replication_params(
             action_id=ActionId.REPLICATE_CLUSTERED_SMALL.value,
@@ -77,7 +535,7 @@ class ClusteredReplicationPlanningTests(unittest.TestCase):
         self.assertEqual(small.timing_estimate_geometry_slack_ratio, 0.10)
         self.assertFalse(small.clustered_sandbox_enabled)
         self.assertEqual(small.clustered_sandbox_worker_count, 1)
-        self.assertEqual(small.clustered_sandbox_global_candidate_cap, 8)
+        self.assertEqual(small.clustered_sandbox_global_candidate_cap, 5)
         self.assertEqual(small.clustered_sandbox_close_relief_ratio, 0.90)
         self.assertEqual(small.clustered_sandbox_safer_destination_relief_ratio, 0.75)
         self.assertEqual(small.lut_min_moved_sink_fraction, 0.05)
@@ -117,8 +575,8 @@ class ClusteredReplicationPlanningTests(unittest.TestCase):
         self.assertIn("timing_estimate_enabled", small.selected_planner_caps())
         self.assertLessEqual(small.max_replicas, medium.max_replicas)
         self.assertLessEqual(small.max_sink_groups, medium.max_sink_groups)
-        self.assertEqual(small.clustered_sandbox_global_candidate_cap, 8)
-        self.assertEqual(medium.clustered_sandbox_global_candidate_cap, 8)
+        self.assertEqual(small.clustered_sandbox_global_candidate_cap, 5)
+        self.assertEqual(medium.clustered_sandbox_global_candidate_cap, 5)
 
     def test_param_normalization_clamps_profile_hard_caps(self) -> None:
         params = {
@@ -150,13 +608,13 @@ class ClusteredReplicationPlanningTests(unittest.TestCase):
         self.assertEqual(small.max_replicas, 1)
         self.assertEqual(small.max_sink_groups, 2)
         self.assertEqual(small.timeout_sec, 240)
-        self.assertEqual(small.clustered_sandbox_worker_count, 6)
-        self.assertEqual(small.clustered_sandbox_global_candidate_cap, 8)
+        self.assertEqual(small.clustered_sandbox_worker_count, 8)
+        self.assertEqual(small.clustered_sandbox_global_candidate_cap, 5)
         self.assertEqual(medium.max_replicas, 32)
         self.assertEqual(medium.max_sink_groups, 33)
         self.assertEqual(medium.timeout_sec, 420)
-        self.assertEqual(medium.clustered_sandbox_worker_count, 6)
-        self.assertEqual(medium.clustered_sandbox_global_candidate_cap, 8)
+        self.assertEqual(medium.clustered_sandbox_worker_count, 8)
+        self.assertEqual(medium.clustered_sandbox_global_candidate_cap, 5)
         self.assertIn("max_replicas_capped", small.cap_reason_tags())
         self.assertIn("timeout_sec_capped", medium.cap_reason_tags())
         self.assertIn("clustered_sandbox_worker_count_capped", small.cap_reason_tags())
@@ -189,6 +647,18 @@ class ClusteredReplicationPlanningTests(unittest.TestCase):
         self.assertNotIn(
             "clustered_sandbox_worker_count_capped",
             six_worker_medium.cap_reason_tags(),
+        )
+
+        eight_worker_params = {**_base_params(), "clustered_sandbox_worker_count": 8}
+        eight_worker_medium = normalize_clustered_replication_params(
+            action_id=ActionId.REPLICATE_CLUSTERED_MEDIUM.value,
+            params=eight_worker_params,
+        )
+
+        self.assertEqual(eight_worker_medium.clustered_sandbox_worker_count, 8)
+        self.assertNotIn(
+            "clustered_sandbox_worker_count_capped",
+            eight_worker_medium.cap_reason_tags(),
         )
 
     def test_invalid_params_fail_closed(self) -> None:
@@ -1223,7 +1693,7 @@ def _base_params() -> dict:
         "timing_estimate_geometry_slack_ratio": 0.10,
         "clustered_sandbox_enabled": False,
         "clustered_sandbox_worker_count": 1,
-        "clustered_sandbox_global_candidate_cap": 8,
+        "clustered_sandbox_global_candidate_cap": 5,
         "clustered_sandbox_close_relief_ratio": 0.90,
         "clustered_sandbox_safer_destination_relief_ratio": 0.75,
         "lut_min_moved_sink_fraction": 0.05,
@@ -1251,7 +1721,7 @@ def _medium_params() -> dict:
     return {
         **_base_params(),
         "max_candidate_objects": 32,
-        "max_paths_scanned": 32,
+        "max_paths_scanned": 64,
         "max_candidate_sinks": 96,
         "max_sink_groups": 19,
         "max_replicas": 18,

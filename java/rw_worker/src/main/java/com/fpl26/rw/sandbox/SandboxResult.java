@@ -19,7 +19,10 @@ public record SandboxResult(
     List<Integer> criticalPathIndices,
     String decisionKind,
     String decisionReason,
-    String decisionMessage
+    String decisionMessage,
+    Double noopWorstRwDelayPs,
+    Double editWorstRwDelayPs,
+    Double sandboxDeltaPs
 ) {
     public static final String STATUS_OK = "ok";
     public static final String STATUS_FAILED = "failed";
@@ -56,7 +59,10 @@ public record SandboxResult(
             List.of(),
             "infrastructure_failure",
             "clustered_sandbox_infrastructure_failure",
-            exceptionMessage
+            exceptionMessage,
+            null,
+            null,
+            null
         );
     }
 
@@ -96,9 +102,13 @@ public record SandboxResult(
         values.put("parallel_candidate_count", parallelCandidateCount);
         values.put("critical_path_count", criticalPathCount);
         values.put("critical_path_indices", criticalPathIndices);
+        values.put("sandbox_path_ensemble_size", criticalPathIndices.size());
         values.put("decision_kind", decisionKind);
         values.put("decision_reason", decisionReason);
         values.put("decision_message", decisionMessage);
+        values.put("noop_worst_rw_delay_ps", noopWorstRwDelayPs);
+        values.put("edit_worst_rw_delay_ps", editWorstRwDelayPs);
+        values.put("sandbox_delta_ps", sandboxDeltaPs);
         List<Map<String, Object>> rows = new ArrayList<>();
         for (SandboxMeasurement measurement : measurements) {
             rows.add(measurement.toMap());

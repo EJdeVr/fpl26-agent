@@ -1,5 +1,6 @@
 package com.fpl26.rw.edit.ff;
 
+import com.fpl26.rw.context.WorkerTimingContext;
 import com.fpl26.rw.edit.CandidatePlanFactory;
 import com.fpl26.rw.edit.ClusteredCandidate;
 import com.fpl26.rw.edit.EditSize;
@@ -9,6 +10,7 @@ import com.fpl26.rw.edit.ReplicationCandidateEnvelope;
 import com.fpl26.rw.edit.ReplicationModels.PlacementTarget;
 import com.fpl26.rw.edit.ReplicationModels.RecoveredSinkSet;
 import com.fpl26.rw.edit.ReplicationModels.ReplicationActionParams;
+import com.fpl26.rw.edit.ReplicationModels.SinkGroup;
 import com.fpl26.rw.edit.ReplicationModels.SinkSiteEvidence;
 import com.fpl26.rw.edit.ReplicationTactic;
 import com.fpl26.rw.edit.SourceSuspicionProof;
@@ -18,6 +20,12 @@ import com.fpl26.rw.edit.StructuralRanker;
 import com.fpl26.rw.edit.ff.FfReplicationScoring.FfCandidateScore;
 import com.fpl26.rw.edit.SinkPartitioning.SinkPartitionPlan;
 import com.fpl26.rw.edit.ff.FfSourceClassifier.FfSourceClassEvidence;
+import com.fpl26.rw.sandbox.ControlledFfCloneOp;
+import com.fpl26.rw.sandbox.NetRemap;
+import com.fpl26.rw.sandbox.PathPinRemap;
+import com.fpl26.rw.sandbox.RouteRepairScopeSpec;
+import com.fpl26.rw.sandbox.SandboxEditPlan;
+import com.fpl26.rw.sandbox.SandboxTimingIntent;
 import com.xilinx.rapidwright.design.Cell;
 import com.xilinx.rapidwright.design.Design;
 import com.xilinx.rapidwright.design.Net;
@@ -613,6 +621,27 @@ public final class FfDriverFanoutReplication {
             + candidate.partition.partitionKey()
             + "|"
             + ReplicationCandidateEnvelope.placementTieBreaker(candidate.placementTargets);
+        String productionApplyMethod = ffProductionApplyMethodContract(candidate);
+        boolean exactControlledSandbox = "controlled_ff_clone_v1".equals(productionApplyMethod)
+            && ffControlledPreApplyAdmission(candidate);
+        components.put("ff_production_apply_method_contract", productionApplyMethod);
+        components.put("ff_fanout_optimization_fallback_expected",
+            "fanout_optimization_cut_fanout_v1".equals(productionApplyMethod));
+        components.put(
+            "ff_sandbox_exact_apply_method",
+            exactControlledSandbox ? "controlled_ff_clone_v1" : ""
+        );
+        components.put("ff_sandbox_exact_apply_available", exactControlledSandbox);
+        if (!exactControlledSandbox) {
+            components.put(
+                "ff_sandbox_exact_apply_unavailable_reason",
+                "ff_candidate_would_not_use_controlled_ff_clone_in_production"
+            );
+        }
+        components.put(
+            "sandbox_family_key",
+            "ff|" + candidate.sourceNetName + "|" + candidate.partition.partitionKey()
+        );
         return new ReplicationCandidateEnvelope(
             "ff_driver_fanout_replication_v1",
             candidate.sourceCellName,
@@ -652,11 +681,164 @@ public final class FfDriverFanoutReplication {
                     searchSummary
                 );
             },
+            (finalRank, rankedCandidateCount, timingContext) -> controlledFfSandboxPlan(
+                "ff|" + tieBreaker,
+                candidate,
+                timingContext,
+                tieBreaker
+            ),
             0,
             null,
             null,
             null
         );
+    }
+
+    private static SandboxEditPlan controlledFfSandboxPlan(
+        String candidateId,
+        FfReplicationPlanCandidate candidate,
+        WorkerTimingContext timingContext,
+        String proofManifestId
+    ) {
+        if (
+            candidate == null
+                || !"controlled_ff_clone_v1".equals(ffProductionApplyMethodContract(candidate))
+                || !ffControlledPreApplyAdmission(candidate)
+        ) {
+            return null;
+        }
+        List<SinkGroup> sinkGroups = sinkGroupsForPartition(candidate.partition);
+        RecoveredSinkSet recovered = recoveredSinkSetForPartition(candidate.partition);
+        ControlledFfCloneOp controlledClone = new ControlledFfCloneOp(
+            "ff_driver_fanout_replication_v1",
+            candidate.sourceCellName,
+            candidate.sourceNetName,
+            candidate.driverPin,
+            candidate.placementTargets.size(),
+            candidate.partition.clusterPolicy,
+            candidate.placementTargets,
+            sinkGroups,
+            recovered
+        );
+        List<String> affectedNets = uniqueStrings(listOfNonEmpty(candidate.sourceNetName));
+        List<String> movedSinkPins = uniqueStrings(candidate.partition.replicaGroupPins);
+        List<String> movedCells = new ArrayList<>();
+        List<String> movedPins = new ArrayList<>();
+        for (String sinkPin : movedSinkPins) {
+            int slash = sinkPin == null ? -1 : sinkPin.lastIndexOf('/');
+            if (slash <= 0 || slash >= sinkPin.length() - 1) {
+                continue;
+            }
+            movedCells.add(sinkPin.substring(0, slash));
+            movedPins.add(sinkPin);
+        }
+        return new SandboxEditPlan(
+            candidateId,
+            List.of(),
+            List.of(),
+            List.of(controlledClone),
+            List.of(),
+            List.of(),
+            List.of(),
+            List.of(),
+            List.of(),
+            List.of(),
+            new RouteRepairScopeSpec(affectedNets, true),
+            new SandboxTimingIntent(
+                timingContext == null ? List.of() : timingContext.criticalPaths(),
+                affectedNets,
+                affectedNets,
+                uniqueStrings(movedCells),
+                uniqueStrings(movedPins),
+                movedSinkPins,
+                List.of(),
+                List.of(),
+                List.of(),
+                List.<PathPinRemap>of(),
+                List.<NetRemap>of()
+            ),
+            Math.max(1, candidate.placementTargets.size()),
+            Math.max(1, affectedNets.size()),
+            movedSinkPins.size(),
+            proofManifestId
+        );
+    }
+
+    private static String ffProductionApplyMethodContract(FfReplicationPlanCandidate candidate) {
+        if (candidate == null || candidate.actionParams == null || !candidate.actionParams.onlyUseEmptySites) {
+            return "fanout_optimization_cut_fanout_v1";
+        }
+        return "controlled_ff_clone_v1";
+    }
+
+    private static boolean ffControlledPreApplyAdmission(FfReplicationPlanCandidate candidate) {
+        if (candidate == null || candidate.score == null || candidate.score.components == null) {
+            return false;
+        }
+        String admission = String.valueOf(
+            candidate.score.components.getOrDefault("pre_apply_admission", "")
+        );
+        String status = String.valueOf(
+            candidate.score.components.getOrDefault("pre_apply_admission_status", "")
+        );
+        boolean admitted = admission.equals("controlled_lone_ff_clone_allowed")
+            || admission.equals("controlled_multi_ff_clone_allowed")
+            || admission.equals("site_local_d_try_then_prove");
+        return admitted && !status.equals("rejected");
+    }
+
+    private static List<SinkGroup> sinkGroupsForPartition(SinkPartitionPlan partition) {
+        if (partition == null) {
+            return List.of();
+        }
+        List<SinkGroup> groups = new ArrayList<>();
+        for (Map.Entry<String, List<String>> entry : partition.sinkPartitionMap().entrySet()) {
+            groups.add(new SinkGroup(entry.getKey(), entry.getValue()));
+        }
+        return List.copyOf(groups);
+    }
+
+    private static RecoveredSinkSet recoveredSinkSetForPartition(SinkPartitionPlan partition) {
+        if (partition == null) {
+            return RecoveredSinkSet.error("controlled FF sandbox plan lacks sink partition");
+        }
+        Map<String, String> physicalPins = new LinkedHashMap<>();
+        for (String logicalPin : partition.originalSinkPins) {
+            SinkSiteEvidence evidence = partition.sinkSiteEvidence.get(logicalPin);
+            if (evidence != null) {
+                physicalPins.put(logicalPin, evidence.physicalSitePin);
+            }
+        }
+        return RecoveredSinkSet.ok(
+            partition.originalSinkPins,
+            physicalPins,
+            partition.sinkSiteEvidence,
+            List.of(),
+            partition.atomicSinkGroups
+        );
+    }
+
+    private static List<String> listOfNonEmpty(String value) {
+        if (value == null || value.isEmpty()) {
+            return List.of();
+        }
+        return List.of(value);
+    }
+
+    private static List<String> uniqueStrings(Iterable<String> values) {
+        if (values == null) {
+            return List.of();
+        }
+        List<String> unique = new ArrayList<>();
+        Set<String> seen = new java.util.LinkedHashSet<>();
+        for (String value : values) {
+            if (value == null || value.isEmpty() || seen.contains(value)) {
+                continue;
+            }
+            seen.add(value);
+            unique.add(value);
+        }
+        return List.copyOf(unique);
     }
 
     private static void putCrossTacticRankerPolicy(
@@ -1292,7 +1474,10 @@ public final class FfDriverFanoutReplication {
                 ),
                 CandidatePlanFactory.EMPTY,
                 tieBreaker,
-                Map.of()
+                Map.of(
+                    "sandbox_family_key",
+                    "ff|" + sourceNetName + "|" + partition.partitionKey()
+                )
             );
         }
 

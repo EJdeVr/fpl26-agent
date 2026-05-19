@@ -1,5 +1,8 @@
 package com.fpl26.rw.sandbox;
 
+import com.fpl26.rw.edit.ReplicationModels.SinkGroup;
+import com.fpl26.rw.edit.ff.FfControlledCloneApplier;
+import com.fpl26.rw.edit.ff.FfControlledCloneApplier.ControlledFfCloneResult;
 import com.xilinx.rapidwright.design.Cell;
 import com.xilinx.rapidwright.design.Design;
 import com.xilinx.rapidwright.design.Net;
@@ -52,6 +55,10 @@ public final class SandboxEditApplier {
 
         for (NetFanoutCutOp op : plan.netFanoutCuts()) {
             applyNetFanoutCut(design, op, changedCells, changedNets);
+        }
+
+        for (ControlledFfCloneOp op : plan.controlledFfClones()) {
+            applyControlledFfClone(design, op, changedCells, changedNets, changedSinks);
         }
 
         for (CellCloneOp op : plan.cellClones()) {
@@ -133,6 +140,78 @@ public final class SandboxEditApplier {
         }
 
         return new ApplySummary(changedCells.size(), changedNets.size(), changedSinks.size());
+    }
+
+    private static void applyControlledFfClone(
+        Design design,
+        ControlledFfCloneOp op,
+        Set<String> changedCells,
+        Set<String> changedNets,
+        Set<String> changedSinks
+    ) {
+        if (op == null || op.sourceNetName().isEmpty() || op.sourceCellName().isEmpty()) {
+            return;
+        }
+        Net sourceNet = requiredNet(design, op.sourceNetName());
+        Cell sourceCell = requiredCell(design, op.sourceCellName());
+        ControlledFfCloneResult result = FfControlledCloneApplier.applyControlledFfCloneReplication(
+            design,
+            sourceNet,
+            sourceCell,
+            op.replicationType(),
+            op.sourceCellName(),
+            op.sourceNetName(),
+            op.driverPin(),
+            op.selectedReplicaCount(),
+            op.clusterPolicy(),
+            op.placementTargets(),
+            op.sinkGroups(),
+            op.recoveredOriginalSinks(),
+            true,
+            SandboxEditApplier::moveSinkGroupToNet
+        );
+        changedCells.addAll(result.replicaCells);
+        changedNets.addAll(result.changedNets);
+        for (SinkGroup group : op.sinkGroups()) {
+            if (group == null || "original".equals(group.groupId)) {
+                continue;
+            }
+            for (String sinkPin : group.sinkPins) {
+                if (sinkPin != null && !sinkPin.isEmpty()) {
+                    changedSinks.add(sinkPin);
+                }
+            }
+        }
+        if (result.evidenceError != null && !result.evidenceError.isEmpty()) {
+            throw new IllegalStateException(
+                "controlled FF sandbox apply evidence failed: " + result.evidenceError
+            );
+        }
+    }
+
+    private static void moveSinkGroupToNet(
+        Design design,
+        List<SinkGroup> sinkGroups,
+        String groupId,
+        String targetNetName
+    ) {
+        if (sinkGroups == null || sinkGroups.isEmpty()) {
+            return;
+        }
+        List<SinkMoveOp> moves = new ArrayList<>();
+        for (SinkGroup group : sinkGroups) {
+            if (group == null || !group.groupId.equals(groupId)) {
+                continue;
+            }
+            for (String logicalPin : group.sinkPins) {
+                LogicalPinParts pin = LogicalPinParts.from(logicalPin);
+                if (pin == null) {
+                    throw new IllegalArgumentException("cannot parse sink pin: " + logicalPin);
+                }
+                moves.add(new SinkMoveOp(pin.cellName, pin.pinName, "", targetNetName));
+            }
+        }
+        applySinkMoves(design, moves, new LinkedHashSet<>(), new LinkedHashSet<>(), new LinkedHashSet<>());
     }
 
     private static void applyNetFanoutCut(
@@ -309,6 +388,22 @@ public final class SandboxEditApplier {
             if (value != null && !value.isEmpty()) {
                 clone.addProperty(propertyName, value);
             }
+        }
+    }
+
+    private record LogicalPinParts(String cellName, String pinName) {
+        private static LogicalPinParts from(String logicalPin) {
+            if (logicalPin == null || logicalPin.isEmpty()) {
+                return null;
+            }
+            int slash = logicalPin.lastIndexOf('/');
+            if (slash <= 0 || slash >= logicalPin.length() - 1) {
+                return null;
+            }
+            return new LogicalPinParts(
+                logicalPin.substring(0, slash),
+                logicalPin.substring(slash + 1)
+            );
         }
     }
 

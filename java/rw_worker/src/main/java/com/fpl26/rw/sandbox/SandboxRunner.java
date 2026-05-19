@@ -46,50 +46,64 @@ public final class SandboxRunner {
             request.timingContext().criticalPathIndices(),
             decision.decisionKind(),
             decision.decisionReason(),
-            decision.decisionMessage()
+            decision.decisionMessage(),
+            decision.noopWorstRwDelayPs(),
+            decision.editWorstRwDelayPs(),
+            decision.sandboxDeltaPs()
         );
     }
 
     private static List<SandboxJob> jobsFor(SandboxRequest request) {
         /*
-         * Compare each edit with a no-op using the same generic timing intent.
-         * That keeps no-op fair without building one large union timing region
-         * across unrelated candidates. If either side of a pair cannot apply,
-         * route, or resolve Vivado skeleton timing, the optional sandbox is
-         * inconclusive instead of switching to another timing model.
+         * The sandbox timing model uses one fixed Vivado critical-path
+         * ensemble for every candidate. That makes the original design's
+         * no-op timing a shared baseline, not a per-candidate overlay. The
+         * no-op is still submitted as a normal job so it participates in the
+         * same bounded worker pool as the edit measurements.
          */
         List<SandboxJob> jobs = new ArrayList<>();
         int order = 0;
+        jobs.add(
+            new SandboxJob(
+                order++,
+                true,
+                SandboxEditPlan.noop("original_noop", sharedNoopTimingIntent(request)),
+                ""
+            )
+        );
         for (SandboxEditPlan plan : request.editPlans()) {
             if (plan == null) {
                 continue;
             }
-            String comparisonGroupId = plan.candidateId();
-            SandboxEditPlan noopPlan = SandboxEditPlan.noop(
-                "original_noop|" + comparisonGroupId,
-                plan.timingIntent()
-            );
-            jobs.add(
-                new SandboxJob(
-                    order++,
-                    true,
-                    noopPlan,
-                    comparisonGroupId
-                )
-            );
             jobs.add(
                 new SandboxJob(
                     order++,
                     false,
                     plan,
-                    comparisonGroupId
+                    plan.candidateId()
                 )
             );
         }
-        if (jobs.isEmpty()) {
-            jobs.add(new SandboxJob(0, true, SandboxEditPlan.noop("original_noop"), ""));
-        }
         return jobs;
+    }
+
+    private static SandboxTimingIntent sharedNoopTimingIntent(SandboxRequest request) {
+        if (request == null || request.timingContext() == null) {
+            return SandboxTimingIntent.empty();
+        }
+        return new SandboxTimingIntent(
+            request.timingContext().criticalPaths(),
+            List.of(),
+            List.of(),
+            List.of(),
+            List.of(),
+            List.of(),
+            List.of(),
+            List.of(),
+            List.of(),
+            List.of(),
+            List.of()
+        );
     }
 
     private static List<SandboxMeasurement> runSerial(

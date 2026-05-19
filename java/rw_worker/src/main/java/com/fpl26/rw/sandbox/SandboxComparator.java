@@ -1,28 +1,29 @@
 package com.fpl26.rw.sandbox;
 
-import java.util.LinkedHashMap;
+import java.util.ArrayList;
 import java.util.List;
-import java.util.Map;
 
 public final class SandboxComparator {
     private static final double TIMING_DELTA_EPSILON_PS = 2.0d;
     private static final String DECISION_KIND_EDIT_WINS = "vivado_skeleton_edit_winner";
     private static final String DECISION_KIND_NOOP_WINS = "vivado_skeleton_noop_winner";
     private static final String DECISION_KIND_INCONCLUSIVE = "vivado_skeleton_timing_inconclusive";
+    private static final String DECISION_KIND_MEASUREMENT_FAILED = "sandbox_edit_measurement_failed";
 
     private SandboxComparator() {
     }
 
     /*
      * Sandbox selection is intentionally narrow:
-     *   1. Pair every edited measurement with its own no-op measurement.
-     *   2. Compare only the Vivado critical-path skeleton delay delta.
+     *   1. Measure the original no-op once on the fixed Vivado path ensemble.
+     *   2. Compare every routed edit against that same RW-to-RW baseline.
      *   3. Use a tiny deadband so numerical noise becomes inconclusive.
      *
-     * Route repair/apply failures and unresolvable skeletons are not alternate
-     * rank signals. They make the optional sandbox inconclusive; the caller then
-     * uses the structural leader that was already computed by the base planner.
-     */
+         * A no-op win is valid only when every executable edit that entered the
+         * sandbox pool measured cleanly. Apply, repair, and timing failures are
+         * sandbox execution failures, not evidence that the original wiring is
+         * better than the failed edits.
+         */
     public static Decision chooseWinner(List<SandboxMeasurement> measurements) {
         if (measurements == null || measurements.isEmpty()) {
             return Decision.inconclusive(
@@ -30,31 +31,60 @@ public final class SandboxComparator {
                 "sandbox comparison requires at least one no-op/edit measurement pair"
             );
         }
-        Map<String, Pair> pairs = pairsByComparisonGroup(measurements);
-        Pair bestPair = null;
-        for (Pair pair : pairs.values()) {
-            if (!pair.complete()) {
-                continue;
-            }
-            if (bestPair == null || comparePairs(pair, bestPair) < 0) {
-                bestPair = pair;
-            }
-        }
-        if (bestPair == null) {
-            return Decision.inconclusive(
-                "clustered_sandbox_vivado_skeleton_timing_unavailable",
-                "no sandbox candidate had both no-op and edited Vivado skeleton timing measurements"
+        SandboxMeasurement noop = sharedNoop(measurements);
+        if (noop == null || !noop.completeAndRouted()) {
+            return Decision.failed(
+                noop == null ? "original_noop" : noop.candidateId(),
+                "clustered_sandbox_original_noop_timing_unavailable",
+                "shared no-op Vivado skeleton timing did not complete"
             );
         }
-        double deltaPs = deltaPs(bestPair);
+        List<SandboxMeasurement> editMeasurements = editMeasurements(measurements);
+        if (editMeasurements.isEmpty()) {
+            return Decision.inconclusive(
+                "clustered_sandbox_no_edit_measurements",
+                "sandbox comparison requires at least one executable edit measurement",
+                noop.sandboxVivadoSkeletonWorstDelayPs(),
+                null,
+                null
+            );
+        }
+        SandboxMeasurement failedEdit = firstFailedEdit(editMeasurements);
+        if (failedEdit != null) {
+            return Decision.failed(
+                failedEdit.candidateId(),
+                "clustered_sandbox_edit_measurement_failed",
+                failedEditFailureMessage(failedEdit),
+                noop.sandboxVivadoSkeletonWorstDelayPs(),
+                failedEdit.sandboxVivadoSkeletonWorstDelayPs(),
+                null
+            );
+        }
+        List<SandboxMeasurement> completeEdits = completeEdits(measurements);
+        if (completeEdits.isEmpty()) {
+            return Decision.inconclusive(
+                "clustered_sandbox_vivado_skeleton_timing_unavailable",
+                "no sandbox edit had complete routed Vivado skeleton timing"
+            );
+        }
+        SandboxMeasurement bestEdit = null;
+        for (SandboxMeasurement edit : completeEdits) {
+            if (bestEdit == null || compareEdits(edit, bestEdit) < 0) {
+                bestEdit = edit;
+            }
+        }
+        double deltaPs = deltaPs(noop, bestEdit);
         if (deltaPs < -TIMING_DELTA_EPSILON_PS) {
             return new Decision(
                 SandboxResult.STATUS_OK,
-                bestPair.edit().candidateId(),
+                bestEdit.candidateId(),
                 false,
                 DECISION_KIND_EDIT_WINS,
                 "",
-                "edited Vivado skeleton delay improved by " + deltaPs + " ps"
+                "edited Vivado path ensemble delay improved by " + deltaPs + " ps",
+                noop.sandboxVivadoSkeletonWorstDelayPs(),
+                bestEdit.sandboxVivadoSkeletonWorstDelayPs(),
+                deltaPs
             );
         }
         if (Math.abs(deltaPs) <= TIMING_DELTA_EPSILON_PS) {
@@ -62,59 +92,109 @@ public final class SandboxComparator {
                 "clustered_sandbox_vivado_skeleton_timing_tie",
                 "best edited candidate and paired no-op were within "
                     + TIMING_DELTA_EPSILON_PS
-                    + " ps"
+                    + " ps",
+                noop.sandboxVivadoSkeletonWorstDelayPs(),
+                bestEdit.sandboxVivadoSkeletonWorstDelayPs(),
+                deltaPs
             );
         }
         return new Decision(
             SandboxResult.STATUS_OK,
-            bestPair.noop().candidateId(),
+            noop.candidateId(),
             true,
             DECISION_KIND_NOOP_WINS,
             "clustered_sandbox_original_noop_wins",
-            "no-op Vivado skeleton delay was better than the best edited candidate"
+            "no-op Vivado path ensemble delay was better than the best edited candidate",
+            noop.sandboxVivadoSkeletonWorstDelayPs(),
+            bestEdit.sandboxVivadoSkeletonWorstDelayPs(),
+            deltaPs
         );
     }
 
-    private static Map<String, Pair> pairsByComparisonGroup(List<SandboxMeasurement> measurements) {
-        Map<String, Pair> pairs = new LinkedHashMap<>();
+    private static SandboxMeasurement sharedNoop(List<SandboxMeasurement> measurements) {
+        SandboxMeasurement firstNoop = null;
         for (SandboxMeasurement measurement : measurements) {
-            if (measurement == null) {
+            if (measurement == null || !measurement.originalNoop()) {
                 continue;
             }
-            String groupId = measurement.comparisonGroupId().isEmpty()
-                ? measurement.candidateId()
-                : measurement.comparisonGroupId();
-            Pair previous = pairs.get(groupId);
-            if (previous == null) {
-                previous = new Pair(null, null);
+            if (firstNoop == null) {
+                firstNoop = measurement;
             }
-            pairs.put(
-                groupId,
-                measurement.originalNoop()
-                    ? new Pair(measurement, previous.edit())
-                    : new Pair(previous.noop(), measurement)
-            );
+            if (measurement.completeAndRouted()) {
+                return measurement;
+            }
         }
-        return pairs;
+        return firstNoop;
     }
 
-    private static int comparePairs(Pair left, Pair right) {
-        int deltaCompare = Double.compare(deltaPs(left), deltaPs(right));
+    private static List<SandboxMeasurement> editMeasurements(List<SandboxMeasurement> measurements) {
+        List<SandboxMeasurement> edits = new ArrayList<>();
+        for (SandboxMeasurement measurement : measurements) {
+            if (measurement != null && !measurement.originalNoop()) {
+                edits.add(measurement);
+            }
+        }
+        return edits;
+    }
+
+    private static SandboxMeasurement firstFailedEdit(List<SandboxMeasurement> measurements) {
+        for (SandboxMeasurement measurement : measurements) {
+            if (measurement != null && !measurement.completeAndRouted()) {
+                return measurement;
+            }
+        }
+        return null;
+    }
+
+    private static List<SandboxMeasurement> completeEdits(List<SandboxMeasurement> measurements) {
+        List<SandboxMeasurement> edits = new ArrayList<>();
+        for (SandboxMeasurement measurement : measurements) {
+            if (
+                measurement != null
+                    && !measurement.originalNoop()
+                    && measurement.completeAndRouted()
+            ) {
+                edits.add(measurement);
+            }
+        }
+        return edits;
+    }
+
+    private static int compareEdits(SandboxMeasurement left, SandboxMeasurement right) {
+        int deltaCompare = Double.compare(
+            left.sandboxVivadoSkeletonWorstDelayPs(),
+            right.sandboxVivadoSkeletonWorstDelayPs()
+        );
         if (deltaCompare != 0) {
             return deltaCompare;
         }
-        return left.edit().candidateId().compareTo(right.edit().candidateId());
+        return Integer.compare(left.candidateOrder(), right.candidateOrder());
     }
 
-    private static double deltaPs(Pair pair) {
-        return pair.edit().sandboxVivadoSkeletonWorstDelayPs()
-            - pair.noop().sandboxVivadoSkeletonWorstDelayPs();
+    private static double deltaPs(SandboxMeasurement noop, SandboxMeasurement edit) {
+        return edit.sandboxVivadoSkeletonWorstDelayPs()
+            - noop.sandboxVivadoSkeletonWorstDelayPs();
     }
 
-    private record Pair(SandboxMeasurement noop, SandboxMeasurement edit) {
-        private boolean complete() {
-            return noop != null && edit != null && noop.completeAndRouted() && edit.completeAndRouted();
+    private static String failedEditFailureMessage(SandboxMeasurement edit) {
+        if (edit == null) {
+            return "sandbox edit measurement failed";
         }
+        String classification = edit.failureClassification().isEmpty()
+            ? "unknown"
+            : edit.failureClassification();
+        String exception = edit.exceptionClass().isEmpty()
+            ? ""
+            : " exception=" + edit.exceptionClass() + ": " + edit.exceptionMessage();
+        return "sandbox edit measurement failed for "
+            + edit.candidateId()
+            + " classification="
+            + classification
+            + " route_status="
+            + edit.routeRepairStatus()
+            + " unrouted_pins="
+            + edit.unroutedPinCount()
+            + exception;
     }
 
     public record Decision(
@@ -123,7 +203,10 @@ public final class SandboxComparator {
         boolean originalNoopWon,
         String decisionKind,
         String decisionReason,
-        String decisionMessage
+        String decisionMessage,
+        Double noopWorstRwDelayPs,
+        Double editWorstRwDelayPs,
+        Double sandboxDeltaPs
     ) {
         public Decision {
             status = status == null ? "" : status;
@@ -134,13 +217,55 @@ public final class SandboxComparator {
         }
 
         private static Decision inconclusive(String reason, String message) {
+            return inconclusive(reason, message, null, null, null);
+        }
+
+        private static Decision inconclusive(
+            String reason,
+            String message,
+            Double noopWorstRwDelayPs,
+            Double editWorstRwDelayPs,
+            Double sandboxDeltaPs
+        ) {
             return new Decision(
                 SandboxResult.STATUS_INCONCLUSIVE,
                 "",
                 false,
                 DECISION_KIND_INCONCLUSIVE,
                 reason,
-                message
+                message,
+                noopWorstRwDelayPs,
+                editWorstRwDelayPs,
+                sandboxDeltaPs
+            );
+        }
+
+        private static Decision failed(
+            String selectedCandidateId,
+            String reason,
+            String message
+        ) {
+            return failed(selectedCandidateId, reason, message, null, null, null);
+        }
+
+        private static Decision failed(
+            String selectedCandidateId,
+            String reason,
+            String message,
+            Double noopWorstRwDelayPs,
+            Double editWorstRwDelayPs,
+            Double sandboxDeltaPs
+        ) {
+            return new Decision(
+                SandboxResult.STATUS_FAILED,
+                selectedCandidateId,
+                false,
+                DECISION_KIND_MEASUREMENT_FAILED,
+                reason,
+                message,
+                noopWorstRwDelayPs,
+                editWorstRwDelayPs,
+                sandboxDeltaPs
             );
         }
     }

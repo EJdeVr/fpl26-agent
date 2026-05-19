@@ -1019,7 +1019,7 @@ public final class ClusteredReplicationService {
             + "\"timing_estimate_geometry_slack_ratio\":0.10,"
             + "\"clustered_sandbox_enabled\":false,"
             + "\"clustered_sandbox_worker_count\":1,"
-            + "\"clustered_sandbox_global_candidate_cap\":8,"
+            + "\"clustered_sandbox_global_candidate_cap\":11,"
             + "\"clustered_sandbox_close_relief_ratio\":0.90,"
             + "\"clustered_sandbox_safer_destination_relief_ratio\":0.75,"
             + "\"lut_min_moved_sink_fraction\":0.05,"
@@ -3105,8 +3105,25 @@ public final class ClusteredReplicationService {
                 partition,
                 criticalPathTouchIndex,
                 routeStatus
-            );
+        );
         evidence.put("evidence_schema", "equivalent_driver_pre_sandbox_evidence_v1");
+        evidence.put(
+            "equivalent_driver_partitioner_policy",
+            "source_global_sink_partitions_ranked_across_destinations_v1"
+        );
+        evidence.put(
+            "sandbox_family_key",
+            "ed|"
+                + (sourceNet == null ? "" : sourceNet.getName())
+                + "|"
+                + (selectedNet == null ? "" : selectedNet.getName())
+        );
+        evidence.put(
+            "equivalent_driver_destination_family_key",
+            (sourceNet == null ? "" : sourceNet.getName())
+                + "|"
+                + (selectedNet == null ? "" : selectedNet.getName())
+        );
         evidence.put("not_signoff_truth", true);
         evidence.put(
             "equivalent_driver_sandbox_policy",
@@ -3495,6 +3512,10 @@ public final class ClusteredReplicationService {
             return;
         }
         String[][] fieldMappings = {
+            {"sandbox_family_key", "sandbox_family_key"},
+            {"equivalent_driver_destination_family_key", "equivalent_driver_destination_family_key"},
+            {"alternative_net", "alternative_net"},
+            {"selected_net", "selected_net"},
             {"source_net", "equivalent_driver_source_net"},
             {"alternative_net", "equivalent_driver_alternative_net"},
             {"selected_net", "equivalent_driver_selected_net"},
@@ -3661,7 +3682,16 @@ public final class ClusteredReplicationService {
         components.put("equivalent_driver_max_moved_group_sink_count", partition.maxReplicaGroupSize());
         putCriticalPathFallbackEvidence(components, evidence, actionParams);
         putEquivalentDriverNoGainDiagnosis(components);
-        String tieBreaker = sourceCellName + "|" + sourceNetName + "|" + partition.partitionKey();
+        String alternativeNetName = String.valueOf(
+            selectedObjectExtras.getOrDefault("alternative_net", "")
+        );
+        String tieBreaker = sourceCellName
+            + "|"
+            + sourceNetName
+            + "|"
+            + alternativeNetName
+            + "|"
+            + partition.partitionKey();
         return new ReplicationCandidateEnvelope(
             EQUIVALENT_DRIVER_REWIRE,
             sourceCellName,
@@ -3716,6 +3746,27 @@ public final class ClusteredReplicationService {
                     metadata
                 );
             },
+            (finalRank, rankedCandidateCount, timingContext) ->
+                ClusteredSandboxEditPlanFactory.fromClusteredPlanFields(
+                    "equivalent_driver|"
+                        + sourceNetName
+                        + "|"
+                        + String.valueOf(selectedObjectExtras.getOrDefault("alternative_net", ""))
+                        + "|"
+                        + partition.partitionKey(),
+                    timingContext,
+                    EQUIVALENT_DRIVER_REWIRE,
+                    "equivalent_driver",
+                    sourceCellName,
+                    sourceNetName,
+                    driverPin,
+                    0,
+                    partition,
+                    List.of(),
+                    selectedObjectExtras,
+                    actionParams.toMap(),
+                    tieBreaker
+                ),
             0,
             null,
             null,
@@ -7852,11 +7903,15 @@ public final class ClusteredReplicationService {
                 copySandboxEvidenceField(evidence, envelope, "sandbox_execution_mode");
                 copySandboxEvidenceField(evidence, envelope, "sandbox_parallel_candidate_count");
                 copySandboxEvidenceField(evidence, envelope, "sandbox_candidate_count");
+                copySandboxEvidenceField(evidence, envelope, "sandbox_path_ensemble_size");
                 copySandboxEvidenceField(evidence, envelope, "sandbox_original_noop_result");
                 copySandboxEvidenceField(evidence, envelope, "sandbox_results");
                 copySandboxEvidenceField(evidence, envelope, "sandbox_selected_candidate_id");
                 copySandboxEvidenceField(evidence, envelope, "sandbox_noop_won");
                 copySandboxEvidenceField(evidence, envelope, "sandbox_vivado_skeleton_worst_delay_ps");
+                copySandboxEvidenceField(evidence, envelope, "noop_worst_rw_delay_ps");
+                copySandboxEvidenceField(evidence, envelope, "edit_worst_rw_delay_ps");
+                copySandboxEvidenceField(evidence, envelope, "sandbox_delta_ps");
                 copySandboxEvidenceField(evidence, envelope, "sandbox_status");
                 copySandboxEvidenceField(evidence, envelope, "sandbox_decision_kind");
                 copySandboxEvidenceField(evidence, envelope, "sandbox_decision_reason");
@@ -7865,7 +7920,13 @@ public final class ClusteredReplicationService {
                 copySandboxEvidenceField(evidence, envelope, "sandbox_failure_classification");
                 copySandboxEvidenceField(evidence, envelope, "sandbox_failure_kind");
                 copySandboxEvidenceField(evidence, envelope, "structural_leader_candidate_id");
+                copySandboxEvidenceField(evidence, envelope, "final_consideration_candidate_count");
+                copySandboxEvidenceField(evidence, envelope, "final_consideration_global_cap");
+                copySandboxEvidenceField(evidence, envelope, "final_consideration_pruned_count");
+                copySandboxEvidenceField(evidence, envelope, "final_consideration_reasons");
                 copySandboxEvidenceField(evidence, envelope, "final_consideration_set");
+                copySandboxEvidenceField(evidence, envelope, "sandbox_deduped_candidates");
+                copySandboxEvidenceField(evidence, envelope, "sandbox_omitted_tactic_leaders");
             }
             sandboxRejectionEvidence = evidence;
         }

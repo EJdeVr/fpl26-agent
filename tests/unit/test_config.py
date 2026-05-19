@@ -31,7 +31,7 @@ class ConfigTests(unittest.TestCase):
         self.assertTrue(config.paths.output_root.is_absolute())
         self.assertTrue(config.paths.scratch_root.is_absolute())
         self.assertTrue(config.paths.log_root.is_absolute())
-        self.assertEqual(config.feature_extraction.critical_path_count, 20)
+        self.assertEqual(config.feature_extraction.critical_path_count, 64)
         self.assertEqual(config.feature_extraction.detour_top_n, 10)
         self.assertEqual(config.feature_extraction.high_fanout_min, 100)
         self.assertEqual(config.feature_extraction.route_fragility_detour_ratio_min, 1.0)

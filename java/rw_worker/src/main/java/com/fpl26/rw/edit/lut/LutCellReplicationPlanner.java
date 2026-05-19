@@ -9,6 +9,7 @@ import com.fpl26.rw.edit.ReplicationModels.PlacementTarget;
 import com.fpl26.rw.edit.ReplicationModels.RecoveredSinkSet;
 import com.fpl26.rw.edit.ReplicationModels.ReplicationActionParams;
 import com.fpl26.rw.edit.ReplicationTactic;
+import com.fpl26.rw.edit.ClusteredSandboxEditPlanFactory;
 import com.fpl26.rw.edit.SinkPartitioning.SinkPartitionPlan;
 import com.fpl26.rw.edit.StructuralImpact;
 import com.fpl26.rw.edit.StructuralImpactClass;
@@ -72,6 +73,18 @@ public final class LutCellReplicationPlanner {
         return envelopes;
     }
 
+    public static String selectPlanJson(
+        List<LutReplicationPlanCandidate> candidates,
+        Map<String, Object> searchSummary,
+        PlanJsonBuilder builder
+    ) {
+        return ReplicationCandidateEnvelope.selectPlanJson(
+            candidateEnvelopes(candidates, searchSummary, builder),
+            List.of(),
+            null
+        );
+    }
+
     private static ReplicationCandidateEnvelope lutEnvelope(
         LutReplicationPlanCandidate candidate,
         PlanJsonBuilder builder,
@@ -89,6 +102,10 @@ public final class LutCellReplicationPlanner {
             + candidate.partition.partitionKey()
             + "|"
             + ReplicationCandidateEnvelope.placementTieBreaker(candidate.placementTargets);
+        components.put(
+            "sandbox_family_key",
+            "lut|" + candidate.sourceNetName + "|" + candidate.partition.partitionKey()
+        );
         return new ReplicationCandidateEnvelope(
             "lut_cell_replication_v1",
             candidate.sourceCellName,
@@ -128,6 +145,22 @@ public final class LutCellReplicationPlanner {
                     searchSummary
                 );
             },
+            (finalRank, rankedCandidateCount, timingContext) ->
+                ClusteredSandboxEditPlanFactory.fromClusteredPlanFields(
+                    "lut|" + tieBreaker,
+                    timingContext,
+                    "lut_cell_replication_v1",
+                    "lut_cell",
+                    candidate.sourceCellName,
+                    candidate.sourceNetName,
+                    candidate.driverPin,
+                    candidate.placementTargets.size(),
+                    candidate.partition,
+                    placementTargetMaps(candidate.placementTargets),
+                    candidate.selectedObjectExtras,
+                    candidate.actionParams.toMap(),
+                    tieBreaker
+                ),
             0,
             null,
             null,
@@ -373,7 +406,10 @@ public final class LutCellReplicationPlanner {
                 ),
                 CandidatePlanFactory.EMPTY,
                 tieBreaker,
-                Map.of()
+                Map.of(
+                    "sandbox_family_key",
+                    "lut|" + sourceNetName + "|" + partition.partitionKey()
+                )
             );
         }
 

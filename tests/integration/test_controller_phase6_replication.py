@@ -755,7 +755,7 @@ def _replication_params(*, medium: bool = False) -> dict[str, Any]:
         "timing_estimate_geometry_slack_ratio": 0.10,
         "clustered_sandbox_enabled": False,
         "clustered_sandbox_worker_count": 1,
-        "clustered_sandbox_global_candidate_cap": 8,
+        "clustered_sandbox_global_candidate_cap": 5,
         "clustered_sandbox_close_relief_ratio": 0.90,
         "clustered_sandbox_safer_destination_relief_ratio": 0.75,
         "lut_min_moved_sink_fraction": 0.05,
@@ -781,7 +781,7 @@ def _replication_params(*, medium: bool = False) -> dict[str, Any]:
         params.update(
             {
                 "max_candidate_objects": 32,
-                "max_paths_scanned": 32,
+                "max_paths_scanned": 64,
                 "max_candidate_sinks": 96,
                 "max_sink_groups": 5,
                 "max_replicas": 4,

@@ -687,10 +687,13 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("SOURCE_RELIEF_ONLY", impact_class_source)
         self.assertIn("FunctionalProof", candidate_source)
         self.assertIn("safeForRanking", proof_source)
-        self.assertIn("balanced_tactic_quota_then_global_structural_fill_v1", consideration_source)
-        self.assertIn("balancedTacticQuotaThenGlobalFill", consideration_source)
+        self.assertIn("leader_then_family_diverse_structural_fill_v1", consideration_source)
+        self.assertIn("fillByFamilyDiversity", consideration_source)
+        self.assertIn("sandboxFamilyKey", consideration_source)
         self.assertIn("final_consideration_selection_policy", consideration_source)
         self.assertNotIn("per_tactic_consideration_cap", consideration_source)
+        self.assertNotIn("destinationAwareCandidatePartitions", cluster_source)
+        self.assertNotIn("equivalentDriverPartitionsPerDestination", cluster_source)
 
         forbidden_ranker_needles = (
             "Timing" + "EstimateService",
@@ -1075,7 +1078,8 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertNotIn("reloadFrom", sandbox_source)
         self.assertNotIn("cloneToScratch", sandbox_source)
         self.assertNotIn("scratch_", sandbox_source)
-        for forbidden_import in ("com.fpl26.rw.edit.ff", "com.fpl26.rw.edit.lut", "com.fpl26.rw.edit.shortcone", "com.fpl26.rw.edit.equivalent"):
+        self.assertIn("FfControlledCloneApplier.applyControlledFfCloneReplication", sandbox_source)
+        for forbidden_import in ("com.fpl26.rw.edit.lut", "com.fpl26.rw.edit.shortcone", "com.fpl26.rw.edit.equivalent"):
             self.assertNotIn(forbidden_import, sandbox_source)
         self.assertNotIn("routeDesignFullTimingDriven", route_repair_source)
         self.assertNotIn("com.xilinx.rapidwright.rwroute.RWRoute", route_repair_source)
@@ -3692,7 +3696,7 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn('"full_topology_score"', pre_apply_source)
         self.assertIn('"large_fanout_moved_sink_count"', pre_apply_source)
 
-    def test_large_fanout_benefit_concerns_are_soft_without_path_gap(self) -> None:
+    def test_large_fanout_noncritical_ff_split_is_hard_rejected_before_sandbox(self) -> None:
         edit_source = java_worker_sources()
 
         planner_start = edit_source.index("String physicalBenefitRejection")
@@ -3710,23 +3714,26 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         )
 
         self.assertIn("controlledFfPhysicalBenefitRejectionReason(score)", planner_source)
+        self.assertIn("diagnostics.rejectControlledFfCandidate", planner_source)
+        self.assertIn("continue", planner_source)
         self.assertIn("large_fanout_boundary_cost_dominates_q_savings", rejection_source)
         self.assertIn("critical_sink_not_moved_for_large_fanout", rejection_source)
         self.assertIn("critical_sink_replica_not_closer", rejection_source)
         self.assertIn("clone_count_overhead_too_high", rejection_source)
-        self.assertIn("large_fanout_load_relief_without_critical_sink_move", rejection_source)
-        self.assertIn("path_impact_proof_kind", rejection_source)
-        self.assertIn("KIND_MISSING", rejection_source)
         self.assertIn("ff_driver_planner_decision", rejection_source)
         self.assertIn("hard_rejection_reason", rejection_source)
         self.assertIn("large_fanout_borderline_geometry", rejection_source)
         self.assertIn("large_fanout_clone_count_overhead", rejection_source)
+        self.assertIn("markHardPhysicalReject", rejection_source)
+        self.assertIn('return "critical_sink_not_moved_for_large_fanout"', rejection_source)
+        self.assertNotIn("large_fanout_load_relief_without_critical_sink_move", rejection_source)
+        self.assertNotIn("path_impact_proof_kind", rejection_source)
+        self.assertNotIn("KIND_MISSING", rejection_source)
         self.assertIn("markPhysicalBenefitSoftFlag", rejection_source)
         self.assertIn("legacy_ff_soft_rejection_reasons", edit_source)
         self.assertIn('"ff_no_path_impact_proof"', rejection_source)
         self.assertIn('return "ff_no_path_impact_proof"', rejection_source)
         for softened_reason in (
-            "critical_sink_not_moved_for_large_fanout",
             "critical_sink_replica_not_closer",
             "clone_count_overhead_too_high",
             "large_fanout_boundary_cost_dominates_q_savings",
@@ -3847,7 +3854,7 @@ class WorkerFeatureSourceTests(unittest.TestCase):
 
     def test_generic_sandbox_package_is_tactic_agnostic_and_wired_as_final_chooser(self) -> None:
         sandbox_root = JAVA_RW_ROOT / "sandbox"
-        expected_files = {"SandboxEditPlan.java", "SandboxRequest.java", "SandboxResult.java", "SandboxMeasurement.java", "SandboxComparator.java", "SandboxRunner.java", "SandboxWorker.java", "SandboxEditApplier.java", "SandboxTimingMeasurement.java", "SandboxTimingIntent.java", "SandboxPlanProvider.java", "PathPinRemap.java", "NetRemap.java", "CellCloneOp.java", "CellPlaceOp.java", "PinDisconnectOp.java", "PinConnectOp.java", "SinkMoveOp.java", "NetCreateOp.java", "NetUnrouteOp.java", "NetFanoutCutOp.java", "RouteRepairScopeSpec.java"}
+        expected_files = {"SandboxEditPlan.java", "SandboxRequest.java", "SandboxResult.java", "SandboxMeasurement.java", "SandboxComparator.java", "SandboxRunner.java", "SandboxWorker.java", "SandboxEditApplier.java", "SandboxTimingMeasurement.java", "SandboxTimingIntent.java", "SandboxPlanProvider.java", "PathPinRemap.java", "NetRemap.java", "CellCloneOp.java", "CellPlaceOp.java", "ControlledFfCloneOp.java", "PinDisconnectOp.java", "PinConnectOp.java", "SinkMoveOp.java", "NetCreateOp.java", "NetUnrouteOp.java", "NetFanoutCutOp.java", "RouteRepairScopeSpec.java"}
         actual_files = {path.name for path in sandbox_root.glob("*.java")}
         self.assertTrue(expected_files.issubset(actual_files))
         sandbox_source = "\n".join(path.read_text(encoding="utf-8") for path in sorted(sandbox_root.glob("*.java")))
@@ -3864,10 +3871,12 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("critical_paths", context_source)
         self.assertIn("net_source_pins", context_source)
         self.assertIn("net_sink_pins", context_source)
-        for record_name in ("CellCloneOp", "CellPlaceOp", "PinDisconnectOp", "PinConnectOp", "SinkMoveOp", "NetCreateOp", "NetUnrouteOp", "NetFanoutCutOp", "RouteRepairScopeSpec", "PathPinRemap", "NetRemap", "SandboxTimingIntent", "SandboxEditPlan", "SandboxRequest", "SandboxMeasurement", "SandboxResult"):
+        for record_name in ("CellCloneOp", "CellPlaceOp", "ControlledFfCloneOp", "PinDisconnectOp", "PinConnectOp", "SinkMoveOp", "NetCreateOp", "NetUnrouteOp", "NetFanoutCutOp", "RouteRepairScopeSpec", "PathPinRemap", "NetRemap", "SandboxTimingIntent", "SandboxEditPlan", "SandboxRequest", "SandboxMeasurement", "SandboxResult"):
             self.assertIn(f"record {record_name}", sandbox_source)
         self.assertIn("interface SandboxPlanProvider", sandbox_source)
-        for forbidden_import in ("com.fpl26.rw.edit.ff", "com.fpl26.rw.edit.lut", "com.fpl26.rw.edit.shortcone", "com.fpl26.rw.edit.equivalent"):
+        self.assertIn("FfControlledCloneApplier.applyControlledFfCloneReplication", sandbox_source)
+        self.assertIn("controlledFfClones", sandbox_source)
+        for forbidden_import in ("com.fpl26.rw.edit.lut", "com.fpl26.rw.edit.shortcone", "com.fpl26.rw.edit.equivalent"):
             self.assertNotIn(forbidden_import, sandbox_source)
         self.assertNotIn("Timing" + "EstimateService", sandbox_source)
         self.assertNotIn("getWorstSlack", sandbox_source)
@@ -3881,6 +3890,8 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("runParallel", runner_source)
         self.assertIn("candidateOrder", runner_source)
         self.assertIn("SandboxComparator.chooseWinner", runner_source)
+        self.assertIn("DESIGN_READ_LOCK", worker_source)
+        self.assertIn("synchronized (DESIGN_READ_LOCK)", worker_source)
         self.assertIn("Design.readCheckpoint(originalDcp)", worker_source)
         self.assertIn("RouteRepair.repairUnroutedPinsOnSelectedNetsWithRwRoute", worker_source)
         self.assertIn("SandboxTimingIntent", sandbox_source)
@@ -3898,18 +3909,29 @@ class WorkerFeatureSourceTests(unittest.TestCase):
             "netRemaps",
         ):
             self.assertIn(intent_field, sandbox_source)
-        self.assertIn("vivado_path_skeleton_delta", timing_source)
+        self.assertIn("vivado_path_ensemble_rw_exact_delta", timing_source)
         self.assertIn("getTimingEdgeOfPath", timing_source)
         self.assertIn("new TimingManager(", timing_source)
         self.assertIn("RWRouteConfig", timing_source)
         self.assertNotIn("getMaxDelayPath", timing_source)
         self.assertIn("delayPs(edges)", timing_source)
+        self.assertIn("MAX_SELECTED_PATHS = 96", timing_source)
+        self.assertIn("selected.add(path)", timing_source)
+        self.assertNotIn("pathTouchesAnchors", timing_source)
+        self.assertIn("resolution hints", sandbox_source)
+        self.assertIn("must not be used as path-selection filters", sandbox_source)
         self.assertNotIn("boundedWorstBranchDelayPs", timing_source)
         self.assertNotIn("model.calcDelay(source, sink, net)", timing_source)
+        self.assertNotIn("vivado_baseline_delay", timing_source)
+        self.assertNotIn("datapathDelayNs() +", timing_source)
         self.assertNotIn("bounded_affected_net_timing_model_worst_branch", timing_source)
         self.assertNotIn("bounded_critical_corridor_timing_graph_max_path", timing_source)
         self.assertIn("skeleton_timing_unavailable", timing_source)
         self.assertIn('"sandbox_vivado_skeleton_worst_delay_ps"', sandbox_source)
+        self.assertIn('"sandbox_worst_rw_path_delay_ps"', sandbox_source)
+        self.assertIn('"noop_worst_rw_delay_ps"', sandbox_source)
+        self.assertIn('"edit_worst_rw_delay_ps"', sandbox_source)
+        self.assertIn('"sandbox_delta_ps"', sandbox_source)
         self.assertIn('"sandbox_timing_mode"', sandbox_source)
         self.assertIn('"sandbox_timing_status"', sandbox_source)
         self.assertIn('"selected_path_indices"', sandbox_source)
@@ -3929,15 +3951,29 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertNotIn("sandbox_rw_" + "timing_high_fanout_guard", timing_source)
         self.assertIn("worker.measureOriginal(", runner_source)
         self.assertIn("worker.runEdit(", runner_source)
+        self.assertIn('SandboxEditPlan.noop("original_noop", sharedNoopTimingIntent(request))', runner_source)
+        self.assertNotIn('"original_noop|"', runner_source)
         self.assertIn("completeAndRouted", comparator_source)
         self.assertIn("comparisonGroupId", sandbox_source)
+        self.assertIn("sharedNoop", comparator_source)
+        self.assertIn("completeEdits", comparator_source)
+        self.assertNotIn("pairsByComparisonGroup", comparator_source)
+        self.assertIn("Integer.compare(left.candidateOrder(), right.candidateOrder())", comparator_source)
+        self.assertNotIn("candidateId().compareTo", comparator_source)
         self.assertIn("deltaPs", comparator_source)
         self.assertIn("clustered_sandbox_vivado_skeleton_timing_tie", comparator_source)
         self.assertIn("STATUS_INCONCLUSIVE", sandbox_source)
 
         selector_source = java_source("edit", "ReplicationCandidateEnvelope.java")
+        consideration_source = java_source("edit", "FinalConsiderationSetBuilder.java")
+        clustered_candidate_source = java_source("edit", "ClusteredCandidate.java")
+        edit_plan_source = java_source("sandbox", "SandboxEditPlan.java")
         service_source = java_source("edit", "ClusteredReplicationService.java")
         lowering_source = java_source("edit", "SandboxPlanLowering.java")
+        clustered_sandbox_factory_source = java_source("edit", "ClusteredSandboxEditPlanFactory.java")
+        lut_planner_source = java_source("edit", "lut", "LutCellReplicationPlanner.java")
+        short_cone_planner_source = java_source("edit", "shortcone", "ShortConeReplicationPlanner.java")
+        ff_driver_source = java_source("edit", "ff", "FfDriverFanoutReplication.java")
         server_source = java_source("RwWorkerServer.java")
         feature_service_source = java_source("FeatureService.java")
         replay_source = (REPO_ROOT / "tools" / "phase6" / "tmp" / "replay_generic_sandbox.py").read_text(encoding="utf-8")
@@ -3954,7 +3990,41 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("SandboxRunner", selector_source)
         self.assertIn("new SandboxRequest(", selector_source)
         self.assertIn("context.originalDcp()", selector_source)
-        self.assertIn("SandboxPlanLowering.fromPlanJson", selector_source)
+        self.assertIn("candidate.buildSandboxEditPlan", selector_source)
+        self.assertIn("buildSandboxPoolLazily", selector_source)
+        self.assertIn("SandboxCandidateEntry", selector_source)
+        sandbox_selector_source = function_body(
+            selector_source,
+            "private static String selectPlanJsonWithSandbox",
+        )
+        self.assertIn("buildSandboxPoolLazily", sandbox_selector_source)
+        self.assertIn("sandboxEntriesByCandidateId", sandbox_selector_source)
+        self.assertNotIn("List<SandboxCandidateEntry> sandboxEntries = new ArrayList<>();", sandbox_selector_source)
+        self.assertNotIn("buildSandboxPool(\n                sandboxEntries", sandbox_selector_source)
+        self.assertNotIn("editPlanOperationKeys", selector_source)
+        self.assertNotIn("sandboxFinalChooserEligible", selector_source)
+        self.assertNotIn("PlannerAdmissionTier.VIVADO_ELIGIBLE.name().equals", selector_source)
+        self.assertIn(
+            "return !ReplicationModels.PlannerAdmissionTier.HARD_REJECT.name().equals(admissionTier);",
+            selector_source,
+        )
+        self.assertIn("sandbox_deduped_candidates", consideration_source)
+        self.assertIn("sandbox_omitted_tactic_leaders", consideration_source)
+        self.assertIn('"planner_admission_tier"', consideration_source)
+        self.assertIn("duplicate_sandbox_operation", consideration_source)
+        self.assertIn("sandbox_global_cap_reached", consideration_source)
+        self.assertIn("SandboxEntryResolver", consideration_source)
+        self.assertIn("LazySandboxEntries", consideration_source)
+        self.assertIn("resolveUnique", consideration_source)
+        self.assertIn("selected.size() >= globalConsiderationCap", consideration_source)
+        self.assertIn("dedupedCandidateRows.add", consideration_source)
+        self.assertIn("fillLazyByFamilyDiversity", consideration_source)
+        self.assertIn("fillLazyRawStructural", consideration_source)
+        self.assertIn("plan.withCandidateId(candidateId)", clustered_candidate_source)
+        self.assertIn("public String sandboxFamilyKey()", clustered_candidate_source)
+        self.assertIn("public String sandboxOperationKeyHint()", clustered_candidate_source)
+        self.assertIn("public SandboxEditPlan withCandidateId", edit_plan_source)
+        self.assertNotIn("SandboxPlanLowering.fromPlanJson", selector_source)
         self.assertIn("clustered_sandbox_infrastructure_failure", selector_source)
         self.assertIn("clustered_sandbox_original_noop_wins", selector_source)
         self.assertIn("clustered_sandbox_vivado_skeleton_timing_unavailable", selector_source)
@@ -3964,19 +4034,39 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("CLUSTERED_SANDBOX_SKELETON_TIMING_UNAVAILABLE", service_source)
         self.assertIn("sandbox_rejection_evidence", service_source)
         self.assertIn("recordSandboxRejectionEvidence", service_source)
+        self.assertIn('copySandboxEvidenceField(evidence, envelope, "final_consideration_candidate_count")', service_source)
+        self.assertIn('copySandboxEvidenceField(evidence, envelope, "sandbox_deduped_candidates")', service_source)
         self.assertIn("sandbox_execution_mode", selector_source)
         self.assertIn("sandbox_executed", selector_source)
         self.assertIn("missing_or_invalid_timing_context", selector_source)
+        self.assertIn("SandboxResult.STATUS_INCONCLUSIVE.equals(result.status())", selector_source)
         self.assertIn("WorkerTimingContext", selector_source)
         self.assertIn("sandbox_parallel_candidate_count", selector_source)
         self.assertIn("sandbox_decision_kind", selector_source)
         self.assertIn("sandbox_failure_classification", selector_source)
+        self.assertNotIn("fromClusteredPlanFields", lowering_source)
         self.assertIn("static SandboxEditPlan fromPlanJson", lowering_source)
+        self.assertIn("ClusteredSandboxEditPlanFactory.fromPlanMap", lowering_source)
+        self.assertIn("fromClusteredPlanFields", clustered_sandbox_factory_source)
         self.assertIn("WorkerTimingContext", lowering_source)
-        self.assertIn("new SandboxTimingIntent", lowering_source)
-        self.assertIn("new PathPinRemap", lowering_source)
-        self.assertIn("new NetRemap", lowering_source)
+        self.assertIn("new SandboxTimingIntent", clustered_sandbox_factory_source)
+        self.assertIn("new PathPinRemap", clustered_sandbox_factory_source)
+        self.assertIn("new NetRemap", clustered_sandbox_factory_source)
+        self.assertNotIn("usesFanoutOptimizationFallback", lowering_source)
+        self.assertNotIn("NetFanoutCutOp", lowering_source)
         self.assertNotIn("fromPlanJson(String planJson, String candidateId)", lowering_source)
+        self.assertIn("ClusteredSandboxEditPlanFactory.fromClusteredPlanFields", service_source)
+        self.assertIn("ClusteredSandboxEditPlanFactory.fromClusteredPlanFields", lut_planner_source)
+        self.assertIn("ClusteredSandboxEditPlanFactory.fromClusteredPlanFields", short_cone_planner_source)
+        self.assertNotIn("SandboxPlanLowering.fromClusteredPlanFields", service_source)
+        self.assertNotIn("SandboxPlanLowering.fromClusteredPlanFields", lut_planner_source)
+        self.assertNotIn("SandboxPlanLowering.fromClusteredPlanFields", short_cone_planner_source)
+        self.assertIn("ff_production_apply_method_contract", ff_driver_source)
+        self.assertIn("ff_fanout_optimization_fallback_expected", ff_driver_source)
+        self.assertIn("controlledFfSandboxPlan", ff_driver_source)
+        self.assertNotIn("SandboxPlanLowering.fromClusteredPlanFields", ff_driver_source)
+        self.assertIn("List.of(controlledClone)", ff_driver_source)
+        self.assertNotIn("new PinConnectOp", function_body(ff_driver_source, "private static SandboxEditPlan controlledFfSandboxPlan"))
         self.assertNotIn(
             "public SandboxRequest(Path originalDcp, List<SandboxEditPlan> editPlans, int workerCount)",
             sandbox_source,
@@ -3994,6 +4084,11 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("sandbox_vivado_skeleton_worst_delay_ps", replay_source)
         self.assertIn("sandbox_timing_mode", replay_source)
         self.assertIn("selected_path_touched_edit", replay_source)
+        self.assertNotIn("retainEquivalentDriverDestinationSkyline", service_source)
+        self.assertNotIn("equivalentDriverDominates", service_source)
+        self.assertNotIn("nondominated_structural_tradeoff_v1", service_source)
+        self.assertNotIn("destinationAwareCandidatePartitions", service_source)
+        self.assertIn("source_global_sink_partitions_ranked_across_destinations_v1", service_source)
 
     def test_java_candidate_score_components_include_admission_tier_fields(self) -> None:
         model_source = java_source("edit", "ReplicationModels.java")

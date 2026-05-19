@@ -2591,6 +2591,7 @@ public final class PlacementSearch {
             bel,
             siteInst
         );
+        boolean placementTargetHasLegalBelSiteWireProof = requiredSiteWires.compatible;
         boolean resolved = design != null && sourceCell != null && site != null && bel != null;
         String rejectionReason = "";
         if (!resolved) {
@@ -2599,7 +2600,7 @@ public final class PlacementSearch {
             rejectionReason = "target_bel_occupied";
         } else if (onlyUseEmptySites && siteOccupied) {
             rejectionReason = "occupied_site_rejected_by_empty_site_policy";
-        } else if (!requiredSiteWires.compatible) {
+        } else if (!placementTargetHasLegalBelSiteWireProof) {
             rejectionReason = "required_site_wire_conflict";
         } else if (!ffControlSet.compatible) {
             rejectionReason = "ff_control_set_conflict";
@@ -2622,7 +2623,7 @@ public final class PlacementSearch {
             rejectionReason,
             occupiedSiteStatus,
             resolved && freeBel,
-            requiredSiteWires.compatible,
+            placementTargetHasLegalBelSiteWireProof,
             requiredSiteWires.status,
             requiredSiteWires.evidence,
             ffControlSet.compatible,

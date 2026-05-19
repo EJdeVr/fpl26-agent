@@ -21,13 +21,13 @@ public record SandboxTimingIntent(
     /*
      * Generic timing contract for sandboxable edits.
      *
-     * Critical paths are worker-level Vivado skeletons. The remaining fields
-     * describe why an edit might affect those skeletons: nets it changes or
-     * reroutes, cells/pins it moves, sinks it rewires, nets it creates/burdens,
-     * and explicit logical remaps for cloned/replaced path pins. The sandbox
-     * applies one skeleton-delta rule to this intent; it does not know whether
-     * the edit came from clustered replication, a site move, a reroute, or a
-     * future action family.
+     * Critical paths are worker-level Vivado skeletons and define the fixed
+     * timing ensemble. The remaining fields are resolution hints: nets the edit
+     * changes or reroutes, cells/pins it moves, sinks it rewires, nets it
+     * creates/burdens, and explicit logical remaps for cloned/replaced path
+     * pins. They must not be used as path-selection filters. The sandbox times
+     * the same top-K ensemble for no-op and edited copies, using these hints
+     * only to resolve how old skeleton segments map onto the edited design.
      */
     public SandboxTimingIntent {
         criticalPaths = criticalPaths == null ? List.of() : List.copyOf(criticalPaths);

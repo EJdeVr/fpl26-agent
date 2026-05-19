@@ -391,23 +391,12 @@ public final class FfReplicationScoring {
                     + numericComponent(components, "control_boundary_route_cost");
         }
         if (!criticalSinkMoved) {
-            String pathImpactKind = String.valueOf(
-                components.getOrDefault("path_impact_proof_kind", "")
-            );
-            if (LoadReliefPathImpact.KIND_MISSING.equals(pathImpactKind)
-                || pathImpactKind.isEmpty()) {
-                markHardPhysicalReject(
-                    components,
-                    "ff_no_path_impact_proof",
-                    "critical_sink_not_moved_for_large_fanout"
-                );
-                return "ff_no_path_impact_proof";
-            }
-            markPhysicalBenefitSoftFlag(
+            markHardPhysicalReject(
                 components,
-                "large_fanout_load_relief_without_critical_sink_move",
+                "critical_sink_not_moved_for_large_fanout",
                 "critical_sink_not_moved_for_large_fanout"
             );
+            return "critical_sink_not_moved_for_large_fanout";
         }
         if (
             criticalSinkDistanceReduction < -geometrySlackRatio
