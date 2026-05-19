@@ -2,7 +2,6 @@ package com.fpl26.rw.edit;
 
 import com.fpl26.rw.JsonSupport;
 import com.xilinx.rapidwright.design.Design;
-import com.xilinx.rapidwright.design.SiteInst;
 import com.xilinx.rapidwright.design.SitePinInst;
 import com.xilinx.rapidwright.device.BEL;
 import com.xilinx.rapidwright.device.Site;
@@ -602,22 +601,6 @@ public final class ReplicationModels {
         public BEL resolveBel(Design design) {
             Site resolvedSite = resolveSite(design);
             return resolvedSite == null ? null : resolvedSite.getBEL(bel);
-        }
-
-        public boolean isUsableFor(Design design, boolean onlyUseEmptySites) {
-            Site resolvedSite = resolveSite(design);
-            BEL resolvedBel = resolveBel(design);
-            if (resolvedSite == null || resolvedBel == null) {
-                return false;
-            }
-            SiteInst siteInst = design.getSiteInstFromSite(resolvedSite);
-            if (siteInst == null) {
-                return true;
-            }
-            if (onlyUseEmptySites && !siteInst.getCells().isEmpty()) {
-                return false;
-            }
-            return siteInst.getCell(resolvedBel) == null;
         }
 
         public String placementKey() {
