@@ -211,6 +211,7 @@ _SCORING_THRESHOLD_FIELDS = (
     "ff_green_fanout_threshold",
     "ff_model_eligible_min_fanout",
     "ff_large_fanout_benefit_gate_mode",
+    "ff_placement_frontier_cap_per_partition",
     "short_cone_benefit_gate_mode",
     "short_cone_min_marginal_benefit_per_replica",
     "timing_estimate_pruning_mode",
@@ -259,6 +260,7 @@ class ClusteredReplicationNormalizedParams:
     ff_green_fanout_threshold: int
     ff_model_eligible_min_fanout: int
     ff_large_fanout_benefit_gate_mode: str
+    ff_placement_frontier_cap_per_partition: int
     short_cone_benefit_gate_mode: str
     short_cone_min_marginal_benefit_per_replica: float
     timing_estimate_pruning_mode: str
@@ -335,6 +337,9 @@ class ClusteredReplicationNormalizedParams:
             "ff_model_eligible_min_fanout": self.ff_model_eligible_min_fanout,
             "ff_large_fanout_benefit_gate_mode": (
                 self.ff_large_fanout_benefit_gate_mode
+            ),
+            "ff_placement_frontier_cap_per_partition": (
+                self.ff_placement_frontier_cap_per_partition
             ),
             "short_cone_benefit_gate_mode": self.short_cone_benefit_gate_mode,
             "short_cone_min_marginal_benefit_per_replica": (
@@ -681,6 +686,10 @@ def normalize_clustered_replication_params(
         SUPPORTED_BENEFIT_GATE_MODES,
         UNSUPPORTED_REPLICATION_PARAM,
     )
+    ff_placement_frontier_cap_per_partition = _positive_int(
+        params.get("ff_placement_frontier_cap_per_partition"),
+        INVALID_REPLICATION_LIMIT,
+    )
     short_cone_benefit_gate_mode = _required_choice(
         params.get("short_cone_benefit_gate_mode"),
         SUPPORTED_BENEFIT_GATE_MODES,
@@ -752,6 +761,9 @@ def normalize_clustered_replication_params(
         ff_green_fanout_threshold=ff_green_fanout_threshold,
         ff_model_eligible_min_fanout=ff_model_eligible_min_fanout,
         ff_large_fanout_benefit_gate_mode=ff_large_fanout_benefit_gate_mode,
+        ff_placement_frontier_cap_per_partition=(
+            ff_placement_frontier_cap_per_partition
+        ),
         short_cone_benefit_gate_mode=short_cone_benefit_gate_mode,
         short_cone_min_marginal_benefit_per_replica=short_cone_min_marginal_benefit_per_replica,
         timing_estimate_pruning_mode=timing_estimate_pruning_mode,

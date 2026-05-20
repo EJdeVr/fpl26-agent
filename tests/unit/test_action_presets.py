@@ -89,6 +89,7 @@ class ActionPresetConfigTests(unittest.TestCase):
             small_params["ff_large_fanout_benefit_gate_mode"],
             "timing_prune_only",
         )
+        self.assertEqual(small_params["ff_placement_frontier_cap_per_partition"], 4)
         self.assertEqual(
             small_params["short_cone_benefit_gate_mode"],
             "timing_prune_only",

@@ -17,7 +17,7 @@ public final class FinalConsiderationSetBuilder {
     public static final double DEFAULT_CLOSE_RELIEF_RATIO = 0.90;
     public static final double DEFAULT_ED_SAFER_DESTINATION_RELIEF_RATIO = 0.75;
     public static final String SELECTION_POLICY =
-        "leader_then_family_diverse_structural_fill_v1";
+        "leader_then_priority_frontier_family_fill_v2";
 
     @FunctionalInterface
     public interface SandboxEntryResolver {
@@ -270,7 +270,7 @@ public final class FinalConsiderationSetBuilder {
             reasons,
             priorityEntries,
             priorityReasons,
-            1,
+            2,
             "priority_family_diverse_candidate"
         );
         fillSandboxByFamilyDiversity(
@@ -410,7 +410,7 @@ public final class FinalConsiderationSetBuilder {
             rankByCandidateKey,
             priorityCandidates,
             priorityReasons,
-            1,
+            2,
             "priority_family_diverse_candidate"
         );
         fillLazyByFamilyDiversity(

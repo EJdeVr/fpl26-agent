@@ -139,6 +139,7 @@
         "ff_green_fanout_threshold",
         "ff_model_eligible_min_fanout",
         "ff_large_fanout_benefit_gate_mode",
+        "ff_placement_frontier_cap_per_partition",
         "short_cone_benefit_gate_mode",
         "short_cone_min_marginal_benefit_per_replica",
         "timing_estimate_pruning_mode",
@@ -230,6 +231,10 @@
         },
         "ff_large_fanout_benefit_gate_mode": {
           "enum": ["hard", "timing_prune_only", "score_only"]
+        },
+        "ff_placement_frontier_cap_per_partition": {
+          "type": "integer",
+          "minimum": 1
         },
         "short_cone_benefit_gate_mode": {
           "enum": ["hard", "timing_prune_only", "score_only"]

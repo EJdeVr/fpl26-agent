@@ -118,6 +118,7 @@ public final class P6Seam5ContractHarness {
                     + "\"ff_green_fanout_threshold\":4,"
                     + "\"ff_model_eligible_min_fanout\":2,"
                     + "\"ff_large_fanout_benefit_gate_mode\":\"timing_prune_only\","
+                    + "\"ff_placement_frontier_cap_per_partition\":4,"
                     + "\"short_cone_benefit_gate_mode\":\"timing_prune_only\","
                     + "\"short_cone_min_marginal_benefit_per_replica\":0.01,"
                     + "\"timing_estimate_pruning_mode\":\"strong_only\","
@@ -633,6 +634,7 @@ def _clustered_replication_params() -> dict:
         "ff_green_fanout_threshold": 4,
         "ff_model_eligible_min_fanout": 2,
         "ff_large_fanout_benefit_gate_mode": "timing_prune_only",
+        "ff_placement_frontier_cap_per_partition": 4,
         "short_cone_benefit_gate_mode": "timing_prune_only",
         "short_cone_min_marginal_benefit_per_replica": 0.01,
         "timing_estimate_pruning_mode": "strong_only",

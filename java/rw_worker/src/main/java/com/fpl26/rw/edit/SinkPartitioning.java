@@ -28,6 +28,7 @@ public final class SinkPartitioning {
         public final List<Map<String, Object>> atomicSinkGroups;
         public final String criticalSinkPin;
         public final String clusterPolicy;
+        private final boolean criticalSinkOrientationSwapped;
 
         private SinkPartitionPlan(
             List<String> originalSinkPins,
@@ -38,6 +39,28 @@ public final class SinkPartitioning {
             String criticalSinkPin,
             String clusterPolicy
         ) {
+            this(
+                originalSinkPins,
+                originalGroupPins,
+                replicaGroupPinSets,
+                sinkSiteEvidence,
+                atomicSinkGroups,
+                criticalSinkPin,
+                clusterPolicy,
+                false
+            );
+        }
+
+        private SinkPartitionPlan(
+            List<String> originalSinkPins,
+            List<String> originalGroupPins,
+            List<List<String>> replicaGroupPinSets,
+            Map<String, SinkSiteEvidence> sinkSiteEvidence,
+            List<Map<String, Object>> atomicSinkGroups,
+            String criticalSinkPin,
+            String clusterPolicy,
+            boolean criticalSinkOrientationSwapped
+        ) {
             this.originalSinkPins = originalSinkPins;
             this.originalGroupPins = originalGroupPins;
             this.replicaGroupPinSets = copyReplicaGroupPinSets(replicaGroupPinSets);
@@ -46,6 +69,7 @@ public final class SinkPartitioning {
             this.atomicSinkGroups = copyMapList(atomicSinkGroups);
             this.criticalSinkPin = criticalSinkPin;
             this.clusterPolicy = clusterPolicy;
+            this.criticalSinkOrientationSwapped = criticalSinkOrientationSwapped;
         }
 
         public static SinkPartitionPlan timingRegionBalanced(
@@ -451,6 +475,43 @@ public final class SinkPartitioning {
                 criticalSinkPin,
                 clusterPolicy
             );
+        }
+
+        /*
+         * FF load-relief partitions are generated as structural splits first.
+         * For a large-fanout FF, the scoring gate is intentionally strict: the
+         * timing-critical sink should be on the moved replica side unless a
+         * separate load-only proof exists. When a single-replica split has the
+         * critical group on the original side, the mirror split is the same
+         * structural partition with the useful orientation. Keep this operation
+         * here so atomic sink grouping and partition identity stay centralized.
+         */
+        public SinkPartitionPlan orientCriticalSinkToSingleReplica() {
+            if (
+                criticalSinkPin == null
+                    || criticalSinkPin.isEmpty()
+                    || criticalSinkMovedToReplica()
+                    || !originalGroupPins.contains(criticalSinkPin)
+                    || replicaGroupPinSets.size() != 1
+                    || replicaGroupPinSets.get(0).isEmpty()
+            ) {
+                return this;
+            }
+            SinkPartitionPlan oriented = new SinkPartitionPlan(
+                originalSinkPins,
+                replicaGroupPinSets.get(0),
+                List.of(originalGroupPins),
+                sinkSiteEvidence,
+                atomicSinkGroups,
+                criticalSinkPin,
+                clusterPolicy,
+                true
+            );
+            return oriented.atomicPartitionError() == null ? oriented : this;
+        }
+
+        public boolean criticalSinkOrientationSwapped() {
+            return criticalSinkOrientationSwapped;
         }
 
         public int maxReplicaGroupSize() {

@@ -688,6 +688,7 @@ public final class ClusteredReplicationService {
             "lut_min_moved_sinks_per_replica",
             "ff_green_fanout_threshold",
             "ff_model_eligible_min_fanout",
+            "ff_placement_frontier_cap_per_partition",
             "load_relief_min_fanout_drop",
             "short_cone_model_positive_cap_bump_max_extra_replicas",
             "short_cone_model_positive_cap_bump_max_candidates"
@@ -942,6 +943,7 @@ public final class ClusteredReplicationService {
                 "ff_green_fanout_threshold",
                 "ff_model_eligible_min_fanout",
                 "ff_large_fanout_benefit_gate_mode",
+                "ff_placement_frontier_cap_per_partition",
                 "short_cone_benefit_gate_mode",
                 "short_cone_min_marginal_benefit_per_replica",
                 "load_relief_path_impact_enabled",
@@ -1028,6 +1030,7 @@ public final class ClusteredReplicationService {
             + "\"ff_green_fanout_threshold\":4,"
             + "\"ff_model_eligible_min_fanout\":2,"
             + "\"ff_large_fanout_benefit_gate_mode\":\"timing_prune_only\","
+            + "\"ff_placement_frontier_cap_per_partition\":4,"
             + "\"short_cone_benefit_gate_mode\":\"timing_prune_only\","
             + "\"short_cone_min_marginal_benefit_per_replica\":0.01,"
             + "\"timing_estimate_pruning_mode\":\"strong_only\","
@@ -4885,6 +4888,10 @@ public final class ClusteredReplicationService {
             actionParams == null ? "timing_prune_only" : actionParams.ffLargeFanoutBenefitGateMode
         );
         thresholds.put(
+            "ff_placement_frontier_cap_per_partition",
+            actionParams == null ? 4 : actionParams.ffPlacementFrontierCapPerPartition
+        );
+        thresholds.put(
             "short_cone_benefit_gate_mode",
             actionParams == null ? "timing_prune_only" : actionParams.shortConeBenefitGateMode
         );
@@ -7044,8 +7051,20 @@ public final class ClusteredReplicationService {
         private int controlledFfMultiCandidatesAccepted = 0;
         private int controlledFfSpeculativeCandidatesAccepted = 0;
         private int controlledFfCandidatesRejected = 0;
+        private int controlledFfRawPartitions = 0;
+        private int controlledFfOrientedPartitions = 0;
+        private int controlledFfBoundedPartitions = 0;
         private int controlledFfSinkPartitionsEvaluated = 0;
         private int controlledFfPlacementTargetsEvaluated = 0;
+        private int controlledFfPlacementFrontierPartitions = 0;
+        private int controlledFfPlacementFrontierGenerated = 0;
+        private int controlledFfPlacementFrontierValid = 0;
+        private int controlledFfPlacementFrontierKept = 0;
+        private int controlledFfPlacementFrontierDroppedDominated = 0;
+        private int controlledFfPlacementFrontierDroppedCap = 0;
+        private int controlledFfPlacementFrontierCapPerPartition = 0;
+        private final List<Map<String, Object>> controlledFfPlacementFrontierEvidence =
+            new ArrayList<>();
         private int fanoutOptimizationFallbackCandidatesAccepted = 0;
         private int lutSinkPartitionsEvaluated = 0;
         private int lutPlacementTargetsEvaluated = 0;
@@ -7453,6 +7472,73 @@ public final class ClusteredReplicationService {
             } else if ("controlled_multi_ff_clone_allowed".equals(decision)) {
                 controlledFfMultiCandidatesAccepted++;
             }
+        }
+
+        @Override
+        public void recordControlledFfPartitionFrontier(
+            int rawPartitionCount,
+            int orientedPartitionCount,
+            int boundedPartitionCount
+        ) {
+            controlledFfRawPartitions += Math.max(0, rawPartitionCount);
+            controlledFfOrientedPartitions += Math.max(0, orientedPartitionCount);
+            controlledFfBoundedPartitions += Math.max(0, boundedPartitionCount);
+        }
+
+        @Override
+        public void recordControlledFfPlacementFrontier(
+            SinkPartitionPlan partition,
+            int generatedPlacementCount,
+            int validPlacementCount,
+            int keptPlacementCount,
+            int capPerPartition,
+            List<Map<String, Object>> keptPlacementEvidence,
+            List<Map<String, Object>> droppedPlacementEvidence
+        ) {
+            controlledFfPlacementFrontierPartitions++;
+            controlledFfPlacementFrontierGenerated += Math.max(0, generatedPlacementCount);
+            controlledFfPlacementFrontierValid += Math.max(0, validPlacementCount);
+            controlledFfPlacementFrontierKept += Math.max(0, keptPlacementCount);
+            controlledFfPlacementFrontierCapPerPartition = Math.max(
+                controlledFfPlacementFrontierCapPerPartition,
+                Math.max(0, capPerPartition)
+            );
+            if (droppedPlacementEvidence != null) {
+                for (Map<String, Object> row : droppedPlacementEvidence) {
+                    String reason = row == null
+                        ? ""
+                        : String.valueOf(row.getOrDefault("reason", ""));
+                    if ("dominated".equals(reason)) {
+                        controlledFfPlacementFrontierDroppedDominated++;
+                    } else if ("cap".equals(reason)) {
+                        controlledFfPlacementFrontierDroppedCap++;
+                    }
+                }
+            }
+            if (controlledFfPlacementFrontierEvidence.size() >= MAX_SUMMARIES) {
+                return;
+            }
+            Map<String, Object> evidence = new LinkedHashMap<>();
+            evidence.put(
+                "partition_key",
+                partition == null ? "" : partition.partitionKey()
+            );
+            evidence.put("placement_targets_generated", Math.max(0, generatedPlacementCount));
+            evidence.put("valid_placement_targets", Math.max(0, validPlacementCount));
+            evidence.put("kept_placement_targets", Math.max(0, keptPlacementCount));
+            evidence.put("cap_per_partition", Math.max(0, capPerPartition));
+            evidence.put(
+                "kept_targets",
+                sampleMaps(keptPlacementEvidence == null ? List.of() : keptPlacementEvidence, 4)
+            );
+            evidence.put(
+                "dropped_targets",
+                sampleMaps(
+                    droppedPlacementEvidence == null ? List.of() : droppedPlacementEvidence,
+                    8
+                )
+            );
+            controlledFfPlacementFrontierEvidence.add(evidence);
         }
 
         @Override
@@ -8044,8 +8130,48 @@ public final class ClusteredReplicationService {
             );
             summary.put("critical_net_scope_dedup_policy", "source_net_pin_sink_v1");
             summary.put("ff_sources_searched", ffSourceCandidateKeys.size());
+            summary.put("raw_ff_partition_count", controlledFfRawPartitions);
+            summary.put("oriented_ff_partition_count", controlledFfOrientedPartitions);
+            summary.put("deduped_ff_partition_count", controlledFfOrientedPartitions);
+            summary.put("bounded_ff_partition_count", controlledFfBoundedPartitions);
             summary.put("sink_partitions_evaluated", controlledFfSinkPartitionsEvaluated);
             summary.put("legal_site_bel_choices_evaluated", controlledFfPlacementTargetsEvaluated);
+            summary.put(
+                "ff_placement_frontier_policy",
+                "nondominated_existing_metrics_v1"
+            );
+            summary.put(
+                "ff_placement_frontier_cap_per_partition",
+                controlledFfPlacementFrontierCapPerPartition
+            );
+            summary.put(
+                "ff_placement_frontier_partition_count",
+                controlledFfPlacementFrontierPartitions
+            );
+            summary.put(
+                "ff_placement_frontier_generated_count",
+                controlledFfPlacementFrontierGenerated
+            );
+            summary.put(
+                "ff_placement_frontier_valid_count",
+                controlledFfPlacementFrontierValid
+            );
+            summary.put(
+                "ff_placement_frontier_kept_count",
+                controlledFfPlacementFrontierKept
+            );
+            summary.put(
+                "ff_placement_frontier_dropped_dominated_count",
+                controlledFfPlacementFrontierDroppedDominated
+            );
+            summary.put(
+                "ff_placement_frontier_dropped_cap_count",
+                controlledFfPlacementFrontierDroppedCap
+            );
+            summary.put(
+                "ff_placement_frontier_evidence",
+                sampleMaps(controlledFfPlacementFrontierEvidence, 8)
+            );
             summary.put("controlled_candidates_evaluated", controlledFfCandidatesEvaluated);
             summary.put("controlled_candidates_rejected", controlledFfCandidatesRejected);
             summary.put("controlled_candidates_accepted", controlledFfCandidatesAccepted);
@@ -8311,6 +8437,18 @@ public final class ClusteredReplicationService {
             );
             counters.put("placement_alternative_search_calls", placementAlternativeSearchCalls);
             counters.put("placement_alternative_result_count", placementAlternativeResultCount);
+            counters.put(
+                "ff_placement_frontier_generated_count",
+                controlledFfPlacementFrontierGenerated
+            );
+            counters.put(
+                "ff_placement_frontier_valid_count",
+                controlledFfPlacementFrontierValid
+            );
+            counters.put(
+                "ff_placement_frontier_kept_count",
+                controlledFfPlacementFrontierKept
+            );
             counters.put(
                 "placement_alternative_search_ms",
                 roundedMetric(nanosToMillis(placementAlternativeSearchNanos))

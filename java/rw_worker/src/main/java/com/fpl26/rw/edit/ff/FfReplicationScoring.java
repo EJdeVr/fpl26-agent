@@ -130,6 +130,10 @@ public final class FfReplicationScoring {
         components.put("threshold_ff_green_fanout_threshold", actionParams.ffGreenFanoutThreshold);
         components.put("threshold_ff_model_eligible_min_fanout", actionParams.ffModelEligibleMinFanout);
         components.put("ff_large_fanout_benefit_gate_mode", actionParams.ffLargeFanoutBenefitGateMode);
+        components.put(
+            "ff_placement_frontier_cap_per_partition",
+            actionParams.ffPlacementFrontierCapPerPartition
+        );
         boolean lowFanoutModelEligible =
             recovered.logicalPins.size() < Math.max(1, actionParams.ffGreenFanoutThreshold)
                 && recovered.logicalPins.size()
@@ -156,6 +160,20 @@ public final class FfReplicationScoring {
         components.put("original_group_sink_count", partition.originalGroupPins.size());
         components.put("replica_group_sink_count", partition.replicaGroupPins.size());
         components.put("critical_sink_pin", criticalSinkPin);
+        components.put(
+            "ff_partition_orientation",
+            partition.criticalSinkMovedToReplica()
+                ? "critical_sink_to_replica"
+                : (
+                    partition.originalGroupPins.contains(criticalSinkPin)
+                        ? "critical_sink_on_original"
+                        : "critical_sink_unknown"
+                )
+        );
+        components.put(
+            "ff_partition_swapped_for_path_impact",
+            partition.criticalSinkOrientationSwapped()
+        );
         if (!targets.isEmpty()) {
             components.put("target_site", targets.get(0).site);
             components.put("target_bel", targets.get(0).bel);

@@ -34,7 +34,9 @@ import com.xilinx.rapidwright.device.Site;
 import com.xilinx.rapidwright.device.SiteTypeEnum;
 
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -144,6 +146,22 @@ public final class FfDriverFanoutReplication {
 
         void recordControlledFfCandidateAccepted(Map<String, Object> scoreComponents);
 
+        void recordControlledFfPartitionFrontier(
+            int rawPartitionCount,
+            int orientedPartitionCount,
+            int boundedPartitionCount
+        );
+
+        void recordControlledFfPlacementFrontier(
+            SinkPartitionPlan partition,
+            int generatedPlacementCount,
+            int validPlacementCount,
+            int keptPlacementCount,
+            int capPerPartition,
+            List<Map<String, Object>> keptPlacementEvidence,
+            List<Map<String, Object>> droppedPlacementEvidence
+        );
+
         void recordFanoutOptimizationFallbackCandidateAccepted();
 
         int candidateObjectPoolCount();
@@ -179,6 +197,64 @@ public final class FfDriverFanoutReplication {
             List<String> reasonTags,
             Map<String, Object> plannerMetadata
         );
+    }
+
+    private static final class ControlledFfPlacementCandidate {
+        private final List<PlacementTarget> targets;
+        private final FfCandidateScore score;
+
+        private ControlledFfPlacementCandidate(
+            List<PlacementTarget> targets,
+            FfCandidateScore score
+        ) {
+            this.targets = targets == null ? List.of() : List.copyOf(targets);
+            this.score = score;
+        }
+    }
+
+    private static final class PlacementFrontierSelection {
+        private final List<ControlledFfPlacementCandidate> kept;
+        private final Map<ControlledFfPlacementCandidate, String> selectionReasons;
+        private final List<Map<String, Object>> droppedEvidence;
+
+        private PlacementFrontierSelection(
+            List<ControlledFfPlacementCandidate> kept,
+            Map<ControlledFfPlacementCandidate, String> selectionReasons,
+            List<Map<String, Object>> droppedEvidence
+        ) {
+            this.kept = kept == null ? List.of() : List.copyOf(kept);
+            this.selectionReasons = selectionReasons == null
+                ? Map.of()
+                : Map.copyOf(selectionReasons);
+            this.droppedEvidence = droppedEvidence == null
+                ? List.of()
+                : copyMapList(droppedEvidence);
+        }
+
+        private List<ControlledFfPlacementCandidate> kept() {
+            return kept;
+        }
+
+        private List<Map<String, Object>> keptEvidence() {
+            List<Map<String, Object>> evidence = new ArrayList<>();
+            for (ControlledFfPlacementCandidate candidate : kept) {
+                evidence.add(placementFrontierEvidence(
+                    candidate,
+                    "kept",
+                    selectionReason(candidate)
+                ));
+            }
+            return evidence;
+        }
+
+        private List<Map<String, Object>> droppedEvidence() {
+            return droppedEvidence;
+        }
+
+        private String selectionReason(ControlledFfPlacementCandidate candidate) {
+            String reason = selectionReasons.get(candidate);
+            return reason == null || reason.isEmpty() ? "nondominated" : reason;
+        }
     }
 
     public static boolean isSupportedFlipFlop(Cell cell) {
@@ -294,6 +370,9 @@ public final class FfDriverFanoutReplication {
             Math.max(1, actionParams.maxSinkGroups),
             sourceCell
         );
+        int rawPartitionCount = ffPartitions.size();
+        ffPartitions = orientFfPartitionsForCriticalSink(ffPartitions);
+        int orientedPartitionCount = ffPartitions.size();
         if (ffPartitions.isEmpty()) {
             diagnostics.reject(
                 "pre_apply_shared_site_wire_partition_split",
@@ -360,6 +439,11 @@ public final class FfDriverFanoutReplication {
             }
             ffPartitions = boundedPartitions;
         }
+        diagnostics.recordControlledFfPartitionFrontier(
+            rawPartitionCount,
+            orientedPartitionCount,
+            ffPartitions.size()
+        );
         FfPlacementTargetIndex ffPlacementIndex =
             FfPlacementTargetIndex.forSource(
                 design,
@@ -367,22 +451,39 @@ public final class FfDriverFanoutReplication {
                 actionParams.onlyUseEmptySites
             );
         diagnostics.recordPlacementIndexAccess(ffPlacementIndex, sourceCell);
+        FfPlacementTargetIndex emptySitePlacementIndex = null;
+        if (!actionParams.onlyUseEmptySites) {
+            emptySitePlacementIndex = FfPlacementTargetIndex.forSource(
+                design,
+                sourceCell,
+                true
+            );
+            diagnostics.recordPlacementIndexAccess(emptySitePlacementIndex, sourceCell);
+        }
         int acceptedControlledBeforeSource = ffCandidates.size();
         FfReplicationPlanCandidate fallbackBaselineCandidate = null;
         int placementAlternativesPerPartition =
             placementAlternativesPerPartition(actionParams, ffPartitions.size());
+        int placementFrontierCapPerPartition =
+            placementFrontierCapPerPartition(actionParams);
+        int placementFrontierSearchAlternativesPerPartition =
+            placementFrontierSearchAlternativesPerPartition(
+                actionParams,
+                placementAlternativesPerPartition,
+                placementFrontierCapPerPartition
+            );
         for (SinkPartitionPlan ffPartition : ffPartitions) {
             long placementSearchStarted = System.nanoTime();
             List<List<PlacementTarget>> targetAlternatives =
-                findFlipFlopPlacementTargetAlternatives(
+                ffPlacementFrontierTargetAlternatives(
                     design,
                     sourceCell,
-                    actionParams.placementSearchRadiusTiles,
-                    actionParams.onlyUseEmptySites,
-                    ffPartition.replicaGroupPinSets,
-                    recovered.sinkSiteEvidence,
+                    actionParams,
+                    ffPartition,
+                    recovered,
                     ffPlacementIndex,
-                    placementAlternativesPerPartition
+                    emptySitePlacementIndex,
+                    placementFrontierSearchAlternativesPerPartition
                 );
             diagnostics.recordPlacementAlternativeSearch(
                 placementSearchStarted,
@@ -405,6 +506,8 @@ public final class FfDriverFanoutReplication {
                 );
                 continue;
             }
+            List<ControlledFfPlacementCandidate> validPlacementCandidates =
+                new ArrayList<>();
             for (List<PlacementTarget> targets : targetAlternatives) {
                 diagnostics.recordControlledFfCandidateEvaluated();
                 long assessmentStarted = System.nanoTime();
@@ -535,17 +638,69 @@ public final class FfDriverFanoutReplication {
                     );
                     continue;
                 }
+                validPlacementCandidates.add(new ControlledFfPlacementCandidate(
+                    targets,
+                    score
+                ));
+            }
+            PlacementFrontierSelection frontierSelection =
+                selectControlledFfPlacementFrontier(
+                    validPlacementCandidates,
+                    placementFrontierCapPerPartition
+                );
+            diagnostics.recordControlledFfPlacementFrontier(
+                ffPartition,
+                targetAlternatives.size(),
+                validPlacementCandidates.size(),
+                frontierSelection.kept().size(),
+                placementFrontierCapPerPartition,
+                frontierSelection.keptEvidence(),
+                frontierSelection.droppedEvidence()
+            );
+            int frontierRank = 0;
+            for (ControlledFfPlacementCandidate frontierCandidate : frontierSelection.kept()) {
+                frontierRank++;
+                frontierCandidate.score.components.put(
+                    "ff_placement_frontier_policy",
+                    "nondominated_existing_metrics_v1"
+                );
+                frontierCandidate.score.components.put(
+                    "ff_placement_frontier_rank",
+                    frontierRank
+                );
+                frontierCandidate.score.components.put(
+                    "ff_placement_frontier_selection_reason",
+                    frontierSelection.selectionReason(frontierCandidate)
+                );
+                frontierCandidate.score.components.put(
+                    "ff_placement_frontier_generated_count",
+                    targetAlternatives.size()
+                );
+                frontierCandidate.score.components.put(
+                    "ff_placement_frontier_valid_count",
+                    validPlacementCandidates.size()
+                );
+                frontierCandidate.score.components.put(
+                    "ff_placement_frontier_kept_count",
+                    frontierSelection.kept().size()
+                );
+                frontierCandidate.score.components.put(
+                    "ff_placement_frontier_cap_per_partition",
+                    placementFrontierCapPerPartition
+                );
                 ffCandidates.add(new FfReplicationPlanCandidate(
                     sourceCell.getName(),
                     sourceNet.getName(),
                     evidence.sourcePinName(),
                     ffPartition,
-                    targets,
-                    score,
+                    frontierCandidate.targets,
+                    frontierCandidate.score,
                     false,
                     actionParams
                 ));
-                diagnostics.recordControlledFfCandidateAccepted(score.components);
+                diagnostics.recordControlledFfCandidateAccepted(
+                    frontierCandidate.score.components
+                );
             }
         }
         if (
@@ -556,6 +711,453 @@ public final class FfDriverFanoutReplication {
             diagnostics.recordFanoutOptimizationFallbackCandidateAccepted();
         }
         return true;
+    }
+
+    private static List<List<PlacementTarget>> ffPlacementFrontierTargetAlternatives(
+        Design design,
+        Cell sourceCell,
+        ReplicationActionParams actionParams,
+        SinkPartitionPlan ffPartition,
+        RecoveredSinkSet recovered,
+        FfPlacementTargetIndex primaryPlacementIndex,
+        FfPlacementTargetIndex emptySitePlacementIndex,
+        int maxAlternatives
+    ) {
+        if (actionParams == null || ffPartition == null || recovered == null) {
+            return List.of();
+        }
+        List<List<PlacementTarget>> alternatives = new ArrayList<>(
+            findFlipFlopPlacementTargetAlternatives(
+                design,
+                sourceCell,
+                actionParams.placementSearchRadiusTiles,
+                actionParams.onlyUseEmptySites,
+                ffPartition.replicaGroupPinSets,
+                recovered.sinkSiteEvidence,
+                primaryPlacementIndex,
+                maxAlternatives
+            )
+        );
+        if (actionParams.onlyUseEmptySites || emptySitePlacementIndex == null) {
+            return List.copyOf(alternatives);
+        }
+
+        /*
+         * When occupied-site FF clones are allowed, the nearest occupied sites
+         * can crowd out empty-site alternatives before the nondominated frontier
+         * sees them. Empty and occupied legal targets are different physical
+         * placement classes, so feed both bounded streams into the same frontier
+         * instead of asking one local distance order to decide too early.
+         */
+        alternatives.addAll(
+            findFlipFlopPlacementTargetAlternatives(
+                design,
+                sourceCell,
+                actionParams.placementSearchRadiusTiles,
+                true,
+                ffPartition.replicaGroupPinSets,
+                recovered.sinkSiteEvidence,
+                emptySitePlacementIndex,
+                maxAlternatives
+            )
+        );
+        return uniquePlacementTargetAlternatives(alternatives);
+    }
+
+    private static List<List<PlacementTarget>> uniquePlacementTargetAlternatives(
+        List<List<PlacementTarget>> alternatives
+    ) {
+        if (alternatives == null || alternatives.isEmpty()) {
+            return List.of();
+        }
+        List<List<PlacementTarget>> unique = new ArrayList<>();
+        Set<String> seen = new LinkedHashSet<>();
+        for (List<PlacementTarget> alternative : alternatives) {
+            if (alternative == null || alternative.isEmpty()) {
+                continue;
+            }
+            List<String> keys = new ArrayList<>();
+            for (PlacementTarget target : alternative) {
+                if (target == null) {
+                    continue;
+                }
+                keys.add(target.placementKey());
+            }
+            if (keys.isEmpty()) {
+                continue;
+            }
+            String key = String.join("|", keys);
+            if (seen.add(key)) {
+                unique.add(List.copyOf(alternative));
+            }
+        }
+        return List.copyOf(unique);
+    }
+
+    private static List<SinkPartitionPlan> orientFfPartitionsForCriticalSink(
+        List<SinkPartitionPlan> partitions
+    ) {
+        if (partitions == null || partitions.isEmpty()) {
+            return List.of();
+        }
+        List<SinkPartitionPlan> orientedPartitions = new ArrayList<>();
+        Set<String> seen = new LinkedHashSet<>();
+        for (SinkPartitionPlan partition : partitions) {
+            if (partition == null) {
+                continue;
+            }
+            SinkPartitionPlan oriented = partition.orientCriticalSinkToSingleReplica();
+            if (seen.add(oriented.partitionKey())) {
+                orientedPartitions.add(oriented);
+            }
+        }
+        return List.copyOf(orientedPartitions);
+    }
+
+    /*
+     * FF placement search intentionally keeps a tiny nondominated frontier for
+     * each oriented sink partition. The simple structural rank can order clear
+     * winners, but it cannot prove that "closer to the critical sink" dominates
+     * a lower-boundary-cost placement. We therefore only drop a placement when
+     * another valid placement is at least as good on all existing FF placement
+     * axes and better on one, then cap the survivors deterministically.
+     */
+    private static PlacementFrontierSelection selectControlledFfPlacementFrontier(
+        List<ControlledFfPlacementCandidate> candidates,
+        int capPerPartition
+    ) {
+        if (candidates == null || candidates.isEmpty()) {
+            return new PlacementFrontierSelection(List.of(), Map.of(), List.of());
+        }
+        List<Map<String, Object>> dropped = new ArrayList<>();
+        List<ControlledFfPlacementCandidate> siteUniqueCandidates =
+            uniquePlacementCandidatesBySite(candidates, dropped);
+        List<ControlledFfPlacementCandidate> nondominated = new ArrayList<>();
+        for (ControlledFfPlacementCandidate candidate : siteUniqueCandidates) {
+            ControlledFfPlacementCandidate dominator = null;
+            for (ControlledFfPlacementCandidate other : siteUniqueCandidates) {
+                if (other == candidate) {
+                    continue;
+                }
+                if (dominatesPlacement(other, candidate)) {
+                    dominator = other;
+                    break;
+                }
+            }
+            if (dominator == null) {
+                nondominated.add(candidate);
+            } else {
+                Map<String, Object> row = placementFrontierEvidence(
+                    candidate,
+                    "dropped",
+                    "dominated"
+                );
+                row.put("dominated_by", placementFrontierPlacementKey(dominator));
+                dropped.add(row);
+            }
+        }
+        int cap = Math.max(1, capPerPartition);
+        if (nondominated.size() <= cap) {
+            Map<ControlledFfPlacementCandidate, String> reasons = new LinkedHashMap<>();
+            for (ControlledFfPlacementCandidate candidate : nondominated) {
+                reasons.put(candidate, "nondominated");
+            }
+            return new PlacementFrontierSelection(nondominated, reasons, dropped);
+        }
+
+        Map<ControlledFfPlacementCandidate, String> selected = new LinkedHashMap<>();
+        addBestFrontierCandidate(
+            selected,
+            nondominated,
+            cap,
+            "best_structural_score",
+            Comparator
+                .comparingDouble(FfDriverFanoutReplication::frontierScore)
+                .reversed()
+                .thenComparing(FfDriverFanoutReplication::placementFrontierPlacementKey)
+        );
+        addBestFrontierCandidate(
+            selected,
+            nondominated,
+            cap,
+            "lowest_boundary_route_cost",
+            Comparator
+                .comparingDouble(FfDriverFanoutReplication::frontierBoundaryCost)
+                .thenComparing(FfDriverFanoutReplication::placementFrontierPlacementKey)
+        );
+        addBestFrontierCandidate(
+            selected,
+            nondominated,
+            cap,
+            "best_critical_sink_distance_reduction",
+            Comparator
+                .comparingDouble(FfDriverFanoutReplication::frontierCriticalDistance)
+                .reversed()
+                .thenComparing(FfDriverFanoutReplication::placementFrontierPlacementKey)
+        );
+        addBestFrontierCandidate(
+            selected,
+            nondominated,
+            cap,
+            "best_route_span_reduction",
+            Comparator
+                .comparingDouble(FfDriverFanoutReplication::frontierRouteReduction)
+                .reversed()
+                .thenComparing(FfDriverFanoutReplication::placementFrontierPlacementKey)
+        );
+        addBestFrontierCandidate(
+            selected,
+            nondominated,
+            cap,
+            "best_placement_quality",
+            Comparator
+                .comparingDouble(FfDriverFanoutReplication::frontierPlacementQuality)
+                .reversed()
+                .thenComparing(FfDriverFanoutReplication::placementFrontierPlacementKey)
+        );
+        List<ControlledFfPlacementCandidate> ranked = new ArrayList<>(nondominated);
+        ranked.sort(frontierFallbackComparator());
+        for (ControlledFfPlacementCandidate candidate : ranked) {
+            if (selected.size() >= cap) {
+                break;
+            }
+            selected.putIfAbsent(candidate, "frontier_score_fill");
+        }
+        for (ControlledFfPlacementCandidate candidate : nondominated) {
+            if (selected.containsKey(candidate)) {
+                continue;
+            }
+            dropped.add(placementFrontierEvidence(candidate, "dropped", "cap"));
+        }
+        return new PlacementFrontierSelection(
+            new ArrayList<>(selected.keySet()),
+            selected,
+            dropped
+        );
+    }
+
+    private static List<ControlledFfPlacementCandidate> uniquePlacementCandidatesBySite(
+        List<ControlledFfPlacementCandidate> candidates,
+        List<Map<String, Object>> droppedEvidence
+    ) {
+        if (candidates == null || candidates.isEmpty()) {
+            return List.of();
+        }
+        Comparator<ControlledFfPlacementCandidate> comparator = frontierFallbackComparator();
+        Map<String, ControlledFfPlacementCandidate> bestBySite = new LinkedHashMap<>();
+        for (ControlledFfPlacementCandidate candidate : candidates) {
+            String siteKey = placementFrontierSiteKey(candidate);
+            ControlledFfPlacementCandidate existing = bestBySite.get(siteKey);
+            if (existing == null) {
+                bestBySite.put(siteKey, candidate);
+                continue;
+            }
+            if (comparator.compare(candidate, existing) < 0) {
+                if (droppedEvidence != null) {
+                    droppedEvidence.add(placementFrontierEvidence(
+                        existing,
+                        "dropped",
+                        "same_site_lower_ranked_bel"
+                    ));
+                }
+                bestBySite.put(siteKey, candidate);
+            } else if (droppedEvidence != null) {
+                droppedEvidence.add(placementFrontierEvidence(
+                    candidate,
+                    "dropped",
+                    "same_site_lower_ranked_bel"
+                ));
+            }
+        }
+        return List.copyOf(bestBySite.values());
+    }
+
+    private static int placementFrontierCapPerPartition(
+        ReplicationActionParams actionParams
+    ) {
+        if (actionParams == null) {
+            return 1;
+        }
+        return Math.max(
+            1,
+            Math.min(
+                Math.max(1, actionParams.ffPlacementFrontierCapPerPartition),
+                Math.max(1, actionParams.maxCandidateObjects)
+            )
+        );
+    }
+
+    private static int placementFrontierSearchAlternativesPerPartition(
+        ReplicationActionParams actionParams,
+        int legacyAlternativesPerPartition,
+        int frontierCapPerPartition
+    ) {
+        if (actionParams == null) {
+            return Math.max(1, legacyAlternativesPerPartition);
+        }
+        return Math.max(
+            Math.max(1, legacyAlternativesPerPartition),
+            Math.max(
+                Math.max(1, frontierCapPerPartition),
+                Math.max(1, actionParams.maxCandidateObjects)
+            )
+        );
+    }
+
+    private static void addBestFrontierCandidate(
+        Map<ControlledFfPlacementCandidate, String> selected,
+        List<ControlledFfPlacementCandidate> candidates,
+        int cap,
+        String reason,
+        Comparator<ControlledFfPlacementCandidate> comparator
+    ) {
+        if (selected.size() >= cap || candidates == null || candidates.isEmpty()) {
+            return;
+        }
+        ControlledFfPlacementCandidate best = candidates.stream()
+            .min(comparator)
+            .orElse(null);
+        if (best != null) {
+            selected.putIfAbsent(best, reason);
+        }
+    }
+
+    private static Comparator<ControlledFfPlacementCandidate> frontierFallbackComparator() {
+        return Comparator
+            .comparingDouble(FfDriverFanoutReplication::frontierScore)
+            .reversed()
+            .thenComparingDouble(FfDriverFanoutReplication::frontierBoundaryCost)
+            .thenComparing(
+                Comparator
+                    .comparingDouble(FfDriverFanoutReplication::frontierCriticalDistance)
+                    .reversed()
+            )
+            .thenComparing(
+                Comparator
+                    .comparingDouble(FfDriverFanoutReplication::frontierRouteReduction)
+                    .reversed()
+            )
+            .thenComparing(
+                Comparator
+                    .comparingDouble(FfDriverFanoutReplication::frontierPlacementQuality)
+                    .reversed()
+            )
+            .thenComparing(FfDriverFanoutReplication::placementFrontierPlacementKey);
+    }
+
+    private static boolean dominatesPlacement(
+        ControlledFfPlacementCandidate left,
+        ControlledFfPlacementCandidate right
+    ) {
+        double epsilon = 1.0e-9;
+        boolean atLeastAll =
+            frontierCriticalDistance(left) + epsilon >= frontierCriticalDistance(right)
+                && frontierRouteReduction(left) + epsilon >= frontierRouteReduction(right)
+                && frontierPlacementQuality(left) + epsilon >= frontierPlacementQuality(right)
+                && frontierBoundaryCost(left) <= frontierBoundaryCost(right) + epsilon;
+        boolean strictlyBetter =
+            frontierCriticalDistance(left) > frontierCriticalDistance(right) + epsilon
+                || frontierRouteReduction(left) > frontierRouteReduction(right) + epsilon
+                || frontierPlacementQuality(left) > frontierPlacementQuality(right) + epsilon
+                || frontierBoundaryCost(left) + epsilon < frontierBoundaryCost(right);
+        return atLeastAll && strictlyBetter;
+    }
+
+    private static Map<String, Object> placementFrontierEvidence(
+        ControlledFfPlacementCandidate candidate,
+        String status,
+        String reason
+    ) {
+        Map<String, Object> row = new LinkedHashMap<>();
+        row.put("status", status == null ? "" : status);
+        row.put("reason", reason == null ? "" : reason);
+        row.put("placement_key", placementFrontierPlacementKey(candidate));
+        PlacementTarget target = firstPlacementTarget(candidate);
+        row.put("site", target == null ? "" : target.site);
+        row.put("bel", target == null ? "" : target.bel);
+        row.put(
+            "critical_sink_distance_reduction",
+            roundedSignedMetric(frontierCriticalDistance(candidate))
+        );
+        row.put(
+            "predicted_route_span_reduction",
+            roundedScore(frontierRouteReduction(candidate))
+        );
+        row.put("placement_quality", roundedScore(frontierPlacementQuality(candidate)));
+        row.put("boundary_route_cost", roundedScore(frontierBoundaryCost(candidate)));
+        row.put("structural_score", roundedSignedMetric(frontierScore(candidate)));
+        return row;
+    }
+
+    private static String placementFrontierPlacementKey(
+        ControlledFfPlacementCandidate candidate
+    ) {
+        if (candidate == null || candidate.targets == null || candidate.targets.isEmpty()) {
+            return "";
+        }
+        List<String> keys = new ArrayList<>();
+        for (PlacementTarget target : candidate.targets) {
+            keys.add(target == null ? "" : target.placementKey());
+        }
+        return String.join("+", keys);
+    }
+
+    private static String placementFrontierSiteKey(
+        ControlledFfPlacementCandidate candidate
+    ) {
+        if (candidate == null || candidate.targets == null || candidate.targets.isEmpty()) {
+            return "";
+        }
+        List<String> sites = new ArrayList<>();
+        for (PlacementTarget target : candidate.targets) {
+            if (target == null || target.site == null || target.site.isEmpty()) {
+                sites.add(target == null ? "" : target.placementKey());
+            } else {
+                sites.add(target.site);
+            }
+        }
+        return String.join("+", sites);
+    }
+
+    private static PlacementTarget firstPlacementTarget(
+        ControlledFfPlacementCandidate candidate
+    ) {
+        if (candidate == null || candidate.targets == null || candidate.targets.isEmpty()) {
+            return null;
+        }
+        return candidate.targets.get(0);
+    }
+
+    private static double frontierScore(ControlledFfPlacementCandidate candidate) {
+        return candidate == null || candidate.score == null ? 0.0 : candidate.score.score;
+    }
+
+    private static double frontierCriticalDistance(
+        ControlledFfPlacementCandidate candidate
+    ) {
+        return frontierMetric(candidate, "critical_sink_driver_distance_reduction_signed");
+    }
+
+    private static double frontierRouteReduction(ControlledFfPlacementCandidate candidate) {
+        return frontierMetric(candidate, "predicted_route_span_reduction");
+    }
+
+    private static double frontierPlacementQuality(ControlledFfPlacementCandidate candidate) {
+        return frontierMetric(candidate, "placement_quality_score");
+    }
+
+    private static double frontierBoundaryCost(ControlledFfPlacementCandidate candidate) {
+        return frontierMetric(candidate, "average_boundary_route_cost_per_replica");
+    }
+
+    private static double frontierMetric(
+        ControlledFfPlacementCandidate candidate,
+        String key
+    ) {
+        if (candidate == null || candidate.score == null || candidate.score.components == null) {
+            return 0.0;
+        }
+        return numericComponent(candidate.score.components, key);
     }
 
     public static String selectPlanJson(
@@ -765,10 +1367,13 @@ public final class FfDriverFanoutReplication {
     }
 
     private static String ffProductionApplyMethodContract(FfReplicationPlanCandidate candidate) {
-        if (candidate == null || candidate.actionParams == null || !candidate.actionParams.onlyUseEmptySites) {
+        if (ffControlledPreApplyAdmission(candidate)) {
+            return "controlled_ff_clone_v1";
+        }
+        if (candidate == null || candidate.actionParams == null) {
             return "fanout_optimization_cut_fanout_v1";
         }
-        return "controlled_ff_clone_v1";
+        return "fanout_optimization_cut_fanout_v1";
     }
 
     private static boolean ffControlledPreApplyAdmission(FfReplicationPlanCandidate candidate) {
@@ -1261,6 +1866,26 @@ public final class FfDriverFanoutReplication {
             return 0.0;
         }
         return Math.round(Math.max(0.0, value) * 1000000.0) / 1000000.0;
+    }
+
+    private static double roundedSignedMetric(double value) {
+        if (!Double.isFinite(value)) {
+            return 0.0;
+        }
+        return Math.round(value * 1000000.0) / 1000000.0;
+    }
+
+    private static List<Map<String, Object>> copyMapList(
+        List<Map<String, Object>> rows
+    ) {
+        if (rows == null || rows.isEmpty()) {
+            return List.of();
+        }
+        List<Map<String, Object>> copy = new ArrayList<>();
+        for (Map<String, Object> row : rows) {
+            copy.add(row == null ? Map.of() : new LinkedHashMap<>(row));
+        }
+        return List.copyOf(copy);
     }
 
     private static String optionalStringField(String json, String fieldName) {

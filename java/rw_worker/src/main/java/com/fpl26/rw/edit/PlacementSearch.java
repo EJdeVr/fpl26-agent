@@ -2518,6 +2518,10 @@ public final class PlacementSearch {
             if (!canonical.isEmpty()) {
                 candidates.add(canonical);
             }
+            String dataSitePin = ffTargetDataSitePin(logicalPin, targetBel);
+            if (!dataSitePin.isEmpty()) {
+                candidates.add(dataSitePin);
+            }
             for (String sourcePin : sourcePins) {
                 if (targetBel.getPin(sourcePin) != null) {
                     candidates.add(sourcePin);
@@ -2531,6 +2535,29 @@ public final class PlacementSearch {
         }
         candidates.addAll(sourcePins);
         return uniqueStrings(candidates);
+    }
+
+    private static boolean ffDataSitePinRequirement(PinRequirement requirement) {
+        return requirement != null
+            && "D".equals(requirement.logicalPin)
+            && !requirement.outputPin
+            && requirement.physicalPin != null
+            && requirement.physicalPin.length() == 2
+            && requirement.physicalPin.charAt(1) == 'X'
+            && requirement.physicalPin.charAt(0) >= 'A'
+            && requirement.physicalPin.charAt(0) <= 'H';
+    }
+
+    private static String ffTargetDataSitePin(String logicalPin, BEL targetBel) {
+        if (!"D".equals(logicalPin) || targetBel == null || !targetBel.isFF()) {
+            return "";
+        }
+        String belName = targetBel.getName();
+        if (belName == null || belName.isEmpty()) {
+            return "";
+        }
+        char lane = Character.toUpperCase(belName.charAt(0));
+        return lane >= 'A' && lane <= 'H' ? lane + "X" : "";
     }
 
     private static String canonicalFfTargetPhysicalPin(String pinName) {
@@ -2826,15 +2853,24 @@ public final class PlacementSearch {
         if (site == null || bel == null || requirement == null || requirement.physicalPin.isEmpty()) {
             return new PinCompatibility(false, "");
         }
+        String sourceNetName = requirement.outputPin
+            ? ""
+            : logicalPinNetName(design, sourceCell, requirement.logicalPin);
         BELPin belPin = targetBelPin(site, bel, requirement.physicalPin);
         if (belPin == null) {
+            if (ffDataSitePinRequirement(requirement)) {
+                Net sitePinNet = siteInst == null
+                    ? null
+                    : netFromSitePin(siteInst, requirement.physicalPin);
+                return new PinCompatibility(
+                    netFreeOrSame(sitePinNet, sourceNetName),
+                    requirement.physicalPin
+                );
+            }
             return new PinCompatibility(requirement.optionalIfMissing, "");
         }
         String siteWire = safeString(belPin.getSiteWireName());
         String connectedSitePin = safeString(belPin.getConnectedSitePinName());
-        String sourceNetName = requirement.outputPin
-            ? ""
-            : logicalPinNetName(design, sourceCell, requirement.logicalPin);
         Net siteWireNet = siteInst == null ? null : netFromSiteWire(siteInst, siteWire);
         Net sitePinNet = siteInst == null ? null : netFromSitePin(siteInst, connectedSitePin);
         boolean siteWireCompatible = requirement.outputPin
@@ -2906,6 +2942,24 @@ public final class PlacementSearch {
             return evidence;
         }
         BELPin belPin = targetBelPin(site, bel, requirement.physicalPin);
+        if (belPin == null && ffDataSitePinRequirement(requirement)) {
+            Net sitePinNet = siteInst == null
+                ? null
+                : netFromSitePin(siteInst, requirement.physicalPin);
+            boolean compatible = netFreeOrSame(sitePinNet, sourceNetName);
+            evidence.put("status", compatible ? "free_or_same_site_pin" : "conflict");
+            evidence.put("bel_pin", "");
+            evidence.put("site_wire", "");
+            evidence.put("connected_site_pin", requirement.physicalPin);
+            evidence.put("site_wire_net", "");
+            evidence.put("site_pin_net", sitePinNet == null ? "" : sitePinNet.getName());
+            evidence.put("site_wire_free", true);
+            evidence.put("site_pin_free", sitePinNet == null);
+            evidence.put("site_wire_same_net", false);
+            evidence.put("site_pin_same_net", sameNetName(sitePinNet, sourceNetName));
+            evidence.put("compatible", compatible);
+            return evidence;
+        }
         if (belPin == null && requirement.optionalIfMissing) {
             evidence.put("status", "optional_target_bel_pin_missing");
             evidence.put("compatible", true);

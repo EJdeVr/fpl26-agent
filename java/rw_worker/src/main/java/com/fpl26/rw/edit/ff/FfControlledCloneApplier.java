@@ -77,9 +77,6 @@ public final class FfControlledCloneApplier {
         if (sinkGroups.size() != selectedReplicaCount + 1) {
             return "controlled FF clone requires original plus one sink group per replica";
         }
-        if (!onlyUseEmptySites) {
-            return "controlled FF clone v1 requires empty target sites";
-        }
         if (ecotoolsPrecondition != null) {
             return ecotoolsPrecondition;
         }
@@ -500,6 +497,14 @@ public final class FfControlledCloneApplier {
                         + logicalPinName
                 );
             }
+        }
+        String physicalNetName = connectedNetNameStrict(
+            design,
+            replicaCell.getName(),
+            logicalPinName
+        );
+        if (boundaryNet.getName().equals(physicalNetName)) {
+            return;
         }
         boundaryNet.connect(replicaCell, logicalPinName);
     }

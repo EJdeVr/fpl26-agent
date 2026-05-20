@@ -687,7 +687,7 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("SOURCE_RELIEF_ONLY", impact_class_source)
         self.assertIn("FunctionalProof", candidate_source)
         self.assertIn("safeForRanking", proof_source)
-        self.assertIn("leader_then_family_diverse_structural_fill_v1", consideration_source)
+        self.assertIn("leader_then_priority_frontier_family_fill_v2", consideration_source)
         self.assertIn("fillByFamilyDiversity", consideration_source)
         self.assertIn("sandboxFamilyKey", consideration_source)
         self.assertIn("final_consideration_selection_policy", consideration_source)
@@ -1319,8 +1319,12 @@ class WorkerFeatureSourceTests(unittest.TestCase):
             planner_source.index("sinkRecoveryCache.recoveredSinks"),
         )
         self.assertIn("FfPlacementTargetIndex.forSource", ff_plan_source)
-        self.assertIn("findFlipFlopPlacementTargetAlternatives", ff_plan_source)
+        self.assertIn("findFlipFlopPlacementTargetAlternatives", edit_source)
         self.assertIn("placementAlternativesPerPartition", ff_plan_source)
+        self.assertIn("placementFrontierSearchAlternativesPerPartition", ff_plan_source)
+        self.assertIn("ffPlacementFrontierTargetAlternatives", ff_plan_source)
+        self.assertIn("emptySitePlacementIndex", ff_plan_source)
+        self.assertIn("selectControlledFfPlacementFrontier", ff_plan_source)
         self.assertIn("controlledFfPlanAssessment", ff_plan_source)
         self.assertIn("rejectControlledFfCandidate", ff_plan_source)
         self.assertIn("controlledFfPlanFallbackBaselineAllowed", ff_plan_source)
@@ -1332,6 +1336,12 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("FfPlacementTargetIndex", edit_source)
         self.assertIn("defaultPlacementAlternatives", edit_source)
         self.assertIn("Math.ceil(actionParams.maxCandidateObjects", edit_source)
+        self.assertIn("actionParams.ffPlacementFrontierCapPerPartition", edit_source)
+        self.assertIn("uniquePlacementTargetAlternatives", edit_source)
+        self.assertIn("uniquePlacementCandidatesBySite", edit_source)
+        self.assertIn("same_site_lower_ranked_bel", edit_source)
+        self.assertIn("dominatesPlacement", edit_source)
+        self.assertIn('"ff_placement_frontier_policy"', edit_source)
         self.assertIn('"boundary_pin_evidence"', edit_source)
         self.assertIn('"data_boundary_classification"', edit_source)
         self.assertIn('"data_boundary_failure_reason"', edit_source)
@@ -1422,6 +1432,12 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn('"applied_controlled_multi_ff_clone_count"', summary_source)
         self.assertIn('"bounded_search_cap_exceeded_count"', summary_source)
         self.assertIn('"fanout_optimization_fallback_not_tried_reason"', summary_source)
+        self.assertIn('"raw_ff_partition_count"', summary_source)
+        self.assertIn('"oriented_ff_partition_count"', summary_source)
+        self.assertIn('"deduped_ff_partition_count"', summary_source)
+        self.assertIn('"ff_placement_frontier_policy"', summary_source)
+        self.assertIn('"ff_placement_frontier_cap_per_partition"', summary_source)
+        self.assertIn('"ff_placement_frontier_evidence"', summary_source)
 
     def test_replication_certificate_uses_post_mutation_evidence_not_requested_partition(self) -> None:
         edit_source = java_worker_sources()
@@ -3753,6 +3769,78 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("StructuralRanker.putStructuralRankEvidence", edit_source)
         self.assertIn('"tactic_local_structural_rank"', edit_source)
 
+    def test_ff_partitions_are_oriented_to_move_critical_sink_before_scoring(self) -> None:
+        sink_partition_source = java_source("edit", "SinkPartitioning.java")
+        ff_source = java_source("edit", "ff", "FfDriverFanoutReplication.java")
+        ff_scoring_source = java_source("edit", "ff", "FfReplicationScoring.java")
+        ff_applier_source = java_source("edit", "ff", "FfControlledCloneApplier.java")
+        placement_source = java_source("edit", "PlacementSearch.java")
+
+        orientation_source = function_body(
+            sink_partition_source,
+            "public SinkPartitionPlan orientCriticalSinkToSingleReplica",
+        )
+        collection_source = function_body(
+            ff_source,
+            "public static boolean collectPlanCandidatesForRecoveredSource",
+        )
+        helper_source = function_body(
+            ff_source,
+            "private static List<SinkPartitionPlan> orientFfPartitionsForCriticalSink",
+        )
+        method_contract_source = function_body(
+            ff_source,
+            "private static String ffProductionApplyMethodContract",
+        )
+        precondition_source = function_body(
+            ff_applier_source,
+            "public static String controlledFfClonePreconditionError",
+        )
+        boundary_connect_source = function_body(
+            ff_applier_source,
+            "private static void connectControlledFfBoundaryPin",
+        )
+        ff_target_pin_source = function_body(
+            placement_source,
+            "private static List<String> ffTargetPhysicalPinsForLogicalPin",
+        )
+        pin_compatibility_source = function_body(
+            placement_source,
+            "private static PinCompatibility pinCompatibility",
+        )
+
+        self.assertIn("orientCriticalSinkToSingleReplica", helper_source)
+        self.assertLess(
+            collection_source.index("orientFfPartitionsForCriticalSink(ffPartitions)"),
+            collection_source.index("boolean largeFanout"),
+        )
+        self.assertIn("seen.add(oriented.partitionKey())", helper_source)
+        self.assertIn("originalGroupPins.contains(criticalSinkPin)", orientation_source)
+        self.assertIn("replicaGroupPinSets.size() != 1", orientation_source)
+        self.assertIn("List.of(originalGroupPins)", orientation_source)
+        self.assertIn("replicaGroupPinSets.get(0)", orientation_source)
+        self.assertIn("criticalSinkOrientationSwapped", sink_partition_source)
+        self.assertIn("public boolean criticalSinkOrientationSwapped()", sink_partition_source)
+        self.assertIn("oriented.atomicPartitionError() == null ? oriented : this", orientation_source)
+        self.assertIn('"ff_partition_orientation"', ff_scoring_source)
+        self.assertIn('"critical_sink_to_replica"', ff_scoring_source)
+        self.assertIn('"ff_partition_swapped_for_path_impact"', ff_scoring_source)
+        self.assertIn("ffControlledPreApplyAdmission(candidate)", method_contract_source)
+        self.assertLess(
+            method_contract_source.index("ffControlledPreApplyAdmission(candidate)"),
+            method_contract_source.index('"fanout_optimization_cut_fanout_v1"'),
+        )
+        self.assertNotIn("!candidate.actionParams.onlyUseEmptySites", method_contract_source)
+        self.assertNotIn("requires empty target sites", precondition_source)
+        self.assertLess(
+            boundary_connect_source.index("connectedNetNameStrict"),
+            boundary_connect_source.index("boundaryNet.connect(replicaCell, logicalPinName)"),
+        )
+        self.assertIn("boundaryNet.getName().equals(physicalNetName)", boundary_connect_source)
+        self.assertIn("ffTargetDataSitePin(logicalPin, targetBel)", ff_target_pin_source)
+        self.assertIn("ffDataSitePinRequirement(requirement)", pin_compatibility_source)
+        self.assertIn("netFromSitePin(siteInst, requirement.physicalPin)", pin_compatibility_source)
+
     def test_clustered_replication_apply_proves_source_driver_pin_before_mutation(self) -> None:
         edit_source = java_worker_sources()
 
@@ -3811,6 +3899,7 @@ class WorkerFeatureSourceTests(unittest.TestCase):
             "ff_green_fanout_threshold",
             "ff_model_eligible_min_fanout",
             "ff_large_fanout_benefit_gate_mode",
+            "ff_placement_frontier_cap_per_partition",
             "short_cone_benefit_gate_mode",
             "short_cone_min_marginal_benefit_per_replica",
             "load_relief_path_impact_enabled",
@@ -4018,6 +4107,7 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("resolveUnique", consideration_source)
         self.assertIn("selected.size() >= globalConsiderationCap", consideration_source)
         self.assertIn("dedupedCandidateRows.add", consideration_source)
+        self.assertIn('"priority_family_diverse_candidate"', consideration_source)
         self.assertIn("fillLazyByFamilyDiversity", consideration_source)
         self.assertIn("fillLazyRawStructural", consideration_source)
         self.assertIn("plan.withCandidateId(candidateId)", clustered_candidate_source)

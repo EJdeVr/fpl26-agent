@@ -188,6 +188,7 @@ public final class ReplicationModels {
         public final int ffGreenFanoutThreshold;
         public final int ffModelEligibleMinFanout;
         public final String ffLargeFanoutBenefitGateMode;
+        public final int ffPlacementFrontierCapPerPartition;
         public final String shortConeBenefitGateMode;
         public final double shortConeMinMarginalBenefitPerReplica;
         public final String timingEstimatePruningMode;
@@ -233,6 +234,7 @@ public final class ReplicationModels {
             int ffGreenFanoutThreshold,
             int ffModelEligibleMinFanout,
             String ffLargeFanoutBenefitGateMode,
+            int ffPlacementFrontierCapPerPartition,
             String shortConeBenefitGateMode,
             double shortConeMinMarginalBenefitPerReplica,
             String timingEstimatePruningMode,
@@ -278,6 +280,8 @@ public final class ReplicationModels {
             this.ffGreenFanoutThreshold = ffGreenFanoutThreshold;
             this.ffModelEligibleMinFanout = ffModelEligibleMinFanout;
             this.ffLargeFanoutBenefitGateMode = ffLargeFanoutBenefitGateMode;
+            this.ffPlacementFrontierCapPerPartition =
+                ffPlacementFrontierCapPerPartition;
             this.shortConeBenefitGateMode = shortConeBenefitGateMode;
             this.shortConeMinMarginalBenefitPerReplica = shortConeMinMarginalBenefitPerReplica;
             this.timingEstimatePruningMode = timingEstimatePruningMode;
@@ -333,6 +337,10 @@ public final class ReplicationModels {
                 JsonSupport.requiredIntField(json, "ff_green_fanout_threshold"),
                 JsonSupport.requiredIntField(json, "ff_model_eligible_min_fanout"),
                 JsonSupport.requiredStringField(json, "ff_large_fanout_benefit_gate_mode"),
+                JsonSupport.requiredIntField(
+                    json,
+                    "ff_placement_frontier_cap_per_partition"
+                ),
                 JsonSupport.requiredStringField(json, "short_cone_benefit_gate_mode"),
                 JsonSupport.requiredDoubleField(json, "short_cone_min_marginal_benefit_per_replica"),
                 JsonSupport.requiredStringField(json, "timing_estimate_pruning_mode"),
@@ -414,6 +422,10 @@ public final class ReplicationModels {
             values.put("ff_green_fanout_threshold", ffGreenFanoutThreshold);
             values.put("ff_model_eligible_min_fanout", ffModelEligibleMinFanout);
             values.put("ff_large_fanout_benefit_gate_mode", ffLargeFanoutBenefitGateMode);
+            values.put(
+                "ff_placement_frontier_cap_per_partition",
+                ffPlacementFrontierCapPerPartition
+            );
             values.put("short_cone_benefit_gate_mode", shortConeBenefitGateMode);
             values.put(
                 "short_cone_min_marginal_benefit_per_replica",
