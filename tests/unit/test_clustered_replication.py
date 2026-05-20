@@ -703,6 +703,220 @@ class ClusteredReplicationPlanningTests(unittest.TestCase):
             text=True,
         )
 
+    def test_sandbox_probe_union_is_stable_deduped_and_round_robin_capped(self) -> None:
+        javac = shutil.which("javac")
+        java = shutil.which("java")
+        if javac is None or java is None:
+            self.skipTest("javac/java not available")
+        try:
+            rapidwright_jar = discover_rapidwright_jar()
+        except Exception as exc:  # pragma: no cover - machine local dependency
+            self.skipTest(f"RapidWright jar unavailable: {exc}")
+        classes = self.root / "sandbox_probe_union_classes"
+        classes.mkdir(parents=True)
+        harness = self.root / "SandboxProbeUnionHarness.java"
+        harness.write_text(
+            textwrap.dedent(
+                """
+                package com.fpl26.rw.sandbox;
+
+                import com.fpl26.rw.context.WorkerCriticalPath;
+                import com.fpl26.rw.context.WorkerCriticalPathSegment;
+                import java.util.LinkedHashSet;
+                import java.util.List;
+                import java.util.Map;
+                import java.util.Set;
+
+                public final class SandboxProbeUnionHarness {
+                    private static WorkerCriticalPath path(int index) {
+                        return new WorkerCriticalPath(
+                            index,
+                            -0.1,
+                            1.5,
+                            2.0,
+                            1.0,
+                            1.0,
+                            2,
+                            "clk_fpl26contest",
+                            "src" + index + "/Q",
+                            "dst" + index + "/D",
+                            List.of("src" + index + "/Q", "dst" + index + "/D"),
+                            List.of("src" + index, "dst" + index),
+                            List.of(new WorkerCriticalPathSegment("critical_net_" + index, "src" + index + "/Q", "dst" + index + "/D")),
+                            "{}"
+                        );
+                    }
+
+                    private static SandboxPhysicalDiff diff(
+                        List<String> createdNets,
+                        List<String> changedSinkNets,
+                        List<String> routeOnlyNets,
+                        List<SandboxPhysicalDiff.PinConnectivityChange> movedPins,
+                        List<String> movedCells
+                    ) {
+                        return new SandboxPhysicalDiff(
+                            List.of(),
+                            List.of(),
+                            movedCells,
+                            movedCells,
+                            createdNets,
+                            List.of(),
+                            List.of(),
+                            changedSinkNets,
+                            routeOnlyNets,
+                            routeOnlyNets,
+                            movedPins,
+                            movedPins,
+                            List.of("clk")
+                        );
+                    }
+
+                    private static void check(boolean condition, String message) {
+                        if (!condition) {
+                            throw new AssertionError(message);
+                        }
+                    }
+
+                    private static long countKind(
+                        List<SandboxProbeSpec> probes,
+                        String kind
+                    ) {
+                        return probes.stream().filter(p -> p.kind().equals(kind)).count();
+                    }
+
+                    private static SandboxProbeSpec firstByKind(
+                        List<SandboxProbeSpec> probes,
+                        String kind
+                    ) {
+                        return probes.stream().filter(p -> p.kind().equals(kind)).findFirst().orElseThrow();
+                    }
+
+                    public static void main(String[] args) {
+                        SandboxPhysicalDiff diffA = diff(
+                            List.of("created_net"),
+                            List.of("aaa_shared_net", "net_a", "net_b", "net_c"),
+                            List.of("route_a", "route_b", "route_c"),
+                            List.of(new SandboxPhysicalDiff.PinConnectivityChange("sink_a/D", "old_net", "aaa_shared_net")),
+                            List.of("moved_cell")
+                        );
+                        SandboxPhysicalDiff diffB = diff(
+                            List.of(),
+                            List.of("aaa_shared_net", "net_d"),
+                            List.of("route_d"),
+                            List.of(new SandboxPhysicalDiff.PinConnectivityChange("sink_b/D", "old_net_b", "net_d")),
+                            List.of()
+                        );
+                        List<SandboxProbeUnionBuilder.CandidateDiffContribution> contributions = List.of(
+                            new SandboxProbeUnionBuilder.CandidateDiffContribution("candidate_a", diffA),
+                            new SandboxProbeUnionBuilder.CandidateDiffContribution("candidate_b", diffB)
+                        );
+                        SandboxProbeUnionBuilder.Config config = new SandboxProbeUnionBuilder.Config(2, 2);
+                        SandboxProbeUnionBuilder.Result first = SandboxProbeUnionBuilder.build(
+                            List.of(path(1), path(2), path(3)),
+                            contributions,
+                            config
+                        );
+                        SandboxProbeUnionBuilder.Result second = SandboxProbeUnionBuilder.build(
+                            List.of(path(1), path(2), path(3)),
+                            contributions,
+                            config
+                        );
+
+                        check(
+                            first.probes().get(0).kind().equals(SandboxProbeSpec.VIVADO_CRITICAL_PATH)
+                                && first.probes().get(1).kind().equals(SandboxProbeSpec.VIVADO_CRITICAL_PATH),
+                            "Vivado top-K probes must be first in the union"
+                        );
+                        check(
+                            first.probes().get(0).stableKey().contains("path_index=1")
+                                && first.probes().get(1).stableKey().contains("path_index=2"),
+                            "Vivado top-K order should follow timing context order"
+                        );
+                        check(
+                            countKind(first.probes(), SandboxProbeSpec.VIVADO_CRITICAL_PATH) == 2,
+                            "Vivado critical path cap should be applied without dropping earlier top-K paths"
+                        );
+                        check(
+                            countKind(first.probes(), SandboxProbeSpec.CHANGED_NET_BRANCH) == 2,
+                            "changed net probes should honor per-kind cap"
+                        );
+                        Set<String> changedNetNames = new LinkedHashSet<>();
+                        for (SandboxProbeSpec probe : first.probes()) {
+                            if (probe.kind().equals(SandboxProbeSpec.CHANGED_NET_BRANCH)) {
+                                changedNetNames.add(probe.netName());
+                            }
+                        }
+                        check(
+                            changedNetNames.size() == 2,
+                            "round-robin cap should preserve probes from multiple changed-net groups"
+                        );
+                        SandboxProbeSpec shared = first.probes().stream()
+                            .filter(p -> p.stableKey().contains("net=aaa_shared_net"))
+                            .findFirst()
+                            .orElseThrow();
+                        check(
+                            shared.contributorCandidateIds().equals(List.of("candidate_a", "candidate_b")),
+                            "duplicate canonical probes should merge contributor ids without changing stable key"
+                        );
+                        check(
+                            countKind(first.probes(), SandboxProbeSpec.REROUTE_ONLY_BRANCH) == 2,
+                            "reroute-only probes should honor per-kind cap"
+                        );
+                        check(
+                            firstByKind(first.probes(), SandboxProbeSpec.CREATED_DRIVER_PATH).editOnly(),
+                            "created-driver probes should be marked edit-only"
+                        );
+                        check(
+                            first.probeUnionDigest().equals(second.probeUnionDigest()),
+                            "probe union digest should be stable across repeated builds"
+                        );
+                        check(
+                            first.probes().equals(second.probes()),
+                            "probe union ordering should be stable across repeated builds"
+                        );
+                        check(
+                            first.toMap().get("probe_union_digest").equals(first.probeUnionDigest()),
+                            "toMap should expose digest evidence"
+                        );
+                    }
+                }
+                """
+            ),
+            encoding="utf-8",
+        )
+        sandbox_root = Path("java/rw_worker/src/main/java/com/fpl26/rw/sandbox")
+        context_root = Path("java/rw_worker/src/main/java/com/fpl26/rw/context")
+        subprocess.run(
+            [
+                javac,
+                "-cp",
+                str(rapidwright_jar),
+                "-d",
+                str(classes),
+                str(context_root / "WorkerCriticalPath.java"),
+                str(context_root / "WorkerCriticalPathSegment.java"),
+                str(sandbox_root / "SandboxPhysicalSnapshot.java"),
+                str(sandbox_root / "SandboxPhysicalDiff.java"),
+                str(sandbox_root / "SandboxProbeSpec.java"),
+                str(sandbox_root / "SandboxProbeUnionBuilder.java"),
+                str(harness),
+            ],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        subprocess.run(
+            [
+                java,
+                "-cp",
+                os.pathsep.join([str(classes), str(rapidwright_jar)]),
+                "com.fpl26.rw.sandbox.SandboxProbeUnionHarness",
+            ],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+
     def test_normalized_params_are_deterministic_explicit_cap_profiles(self) -> None:
         small = normalize_clustered_replication_params(
             action_id=ActionId.REPLICATE_CLUSTERED_SMALL.value,
