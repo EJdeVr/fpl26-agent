@@ -3769,7 +3769,6 @@ public final class ClusteredReplicationService {
                         + String.valueOf(selectedObjectExtras.getOrDefault("alternative_net", ""))
                         + "|"
                         + partition.partitionKey(),
-                    timingContext,
                     EQUIVALENT_DRIVER_REWIRE,
                     "equivalent_driver",
                     sourceCellName,

@@ -23,17 +23,13 @@ public final class SandboxPlanLowering {
         String candidateId,
         WorkerTimingContext timingContext
     ) {
-        if (timingContext == null) {
-            throw new IllegalArgumentException("sandbox lowering requires WorkerTimingContext");
-        }
         Object parsed = EditJson.SimpleJsonParser.parse(planJson);
         if (!(parsed instanceof Map<?, ?> rawPlan)) {
             throw new IllegalArgumentException("sandbox lowering requires object replication plan");
         }
         return ClusteredSandboxEditPlanFactory.fromPlanMap(
             stringMap(rawPlan),
-            candidateId,
-            timingContext
+            candidateId
         );
     }
 

@@ -148,7 +148,6 @@ public final class LutCellReplicationPlanner {
             (finalRank, rankedCandidateCount, timingContext) ->
                 ClusteredSandboxEditPlanFactory.fromClusteredPlanFields(
                     "lut|" + tieBreaker,
-                    timingContext,
                     "lut_cell_replication_v1",
                     "lut_cell",
                     candidate.sourceCellName,

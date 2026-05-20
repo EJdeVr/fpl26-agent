@@ -167,7 +167,6 @@ public final class ShortConeReplicationPlanner {
             (finalRank, rankedCandidateCount, timingContext) ->
                 ClusteredSandboxEditPlanFactory.fromClusteredPlanFields(
                     "short_cone|" + tieBreaker,
-                    timingContext,
                     "short_cone_replication_v1",
                     "short_cone",
                     candidate.sourceCellName,

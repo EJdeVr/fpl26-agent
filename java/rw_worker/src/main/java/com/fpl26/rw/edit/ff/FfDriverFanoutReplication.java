@@ -1,6 +1,5 @@
 package com.fpl26.rw.edit.ff;
 
-import com.fpl26.rw.context.WorkerTimingContext;
 import com.fpl26.rw.edit.CandidatePlanFactory;
 import com.fpl26.rw.edit.ClusteredCandidate;
 import com.fpl26.rw.edit.EditSize;
@@ -20,13 +19,10 @@ import com.fpl26.rw.edit.StructuralRanker;
 import com.fpl26.rw.edit.ff.FfReplicationScoring.FfCandidateScore;
 import com.fpl26.rw.edit.SinkPartitioning.SinkPartitionPlan;
 import com.fpl26.rw.edit.ff.FfSourceClassifier.FfSourceClassEvidence;
-import com.fpl26.rw.sandbox.BurdenProbePath;
 import com.fpl26.rw.sandbox.ControlledFfCloneOp;
-import com.fpl26.rw.sandbox.NetRemap;
-import com.fpl26.rw.sandbox.PathPinRemap;
 import com.fpl26.rw.sandbox.RouteRepairScopeSpec;
+import com.fpl26.rw.sandbox.SandboxEditIdentityMap;
 import com.fpl26.rw.sandbox.SandboxEditPlan;
-import com.fpl26.rw.sandbox.SandboxTimingIntent;
 import com.xilinx.rapidwright.design.Cell;
 import com.xilinx.rapidwright.design.Design;
 import com.xilinx.rapidwright.design.Net;
@@ -1287,7 +1283,6 @@ public final class FfDriverFanoutReplication {
             (finalRank, rankedCandidateCount, timingContext) -> controlledFfSandboxPlan(
                 "ff|" + tieBreaker,
                 candidate,
-                timingContext,
                 tieBreaker
             ),
             0,
@@ -1300,7 +1295,6 @@ public final class FfDriverFanoutReplication {
     private static SandboxEditPlan controlledFfSandboxPlan(
         String candidateId,
         FfReplicationPlanCandidate candidate,
-        WorkerTimingContext timingContext,
         String proofManifestId
     ) {
         if (
@@ -1327,17 +1321,6 @@ public final class FfDriverFanoutReplication {
         List<String> boundaryNetNames = controlledFfSandboxBoundaryNetNames(candidate.placementTargets);
         List<String> affectedNets = uniqueStrings(concatStrings(sourceNets, boundaryNetNames));
         List<String> movedSinkPins = uniqueStrings(candidate.partition.replicaGroupPins);
-        List<BurdenProbePath> burdenProbePaths = burdenProbePathsForOriginalGroup(candidate);
-        List<String> movedCells = new ArrayList<>();
-        List<String> movedPins = new ArrayList<>();
-        for (String sinkPin : movedSinkPins) {
-            int slash = sinkPin == null ? -1 : sinkPin.lastIndexOf('/');
-            if (slash <= 0 || slash >= sinkPin.length() - 1) {
-                continue;
-            }
-            movedCells.add(sinkPin.substring(0, slash));
-            movedPins.add(sinkPin);
-        }
         return new SandboxEditPlan(
             candidateId,
             List.of(),
@@ -1350,21 +1333,7 @@ public final class FfDriverFanoutReplication {
             List.of(),
             List.of(),
             new RouteRepairScopeSpec(affectedNets, true),
-            new SandboxTimingIntent(
-                timingContext == null ? List.of() : timingContext.criticalPaths(),
-                affectedNets,
-                affectedNets,
-                uniqueStrings(movedCells),
-                uniqueStrings(movedPins),
-                movedSinkPins,
-                List.of(),
-                List.of(),
-                boundaryNetNames,
-                burdenProbePaths,
-                uniqueStrings(candidate.partition.originalGroupPins),
-                List.<PathPinRemap>of(),
-                List.<NetRemap>of()
-            ),
+            SandboxEditIdentityMap.empty(),
             Math.max(1, candidate.placementTargets.size()),
             Math.max(1, affectedNets.size()),
             movedSinkPins.size(),
@@ -1412,36 +1381,6 @@ public final class FfDriverFanoutReplication {
                 netNames.add(netName);
             }
         }
-    }
-
-    private static List<BurdenProbePath> burdenProbePathsForOriginalGroup(
-        FfReplicationPlanCandidate candidate
-    ) {
-        if (
-            candidate == null
-                || candidate.sourceNetName == null
-                || candidate.sourceNetName.isEmpty()
-                || candidate.driverPin == null
-                || candidate.driverPin.isEmpty()
-                || candidate.partition == null
-                || candidate.partition.originalGroupPins == null
-        ) {
-            return List.of();
-        }
-        List<BurdenProbePath> paths = new ArrayList<>();
-        for (String sinkPin : candidate.partition.originalGroupPins) {
-            if (sinkPin != null && !sinkPin.isEmpty()) {
-                paths.add(
-                    new BurdenProbePath(
-                        candidate.sourceNetName,
-                        candidate.driverPin,
-                        sinkPin,
-                        "retained_original_sink"
-                    )
-                );
-            }
-        }
-        return List.copyOf(paths);
     }
 
     private static List<String> concatStrings(

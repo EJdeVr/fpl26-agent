@@ -17,32 +17,29 @@ public final class SandboxEditIdentityMapFactory {
         Map<String, String> movedSinkEditedNets = new LinkedHashMap<>();
         Map<String, String> equivalentDriverNets = new LinkedHashMap<>();
 
+        merge(originalToCloneCells, plan.identityMap().originalToCloneCellNames());
+        merge(originalToReplacementNets, plan.identityMap().originalToReplacementNetNames());
+        merge(movedSinkOriginalNets, plan.identityMap().movedSinkOriginalNetNames());
+        merge(movedSinkEditedNets, plan.identityMap().movedSinkEditedNetNames());
+        merge(equivalentDriverNets, plan.identityMap().equivalentDriverSourceToDestinationNetNames());
+
         for (CellCloneOp clone : plan.cellClones()) {
             if (clone != null && !clone.sourceCellName().isEmpty() && !clone.cloneCellName().isEmpty()) {
                 originalToCloneCells.putIfAbsent(clone.sourceCellName(), clone.cloneCellName());
             }
         }
-        SandboxTimingIntent intent = plan.timingIntent();
-        if (intent != null) {
-            for (PathPinRemap remap : intent.pathPinRemaps()) {
-                if (remap == null) {
-                    continue;
-                }
-                String originalCell = cellName(remap.originalPinName());
-                String replacementCell = cellName(remap.replacementPinName());
-                if (!originalCell.isEmpty() && !replacementCell.isEmpty()) {
-                    originalToCloneCells.putIfAbsent(originalCell, replacementCell);
-                }
+        for (ControlledFfCloneOp controlledClone : plan.controlledFfClones()) {
+            if (controlledClone == null || controlledClone.sourceNetName().isEmpty()) {
+                continue;
             }
-            for (NetRemap remap : intent.netRemaps()) {
-                if (remap == null) {
+            for (com.fpl26.rw.edit.ReplicationModels.SinkGroup group : controlledClone.sinkGroups()) {
+                if (group == null || group.groupId == null || "original".equals(group.groupId)) {
                     continue;
                 }
-                if (!remap.originalNetName().isEmpty() && !remap.replacementNetName().isEmpty()) {
-                    originalToReplacementNets.putIfAbsent(
-                        remap.originalNetName(),
-                        remap.replacementNetName()
-                    );
+                for (String sinkPin : group.sinkPins) {
+                    if (sinkPin != null && !sinkPin.isEmpty()) {
+                        movedSinkOriginalNets.putIfAbsent(sinkPin, controlledClone.sourceNetName());
+                    }
                 }
             }
         }
@@ -67,9 +64,16 @@ public final class SandboxEditIdentityMapFactory {
         );
     }
 
-    private static String cellName(String logicalPin) {
-        String safe = logicalPin == null ? "" : logicalPin;
-        int slash = safe.lastIndexOf('/');
-        return slash <= 0 ? "" : safe.substring(0, slash);
+    private static void merge(Map<String, String> target, Map<String, String> values) {
+        if (target == null || values == null) {
+            return;
+        }
+        for (Map.Entry<String, String> entry : values.entrySet()) {
+            String key = entry.getKey() == null ? "" : entry.getKey();
+            String value = entry.getValue() == null ? "" : entry.getValue();
+            if (!key.isEmpty() && !value.isEmpty()) {
+                target.putIfAbsent(key, value);
+            }
+        }
     }
 }

@@ -14,7 +14,7 @@ public record SandboxEditPlan(
     List<NetUnrouteOp> netUnroutes,
     List<NetFanoutCutOp> netFanoutCuts,
     RouteRepairScopeSpec repairScope,
-    SandboxTimingIntent timingIntent,
+    SandboxEditIdentityMap identityMap,
     int expectedChangedCells,
     int expectedChangedNets,
     int expectedChangedSinks,
@@ -34,7 +34,7 @@ public record SandboxEditPlan(
         netUnroutes = netUnroutes == null ? List.of() : List.copyOf(netUnroutes);
         netFanoutCuts = netFanoutCuts == null ? List.of() : List.copyOf(netFanoutCuts);
         repairScope = repairScope == null ? RouteRepairScopeSpec.none() : repairScope;
-        timingIntent = timingIntent == null ? SandboxTimingIntent.empty() : timingIntent;
+        identityMap = identityMap == null ? SandboxEditIdentityMap.empty() : identityMap;
         expectedChangedCells = Math.max(0, expectedChangedCells);
         expectedChangedNets = Math.max(0, expectedChangedNets);
         expectedChangedSinks = Math.max(0, expectedChangedSinks);
@@ -42,10 +42,6 @@ public record SandboxEditPlan(
     }
 
     public static SandboxEditPlan noop(String candidateId) {
-        return noop(candidateId, SandboxTimingIntent.empty());
-    }
-
-    public static SandboxEditPlan noop(String candidateId, SandboxTimingIntent timingIntent) {
         return new SandboxEditPlan(
             candidateId,
             List.of(),
@@ -58,7 +54,7 @@ public record SandboxEditPlan(
             List.of(),
             List.of(),
             RouteRepairScopeSpec.none(),
-            timingIntent,
+            SandboxEditIdentityMap.empty(),
             0,
             0,
             0,
@@ -79,28 +75,7 @@ public record SandboxEditPlan(
             netUnroutes,
             netFanoutCuts,
             repairScope,
-            timingIntent,
-            expectedChangedCells,
-            expectedChangedNets,
-            expectedChangedSinks,
-            proofManifestId
-        );
-    }
-
-    public SandboxEditPlan withTimingIntent(SandboxTimingIntent timingIntent) {
-        return new SandboxEditPlan(
-            candidateId,
-            cellClones,
-            cellPlacements,
-            controlledFfClones,
-            pinDisconnects,
-            pinConnects,
-            sinkMoves,
-            netCreates,
-            netUnroutes,
-            netFanoutCuts,
-            repairScope,
-            timingIntent,
+            identityMap,
             expectedChangedCells,
             expectedChangedNets,
             expectedChangedSinks,
