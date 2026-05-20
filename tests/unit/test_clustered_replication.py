@@ -55,6 +55,119 @@ class ClusteredReplicationPlanningTests(unittest.TestCase):
     def tearDown(self) -> None:
         shutil.rmtree(self.root, ignore_errors=True)
 
+    def test_sandbox_affected_branch_seed_keys_are_deterministic(self) -> None:
+        javac = shutil.which("javac")
+        java = shutil.which("java")
+        if javac is None or java is None:
+            self.skipTest("javac/java not available")
+        classes = self.root / "sandbox_seed_classes"
+        classes.mkdir(parents=True)
+        sandbox_root = (
+            Path.cwd()
+            / "java"
+            / "rw_worker"
+            / "src"
+            / "main"
+            / "java"
+            / "com"
+            / "fpl26"
+            / "rw"
+            / "sandbox"
+        )
+        harness = self.root / "SandboxAffectedBranchSeedHarness.java"
+        harness.write_text(
+            textwrap.dedent(
+                """
+                import com.fpl26.rw.sandbox.SandboxAffectedBranchKind;
+                import com.fpl26.rw.sandbox.SandboxAffectedBranchSeed;
+                import java.util.Map;
+
+                public final class SandboxAffectedBranchSeedHarness {
+                    private static void check(boolean condition, String message) {
+                        if (!condition) {
+                            throw new AssertionError(message);
+                        }
+                    }
+
+                    public static void main(String[] args) {
+                        SandboxAffectedBranchSeed left = new SandboxAffectedBranchSeed(
+                            SandboxAffectedBranchKind.FF_CLONE_Q_MOVED_SINK,
+                            "ff|candidate|branch",
+                            "clone_q",
+                            "source/Q",
+                            "sink/I",
+                            "source_net",
+                            "source/Q",
+                            "source_net",
+                            "candidate_1",
+                            "ff",
+                            "semantic"
+                        );
+                        SandboxAffectedBranchSeed right = new SandboxAffectedBranchSeed(
+                            SandboxAffectedBranchKind.FF_CLONE_Q_MOVED_SINK,
+                            "ff|candidate|branch",
+                            "clone_q",
+                            "source/Q",
+                            "sink/I",
+                            "source_net",
+                            "source/Q",
+                            "source_net",
+                            "candidate_1",
+                            "ff",
+                            "semantic"
+                        );
+                        check(left.stableKey().equals(right.stableKey()), "stable keys must match");
+                        check(left.stableDigest().equals(right.stableDigest()), "stable digests must match");
+                        check(
+                            left.stableDigest().startsWith("sha256:") && left.stableDigest().length() == 71,
+                            "stable digest should be prefixed SHA-256"
+                        );
+                        Map<String, Object> evidence = left.toMap();
+                        check("ff_clone_q_moved_sink".equals(evidence.get("kind")), "kind should serialize as JSON value");
+                        check(evidence.containsKey("stable_key"), "evidence should include stable key");
+                        check(evidence.containsKey("stable_digest"), "evidence should include stable digest");
+                        check(
+                            SandboxAffectedBranchKind.fromJsonValue("ff_clone_q_moved_sink")
+                                == SandboxAffectedBranchKind.FF_CLONE_Q_MOVED_SINK,
+                            "json kind lookup should work"
+                        );
+                        SandboxAffectedBranchSeed compact = SandboxAffectedBranchSeed.of(
+                            SandboxAffectedBranchKind.ED_DESTINATION_MOVED_SINK,
+                            "destination_driver",
+                            "dst/O",
+                            "moved/I",
+                            "dst_net",
+                            "candidate_2",
+                            "ed",
+                            "semantic"
+                        );
+                        check(compact.noopCounterpartPinName().isEmpty(), "compact factory should normalize empty counterpart pin");
+                    }
+                }
+                """
+            ),
+            encoding="utf-8",
+        )
+        subprocess.run(
+            [
+                javac,
+                "-d",
+                str(classes),
+                str(sandbox_root / "SandboxAffectedBranchKind.java"),
+                str(sandbox_root / "SandboxAffectedBranchSeed.java"),
+                str(harness),
+            ],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        subprocess.run(
+            [java, "-cp", str(classes), "SandboxAffectedBranchSeedHarness"],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+
     def test_sandbox_comparator_failed_edit_prevents_noop_win(self) -> None:
         javac = shutil.which("javac")
         java = shutil.which("java")

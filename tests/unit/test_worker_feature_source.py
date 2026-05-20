@@ -69,6 +69,44 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("getManhattanDistance", timing_source)
         self.assertNotIn("getMaxDelayPath", timing_source)
 
+    def test_sandbox_edit_plan_declares_affected_branch_seed_contract(self) -> None:
+        edit_plan_source = java_source("sandbox", "SandboxEditPlan.java")
+        seed_source = java_source("sandbox", "SandboxAffectedBranchSeed.java")
+        kind_source = java_source("sandbox", "SandboxAffectedBranchKind.java")
+        replay_source = (REPO_ROOT / "tools" / "phase6" / "tmp" / "replay_generic_sandbox.py").read_text(
+            encoding="utf-8"
+        )
+
+        self.assertIn("List<SandboxAffectedBranchSeed> affectedBranchSeeds", edit_plan_source)
+        self.assertIn("affectedBranchSeeds == null ? List.of() : List.copyOf", edit_plan_source)
+        self.assertIn("withAffectedBranchSeeds", edit_plan_source)
+        self.assertIn("affectedBranchSeeds,", edit_plan_source)
+        self.assertIn("stableKey()", seed_source)
+        self.assertIn("stableDigest()", seed_source)
+        self.assertIn("toMap()", seed_source)
+        self.assertIn("fromJsonValue", kind_source)
+        for kind in (
+            "vivado_critical_path",
+            "ff_clone_q_moved_sink",
+            "ff_original_q_retained_sink",
+            "ff_original_q_moved_sink_noop_counterpart",
+            "ff_boundary_input_to_clone",
+            "lut_clone_o_moved_sink",
+            "lut_original_o_retained_sink",
+            "lut_boundary_input_to_clone",
+            "shortcone_new_output_moved_sink",
+            "shortcone_boundary_input",
+            "ed_source_retained_sink",
+            "ed_destination_existing_sink",
+            "ed_destination_moved_sink",
+            "ed_source_moved_sink_noop_counterpart",
+            "repair_scope_branch",
+        ):
+            with self.subTest(kind=kind):
+                self.assertIn(kind, kind_source)
+        self.assertIn("affected_branch_seed_count", replay_source)
+        self.assertIn("affected_branch_seed_sample", replay_source)
+
     def test_worker_does_not_silently_convert_extractor_failure_to_empty_paths(self) -> None:
         timing_source = (
             REPO_ROOT

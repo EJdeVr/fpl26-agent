@@ -1365,6 +1365,7 @@ public final class FfDriverFanoutReplication {
                 List.<PathPinRemap>of(),
                 List.<NetRemap>of()
             ),
+            List.of(),
             Math.max(1, candidate.placementTargets.size()),
             Math.max(1, affectedNets.size()),
             movedSinkPins.size(),

@@ -37,6 +37,7 @@ import com.fpl26.rw.sandbox.SandboxMeasurement;
 import com.fpl26.rw.sandbox.SandboxRequest;
 import com.fpl26.rw.sandbox.SandboxResult;
 import com.fpl26.rw.sandbox.SandboxRunner;
+import com.fpl26.rw.sandbox.SandboxAffectedBranchSeed;
 import com.fpl26.rw.sandbox.SandboxTimingIntent;
 import com.fpl26.rw.sandbox.SandboxTimingMeasurement;
 import com.fpl26.rw.sandbox.SandboxWorker;
@@ -120,6 +121,8 @@ public final class SandboxReplayMain {
                 row.put("expected_changed_cells", editPlan.expectedChangedCells());
                 row.put("expected_changed_nets", editPlan.expectedChangedNets());
                 row.put("expected_changed_sinks", editPlan.expectedChangedSinks());
+                row.put("affected_branch_seed_count", editPlan.affectedBranchSeeds().size());
+                row.put("affected_branch_seed_sample", sampleAffectedBranchSeeds(editPlan.affectedBranchSeeds(), 16));
                 row.put("timing_intent", timingIntentSummary(editPlan.timingIntent()));
                 lowered.add(row);
             }
@@ -397,6 +400,23 @@ public final class SandboxReplayMain {
         return rows;
     }
 
+    private static List<Map<String, Object>> sampleAffectedBranchSeeds(
+        List<SandboxAffectedBranchSeed> seeds,
+        int limit
+    ) {
+        List<Map<String, Object>> rows = new ArrayList<>();
+        if (seeds == null || limit <= 0) {
+            return rows;
+        }
+        for (SandboxAffectedBranchSeed seed : seeds) {
+            if (seed == null || rows.size() >= limit) {
+                continue;
+            }
+            rows.add(seed.toMap());
+        }
+        return rows;
+    }
+
     private static SandboxEditPlan syntheticPlan(
         Path dcp,
         String kind,
@@ -437,6 +457,7 @@ public final class SandboxReplayMain {
                     List.of(),
                     List.of()
                 ),
+                List.of(),
                 0,
                 1,
                 0,
@@ -479,6 +500,7 @@ public final class SandboxReplayMain {
                     List.of(),
                     List.of()
                 ),
+                List.of(),
                 1,
                 0,
                 0,
@@ -530,6 +552,7 @@ public final class SandboxReplayMain {
                     List.of(),
                     List.of()
                 ),
+                List.of(),
                 1,
                 affectedNets.size(),
                 0,

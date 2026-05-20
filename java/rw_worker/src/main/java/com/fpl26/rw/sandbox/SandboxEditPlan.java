@@ -15,6 +15,7 @@ public record SandboxEditPlan(
     List<NetFanoutCutOp> netFanoutCuts,
     RouteRepairScopeSpec repairScope,
     SandboxTimingIntent timingIntent,
+    List<SandboxAffectedBranchSeed> affectedBranchSeeds,
     int expectedChangedCells,
     int expectedChangedNets,
     int expectedChangedSinks,
@@ -35,6 +36,7 @@ public record SandboxEditPlan(
         netFanoutCuts = netFanoutCuts == null ? List.of() : List.copyOf(netFanoutCuts);
         repairScope = repairScope == null ? RouteRepairScopeSpec.none() : repairScope;
         timingIntent = timingIntent == null ? SandboxTimingIntent.empty() : timingIntent;
+        affectedBranchSeeds = affectedBranchSeeds == null ? List.of() : List.copyOf(affectedBranchSeeds);
         expectedChangedCells = Math.max(0, expectedChangedCells);
         expectedChangedNets = Math.max(0, expectedChangedNets);
         expectedChangedSinks = Math.max(0, expectedChangedSinks);
@@ -59,6 +61,7 @@ public record SandboxEditPlan(
             List.of(),
             RouteRepairScopeSpec.none(),
             timingIntent,
+            List.of(),
             0,
             0,
             0,
@@ -80,6 +83,7 @@ public record SandboxEditPlan(
             netFanoutCuts,
             repairScope,
             timingIntent,
+            affectedBranchSeeds,
             expectedChangedCells,
             expectedChangedNets,
             expectedChangedSinks,
@@ -101,6 +105,29 @@ public record SandboxEditPlan(
             netFanoutCuts,
             repairScope,
             timingIntent,
+            affectedBranchSeeds,
+            expectedChangedCells,
+            expectedChangedNets,
+            expectedChangedSinks,
+            proofManifestId
+        );
+    }
+
+    public SandboxEditPlan withAffectedBranchSeeds(List<SandboxAffectedBranchSeed> affectedBranchSeeds) {
+        return new SandboxEditPlan(
+            candidateId,
+            cellClones,
+            cellPlacements,
+            controlledFfClones,
+            pinDisconnects,
+            pinConnects,
+            sinkMoves,
+            netCreates,
+            netUnroutes,
+            netFanoutCuts,
+            repairScope,
+            timingIntent,
+            affectedBranchSeeds,
             expectedChangedCells,
             expectedChangedNets,
             expectedChangedSinks,

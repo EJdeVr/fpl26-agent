@@ -250,6 +250,7 @@ public final class ClusteredSandboxEditPlanFactory {
                 pathPinRemaps,
                 netRemaps
             ),
+            List.of(),
             cellClones.size(),
             affectedNets.size(),
             changedSinkCount,
