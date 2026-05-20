@@ -1,14 +1,18 @@
 package com.fpl26.rw.edit;
 
+import com.fpl26.rw.context.WorkerTimingContext;
 import com.fpl26.rw.sandbox.CellCloneOp;
 import com.fpl26.rw.sandbox.CellPlaceOp;
+import com.fpl26.rw.sandbox.BurdenProbePath;
 import com.fpl26.rw.sandbox.NetCreateOp;
 import com.fpl26.rw.sandbox.NetUnrouteOp;
+import com.fpl26.rw.sandbox.NetRemap;
+import com.fpl26.rw.sandbox.PathPinRemap;
 import com.fpl26.rw.sandbox.PinConnectOp;
 import com.fpl26.rw.sandbox.PinDisconnectOp;
 import com.fpl26.rw.sandbox.RouteRepairScopeSpec;
-import com.fpl26.rw.sandbox.SandboxEditIdentityMap;
 import com.fpl26.rw.sandbox.SandboxEditPlan;
+import com.fpl26.rw.sandbox.SandboxTimingIntent;
 import com.fpl26.rw.sandbox.SinkMoveOp;
 import com.fpl26.rw.edit.SinkPartitioning.SinkPartitionPlan;
 
@@ -28,6 +32,7 @@ public final class ClusteredSandboxEditPlanFactory {
 
     public static SandboxEditPlan fromClusteredPlanFields(
         String candidateId,
+        WorkerTimingContext timingContext,
         String replicationType,
         String sourceObjectKind,
         String sourceCellName,
@@ -64,16 +69,21 @@ public final class ClusteredSandboxEditPlanFactory {
             normalizedActionParams == null ? Map.of() : normalizedActionParams
         );
         plan.put("proof_manifest_id", stringValue(proofManifestId));
-        return fromPlanMap(plan, candidateId);
+        return fromPlanMap(plan, candidateId, timingContext);
     }
 
     static SandboxEditPlan fromPlanMap(
         Map<String, Object> plan,
-        String candidateId
+        String candidateId,
+        WorkerTimingContext timingContext
     ) {
         if (plan == null) {
             throw new IllegalArgumentException("sandbox lowering requires object replication plan");
         }
+        if (timingContext == null) {
+            throw new IllegalArgumentException("sandbox lowering requires WorkerTimingContext");
+        }
+        WorkerTimingContext safeTimingContext = timingContext;
         String replicationType = stringValue(plan.get("replication_type"));
         Map<String, Object> selectedObject = mapValue(plan.get("selected_object"));
         String sourceCell = stringValue(selectedObject.get("source_cell"));
@@ -93,11 +103,29 @@ public final class ClusteredSandboxEditPlanFactory {
         List<PinConnectOp> pinConnects = new ArrayList<>();
         Set<String> pinConnectKeys = new LinkedHashSet<>();
         Set<String> affectedNets = new LinkedHashSet<>();
-        Map<String, String> originalToReplacementNets = new LinkedHashMap<>();
-        Map<String, String> equivalentDriverNets = new LinkedHashMap<>();
+        Set<String> reroutedNetNames = new LinkedHashSet<>();
+        Set<String> movedCellNames = new LinkedHashSet<>();
+        Set<String> movedPinNames = new LinkedHashSet<>();
+        Set<String> createdOrDestinationNetNames = new LinkedHashSet<>();
+        Set<String> boundaryNetNames = new LinkedHashSet<>();
+        Set<String> movedSinkPinNames = new LinkedHashSet<>();
+        Set<String> burdenedExistingNetNames = new LinkedHashSet<>();
+        List<BurdenProbePath> burdenProbePaths = new ArrayList<>();
+        Set<String> burdenProbeSinkPinNames = new LinkedHashSet<>();
+        List<PathPinRemap> pathPinRemaps = new ArrayList<>();
+        List<NetRemap> netRemaps = new ArrayList<>();
         if (!sourceNet.isEmpty()) {
             affectedNets.add(sourceNet);
         }
+        collectMovedSinkPins(sinkClusters, movedSinkPinNames, movedCellNames, movedPinNames);
+        collectOriginalSinkPins(sinkClusters, burdenProbeSinkPinNames);
+        addBurdenProbePaths(
+            burdenProbePaths,
+            sourceNet,
+            driverPin,
+            burdenProbeSinkPinNames,
+            "retained_original_sink"
+        );
 
         int selectedReplicaCount = intValue(plan.get("selected_replica_count"), 0);
         if (EQUIVALENT_DRIVER_REWIRE.equals(replicationType)) {
@@ -106,8 +134,10 @@ public final class ClusteredSandboxEditPlanFactory {
                 throw new IllegalArgumentException("equivalent-driver sandbox plan lacks alternative_net");
             }
             affectedNets.add(targetNet);
+            createdOrDestinationNetNames.add(targetNet);
+            burdenedExistingNetNames.add(targetNet);
             if (!sourceNet.isEmpty()) {
-                equivalentDriverNets.putIfAbsent(sourceNet, targetNet);
+                netRemaps.add(new NetRemap(sourceNet, targetNet));
             }
             sinkMoves.addAll(sinkMovesForTarget(sinkClusters, sourceNet, targetNet, "replica_"));
         } else {
@@ -139,6 +169,7 @@ public final class ClusteredSandboxEditPlanFactory {
                 }
                 cellClones.add(new CellCloneOp(targetSourceCell, cloneName, primitiveType, Map.of()));
                 cellPlacements.add(new CellPlaceOp(cloneName, site, bel, Map.of()));
+                movedCellNames.add(cloneName);
                 for (Map<String, Object> wire : requiredSiteWireEvidence(target)) {
                     String logicalPin = stringValue(wire.get("logical_pin"));
                     String boundaryNet = stringValue(wire.get("source_boundary_net"));
@@ -153,6 +184,9 @@ public final class ClusteredSandboxEditPlanFactory {
                     }
                     addPinConnect(pinConnects, pinConnectKeys, cloneName, logicalPin, boundaryNet);
                     affectedNets.add(boundaryNet);
+                    boundaryNetNames.add(boundaryNet);
+                    movedPinNames.add(cloneName + "/" + logicalPin);
+                    addPathPinRemap(pathPinRemaps, targetSourceCell, cloneName, logicalPin);
                 }
                 boolean rootLike = targetSourceCell.equals(sourceCell)
                     || "lut_cell_replication_v1".equals(replicationType)
@@ -163,8 +197,11 @@ public final class ClusteredSandboxEditPlanFactory {
                     netCreates.add(new NetCreateOp(replicaNet));
                     addPinConnect(pinConnects, pinConnectKeys, cloneName, outputPin, replicaNet);
                     affectedNets.add(replicaNet);
+                    createdOrDestinationNetNames.add(replicaNet);
+                    movedPinNames.add(cloneName + "/" + outputPin);
+                    addPathPinRemap(pathPinRemaps, targetSourceCell, cloneName, outputPin);
                     if (!sourceNet.isEmpty()) {
-                        originalToReplacementNets.putIfAbsent(sourceNet, replicaNet);
+                        netRemaps.add(new NetRemap(sourceNet, replicaNet));
                     }
                 }
                 if (selectedReplicaCount > 0 && replicaNetById.size() >= selectedReplicaCount) {
@@ -182,6 +219,7 @@ public final class ClusteredSandboxEditPlanFactory {
         for (String affectedNet : affectedNets) {
             if (!affectedNet.isEmpty()) {
                 netUnroutes.add(new NetUnrouteOp(affectedNet));
+                reroutedNetNames.add(affectedNet);
             }
         }
         int changedSinkCount = sinkMoves.size();
@@ -197,12 +235,20 @@ public final class ClusteredSandboxEditPlanFactory {
             netUnroutes,
             List.of(),
             new RouteRepairScopeSpec(new ArrayList<>(affectedNets), true),
-            new SandboxEditIdentityMap(
-                Map.of(),
-                originalToReplacementNets,
-                Map.of(),
-                Map.of(),
-                equivalentDriverNets
+            new SandboxTimingIntent(
+                safeTimingContext.criticalPaths(),
+                new ArrayList<>(affectedNets),
+                new ArrayList<>(reroutedNetNames),
+                new ArrayList<>(movedCellNames),
+                new ArrayList<>(movedPinNames),
+                new ArrayList<>(movedSinkPinNames),
+                new ArrayList<>(createdOrDestinationNetNames),
+                new ArrayList<>(burdenedExistingNetNames),
+                new ArrayList<>(boundaryNetNames),
+                burdenProbePaths,
+                new ArrayList<>(burdenProbeSinkPinNames),
+                pathPinRemaps,
+                netRemaps
             ),
             cellClones.size(),
             affectedNets.size(),
@@ -212,6 +258,98 @@ public final class ClusteredSandboxEditPlanFactory {
                 firstNonEmpty(stringValue(plan.get("plan_digest")), stringValue(plan.get("scope_digest")))
             )
         );
+    }
+
+    private static void collectMovedSinkPins(
+        List<Map<String, Object>> sinkClusters,
+        Set<String> movedSinkPinNames,
+        Set<String> movedCellNames,
+        Set<String> movedPinNames
+    ) {
+        if (sinkClusters == null || movedSinkPinNames == null) {
+            return;
+        }
+        for (Map<String, Object> group : sinkClusters) {
+            String clusterId = stringValue(group.get("cluster_id"));
+            if (!clusterId.startsWith("replica_")) {
+                continue;
+            }
+            for (String sinkPin : stringList(group.get("sink_pins"))) {
+                if (sinkPin != null && !sinkPin.isEmpty()) {
+                    movedSinkPinNames.add(sinkPin);
+                    if (movedPinNames != null) {
+                        movedPinNames.add(sinkPin);
+                    }
+                    LogicalPinParts parts = splitLogicalPin(sinkPin);
+                    if (parts.valid() && movedCellNames != null) {
+                        movedCellNames.add(parts.cellName);
+                    }
+                }
+            }
+        }
+    }
+
+    private static void collectOriginalSinkPins(
+        List<Map<String, Object>> sinkClusters,
+        Set<String> sinkPinNames
+    ) {
+        if (sinkClusters == null || sinkPinNames == null) {
+            return;
+        }
+        for (Map<String, Object> group : sinkClusters) {
+            if (!"original".equals(stringValue(group.get("cluster_id")))) {
+                continue;
+            }
+            for (String sinkPin : stringList(group.get("sink_pins"))) {
+                if (sinkPin != null && !sinkPin.isEmpty()) {
+                    sinkPinNames.add(sinkPin);
+                }
+            }
+        }
+    }
+
+    private static void addBurdenProbePaths(
+        List<BurdenProbePath> paths,
+        String netName,
+        String sourcePinName,
+        Set<String> sinkPinNames,
+        String probeKind
+    ) {
+        if (
+            paths == null
+                || netName == null
+                || netName.isEmpty()
+                || sourcePinName == null
+                || sourcePinName.isEmpty()
+                || sinkPinNames == null
+        ) {
+            return;
+        }
+        for (String sinkPinName : sinkPinNames) {
+            if (sinkPinName != null && !sinkPinName.isEmpty()) {
+                paths.add(new BurdenProbePath(netName, sourcePinName, sinkPinName, probeKind));
+            }
+        }
+    }
+
+    private static void addPathPinRemap(
+        List<PathPinRemap> remaps,
+        String sourceCell,
+        String replacementCell,
+        String logicalPin
+    ) {
+        if (
+            remaps == null
+                || sourceCell == null
+                || sourceCell.isEmpty()
+                || replacementCell == null
+                || replacementCell.isEmpty()
+                || logicalPin == null
+                || logicalPin.isEmpty()
+        ) {
+            return;
+        }
+        remaps.add(new PathPinRemap(sourceCell + "/" + logicalPin, replacementCell + "/" + logicalPin));
     }
 
     private static void addPinConnect(

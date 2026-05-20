@@ -231,6 +231,82 @@ proc fpl26_emit_contest_path {index path} {
         [fpl26_join_object_names $pins] [fpl26_join_object_names $cells] $nets $net_source_pins $net_sink_pins]
 }
 
+proc fpl26_first_branch_key_for_path {path} {
+    set pins [get_pins -quiet -of_objects $path]
+    set branch_records [fpl26_branch_records_for_path $pins]
+    if {[llength $branch_records] < 1} {
+        return [list "-" "-" "-"]
+    }
+    set first_branch [lindex $branch_records 0]
+    set net_name [lindex $first_branch 0]
+    set source_pin [get_property NAME [lindex $first_branch 1]]
+    set sink_pin [get_property NAME [lindex $first_branch 2]]
+    return [list $net_name $source_pin $sink_pin]
+}
+
+proc fpl26_diverse_path_key {path path_index} {
+    set startpoint_pin [get_property STARTPOINT_PIN $path]
+    set endpoint_pin [get_property ENDPOINT_PIN $path]
+    if {[catch {set first_branch_key [fpl26_first_branch_key_for_path $path]}]} {
+        set first_branch_key [list "unresolved_first_branch" "-" "-"]
+    }
+    return [list $startpoint_pin $endpoint_pin {*}$first_branch_key]
+}
+
+proc fpl26_select_diverse_timing_paths {raw_paths max_paths} {
+    set selected_paths {}
+    set skipped_duplicate 0
+    catch {array unset seen_diversity_keys}
+    array set seen_diversity_keys {}
+    set path_index 0
+    foreach path $raw_paths {
+        if {[llength $selected_paths] >= $max_paths} {
+            break
+        }
+        incr path_index
+        set diversity_key [fpl26_diverse_path_key $path $path_index]
+        if {[info exists seen_diversity_keys($diversity_key)]} {
+            incr skipped_duplicate
+            continue
+        }
+        set seen_diversity_keys($diversity_key) 1
+        lappend selected_paths $path
+    }
+    set ::fpl26_last_path_diversity_skipped_duplicate $skipped_duplicate
+    return $selected_paths
+}
+
+proc fpl26_query_diverse_contest_paths {clocks max_paths} {
+    set raw_limit $max_paths
+    set nworst_limit $max_paths
+    set unique_pins_used 1
+    if {[catch {
+        set raw_paths [get_timing_paths -setup -from $clocks -to $clocks -nworst $nworst_limit -max_paths $raw_limit -unique_pins]
+    }]} {
+        set unique_pins_used 0
+        set raw_paths [get_timing_paths -setup -from $clocks -to $clocks -nworst $nworst_limit -max_paths $raw_limit]
+    }
+    set paths [fpl26_select_diverse_timing_paths $raw_paths $max_paths]
+    set ::fpl26_last_path_diversity_requested $max_paths
+    set ::fpl26_last_path_diversity_raw_limit $raw_limit
+    set ::fpl26_last_path_diversity_nworst_limit $nworst_limit
+    set ::fpl26_last_path_diversity_raw_count [llength $raw_paths]
+    set ::fpl26_last_path_diversity_emitted [llength $paths]
+    set ::fpl26_last_path_diversity_unique_pins_used $unique_pins_used
+    return $paths
+}
+
+proc fpl26_emit_contest_path_diversity_evidence {} {
+    puts [format "FPL26_CONTEST_DIVERSE_PATHS schema_version=1 requested=%d raw_limit=%d nworst_limit=%d raw_count=%d emitted=%d skipped_duplicate=%d unique_pins=%d policy=start_endpoint_first_branch_v1" \
+        $::fpl26_last_path_diversity_requested \
+        $::fpl26_last_path_diversity_raw_limit \
+        $::fpl26_last_path_diversity_nworst_limit \
+        $::fpl26_last_path_diversity_raw_count \
+        $::fpl26_last_path_diversity_emitted \
+        $::fpl26_last_path_diversity_skipped_duplicate \
+        $::fpl26_last_path_diversity_unique_pins_used]
+}
+
 proc fpl26_query_contest_critical_paths {clock_name max_paths} {
     fpl26_reset_net_name_cache
     set clocks [get_clocks -quiet $clock_name]
@@ -243,12 +319,13 @@ proc fpl26_query_contest_critical_paths {clock_name max_paths} {
         error "max_paths must be positive"
     }
 
-    set paths [get_timing_paths -setup -from $clocks -to $clocks -nworst $max_paths -max_paths $max_paths]
+    set paths [fpl26_query_diverse_contest_paths $clocks $max_paths]
     if {[llength $paths] < 1} {
         puts "FPL26_CONTEST_PATH_ERROR reason=no_timing_path clock_name=$clock_name count=0"
         error "no setup timing path found for contest clock"
     }
 
+    fpl26_emit_contest_path_diversity_evidence
     set index 0
     foreach path $paths {
         incr index
@@ -268,13 +345,14 @@ proc fpl26_query_contest_clock_and_critical_paths {clock_name max_paths} {
         error "max_paths must be positive"
     }
 
-    set paths [get_timing_paths -setup -from $clocks -to $clocks -nworst $max_paths -max_paths $max_paths]
+    set paths [fpl26_query_diverse_contest_paths $clocks $max_paths]
     if {[llength $paths] < 1} {
         puts "FPL26_CONTEST_PATH_ERROR reason=no_timing_path clock_name=$clock_name count=0"
         error "no setup timing path found for contest clock"
     }
 
     fpl26_emit_contest_clock_from_path $clock_name $clock_count [lindex $paths 0]
+    fpl26_emit_contest_path_diversity_evidence
     set index 0
     foreach path $paths {
         incr index

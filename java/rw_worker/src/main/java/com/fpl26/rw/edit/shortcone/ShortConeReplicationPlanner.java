@@ -167,6 +167,7 @@ public final class ShortConeReplicationPlanner {
             (finalRank, rankedCandidateCount, timingContext) ->
                 ClusteredSandboxEditPlanFactory.fromClusteredPlanFields(
                     "short_cone|" + tieBreaker,
+                    timingContext,
                     "short_cone_replication_v1",
                     "short_cone",
                     candidate.sourceCellName,
@@ -204,10 +205,6 @@ public final class ShortConeReplicationPlanner {
         components.put(
             "clustered_sandbox_global_candidate_cap",
             actionParams.clusteredSandboxGlobalCandidateCap
-        );
-        components.put(
-            "clustered_sandbox_design_cache_memory_mb",
-            actionParams.clusteredSandboxDesignCacheMemoryMb
         );
         components.put(
             "clustered_sandbox_close_relief_ratio",

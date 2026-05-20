@@ -1,9 +1,14 @@
 package com.fpl26.rw.sandbox;
 
-import com.fpl26.rw.sandbox.SandboxPhysicalSnapshot.NetFingerprint;
-import com.fpl26.rw.sandbox.SandboxProbeResolver.Resolution;
+import com.fpl26.rw.context.WorkerCriticalPath;
+import com.fpl26.rw.context.WorkerCriticalPathSegment;
+import com.xilinx.rapidwright.design.Cell;
 import com.xilinx.rapidwright.design.Design;
 import com.xilinx.rapidwright.design.Net;
+import com.xilinx.rapidwright.design.SiteInst;
+import com.xilinx.rapidwright.design.SitePinInst;
+import com.xilinx.rapidwright.edif.EDIFCellInst;
+import com.xilinx.rapidwright.edif.EDIFPort;
 import com.xilinx.rapidwright.rwroute.RWRouteConfig;
 import com.xilinx.rapidwright.timing.TimingEdge;
 import com.xilinx.rapidwright.timing.TimingGraph;
@@ -12,45 +17,60 @@ import com.xilinx.rapidwright.timing.TimingManager;
 import java.io.OutputStream;
 import java.io.PrintStream;
 import java.util.ArrayList;
+import java.util.ArrayDeque;
 import java.util.Collection;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Queue;
 import java.util.Set;
 
 public final class SandboxTimingMeasurement {
-    public static final String TIMING_MODE = "physical_diff_probe_union_worst_rw_delay";
+    public static final String TIMING_MODE = "bounded_relief_burden_ensemble_worst_rw_delay";
 
+    private static final int MAX_SELECTED_PATHS = 96;
+    private static final int MAX_SELECTED_SEGMENTS = 1024;
     private static final int MAX_TIMING_NETS = 512;
     private static final int MAX_TIMING_TOTAL_PIPS = 64_000;
     private static final int MAX_SINGLE_NET_FANOUT = 2_048;
     private static final int MAX_SINGLE_NET_PIPS = 12_000;
-    private static final int MAX_PROBE_PATHS = 8_192;
-    private static final int MAX_PROBE_SAMPLE = 32;
+    private static final int MAX_BURDEN_PROBES = 256;
+    private static final int MAX_BURDEN_PROBES_PER_NET = 32;
+    private static final int MAX_DOWNSTREAM_PROBES = 256;
+    private static final int MAX_DOWNSTREAM_PROBES_PER_SEED = 16;
+    private static final int MAX_DOWNSTREAM_CELLS_PER_SEED = 256;
+    private static final int MAX_DOWNSTREAM_NETS_PER_SEED = 256;
+    private static final int MAX_DOWNSTREAM_DEPTH = 12;
+    private static final int MAX_FULL_DOWNSTREAM_PATH_EDGES = 96;
 
     private SandboxTimingMeasurement() {
     }
 
     /*
-     * The sandbox score is intentionally one thing:
+     * The sandbox is an optional chooser, not signoff. It receives:
+     *   - Vivado critical path skeletons collected once by the Python/Vivado layer.
+     *   - Generic edit anchors from SandboxEditPlan lowering.
+     *   - A RapidWright Design copy after optional sandbox edit and route repair.
      *
-     *   score_ps = max RapidWright delay over the shared physical-diff probe union.
+     * It deliberately does not ask RapidWright for the max path in the whole
+     * design, and it does not add Vivado and RapidWright delays together. It
+     * builds one bounded ensemble and compares no-op/edit RW delays inside
+     * that same ensemble:
      *
-     * The probe union is built by SandboxRunner from the original Vivado
-     * critical paths and every successfully prepared candidate's physical diff.
-     * This class does not select candidate-specific timing corridors, does not
-     * discover tactic-specific burden/downstream probes, does not ask
-     * RapidWright for the full-design max path, and does not add Vivado delays
-     * to RapidWright delays.
+     *   1. relief probes: fixed top-K Vivado critical path skeletons.
+     *   2. branch burden probes: existing source-to-sink branches on affected,
+     *      rerouted, boundary, or burdened-existing nets.
+     *   3. downstream burden probes: full bounded timing-graph paths from the
+     *      current driver of a moved/affected sink through its downstream cone
+     *      to sequential endpoints.
+     *
+     * The sandbox score is the slowest resolved probe in that bounded ensemble.
+     * No-op is just candidate zero with the same ensemble. The intent anchors
+     * are resolution/probe hints, not path-selection filters or scoring weights.
      */
-    public static TimingSnapshot measure(
-        Design design,
-        List<SandboxProbeSpec> probeUnion,
-        SandboxEditIdentityMap identityMap,
-        boolean originalNoop,
-        String probeUnionDigest
-    ) {
+    public static TimingSnapshot measure(Design design, SandboxEditPlan plan) {
         if (design == null) {
             return TimingSnapshot.failure(
                 "java.lang.IllegalArgumentException",
@@ -58,24 +78,26 @@ public final class SandboxTimingMeasurement {
             );
         }
         try {
-            List<SandboxProbeSpec> probes = probeUnion == null ? List.of() : List.copyOf(probeUnion);
-            if (probes.isEmpty()) {
-                return TimingSnapshot.unavailable(
-                    "probe_union_empty",
-                    "sandbox timing requires at least one canonical probe",
-                    probeUnionDigest,
-                    0
-                );
+            SandboxTimingIntent timingIntent = plan == null
+                ? SandboxTimingIntent.empty()
+                : plan.timingIntent();
+            SandboxTimingIntent safeIntent = timingIntent == null
+                ? SandboxTimingIntent.empty()
+                : timingIntent;
+            PathSelection selection = selectPaths(safeIntent);
+            if (!selection.usable()) {
+                return TimingSnapshot.unavailable(selection.status(), selection.reason());
             }
-            SandboxPhysicalSnapshot snapshot = SandboxPhysicalSnapshot.fromDesign(design);
-            ProbeResolutionSet resolutionSet = resolveProbes(
+            BurdenProbeSelection burdenProbes = selectBurdenProbes(design, safeIntent);
+            DownstreamProbeSelection downstreamProbes =
+                selectDownstreamProbes(design, safeIntent);
+            NetSelection nets = resolveTimingNets(
                 design,
-                snapshot,
-                probes,
-                identityMap,
-                originalNoop
+                safeIntent,
+                selection.paths(),
+                burdenProbes.probes(),
+                downstreamProbes.timingNets()
             );
-            NetSelection nets = selectTimingNets(resolutionSet.timingNets());
             if (!nets.usable()) {
                 return TimingSnapshot.capUnavailable(
                     nets.status(),
@@ -83,14 +105,10 @@ public final class SandboxTimingMeasurement {
                     nets.capObject(),
                     nets.capValue(),
                     nets.capLimit(),
-                    probeUnionDigest,
-                    probes.size(),
-                    resolutionSet.resolvedProbeCount(),
-                    resolutionSet.unresolvedProbeCount(),
-                    resolutionSet.absentProbeCount(),
-                    resolutionSet.resolvedSegmentCount(),
-                    resolutionSet.unresolvedSegmentCount(),
-                    resolutionSet.resolutionSample()
+                    selection.indices(),
+                    selection.resolvedSegmentCount(),
+                    selection.editedSegmentCount(),
+                    selection.touchedEdit()
                 );
             }
 
@@ -106,79 +124,139 @@ public final class SandboxTimingMeasurement {
             TimingGraph graph = manager.getTimingGraph();
 
             double worstDelayPs = Double.NEGATIVE_INFINITY;
-            String worstProbeKind = "";
-            String worstProbeKey = "";
-            int resolvedProbeCount = 0;
-            int unresolvedProbeCount = resolutionSet.unresolvedProbeCount();
+            double reliefWorstDelayPs = Double.NEGATIVE_INFINITY;
+            double burdenWorstDelayPs = Double.NEGATIVE_INFINITY;
+            double downstreamWorstDelayPs = Double.NEGATIVE_INFINITY;
+            String downstreamWorstPathId = "";
+            String worstPathKind = "";
+            String worstPathId = "";
+            int resolvedPathCount = 0;
+            int unresolvedPathCount = 0;
             int resolvedSegmentCount = 0;
-            int unresolvedSegmentCount = resolutionSet.unresolvedSegmentCount();
-            List<Map<String, Object>> sample = new ArrayList<>(resolutionSet.resolutionSample());
-            for (ResolvedProbePath path : resolutionSet.paths()) {
-                List<String> pins = dedupeConsecutivePins(path.pinNames());
-                if (pins.size() < 2) {
-                    unresolvedProbeCount++;
-                    unresolvedSegmentCount += path.segmentCount();
-                    continue;
-                }
-                List<TimingEdge> edges = timingEdgesOfPath(graph, pins);
+            int unresolvedSegmentCount = 0;
+            for (WorkerCriticalPath path : selection.paths()) {
+                List<String> resolvedPins = resolvedPinNames(design, plan, path);
+                List<TimingEdge> edges = timingEdgesOfPath(
+                    graph,
+                    resolvedPins,
+                    1
+                );
                 if (edges.isEmpty()) {
-                    unresolvedProbeCount++;
-                    unresolvedSegmentCount += path.segmentCount();
-                    addProbeSample(sample, path.toMap("timing_edge_unresolved", null));
+                    unresolvedPathCount++;
+                    unresolvedSegmentCount += path.segments().size();
                     continue;
                 }
                 double delayPs = delayPs(edges);
                 if (!Double.isFinite(delayPs)) {
-                    unresolvedProbeCount++;
-                    unresolvedSegmentCount += path.segmentCount();
-                    addProbeSample(sample, path.toMap("timing_delay_unavailable", null));
+                    unresolvedPathCount++;
+                    unresolvedSegmentCount += path.segments().size();
                     continue;
                 }
-                resolvedProbeCount++;
-                resolvedSegmentCount += Math.max(1, edges.size());
-                addProbeSample(sample, path.toMap("resolved", delayPs));
+                resolvedPathCount++;
+                resolvedSegmentCount += path.segments().size();
+                reliefWorstDelayPs = Math.max(reliefWorstDelayPs, delayPs);
                 if (delayPs > worstDelayPs) {
                     worstDelayPs = delayPs;
-                    worstProbeKind = path.probeKind();
-                    worstProbeKey = path.probeKey();
+                    worstPathKind = "relief_vivado_critical";
+                    worstPathId = "path_index=" + path.pathIndex();
                 }
             }
-            if (resolvedProbeCount == 0 || !Double.isFinite(worstDelayPs)) {
+            int resolvedBranchBurdenProbeCount = 0;
+            int unresolvedBranchBurdenProbeCount = 0;
+            for (BurdenProbe probe : burdenProbes.probes()) {
+                List<TimingEdge> edges = timingEdgesOfPath(
+                    graph,
+                    List.of(probe.sourcePinName(), probe.sinkPinName()),
+                    1
+                );
+                if (edges.isEmpty()) {
+                    unresolvedBranchBurdenProbeCount++;
+                    continue;
+                }
+                double delayPs = delayPs(edges);
+                if (!Double.isFinite(delayPs)) {
+                    unresolvedBranchBurdenProbeCount++;
+                    continue;
+                }
+                resolvedBranchBurdenProbeCount++;
+                burdenWorstDelayPs = Math.max(burdenWorstDelayPs, delayPs);
+                if (delayPs > worstDelayPs) {
+                    worstDelayPs = delayPs;
+                    worstPathKind = "burden_existing_net_branch";
+                    worstPathId = probe.id();
+                }
+            }
+            int resolvedDownstreamProbeCount = 0;
+            int unresolvedDownstreamProbeCount = 0;
+            for (FullPathProbe probe : downstreamProbes.probes()) {
+                List<TimingEdge> edges = timingEdgesOfPath(
+                    graph,
+                    probe.pinNames(),
+                    1
+                );
+                if (edges.isEmpty() || edges.size() > MAX_FULL_DOWNSTREAM_PATH_EDGES) {
+                    unresolvedDownstreamProbeCount++;
+                    continue;
+                }
+                double delayPs = delayPs(edges);
+                if (!Double.isFinite(delayPs)) {
+                    unresolvedDownstreamProbeCount++;
+                    continue;
+                }
+                resolvedDownstreamProbeCount++;
+                if (delayPs > downstreamWorstDelayPs) {
+                    downstreamWorstDelayPs = delayPs;
+                    downstreamWorstPathId = probe.id();
+                }
+                burdenWorstDelayPs = Math.max(burdenWorstDelayPs, delayPs);
+                if (delayPs > worstDelayPs) {
+                    worstDelayPs = delayPs;
+                    worstPathKind = "burden_downstream_full_path";
+                    worstPathId = probe.id();
+                }
+            }
+            if (resolvedPathCount == 0 || !Double.isFinite(worstDelayPs)) {
                 return TimingSnapshot.unavailable(
-                    "probe_timing_unavailable",
-                    "no canonical sandbox probe resolved in RapidWright TimingGraph",
-                    probeUnionDigest,
-                    probes.size(),
-                    resolvedProbeCount,
-                    unresolvedProbeCount,
-                    resolutionSet.absentProbeCount(),
-                    resolvedSegmentCount,
-                    unresolvedSegmentCount,
-                    sample
+                    "skeleton_timing_unavailable",
+                    "no selected Vivado critical path skeleton resolved in RapidWright TimingGraph",
+                    selection.indices(),
+                    0,
+                    selection.totalSegmentCount(),
+                    selection.editedSegmentCount(),
+                    selection.touchedEdit()
                 );
             }
             return new TimingSnapshot(
                 worstDelayPs,
+                Double.isFinite(reliefWorstDelayPs) ? reliefWorstDelayPs : null,
+                Double.isFinite(burdenWorstDelayPs) ? burdenWorstDelayPs : null,
                 TIMING_MODE,
                 "ok",
-                safeString(probeUnionDigest),
-                probes.size(),
-                resolvedProbeCount,
-                unresolvedProbeCount,
-                resolutionSet.absentProbeCount(),
+                selection.indices(),
+                resolvedPathCount,
+                unresolvedPathCount,
                 resolvedSegmentCount,
                 unresolvedSegmentCount,
-                worstProbeKind,
-                worstProbeKey,
-                worstDelayPs,
+                selection.touchedEdit(),
+                selection.editedSegmentCount(),
+                selection.paths().size(),
+                burdenProbes.probes().size() + downstreamProbes.probes().size(),
+                resolvedBranchBurdenProbeCount + resolvedDownstreamProbeCount,
+                unresolvedBranchBurdenProbeCount + unresolvedDownstreamProbeCount,
+                downstreamProbes.probes().size(),
+                resolvedDownstreamProbeCount,
+                unresolvedDownstreamProbeCount,
+                Double.isFinite(downstreamWorstDelayPs) ? downstreamWorstDelayPs : null,
+                downstreamWorstPathId,
+                worstPathKind,
+                worstPathId,
                 "ok",
                 "",
                 "",
                 0,
                 0,
                 "",
-                "",
-                sample
+                ""
             );
         } catch (RuntimeException exc) {
             return TimingSnapshot.failure(
@@ -188,179 +266,11 @@ public final class SandboxTimingMeasurement {
         }
     }
 
-    private static ProbeResolutionSet resolveProbes(
-        Design design,
-        SandboxPhysicalSnapshot snapshot,
-        List<SandboxProbeSpec> probes,
-        SandboxEditIdentityMap identityMap,
-        boolean originalNoop
+    private static List<TimingEdge> timingEdgesOfPath(
+        TimingGraph graph,
+        List<String> pinNames,
+        int minExpectedEdges
     ) {
-        List<ResolvedProbePath> paths = new ArrayList<>();
-        Set<Net> timingNets = new LinkedHashSet<>();
-        List<Map<String, Object>> sample = new ArrayList<>();
-        int resolvedProbeCount = 0;
-        int unresolvedProbeCount = 0;
-        int absentProbeCount = 0;
-        int resolvedSegmentCount = 0;
-        int unresolvedSegmentCount = 0;
-
-        for (SandboxProbeSpec probe : probes) {
-            Resolution resolution = SandboxProbeResolver.resolve(
-                snapshot,
-                probe,
-                identityMap,
-                originalNoop
-            );
-            if (!resolution.resolved()) {
-                if (isAbsentStatus(resolution.status())) {
-                    absentProbeCount++;
-                } else {
-                    unresolvedProbeCount++;
-                }
-                addProbeSample(sample, resolution.toMap());
-                continue;
-            }
-            List<List<String>> probePaths = probePathPins(snapshot, resolution);
-            addTimingNet(design, timingNets, resolution.resolvedNetName());
-            addTimingNetsForPins(design, snapshot, timingNets, resolution.resolvedPathPins());
-            addTimingNetForPin(design, snapshot, timingNets, resolution.resolvedSourcePin());
-            addTimingNetForPin(design, snapshot, timingNets, resolution.resolvedSinkPin());
-            addTimingNetForPin(design, snapshot, timingNets, resolution.resolvedSeedPin());
-            addTimingNetForPin(design, snapshot, timingNets, resolution.resolvedEndpointPin());
-            if (probePaths.isEmpty()) {
-                unresolvedProbeCount++;
-                addProbeSample(sample, resolution.toMap());
-                continue;
-            }
-            for (List<String> pathPins : probePaths) {
-                if (paths.size() >= MAX_PROBE_PATHS) {
-                    unresolvedProbeCount++;
-                    continue;
-                }
-                resolvedProbeCount++;
-                int segmentCount = Math.max(1, pathPins.size() - 1);
-                resolvedSegmentCount += segmentCount;
-                paths.add(
-                    new ResolvedProbePath(
-                        resolution.probeKind(),
-                        resolution.probeStableKey(),
-                        pathPins,
-                        segmentCount
-                    )
-                );
-            }
-            addProbeSample(sample, probeResolutionMap(resolution, probePaths.size()));
-        }
-        return new ProbeResolutionSet(
-            paths,
-            timingNets,
-            resolvedProbeCount,
-            unresolvedProbeCount,
-            absentProbeCount,
-            resolvedSegmentCount,
-            unresolvedSegmentCount,
-            sample
-        );
-    }
-
-    private static List<List<String>> probePathPins(
-        SandboxPhysicalSnapshot snapshot,
-        Resolution resolution
-    ) {
-        if (resolution.resolvedPathPins().size() >= 2) {
-            return List.of(resolution.resolvedPathPins());
-        }
-        if (!resolution.resolvedSourcePin().isEmpty() && !resolution.resolvedSinkPin().isEmpty()) {
-            return List.of(List.of(resolution.resolvedSourcePin(), resolution.resolvedSinkPin()));
-        }
-        if (!resolution.resolvedSourcePin().isEmpty() && !resolution.resolvedEndpointPin().isEmpty()) {
-            return List.of(List.of(resolution.resolvedSourcePin(), resolution.resolvedEndpointPin()));
-        }
-        if (!resolution.resolvedSeedPin().isEmpty() && !resolution.resolvedEndpointPin().isEmpty()) {
-            return List.of(List.of(resolution.resolvedSeedPin(), resolution.resolvedEndpointPin()));
-        }
-        NetFingerprint net = snapshot.nets().get(resolution.resolvedNetName());
-        if (net == null || net.sourcePin().isEmpty()) {
-            return List.of();
-        }
-        if (!resolution.resolvedSinkPin().isEmpty()) {
-            return List.of(List.of(net.sourcePin(), resolution.resolvedSinkPin()));
-        }
-        if (!resolution.resolvedSeedPin().isEmpty()) {
-            return List.of(List.of(net.sourcePin(), resolution.resolvedSeedPin()));
-        }
-        List<List<String>> branches = new ArrayList<>();
-        for (String sinkPin : net.sinkPins()) {
-            if (!sinkPin.isEmpty() && !sinkPin.equals(net.sourcePin())) {
-                branches.add(List.of(net.sourcePin(), sinkPin));
-            }
-        }
-        return List.copyOf(branches);
-    }
-
-    private static NetSelection selectTimingNets(Set<Net> nets) {
-        List<Net> selected = new ArrayList<>();
-        int totalPips = 0;
-        if (nets != null) {
-            for (Net net : nets) {
-                if (net == null) {
-                    continue;
-                }
-                int fanout = net.getSinkPins() == null ? 0 : net.getSinkPins().size();
-                int pips = net.getPIPs() == null ? 0 : net.getPIPs().size();
-                if (fanout > MAX_SINGLE_NET_FANOUT) {
-                    return NetSelection.failure(
-                        "probe_timing_net_fanout_cap",
-                        "probe union timing skipped high-fanout net",
-                        net.getName(),
-                        fanout,
-                        MAX_SINGLE_NET_FANOUT
-                    );
-                }
-                if (pips > MAX_SINGLE_NET_PIPS) {
-                    return NetSelection.failure(
-                        "probe_timing_net_pip_cap",
-                        "probe union timing skipped oversized routed net",
-                        net.getName(),
-                        pips,
-                        MAX_SINGLE_NET_PIPS
-                    );
-                }
-                if (selected.size() >= MAX_TIMING_NETS) {
-                    return NetSelection.failure(
-                        "probe_timing_net_count_cap",
-                        "probe union timing net count exceeded cap",
-                        "timing_nets",
-                        selected.size() + 1,
-                        MAX_TIMING_NETS
-                    );
-                }
-                if (totalPips + pips > MAX_TIMING_TOTAL_PIPS) {
-                    return NetSelection.failure(
-                        "probe_timing_total_pip_cap",
-                        "probe union timing PIP count exceeded cap",
-                        "timing_net_pips",
-                        totalPips + pips,
-                        MAX_TIMING_TOTAL_PIPS
-                    );
-                }
-                selected.add(net);
-                totalPips += pips;
-            }
-        }
-        if (selected.isEmpty()) {
-            return NetSelection.failure(
-                "probe_timing_no_nets",
-                "no timing nets resolved from canonical probe union",
-                "timing_nets",
-                0,
-                1
-            );
-        }
-        return new NetSelection(List.copyOf(selected), "ok", "", "", 0, 0);
-    }
-
-    private static List<TimingEdge> timingEdgesOfPath(TimingGraph graph, List<String> pinNames) {
         if (graph == null || pinNames == null || pinNames.size() < 2) {
             return List.of();
         }
@@ -373,7 +283,10 @@ public final class SandboxTimingMeasurement {
                 System.setOut(sink);
                 System.setErr(sink);
                 List<TimingEdge> edges = graph.getTimingEdgeOfPath(pinNames);
-                return edges == null || edges.isEmpty() ? List.of() : List.copyOf(edges);
+                if (edges == null || edges.size() < Math.max(1, minExpectedEdges)) {
+                    return List.of();
+                }
+                return edges;
             } catch (RuntimeException exc) {
                 return List.of();
             } finally {
@@ -396,45 +309,79 @@ public final class SandboxTimingMeasurement {
         return delay;
     }
 
-    private static void addTimingNetsForPins(
+    private static List<String> resolvedPinNames(
         Design design,
-        SandboxPhysicalSnapshot snapshot,
-        Set<Net> nets,
-        List<String> pinNames
+        SandboxEditPlan plan,
+        WorkerCriticalPath path
     ) {
-        if (pinNames == null) {
-            return;
+        if (path == null) {
+            return List.of();
         }
-        for (String pinName : pinNames) {
-            addTimingNetForPin(design, snapshot, nets, pinName);
+        Map<String, String> pinRemaps = pathPinRemaps(plan);
+        List<String> pins = new ArrayList<>();
+        for (WorkerCriticalPathSegment segment : path.segments()) {
+            String sourcePin = resolvedSourcePin(design, segment, pinRemaps);
+            String sinkPin = resolvedSinkPin(design, segment, pinRemaps);
+            if (!sourcePin.isEmpty()) {
+                pins.add(sourcePin);
+            }
+            if (!sinkPin.isEmpty()) {
+                pins.add(sinkPin);
+            }
         }
+        return dedupeConsecutivePins(pins);
     }
 
-    private static void addTimingNetForPin(
+    private static Map<String, String> pathPinRemaps(SandboxEditPlan plan) {
+        if (plan == null || plan.timingIntent().pathPinRemaps().isEmpty()) {
+            return Map.of();
+        }
+        Map<String, String> remaps = new LinkedHashMap<>();
+        for (PathPinRemap remap : plan.timingIntent().pathPinRemaps()) {
+            if (
+                remap != null
+                    && !remap.originalPinName().isEmpty()
+                    && !remap.replacementPinName().isEmpty()
+            ) {
+                remaps.putIfAbsent(remap.originalPinName(), remap.replacementPinName());
+            }
+        }
+        return Map.copyOf(remaps);
+    }
+
+    private static String resolvedSourcePin(
         Design design,
-        SandboxPhysicalSnapshot snapshot,
-        Set<Net> nets,
-        String pinName
+        WorkerCriticalPathSegment segment,
+        Map<String, String> pinRemaps
     ) {
-        if (snapshot == null || pinName == null || pinName.isEmpty()) {
-            return;
+        String remapped = remappedPinIfPresent(design, segment.sourcePinName(), pinRemaps);
+        if (!remapped.isEmpty()) {
+            return remapped;
         }
-        addTimingNet(design, nets, snapshot.logicalPinToNet().getOrDefault(pinName, ""));
+        Net currentNet = currentSegmentNet(design, segment);
+        String currentSource = logicalSourcePin(design, currentNet);
+        return currentSource.isEmpty() ? segment.sourcePinName() : currentSource;
     }
 
-    private static void addTimingNet(Design design, Set<Net> nets, String netName) {
-        if (design == null || nets == null || netName == null || netName.isEmpty()) {
-            return;
-        }
-        Net net = design.getNet(netName);
-        if (net != null) {
-            nets.add(net);
-        }
+    private static String resolvedSinkPin(
+        Design design,
+        WorkerCriticalPathSegment segment,
+        Map<String, String> pinRemaps
+    ) {
+        String remapped = remappedPinIfPresent(design, segment.sinkPinName(), pinRemaps);
+        return remapped.isEmpty() ? segment.sinkPinName() : remapped;
     }
 
-    private static boolean isAbsentStatus(String status) {
-        return SandboxProbeResolver.STATUS_ABSENT_IN_NOOP_EDIT_ONLY.equals(status)
-            || SandboxProbeResolver.STATUS_ABSENT_IN_EDIT_DELETED.equals(status);
+    private static String remappedPinIfPresent(
+        Design design,
+        String logicalPin,
+        Map<String, String> pinRemaps
+    ) {
+        if (logicalPin == null || logicalPin.isEmpty() || pinRemaps == null || pinRemaps.isEmpty()) {
+            return "";
+        }
+        String replacement = pinRemaps.get(logicalPin);
+        return logicalPinExists(design, replacement) ? replacement : "";
     }
 
     private static List<String> dedupeConsecutivePins(List<String> pins) {
@@ -452,139 +399,1055 @@ public final class SandboxTimingMeasurement {
         return List.copyOf(deduped);
     }
 
-    private static void addProbeSample(List<Map<String, Object>> sample, Map<String, Object> row) {
-        if (sample != null && row != null && sample.size() < MAX_PROBE_SAMPLE) {
-            sample.add(row);
+    private static BurdenProbeSelection selectBurdenProbes(
+        Design design,
+        SandboxTimingIntent intent
+    ) {
+        if (design == null || intent == null) {
+            return new BurdenProbeSelection(List.of(), 0, 0);
+        }
+        AnchorSet anchors = AnchorSet.from(intent);
+        LinkedHashSet<String> excludedPins = new LinkedHashSet<>();
+        addAll(excludedPins, intent.movedPinNames());
+        addAll(excludedPins, intent.movedSinkPinNames());
+        LinkedHashSet<String> excludedCells = new LinkedHashSet<>();
+        addAll(excludedCells, intent.movedCellNames());
+        List<BurdenProbe> probes = new ArrayList<>();
+        LinkedHashSet<String> probeIds = new LinkedHashSet<>();
+        int discoveredProbeCount = 0;
+        for (BurdenProbePath path : intent.burdenProbePaths()) {
+            if (
+                path == null
+                    || path.sourcePinName().isEmpty()
+                    || path.sinkPinName().isEmpty()
+            ) {
+                continue;
+            }
+            Net net = burdenProbeNetForPath(design, path);
+            if (isClockOrStatic(net) || net.getSource() == null) {
+                continue;
+            }
+            discoveredProbeCount++;
+            BurdenProbe probe = new BurdenProbe(
+                net.getName(),
+                path.sourcePinName(),
+                path.sinkPinName()
+            );
+            if (probes.size() < MAX_BURDEN_PROBES && probeIds.add(probe.id())) {
+                probes.add(probe);
+            }
+        }
+        for (String sinkPin : intent.burdenProbeSinkPinNames()) {
+            if (sinkPin == null || sinkPin.isEmpty()) {
+                continue;
+            }
+            Net net = burdenProbeNetForSink(design, intent, sinkPin);
+            if (isClockOrStatic(net) || net.getSource() == null) {
+                continue;
+            }
+            String sourcePin = logicalSourcePin(design, net);
+            if (sourcePin.isEmpty()) {
+                continue;
+            }
+            discoveredProbeCount++;
+            BurdenProbe probe = new BurdenProbe(net.getName(), sourcePin, sinkPin);
+            if (probes.size() < MAX_BURDEN_PROBES && probeIds.add(probe.id())) {
+                probes.add(probe);
+            }
+        }
+        for (String netName : comparableBurdenNetNames(intent)) {
+            Net net = design.getNet(netName);
+            if (isClockOrStatic(net) || net.getSource() == null || net.getSinkPins() == null) {
+                continue;
+            }
+            String sourcePin = logicalSourcePin(design, net);
+            if (sourcePin.isEmpty()) {
+                continue;
+            }
+            List<String> sinkPins = new ArrayList<>();
+            for (SitePinInst sink : net.getSinkPins()) {
+                String sinkPin = logicalPinForSitePin(design, sink);
+                if (
+                    sinkPin.isEmpty()
+                        || sinkPin.equals(sourcePin)
+                        || excludedPins.contains(sinkPin)
+                        || anchors.pinNames().contains(sinkPin)
+                        || excludedCells.contains(cellName(sinkPin))
+                ) {
+                    continue;
+                }
+                sinkPins.add(sinkPin);
+            }
+            sinkPins.sort(String::compareTo);
+            LinkedHashSet<String> uniqueSinks = new LinkedHashSet<>(sinkPins);
+            int keptForNet = 0;
+            for (String sinkPin : uniqueSinks) {
+                discoveredProbeCount++;
+                if (keptForNet >= MAX_BURDEN_PROBES_PER_NET) {
+                    continue;
+                }
+                if (probes.size() >= MAX_BURDEN_PROBES) {
+                    continue;
+                }
+                BurdenProbe probe = new BurdenProbe(netName, sourcePin, sinkPin);
+                if (!probeIds.add(probe.id())) {
+                    continue;
+                }
+                probes.add(probe);
+                keptForNet++;
+            }
+        }
+        return new BurdenProbeSelection(
+            List.copyOf(probes),
+            discoveredProbeCount,
+            Math.max(0, discoveredProbeCount - probes.size())
+        );
+    }
+
+    private static DownstreamProbeSelection selectDownstreamProbes(
+        Design design,
+        SandboxTimingIntent intent
+    ) {
+        if (design == null || intent == null) {
+            return new DownstreamProbeSelection(List.of(), Set.of(), 0, 0);
+        }
+        LinkedHashSet<String> seedPins = downstreamSeedPins(design, intent);
+        LinkedHashSet<String> probeIds = new LinkedHashSet<>();
+        LinkedHashSet<Net> timingNets = new LinkedHashSet<>();
+        List<List<FullPathProbe>> probesBySeed = new ArrayList<>();
+        int discoveredProbeCount = 0;
+        for (String seedPin : seedPins) {
+            DownstreamCone cone = downstreamConeFromSeed(design, seedPin);
+            addAllNets(timingNets, cone.timingNets());
+            if (cone.sourcePinName().isEmpty()) {
+                continue;
+            }
+            List<FullPathProbe> seedProbes = new ArrayList<>();
+            for (FullPathProbe coneProbe : cone.probes()) {
+                String endpointPin = coneProbe.endpointPinName();
+                if (
+                    endpointPin == null
+                        || endpointPin.isEmpty()
+                        || endpointPin.equals(cone.sourcePinName())
+                ) {
+                    continue;
+                }
+                discoveredProbeCount++;
+                FullPathProbe probe = new FullPathProbe(
+                    cone.sourceNetName(),
+                    cone.sourcePinName(),
+                    seedPin,
+                    endpointPin,
+                    coneProbe.pinNames()
+                );
+                if (!probeIds.add(probe.id())) {
+                    continue;
+                }
+                seedProbes.add(probe);
+                if (seedProbes.size() >= MAX_DOWNSTREAM_PROBES_PER_SEED) {
+                    break;
+                }
+            }
+            if (!seedProbes.isEmpty()) {
+                probesBySeed.add(List.copyOf(seedProbes));
+            }
+        }
+        List<FullPathProbe> probes = new ArrayList<>();
+        for (
+            int probeIndex = 0;
+            probeIndex < MAX_DOWNSTREAM_PROBES_PER_SEED && probes.size() < MAX_DOWNSTREAM_PROBES;
+            probeIndex++
+        ) {
+            for (List<FullPathProbe> seedProbes : probesBySeed) {
+                if (probes.size() >= MAX_DOWNSTREAM_PROBES) {
+                    break;
+                }
+                if (probeIndex < seedProbes.size()) {
+                    probes.add(seedProbes.get(probeIndex));
+                }
+            }
+        }
+        return new DownstreamProbeSelection(
+            List.copyOf(probes),
+            Set.copyOf(timingNets),
+            discoveredProbeCount,
+            Math.max(0, discoveredProbeCount - probes.size())
+        );
+    }
+
+    private static LinkedHashSet<String> downstreamSeedPins(
+        Design design,
+        SandboxTimingIntent intent
+    ) {
+        LinkedHashSet<String> seedPins = new LinkedHashSet<>();
+        addAll(seedPins, intent.movedSinkPinNames());
+        addAll(seedPins, intent.burdenProbeSinkPinNames());
+        for (String movedPin : intent.movedPinNames()) {
+            if (isInputPin(design, movedPin)) {
+                seedPins.add(movedPin);
+            }
+        }
+        for (String movedCellName : intent.movedCellNames()) {
+            Cell movedCell = design.getCell(movedCellName);
+            for (String inputPin : logicalInputPins(movedCell)) {
+                seedPins.add(movedCellName + "/" + inputPin);
+            }
+        }
+        for (String netName : downstreamSeedNetNames(intent)) {
+            Net net = design.getNet(netName);
+            if (isClockOrStatic(net) || net.getSinkPins() == null) {
+                continue;
+            }
+            List<String> pins = new ArrayList<>();
+            for (SitePinInst sink : net.getSinkPins()) {
+                String sinkPin = logicalPinForSitePin(design, sink);
+                if (!sinkPin.isEmpty()) {
+                    pins.add(sinkPin);
+                }
+            }
+            pins.sort(String::compareTo);
+            seedPins.addAll(pins);
+        }
+        return seedPins;
+    }
+
+    private static List<String> downstreamSeedNetNames(SandboxTimingIntent intent) {
+        LinkedHashSet<String> netNames = new LinkedHashSet<>();
+        if (intent != null) {
+            addAll(netNames, intent.affectedNetNames());
+            addAll(netNames, intent.reroutedNetNames());
+            addAll(netNames, intent.createdOrDestinationNetNames());
+            addAll(netNames, intent.burdenedExistingNetNames());
+            addAll(netNames, intent.boundaryNetNames());
+        }
+        return List.copyOf(netNames);
+    }
+
+    private static DownstreamCone downstreamConeFromSeed(Design design, String seedPin) {
+        if (design == null || seedPin == null || seedPin.isEmpty()) {
+            return DownstreamCone.empty();
+        }
+        Net sourceNet = connectedNet(design, seedPin);
+        if (isClockOrStatic(sourceNet) || sourceNet.getSource() == null) {
+            return DownstreamCone.empty();
+        }
+        String sourcePin = logicalSourcePin(design, sourceNet);
+        if (sourcePin.isEmpty()) {
+            return DownstreamCone.empty();
+        }
+        LinkedHashSet<Net> timingNets = new LinkedHashSet<>();
+        addNet(timingNets, sourceNet);
+        List<FullPathProbe> probes = new ArrayList<>();
+        LinkedHashSet<String> probeIds = new LinkedHashSet<>();
+        Queue<ConeCell> queue = new ArrayDeque<>();
+        LinkedHashSet<String> visitedCells = new LinkedHashSet<>();
+        String seedCellName = cellName(seedPin);
+        List<String> seedPath = dedupeConsecutivePins(List.of(sourcePin, seedPin));
+        if (isSequentialEndpointPin(design, seedPin)) {
+            FullPathProbe probe = new FullPathProbe(
+                sourceNet.getName(),
+                sourcePin,
+                seedPin,
+                seedPin,
+                seedPath
+            );
+            if (probeIds.add(probe.id())) {
+                probes.add(probe);
+            }
+        } else if (!seedCellName.isEmpty()) {
+            queue.add(new ConeCell(seedCellName, 0, seedPath));
+        }
+        while (
+            !queue.isEmpty()
+                && visitedCells.size() < MAX_DOWNSTREAM_CELLS_PER_SEED
+                && timingNets.size() < MAX_DOWNSTREAM_NETS_PER_SEED
+                && probes.size() < MAX_DOWNSTREAM_PROBES_PER_SEED
+        ) {
+            ConeCell item = queue.remove();
+            if (item.depth() > MAX_DOWNSTREAM_DEPTH || !visitedCells.add(item.cellName())) {
+                continue;
+            }
+            Cell cell = design.getCell(item.cellName());
+            if (cell == null) {
+                continue;
+            }
+            for (String outputPin : logicalOutputPins(cell)) {
+                Net net = connectedNet(design, cell.getName() + "/" + outputPin);
+                if (isClockOrStatic(net) || net.getSinkPins() == null) {
+                    continue;
+                }
+                addNet(timingNets, net);
+                List<String> sinkPins = new ArrayList<>();
+                for (SitePinInst sink : net.getSinkPins()) {
+                    String sinkPin = logicalPinForSitePin(design, sink);
+                    if (!sinkPin.isEmpty()) {
+                        sinkPins.add(sinkPin);
+                    }
+                }
+                sinkPins.sort(String::compareTo);
+                for (String sinkPin : sinkPins) {
+                    if (probes.size() >= MAX_DOWNSTREAM_PROBES_PER_SEED) {
+                        break;
+                    }
+                    List<String> nextPath = new ArrayList<>(item.pathPins());
+                    nextPath.add(cell.getName() + "/" + outputPin);
+                    nextPath.add(sinkPin);
+                    nextPath = dedupeConsecutivePins(nextPath);
+                    if (isSequentialEndpointPin(design, sinkPin)) {
+                        FullPathProbe probe = new FullPathProbe(
+                            sourceNet.getName(),
+                            sourcePin,
+                            seedPin,
+                            sinkPin,
+                            nextPath
+                        );
+                        if (probeIds.add(probe.id())) {
+                            probes.add(probe);
+                        }
+                        continue;
+                    }
+                    String nextCellName = cellName(sinkPin);
+                    if (
+                        !nextCellName.isEmpty()
+                            && !visitedCells.contains(nextCellName)
+                            && item.depth() + 1 <= MAX_DOWNSTREAM_DEPTH
+                    ) {
+                        queue.add(new ConeCell(nextCellName, item.depth() + 1, nextPath));
+                    }
+                }
+            }
+        }
+        return new DownstreamCone(
+            sourceNet.getName(),
+            sourcePin,
+            List.copyOf(probes),
+            Set.copyOf(timingNets)
+        );
+    }
+
+    private static List<String> comparableBurdenNetNames(SandboxTimingIntent intent) {
+        LinkedHashSet<String> netNames = new LinkedHashSet<>();
+        if (intent != null) {
+            addAll(netNames, intent.affectedNetNames());
+            addAll(netNames, intent.reroutedNetNames());
+            addAll(netNames, intent.burdenedExistingNetNames());
+            addAll(netNames, intent.boundaryNetNames());
+        }
+        return List.copyOf(netNames);
+    }
+
+    private static Net burdenProbeNetForSink(
+        Design design,
+        SandboxTimingIntent intent,
+        String sinkPin
+    ) {
+        Net connected = connectedNet(design, sinkPin);
+        if (!isClockOrStatic(connected) && connected.getSource() != null) {
+            return connected;
+        }
+        for (String netName : comparableBurdenNetNames(intent)) {
+            Net net = design == null ? null : design.getNet(netName);
+            if (!isClockOrStatic(net) && net.getSource() != null && !logicalSourcePin(design, net).isEmpty()) {
+                return net;
+            }
+        }
+        return null;
+    }
+
+    private static Net burdenProbeNetForPath(Design design, BurdenProbePath path) {
+        if (design == null || path == null) {
+            return null;
+        }
+        if (!path.netName().isEmpty()) {
+            Net explicit = design.getNet(path.netName());
+            if (!isClockOrStatic(explicit) && explicit.getSource() != null) {
+                return explicit;
+            }
+        }
+        Net connected = connectedNet(design, path.sinkPinName());
+        if (!isClockOrStatic(connected) && connected.getSource() != null) {
+            return connected;
+        }
+        return null;
+    }
+
+    private static PathSelection selectPaths(SandboxTimingIntent intent) {
+        List<WorkerCriticalPath> uniquePaths = uniqueCriticalPaths(intent.criticalPaths());
+        if (uniquePaths.isEmpty()) {
+            return PathSelection.unavailable(
+                "skeleton_no_critical_paths",
+                "sandbox timing requires at least one Vivado critical path skeleton"
+            );
+        }
+        List<WorkerCriticalPath> selected = new ArrayList<>();
+        for (WorkerCriticalPath path : uniquePaths) {
+            selected.add(path);
+            if (selected.size() >= MAX_SELECTED_PATHS) {
+                break;
+            }
+        }
+        AnchorSet anchors = AnchorSet.from(intent);
+        int totalSegments = 0;
+        int editedSegments = 0;
+        boolean touchedEdit = false;
+        for (WorkerCriticalPath path : selected) {
+            totalSegments += path.segments().size();
+            int pathEditedSegments = editedSegmentCount(path, anchors);
+            editedSegments += pathEditedSegments;
+            touchedEdit = touchedEdit || pathEditedSegments > 0;
+        }
+        if (totalSegments > MAX_SELECTED_SEGMENTS) {
+            return PathSelection.unavailable(
+                "skeleton_segment_cap_exceeded",
+                "selected Vivado skeleton segment count exceeded cap"
+            );
+        }
+        return new PathSelection(
+            List.copyOf(selected),
+            "ok",
+            "",
+            totalSegments,
+            editedSegments,
+            touchedEdit
+        );
+    }
+
+    private static List<WorkerCriticalPath> uniqueCriticalPaths(Collection<WorkerCriticalPath> paths) {
+        if (paths == null || paths.isEmpty()) {
+            return List.of();
+        }
+        List<WorkerCriticalPath> sorted = new ArrayList<>();
+        for (WorkerCriticalPath path : paths) {
+            if (path != null && !path.segments().isEmpty()) {
+                sorted.add(path);
+            }
+        }
+        sorted.sort(
+            Comparator
+                .comparingInt(WorkerCriticalPath::pathIndex)
+                .thenComparing(WorkerCriticalPath::startpointPin)
+                .thenComparing(WorkerCriticalPath::endpointPin)
+        );
+        Map<String, WorkerCriticalPath> unique = new LinkedHashMap<>();
+        for (WorkerCriticalPath path : sorted) {
+            unique.putIfAbsent(pathKey(path), path);
+        }
+        return List.copyOf(unique.values());
+    }
+
+    private static String pathKey(WorkerCriticalPath path) {
+        StringBuilder builder = new StringBuilder();
+        builder.append(path.startpointPin()).append('|').append(path.endpointPin());
+        for (WorkerCriticalPathSegment segment : path.segments()) {
+            builder.append('|')
+                .append(segment.netName())
+                .append(':')
+                .append(segment.sourcePinName())
+                .append("->")
+                .append(segment.sinkPinName());
+        }
+        return builder.toString();
+    }
+
+    private static int editedSegmentCount(WorkerCriticalPath path, AnchorSet anchors) {
+        if (path == null || anchors.empty()) {
+            return 0;
+        }
+        int count = 0;
+        for (WorkerCriticalPathSegment segment : path.segments()) {
+            if (
+                anchors.netNames().contains(segment.netName())
+                    || anchors.pinNames().contains(segment.sourcePinName())
+                    || anchors.pinNames().contains(segment.sinkPinName())
+                    || anchors.cellNames().contains(cellName(segment.sourcePinName()))
+                    || anchors.cellNames().contains(cellName(segment.sinkPinName()))
+            ) {
+                count++;
+            }
+        }
+        return count;
+    }
+
+    private static NetSelection resolveTimingNets(
+        Design design,
+        SandboxTimingIntent intent,
+        List<WorkerCriticalPath> selectedPaths,
+        List<BurdenProbe> burdenProbes,
+        Collection<Net> downstreamTimingNets
+    ) {
+        LinkedHashSet<Net> nets = new LinkedHashSet<>();
+        for (WorkerCriticalPath path : selectedPaths) {
+            for (WorkerCriticalPathSegment segment : path.segments()) {
+                addNet(nets, currentSegmentNet(design, segment));
+            }
+        }
+        for (String netName : AnchorSet.from(intent).netNames()) {
+            addNet(nets, design.getNet(netName));
+        }
+        for (String movedSinkPin : intent.movedSinkPinNames()) {
+            addNet(nets, connectedNet(design, movedSinkPin));
+        }
+        for (String burdenSinkPin : intent.burdenProbeSinkPinNames()) {
+            addNet(nets, connectedNet(design, burdenSinkPin));
+        }
+        if (burdenProbes != null) {
+            for (BurdenProbe probe : burdenProbes) {
+                addNet(nets, design.getNet(probe.netName()));
+            }
+        }
+        addAllNets(nets, downstreamTimingNets);
+        if (nets.isEmpty()) {
+            return NetSelection.failure(
+                "skeleton_no_resolved_timing_nets",
+                "no selected skeleton or anchor nets resolved in the sandbox design",
+                "",
+                0,
+                0
+            );
+        }
+        int totalPips = 0;
+        for (Net net : nets) {
+            if (isClockOrStatic(net)) {
+                continue;
+            }
+            int fanout = Math.max(0, net.getFanOut());
+            int pips = net.getPIPs() == null ? 0 : net.getPIPs().size();
+            if (fanout > MAX_SINGLE_NET_FANOUT) {
+                return NetSelection.failure(
+                    "skeleton_single_net_fanout_cap_exceeded",
+                    "single skeleton timing net fanout exceeded cap",
+                    net.getName(),
+                    fanout,
+                    MAX_SINGLE_NET_FANOUT
+                );
+            }
+            if (pips > MAX_SINGLE_NET_PIPS) {
+                return NetSelection.failure(
+                    "skeleton_single_net_pip_cap_exceeded",
+                    "single skeleton timing net PIP count exceeded cap",
+                    net.getName(),
+                    pips,
+                    MAX_SINGLE_NET_PIPS
+                );
+            }
+            totalPips += pips;
+            if (totalPips > MAX_TIMING_TOTAL_PIPS) {
+                return NetSelection.failure(
+                    "skeleton_total_pip_cap_exceeded",
+                    "selected skeleton timing nets exceeded total PIP cap",
+                    "",
+                    totalPips,
+                    MAX_TIMING_TOTAL_PIPS
+                );
+            }
+        }
+        List<Net> timingNets = nets.stream()
+            .filter(net -> !isClockOrStatic(net))
+            .toList();
+        if (timingNets.size() > MAX_TIMING_NETS) {
+            return NetSelection.failure(
+                "skeleton_net_count_cap_exceeded",
+                "selected skeleton timing net count exceeded cap",
+                "",
+                timingNets.size(),
+                MAX_TIMING_NETS
+            );
+        }
+        if (timingNets.isEmpty()) {
+            return NetSelection.failure(
+                "skeleton_no_non_clock_timing_nets",
+                "selected skeleton only resolved clock/static nets",
+                "",
+                0,
+                0
+            );
+        }
+        return new NetSelection(List.copyOf(timingNets), "ok", "", "", 0, 0);
+    }
+
+    private static Net currentSegmentNet(Design design, WorkerCriticalPathSegment segment) {
+        if (design == null || segment == null) {
+            return null;
+        }
+        Net sinkNet = connectedNet(design, segment.sinkPinName());
+        if (sinkNet != null) {
+            return sinkNet;
+        }
+        Net namedNet = segment.netName().isEmpty() ? null : design.getNet(segment.netName());
+        if (namedNet != null) {
+            return namedNet;
+        }
+        return connectedNet(design, segment.sourcePinName());
+    }
+
+    private static Net connectedNet(Design design, String logicalPin) {
+        if (design == null || logicalPin == null || logicalPin.isEmpty()) {
+            return null;
+        }
+        int slash = logicalPin.lastIndexOf('/');
+        if (slash <= 0 || slash >= logicalPin.length() - 1) {
+            return null;
+        }
+        String cellName = logicalPin.substring(0, slash);
+        String pinName = logicalPin.substring(slash + 1);
+        Cell cell = design.getCell(cellName);
+        if (cell == null || cell.getSiteInst() == null) {
+            return null;
+        }
+        try {
+            String siteWire = cell.getSiteWireNameFromLogicalPin(pinName);
+            if (siteWire == null || siteWire.isEmpty()) {
+                return null;
+            }
+            return cell.getSiteInst().getNetFromSiteWire(siteWire);
+        } catch (RuntimeException exc) {
+            return null;
         }
     }
 
-    private static Map<String, Object> probeResolutionMap(
-        Resolution resolution,
-        int probePathCount
-    ) {
-        Map<String, Object> row = new LinkedHashMap<>(resolution.toMap());
-        row.put("probe_path_count", Math.max(0, probePathCount));
-        return row;
+    private static boolean logicalPinExists(Design design, String logicalPin) {
+        if (design == null || logicalPin == null || logicalPin.isEmpty()) {
+            return false;
+        }
+        int slash = logicalPin.lastIndexOf('/');
+        if (slash <= 0 || slash >= logicalPin.length() - 1) {
+            return false;
+        }
+        Cell cell = design.getCell(logicalPin.substring(0, slash));
+        if (cell == null) {
+            return false;
+        }
+        String pin = logicalPin.substring(slash + 1);
+        try {
+            return cell.getPinMappingsL2P().containsKey(pin)
+                || cell.getPinMappingsP2L().containsKey(pin)
+                || cell.getSiteWireNameFromLogicalPin(pin) != null;
+        } catch (RuntimeException exc) {
+            return false;
+        }
     }
 
-    private static String safeString(String value) {
-        return value == null ? "" : value;
+    private static boolean isInputPin(Design design, String logicalPin) {
+        Cell cell = cellForLogicalPin(design, logicalPin);
+        return isInputPin(cell, pinName(logicalPin));
+    }
+
+    private static boolean isInputPin(Cell cell, String pin) {
+        if (cell == null) {
+            return false;
+        }
+        EDIFPort port = edifPort(cell, pin);
+        if (port != null) {
+            try {
+                return port.isInput();
+            } catch (RuntimeException ignored) {
+                return false;
+            }
+        }
+        return inputPinNameFallback(pin);
+    }
+
+    private static boolean isOutputPin(Cell cell, String pinName) {
+        if (cell == null || pinName == null || pinName.isEmpty()) {
+            return false;
+        }
+        EDIFPort port = edifPort(cell, pinName);
+        if (port != null) {
+            try {
+                return port.isOutput();
+            } catch (RuntimeException ignored) {
+                return false;
+            }
+        }
+        return outputPinNameFallback(pinName);
+    }
+
+    private static List<String> logicalOutputPins(Cell cell) {
+        if (cell == null || cell.getPinMappingsL2P() == null) {
+            return List.of();
+        }
+        List<String> pins = new ArrayList<>();
+        for (String pinName : cell.getPinMappingsL2P().keySet()) {
+            if (isOutputPin(cell, pinName)) {
+                pins.add(pinName);
+            }
+        }
+        pins.sort(String::compareTo);
+        return List.copyOf(pins);
+    }
+
+    private static List<String> logicalInputPins(Cell cell) {
+        if (cell == null || cell.getPinMappingsL2P() == null) {
+            return List.of();
+        }
+        List<String> pins = new ArrayList<>();
+        for (String pinName : cell.getPinMappingsL2P().keySet()) {
+            if (isInputPin(cell, pinName)) {
+                pins.add(pinName);
+            }
+        }
+        pins.sort(String::compareTo);
+        return List.copyOf(pins);
+    }
+
+    private static boolean isSequentialEndpointPin(Design design, String logicalPin) {
+        Cell cell = cellForLogicalPin(design, logicalPin);
+        if (cell == null) {
+            return false;
+        }
+        String pin = pinName(logicalPin);
+        if (pin.isEmpty() || isClockPinName(pin) || !isInputPin(design, logicalPin)) {
+            return false;
+        }
+        String type = safeCellType(cell);
+        return type.startsWith("FD")
+            || type.startsWith("LD")
+            || type.startsWith("RAM")
+            || type.startsWith("URAM")
+            || type.startsWith("FIFO")
+            || type.startsWith("DSP")
+            || type.contains("RAMB")
+            || type.contains("URAM")
+            || type.contains("DSP");
+    }
+
+    private static Cell cellForLogicalPin(Design design, String logicalPin) {
+        if (design == null || logicalPin == null || logicalPin.isEmpty()) {
+            return null;
+        }
+        String cellName = cellName(logicalPin);
+        return cellName.isEmpty() ? null : design.getCell(cellName);
+    }
+
+    private static EDIFPort edifPort(Cell cell, String pinName) {
+        if (cell == null || pinName == null || pinName.isEmpty()) {
+            return null;
+        }
+        try {
+            EDIFCellInst inst = cell.getEDIFCellInst();
+            return inst == null ? null : inst.getPort(pinName);
+        } catch (RuntimeException exc) {
+            return null;
+        }
+    }
+
+    private static boolean outputPinNameFallback(String pinName) {
+        String pin = pinName == null ? "" : pinName.toUpperCase();
+        return pin.equals("O")
+            || pin.equals("Q")
+            || pin.equals("CO")
+            || pin.matches("O\\d+")
+            || pin.matches("Q\\d+")
+            || pin.startsWith("O[")
+            || pin.startsWith("Q[")
+            || pin.startsWith("DO")
+            || pin.startsWith("DOUT")
+            || pin.startsWith("OUT")
+            || pin.equals("S")
+            || pin.startsWith("S[")
+            || pin.startsWith("P[");
+    }
+
+    private static boolean inputPinNameFallback(String pinName) {
+        String pin = pinName == null ? "" : pinName.toUpperCase();
+        return !pin.isEmpty() && !outputPinNameFallback(pin);
+    }
+
+    private static boolean isClockPinName(String pinName) {
+        String pin = pinName == null ? "" : pinName.toUpperCase();
+        return pin.equals("C")
+            || pin.equals("CLK")
+            || pin.startsWith("CLK")
+            || pin.equals("G")
+            || pin.equals("GCLK");
+    }
+
+    private static String safeCellType(Cell cell) {
+        if (cell == null) {
+            return "";
+        }
+        try {
+            String type = cell.getType();
+            return type == null ? "" : type.toUpperCase();
+        } catch (RuntimeException exc) {
+            return "";
+        }
+    }
+
+    private static String logicalSourcePin(Design design, Net net) {
+        if (design == null || net == null || net.getSource() == null) {
+            return "";
+        }
+        return logicalPinForSitePin(design, net.getSource());
+    }
+
+    private static String logicalPinForSitePin(Design design, SitePinInst sitePin) {
+        if (design == null || sitePin == null) {
+            return "";
+        }
+        SiteInst siteInst = sitePin.getSiteInst();
+        if (siteInst == null) {
+            return "";
+        }
+        String siteWireName = safeSiteWireName(sitePin);
+        String sitePinName = safeSitePinName(sitePin);
+        for (Cell cell : design.getCells()) {
+            if (cell == null || cell.getSiteInst() == null || !cell.getSiteInst().equals(siteInst)) {
+                continue;
+            }
+            for (String logicalPin : cell.getPinMappingsL2P().keySet()) {
+                try {
+                    SitePinInst mapped = cell.getSitePinFromLogicalPin(logicalPin, List.of());
+                    if (sitePin.equals(mapped)) {
+                        return cell.getName() + "/" + logicalPin;
+                    }
+                } catch (RuntimeException ignored) {
+                    // Continue searching other logical pins in the same site.
+                }
+                try {
+                    String logicalSiteWire = cell.getSiteWireNameFromLogicalPin(logicalPin);
+                    if (
+                        sameNonEmpty(siteWireName, logicalSiteWire)
+                            || sameNonEmpty(sitePinName, logicalSiteWire)
+                    ) {
+                        return cell.getName() + "/" + logicalPin;
+                    }
+                } catch (RuntimeException ignored) {
+                    // Continue searching other logical pins in the same site.
+                }
+                try {
+                    String correspondingSitePin = cell.getCorrespondingSitePinName(logicalPin);
+                    if (sameNonEmpty(sitePinName, correspondingSitePin)) {
+                        return cell.getName() + "/" + logicalPin;
+                    }
+                } catch (RuntimeException ignored) {
+                    // Continue searching other logical pins in the same site.
+                }
+            }
+        }
+        return "";
+    }
+
+    private static boolean sameNonEmpty(String left, String right) {
+        return left != null && !left.isEmpty() && left.equals(right);
+    }
+
+    private static String safeSiteWireName(SitePinInst sitePin) {
+        if (sitePin == null) {
+            return "";
+        }
+        try {
+            String wire = sitePin.getSiteWireName();
+            return wire == null ? "" : wire;
+        } catch (RuntimeException exc) {
+            return "";
+        }
+    }
+
+    private static String safeSitePinName(SitePinInst sitePin) {
+        if (sitePin == null) {
+            return "";
+        }
+        try {
+            String name = sitePin.getSitePinName();
+            return normalizeSitePinName(name);
+        } catch (RuntimeException exc) {
+            return "";
+        }
+    }
+
+    private static String normalizeSitePinName(String name) {
+        if (name == null || name.isEmpty()) {
+            return "";
+        }
+        int dot = name.lastIndexOf('.');
+        if (dot >= 0 && dot + 1 < name.length()) {
+            return name.substring(dot + 1);
+        }
+        return name;
+    }
+
+    private static String cellName(String logicalPin) {
+        if (logicalPin == null) {
+            return "";
+        }
+        int slash = logicalPin.lastIndexOf('/');
+        return slash <= 0 ? "" : logicalPin.substring(0, slash);
+    }
+
+    private static String pinName(String logicalPin) {
+        if (logicalPin == null) {
+            return "";
+        }
+        int slash = logicalPin.lastIndexOf('/');
+        return slash < 0 || slash >= logicalPin.length() - 1 ? "" : logicalPin.substring(slash + 1);
+    }
+
+    private static void addNet(Set<Net> nets, Net net) {
+        if (nets != null && net != null) {
+            nets.add(net);
+        }
+    }
+
+    private static void addAllNets(Set<Net> target, Collection<Net> values) {
+        if (target == null || values == null) {
+            return;
+        }
+        for (Net value : values) {
+            addNet(target, value);
+        }
+    }
+
+    private static boolean isClockOrStatic(Net net) {
+        if (net == null) {
+            return true;
+        }
+        try {
+            return net.isClockNet() || net.isStaticNet();
+        } catch (RuntimeException exc) {
+            return false;
+        }
     }
 
     public record TimingSnapshot(
-        Double scorePs,
+        Double skeletonWorstDelayPs,
+        Double reliefWorstDelayPs,
+        Double burdenWorstDelayPs,
         String timingMode,
         String timingStatus,
-        String probeUnionDigest,
-        int probeUnionSize,
-        int resolvedProbeCount,
-        int unresolvedProbeCount,
-        int absentProbeCount,
+        List<Integer> selectedPathIndices,
+        int resolvedPathCount,
+        int unresolvedPathCount,
         int resolvedSegmentCount,
         int unresolvedSegmentCount,
-        String worstProbeKind,
-        String worstProbeKey,
-        Double worstProbeDelayPs,
+        boolean selectedPathTouchedEdit,
+        int selectedPathEditedSegmentCount,
+        int reliefPathCount,
+        int burdenProbeCount,
+        int resolvedBurdenProbeCount,
+        int unresolvedBurdenProbeCount,
+        int downstreamProbeCount,
+        int resolvedDownstreamProbeCount,
+        int unresolvedDownstreamProbeCount,
+        Double downstreamWorstDelayPs,
+        String downstreamWorstPathId,
+        String worstPathKind,
+        String worstPathId,
         String capStatus,
         String capReason,
         String capObject,
         int capValue,
         int capLimit,
         String exceptionClass,
-        String exceptionMessage,
-        List<Map<String, Object>> probeResolutionSample
+        String exceptionMessage
     ) {
         public TimingSnapshot {
-            timingMode = safeString(timingMode);
-            timingStatus = safeString(timingStatus);
-            probeUnionDigest = safeString(probeUnionDigest);
-            probeUnionSize = Math.max(0, probeUnionSize);
-            resolvedProbeCount = Math.max(0, resolvedProbeCount);
-            unresolvedProbeCount = Math.max(0, unresolvedProbeCount);
-            absentProbeCount = Math.max(0, absentProbeCount);
+            timingMode = timingMode == null ? "" : timingMode;
+            timingStatus = timingStatus == null ? "" : timingStatus;
+            selectedPathIndices = selectedPathIndices == null ? List.of() : List.copyOf(selectedPathIndices);
+            resolvedPathCount = Math.max(0, resolvedPathCount);
+            unresolvedPathCount = Math.max(0, unresolvedPathCount);
             resolvedSegmentCount = Math.max(0, resolvedSegmentCount);
             unresolvedSegmentCount = Math.max(0, unresolvedSegmentCount);
-            worstProbeKind = safeString(worstProbeKind);
-            worstProbeKey = safeString(worstProbeKey);
-            capStatus = safeString(capStatus);
-            capReason = safeString(capReason);
-            capObject = safeString(capObject);
+            selectedPathEditedSegmentCount = Math.max(0, selectedPathEditedSegmentCount);
+            reliefPathCount = Math.max(0, reliefPathCount);
+            burdenProbeCount = Math.max(0, burdenProbeCount);
+            resolvedBurdenProbeCount = Math.max(0, resolvedBurdenProbeCount);
+            unresolvedBurdenProbeCount = Math.max(0, unresolvedBurdenProbeCount);
+            downstreamProbeCount = Math.max(0, downstreamProbeCount);
+            resolvedDownstreamProbeCount = Math.max(0, resolvedDownstreamProbeCount);
+            unresolvedDownstreamProbeCount = Math.max(0, unresolvedDownstreamProbeCount);
+            downstreamWorstPathId = downstreamWorstPathId == null ? "" : downstreamWorstPathId;
+            worstPathKind = worstPathKind == null ? "" : worstPathKind;
+            worstPathId = worstPathId == null ? "" : worstPathId;
+            capStatus = capStatus == null ? "" : capStatus;
+            capReason = capReason == null ? "" : capReason;
+            capObject = capObject == null ? "" : capObject;
             capValue = Math.max(0, capValue);
             capLimit = Math.max(0, capLimit);
-            exceptionClass = safeString(exceptionClass);
-            exceptionMessage = safeString(exceptionMessage);
-            probeResolutionSample = immutableMapList(probeResolutionSample);
+            exceptionClass = exceptionClass == null ? "" : exceptionClass;
+            exceptionMessage = exceptionMessage == null ? "" : exceptionMessage;
         }
 
         public static TimingSnapshot failure(String exceptionClass, String exceptionMessage) {
             return new TimingSnapshot(
                 null,
+                null,
+                null,
                 TIMING_MODE,
                 "timing_exception",
-                "",
+                List.of(),
+                0,
+                0,
+                0,
+                0,
+                false,
                 0,
                 0,
                 0,
                 0,
                 0,
                 0,
-                "",
-                "",
+                0,
+                0,
                 null,
+                "",
+                "",
+                "",
                 "",
                 "",
                 "",
                 0,
                 0,
                 exceptionClass,
-                exceptionMessage,
-                List.of()
+                exceptionMessage
             );
         }
 
-        public static TimingSnapshot unavailable(
-            String status,
-            String reason,
-            String probeUnionDigest,
-            int probeUnionSize
-        ) {
-            return unavailable(status, reason, probeUnionDigest, probeUnionSize, 0, 0, 0, 0, 0, List.of());
+        public static TimingSnapshot unavailable(String status, String reason) {
+            return unavailable(status, reason, List.of(), 0, 0, 0, false);
         }
 
         public static TimingSnapshot unavailable(
             String status,
             String reason,
-            String probeUnionDigest,
-            int probeUnionSize,
-            int resolvedProbeCount,
-            int unresolvedProbeCount,
-            int absentProbeCount,
+            List<Integer> selectedPathIndices,
             int resolvedSegmentCount,
             int unresolvedSegmentCount,
-            List<Map<String, Object>> probeResolutionSample
+            int editedSegmentCount,
+            boolean selectedPathTouchedEdit
         ) {
             return new TimingSnapshot(
                 null,
+                null,
+                null,
                 TIMING_MODE,
-                safeString(status),
-                probeUnionDigest,
-                probeUnionSize,
-                resolvedProbeCount,
-                unresolvedProbeCount,
-                absentProbeCount,
+                status,
+                selectedPathIndices,
+                0,
+                selectedPathIndices == null ? 0 : selectedPathIndices.size(),
                 resolvedSegmentCount,
                 unresolvedSegmentCount,
-                "",
-                "",
+                selectedPathTouchedEdit,
+                editedSegmentCount,
+                selectedPathIndices == null ? 0 : selectedPathIndices.size(),
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
                 null,
                 "",
                 "",
                 "",
+                "",
+                "",
+                "",
                 0,
                 0,
                 "",
-                reason,
-                probeResolutionSample
+                reason
             );
         }
 
@@ -594,84 +1457,81 @@ public final class SandboxTimingMeasurement {
             String capObject,
             int capValue,
             int capLimit,
-            String probeUnionDigest,
-            int probeUnionSize,
-            int resolvedProbeCount,
-            int unresolvedProbeCount,
-            int absentProbeCount,
-            int resolvedSegmentCount,
-            int unresolvedSegmentCount,
-            List<Map<String, Object>> probeResolutionSample
+            List<Integer> selectedPathIndices,
+            int selectedSegmentCount,
+            int editedSegmentCount,
+            boolean selectedPathTouchedEdit
         ) {
             return new TimingSnapshot(
                 null,
-                TIMING_MODE,
-                safeString(status),
-                probeUnionDigest,
-                probeUnionSize,
-                resolvedProbeCount,
-                unresolvedProbeCount,
-                absentProbeCount,
-                resolvedSegmentCount,
-                unresolvedSegmentCount,
-                "",
-                "",
                 null,
+                null,
+                TIMING_MODE,
+                status,
+                selectedPathIndices,
+                0,
+                selectedPathIndices == null ? 0 : selectedPathIndices.size(),
+                0,
+                selectedSegmentCount,
+                selectedPathTouchedEdit,
+                editedSegmentCount,
+                selectedPathIndices == null ? 0 : selectedPathIndices.size(),
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                null,
+                "",
+                "",
+                "",
                 status,
                 reason,
                 capObject,
                 capValue,
                 capLimit,
                 "",
-                reason,
-                probeResolutionSample
+                reason
             );
         }
     }
 
-    private record ProbeResolutionSet(
-        List<ResolvedProbePath> paths,
-        Set<Net> timingNets,
-        int resolvedProbeCount,
-        int unresolvedProbeCount,
-        int absentProbeCount,
-        int resolvedSegmentCount,
-        int unresolvedSegmentCount,
-        List<Map<String, Object>> resolutionSample
+    private record PathSelection(
+        List<WorkerCriticalPath> paths,
+        String status,
+        String reason,
+        int totalSegmentCount,
+        int editedSegmentCount,
+        boolean touchedEdit
     ) {
-        private ProbeResolutionSet {
-            paths = paths == null ? List.of() : List.copyOf(paths);
-            timingNets = timingNets == null ? Set.of() : Set.copyOf(timingNets);
-            resolvedProbeCount = Math.max(0, resolvedProbeCount);
-            unresolvedProbeCount = Math.max(0, unresolvedProbeCount);
-            absentProbeCount = Math.max(0, absentProbeCount);
-            resolvedSegmentCount = Math.max(0, resolvedSegmentCount);
-            unresolvedSegmentCount = Math.max(0, unresolvedSegmentCount);
-            resolutionSample = immutableMapList(resolutionSample);
-        }
-    }
-
-    private record ResolvedProbePath(
-        String probeKind,
-        String probeKey,
-        List<String> pinNames,
-        int segmentCount
-    ) {
-        private ResolvedProbePath {
-            probeKind = safeString(probeKind);
-            probeKey = safeString(probeKey);
-            pinNames = pinNames == null ? List.of() : List.copyOf(pinNames);
-            segmentCount = Math.max(1, segmentCount);
+        private boolean usable() {
+            return "ok".equals(status) && paths != null && !paths.isEmpty();
         }
 
-        private Map<String, Object> toMap(String status, Double delayPs) {
-            Map<String, Object> row = new LinkedHashMap<>();
-            row.put("probe_kind", probeKind);
-            row.put("probe_stable_key", probeKey);
-            row.put("status", safeString(status));
-            row.put("pin_names", pinNames);
-            row.put("delay_ps", delayPs);
-            return row;
+        private List<Integer> indices() {
+            List<Integer> indices = new ArrayList<>();
+            if (paths != null) {
+                for (WorkerCriticalPath path : paths) {
+                    indices.add(path.pathIndex());
+                }
+            }
+            return List.copyOf(indices);
+        }
+
+        private int resolvedSegmentCount() {
+            return totalSegmentCount;
+        }
+
+        private static PathSelection unavailable(String status, String reason) {
+            return new PathSelection(
+                List.of(),
+                status == null ? "" : status,
+                reason == null ? "" : reason,
+                0,
+                0,
+                false
+            );
         }
     }
 
@@ -683,17 +1543,8 @@ public final class SandboxTimingMeasurement {
         int capValue,
         int capLimit
     ) {
-        private NetSelection {
-            nets = nets == null ? List.of() : List.copyOf(nets);
-            status = safeString(status);
-            reason = safeString(reason);
-            capObject = safeString(capObject);
-            capValue = Math.max(0, capValue);
-            capLimit = Math.max(0, capLimit);
-        }
-
         private boolean usable() {
-            return "ok".equals(status) && !nets.isEmpty();
+            return "ok".equals(status) && nets != null && !nets.isEmpty();
         }
 
         private static NetSelection failure(
@@ -705,23 +1556,158 @@ public final class SandboxTimingMeasurement {
         ) {
             return new NetSelection(
                 List.of(),
-                status,
-                reason,
-                capObject,
-                capValue,
-                capLimit
+                status == null ? "" : status,
+                reason == null ? "" : reason,
+                capObject == null ? "" : capObject,
+                Math.max(0, capValue),
+                Math.max(0, capLimit)
             );
         }
     }
 
-    private static List<Map<String, Object>> immutableMapList(List<Map<String, Object>> values) {
-        if (values == null || values.isEmpty()) {
-            return List.of();
+    private record BurdenProbeSelection(
+        List<BurdenProbe> probes,
+        int discoveredProbeCount,
+        int cappedProbeCount
+    ) {
+        private BurdenProbeSelection {
+            probes = probes == null ? List.of() : List.copyOf(probes);
+            discoveredProbeCount = Math.max(0, discoveredProbeCount);
+            cappedProbeCount = Math.max(0, cappedProbeCount);
         }
-        List<Map<String, Object>> copy = new ArrayList<>();
-        for (Map<String, Object> row : values) {
-            copy.add(row == null ? Map.of() : Map.copyOf(row));
+    }
+
+    private record BurdenProbe(String netName, String sourcePinName, String sinkPinName) {
+        private BurdenProbe {
+            netName = netName == null ? "" : netName;
+            sourcePinName = sourcePinName == null ? "" : sourcePinName;
+            sinkPinName = sinkPinName == null ? "" : sinkPinName;
         }
-        return List.copyOf(copy);
+
+        private String id() {
+            return netName + "|" + sourcePinName + "->" + sinkPinName;
+        }
+    }
+
+    private record DownstreamProbeSelection(
+        List<FullPathProbe> probes,
+        Set<Net> timingNets,
+        int discoveredProbeCount,
+        int cappedProbeCount
+    ) {
+        private DownstreamProbeSelection {
+            probes = probes == null ? List.of() : List.copyOf(probes);
+            timingNets = timingNets == null ? Set.of() : Set.copyOf(timingNets);
+            discoveredProbeCount = Math.max(0, discoveredProbeCount);
+            cappedProbeCount = Math.max(0, cappedProbeCount);
+        }
+    }
+
+    private record FullPathProbe(
+        String sourceNetName,
+        String sourcePinName,
+        String seedPinName,
+        String endpointPinName,
+        List<String> pinNames
+    ) {
+        private FullPathProbe {
+            sourceNetName = sourceNetName == null ? "" : sourceNetName;
+            sourcePinName = sourcePinName == null ? "" : sourcePinName;
+            seedPinName = seedPinName == null ? "" : seedPinName;
+            endpointPinName = endpointPinName == null ? "" : endpointPinName;
+            pinNames = pinNames == null ? List.of() : List.copyOf(pinNames);
+        }
+
+        private String id() {
+            return sourceNetName
+                + "|"
+                + sourcePinName
+                + "->"
+                + endpointPinName
+                + "|seed="
+                + seedPinName;
+        }
+    }
+
+    private record DownstreamCone(
+        String sourceNetName,
+        String sourcePinName,
+        List<FullPathProbe> probes,
+        Set<Net> timingNets
+    ) {
+        private DownstreamCone {
+            sourceNetName = sourceNetName == null ? "" : sourceNetName;
+            sourcePinName = sourcePinName == null ? "" : sourcePinName;
+            probes = probes == null ? List.of() : List.copyOf(probes);
+            timingNets = timingNets == null ? Set.of() : Set.copyOf(timingNets);
+        }
+
+        private static DownstreamCone empty() {
+            return new DownstreamCone("", "", List.of(), Set.of());
+        }
+    }
+
+    private record ConeCell(String cellName, int depth, List<String> pathPins) {
+        private ConeCell {
+            cellName = cellName == null ? "" : cellName;
+            depth = Math.max(0, depth);
+            pathPins = pathPins == null ? List.of() : List.copyOf(pathPins);
+        }
+    }
+
+    private record AnchorSet(Set<String> netNames, Set<String> pinNames, Set<String> cellNames) {
+        private static AnchorSet from(SandboxTimingIntent intent) {
+            LinkedHashSet<String> netNames = new LinkedHashSet<>();
+            LinkedHashSet<String> pinNames = new LinkedHashSet<>();
+            LinkedHashSet<String> cellNames = new LinkedHashSet<>();
+            if (intent == null) {
+                return new AnchorSet(Set.of(), Set.of(), Set.of());
+            }
+            addAll(netNames, intent.affectedNetNames());
+            addAll(netNames, intent.reroutedNetNames());
+            addAll(netNames, intent.createdOrDestinationNetNames());
+            addAll(netNames, intent.burdenedExistingNetNames());
+            addAll(netNames, intent.boundaryNetNames());
+            addAll(pinNames, intent.movedPinNames());
+            addAll(pinNames, intent.movedSinkPinNames());
+            addAll(pinNames, intent.burdenProbeSinkPinNames());
+            addAll(cellNames, intent.movedCellNames());
+            for (PathPinRemap remap : intent.pathPinRemaps()) {
+                if (remap != null) {
+                    if (!remap.originalPinName().isEmpty()) {
+                        pinNames.add(remap.originalPinName());
+                    }
+                    if (!remap.replacementPinName().isEmpty()) {
+                        pinNames.add(remap.replacementPinName());
+                    }
+                }
+            }
+            for (NetRemap remap : intent.netRemaps()) {
+                if (remap != null) {
+                    if (!remap.originalNetName().isEmpty()) {
+                        netNames.add(remap.originalNetName());
+                    }
+                    if (!remap.replacementNetName().isEmpty()) {
+                        netNames.add(remap.replacementNetName());
+                    }
+                }
+            }
+            return new AnchorSet(Set.copyOf(netNames), Set.copyOf(pinNames), Set.copyOf(cellNames));
+        }
+
+        private boolean empty() {
+            return netNames.isEmpty() && pinNames.isEmpty() && cellNames.isEmpty();
+        }
+    }
+
+    private static void addAll(Set<String> target, Collection<String> values) {
+        if (target == null || values == null) {
+            return;
+        }
+        for (String value : values) {
+            if (value != null && !value.isEmpty()) {
+                target.add(value);
+            }
+        }
     }
 }

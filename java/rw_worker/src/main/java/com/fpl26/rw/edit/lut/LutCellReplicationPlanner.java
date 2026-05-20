@@ -148,6 +148,7 @@ public final class LutCellReplicationPlanner {
             (finalRank, rankedCandidateCount, timingContext) ->
                 ClusteredSandboxEditPlanFactory.fromClusteredPlanFields(
                     "lut|" + tieBreaker,
+                    timingContext,
                     "lut_cell_replication_v1",
                     "lut_cell",
                     candidate.sourceCellName,
@@ -185,10 +186,6 @@ public final class LutCellReplicationPlanner {
         components.put(
             "clustered_sandbox_global_candidate_cap",
             actionParams.clusteredSandboxGlobalCandidateCap
-        );
-        components.put(
-            "clustered_sandbox_design_cache_memory_mb",
-            actionParams.clusteredSandboxDesignCacheMemoryMb
         );
         components.put(
             "clustered_sandbox_close_relief_ratio",

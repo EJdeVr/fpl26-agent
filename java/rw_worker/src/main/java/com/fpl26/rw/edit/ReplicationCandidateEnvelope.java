@@ -21,9 +21,9 @@ public final class ReplicationCandidateEnvelope {
     public static final String CLUSTERED_SANDBOX_ORIGINAL_NOOP_WINS =
         "clustered_sandbox_original_noop_wins";
     public static final String CLUSTERED_SANDBOX_SKELETON_TIMING_UNAVAILABLE =
-        "clustered_sandbox_probe_union_timing_unavailable";
+        "clustered_sandbox_vivado_skeleton_timing_unavailable";
     public static final String CLUSTERED_SANDBOX_SKELETON_TIMING_TIE =
-        "clustered_sandbox_probe_union_timing_tie";
+        "clustered_sandbox_vivado_skeleton_timing_tie";
     public static final String CLUSTERED_SANDBOX_MISSING_TIMING_CONTEXT =
         "missing_or_invalid_timing_context";
 
@@ -58,6 +58,7 @@ public final class ReplicationCandidateEnvelope {
         "sandbox_skip_reason",
         "selected_by",
         "sandbox_timing_mode",
+        "sandbox_path_ensemble_size",
         "sandbox_critical_path_count",
         "sandbox_critical_path_indices",
         "sandbox_worker_count",
@@ -69,19 +70,11 @@ public final class ReplicationCandidateEnvelope {
         "sandbox_selected_candidate_id",
         "sandbox_noop_won",
         "sandbox_score_mode",
-        "sandbox_execution_stage_policy",
-        "sandbox_original_snapshot_count",
-        "sandbox_preparation_count",
-        "sandbox_candidate_preparations",
-        "sandbox_probe_union",
-        "sandbox_probe_union_digest",
-        "sandbox_probe_union_size",
-        "sandbox_design_cache_memory_mb",
-        "sandbox_design_cache",
-        "sandbox_measurement_job_count",
         "noop_score_ps",
         "best_edit_score_ps",
-        "sandbox_selected_score_ps",
+        "sandbox_vivado_skeleton_worst_delay_ps",
+        "noop_worst_rw_delay_ps",
+        "edit_worst_rw_delay_ps",
         "sandbox_delta_ps",
         "sandbox_status",
         "sandbox_decision_kind",
@@ -656,8 +649,7 @@ public final class ReplicationCandidateEnvelope {
                 context.originalDcp(),
                 editPlans,
                 context.workerCount(),
-                context.timingContext(),
-                context.designCacheMemoryMb()
+                context.timingContext()
             )
         );
         if (SandboxResult.STATUS_INCONCLUSIVE.equals(result.status())) {
@@ -1234,8 +1226,8 @@ public final class ReplicationCandidateEnvelope {
         SandboxMeasurement original = result == null ? null : result.originalNoopMeasurement();
         SandboxMeasurement selected = result == null ? null : result.selectedMeasurement();
         tacticScoreComponents.put(
-            "sandbox_probe_union_size",
-            original == null ? 0 : original.probeUnionSize()
+            "sandbox_path_ensemble_size",
+            original == null ? 0 : original.selectedPathIndices().size()
         );
         tacticScoreComponents.put(
             "sandbox_original_noop_result",
@@ -1252,22 +1244,27 @@ public final class ReplicationCandidateEnvelope {
         tacticScoreComponents.put("sandbox_results", rows);
         tacticScoreComponents.put(
             "sandbox_score_mode",
-            result == null ? "" : SandboxTimingMeasurement.TIMING_MODE
+            result == null ? "" : "lowest_worst_bounded_ensemble_delay"
         );
-        if (result != null) {
-            tacticScoreComponents.putAll(result.executionEvidence());
-        }
         tacticScoreComponents.put(
             "noop_score_ps",
-            result == null ? null : result.noopScorePs()
+            result == null ? null : result.noopWorstRwDelayPs()
         );
         tacticScoreComponents.put(
             "best_edit_score_ps",
-            result == null ? null : result.bestEditScorePs()
+            result == null ? null : result.editWorstRwDelayPs()
         );
         tacticScoreComponents.put(
-            "sandbox_selected_score_ps",
-            selected == null ? null : selected.sandboxScorePs()
+            "sandbox_vivado_skeleton_worst_delay_ps",
+            selected == null ? null : selected.sandboxVivadoSkeletonWorstDelayPs()
+        );
+        tacticScoreComponents.put(
+            "noop_worst_rw_delay_ps",
+            result == null ? null : result.noopWorstRwDelayPs()
+        );
+        tacticScoreComponents.put(
+            "edit_worst_rw_delay_ps",
+            result == null ? null : result.editWorstRwDelayPs()
         );
         tacticScoreComponents.put(
             "sandbox_delta_ps",
@@ -1465,10 +1462,6 @@ public final class ReplicationCandidateEnvelope {
             tacticScoreComponents.getOrDefault("clustered_sandbox_global_candidate_cap", 11)
         );
         evidence.put(
-            "clustered_sandbox_design_cache_memory_mb",
-            tacticScoreComponents.getOrDefault("clustered_sandbox_design_cache_memory_mb", 0)
-        );
-        evidence.put(
             "clustered_sandbox_close_relief_ratio",
             tacticScoreComponents.getOrDefault("clustered_sandbox_close_relief_ratio", 0.90)
         );
@@ -1620,40 +1613,35 @@ public final class ReplicationCandidateEnvelope {
         private final boolean enabled;
         private final Path originalDcp;
         private final int workerCount;
-        private final int designCacheMemoryMb;
         private final WorkerTimingContext timingContext;
 
         private SandboxSelectionContext(
             boolean enabled,
             Path originalDcp,
             int workerCount,
-            int designCacheMemoryMb,
             WorkerTimingContext timingContext
         ) {
             this.enabled = enabled;
             this.originalDcp = originalDcp;
             this.workerCount = Math.max(1, workerCount);
-            this.designCacheMemoryMb = Math.max(0, designCacheMemoryMb);
             this.timingContext = timingContext == null
                 ? WorkerTimingContext.empty()
                 : timingContext;
         }
 
         public static SandboxSelectionContext disabled() {
-            return new SandboxSelectionContext(false, null, 1, 0, WorkerTimingContext.empty());
+            return new SandboxSelectionContext(false, null, 1, WorkerTimingContext.empty());
         }
 
         public static SandboxSelectionContext enabled(
             Path originalDcp,
             int workerCount,
-            int designCacheMemoryMb,
             WorkerTimingContext timingContext
         ) {
             return new SandboxSelectionContext(
                 true,
                 originalDcp,
                 workerCount,
-                designCacheMemoryMb,
                 timingContext
             );
         }
@@ -1668,10 +1656,6 @@ public final class ReplicationCandidateEnvelope {
 
         public int workerCount() {
             return workerCount;
-        }
-
-        public int designCacheMemoryMb() {
-            return designCacheMemoryMb;
         }
 
         public boolean hasUsableTimingContext() {

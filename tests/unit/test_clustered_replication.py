@@ -4,11 +4,9 @@ import shutil
 import subprocess
 import textwrap
 import unittest
-import os
 from pathlib import Path
 
 from fpl26_agent.metrics.contest_clock import ContestCriticalPath
-from fpl26_agent.config import discover_rapidwright_jar
 from fpl26_agent.history.candidate_store import CandidateStore
 from fpl26_agent.policy.action_catalog import ActionCatalogEntry, ImplementationStatus
 from fpl26_agent.recipes.base import RecipeExecutionRequest
@@ -92,18 +90,28 @@ class ClusteredReplicationPlanningTests(unittest.TestCase):
                             0,
                             0,
                             delayPs,
-                            "physical_diff_probe_union_worst_rw_delay",
-                            "ok",
-                            "sha256:test_probe_union",
-                            1,
-                            1,
-                            0,
-                            0,
-                            1,
-                            0,
-                            "vivado_critical_path",
-                            "vivado_path|0",
                             delayPs,
+                            null,
+                            "bounded_relief_burden_ensemble_worst_rw_delay",
+                            "ok",
+                            List.of(0),
+                            1,
+                            0,
+                            4,
+                            0,
+                            !originalNoop,
+                            originalNoop ? 0 : 1,
+                            1,
+                            0,
+                            0,
+                            0,
+                            0,
+                            0,
+                            0,
+                            null,
+                            "",
+                            "relief_vivado_critical",
+                            "path_index=0",
                             "ok",
                             "",
                             "",
@@ -118,7 +126,6 @@ class ClusteredReplicationPlanningTests(unittest.TestCase):
                             "none",
                             "",
                             "",
-                            List.of(),
                             Map.of()
                         );
                     }
@@ -135,18 +142,28 @@ class ClusteredReplicationPlanningTests(unittest.TestCase):
                             0,
                             0,
                             null,
-                            "",
-                            "",
-                            "",
-                            0,
-                            0,
-                            0,
-                            0,
-                            0,
-                            0,
-                            "",
-                            "",
                             null,
+                            null,
+                            "",
+                            "",
+                            List.of(),
+                            0,
+                            0,
+                            0,
+                            0,
+                            false,
+                            0,
+                            0,
+                            0,
+                            0,
+                            0,
+                            0,
+                            0,
+                            0,
+                            null,
+                            "",
+                            "",
+                            "",
                             "",
                             "",
                             "",
@@ -161,7 +178,6 @@ class ClusteredReplicationPlanningTests(unittest.TestCase):
                             "apply_failed",
                             "java.lang.IllegalStateException",
                             "synthetic edit apply failure",
-                            List.of(),
                             Map.of()
                         );
                     }
@@ -521,710 +537,6 @@ class ClusteredReplicationPlanningTests(unittest.TestCase):
             text=True,
         )
 
-    def test_sandbox_physical_snapshot_diff_fabricated_changes(self) -> None:
-        javac = shutil.which("javac")
-        java = shutil.which("java")
-        if javac is None or java is None:
-            self.skipTest("javac/java not available")
-        try:
-            rapidwright_jar = discover_rapidwright_jar()
-        except Exception as exc:  # pragma: no cover - machine local dependency
-            self.skipTest(f"RapidWright jar unavailable: {exc}")
-        classes = self.root / "sandbox_physical_diff_classes"
-        classes.mkdir(parents=True)
-        harness = self.root / "SandboxPhysicalDiffHarness.java"
-        harness.write_text(
-            textwrap.dedent(
-                """
-                package com.fpl26.rw.sandbox;
-
-                import java.util.List;
-                import java.util.Map;
-
-                public final class SandboxPhysicalDiffHarness {
-                    private static SandboxPhysicalSnapshot.CellFingerprint cell(
-                        String name,
-                        String type,
-                        String site,
-                        String bel
-                    ) {
-                        return new SandboxPhysicalSnapshot.CellFingerprint(
-                            name,
-                            type,
-                            site,
-                            bel,
-                            Map.of("I", List.of("A1"), "O", List.of("O")),
-                            Map.of("A1", "I", "O", "O"),
-                            Map.of("I", "A1", "O", "O")
-                        );
-                    }
-
-                    private static SandboxPhysicalSnapshot.NetFingerprint net(
-                        String name,
-                        String source,
-                        List<String> sinks,
-                        List<String> pips
-                    ) {
-                        return new SandboxPhysicalSnapshot.NetFingerprint(
-                            name,
-                            source,
-                            sinks,
-                            pips,
-                            sinks
-                        );
-                    }
-
-                    private static SandboxPhysicalSnapshot snapshot(
-                        Map<String, SandboxPhysicalSnapshot.CellFingerprint> cells,
-                        Map<String, SandboxPhysicalSnapshot.NetFingerprint> nets,
-                        Map<String, String> pinToNet
-                    ) {
-                        return new SandboxPhysicalSnapshot(cells, nets, pinToNet);
-                    }
-
-                    private static void check(boolean condition, String message) {
-                        if (!condition) {
-                            throw new AssertionError(message);
-                        }
-                    }
-
-                    public static void main(String[] args) {
-                        SandboxPhysicalSnapshot before = snapshot(
-                            Map.of(
-                                "src", cell("src", "LUT6", "SLICE_X0Y0", "A6LUT"),
-                                "sink", cell("sink", "FDRE", "SLICE_X1Y0", "AFF")
-                            ),
-                            Map.of(
-                                "net_a", net("net_a", "src/O", List.of("sink/D"), List.of("PIP_A")),
-                                "net_b", net("net_b", "src/O", List.of("other/D"), List.of("PIP_B")),
-                                "clk", net("clk", "BUFG/O", List.of("sink/C"), List.of("PIP_CLK_0"))
-                            ),
-                            Map.of(
-                                "sink/D", "net_a",
-                                "other/D", "net_b",
-                                "sink/C", "clk"
-                            )
-                        );
-
-                        SandboxPhysicalSnapshot after = snapshot(
-                            Map.of(
-                                "src", cell("src", "LUT6", "SLICE_X0Y0", "A6LUT"),
-                                "sink", cell("sink", "FDRE", "SLICE_X2Y0", "BFF"),
-                                "clone", cell("clone", "LUT6", "SLICE_X3Y0", "C6LUT")
-                            ),
-                            Map.of(
-                                "net_a", net("net_a", "src/O", List.of(), List.of("PIP_A")),
-                                "net_b", net("net_b", "src/O", List.of("other/D", "sink/D"), List.of("PIP_B")),
-                                "net_c", net("net_c", "clone/O", List.of("new_sink/D"), List.of("PIP_C")),
-                                "clk", net("clk", "BUFG/O", List.of("sink/C"), List.of("PIP_CLK_1"))
-                            ),
-                            Map.of(
-                                "sink/D", "net_b",
-                                "other/D", "net_b",
-                                "new_sink/D", "net_c",
-                                "sink/C", "clk"
-                            )
-                        );
-
-                        SandboxPhysicalDiff diff = SandboxPhysicalDiff.between(before, after);
-                        check(diff.createdCellNames().equals(List.of("clone")), "created cell should be detected");
-                        check(diff.movedCellNames().equals(List.of("sink")), "moved cell should be detected");
-                        check(diff.changedCellNames().contains("sink"), "changed cell should include moved cell");
-                        check(diff.createdNetNames().equals(List.of("net_c")), "created net should be detected");
-                        check(diff.changedNetSinkNames().contains("net_a"), "source net sink change should be detected");
-                        check(diff.changedNetSinkNames().contains("net_b"), "destination net sink change should be detected");
-                        check(diff.changedNetPipNames().contains("clk"), "PIP change should be detected");
-                        check(diff.routeOnlyNetNames().equals(List.of("clk")), "route-only net should be detected");
-                        check(diff.changedPinConnectivity().size() == 2, "pin connectivity changes should be detected");
-                        check(diff.movedSinkPins().size() == 1, "moved sink should require before and after nets");
-                        check(
-                            diff.movedSinkPins().get(0).pinName().equals("sink/D")
-                                && diff.movedSinkPins().get(0).beforeNetName().equals("net_a")
-                                && diff.movedSinkPins().get(0).afterNetName().equals("net_b"),
-                            "moved sink before/after nets should be preserved"
-                        );
-                        check(
-                            diff.changedBoundaryControlNetNames().contains("clk"),
-                            "changed clock/control route should be visible in control-net summary"
-                        );
-                        check(
-                            ((Integer) diff.toMap().get("moved_sink_pin_count")) == 1,
-                            "toMap should expose deterministic counts"
-                        );
-                    }
-                }
-                """
-            ),
-            encoding="utf-8",
-        )
-        sandbox_root = Path("java/rw_worker/src/main/java/com/fpl26/rw/sandbox")
-        subprocess.run(
-            [
-                javac,
-                "-cp",
-                str(rapidwright_jar),
-                "-d",
-                str(classes),
-                str(sandbox_root / "SandboxPhysicalSnapshot.java"),
-                str(sandbox_root / "SandboxPhysicalDiff.java"),
-                str(harness),
-            ],
-            check=True,
-            capture_output=True,
-            text=True,
-        )
-        subprocess.run(
-            [
-                java,
-                "-cp",
-                os.pathsep.join([str(classes), str(rapidwright_jar)]),
-                "com.fpl26.rw.sandbox.SandboxPhysicalDiffHarness",
-            ],
-            check=True,
-            capture_output=True,
-            text=True,
-        )
-
-    def test_sandbox_probe_union_is_stable_deduped_and_round_robin_capped(self) -> None:
-        javac = shutil.which("javac")
-        java = shutil.which("java")
-        if javac is None or java is None:
-            self.skipTest("javac/java not available")
-        try:
-            rapidwright_jar = discover_rapidwright_jar()
-        except Exception as exc:  # pragma: no cover - machine local dependency
-            self.skipTest(f"RapidWright jar unavailable: {exc}")
-        classes = self.root / "sandbox_probe_union_classes"
-        classes.mkdir(parents=True)
-        harness = self.root / "SandboxProbeUnionHarness.java"
-        harness.write_text(
-            textwrap.dedent(
-                """
-                package com.fpl26.rw.sandbox;
-
-                import com.fpl26.rw.context.WorkerCriticalPath;
-                import com.fpl26.rw.context.WorkerCriticalPathSegment;
-                import java.util.LinkedHashSet;
-                import java.util.List;
-                import java.util.Map;
-                import java.util.Set;
-
-                public final class SandboxProbeUnionHarness {
-                    private static WorkerCriticalPath path(int index) {
-                        return new WorkerCriticalPath(
-                            index,
-                            -0.1,
-                            1.5,
-                            2.0,
-                            1.0,
-                            1.0,
-                            2,
-                            "clk_fpl26contest",
-                            "src" + index + "/Q",
-                            "dst" + index + "/D",
-                            List.of("src" + index + "/Q", "dst" + index + "/D"),
-                            List.of("src" + index, "dst" + index),
-                            List.of(new WorkerCriticalPathSegment("critical_net_" + index, "src" + index + "/Q", "dst" + index + "/D")),
-                            "{}"
-                        );
-                    }
-
-                    private static SandboxPhysicalDiff diff(
-                        List<String> createdNets,
-                        List<String> changedSinkNets,
-                        List<String> routeOnlyNets,
-                        List<SandboxPhysicalDiff.PinConnectivityChange> movedPins,
-                        List<String> movedCells
-                    ) {
-                        return new SandboxPhysicalDiff(
-                            List.of(),
-                            List.of(),
-                            movedCells,
-                            movedCells,
-                            createdNets,
-                            List.of(),
-                            List.of(),
-                            changedSinkNets,
-                            routeOnlyNets,
-                            routeOnlyNets,
-                            movedPins,
-                            movedPins,
-                            List.of("clk")
-                        );
-                    }
-
-                    private static void check(boolean condition, String message) {
-                        if (!condition) {
-                            throw new AssertionError(message);
-                        }
-                    }
-
-                    private static long countKind(
-                        List<SandboxProbeSpec> probes,
-                        String kind
-                    ) {
-                        return probes.stream().filter(p -> p.kind().equals(kind)).count();
-                    }
-
-                    private static SandboxProbeSpec firstByKind(
-                        List<SandboxProbeSpec> probes,
-                        String kind
-                    ) {
-                        return probes.stream().filter(p -> p.kind().equals(kind)).findFirst().orElseThrow();
-                    }
-
-                    public static void main(String[] args) {
-                        SandboxPhysicalDiff diffA = diff(
-                            List.of("created_net"),
-                            List.of("aaa_shared_net", "net_a", "net_b", "net_c"),
-                            List.of("route_a", "route_b", "route_c"),
-                            List.of(new SandboxPhysicalDiff.PinConnectivityChange("sink_a/D", "old_net", "aaa_shared_net")),
-                            List.of("moved_cell")
-                        );
-                        SandboxPhysicalDiff diffB = diff(
-                            List.of(),
-                            List.of("aaa_shared_net", "net_d"),
-                            List.of("route_d"),
-                            List.of(new SandboxPhysicalDiff.PinConnectivityChange("sink_b/D", "old_net_b", "net_d")),
-                            List.of()
-                        );
-                        List<SandboxProbeUnionBuilder.CandidateDiffContribution> contributions = List.of(
-                            new SandboxProbeUnionBuilder.CandidateDiffContribution("candidate_a", diffA),
-                            new SandboxProbeUnionBuilder.CandidateDiffContribution("candidate_b", diffB)
-                        );
-                        SandboxProbeUnionBuilder.Config config = new SandboxProbeUnionBuilder.Config(2, 2);
-                        SandboxProbeUnionBuilder.Result first = SandboxProbeUnionBuilder.build(
-                            List.of(path(1), path(2), path(3)),
-                            contributions,
-                            config
-                        );
-                        SandboxProbeUnionBuilder.Result second = SandboxProbeUnionBuilder.build(
-                            List.of(path(1), path(2), path(3)),
-                            contributions,
-                            config
-                        );
-
-                        check(
-                            first.probes().get(0).kind().equals(SandboxProbeSpec.VIVADO_CRITICAL_PATH)
-                                && first.probes().get(1).kind().equals(SandboxProbeSpec.VIVADO_CRITICAL_PATH),
-                            "Vivado top-K probes must be first in the union"
-                        );
-                        check(
-                            first.probes().get(0).stableKey().contains("path_index=1")
-                                && first.probes().get(1).stableKey().contains("path_index=2"),
-                            "Vivado top-K order should follow timing context order"
-                        );
-                        check(
-                            countKind(first.probes(), SandboxProbeSpec.VIVADO_CRITICAL_PATH) == 2,
-                            "Vivado critical path cap should be applied without dropping earlier top-K paths"
-                        );
-                        check(
-                            countKind(first.probes(), SandboxProbeSpec.CHANGED_NET_BRANCH) == 2,
-                            "changed net probes should honor per-kind cap"
-                        );
-                        Set<String> changedNetNames = new LinkedHashSet<>();
-                        for (SandboxProbeSpec probe : first.probes()) {
-                            if (probe.kind().equals(SandboxProbeSpec.CHANGED_NET_BRANCH)) {
-                                changedNetNames.add(probe.netName());
-                            }
-                        }
-                        check(
-                            changedNetNames.size() == 2,
-                            "round-robin cap should preserve probes from multiple changed-net groups"
-                        );
-                        SandboxProbeSpec shared = first.probes().stream()
-                            .filter(p -> p.stableKey().contains("net=aaa_shared_net"))
-                            .findFirst()
-                            .orElseThrow();
-                        check(
-                            shared.contributorCandidateIds().equals(List.of("candidate_a", "candidate_b")),
-                            "duplicate canonical probes should merge contributor ids without changing stable key"
-                        );
-                        check(
-                            countKind(first.probes(), SandboxProbeSpec.REROUTE_ONLY_BRANCH) == 2,
-                            "reroute-only probes should honor per-kind cap"
-                        );
-                        check(
-                            firstByKind(first.probes(), SandboxProbeSpec.CREATED_DRIVER_PATH).editOnly(),
-                            "created-driver probes should be marked edit-only"
-                        );
-                        check(
-                            first.probeUnionDigest().equals(second.probeUnionDigest()),
-                            "probe union digest should be stable across repeated builds"
-                        );
-                        check(
-                            first.probes().equals(second.probes()),
-                            "probe union ordering should be stable across repeated builds"
-                        );
-                        check(
-                            first.toMap().get("probe_union_digest").equals(first.probeUnionDigest()),
-                            "toMap should expose digest evidence"
-                        );
-                    }
-                }
-                """
-            ),
-            encoding="utf-8",
-        )
-        sandbox_root = Path("java/rw_worker/src/main/java/com/fpl26/rw/sandbox")
-        context_root = Path("java/rw_worker/src/main/java/com/fpl26/rw/context")
-        subprocess.run(
-            [
-                javac,
-                "-cp",
-                str(rapidwright_jar),
-                "-d",
-                str(classes),
-                str(context_root / "WorkerCriticalPath.java"),
-                str(context_root / "WorkerCriticalPathSegment.java"),
-                str(sandbox_root / "SandboxPhysicalSnapshot.java"),
-                str(sandbox_root / "SandboxPhysicalDiff.java"),
-                str(sandbox_root / "SandboxProbeSpec.java"),
-                str(sandbox_root / "SandboxProbeUnionBuilder.java"),
-                str(harness),
-            ],
-            check=True,
-            capture_output=True,
-            text=True,
-        )
-        subprocess.run(
-            [
-                java,
-                "-cp",
-                os.pathsep.join([str(classes), str(rapidwright_jar)]),
-                "com.fpl26.rw.sandbox.SandboxProbeUnionHarness",
-            ],
-            check=True,
-            capture_output=True,
-            text=True,
-        )
-
-    def test_sandbox_probe_resolver_maps_canonical_probes_without_scoring(self) -> None:
-        javac = shutil.which("javac")
-        java = shutil.which("java")
-        if javac is None or java is None:
-            self.skipTest("javac/java not available")
-        try:
-            rapidwright_jar = discover_rapidwright_jar()
-        except Exception as exc:  # pragma: no cover - machine local dependency
-            self.skipTest(f"RapidWright jar unavailable: {exc}")
-        classes = self.root / "sandbox_probe_resolver_classes"
-        classes.mkdir(parents=True)
-        harness = self.root / "SandboxProbeResolverHarness.java"
-        harness.write_text(
-            textwrap.dedent(
-                """
-                package com.fpl26.rw.sandbox;
-
-                import java.util.List;
-                import java.util.Map;
-
-                public final class SandboxProbeResolverHarness {
-                    private static SandboxPhysicalSnapshot.CellFingerprint cell(String name) {
-                        return new SandboxPhysicalSnapshot.CellFingerprint(
-                            name,
-                            name.contains("sink") ? "FDRE" : "LUT6",
-                            "SLICE_X0Y0",
-                            name.contains("sink") ? "AFF" : "A6LUT",
-                            Map.of("Q", List.of("O"), "D", List.of("A1")),
-                            Map.of("O", "Q", "A1", "D"),
-                            Map.of("Q", "O", "D", "A1")
-                        );
-                    }
-
-                    private static SandboxPhysicalSnapshot.NetFingerprint net(
-                        String name,
-                        String source,
-                        List<String> sinks
-                    ) {
-                        return new SandboxPhysicalSnapshot.NetFingerprint(
-                            name,
-                            source,
-                            sinks,
-                            List.of("PIP_" + name),
-                            sinks
-                        );
-                    }
-
-                    private static SandboxPhysicalSnapshot snapshot(
-                        Map<String, SandboxPhysicalSnapshot.CellFingerprint> cells,
-                        Map<String, SandboxPhysicalSnapshot.NetFingerprint> nets,
-                        Map<String, String> pinToNet
-                    ) {
-                        return new SandboxPhysicalSnapshot(cells, nets, pinToNet);
-                    }
-
-                    private static void check(boolean condition, String message) {
-                        if (!condition) {
-                            throw new AssertionError(message);
-                        }
-                    }
-
-                    public static void main(String[] args) {
-                        SandboxPhysicalSnapshot noop = snapshot(
-                            Map.of("src", cell("src"), "sink", cell("sink")),
-                            Map.of("source_net", net("source_net", "src/Q", List.of("sink/D"))),
-                            Map.of("sink/D", "source_net")
-                        );
-                        SandboxPhysicalSnapshot edit = snapshot(
-                            Map.of("src", cell("src"), "src_clone", cell("src_clone"), "sink", cell("sink")),
-                            Map.of(
-                                "source_net", net("source_net", "src/Q", List.of()),
-                                "clone_net", net("clone_net", "src_clone/Q", List.of("sink/D")),
-                                "created_net", net("created_net", "src_clone/Q", List.of())
-                            ),
-                            Map.of("sink/D", "clone_net")
-                        );
-                        SandboxEditIdentityMap identities = new SandboxEditIdentityMap(
-                            Map.of("src", "src_clone"),
-                            Map.of("source_net", "clone_net"),
-                            Map.of("sink/D", "source_net"),
-                            Map.of("sink/D", "clone_net"),
-                            Map.of()
-                        );
-                        SandboxProbeSpec movedSinkProbe = new SandboxProbeSpec(
-                            SandboxProbeSpec.MOVED_SINK_DOWNSTREAM,
-                            "",
-                            "src/Q",
-                            "sink/D",
-                            "sink/D",
-                            "",
-                            "source_net",
-                            "",
-                            List.of("src/Q", "sink/D"),
-                            false,
-                            List.of("candidate_a")
-                        );
-
-                        SandboxProbeResolver.Resolution noopResolution =
-                            SandboxProbeResolver.resolve(noop, movedSinkProbe, identities, true);
-                        check(noopResolution.resolved(), "moved-sink probe should resolve in no-op");
-                        check(
-                            noopResolution.resolvedSourcePin().equals("src/Q"),
-                            "no-op should keep original source driver"
-                        );
-                        check(
-                            noopResolution.resolvedNetName().equals("source_net"),
-                            "no-op should use moved sink original net"
-                        );
-                        check(
-                            noopResolution.resolvedPathPins().equals(List.of("src/Q", "sink/D")),
-                            "no-op exact path pins should stay original"
-                        );
-
-                        SandboxProbeResolver.Resolution editResolution =
-                            SandboxProbeResolver.resolve(edit, movedSinkProbe, identities, false);
-                        check(editResolution.resolved(), "moved-sink probe should resolve in edit");
-                        check(
-                            editResolution.resolvedSourcePin().equals("src_clone/Q"),
-                            "edit should map original source to clone source"
-                        );
-                        check(
-                            editResolution.resolvedNetName().equals("clone_net"),
-                            "edit should use moved sink edited net"
-                        );
-                        check(
-                            editResolution.resolvedPathPins().equals(List.of("src_clone/Q", "sink/D")),
-                            "edit exact path pins should map through identity"
-                        );
-
-                        SandboxProbeSpec editOnly = SandboxProbeSpec.createdDriverPath(
-                            "created_net",
-                            "candidate_a"
-                        );
-                        SandboxProbeResolver.Resolution editOnlyNoop =
-                            SandboxProbeResolver.resolve(noop, editOnly, identities, true);
-                        check(
-                            editOnlyNoop.status().equals(SandboxProbeResolver.STATUS_ABSENT_IN_NOOP_EDIT_ONLY),
-                            "edit-only load probe should be absent in no-op, not unresolved"
-                        );
-                        SandboxProbeResolver.Resolution editOnlyEdit =
-                            SandboxProbeResolver.resolve(edit, editOnly, identities, false);
-                        check(editOnlyEdit.resolved(), "edit-only load probe should resolve in edited design");
-                        check(
-                            editOnlyEdit.resolvedNetName().equals("created_net"),
-                            "edit-only load should keep created net in edit"
-                        );
-
-                        SandboxProbeSpec missing = SandboxProbeSpec.changedNetBranch(
-                            "missing_net",
-                            "candidate_a"
-                        );
-                        SandboxProbeResolver.Resolution missingNoop =
-                            SandboxProbeResolver.resolve(noop, missing, identities, true);
-                        check(
-                            missingNoop.status().equals(SandboxProbeResolver.STATUS_UNRESOLVED),
-                            "missing no-op probe should be unresolved with evidence"
-                        );
-                        check(
-                            missingNoop.reason().contains("missing_net"),
-                            "unresolved probe should preserve missing object reason"
-                        );
-                        SandboxProbeResolver.Resolution missingEdit =
-                            SandboxProbeResolver.resolve(edit, missing, identities, false);
-                        check(
-                            missingEdit.status().equals(SandboxProbeResolver.STATUS_ABSENT_IN_EDIT_DELETED),
-                            "missing edit probe should be marked absent/deleted in edit"
-                        );
-                        check(
-                            missingEdit.toMap().get("reason").toString().contains("missing_net"),
-                            "resolution map should expose unresolved reason"
-                        );
-                    }
-                }
-                """
-            ),
-            encoding="utf-8",
-        )
-        sandbox_root = Path("java/rw_worker/src/main/java/com/fpl26/rw/sandbox")
-        context_root = Path("java/rw_worker/src/main/java/com/fpl26/rw/context")
-        subprocess.run(
-            [
-                javac,
-                "-cp",
-                str(rapidwright_jar),
-                "-d",
-                str(classes),
-                str(context_root / "WorkerCriticalPath.java"),
-                str(context_root / "WorkerCriticalPathSegment.java"),
-                str(sandbox_root / "SandboxPhysicalSnapshot.java"),
-                str(sandbox_root / "SandboxPhysicalDiff.java"),
-                str(sandbox_root / "SandboxProbeSpec.java"),
-                str(sandbox_root / "SandboxEditIdentityMap.java"),
-                str(sandbox_root / "SandboxProbeResolver.java"),
-                str(harness),
-            ],
-            check=True,
-            capture_output=True,
-            text=True,
-        )
-        subprocess.run(
-            [
-                java,
-                "-cp",
-                os.pathsep.join([str(classes), str(rapidwright_jar)]),
-                "com.fpl26.rw.sandbox.SandboxProbeResolverHarness",
-            ],
-            check=True,
-            capture_output=True,
-            text=True,
-        )
-
-    def test_sandbox_design_cache_obeys_memory_budget_only(self) -> None:
-        javac = shutil.which("javac")
-        java = shutil.which("java")
-        if javac is None or java is None:
-            self.skipTest("javac/java not available")
-        try:
-            rapidwright_jar = discover_rapidwright_jar()
-        except Exception as exc:  # pragma: no cover - machine local dependency
-            self.skipTest(f"RapidWright jar unavailable: {exc}")
-        classes = self.root / "sandbox_design_cache_classes"
-        classes.mkdir(parents=True)
-        harness = self.root / "SandboxDesignCacheHarness.java"
-        harness.write_text(
-            textwrap.dedent(
-                """
-                package com.fpl26.rw.sandbox;
-
-                import com.xilinx.rapidwright.design.Design;
-
-                public final class SandboxDesignCacheHarness {
-                    private static void check(boolean condition, String message) {
-                        if (!condition) {
-                            throw new AssertionError(message);
-                        }
-                    }
-
-                    public static void main(String[] args) {
-                        SandboxDesignCache disabled = new SandboxDesignCache(0);
-                        Design disabledDesign = new Design("disabled", "xcvu3p-ffvc1517-2-e");
-                        check(
-                            !disabled.putIfRoom("a", disabledDesign, 1),
-                            "budget zero should disable caching"
-                        );
-                        check(disabled.take("a") == null, "disabled cache should not store designs");
-
-                        SandboxDesignCache cache = new SandboxDesignCache(2);
-                        Design first = new Design("first", "xcvu3p-ffvc1517-2-e");
-                        check(cache.putIfRoom("first", first, 1), "first design should fit");
-                        check(cache.contains("first"), "cache should report stored design");
-                        check(cache.take("first") == first, "take should return the cached design");
-                        check(!cache.contains("first"), "take should consume the cached design");
-
-                        Design tooLarge = new Design("too_large", "xcvu3p-ffvc1517-2-e");
-                        check(
-                            !cache.putIfRoom("too_large", tooLarge, 3),
-                            "single design above budget should not be cached"
-                        );
-                        check(
-                            cache.toMap().get("memory_budget_mb").equals(2L),
-                            "cache evidence should expose budget"
-                        );
-                        check(
-                            cache.toMap().get("store_hit_count").equals(1),
-                            "cache evidence should expose store hits"
-                        );
-                        check(
-                            cache.toMap().get("take_hit_count").equals(1),
-                            "cache evidence should expose take hits"
-                        );
-                    }
-                }
-                """
-            ),
-            encoding="utf-8",
-        )
-        sandbox_root = Path("java/rw_worker/src/main/java/com/fpl26/rw/sandbox")
-        subprocess.run(
-            [
-                javac,
-                "-cp",
-                str(rapidwright_jar),
-                "-d",
-                str(classes),
-                str(sandbox_root / "SandboxPhysicalSnapshot.java"),
-                str(sandbox_root / "SandboxDesignCache.java"),
-                str(harness),
-            ],
-            check=True,
-            capture_output=True,
-            text=True,
-        )
-        subprocess.run(
-            [
-                java,
-                "-cp",
-                os.pathsep.join([str(classes), str(rapidwright_jar)]),
-                "com.fpl26.rw.sandbox.SandboxDesignCacheHarness",
-            ],
-            check=True,
-            capture_output=True,
-            text=True,
-        )
-
-    def test_sandbox_runner_is_prepare_diff_then_shared_union_timing(self) -> None:
-        sandbox_root = Path("java/rw_worker/src/main/java/com/fpl26/rw/sandbox")
-        runner_source = (sandbox_root / "SandboxRunner.java").read_text(encoding="utf-8")
-        worker_source = (sandbox_root / "SandboxWorker.java").read_text(encoding="utf-8")
-        preparation_source = (sandbox_root / "SandboxCandidatePreparation.java").read_text(
-            encoding="utf-8"
-        )
-
-        self.assertIn("prepare_diff_then_shared_union_timing_v1", runner_source)
-        self.assertIn("snapshotOriginal(request.originalDcp())", runner_source)
-        self.assertIn("prepareCandidates(", runner_source)
-        self.assertIn("SandboxPhysicalDiff.between", worker_source)
-        self.assertIn("SandboxProbeUnionBuilder.build", runner_source)
-        self.assertIn("MeasurementJob.noop", runner_source)
-        self.assertIn("measurementJobCount = Math.max(1, editJobs.size() + 1)", runner_source)
-        self.assertIn("measurementJobs.size()", runner_source)
-        self.assertIn("measurePreparedCandidate", runner_source)
-        self.assertIn("preparation.toFailedMeasurement()", worker_source)
-        self.assertIn("if (cachedDesign == null)", worker_source)
-        self.assertIn("return measure(\n                originalDcp", worker_source)
-        self.assertIn("cachedDesignStored", preparation_source)
-
     def test_normalized_params_are_deterministic_explicit_cap_profiles(self) -> None:
         small = normalize_clustered_replication_params(
             action_id=ActionId.REPLICATE_CLUSTERED_SMALL.value,
@@ -1250,7 +562,6 @@ class ClusteredReplicationPlanningTests(unittest.TestCase):
         self.assertFalse(small.clustered_sandbox_enabled)
         self.assertEqual(small.clustered_sandbox_worker_count, 1)
         self.assertEqual(small.clustered_sandbox_global_candidate_cap, 5)
-        self.assertEqual(small.clustered_sandbox_design_cache_memory_mb, 0)
         self.assertEqual(small.clustered_sandbox_close_relief_ratio, 0.90)
         self.assertEqual(small.clustered_sandbox_safer_destination_relief_ratio, 0.75)
         self.assertEqual(small.lut_min_moved_sink_fraction, 0.05)
@@ -1278,7 +589,6 @@ class ClusteredReplicationPlanningTests(unittest.TestCase):
         self.assertIn("load_relief_path_impact_enabled", small.to_action_params())
         self.assertIn("short_cone_model_positive_cap_bump_enabled", small.to_action_params())
         self.assertIn("clustered_sandbox_enabled", small.to_action_params())
-        self.assertIn("clustered_sandbox_design_cache_memory_mb", small.to_action_params())
         for old_key in (
             "timing_estimate_max_candidates",
             "timing_estimate_use_for_ranking",
@@ -2411,7 +1721,6 @@ def _base_params() -> dict:
         "clustered_sandbox_enabled": False,
         "clustered_sandbox_worker_count": 1,
         "clustered_sandbox_global_candidate_cap": 5,
-        "clustered_sandbox_design_cache_memory_mb": 0,
         "clustered_sandbox_close_relief_ratio": 0.90,
         "clustered_sandbox_safer_destination_relief_ratio": 0.75,
         "lut_min_moved_sink_fraction": 0.05,

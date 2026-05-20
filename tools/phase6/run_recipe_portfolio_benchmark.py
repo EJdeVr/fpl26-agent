@@ -1682,6 +1682,10 @@ def main() -> int:
         )
     if args.keep_rejected_candidates:
         print("Experiment override: rejected candidate DCPs will be preserved")
+    if args.keep_output_dcps:
+        print("Experiment override: per-scenario official_output.dcp files will be retained")
+    else:
+        print("Per-scenario official_output.dcp files will be deleted after identity evidence is recorded")
     if skipped_dcp_paths:
         print(
             "Skipped generated Output/Scratch DCPs: "
@@ -1716,6 +1720,7 @@ def main() -> int:
                 command_timeout_sec=args.vivado_command_timeout_sec,
                 clustered_replication_type=clustered_replication_type,
                 keep_rejected_candidates=args.keep_rejected_candidates,
+                keep_output_dcps=args.keep_output_dcps,
                 disable_equivalent_driver_sandbox=args.disable_equivalent_driver_sandbox,
                 clustered_sandbox_enabled=args.clustered_sandbox_enabled,
                 clustered_sandbox_worker_count=args.clustered_sandbox_worker_count,
@@ -1810,6 +1815,15 @@ def parse_args() -> argparse.Namespace:
         ),
     )
     parser.add_argument(
+        "--keep-output-dcps",
+        action="store_true",
+        help=(
+            "Retain per-scenario official_output.dcp files in benchmark artifacts. "
+            "By default these bulky DCPs are deleted after final identity and "
+            "safety evidence are recorded."
+        ),
+    )
+    parser.add_argument(
         "--disable-equivalent-driver-sandbox",
         action="store_true",
         help=(
@@ -1872,6 +1886,7 @@ def run_one_scenario(
     command_timeout_sec: int | None,
     clustered_replication_type: str | None,
     keep_rejected_candidates: bool,
+    keep_output_dcps: bool,
     disable_equivalent_driver_sandbox: bool,
     clustered_sandbox_enabled: bool,
     clustered_sandbox_worker_count: int | None,
@@ -1914,6 +1929,12 @@ def run_one_scenario(
     active_config = None
     action_catalog = None
     resource_plan: ResourcePlan | None = None
+    official_output_retention = {
+        "keep_output_dcps": keep_output_dcps,
+        "official_output_retained": False,
+        "official_output_removed": False,
+        "official_output_cleanup_error": None,
+    }
 
     try:
         validate_artifact_id(benchmark_id)
@@ -1928,6 +1949,7 @@ def run_one_scenario(
                 "max_iterations": max_iterations,
                 "clustered_replication_algorithm": clustered_replication_type or "auto",
                 "keep_rejected_candidates": keep_rejected_candidates,
+                "keep_output_dcps": keep_output_dcps,
                 "disable_equivalent_driver_sandbox": disable_equivalent_driver_sandbox,
                 "clustered_sandbox_enabled": clustered_sandbox_enabled,
                 "output_root": str(paths.output_root),
@@ -2165,6 +2187,11 @@ def run_one_scenario(
             traceback_text=error_traceback,
         )
 
+    official_output_retention = apply_output_dcp_retention(
+        paths,
+        timeline,
+        keep_output_dcps=keep_output_dcps,
+    )
     elapsed = time.perf_counter() - started
     timeline.event(
         "dcp.end",
@@ -2182,6 +2209,10 @@ def run_one_scenario(
         "scenario": scenario,
         "clustered_replication_algorithm": clustered_replication_type or "auto",
         "keep_rejected_candidates": keep_rejected_candidates,
+        "keep_output_dcps": keep_output_dcps,
+        "official_output_retained": official_output_retention["official_output_retained"],
+        "official_output_removed": official_output_retention["official_output_removed"],
+        "official_output_cleanup_error": official_output_retention["official_output_cleanup_error"],
         "disable_equivalent_driver_sandbox": disable_equivalent_driver_sandbox,
         "clustered_sandbox_enabled": clustered_sandbox_enabled,
         "clustered_sandbox_worker_count": clustered_sandbox_worker_count,
@@ -2256,6 +2287,86 @@ def scenario_paths(
         timeline_md=(log_root / "timeline.md").resolve(),
         scenario_summary_md=(output_root / "summary.md").resolve(),
     )
+
+
+def apply_output_dcp_retention(
+    paths: ScenarioRunPaths,
+    timeline: TimelineLogger,
+    *,
+    keep_output_dcps: bool,
+) -> dict[str, Any]:
+    official = paths.official_output
+    if keep_output_dcps:
+        retained = official.is_file()
+        timeline.event(
+            "official.output.retention",
+            details={
+                "keep_output_dcps": True,
+                "official_output": str(official),
+                "official_output_retained": retained,
+                "official_output_removed": False,
+            },
+        )
+        return {
+            "keep_output_dcps": True,
+            "official_output_retained": retained,
+            "official_output_removed": False,
+            "official_output_cleanup_error": None,
+        }
+    if not official.exists():
+        timeline.event(
+            "official.output.discard",
+            status="skipped",
+            details={
+                "keep_output_dcps": False,
+                "official_output": str(official),
+                "reason": "missing",
+                "official_output_retained": False,
+                "official_output_removed": False,
+            },
+        )
+        return {
+            "keep_output_dcps": False,
+            "official_output_retained": False,
+            "official_output_removed": False,
+            "official_output_cleanup_error": None,
+        }
+    try:
+        official.unlink()
+    except OSError as exc:
+        timeline.event(
+            "official.output.discard",
+            status="failed",
+            details={
+                "keep_output_dcps": False,
+                "official_output": str(official),
+                "official_output_retained": official.exists(),
+                "official_output_removed": False,
+            },
+            error=exc,
+            traceback_text=traceback.format_exc(),
+        )
+        return {
+            "keep_output_dcps": False,
+            "official_output_retained": official.exists(),
+            "official_output_removed": False,
+            "official_output_cleanup_error": exception_summary(exc),
+        }
+    timeline.event(
+        "official.output.discard",
+        details={
+            "keep_output_dcps": False,
+            "official_output": str(official),
+            "official_output_retained": False,
+            "official_output_removed": True,
+        },
+    )
+    return {
+        "keep_output_dcps": False,
+        "official_output_retained": False,
+        "official_output_removed": True,
+        "official_output_cleanup_error": None,
+    }
 
 
 def with_isolated_paths(config: AgentConfig, paths: ScenarioRunPaths) -> AgentConfig:
@@ -2903,6 +3014,8 @@ def write_summary(path: Path, records: list[dict[str, Any]], rows: list[dict[str
             handle.write(f"- Status: `{record['status']}`\n")
             handle.write(f"- Input DCP: `{record['input_dcp']}`\n")
             handle.write(f"- Official output: `{record['official_output']}`\n")
+            handle.write(f"- Official output retained: `{record['official_output_retained']}`\n")
+            handle.write(f"- Official output removed: `{record['official_output_removed']}`\n")
             handle.write(f"- Timeline JSON: `{record['timeline_json']}`\n")
             handle.write(f"- Timeline Markdown: `{record['timeline_md']}`\n")
             handle.write(f"- Scenario summary: `{record['scenario_summary_md']}`\n")
@@ -2930,6 +3043,8 @@ def write_scenario_summary(path: Path, events: list[dict[str, Any]], record: dic
         handle.write(f"- Status: `{record['status']}`\n")
         handle.write(f"- Input DCP: `{record['input_dcp']}`\n")
         handle.write(f"- Official output: `{record['official_output']}`\n")
+        handle.write(f"- Official output retained: `{record['official_output_retained']}`\n")
+        handle.write(f"- Official output removed: `{record['official_output_removed']}`\n")
         handle.write(f"- Timeline: `{record['timeline_md']}`\n")
         handle.write(f"- Candidates: `{record['candidate_count']}`\n")
         handle.write(f"- Promoted: `{record['promoted_count'] if record['promoted_count'] is not None else ''}`\n")

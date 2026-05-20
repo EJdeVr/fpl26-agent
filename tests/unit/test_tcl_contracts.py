@@ -49,6 +49,25 @@ class TclContractTests(unittest.TestCase):
             helper.index("set source_segments [fpl26_net_name_candidates_for_pin $source_pin 1]"),
         )
 
+    def test_contest_critical_path_query_selects_diverse_paths(self) -> None:
+        helper = self._contest_helper()
+
+        self.assertIn("proc fpl26_query_diverse_contest_paths {clocks max_paths}", helper)
+        self.assertIn("proc fpl26_select_diverse_timing_paths {raw_paths max_paths}", helper)
+        self.assertIn("proc fpl26_diverse_path_key {path path_index}", helper)
+        self.assertIn("proc fpl26_first_branch_key_for_path {path}", helper)
+        self.assertIn("-unique_pins", helper)
+        self.assertIn("set raw_limit $max_paths", helper)
+        self.assertIn("set nworst_limit $max_paths", helper)
+        self.assertIn("-nworst $nworst_limit -max_paths $raw_limit", helper)
+        self.assertIn("policy=start_endpoint_first_branch_v1", helper)
+        self.assertIn("FPL26_CONTEST_DIVERSE_PATHS", helper)
+        self.assertNotIn("expr {$max_paths * 8}", helper)
+        self.assertNotIn(
+            "set paths [get_timing_paths -setup -from $clocks -to $clocks -nworst $max_paths -max_paths $max_paths]",
+            helper,
+        )
+
     def test_contest_path_branch_net_resolution_fails_on_ambiguous_nets(self) -> None:
         helper = self._contest_helper()
 

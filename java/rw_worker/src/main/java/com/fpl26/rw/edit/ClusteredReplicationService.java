@@ -698,15 +698,6 @@ public final class ClusteredReplicationService {
                 throw new IllegalArgumentException(fieldName + " must be positive");
             }
         }
-        int clusteredSandboxDesignCacheMemoryMb = JsonSupport.requiredIntField(
-            actionParamsJson,
-            "clustered_sandbox_design_cache_memory_mb"
-        );
-        if (clusteredSandboxDesignCacheMemoryMb < 0) {
-            throw new IllegalArgumentException(
-                "clustered_sandbox_design_cache_memory_mb must be non-negative"
-            );
-        }
         JsonSupport.requiredStringField(actionParamsJson, "cluster_policy");
         JsonSupport.requiredStringField(actionParamsJson, "repair_mode");
         JsonSupport.requiredBooleanField(actionParamsJson, "only_use_empty_sites");
@@ -942,7 +933,6 @@ public final class ClusteredReplicationService {
                 "clustered_sandbox_enabled",
                 "clustered_sandbox_worker_count",
                 "clustered_sandbox_global_candidate_cap",
-                "clustered_sandbox_design_cache_memory_mb",
                 "clustered_sandbox_close_relief_ratio",
                 "clustered_sandbox_safer_destination_relief_ratio"
             ))
@@ -1032,7 +1022,6 @@ public final class ClusteredReplicationService {
             + "\"clustered_sandbox_enabled\":false,"
             + "\"clustered_sandbox_worker_count\":1,"
             + "\"clustered_sandbox_global_candidate_cap\":11,"
-            + "\"clustered_sandbox_design_cache_memory_mb\":0,"
             + "\"clustered_sandbox_close_relief_ratio\":0.90,"
             + "\"clustered_sandbox_safer_destination_relief_ratio\":0.75,"
             + "\"lut_min_moved_sink_fraction\":0.05,"
@@ -2588,7 +2577,6 @@ public final class ClusteredReplicationService {
                 ? ReplicationCandidateEnvelope.SandboxSelectionContext.enabled(
                     sourceIdentity.path,
                     actionParams.clusteredSandboxWorkerCount,
-                    actionParams.clusteredSandboxDesignCacheMemoryMb,
                     timingContext
                 )
                 : ReplicationCandidateEnvelope.SandboxSelectionContext.disabled()
@@ -2607,10 +2595,10 @@ public final class ClusteredReplicationService {
                 reason
             )
         ) {
-            return "generic clustered sandbox probe-union timing was inconclusive, so structural ranking selected the candidate";
+            return "generic clustered sandbox Vivado skeleton timing was inconclusive, so structural ranking selected the candidate";
         }
         if (ReplicationCandidateEnvelope.CLUSTERED_SANDBOX_SKELETON_TIMING_TIE.equals(reason)) {
-            return "generic clustered sandbox probe-union timing tied no-op and edit, so structural ranking selected the candidate";
+            return "generic clustered sandbox Vivado skeleton timing tied no-op and edit, so structural ranking selected the candidate";
         }
         if (EQUIVALENT_DRIVER_CURRENT_WIRING_STRUCTURAL_BASELINE_WINS.equals(reason)) {
             return "equivalent-driver mutation did not beat the current-wiring no-op baseline under structural two-net ranking";
@@ -3769,6 +3757,7 @@ public final class ClusteredReplicationService {
                         + String.valueOf(selectedObjectExtras.getOrDefault("alternative_net", ""))
                         + "|"
                         + partition.partitionKey(),
+                    timingContext,
                     EQUIVALENT_DRIVER_REWIRE,
                     "equivalent_driver",
                     sourceCellName,
@@ -4968,10 +4957,6 @@ public final class ClusteredReplicationService {
         components.put(
             "clustered_sandbox_global_candidate_cap",
             actionParams.clusteredSandboxGlobalCandidateCap
-        );
-        components.put(
-            "clustered_sandbox_design_cache_memory_mb",
-            actionParams.clusteredSandboxDesignCacheMemoryMb
         );
         components.put(
             "clustered_sandbox_close_relief_ratio",
@@ -8004,16 +7989,17 @@ public final class ClusteredReplicationService {
                 copySandboxEvidenceField(evidence, envelope, "sandbox_execution_mode");
                 copySandboxEvidenceField(evidence, envelope, "sandbox_parallel_candidate_count");
                 copySandboxEvidenceField(evidence, envelope, "sandbox_candidate_count");
+                copySandboxEvidenceField(evidence, envelope, "sandbox_path_ensemble_size");
                 copySandboxEvidenceField(evidence, envelope, "sandbox_original_noop_result");
                 copySandboxEvidenceField(evidence, envelope, "sandbox_results");
                 copySandboxEvidenceField(evidence, envelope, "sandbox_selected_candidate_id");
                 copySandboxEvidenceField(evidence, envelope, "sandbox_noop_won");
                 copySandboxEvidenceField(evidence, envelope, "sandbox_score_mode");
-                copySandboxEvidenceField(evidence, envelope, "sandbox_probe_union_size");
-                copySandboxEvidenceField(evidence, envelope, "sandbox_probe_union_digest");
                 copySandboxEvidenceField(evidence, envelope, "noop_score_ps");
                 copySandboxEvidenceField(evidence, envelope, "best_edit_score_ps");
-                copySandboxEvidenceField(evidence, envelope, "sandbox_selected_score_ps");
+                copySandboxEvidenceField(evidence, envelope, "sandbox_vivado_skeleton_worst_delay_ps");
+                copySandboxEvidenceField(evidence, envelope, "noop_worst_rw_delay_ps");
+                copySandboxEvidenceField(evidence, envelope, "edit_worst_rw_delay_ps");
                 copySandboxEvidenceField(evidence, envelope, "sandbox_delta_ps");
                 copySandboxEvidenceField(evidence, envelope, "sandbox_status");
                 copySandboxEvidenceField(evidence, envelope, "sandbox_decision_kind");
