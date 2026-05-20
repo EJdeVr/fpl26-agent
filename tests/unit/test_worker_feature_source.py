@@ -4000,7 +4000,7 @@ class WorkerFeatureSourceTests(unittest.TestCase):
 
     def test_generic_sandbox_package_is_tactic_agnostic_and_wired_as_final_chooser(self) -> None:
         sandbox_root = JAVA_RW_ROOT / "sandbox"
-        expected_files = {"SandboxEditPlan.java", "SandboxRequest.java", "SandboxResult.java", "SandboxMeasurement.java", "SandboxComparator.java", "SandboxRunner.java", "SandboxWorker.java", "SandboxEditApplier.java", "SandboxTimingMeasurement.java", "SandboxTimingIntent.java", "SandboxPlanProvider.java", "BurdenProbePath.java", "PathPinRemap.java", "NetRemap.java", "CellCloneOp.java", "CellPlaceOp.java", "ControlledFfCloneOp.java", "PinDisconnectOp.java", "PinConnectOp.java", "SinkMoveOp.java", "NetCreateOp.java", "NetUnrouteOp.java", "NetFanoutCutOp.java", "RouteRepairScopeSpec.java"}
+        expected_files = {"SandboxEditPlan.java", "SandboxRequest.java", "SandboxResult.java", "SandboxMeasurement.java", "SandboxComparator.java", "SandboxRunner.java", "SandboxWorker.java", "SandboxEditApplier.java", "SandboxTimingMeasurement.java", "SandboxTimingIntent.java", "SandboxPlanProvider.java", "SandboxRepairScopeAudit.java", "BurdenProbePath.java", "PathPinRemap.java", "NetRemap.java", "SandboxAffectedBranchSeed.java", "SandboxAffectedBranchKind.java", "CellCloneOp.java", "CellPlaceOp.java", "ControlledFfCloneOp.java", "PinDisconnectOp.java", "PinConnectOp.java", "SinkMoveOp.java", "NetCreateOp.java", "NetUnrouteOp.java", "NetFanoutCutOp.java", "RouteRepairScopeSpec.java"}
         actual_files = {path.name for path in sandbox_root.glob("*.java")}
         self.assertTrue(expected_files.issubset(actual_files))
         sandbox_source = "\n".join(path.read_text(encoding="utf-8") for path in sorted(sandbox_root.glob("*.java")))
@@ -4017,7 +4017,7 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("critical_paths", context_source)
         self.assertIn("net_source_pins", context_source)
         self.assertIn("net_sink_pins", context_source)
-        for record_name in ("CellCloneOp", "CellPlaceOp", "ControlledFfCloneOp", "PinDisconnectOp", "PinConnectOp", "SinkMoveOp", "NetCreateOp", "NetUnrouteOp", "NetFanoutCutOp", "RouteRepairScopeSpec", "BurdenProbePath", "PathPinRemap", "NetRemap", "SandboxTimingIntent", "SandboxEditPlan", "SandboxRequest", "SandboxMeasurement", "SandboxResult"):
+        for record_name in ("CellCloneOp", "CellPlaceOp", "ControlledFfCloneOp", "PinDisconnectOp", "PinConnectOp", "SinkMoveOp", "NetCreateOp", "NetUnrouteOp", "NetFanoutCutOp", "RouteRepairScopeSpec", "BurdenProbePath", "PathPinRemap", "NetRemap", "SandboxAffectedBranchSeed", "SandboxTimingIntent", "SandboxEditPlan", "SandboxRequest", "SandboxMeasurement", "SandboxResult"):
             self.assertIn(f"record {record_name}", sandbox_source)
         self.assertIn("interface SandboxPlanProvider", sandbox_source)
         self.assertIn("FfControlledCloneApplier.applyControlledFfCloneReplication", sandbox_source)
@@ -4126,6 +4126,22 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("deltaPs", comparator_source)
         self.assertIn("bounded_ensemble_noop_winner", comparator_source)
         self.assertIn("STATUS_INCONCLUSIVE", sandbox_source)
+
+        repair_audit_source = java_source("sandbox", "SandboxRepairScopeAudit.java")
+        self.assertIn("SandboxRepairScopeAudit.capture", worker_source)
+        self.assertIn("SandboxRepairScopeAudit.auditAfterRepair", worker_source)
+        self.assertIn("routeRepairEvidenceWithAudit", worker_source)
+        self.assertIn('"repair_scope_audit"', worker_source)
+        self.assertIn("withAuditSeeds", worker_source)
+        self.assertIn("plan.withAffectedBranchSeeds", worker_source)
+        self.assertIn("REPAIR_SCOPE_BRANCH", repair_audit_source)
+        self.assertIn("pipChanged", repair_audit_source)
+        self.assertIn("pipDigest", repair_audit_source)
+        self.assertIn("unrouted_pins_before", repair_audit_source)
+        self.assertIn("unrouted_pins_after", repair_audit_source)
+        self.assertIn("MAX_CHANGED_BRANCH_SEEDS_PER_NET", repair_audit_source)
+        self.assertNotIn("design.getNets()", repair_audit_source)
+        self.assertIn("for (String netName : scopeNetNames)", repair_audit_source)
 
         selector_source = java_source("edit", "ReplicationCandidateEnvelope.java")
         consideration_source = java_source("edit", "FinalConsiderationSetBuilder.java")

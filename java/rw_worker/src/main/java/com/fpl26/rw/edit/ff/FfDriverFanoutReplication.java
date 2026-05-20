@@ -1445,22 +1445,6 @@ public final class FfDriverFanoutReplication {
             }
         }
         addControlledFfBoundarySeeds(seeds, seedKeys, candidateId, candidate);
-        for (String affectedNet : affectedNets == null ? List.<String>of() : affectedNets) {
-            addFfSeed(
-                seeds,
-                seedKeys,
-                SandboxAffectedBranchKind.REPAIR_SCOPE_BRANCH,
-                "ff|repair_scope|" + affectedNet,
-                "repair_scope_net",
-                "",
-                "",
-                affectedNet,
-                "",
-                "",
-                candidateId,
-                "repair_scope"
-            );
-        }
         return List.copyOf(seeds);
     }
 

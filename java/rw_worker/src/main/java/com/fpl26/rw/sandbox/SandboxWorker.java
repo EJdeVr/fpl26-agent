@@ -5,6 +5,8 @@ import com.fpl26.rw.edit.RouteRepair;
 import com.xilinx.rapidwright.design.Design;
 
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -67,13 +69,25 @@ public final class SandboxWorker {
             SandboxEditApplier.ApplySummary applySummary = originalNoop
                 ? new SandboxEditApplier.ApplySummary(0, 0, 0)
                 : SandboxEditApplier.apply(sandboxDesign, plan);
+            SandboxRepairScopeAudit.ScopeSnapshot repairScopeBefore = originalNoop
+                ? SandboxRepairScopeAudit.capture(null, SandboxEditPlan.noop("repair_scope_audit_noop"))
+                : SandboxRepairScopeAudit.capture(sandboxDesign, plan);
             RouteRepairResult routeRepair = originalNoop
                 ? RouteRepairResult.notRun()
                 : repairIfRequested(sandboxDesign, plan);
+            SandboxRepairScopeAudit repairScopeAudit = originalNoop
+                ? SandboxRepairScopeAudit.notRun()
+                : SandboxRepairScopeAudit.auditAfterRepair(
+                    sandboxDesign,
+                    plan,
+                    repairScopeBefore,
+                    routeRepair.routeRepairEvidence()
+                );
+            SandboxEditPlan timingPlan = withAuditSeeds(plan, repairScopeAudit);
             SandboxTimingMeasurement.TimingSnapshot timing =
                 SandboxTimingMeasurement.measure(
                     sandboxDesign,
-                    plan
+                    timingPlan
                 );
             String exceptionClass = timing.exceptionClass();
             String exceptionMessage = timing.exceptionMessage();
@@ -133,7 +147,7 @@ public final class SandboxWorker {
                 ),
                 exceptionClass,
                 exceptionMessage,
-                routeRepair.routeRepairEvidence()
+                routeRepairEvidenceWithAudit(routeRepair.routeRepairEvidence(), repairScopeAudit)
             );
         } catch (RuntimeException exc) {
             long endedAtEpochMs = System.currentTimeMillis();
@@ -192,6 +206,30 @@ public final class SandboxWorker {
 
     private static long elapsedMs(long startedNs) {
         return Math.max(0L, (System.nanoTime() - startedNs) / 1_000_000L);
+    }
+
+    private static SandboxEditPlan withAuditSeeds(
+        SandboxEditPlan plan,
+        SandboxRepairScopeAudit audit
+    ) {
+        if (plan == null || audit == null || audit.changedBranchSeeds().isEmpty()) {
+            return plan;
+        }
+        List<SandboxAffectedBranchSeed> merged = new ArrayList<>(plan.affectedBranchSeeds());
+        merged.addAll(audit.changedBranchSeeds());
+        return plan.withAffectedBranchSeeds(merged);
+    }
+
+    private static Map<String, Object> routeRepairEvidenceWithAudit(
+        Map<String, Object> routeRepairEvidence,
+        SandboxRepairScopeAudit audit
+    ) {
+        Map<String, Object> values = new LinkedHashMap<>();
+        if (routeRepairEvidence != null) {
+            values.putAll(routeRepairEvidence);
+        }
+        values.put("repair_scope_audit", audit == null ? SandboxRepairScopeAudit.notRun().toMap() : audit.toMap());
+        return values;
     }
 
     private static RouteRepairResult repairIfRequested(

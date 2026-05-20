@@ -38,6 +38,7 @@ import com.fpl26.rw.sandbox.SandboxRequest;
 import com.fpl26.rw.sandbox.SandboxResult;
 import com.fpl26.rw.sandbox.SandboxRunner;
 import com.fpl26.rw.sandbox.SandboxAffectedBranchSeed;
+import com.fpl26.rw.sandbox.SandboxRepairScopeAudit;
 import com.fpl26.rw.sandbox.SandboxTimingIntent;
 import com.fpl26.rw.sandbox.SandboxTimingMeasurement;
 import com.fpl26.rw.sandbox.SandboxWorker;
@@ -903,6 +904,8 @@ public final class SandboxReplayMain {
             row.put("changed_cells", applySummary.changedCells());
             row.put("changed_nets", applySummary.changedNets());
             row.put("changed_sinks", applySummary.changedSinks());
+            SandboxRepairScopeAudit.ScopeSnapshot repairScopeBefore =
+                originalNoop ? null : SandboxRepairScopeAudit.capture(design, plan);
             Map<String, Object> routeEvidence = new LinkedHashMap<>();
             if (originalNoop || skipRouteRepair || plan.repairScope() == null || !plan.repairScope().repairUnroutedPins()) {
                 routeEvidence.put("status", originalNoop ? "not_run" : "skipped");
@@ -920,11 +923,17 @@ public final class SandboxReplayMain {
                 routeEvidence.put("status", evidence.status);
                 routeEvidence.put("unrouted_pin_count_after", evidence.afterPins.size());
             }
+            SandboxRepairScopeAudit repairScopeAudit =
+                originalNoop || skipRouteRepair
+                    ? SandboxRepairScopeAudit.notRun()
+                    : SandboxRepairScopeAudit.auditAfterRepair(design, plan, repairScopeBefore, routeEvidence);
+            routeEvidence.put("repair_scope_audit", repairScopeAudit.toMap());
             row.put("route_repair_evidence", routeEvidence);
+            SandboxEditPlan timingPlan = withAuditSeeds(plan, repairScopeAudit);
             if (!skipTiming) {
                 long timingStart = System.nanoTime();
                 SandboxTimingMeasurement.TimingSnapshot timing =
-                    SandboxTimingMeasurement.measure(design, plan);
+                    SandboxTimingMeasurement.measure(design, timingPlan);
                 row.put("timing_ms", elapsedMs(timingStart));
                 row.put("sandbox_vivado_skeleton_worst_delay_ps", timing.skeletonWorstDelayPs());
                 row.put("sandbox_worst_rw_path_delay_ps", timing.skeletonWorstDelayPs());
@@ -970,6 +979,18 @@ public final class SandboxReplayMain {
         }
         row.put("total_ms", elapsedMs(startNs));
         return row;
+    }
+
+    private static SandboxEditPlan withAuditSeeds(
+        SandboxEditPlan plan,
+        SandboxRepairScopeAudit audit
+    ) {
+        if (plan == null || audit == null || audit.changedBranchSeeds().isEmpty()) {
+            return plan;
+        }
+        List<SandboxAffectedBranchSeed> merged = new ArrayList<>(plan.affectedBranchSeeds());
+        merged.addAll(audit.changedBranchSeeds());
+        return plan.withAffectedBranchSeeds(merged);
     }
 
     private static long elapsedMs(long startNs) {

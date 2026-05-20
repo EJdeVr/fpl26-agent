@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
 import textwrap
@@ -163,6 +164,206 @@ class ClusteredReplicationPlanningTests(unittest.TestCase):
         )
         subprocess.run(
             [java, "-cp", str(classes), "SandboxAffectedBranchSeedHarness"],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+
+    def test_sandbox_repair_scope_audit_compares_only_scoped_nets(self) -> None:
+        javac = shutil.which("javac")
+        java = shutil.which("java")
+        if javac is None or java is None:
+            self.skipTest("javac/java not available")
+        from fpl26_agent.config import discover_rapidwright_jar
+
+        classes = self.root / "sandbox_repair_scope_audit_classes"
+        classes.mkdir(parents=True)
+        rapidwright_jar = discover_rapidwright_jar()
+        sandbox_root = (
+            Path.cwd()
+            / "java"
+            / "rw_worker"
+            / "src"
+            / "main"
+            / "java"
+            / "com"
+            / "fpl26"
+            / "rw"
+            / "sandbox"
+        )
+        harness_root = self.root / "harness_src" / "com" / "fpl26" / "rw" / "sandbox"
+        harness_root.mkdir(parents=True)
+        (harness_root / "SandboxEditPlan.java").write_text(
+            textwrap.dedent(
+                """
+                package com.fpl26.rw.sandbox;
+
+                import java.util.List;
+
+                public final class SandboxEditPlan {
+                    public String candidateId() {
+                        return "";
+                    }
+
+                    public RouteRepairScopeSpec repairScope() {
+                        return RouteRepairScopeSpec.none();
+                    }
+
+                    public List<SandboxAffectedBranchSeed> affectedBranchSeeds() {
+                        return List.of();
+                    }
+                }
+                """
+            ),
+            encoding="utf-8",
+        )
+        harness = harness_root / "SandboxRepairScopeAuditHarness.java"
+        harness.write_text(
+            textwrap.dedent(
+                """
+                package com.fpl26.rw.sandbox;
+
+                import java.util.LinkedHashMap;
+                import java.util.List;
+                import java.util.Map;
+
+                public final class SandboxRepairScopeAuditHarness {
+                    private static void check(boolean condition, String message) {
+                        if (!condition) {
+                            throw new AssertionError(message);
+                        }
+                    }
+
+                    @SuppressWarnings("unchecked")
+                    public static void main(String[] args) {
+                        Map<String, SandboxRepairScopeAudit.NetFingerprint> beforeNets = new LinkedHashMap<>();
+                        beforeNets.put(
+                            "changed_net",
+                            new SandboxRepairScopeAudit.NetFingerprint(
+                                "changed_net",
+                                true,
+                                "SRC/O",
+                                List.of("SINK/A"),
+                                List.of("PIP_A")
+                            )
+                        );
+                        beforeNets.put(
+                            "unchanged_net",
+                            new SandboxRepairScopeAudit.NetFingerprint(
+                                "unchanged_net",
+                                true,
+                                "SRC2/O",
+                                List.of("SINK2/A"),
+                                List.of("PIP_C")
+                            )
+                        );
+                        beforeNets.put(
+                            "unrelated_net",
+                            new SandboxRepairScopeAudit.NetFingerprint(
+                                "unrelated_net",
+                                true,
+                                "SRC3/O",
+                                List.of("SINK3/A"),
+                                List.of("PIP_X")
+                            )
+                        );
+                        Map<String, SandboxRepairScopeAudit.NetFingerprint> afterNets = new LinkedHashMap<>();
+                        afterNets.put(
+                            "changed_net",
+                            new SandboxRepairScopeAudit.NetFingerprint(
+                                "changed_net",
+                                true,
+                                "SRC/O",
+                                List.of("SINK/A"),
+                                List.of("PIP_B")
+                            )
+                        );
+                        afterNets.put(
+                            "unchanged_net",
+                            new SandboxRepairScopeAudit.NetFingerprint(
+                                "unchanged_net",
+                                true,
+                                "SRC2/O",
+                                List.of("SINK2/A"),
+                                List.of("PIP_C")
+                            )
+                        );
+                        afterNets.put(
+                            "unrelated_net",
+                            new SandboxRepairScopeAudit.NetFingerprint(
+                                "unrelated_net",
+                                true,
+                                "SRC3/O",
+                                List.of("SINK3/A"),
+                                List.of("PIP_Y")
+                            )
+                        );
+
+                        SandboxRepairScopeAudit audit = SandboxRepairScopeAudit.compareSnapshots(
+                            "candidate_1",
+                            "ff",
+                            new SandboxRepairScopeAudit.ScopeSnapshot(
+                                List.of("changed_net", "unchanged_net"),
+                                beforeNets,
+                                "ok",
+                                ""
+                            ),
+                            new SandboxRepairScopeAudit.ScopeSnapshot(
+                                List.of("changed_net", "unchanged_net"),
+                                afterNets,
+                                "ok",
+                                ""
+                            ),
+                            List.of("SITE_X0Y0/A"),
+                            List.of()
+                        );
+                        Map<String, Object> evidence = audit.toMap();
+                        check("ok".equals(evidence.get("status")), "audit should succeed");
+                        check(Integer.valueOf(2).equals(evidence.get("scanned_net_count")), "only scoped nets are scanned");
+                        check(Integer.valueOf(1).equals(evidence.get("changed_net_count")), "only changed scoped net is changed");
+                        check(Integer.valueOf(1).equals(evidence.get("pip_changed_count")), "PIP-only route change is detected");
+                        check(Integer.valueOf(1).equals(evidence.get("changed_branch_seed_count")), "PIP-only change emits a branch seed");
+                        check(((List<String>) evidence.get("unrouted_pins_before")).contains("SITE_X0Y0/A"), "before pins are logged");
+                        check(((List<String>) evidence.get("unrouted_pins_after")).isEmpty(), "after pins are logged");
+                        List<Map<String, Object>> netAudits = (List<Map<String, Object>>) evidence.get("net_audits");
+                        for (Map<String, Object> row : netAudits) {
+                            check(!"unrelated_net".equals(row.get("net")), "unrelated nets must not be audited");
+                        }
+                        SandboxAffectedBranchSeed seed = audit.changedBranchSeeds().get(0);
+                        check(seed.kind() == SandboxAffectedBranchKind.REPAIR_SCOPE_BRANCH, "seed kind should be repair scope");
+                        check("changed_net".equals(seed.netName()), "seed should point to changed scoped net");
+                        check("SINK/A".equals(seed.sinkPinName()), "seed should point to changed branch sink");
+                    }
+                }
+                """
+            ),
+            encoding="utf-8",
+        )
+        subprocess.run(
+            [
+                javac,
+                "-cp",
+                str(rapidwright_jar),
+                "-d",
+                str(classes),
+                str(sandbox_root / "SandboxAffectedBranchKind.java"),
+                str(sandbox_root / "SandboxAffectedBranchSeed.java"),
+                str(sandbox_root / "RouteRepairScopeSpec.java"),
+                str(sandbox_root / "SandboxRepairScopeAudit.java"),
+                str(harness_root / "SandboxEditPlan.java"),
+                str(harness),
+            ],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        subprocess.run(
+            [
+                java,
+                "-cp",
+                str(classes) + os.pathsep + str(rapidwright_jar),
+                "com.fpl26.rw.sandbox.SandboxRepairScopeAuditHarness",
+            ],
             check=True,
             capture_output=True,
             text=True,

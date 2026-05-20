@@ -268,13 +268,6 @@ public final class ClusteredSandboxEditPlanFactory {
             if (!affectedNet.isEmpty()) {
                 netUnroutes.add(new NetUnrouteOp(affectedNet));
                 reroutedNetNames.add(affectedNet);
-                addRepairScopeSeed(
-                    affectedBranchSeeds,
-                    affectedBranchSeedKeys,
-                    candidateId,
-                    replicationType,
-                    affectedNet
-                );
             }
         }
         int changedSinkCount = sinkMoves.size();
@@ -509,34 +502,6 @@ public final class ClusteredSandboxEditPlanFactory {
             candidateId,
             tacticFamily,
             "boundary"
-        );
-    }
-
-    private static void addRepairScopeSeed(
-        List<SandboxAffectedBranchSeed> seeds,
-        Set<String> seedKeys,
-        String candidateId,
-        String replicationType,
-        String netName
-    ) {
-        if (netName == null || netName.isEmpty()) {
-            return;
-        }
-        String tacticFamily = tacticFamily(replicationType);
-        addSeed(
-            seeds,
-            seedKeys,
-            SandboxAffectedBranchKind.REPAIR_SCOPE_BRANCH,
-            tacticFamily + "|repair_scope|" + netName,
-            "repair_scope_net",
-            "",
-            "",
-            netName,
-            "",
-            "",
-            candidateId,
-            tacticFamily,
-            "repair_scope"
         );
     }
 
