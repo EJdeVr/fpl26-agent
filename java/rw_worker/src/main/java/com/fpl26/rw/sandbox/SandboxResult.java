@@ -22,7 +22,8 @@ public record SandboxResult(
     String decisionMessage,
     Double noopWorstRwDelayPs,
     Double editWorstRwDelayPs,
-    Double sandboxDeltaPs
+    Double sandboxDeltaPs,
+    Map<String, Object> executionEvidence
 ) {
     public static final String STATUS_OK = "ok";
     public static final String STATUS_FAILED = "failed";
@@ -42,6 +43,7 @@ public record SandboxResult(
         decisionKind = decisionKind == null ? "" : decisionKind;
         decisionReason = decisionReason == null ? "" : decisionReason;
         decisionMessage = decisionMessage == null ? "" : decisionMessage;
+        executionEvidence = executionEvidence == null ? Map.of() : Map.copyOf(executionEvidence);
     }
 
     public static SandboxResult failed(String exceptionClass, String exceptionMessage) {
@@ -62,7 +64,8 @@ public record SandboxResult(
             exceptionMessage,
             null,
             null,
-            null
+            null,
+            Map.of()
         );
     }
 
@@ -112,6 +115,10 @@ public record SandboxResult(
         values.put("noop_worst_rw_delay_ps", noopWorstRwDelayPs);
         values.put("edit_worst_rw_delay_ps", editWorstRwDelayPs);
         values.put("sandbox_delta_ps", sandboxDeltaPs);
+        values.put("execution_evidence", executionEvidence);
+        for (Map.Entry<String, Object> entry : executionEvidence.entrySet()) {
+            values.putIfAbsent(entry.getKey(), entry.getValue());
+        }
         List<Map<String, Object>> rows = new ArrayList<>();
         for (SandboxMeasurement measurement : measurements) {
             rows.add(measurement.toMap());

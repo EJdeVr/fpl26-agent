@@ -201,6 +201,7 @@ _CLUSTERED_SANDBOX_FIELDS = (
     "clustered_sandbox_enabled",
     "clustered_sandbox_worker_count",
     "clustered_sandbox_global_candidate_cap",
+    "clustered_sandbox_design_cache_memory_mb",
     "clustered_sandbox_close_relief_ratio",
     "clustered_sandbox_safer_destination_relief_ratio",
 )
@@ -252,6 +253,7 @@ class ClusteredReplicationNormalizedParams:
     clustered_sandbox_enabled: bool
     clustered_sandbox_worker_count: int
     clustered_sandbox_global_candidate_cap: int
+    clustered_sandbox_design_cache_memory_mb: int
     clustered_sandbox_close_relief_ratio: float
     clustered_sandbox_safer_destination_relief_ratio: float
     lut_min_moved_sink_fraction: float
@@ -323,6 +325,9 @@ class ClusteredReplicationNormalizedParams:
             "clustered_sandbox_worker_count": self.clustered_sandbox_worker_count,
             "clustered_sandbox_global_candidate_cap": (
                 self.clustered_sandbox_global_candidate_cap
+            ),
+            "clustered_sandbox_design_cache_memory_mb": (
+                self.clustered_sandbox_design_cache_memory_mb
             ),
             "clustered_sandbox_close_relief_ratio": (
                 self.clustered_sandbox_close_relief_ratio
@@ -645,6 +650,10 @@ def normalize_clustered_replication_params(
         params.get("clustered_sandbox_enabled"),
         UNSUPPORTED_REPLICATION_PARAM,
     )
+    clustered_sandbox_design_cache_memory_mb = _nonnegative_int(
+        params.get("clustered_sandbox_design_cache_memory_mb"),
+        INVALID_REPLICATION_LIMIT,
+    )
     clustered_sandbox_close_relief_ratio = _finite_ratio(
         params.get("clustered_sandbox_close_relief_ratio"),
         INVALID_REPLICATION_LIMIT,
@@ -751,6 +760,7 @@ def normalize_clustered_replication_params(
         timing_estimate_max_boundary_to_output_ratio=timing_estimate_max_boundary_to_output_ratio,
         timing_estimate_geometry_slack_ratio=timing_estimate_geometry_slack_ratio,
         clustered_sandbox_enabled=clustered_sandbox_enabled,
+        clustered_sandbox_design_cache_memory_mb=clustered_sandbox_design_cache_memory_mb,
         clustered_sandbox_close_relief_ratio=clustered_sandbox_close_relief_ratio,
         clustered_sandbox_safer_destination_relief_ratio=(
             clustered_sandbox_safer_destination_relief_ratio
@@ -1668,6 +1678,12 @@ def _sort_paths(
 
 def _positive_int(value: Any, reason_code: str) -> int:
     if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
+        raise ValueError(reason_code)
+    return value
+
+
+def _nonnegative_int(value: Any, reason_code: str) -> int:
+    if not isinstance(value, int) or isinstance(value, bool) or value < 0:
         raise ValueError(reason_code)
     return value
 

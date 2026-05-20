@@ -698,6 +698,15 @@ public final class ClusteredReplicationService {
                 throw new IllegalArgumentException(fieldName + " must be positive");
             }
         }
+        int clusteredSandboxDesignCacheMemoryMb = JsonSupport.requiredIntField(
+            actionParamsJson,
+            "clustered_sandbox_design_cache_memory_mb"
+        );
+        if (clusteredSandboxDesignCacheMemoryMb < 0) {
+            throw new IllegalArgumentException(
+                "clustered_sandbox_design_cache_memory_mb must be non-negative"
+            );
+        }
         JsonSupport.requiredStringField(actionParamsJson, "cluster_policy");
         JsonSupport.requiredStringField(actionParamsJson, "repair_mode");
         JsonSupport.requiredBooleanField(actionParamsJson, "only_use_empty_sites");
@@ -933,6 +942,7 @@ public final class ClusteredReplicationService {
                 "clustered_sandbox_enabled",
                 "clustered_sandbox_worker_count",
                 "clustered_sandbox_global_candidate_cap",
+                "clustered_sandbox_design_cache_memory_mb",
                 "clustered_sandbox_close_relief_ratio",
                 "clustered_sandbox_safer_destination_relief_ratio"
             ))
@@ -1022,6 +1032,7 @@ public final class ClusteredReplicationService {
             + "\"clustered_sandbox_enabled\":false,"
             + "\"clustered_sandbox_worker_count\":1,"
             + "\"clustered_sandbox_global_candidate_cap\":11,"
+            + "\"clustered_sandbox_design_cache_memory_mb\":0,"
             + "\"clustered_sandbox_close_relief_ratio\":0.90,"
             + "\"clustered_sandbox_safer_destination_relief_ratio\":0.75,"
             + "\"lut_min_moved_sink_fraction\":0.05,"
@@ -2577,6 +2588,7 @@ public final class ClusteredReplicationService {
                 ? ReplicationCandidateEnvelope.SandboxSelectionContext.enabled(
                     sourceIdentity.path,
                     actionParams.clusteredSandboxWorkerCount,
+                    actionParams.clusteredSandboxDesignCacheMemoryMb,
                     timingContext
                 )
                 : ReplicationCandidateEnvelope.SandboxSelectionContext.disabled()
@@ -4957,6 +4969,10 @@ public final class ClusteredReplicationService {
         components.put(
             "clustered_sandbox_global_candidate_cap",
             actionParams.clusteredSandboxGlobalCandidateCap
+        );
+        components.put(
+            "clustered_sandbox_design_cache_memory_mb",
+            actionParams.clusteredSandboxDesignCacheMemoryMb
         );
         components.put(
             "clustered_sandbox_close_relief_ratio",

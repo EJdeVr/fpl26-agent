@@ -207,6 +207,10 @@ public final class ShortConeReplicationPlanner {
             actionParams.clusteredSandboxGlobalCandidateCap
         );
         components.put(
+            "clustered_sandbox_design_cache_memory_mb",
+            actionParams.clusteredSandboxDesignCacheMemoryMb
+        );
+        components.put(
             "clustered_sandbox_close_relief_ratio",
             actionParams.clusteredSandboxCloseReliefRatio
         );

@@ -53,6 +53,7 @@ _CLUSTERED_REPLICATION_ACTION_PARAM_FIELDS = (
     "clustered_sandbox_enabled",
     "clustered_sandbox_worker_count",
     "clustered_sandbox_global_candidate_cap",
+    "clustered_sandbox_design_cache_memory_mb",
     "clustered_sandbox_close_relief_ratio",
     "clustered_sandbox_safer_destination_relief_ratio",
     "lut_min_moved_sink_fraction",
@@ -89,6 +90,7 @@ _CLUSTERED_REPLICATION_INT_PARAM_FIELDS = (
     "timeout_sec",
     "clustered_sandbox_worker_count",
     "clustered_sandbox_global_candidate_cap",
+    "clustered_sandbox_design_cache_memory_mb",
     "lut_min_moved_sinks_per_replica",
     "ff_green_fanout_threshold",
     "ff_model_eligible_min_fanout",
@@ -96,6 +98,9 @@ _CLUSTERED_REPLICATION_INT_PARAM_FIELDS = (
     "load_relief_min_fanout_drop",
     "short_cone_model_positive_cap_bump_max_extra_replicas",
     "short_cone_model_positive_cap_bump_max_candidates",
+)
+_CLUSTERED_REPLICATION_NONNEGATIVE_INT_PARAM_FIELDS = (
+    "clustered_sandbox_design_cache_memory_mb",
 )
 _CLUSTERED_REPLICATION_BOOL_PARAM_FIELDS = (
     "only_use_empty_sites",
@@ -1891,6 +1896,16 @@ def _validate_clustered_replication_action_params(
         )
     for field_name in _CLUSTERED_REPLICATION_INT_PARAM_FIELDS:
         field_value = values.get(field_name)
+        if field_name in _CLUSTERED_REPLICATION_NONNEGATIVE_INT_PARAM_FIELDS:
+            if (
+                not isinstance(field_value, int)
+                or isinstance(field_value, bool)
+                or field_value < 0
+            ):
+                raise RwWorkerClientError(
+                    f"{context}.{field_name} must be a non-negative integer"
+                )
+            continue
         if (
             not isinstance(field_value, int)
             or isinstance(field_value, bool)

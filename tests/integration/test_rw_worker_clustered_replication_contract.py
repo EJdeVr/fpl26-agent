@@ -110,6 +110,7 @@ public final class P6Seam5ContractHarness {
                     + "\"clustered_sandbox_enabled\":false,"
                     + "\"clustered_sandbox_worker_count\":1,"
                     + "\"clustered_sandbox_global_candidate_cap\":5,"
+                    + "\"clustered_sandbox_design_cache_memory_mb\":0,"
                     + "\"clustered_sandbox_close_relief_ratio\":0.90,"
                     + "\"clustered_sandbox_safer_destination_relief_ratio\":0.75,"
                     + "\"lut_min_moved_sink_fraction\":0.05,"
@@ -626,6 +627,7 @@ def _clustered_replication_params() -> dict:
         "clustered_sandbox_enabled": False,
         "clustered_sandbox_worker_count": 1,
         "clustered_sandbox_global_candidate_cap": 5,
+        "clustered_sandbox_design_cache_memory_mb": 0,
         "clustered_sandbox_close_relief_ratio": 0.90,
         "clustered_sandbox_safer_destination_relief_ratio": 0.75,
         "lut_min_moved_sink_fraction": 0.05,

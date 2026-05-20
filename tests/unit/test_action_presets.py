@@ -72,6 +72,7 @@ class ActionPresetConfigTests(unittest.TestCase):
         self.assertFalse(small_params["clustered_sandbox_enabled"])
         self.assertEqual(small_params["clustered_sandbox_worker_count"], 1)
         self.assertEqual(small_params["clustered_sandbox_global_candidate_cap"], 5)
+        self.assertEqual(small_params["clustered_sandbox_design_cache_memory_mb"], 0)
         self.assertEqual(small_params["clustered_sandbox_close_relief_ratio"], 0.90)
         self.assertEqual(
             small_params["clustered_sandbox_safer_destination_relief_ratio"],
@@ -117,6 +118,7 @@ class ActionPresetConfigTests(unittest.TestCase):
         self.assertEqual(medium_params["max_candidate_objects"], 32)
         self.assertEqual(medium_params["max_paths_scanned"], 64)
         self.assertEqual(medium_params["max_candidate_sinks"], 96)
+        self.assertEqual(medium_params["clustered_sandbox_design_cache_memory_mb"], 4096)
         self.assertEqual(medium_params["lut_min_moved_sink_fraction"], 0.05)
         self.assertEqual(medium_params["timing_estimate_pruning_mode"], "strong_only")
         self.assertTrue(medium_params["load_relief_path_impact_enabled"])

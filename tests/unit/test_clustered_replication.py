@@ -1128,6 +1128,120 @@ class ClusteredReplicationPlanningTests(unittest.TestCase):
             text=True,
         )
 
+    def test_sandbox_design_cache_obeys_memory_budget_only(self) -> None:
+        javac = shutil.which("javac")
+        java = shutil.which("java")
+        if javac is None or java is None:
+            self.skipTest("javac/java not available")
+        try:
+            rapidwright_jar = discover_rapidwright_jar()
+        except Exception as exc:  # pragma: no cover - machine local dependency
+            self.skipTest(f"RapidWright jar unavailable: {exc}")
+        classes = self.root / "sandbox_design_cache_classes"
+        classes.mkdir(parents=True)
+        harness = self.root / "SandboxDesignCacheHarness.java"
+        harness.write_text(
+            textwrap.dedent(
+                """
+                package com.fpl26.rw.sandbox;
+
+                import com.xilinx.rapidwright.design.Design;
+
+                public final class SandboxDesignCacheHarness {
+                    private static void check(boolean condition, String message) {
+                        if (!condition) {
+                            throw new AssertionError(message);
+                        }
+                    }
+
+                    public static void main(String[] args) {
+                        SandboxDesignCache disabled = new SandboxDesignCache(0);
+                        Design disabledDesign = new Design("disabled", "xcvu3p-ffvc1517-2-e");
+                        check(
+                            !disabled.putIfRoom("a", disabledDesign, 1),
+                            "budget zero should disable caching"
+                        );
+                        check(disabled.take("a") == null, "disabled cache should not store designs");
+
+                        SandboxDesignCache cache = new SandboxDesignCache(2);
+                        Design first = new Design("first", "xcvu3p-ffvc1517-2-e");
+                        check(cache.putIfRoom("first", first, 1), "first design should fit");
+                        check(cache.contains("first"), "cache should report stored design");
+                        check(cache.take("first") == first, "take should return the cached design");
+                        check(!cache.contains("first"), "take should consume the cached design");
+
+                        Design tooLarge = new Design("too_large", "xcvu3p-ffvc1517-2-e");
+                        check(
+                            !cache.putIfRoom("too_large", tooLarge, 3),
+                            "single design above budget should not be cached"
+                        );
+                        check(
+                            cache.toMap().get("memory_budget_mb").equals(2L),
+                            "cache evidence should expose budget"
+                        );
+                        check(
+                            cache.toMap().get("store_hit_count").equals(1),
+                            "cache evidence should expose store hits"
+                        );
+                        check(
+                            cache.toMap().get("take_hit_count").equals(1),
+                            "cache evidence should expose take hits"
+                        );
+                    }
+                }
+                """
+            ),
+            encoding="utf-8",
+        )
+        sandbox_root = Path("java/rw_worker/src/main/java/com/fpl26/rw/sandbox")
+        subprocess.run(
+            [
+                javac,
+                "-cp",
+                str(rapidwright_jar),
+                "-d",
+                str(classes),
+                str(sandbox_root / "SandboxPhysicalSnapshot.java"),
+                str(sandbox_root / "SandboxDesignCache.java"),
+                str(harness),
+            ],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        subprocess.run(
+            [
+                java,
+                "-cp",
+                os.pathsep.join([str(classes), str(rapidwright_jar)]),
+                "com.fpl26.rw.sandbox.SandboxDesignCacheHarness",
+            ],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+
+    def test_sandbox_runner_is_prepare_diff_then_shared_union_timing(self) -> None:
+        sandbox_root = Path("java/rw_worker/src/main/java/com/fpl26/rw/sandbox")
+        runner_source = (sandbox_root / "SandboxRunner.java").read_text(encoding="utf-8")
+        worker_source = (sandbox_root / "SandboxWorker.java").read_text(encoding="utf-8")
+        preparation_source = (sandbox_root / "SandboxCandidatePreparation.java").read_text(
+            encoding="utf-8"
+        )
+
+        self.assertIn("prepare_diff_then_shared_union_timing_v1", runner_source)
+        self.assertIn("snapshotOriginal(request.originalDcp())", runner_source)
+        self.assertIn("prepareCandidates(", runner_source)
+        self.assertIn("SandboxPhysicalDiff.between", worker_source)
+        self.assertIn("SandboxProbeUnionBuilder.build", runner_source)
+        self.assertIn("MeasurementJob.noop", runner_source)
+        self.assertIn("measurementJobCount = Math.max(1, editJobs.size() + 1)", runner_source)
+        self.assertIn("measurementJobs.size()", runner_source)
+        self.assertIn("measurePreparedCandidate", runner_source)
+        self.assertIn("preparation.toFailedMeasurement()", worker_source)
+        self.assertIn("runEdit(\n                originalDcp", worker_source)
+        self.assertIn("cachedDesignStored", preparation_source)
+
     def test_normalized_params_are_deterministic_explicit_cap_profiles(self) -> None:
         small = normalize_clustered_replication_params(
             action_id=ActionId.REPLICATE_CLUSTERED_SMALL.value,
@@ -1153,6 +1267,7 @@ class ClusteredReplicationPlanningTests(unittest.TestCase):
         self.assertFalse(small.clustered_sandbox_enabled)
         self.assertEqual(small.clustered_sandbox_worker_count, 1)
         self.assertEqual(small.clustered_sandbox_global_candidate_cap, 5)
+        self.assertEqual(small.clustered_sandbox_design_cache_memory_mb, 0)
         self.assertEqual(small.clustered_sandbox_close_relief_ratio, 0.90)
         self.assertEqual(small.clustered_sandbox_safer_destination_relief_ratio, 0.75)
         self.assertEqual(small.lut_min_moved_sink_fraction, 0.05)
@@ -1180,6 +1295,7 @@ class ClusteredReplicationPlanningTests(unittest.TestCase):
         self.assertIn("load_relief_path_impact_enabled", small.to_action_params())
         self.assertIn("short_cone_model_positive_cap_bump_enabled", small.to_action_params())
         self.assertIn("clustered_sandbox_enabled", small.to_action_params())
+        self.assertIn("clustered_sandbox_design_cache_memory_mb", small.to_action_params())
         for old_key in (
             "timing_estimate_max_candidates",
             "timing_estimate_use_for_ranking",
@@ -2312,6 +2428,7 @@ def _base_params() -> dict:
         "clustered_sandbox_enabled": False,
         "clustered_sandbox_worker_count": 1,
         "clustered_sandbox_global_candidate_cap": 5,
+        "clustered_sandbox_design_cache_memory_mb": 0,
         "clustered_sandbox_close_relief_ratio": 0.90,
         "clustered_sandbox_safer_destination_relief_ratio": 0.75,
         "lut_min_moved_sink_fraction": 0.05,

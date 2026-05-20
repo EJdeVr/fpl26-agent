@@ -180,6 +180,7 @@ public final class ReplicationModels {
         public final boolean clusteredSandboxEnabled;
         public final int clusteredSandboxWorkerCount;
         public final int clusteredSandboxGlobalCandidateCap;
+        public final int clusteredSandboxDesignCacheMemoryMb;
         public final double clusteredSandboxCloseReliefRatio;
         public final double clusteredSandboxSaferDestinationReliefRatio;
         public final double lutMinMovedSinkFraction;
@@ -226,6 +227,7 @@ public final class ReplicationModels {
             boolean clusteredSandboxEnabled,
             int clusteredSandboxWorkerCount,
             int clusteredSandboxGlobalCandidateCap,
+            int clusteredSandboxDesignCacheMemoryMb,
             double clusteredSandboxCloseReliefRatio,
             double clusteredSandboxSaferDestinationReliefRatio,
             double lutMinMovedSinkFraction,
@@ -271,6 +273,8 @@ public final class ReplicationModels {
             this.clusteredSandboxEnabled = clusteredSandboxEnabled;
             this.clusteredSandboxWorkerCount = clusteredSandboxWorkerCount;
             this.clusteredSandboxGlobalCandidateCap = clusteredSandboxGlobalCandidateCap;
+            this.clusteredSandboxDesignCacheMemoryMb =
+                Math.max(0, clusteredSandboxDesignCacheMemoryMb);
             this.clusteredSandboxCloseReliefRatio = clusteredSandboxCloseReliefRatio;
             this.clusteredSandboxSaferDestinationReliefRatio =
                 clusteredSandboxSaferDestinationReliefRatio;
@@ -326,6 +330,7 @@ public final class ReplicationModels {
                 JsonSupport.requiredBooleanField(json, "clustered_sandbox_enabled"),
                 JsonSupport.requiredIntField(json, "clustered_sandbox_worker_count"),
                 JsonSupport.requiredIntField(json, "clustered_sandbox_global_candidate_cap"),
+                JsonSupport.requiredIntField(json, "clustered_sandbox_design_cache_memory_mb"),
                 JsonSupport.requiredDoubleField(json, "clustered_sandbox_close_relief_ratio"),
                 JsonSupport.requiredDoubleField(
                     json,
@@ -407,6 +412,10 @@ public final class ReplicationModels {
             values.put(
                 "clustered_sandbox_global_candidate_cap",
                 clusteredSandboxGlobalCandidateCap
+            );
+            values.put(
+                "clustered_sandbox_design_cache_memory_mb",
+                clusteredSandboxDesignCacheMemoryMb
             );
             values.put(
                 "clustered_sandbox_close_relief_ratio",

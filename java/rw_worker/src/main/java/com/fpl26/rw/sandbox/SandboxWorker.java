@@ -5,11 +5,16 @@ import com.fpl26.rw.edit.RouteRepair;
 import com.xilinx.rapidwright.design.Design;
 
 import java.nio.file.Path;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
 public final class SandboxWorker {
     private static final Object DESIGN_READ_LOCK = new Object();
+
+    public SandboxPhysicalSnapshot snapshotOriginal(Path originalDcp) {
+        return SandboxPhysicalSnapshot.fromDesign(readSandboxDesign(originalDcp));
+    }
 
     public SandboxMeasurement measureOriginal(
         Path originalDcp,
@@ -47,6 +52,138 @@ public final class SandboxWorker {
             false,
             candidateOrder,
             comparisonGroupId
+        );
+    }
+
+    public SandboxCandidatePreparation prepareCandidate(
+        Path originalDcp,
+        SandboxEditPlan plan,
+        int candidateOrder,
+        String comparisonGroupId,
+        SandboxPhysicalSnapshot originalSnapshot,
+        SandboxDesignCache designCache
+    ) {
+        String candidateId = plan == null || plan.candidateId().isEmpty()
+            ? "unnamed_sandbox_candidate"
+            : plan.candidateId();
+        long startedAtEpochMs = System.currentTimeMillis();
+        long startedNs = System.nanoTime();
+        try {
+            Design sandboxDesign = readSandboxDesign(originalDcp);
+            SandboxEditApplier.ApplySummary applySummary =
+                SandboxEditApplier.apply(sandboxDesign, plan);
+            RouteRepairResult routeRepair = repairIfRequested(sandboxDesign, plan);
+            SandboxPhysicalSnapshot editedSnapshot =
+                SandboxPhysicalSnapshot.fromDesign(sandboxDesign);
+            SandboxPhysicalDiff diff = SandboxPhysicalDiff.between(
+                originalSnapshot,
+                editedSnapshot
+            );
+            long estimatedMemoryMb = SandboxDesignCache.estimateDesignMemoryMb(
+                originalDcp,
+                editedSnapshot
+            );
+            boolean routeSucceeded = routeRepair.routeRepairSucceeded();
+            boolean cached = routeSucceeded
+                && designCache != null
+                && designCache.putIfRoom(
+                    cacheKey(candidateOrder, candidateId),
+                    sandboxDesign,
+                    estimatedMemoryMb
+                );
+            long endedAtEpochMs = System.currentTimeMillis();
+            return new SandboxCandidatePreparation(
+                candidateId,
+                candidateOrder,
+                comparisonGroupId,
+                plan,
+                true,
+                routeSucceeded,
+                routeRepair.routeRepairStatus(),
+                routeRepair.unroutedPinCountAfter(),
+                applySummary.changedCells(),
+                applySummary.changedNets(),
+                applySummary.changedSinks(),
+                diff,
+                cached,
+                estimatedMemoryMb,
+                startedAtEpochMs,
+                endedAtEpochMs,
+                elapsedMs(startedNs),
+                failureClassification(
+                    true,
+                    routeSucceeded,
+                    0,
+                    routeRepair.unroutedPinCountAfter(),
+                    routeSucceeded ? 0.0d : null,
+                    ""
+                ),
+                "",
+                "",
+                routeRepair.routeRepairEvidence()
+            );
+        } catch (RuntimeException exc) {
+            long endedAtEpochMs = System.currentTimeMillis();
+            return new SandboxCandidatePreparation(
+                candidateId,
+                candidateOrder,
+                comparisonGroupId,
+                plan,
+                false,
+                false,
+                "failed",
+                0,
+                0,
+                0,
+                0,
+                null,
+                false,
+                0L,
+                startedAtEpochMs,
+                endedAtEpochMs,
+                elapsedMs(startedNs),
+                "infrastructure_exception",
+                exc.getClass().getName(),
+                exc.getMessage() == null ? "" : exc.getMessage(),
+                Map.of()
+            );
+        }
+    }
+
+    public SandboxMeasurement measurePreparedCandidate(
+        Path originalDcp,
+        SandboxCandidatePreparation preparation,
+        SandboxEditPlan timingPlan,
+        SandboxDesignCache designCache
+    ) {
+        if (preparation == null) {
+            return SandboxMeasurement.failure(
+                "unnamed_sandbox_candidate",
+                false,
+                "java.lang.IllegalArgumentException",
+                "missing sandbox candidate preparation"
+            );
+        }
+        SandboxEditPlan plan = timingPlan == null ? preparation.plan() : timingPlan;
+        if (!preparation.succeeded()) {
+            return preparation.toFailedMeasurement();
+        }
+        Design cachedDesign = designCache == null
+            ? null
+            : designCache.take(cacheKey(preparation.candidateOrder(), preparation.candidateId()));
+        if (cachedDesign == null) {
+            return runEdit(
+                originalDcp,
+                plan,
+                preparation.candidateOrder(),
+                preparation.comparisonGroupId()
+            );
+        }
+        return measurePreparedDesign(
+            cachedDesign,
+            preparation,
+            plan,
+            true
         );
     }
 
@@ -152,6 +289,99 @@ public final class SandboxWorker {
         }
     }
 
+    private SandboxMeasurement measurePreparedDesign(
+        Design sandboxDesign,
+        SandboxCandidatePreparation preparation,
+        SandboxEditPlan plan,
+        boolean cacheHit
+    ) {
+        String candidateId = preparation.candidateId().isEmpty()
+            ? "unnamed_sandbox_candidate"
+            : preparation.candidateId();
+        long startedAtEpochMs = System.currentTimeMillis();
+        long startedNs = System.nanoTime();
+        try {
+            SandboxTimingMeasurement.TimingSnapshot timing =
+                SandboxTimingMeasurement.measure(
+                    sandboxDesign,
+                    plan
+                );
+            String exceptionClass = timing.exceptionClass();
+            String exceptionMessage = timing.exceptionMessage();
+            long endedAtEpochMs = System.currentTimeMillis();
+            return new SandboxMeasurement(
+                candidateId,
+                preparation.candidateOrder(),
+                preparation.comparisonGroupId(),
+                false,
+                true,
+                preparation.routeRepairSucceeded(),
+                preparation.routeRepairStatus(),
+                0,
+                preparation.unroutedPinCount(),
+                timing.skeletonWorstDelayPs(),
+                timing.reliefWorstDelayPs(),
+                timing.burdenWorstDelayPs(),
+                timing.timingMode(),
+                timing.timingStatus(),
+                timing.selectedPathIndices(),
+                timing.resolvedPathCount(),
+                timing.unresolvedPathCount(),
+                timing.resolvedSegmentCount(),
+                timing.unresolvedSegmentCount(),
+                timing.selectedPathTouchedEdit(),
+                timing.selectedPathEditedSegmentCount(),
+                timing.reliefPathCount(),
+                timing.burdenProbeCount(),
+                timing.resolvedBurdenProbeCount(),
+                timing.unresolvedBurdenProbeCount(),
+                timing.downstreamProbeCount(),
+                timing.resolvedDownstreamProbeCount(),
+                timing.unresolvedDownstreamProbeCount(),
+                timing.downstreamWorstDelayPs(),
+                timing.downstreamWorstPathId(),
+                timing.worstPathKind(),
+                timing.worstPathId(),
+                timing.capStatus(),
+                timing.capReason(),
+                timing.capObject(),
+                timing.capValue(),
+                timing.capLimit(),
+                preparation.changedCells(),
+                preparation.changedNets(),
+                preparation.changedSinks(),
+                startedAtEpochMs,
+                endedAtEpochMs,
+                elapsedMs(startedNs),
+                failureClassification(
+                    true,
+                    preparation.routeRepairSucceeded(),
+                    0,
+                    preparation.unroutedPinCount(),
+                    timing.skeletonWorstDelayPs(),
+                    exceptionClass
+                ),
+                exceptionClass,
+                exceptionMessage,
+                routeRepairEvidenceWithCache(preparation.routeRepairEvidence(), cacheHit)
+            );
+        } catch (RuntimeException exc) {
+            long endedAtEpochMs = System.currentTimeMillis();
+            return SandboxMeasurement.failure(
+                candidateId,
+                preparation.candidateOrder(),
+                preparation.comparisonGroupId(),
+                false,
+                "infrastructure_exception",
+                exc.getClass().getName(),
+                exc.getMessage() == null ? "" : exc.getMessage(),
+                startedAtEpochMs,
+                endedAtEpochMs,
+                elapsedMs(startedNs)
+            );
+        }
+    }
+
     private static Design readSandboxDesign(Path originalDcp) {
         /*
          * Keep the worker designs independent, but serialize RapidWright's
@@ -163,6 +393,22 @@ public final class SandboxWorker {
         synchronized (DESIGN_READ_LOCK) {
             return Design.readCheckpoint(originalDcp);
         }
+    }
+
+    private static String cacheKey(int candidateOrder, String candidateId) {
+        return Math.max(0, candidateOrder) + "|" + (candidateId == null ? "" : candidateId);
+    }
+
+    private static Map<String, Object> routeRepairEvidenceWithCache(
+        Map<String, Object> routeRepairEvidence,
+        boolean cacheHit
+    ) {
+        Map<String, Object> evidence = new LinkedHashMap<>();
+        if (routeRepairEvidence != null) {
+            evidence.putAll(routeRepairEvidence);
+        }
+        evidence.put("sandbox_design_cache_hit", cacheHit);
+        return evidence;
     }
 
     private static String failureClassification(

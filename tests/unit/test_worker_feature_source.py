@@ -3891,6 +3891,7 @@ class WorkerFeatureSourceTests(unittest.TestCase):
             "clustered_sandbox_enabled",
             "clustered_sandbox_worker_count",
             "clustered_sandbox_global_candidate_cap",
+            "clustered_sandbox_design_cache_memory_mb",
             "clustered_sandbox_close_relief_ratio",
             "clustered_sandbox_safer_destination_relief_ratio",
             "lut_min_moved_sink_fraction",
@@ -3934,6 +3935,7 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("loadReliefPathImpactEnabled", model_source)
         self.assertIn("shortConeModelPositiveCapBumpEnabled", model_source)
         self.assertIn("clusteredSandboxGlobalCandidateCap", model_source)
+        self.assertIn("clusteredSandboxDesignCacheMemoryMb", model_source)
         self.assertIn("JsonSupport.requiredDoubleField", model_source)
         self.assertIn("Double.isFinite", validate_source)
         self.assertIn('List.of("strong_only", "boundary_hard", "score_only")', validate_source)
@@ -3943,7 +3945,7 @@ class WorkerFeatureSourceTests(unittest.TestCase):
 
     def test_generic_sandbox_package_is_tactic_agnostic_and_wired_as_final_chooser(self) -> None:
         sandbox_root = JAVA_RW_ROOT / "sandbox"
-        expected_files = {"SandboxEditPlan.java", "SandboxRequest.java", "SandboxResult.java", "SandboxMeasurement.java", "SandboxComparator.java", "SandboxRunner.java", "SandboxWorker.java", "SandboxEditApplier.java", "SandboxTimingMeasurement.java", "SandboxTimingIntent.java", "SandboxPlanProvider.java", "BurdenProbePath.java", "PathPinRemap.java", "NetRemap.java", "CellCloneOp.java", "CellPlaceOp.java", "ControlledFfCloneOp.java", "PinDisconnectOp.java", "PinConnectOp.java", "SinkMoveOp.java", "NetCreateOp.java", "NetUnrouteOp.java", "NetFanoutCutOp.java", "RouteRepairScopeSpec.java"}
+        expected_files = {"SandboxEditPlan.java", "SandboxRequest.java", "SandboxResult.java", "SandboxMeasurement.java", "SandboxComparator.java", "SandboxRunner.java", "SandboxWorker.java", "SandboxEditApplier.java", "SandboxTimingMeasurement.java", "SandboxTimingIntent.java", "SandboxPlanProvider.java", "SandboxCandidatePreparation.java", "SandboxDesignCache.java", "SandboxPhysicalSnapshot.java", "SandboxPhysicalDiff.java", "SandboxProbeSpec.java", "SandboxProbeUnionBuilder.java", "SandboxProbeResolver.java", "SandboxEditIdentityMap.java", "BurdenProbePath.java", "PathPinRemap.java", "NetRemap.java", "CellCloneOp.java", "CellPlaceOp.java", "ControlledFfCloneOp.java", "PinDisconnectOp.java", "PinConnectOp.java", "SinkMoveOp.java", "NetCreateOp.java", "NetUnrouteOp.java", "NetFanoutCutOp.java", "RouteRepairScopeSpec.java"}
         actual_files = {path.name for path in sandbox_root.glob("*.java")}
         self.assertTrue(expected_files.issubset(actual_files))
         sandbox_source = "\n".join(path.read_text(encoding="utf-8") for path in sorted(sandbox_root.glob("*.java")))
@@ -3960,7 +3962,7 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("critical_paths", context_source)
         self.assertIn("net_source_pins", context_source)
         self.assertIn("net_sink_pins", context_source)
-        for record_name in ("CellCloneOp", "CellPlaceOp", "ControlledFfCloneOp", "PinDisconnectOp", "PinConnectOp", "SinkMoveOp", "NetCreateOp", "NetUnrouteOp", "NetFanoutCutOp", "RouteRepairScopeSpec", "BurdenProbePath", "PathPinRemap", "NetRemap", "SandboxTimingIntent", "SandboxEditPlan", "SandboxRequest", "SandboxMeasurement", "SandboxResult"):
+        for record_name in ("CellCloneOp", "CellPlaceOp", "ControlledFfCloneOp", "PinDisconnectOp", "PinConnectOp", "SinkMoveOp", "NetCreateOp", "NetUnrouteOp", "NetFanoutCutOp", "RouteRepairScopeSpec", "BurdenProbePath", "PathPinRemap", "NetRemap", "SandboxTimingIntent", "SandboxEditPlan", "SandboxRequest", "SandboxMeasurement", "SandboxResult", "SandboxCandidatePreparation", "SandboxProbeSpec", "SandboxEditIdentityMap"):
             self.assertIn(f"record {record_name}", sandbox_source)
         self.assertIn("interface SandboxPlanProvider", sandbox_source)
         self.assertIn("FfControlledCloneApplier.applyControlledFfCloneReplication", sandbox_source)
@@ -3976,7 +3978,8 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         comparator_source = java_source("sandbox", "SandboxComparator.java")
 
         self.assertIn("Executors.newFixedThreadPool(workerCount)", runner_source)
-        self.assertIn("runParallel", runner_source)
+        self.assertIn("prepareCandidates", runner_source)
+        self.assertIn("measureParallel", runner_source)
         self.assertIn("candidateOrder", runner_source)
         self.assertIn("SandboxComparator.chooseWinner", runner_source)
         self.assertIn("DESIGN_READ_LOCK", worker_source)
@@ -4054,10 +4057,25 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertNotIn("TIMING_MANAGER_MAX_NET_FANOUT_GUARD", timing_source)
         self.assertNotIn("sandbox_rw_" + "timing_high_fanout_guard", timing_source)
         self.assertIn("worker.measureOriginal(", runner_source)
-        self.assertIn("worker.runEdit(", runner_source)
+        self.assertIn("worker.prepareCandidate(", runner_source)
+        self.assertIn("worker.measurePreparedCandidate(", runner_source)
+        self.assertIn("SandboxPhysicalSnapshot", runner_source)
+        self.assertIn("SandboxDesignCache", runner_source)
+        self.assertIn("SandboxProbeUnionBuilder.build", runner_source)
+        self.assertIn("snapshotOriginal", runner_source)
+        self.assertIn("prepareCandidates", runner_source)
+        self.assertIn("sandbox_original_snapshot_count", sandbox_source)
+        self.assertIn("sandbox_candidate_preparations", sandbox_source)
+        self.assertIn("sandbox_probe_union_digest", sandbox_source)
+        self.assertIn("sandbox_measurement_job_count", sandbox_source)
+        self.assertIn("sandbox_design_cache_memory_mb", sandbox_source)
+        self.assertIn("memoryBudgetMb <= 0L", sandbox_source)
+        self.assertIn("putIfRoom", sandbox_source)
+        self.assertIn("take(", sandbox_source)
+        self.assertIn("runEdit(\n                originalDcp", worker_source)
         self.assertIn('SandboxEditPlan.noop("original_noop", sharedIntent)', runner_source)
-        self.assertIn("sharedBatchTimingIntent", runner_source)
-        self.assertIn("mergeBatchTimingIntent", runner_source)
+        self.assertIn("timingIntentFromProbeUnion", runner_source)
+        self.assertIn("mergeProbeUnionTimingIntent", runner_source)
         self.assertNotIn('"original_noop|"', runner_source)
         self.assertIn("completeAndRouted", comparator_source)
         self.assertIn("comparisonGroupId", sandbox_source)
@@ -4182,12 +4200,13 @@ class WorkerFeatureSourceTests(unittest.TestCase):
             "public SandboxRequest(Path originalDcp, List<SandboxEditPlan> editPlans, int workerCount)",
             sandbox_source,
         )
+        self.assertIn("int designCacheMemoryMb", sandbox_source)
         self.assertNotIn("criticalPathNetNames", lowering_source)
         self.assertNotIn("sandboxCriticalPathNetNames", service_source)
         self.assertIn("SandboxReplayMain", replay_source)
         self.assertIn("--timing-context-json", replay_source)
         self.assertIn("WorkerTimingContextParser", replay_source)
-        self.assertIn("new SandboxRequest(dcp, editPlans, workerCount, timingContext)", replay_source)
+        self.assertIn("new SandboxRequest(dcp, editPlans, workerCount, timingContext, 0)", replay_source)
         self.assertIn("--synthetic-plan", replay_source)
         self.assertIn("reroute_first_critical_net", replay_source)
         self.assertIn("same_site_move_first_critical_cell", replay_source)

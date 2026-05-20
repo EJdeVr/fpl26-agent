@@ -145,7 +145,7 @@ public final class SandboxReplayMain {
                 output.put("sandbox_result", Map.of());
             } else if (!originalOnly && !skipOriginal && !skipRouteRepair && !skipTiming && writeDcpDir == null) {
                 SandboxResult result = new SandboxRunner().run(
-                    new SandboxRequest(dcp, editPlans, workerCount, timingContext)
+                    new SandboxRequest(dcp, editPlans, workerCount, timingContext, 0)
                 );
                 output.put("sandbox_result", result.toMap());
             } else {
