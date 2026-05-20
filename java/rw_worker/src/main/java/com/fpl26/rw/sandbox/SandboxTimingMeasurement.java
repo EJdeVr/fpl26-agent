@@ -767,6 +767,8 @@ public final class SandboxTimingMeasurement {
         if (siteInst == null) {
             return "";
         }
+        String siteWireName = safeSiteWireName(sitePin);
+        String sitePinName = safeSitePinName(sitePin);
         for (Cell cell : design.getCells()) {
             if (cell == null || cell.getSiteInst() == null || !cell.getSiteInst().equals(siteInst)) {
                 continue;
@@ -780,9 +782,67 @@ public final class SandboxTimingMeasurement {
                 } catch (RuntimeException ignored) {
                     // Continue searching other logical pins in the same site.
                 }
+                try {
+                    String logicalSiteWire = cell.getSiteWireNameFromLogicalPin(logicalPin);
+                    if (
+                        sameNonEmpty(siteWireName, logicalSiteWire)
+                            || sameNonEmpty(sitePinName, logicalSiteWire)
+                    ) {
+                        return cell.getName() + "/" + logicalPin;
+                    }
+                } catch (RuntimeException ignored) {
+                    // Continue searching other logical pins in the same site.
+                }
+                try {
+                    String correspondingSitePin = cell.getCorrespondingSitePinName(logicalPin);
+                    if (sameNonEmpty(sitePinName, correspondingSitePin)) {
+                        return cell.getName() + "/" + logicalPin;
+                    }
+                } catch (RuntimeException ignored) {
+                    // Continue searching other logical pins in the same site.
+                }
             }
         }
         return "";
+    }
+
+    private static boolean sameNonEmpty(String left, String right) {
+        return left != null && !left.isEmpty() && left.equals(right);
+    }
+
+    private static String safeSiteWireName(SitePinInst sitePin) {
+        if (sitePin == null) {
+            return "";
+        }
+        try {
+            String wire = sitePin.getSiteWireName();
+            return wire == null ? "" : wire;
+        } catch (RuntimeException exc) {
+            return "";
+        }
+    }
+
+    private static String safeSitePinName(SitePinInst sitePin) {
+        if (sitePin == null) {
+            return "";
+        }
+        try {
+            String name = sitePin.getSitePinName();
+            return normalizeSitePinName(name);
+        } catch (RuntimeException exc) {
+            return "";
+        }
+    }
+
+    private static String normalizeSitePinName(String name) {
+        if (name == null || name.isEmpty()) {
+            return "";
+        }
+        int dot = name.lastIndexOf('.');
+        if (dot >= 0 && dot + 1 < name.length()) {
+            return name.substring(dot + 1);
+        }
+        return name;
     }
 
     private static String cellName(String logicalPin) {

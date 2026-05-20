@@ -38,6 +38,7 @@ import com.fpl26.rw.sandbox.SandboxRunner;
 import com.fpl26.rw.sandbox.SandboxTimingIntent;
 import com.fpl26.rw.sandbox.SandboxTimingMeasurement;
 import com.fpl26.rw.sandbox.SandboxWorker;
+import com.fpl26.rw.sandbox.BurdenProbePath;
 import com.fpl26.rw.sandbox.CellPlaceOp;
 import com.fpl26.rw.sandbox.NetUnrouteOp;
 import com.fpl26.rw.sandbox.RouteRepairScopeSpec;
@@ -57,9 +58,12 @@ import com.xilinx.rapidwright.device.Site;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 public final class SandboxReplayMain {
     private SandboxReplayMain() {
@@ -103,6 +107,7 @@ public final class SandboxReplayMain {
                 row.put("plan_path", planSpec);
                 row.put("cell_clone_count", editPlan.cellClones().size());
                 row.put("cell_placement_count", editPlan.cellPlacements().size());
+                row.put("controlled_ff_clone_count", editPlan.controlledFfClones().size());
                 row.put("pin_disconnect_count", editPlan.pinDisconnects().size());
                 row.put("pin_connect_count", editPlan.pinConnects().size());
                 row.put("sink_move_count", editPlan.sinkMoves().size());
@@ -113,6 +118,7 @@ public final class SandboxReplayMain {
                 row.put("expected_changed_cells", editPlan.expectedChangedCells());
                 row.put("expected_changed_nets", editPlan.expectedChangedNets());
                 row.put("expected_changed_sinks", editPlan.expectedChangedSinks());
+                row.put("timing_intent", timingIntentSummary(editPlan.timingIntent()));
                 lowered.add(row);
             }
             Map<String, Object> output = new LinkedHashMap<>();
@@ -134,6 +140,8 @@ public final class SandboxReplayMain {
                 output.put("sandbox_result", Map.of());
             } else if (inspectNetsOnly) {
                 output.put("net_diagnostics", inspectNets(dcp));
+                output.put("plan_net_diagnostics", inspectPlanNets(dcp, editPlans));
+                output.put("burden_probe_endpoint_diagnostics", inspectBurdenProbeEndpoints(dcp, editPlans));
                 output.put("sandbox_result", Map.of());
             } else if (!originalOnly && !skipOriginal && !skipRouteRepair && !skipTiming && writeDcpDir == null) {
                 SandboxResult result = new SandboxRunner().run(
@@ -175,39 +183,28 @@ public final class SandboxReplayMain {
         boolean skipOriginal
     ) throws Exception {
         List<Map<String, Object>> measurements = new ArrayList<>();
+        SandboxTimingIntent sharedIntent = sharedBatchTimingIntent(editPlans);
         if (!skipOriginal) {
-            if (editPlans.isEmpty()) {
-                measurements.add(
-                    measureStage(
-                        dcp,
-                        SandboxEditPlan.noop("original_noop"),
-                        true,
-                        true,
-                        skipTiming,
-                        writeDcpDir
-                    )
-                );
-            } else {
-                for (SandboxEditPlan plan : editPlans) {
-                    measurements.add(
-                        measureStage(
-                            dcp,
-                            SandboxEditPlan.noop("original_noop|" + plan.candidateId(), plan.timingIntent()),
-                            true,
-                            true,
-                            skipTiming,
-                            writeDcpDir
-                        )
-                    );
-                }
-            }
+            measurements.add(
+                measureStage(
+                    dcp,
+                    SandboxEditPlan.noop("original_noop", sharedIntent),
+                    true,
+                    true,
+                    skipTiming,
+                    writeDcpDir
+                )
+            );
         }
         if (!originalOnly) {
             for (SandboxEditPlan plan : editPlans) {
+                SandboxEditPlan mergedPlan = plan.withTimingIntent(
+                    mergeBatchTimingIntent(sharedIntent, plan.timingIntent())
+                );
                 measurements.add(
                     measureStage(
                         dcp,
-                        plan,
+                        mergedPlan,
                         false,
                         skipRouteRepair,
                         skipTiming,
@@ -218,8 +215,184 @@ public final class SandboxReplayMain {
         }
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("status", "stage_replay");
+        result.put("shared_timing_intent", timingIntentSummary(sharedIntent));
         result.put("measurements", measurements);
         return result;
+    }
+
+    private static SandboxTimingIntent sharedBatchTimingIntent(List<SandboxEditPlan> editPlans) {
+        if (editPlans == null || editPlans.isEmpty()) {
+            return SandboxTimingIntent.empty();
+        }
+        List<WorkerCriticalPath> criticalPaths = List.of();
+        LinkedHashSet<String> affectedNetNames = new LinkedHashSet<>();
+        LinkedHashSet<String> reroutedNetNames = new LinkedHashSet<>();
+        LinkedHashSet<String> movedCellNames = new LinkedHashSet<>();
+        LinkedHashSet<String> movedPinNames = new LinkedHashSet<>();
+        LinkedHashSet<String> movedSinkPinNames = new LinkedHashSet<>();
+        LinkedHashSet<String> burdenedExistingNetNames = new LinkedHashSet<>();
+        LinkedHashSet<String> boundaryNetNames = new LinkedHashSet<>();
+        LinkedHashSet<BurdenProbePath> burdenProbePaths = new LinkedHashSet<>();
+        LinkedHashSet<String> burdenProbeSinkPinNames = new LinkedHashSet<>();
+        for (SandboxEditPlan plan : editPlans) {
+            SandboxTimingIntent intent = plan == null ? null : plan.timingIntent();
+            if (intent == null) {
+                continue;
+            }
+            if (criticalPaths.isEmpty() && !intent.criticalPaths().isEmpty()) {
+                criticalPaths = intent.criticalPaths();
+            }
+            addAll(affectedNetNames, intent.affectedNetNames());
+            addAll(reroutedNetNames, intent.reroutedNetNames());
+            addAll(movedCellNames, intent.movedCellNames());
+            addAll(movedPinNames, intent.movedPinNames());
+            addAll(movedSinkPinNames, intent.movedSinkPinNames());
+            addAll(burdenedExistingNetNames, intent.burdenedExistingNetNames());
+            addAll(boundaryNetNames, intent.boundaryNetNames());
+            addAllBurdenProbePaths(burdenProbePaths, intent.burdenProbePaths());
+            addAll(burdenProbeSinkPinNames, intent.burdenProbeSinkPinNames());
+        }
+        return new SandboxTimingIntent(
+            criticalPaths,
+            List.copyOf(affectedNetNames),
+            List.copyOf(reroutedNetNames),
+            List.copyOf(movedCellNames),
+            List.copyOf(movedPinNames),
+            List.copyOf(movedSinkPinNames),
+            List.of(),
+            List.copyOf(burdenedExistingNetNames),
+            List.copyOf(boundaryNetNames),
+            List.copyOf(burdenProbePaths),
+            List.copyOf(burdenProbeSinkPinNames),
+            List.of(),
+            List.of()
+        );
+    }
+
+    private static SandboxTimingIntent mergeBatchTimingIntent(
+        SandboxTimingIntent sharedIntent,
+        SandboxTimingIntent editIntent
+    ) {
+        SandboxTimingIntent shared = sharedIntent == null
+            ? SandboxTimingIntent.empty()
+            : sharedIntent;
+        SandboxTimingIntent edit = editIntent == null
+            ? SandboxTimingIntent.empty()
+            : editIntent;
+        return new SandboxTimingIntent(
+            shared.criticalPaths(),
+            union(shared.affectedNetNames(), edit.affectedNetNames()),
+            union(shared.reroutedNetNames(), edit.reroutedNetNames()),
+            union(shared.movedCellNames(), edit.movedCellNames()),
+            union(shared.movedPinNames(), edit.movedPinNames()),
+            union(shared.movedSinkPinNames(), edit.movedSinkPinNames()),
+            edit.createdOrDestinationNetNames(),
+            union(shared.burdenedExistingNetNames(), edit.burdenedExistingNetNames()),
+            union(shared.boundaryNetNames(), edit.boundaryNetNames()),
+            unionBurdenProbePaths(shared.burdenProbePaths(), edit.burdenProbePaths()),
+            union(shared.burdenProbeSinkPinNames(), edit.burdenProbeSinkPinNames()),
+            edit.pathPinRemaps(),
+            edit.netRemaps()
+        );
+    }
+
+    private static List<String> union(Collection<String> left, Collection<String> right) {
+        LinkedHashSet<String> values = new LinkedHashSet<>();
+        addAll(values, left);
+        addAll(values, right);
+        return List.copyOf(values);
+    }
+
+    private static List<BurdenProbePath> unionBurdenProbePaths(
+        Collection<BurdenProbePath> left,
+        Collection<BurdenProbePath> right
+    ) {
+        LinkedHashSet<BurdenProbePath> values = new LinkedHashSet<>();
+        addAllBurdenProbePaths(values, left);
+        addAllBurdenProbePaths(values, right);
+        return List.copyOf(values);
+    }
+
+    private static void addAll(Set<String> target, Collection<String> values) {
+        if (target == null || values == null) {
+            return;
+        }
+        for (String value : values) {
+            if (value != null && !value.isEmpty()) {
+                target.add(value);
+            }
+        }
+    }
+
+    private static void addAllBurdenProbePaths(
+        Set<BurdenProbePath> target,
+        Collection<BurdenProbePath> values
+    ) {
+        if (target == null || values == null) {
+            return;
+        }
+        for (BurdenProbePath value : values) {
+            if (
+                value != null
+                    && !value.sourcePinName().isEmpty()
+                    && !value.sinkPinName().isEmpty()
+            ) {
+                target.add(value);
+            }
+        }
+    }
+
+    private static Map<String, Object> timingIntentSummary(SandboxTimingIntent intent) {
+        Map<String, Object> row = new LinkedHashMap<>();
+        SandboxTimingIntent safe = intent == null ? SandboxTimingIntent.empty() : intent;
+        row.put("critical_path_count", safe.criticalPaths().size());
+        row.put("affected_net_count", safe.affectedNetNames().size());
+        row.put("rerouted_net_count", safe.reroutedNetNames().size());
+        row.put("moved_cell_count", safe.movedCellNames().size());
+        row.put("moved_pin_count", safe.movedPinNames().size());
+        row.put("moved_sink_pin_count", safe.movedSinkPinNames().size());
+        row.put("created_or_destination_net_count", safe.createdOrDestinationNetNames().size());
+        row.put("burdened_existing_net_count", safe.burdenedExistingNetNames().size());
+        row.put("boundary_net_count", safe.boundaryNetNames().size());
+        row.put("burden_probe_path_count", safe.burdenProbePaths().size());
+        row.put("burden_probe_sink_pin_count", safe.burdenProbeSinkPinNames().size());
+        row.put("path_pin_remap_count", safe.pathPinRemaps().size());
+        row.put("net_remap_count", safe.netRemaps().size());
+        row.put("affected_net_sample", sampleStrings(safe.affectedNetNames(), 12));
+        row.put("burdened_existing_net_sample", sampleStrings(safe.burdenedExistingNetNames(), 12));
+        row.put("boundary_net_sample", sampleStrings(safe.boundaryNetNames(), 12));
+        row.put("burden_probe_path_sample", sampleBurdenProbePaths(safe.burdenProbePaths(), 16));
+        row.put("burden_probe_sink_pin_sample", sampleStrings(safe.burdenProbeSinkPinNames(), 16));
+        return row;
+    }
+
+    private static List<String> sampleStrings(List<String> values, int limit) {
+        if (values == null || values.isEmpty() || limit <= 0) {
+            return List.of();
+        }
+        return values.subList(0, Math.min(values.size(), limit));
+    }
+
+    private static List<Map<String, Object>> sampleBurdenProbePaths(
+        List<BurdenProbePath> paths,
+        int limit
+    ) {
+        List<Map<String, Object>> rows = new ArrayList<>();
+        if (paths == null || limit <= 0) {
+            return rows;
+        }
+        for (BurdenProbePath path : paths) {
+            if (path == null || rows.size() >= limit) {
+                continue;
+            }
+            Map<String, Object> row = new LinkedHashMap<>();
+            row.put("net", path.netName());
+            row.put("source_pin", path.sourcePinName());
+            row.put("sink_pin", path.sinkPinName());
+            row.put("kind", path.probeKind());
+            rows.add(row);
+        }
+        return rows;
     }
 
     private static SandboxEditPlan syntheticPlan(
@@ -490,6 +663,179 @@ public final class SandboxReplayMain {
         return rows.size() > 32 ? rows.subList(0, 32) : rows;
     }
 
+    private static List<Map<String, Object>> inspectPlanNets(
+        Path dcp,
+        List<SandboxEditPlan> editPlans
+    ) {
+        Design design = Design.readCheckpoint(dcp);
+        LinkedHashSet<String> netNames = new LinkedHashSet<>();
+        for (SandboxEditPlan plan : editPlans) {
+            SandboxTimingIntent intent = plan == null ? null : plan.timingIntent();
+            if (intent == null) {
+                continue;
+            }
+            addAll(netNames, intent.affectedNetNames());
+            addAll(netNames, intent.reroutedNetNames());
+            addAll(netNames, intent.createdOrDestinationNetNames());
+            addAll(netNames, intent.burdenedExistingNetNames());
+            addAll(netNames, intent.boundaryNetNames());
+            for (BurdenProbePath path : intent.burdenProbePaths()) {
+                if (path != null && !path.netName().isEmpty()) {
+                    netNames.add(path.netName());
+                }
+            }
+        }
+        List<Map<String, Object>> rows = new ArrayList<>();
+        for (String netName : netNames) {
+            Net net = design.getNet(netName);
+            rows.add(netDiagnostic(design, netName, net));
+        }
+        return rows;
+    }
+
+    private static List<Map<String, Object>> inspectBurdenProbeEndpoints(
+        Path dcp,
+        List<SandboxEditPlan> editPlans
+    ) {
+        Design design = Design.readCheckpoint(dcp);
+        List<Map<String, Object>> rows = new ArrayList<>();
+        for (SandboxEditPlan plan : editPlans) {
+            SandboxTimingIntent intent = plan == null ? null : plan.timingIntent();
+            if (intent == null) {
+                continue;
+            }
+            for (BurdenProbePath path : intent.burdenProbePaths()) {
+                if (path == null) {
+                    continue;
+                }
+                Map<String, Object> row = new LinkedHashMap<>();
+                row.put("candidate_id", plan.candidateId());
+                row.put("net", path.netName());
+                row.put("source_pin", path.sourcePinName());
+                row.put("sink_pin", path.sinkPinName());
+                row.put("kind", path.probeKind());
+                row.put("source_cell_exists", design.getCell(cellName(path.sourcePinName())) != null);
+                row.put("sink_cell_exists", design.getCell(cellName(path.sinkPinName())) != null);
+                Net explicitNet = path.netName().isEmpty() ? null : design.getNet(path.netName());
+                row.put("explicit_net_present", explicitNet != null);
+                row.put("explicit_net_source", explicitNet == null || explicitNet.getSource() == null ? "" : String.valueOf(explicitNet.getSource()));
+                row.put("explicit_net_fanout", explicitNet == null ? 0 : Math.max(0, explicitNet.getFanOut()));
+                rows.add(row);
+                if (rows.size() >= 128) {
+                    return rows;
+                }
+            }
+        }
+        return rows;
+    }
+
+    private static Map<String, Object> netDiagnostic(
+        Design design,
+        String netName,
+        Net net
+    ) {
+        Map<String, Object> row = new LinkedHashMap<>();
+        row.put("name", netName);
+        row.put("present", net != null);
+        row.put("clock_or_static", isClockOrStatic(net));
+        row.put("fanout", net == null ? 0 : Math.max(0, net.getFanOut()));
+        row.put("pip_count", net == null || net.getPIPs() == null ? 0 : net.getPIPs().size());
+        row.put("source", net == null || net.getSource() == null ? "" : String.valueOf(net.getSource()));
+        row.put("source_site_pin", net == null || net.getSource() == null ? "" : safeSitePinName(net.getSource()));
+        row.put("source_site_wire", net == null || net.getSource() == null ? "" : safeSiteWireName(net.getSource()));
+        row.put("source_logical_pin_candidates", net == null || net.getSource() == null ? List.of() : logicalPinCandidatesForSitePin(design, net.getSource()));
+        row.put("type", net == null || net.getType() == null ? "" : String.valueOf(net.getType()));
+        List<String> sinks = new ArrayList<>();
+        if (net != null && net.getSinkPins() != null) {
+            for (com.xilinx.rapidwright.design.SitePinInst sink : net.getSinkPins()) {
+                if (sink != null) {
+                    sinks.add(String.valueOf(sink));
+                    if (sinks.size() >= 16) {
+                        break;
+                    }
+                }
+            }
+        }
+        row.put("sink_sample", sinks);
+        return row;
+    }
+
+    private static List<Map<String, Object>> logicalPinCandidatesForSitePin(
+        Design design,
+        com.xilinx.rapidwright.design.SitePinInst sitePin
+    ) {
+        List<Map<String, Object>> rows = new ArrayList<>();
+        if (design == null || sitePin == null || sitePin.getSiteInst() == null) {
+            return rows;
+        }
+        String sitePinName = safeSitePinName(sitePin);
+        String siteWireName = safeSiteWireName(sitePin);
+        for (Cell cell : design.getCells()) {
+            if (cell == null || cell.getSiteInst() == null || !cell.getSiteInst().equals(sitePin.getSiteInst())) {
+                continue;
+            }
+            for (String logicalPin : cell.getPinMappingsL2P().keySet()) {
+                Map<String, Object> row = new LinkedHashMap<>();
+                row.put("cell", cell.getName());
+                row.put("logical_pin", logicalPin);
+                String logicalSiteWire = "";
+                String correspondingSitePin = "";
+                try {
+                    logicalSiteWire = cell.getSiteWireNameFromLogicalPin(logicalPin);
+                } catch (RuntimeException ignored) {
+                }
+                try {
+                    correspondingSitePin = cell.getCorrespondingSitePinName(logicalPin);
+                } catch (RuntimeException ignored) {
+                }
+                row.put("logical_site_wire", logicalSiteWire);
+                row.put("corresponding_site_pin", correspondingSitePin);
+                row.put("site_wire_match", siteWireName != null && !siteWireName.isEmpty() && siteWireName.equals(logicalSiteWire));
+                row.put("site_pin_match", sitePinName != null && !sitePinName.isEmpty() && sitePinName.equals(correspondingSitePin));
+                rows.add(row);
+            }
+            if (rows.size() >= 64) {
+                return rows;
+            }
+        }
+        return rows;
+    }
+
+    private static String safeSiteWireName(com.xilinx.rapidwright.design.SitePinInst sitePin) {
+        if (sitePin == null) {
+            return "";
+        }
+        try {
+            String name = sitePin.getSiteWireName();
+            return name == null ? "" : name;
+        } catch (RuntimeException exc) {
+            return "";
+        }
+    }
+
+    private static String safeSitePinName(com.xilinx.rapidwright.design.SitePinInst sitePin) {
+        if (sitePin == null) {
+            return "";
+        }
+        try {
+            String name = sitePin.getSitePinName();
+            return normalizeSitePinName(name);
+        } catch (RuntimeException exc) {
+            return "";
+        }
+    }
+
+    private static String normalizeSitePinName(String name) {
+        if (name == null || name.isEmpty()) {
+            return "";
+        }
+        int dot = name.lastIndexOf('.');
+        if (dot >= 0 && dot + 1 < name.length()) {
+            return name.substring(dot + 1);
+        }
+        return name;
+    }
+
     private static Map<String, Object> measureStage(
         Path dcp,
         SandboxEditPlan plan,
@@ -540,13 +886,23 @@ public final class SandboxReplayMain {
                     SandboxTimingMeasurement.measure(design, plan);
                 row.put("timing_ms", elapsedMs(timingStart));
                 row.put("sandbox_vivado_skeleton_worst_delay_ps", timing.skeletonWorstDelayPs());
+                row.put("sandbox_worst_rw_path_delay_ps", timing.skeletonWorstDelayPs());
+                row.put("sandbox_worst_ensemble_delay_ps", timing.skeletonWorstDelayPs());
+                row.put("sandbox_relief_worst_delay_ps", timing.reliefWorstDelayPs());
+                row.put("sandbox_burden_worst_delay_ps", timing.burdenWorstDelayPs());
                 row.put("sandbox_timing_mode", timing.timingMode());
                 row.put("sandbox_timing_status", timing.timingStatus());
                 row.put("selected_path_indices", timing.selectedPathIndices());
+                row.put("relief_path_count", timing.reliefPathCount());
+                row.put("burden_probe_count", timing.burdenProbeCount());
+                row.put("resolved_burden_probe_count", timing.resolvedBurdenProbeCount());
+                row.put("unresolved_burden_probe_count", timing.unresolvedBurdenProbeCount());
                 row.put("resolved_path_count", timing.resolvedPathCount());
                 row.put("unresolved_path_count", timing.unresolvedPathCount());
                 row.put("resolved_segment_count", timing.resolvedSegmentCount());
                 row.put("unresolved_segment_count", timing.unresolvedSegmentCount());
+                row.put("worst_path_kind", timing.worstPathKind());
+                row.put("worst_path_id", timing.worstPathId());
                 row.put("selected_path_touched_edit", timing.selectedPathTouchedEdit());
                 row.put("selected_path_edited_segment_count", timing.selectedPathEditedSegmentCount());
                 row.put("cap_status", timing.capStatus());

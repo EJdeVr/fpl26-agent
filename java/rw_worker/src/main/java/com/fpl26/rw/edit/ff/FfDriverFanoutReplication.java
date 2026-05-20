@@ -1323,7 +1323,9 @@ public final class FfDriverFanoutReplication {
             sinkGroups,
             recovered
         );
-        List<String> affectedNets = uniqueStrings(listOfNonEmpty(candidate.sourceNetName));
+        List<String> sourceNets = uniqueStrings(listOfNonEmpty(candidate.sourceNetName));
+        List<String> boundaryNetNames = controlledFfSandboxBoundaryNetNames(candidate.placementTargets);
+        List<String> affectedNets = uniqueStrings(concatStrings(sourceNets, boundaryNetNames));
         List<String> movedSinkPins = uniqueStrings(candidate.partition.replicaGroupPins);
         List<BurdenProbePath> burdenProbePaths = burdenProbePathsForOriginalGroup(candidate);
         List<String> movedCells = new ArrayList<>();
@@ -1357,7 +1359,7 @@ public final class FfDriverFanoutReplication {
                 movedSinkPins,
                 List.of(),
                 List.of(),
-                List.of(),
+                boundaryNetNames,
                 burdenProbePaths,
                 uniqueStrings(candidate.partition.originalGroupPins),
                 List.<PathPinRemap>of(),
@@ -1368,6 +1370,48 @@ public final class FfDriverFanoutReplication {
             movedSinkPins.size(),
             proofManifestId
         );
+    }
+
+    private static List<String> controlledFfSandboxBoundaryNetNames(
+        List<PlacementTarget> placementTargets
+    ) {
+        LinkedHashSet<String> netNames = new LinkedHashSet<>();
+        if (placementTargets == null) {
+            return List.of();
+        }
+        for (PlacementTarget target : placementTargets) {
+            if (target == null || target.belLocalPlacementQualityEvidence == null) {
+                continue;
+            }
+            collectBoundaryNetNamesFromEvidence(
+                target.belLocalPlacementQualityEvidence.get("required_site_wire_evidence"),
+                netNames
+            );
+            collectBoundaryNetNamesFromEvidence(
+                target.belLocalPlacementQualityEvidence.get("ff_control_set_evidence"),
+                netNames
+            );
+        }
+        return List.copyOf(netNames);
+    }
+
+    private static void collectBoundaryNetNamesFromEvidence(
+        Object evidence,
+        Set<String> netNames
+    ) {
+        if (!(evidence instanceof List<?> rows) || netNames == null) {
+            return;
+        }
+        for (Object rowObject : rows) {
+            if (!(rowObject instanceof Map<?, ?> row)) {
+                continue;
+            }
+            Object value = row.get("source_boundary_net");
+            String netName = value == null ? "" : String.valueOf(value);
+            if (!netName.isEmpty()) {
+                netNames.add(netName);
+            }
+        }
     }
 
     private static List<BurdenProbePath> burdenProbePathsForOriginalGroup(
@@ -1398,6 +1442,27 @@ public final class FfDriverFanoutReplication {
             }
         }
         return List.copyOf(paths);
+    }
+
+    private static List<String> concatStrings(
+        Iterable<String> first,
+        Iterable<String> second
+    ) {
+        List<String> values = new ArrayList<>();
+        appendStrings(values, first);
+        appendStrings(values, second);
+        return values;
+    }
+
+    private static void appendStrings(List<String> target, Iterable<String> values) {
+        if (target == null || values == null) {
+            return;
+        }
+        for (String value : values) {
+            if (value != null && !value.isEmpty()) {
+                target.add(value);
+            }
+        }
     }
 
     private static String ffProductionApplyMethodContract(FfReplicationPlanCandidate candidate) {
