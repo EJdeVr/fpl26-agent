@@ -685,6 +685,7 @@ public final class ClusteredReplicationService {
             "timeout_sec",
             "clustered_sandbox_worker_count",
             "clustered_sandbox_global_candidate_cap",
+            "clustered_sandbox_probe_budget",
             "lut_min_moved_sinks_per_replica",
             "ff_green_fanout_threshold",
             "ff_model_eligible_min_fanout",
@@ -933,6 +934,7 @@ public final class ClusteredReplicationService {
                 "clustered_sandbox_enabled",
                 "clustered_sandbox_worker_count",
                 "clustered_sandbox_global_candidate_cap",
+                "clustered_sandbox_probe_budget",
                 "clustered_sandbox_close_relief_ratio",
                 "clustered_sandbox_safer_destination_relief_ratio"
             ))
@@ -1022,6 +1024,7 @@ public final class ClusteredReplicationService {
             + "\"clustered_sandbox_enabled\":false,"
             + "\"clustered_sandbox_worker_count\":1,"
             + "\"clustered_sandbox_global_candidate_cap\":11,"
+            + "\"clustered_sandbox_probe_budget\":512,"
             + "\"clustered_sandbox_close_relief_ratio\":0.90,"
             + "\"clustered_sandbox_safer_destination_relief_ratio\":0.75,"
             + "\"lut_min_moved_sink_fraction\":0.05,"
@@ -2577,7 +2580,8 @@ public final class ClusteredReplicationService {
                 ? ReplicationCandidateEnvelope.SandboxSelectionContext.enabled(
                     sourceIdentity.path,
                     actionParams.clusteredSandboxWorkerCount,
-                    timingContext
+                    timingContext,
+                    actionParams.clusteredSandboxProbeBudget
                 )
                 : ReplicationCandidateEnvelope.SandboxSelectionContext.disabled()
         );
@@ -4957,6 +4961,10 @@ public final class ClusteredReplicationService {
         components.put(
             "clustered_sandbox_global_candidate_cap",
             actionParams.clusteredSandboxGlobalCandidateCap
+        );
+        components.put(
+            "clustered_sandbox_probe_budget",
+            actionParams.clusteredSandboxProbeBudget
         );
         components.put(
             "clustered_sandbox_close_relief_ratio",

@@ -71,6 +71,10 @@ public final class SandboxTimingMeasurement {
      * are resolution/probe hints, not path-selection filters or scoring weights.
      */
     public static TimingSnapshot measure(Design design, SandboxEditPlan plan) {
+        return measure(design, plan, SandboxAffectedPathResolver.DEFAULT_PROBE_BUDGET);
+    }
+
+    public static TimingSnapshot measure(Design design, SandboxEditPlan plan, int probeBudget) {
         if (design == null) {
             return TimingSnapshot.failure(
                 "java.lang.IllegalArgumentException",
@@ -84,9 +88,19 @@ public final class SandboxTimingMeasurement {
             SandboxTimingIntent safeIntent = timingIntent == null
                 ? SandboxTimingIntent.empty()
                 : timingIntent;
-            PathSelection selection = selectPaths(safeIntent);
+            SandboxAffectedPathResolver.Result pathResolution =
+                SandboxAffectedPathResolver.resolve(
+                    safeIntent.criticalPaths(),
+                    plan == null ? List.of() : plan.affectedBranchSeeds(),
+                    probeBudget
+                );
+            PathSelection selection = selectPaths(safeIntent, pathResolution.fullPaths());
             if (!selection.usable()) {
-                return TimingSnapshot.unavailable(selection.status(), selection.reason());
+                return TimingSnapshot.unavailable(
+                    selection.status(),
+                    selection.reason(),
+                    pathResolution.coverageSummary().toMap()
+                );
             }
             BurdenProbeSelection burdenProbes = selectBurdenProbes(design, safeIntent);
             DownstreamProbeSelection downstreamProbes =
@@ -223,7 +237,8 @@ public final class SandboxTimingMeasurement {
                     0,
                     selection.totalSegmentCount(),
                     selection.editedSegmentCount(),
-                    selection.touchedEdit()
+                    selection.touchedEdit(),
+                    pathResolution.coverageSummary().toMap()
                 );
             }
             return new TimingSnapshot(
@@ -256,7 +271,8 @@ public final class SandboxTimingMeasurement {
                 0,
                 0,
                 "",
-                ""
+                "",
+                pathResolution.coverageSummary().toMap()
             );
         } catch (RuntimeException exc) {
             return TimingSnapshot.failure(
@@ -771,12 +787,15 @@ public final class SandboxTimingMeasurement {
         return null;
     }
 
-    private static PathSelection selectPaths(SandboxTimingIntent intent) {
-        List<WorkerCriticalPath> uniquePaths = uniqueCriticalPaths(intent.criticalPaths());
+    private static PathSelection selectPaths(
+        SandboxTimingIntent intent,
+        Collection<WorkerCriticalPath> resolvedFullPaths
+    ) {
+        List<WorkerCriticalPath> uniquePaths = uniqueCriticalPaths(resolvedFullPaths);
         if (uniquePaths.isEmpty()) {
             return PathSelection.unavailable(
                 "skeleton_no_critical_paths",
-                "sandbox timing requires at least one Vivado critical path skeleton"
+                "sandbox timing requires at least one resolved full critical path probe"
             );
         }
         List<WorkerCriticalPath> selected = new ArrayList<>();
@@ -1339,7 +1358,8 @@ public final class SandboxTimingMeasurement {
         int capValue,
         int capLimit,
         String exceptionClass,
-        String exceptionMessage
+        String exceptionMessage,
+        Map<String, Object> probeCoverageSummary
     ) {
         public TimingSnapshot {
             timingMode = timingMode == null ? "" : timingMode;
@@ -1367,6 +1387,9 @@ public final class SandboxTimingMeasurement {
             capLimit = Math.max(0, capLimit);
             exceptionClass = exceptionClass == null ? "" : exceptionClass;
             exceptionMessage = exceptionMessage == null ? "" : exceptionMessage;
+            probeCoverageSummary = probeCoverageSummary == null
+                ? SandboxProbeCoverageSummary.empty().toMap()
+                : Map.copyOf(probeCoverageSummary);
         }
 
         public static TimingSnapshot failure(String exceptionClass, String exceptionMessage) {
@@ -1400,7 +1423,8 @@ public final class SandboxTimingMeasurement {
                 0,
                 0,
                 exceptionClass,
-                exceptionMessage
+                exceptionMessage,
+                SandboxProbeCoverageSummary.empty().toMap()
             );
         }
 
@@ -1411,11 +1435,41 @@ public final class SandboxTimingMeasurement {
         public static TimingSnapshot unavailable(
             String status,
             String reason,
+            Map<String, Object> probeCoverageSummary
+        ) {
+            return unavailable(status, reason, List.of(), 0, 0, 0, false, probeCoverageSummary);
+        }
+
+        public static TimingSnapshot unavailable(
+            String status,
+            String reason,
             List<Integer> selectedPathIndices,
             int resolvedSegmentCount,
             int unresolvedSegmentCount,
             int editedSegmentCount,
             boolean selectedPathTouchedEdit
+        ) {
+            return unavailable(
+                status,
+                reason,
+                selectedPathIndices,
+                resolvedSegmentCount,
+                unresolvedSegmentCount,
+                editedSegmentCount,
+                selectedPathTouchedEdit,
+                SandboxProbeCoverageSummary.empty().toMap()
+            );
+        }
+
+        public static TimingSnapshot unavailable(
+            String status,
+            String reason,
+            List<Integer> selectedPathIndices,
+            int resolvedSegmentCount,
+            int unresolvedSegmentCount,
+            int editedSegmentCount,
+            boolean selectedPathTouchedEdit,
+            Map<String, Object> probeCoverageSummary
         ) {
             return new TimingSnapshot(
                 null,
@@ -1447,7 +1501,8 @@ public final class SandboxTimingMeasurement {
                 0,
                 0,
                 "",
-                reason
+                reason,
+                probeCoverageSummary
             );
         }
 
@@ -1492,7 +1547,8 @@ public final class SandboxTimingMeasurement {
                 capValue,
                 capLimit,
                 "",
-                reason
+                reason,
+                SandboxProbeCoverageSummary.empty().toMap()
             );
         }
     }

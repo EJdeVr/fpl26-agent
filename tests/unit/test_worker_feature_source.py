@@ -3948,6 +3948,7 @@ class WorkerFeatureSourceTests(unittest.TestCase):
             "clustered_sandbox_enabled",
             "clustered_sandbox_worker_count",
             "clustered_sandbox_global_candidate_cap",
+            "clustered_sandbox_probe_budget",
             "clustered_sandbox_close_relief_ratio",
             "clustered_sandbox_safer_destination_relief_ratio",
             "lut_min_moved_sink_fraction",

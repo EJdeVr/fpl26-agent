@@ -207,6 +207,10 @@ public final class ShortConeReplicationPlanner {
             actionParams.clusteredSandboxGlobalCandidateCap
         );
         components.put(
+            "clustered_sandbox_probe_budget",
+            actionParams.clusteredSandboxProbeBudget
+        );
+        components.put(
             "clustered_sandbox_close_relief_ratio",
             actionParams.clusteredSandboxCloseReliefRatio
         );

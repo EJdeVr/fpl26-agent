@@ -72,6 +72,7 @@ class ActionPresetConfigTests(unittest.TestCase):
         self.assertFalse(small_params["clustered_sandbox_enabled"])
         self.assertEqual(small_params["clustered_sandbox_worker_count"], 1)
         self.assertEqual(small_params["clustered_sandbox_global_candidate_cap"], 5)
+        self.assertEqual(small_params["clustered_sandbox_probe_budget"], 512)
         self.assertEqual(small_params["clustered_sandbox_close_relief_ratio"], 0.90)
         self.assertEqual(
             small_params["clustered_sandbox_safer_destination_relief_ratio"],
@@ -129,6 +130,8 @@ class ActionPresetConfigTests(unittest.TestCase):
         self.assertLessEqual(small.placement_search_radius_tiles, medium.placement_search_radius_tiles)
         self.assertEqual(small.clustered_sandbox_global_candidate_cap, 5)
         self.assertEqual(medium.clustered_sandbox_global_candidate_cap, 5)
+        self.assertEqual(small.clustered_sandbox_probe_budget, 512)
+        self.assertEqual(medium.clustered_sandbox_probe_budget, 512)
 
     def test_p7_detour_move_presets_are_complete_exact_hash_contracts(self) -> None:
         path = repo_root() / "configs" / "action_presets.yaml"

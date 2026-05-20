@@ -169,6 +169,202 @@ class ClusteredReplicationPlanningTests(unittest.TestCase):
             text=True,
         )
 
+    def test_sandbox_affected_path_resolver_is_bounded_and_evidence_bearing(self) -> None:
+        javac = shutil.which("javac")
+        java = shutil.which("java")
+        if javac is None or java is None:
+            self.skipTest("javac/java not available")
+        classes = self.root / "sandbox_affected_path_resolver_classes"
+        classes.mkdir(parents=True)
+        sandbox_root = (
+            Path.cwd()
+            / "java"
+            / "rw_worker"
+            / "src"
+            / "main"
+            / "java"
+            / "com"
+            / "fpl26"
+            / "rw"
+            / "sandbox"
+        )
+        context_root = (
+            Path.cwd()
+            / "java"
+            / "rw_worker"
+            / "src"
+            / "main"
+            / "java"
+            / "com"
+            / "fpl26"
+            / "rw"
+            / "context"
+        )
+        harness = self.root / "SandboxAffectedPathResolverHarness.java"
+        harness.write_text(
+            textwrap.dedent(
+                """
+                import com.fpl26.rw.context.WorkerCriticalPath;
+                import com.fpl26.rw.context.WorkerCriticalPathSegment;
+                import com.fpl26.rw.sandbox.SandboxAffectedBranchKind;
+                import com.fpl26.rw.sandbox.SandboxAffectedBranchSeed;
+                import com.fpl26.rw.sandbox.SandboxAffectedPathResolver;
+                import com.fpl26.rw.sandbox.SandboxProbeCoverageSummary;
+                import com.fpl26.rw.sandbox.SandboxResolvedPathProbe;
+                import java.util.List;
+                import java.util.Map;
+
+                public final class SandboxAffectedPathResolverHarness {
+                    private static void check(boolean condition, String message) {
+                        if (!condition) {
+                            throw new AssertionError(message);
+                        }
+                    }
+
+                    @SuppressWarnings("unchecked")
+                    public static void main(String[] args) {
+                        WorkerCriticalPath bit16 = new WorkerCriticalPath(
+                            0,
+                            -0.10,
+                            10.0,
+                            9.5,
+                            5.0,
+                            4.5,
+                            6,
+                            "clk",
+                            "top/src16_reg/C",
+                            "top/end_reg/D",
+                            List.of("top/src16_reg/Q", "top/sink16/I1", "top/end_reg/D"),
+                            List.of("top/src16_reg", "top/sink16", "top/end_reg"),
+                            List.of(
+                                new WorkerCriticalPathSegment("top/net16", "top/src16_reg/Q", "top/sink16/I1"),
+                                new WorkerCriticalPathSegment("top/downstream", "top/sink16/O", "top/end_reg/D")
+                            ),
+                            "{}"
+                        );
+                        WorkerCriticalPath bit6 = new WorkerCriticalPath(
+                            1,
+                            -0.09,
+                            10.0,
+                            9.4,
+                            4.9,
+                            4.5,
+                            6,
+                            "clk",
+                            "top/src6_reg/C",
+                            "top/end_reg/D",
+                            List.of("top/src6_reg/Q", "top/sink6/I1", "top/end_reg/D"),
+                            List.of("top/src6_reg", "top/sink6", "top/end_reg"),
+                            List.of(
+                                new WorkerCriticalPathSegment("top/net6", "top/src6_reg/Q", "top/sink6/I1"),
+                                new WorkerCriticalPathSegment("top/downstream", "top/sink6/O", "top/end_reg/D")
+                            ),
+                            "{}"
+                        );
+                        SandboxAffectedBranchSeed movedSeed = new SandboxAffectedBranchSeed(
+                            SandboxAffectedBranchKind.FF_CLONE_Q_MOVED_SINK,
+                            "ff|moved",
+                            "clone_q",
+                            "top/src16_reg_clone/Q",
+                            "top/sink16/I1",
+                            "top/net16",
+                            "top/src16_reg/Q",
+                            "top/net16",
+                            "candidate_1",
+                            "ff",
+                            "semantic"
+                        );
+                        SandboxAffectedBranchSeed missingSeed = SandboxAffectedBranchSeed.of(
+                            SandboxAffectedBranchKind.FF_BOUNDARY_INPUT_TO_CLONE,
+                            "boundary",
+                            "top/boundary/O",
+                            "top/clone/D",
+                            "top/boundary_net",
+                            "candidate_1",
+                            "ff",
+                            "semantic"
+                        );
+                        SandboxAffectedBranchSeed repairSeed = SandboxAffectedBranchSeed.of(
+                            SandboxAffectedBranchKind.REPAIR_SCOPE_BRANCH,
+                            "repair",
+                            "top/src6_reg/Q",
+                            "top/sink6/I1",
+                            "top/net6",
+                            "candidate_1",
+                            "ff",
+                            "repair_audit"
+                        );
+                        SandboxAffectedPathResolver.Result result = SandboxAffectedPathResolver.resolve(
+                            List.of(bit16, bit6),
+                            List.of(movedSeed, missingSeed, repairSeed),
+                            6
+                        );
+                        check(result.probes().size() <= 6, "resolved probes must respect budget");
+                        check(!result.fullPaths().isEmpty(), "resolver should emit full critical paths");
+                        boolean resolvedMovedSeed = false;
+                        boolean resolvedRepairSeed = false;
+                        for (SandboxResolvedPathProbe probe : result.probes()) {
+                            if (probe.kind() == SandboxAffectedBranchKind.FF_CLONE_Q_MOVED_SINK) {
+                                resolvedMovedSeed = true;
+                                check(probe.path().pathIndex() == 0, "moved seed should resolve to bit16 full path");
+                            }
+                            if (probe.kind() == SandboxAffectedBranchKind.REPAIR_SCOPE_BRANCH) {
+                                resolvedRepairSeed = true;
+                                check(probe.path().pathIndex() == 1, "repair seed should resolve to bit6 full path");
+                            }
+                        }
+                        check(resolvedMovedSeed, "moved-sink seed should resolve through no-op counterpart");
+                        check(resolvedRepairSeed, "repair-scope branch should resolve by exact branch");
+                        SandboxProbeCoverageSummary coverage = result.coverageSummary();
+                        Map<String, Object> coverageMap = coverage.toMap();
+                        Map<String, Object> byKind = (Map<String, Object>) coverageMap.get("probe_coverage_by_kind");
+                        Map<String, Object> movedCoverage =
+                            (Map<String, Object>) byKind.get("ff_clone_q_moved_sink");
+                        check(Integer.valueOf(1).equals(movedCoverage.get("resolved_full_path")), "moved seed coverage should resolve");
+                        Map<String, Object> missingCoverage =
+                            (Map<String, Object>) byKind.get("ff_boundary_input_to_clone");
+                        check(Integer.valueOf(1).equals(missingCoverage.get("unresolved")), "missing seed should be unresolved");
+                        List<Map<String, Object>> unresolved =
+                            (List<Map<String, Object>>) coverageMap.get("unresolved_seed_samples");
+                        check(!unresolved.isEmpty(), "unresolved seed should be sampled");
+                        Map<String, Object> caps = (Map<String, Object>) coverageMap.get("derived_caps");
+                        check(Integer.valueOf(6).equals(caps.get("probe_budget")), "budget should be logged");
+                    }
+                }
+                """
+            ),
+            encoding="utf-8",
+        )
+        subprocess.run(
+            [
+                javac,
+                "-d",
+                str(classes),
+                str(context_root / "WorkerCriticalPathSegment.java"),
+                str(context_root / "WorkerCriticalPath.java"),
+                str(sandbox_root / "SandboxAffectedBranchKind.java"),
+                str(sandbox_root / "SandboxAffectedBranchSeed.java"),
+                str(sandbox_root / "SandboxResolvedPathProbe.java"),
+                str(sandbox_root / "SandboxProbeCoverageSummary.java"),
+                str(sandbox_root / "SandboxAffectedPathResolver.java"),
+                str(harness),
+            ],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        subprocess.run(
+            [java, "-cp", str(classes), "SandboxAffectedPathResolverHarness"],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        resolver_source = (sandbox_root / "SandboxAffectedPathResolver.java").read_text(
+            encoding="utf-8"
+        )
+        self.assertNotIn("getMaxDelay", resolver_source)
+        self.assertNotIn("getMaxPath", resolver_source)
+
     def test_sandbox_repair_scope_audit_compares_only_scoped_nets(self) -> None:
         javac = shutil.which("javac")
         java = shutil.which("java")
@@ -876,6 +1072,7 @@ class ClusteredReplicationPlanningTests(unittest.TestCase):
         self.assertFalse(small.clustered_sandbox_enabled)
         self.assertEqual(small.clustered_sandbox_worker_count, 1)
         self.assertEqual(small.clustered_sandbox_global_candidate_cap, 5)
+        self.assertEqual(small.clustered_sandbox_probe_budget, 512)
         self.assertEqual(small.clustered_sandbox_close_relief_ratio, 0.90)
         self.assertEqual(small.clustered_sandbox_safer_destination_relief_ratio, 0.75)
         self.assertEqual(small.lut_min_moved_sink_fraction, 0.05)
@@ -918,6 +1115,8 @@ class ClusteredReplicationPlanningTests(unittest.TestCase):
         self.assertLessEqual(small.max_sink_groups, medium.max_sink_groups)
         self.assertEqual(small.clustered_sandbox_global_candidate_cap, 5)
         self.assertEqual(medium.clustered_sandbox_global_candidate_cap, 5)
+        self.assertEqual(small.clustered_sandbox_probe_budget, 512)
+        self.assertEqual(medium.clustered_sandbox_probe_budget, 512)
 
     def test_param_normalization_clamps_profile_hard_caps(self) -> None:
         params = {
@@ -935,6 +1134,7 @@ class ClusteredReplicationPlanningTests(unittest.TestCase):
             "timeout_sec": 999,
             "clustered_sandbox_worker_count": 999,
             "clustered_sandbox_global_candidate_cap": 999,
+            "clustered_sandbox_probe_budget": 999,
         }
 
         small = normalize_clustered_replication_params(
@@ -951,16 +1151,22 @@ class ClusteredReplicationPlanningTests(unittest.TestCase):
         self.assertEqual(small.timeout_sec, 240)
         self.assertEqual(small.clustered_sandbox_worker_count, 8)
         self.assertEqual(small.clustered_sandbox_global_candidate_cap, 5)
+        self.assertEqual(small.clustered_sandbox_probe_budget, 512)
         self.assertEqual(medium.max_replicas, 32)
         self.assertEqual(medium.max_sink_groups, 33)
         self.assertEqual(medium.timeout_sec, 420)
         self.assertEqual(medium.clustered_sandbox_worker_count, 8)
         self.assertEqual(medium.clustered_sandbox_global_candidate_cap, 5)
+        self.assertEqual(medium.clustered_sandbox_probe_budget, 512)
         self.assertIn("max_replicas_capped", small.cap_reason_tags())
         self.assertIn("timeout_sec_capped", medium.cap_reason_tags())
         self.assertIn("clustered_sandbox_worker_count_capped", small.cap_reason_tags())
         self.assertIn(
             "clustered_sandbox_global_candidate_cap_capped",
+            small.cap_reason_tags(),
+        )
+        self.assertIn(
+            "clustered_sandbox_probe_budget_capped",
             small.cap_reason_tags(),
         )
 
@@ -2035,6 +2241,7 @@ def _base_params() -> dict:
         "clustered_sandbox_enabled": False,
         "clustered_sandbox_worker_count": 1,
         "clustered_sandbox_global_candidate_cap": 5,
+        "clustered_sandbox_probe_budget": 512,
         "clustered_sandbox_close_relief_ratio": 0.90,
         "clustered_sandbox_safer_destination_relief_ratio": 0.75,
         "lut_min_moved_sink_fraction": 0.05,

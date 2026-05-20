@@ -102,6 +102,7 @@ CLUSTERED_SANDBOX_WORKER_COUNT_CAPPED = "clustered_sandbox_worker_count_capped"
 CLUSTERED_SANDBOX_GLOBAL_CANDIDATE_CAP_CAPPED = (
     "clustered_sandbox_global_candidate_cap_capped"
 )
+CLUSTERED_SANDBOX_PROBE_BUDGET_CAPPED = "clustered_sandbox_probe_budget_capped"
 
 
 @dataclass(frozen=True)
@@ -119,6 +120,7 @@ class ClusteredReplicationHardCaps:
     timeout_sec: int
     clustered_sandbox_worker_count: int
     clustered_sandbox_global_candidate_cap: int
+    clustered_sandbox_probe_budget: int
 
 
 # Presets are the policy surface. These code constants are hard safety caps for
@@ -139,6 +141,7 @@ P6_REPLICATION_HARD_CAPS_BY_ACTION = {
         timeout_sec=240,
         clustered_sandbox_worker_count=8,
         clustered_sandbox_global_candidate_cap=5,
+        clustered_sandbox_probe_budget=512,
     ),
     REPLICATE_CLUSTERED_MEDIUM: ClusteredReplicationHardCaps(
         max_candidate_objects=48,
@@ -154,6 +157,7 @@ P6_REPLICATION_HARD_CAPS_BY_ACTION = {
         timeout_sec=420,
         clustered_sandbox_worker_count=8,
         clustered_sandbox_global_candidate_cap=5,
+        clustered_sandbox_probe_budget=512,
     ),
 }
 
@@ -171,6 +175,7 @@ _CAP_FIELDS = (
     "timeout_sec",
     "clustered_sandbox_worker_count",
     "clustered_sandbox_global_candidate_cap",
+    "clustered_sandbox_probe_budget",
 )
 _CAP_REASON_BY_FIELD = {
     "max_candidate_objects": MAX_CANDIDATE_OBJECTS_CAPPED,
@@ -188,6 +193,7 @@ _CAP_REASON_BY_FIELD = {
     "clustered_sandbox_global_candidate_cap": (
         CLUSTERED_SANDBOX_GLOBAL_CANDIDATE_CAP_CAPPED
     ),
+    "clustered_sandbox_probe_budget": CLUSTERED_SANDBOX_PROBE_BUDGET_CAPPED,
 }
 
 _TIMING_ESTIMATE_FIELDS = (
@@ -201,6 +207,7 @@ _CLUSTERED_SANDBOX_FIELDS = (
     "clustered_sandbox_enabled",
     "clustered_sandbox_worker_count",
     "clustered_sandbox_global_candidate_cap",
+    "clustered_sandbox_probe_budget",
     "clustered_sandbox_close_relief_ratio",
     "clustered_sandbox_safer_destination_relief_ratio",
 )
@@ -252,6 +259,7 @@ class ClusteredReplicationNormalizedParams:
     clustered_sandbox_enabled: bool
     clustered_sandbox_worker_count: int
     clustered_sandbox_global_candidate_cap: int
+    clustered_sandbox_probe_budget: int
     clustered_sandbox_close_relief_ratio: float
     clustered_sandbox_safer_destination_relief_ratio: float
     lut_min_moved_sink_fraction: float
@@ -324,6 +332,7 @@ class ClusteredReplicationNormalizedParams:
             "clustered_sandbox_global_candidate_cap": (
                 self.clustered_sandbox_global_candidate_cap
             ),
+            "clustered_sandbox_probe_budget": self.clustered_sandbox_probe_budget,
             "clustered_sandbox_close_relief_ratio": (
                 self.clustered_sandbox_close_relief_ratio
             ),

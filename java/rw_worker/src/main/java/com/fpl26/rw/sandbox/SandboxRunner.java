@@ -268,14 +268,16 @@ public final class SandboxRunner {
                 request.originalDcp(),
                 job.plan(),
                 job.candidateOrder(),
-                job.comparisonGroupId()
+                job.comparisonGroupId(),
+                request.probeBudget()
             );
         }
         return worker.runEdit(
             request.originalDcp(),
             job.plan(),
             job.candidateOrder(),
-            job.comparisonGroupId()
+            job.comparisonGroupId(),
+            request.probeBudget()
         );
     }
 

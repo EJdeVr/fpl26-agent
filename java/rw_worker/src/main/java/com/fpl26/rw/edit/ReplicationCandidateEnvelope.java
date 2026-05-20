@@ -649,7 +649,8 @@ public final class ReplicationCandidateEnvelope {
                 context.originalDcp(),
                 editPlans,
                 context.workerCount(),
-                context.timingContext()
+                context.timingContext(),
+                context.probeBudget()
             )
         );
         if (SandboxResult.STATUS_INCONCLUSIVE.equals(result.status())) {
@@ -1462,6 +1463,13 @@ public final class ReplicationCandidateEnvelope {
             tacticScoreComponents.getOrDefault("clustered_sandbox_global_candidate_cap", 11)
         );
         evidence.put(
+            "clustered_sandbox_probe_budget",
+            tacticScoreComponents.getOrDefault(
+                "clustered_sandbox_probe_budget",
+                com.fpl26.rw.sandbox.SandboxAffectedPathResolver.DEFAULT_PROBE_BUDGET
+            )
+        );
+        evidence.put(
             "clustered_sandbox_close_relief_ratio",
             tacticScoreComponents.getOrDefault("clustered_sandbox_close_relief_ratio", 0.90)
         );
@@ -1613,24 +1621,50 @@ public final class ReplicationCandidateEnvelope {
         private final boolean enabled;
         private final Path originalDcp;
         private final int workerCount;
+        private final int probeBudget;
         private final WorkerTimingContext timingContext;
 
         private SandboxSelectionContext(
             boolean enabled,
             Path originalDcp,
             int workerCount,
+            int probeBudget,
             WorkerTimingContext timingContext
         ) {
             this.enabled = enabled;
             this.originalDcp = originalDcp;
             this.workerCount = Math.max(1, workerCount);
+            this.probeBudget = probeBudget <= 0
+                ? com.fpl26.rw.sandbox.SandboxAffectedPathResolver.DEFAULT_PROBE_BUDGET
+                : probeBudget;
             this.timingContext = timingContext == null
                 ? WorkerTimingContext.empty()
                 : timingContext;
         }
 
         public static SandboxSelectionContext disabled() {
-            return new SandboxSelectionContext(false, null, 1, WorkerTimingContext.empty());
+            return new SandboxSelectionContext(
+                false,
+                null,
+                1,
+                com.fpl26.rw.sandbox.SandboxAffectedPathResolver.DEFAULT_PROBE_BUDGET,
+                WorkerTimingContext.empty()
+            );
+        }
+
+        public static SandboxSelectionContext enabled(
+            Path originalDcp,
+            int workerCount,
+            WorkerTimingContext timingContext,
+            int probeBudget
+        ) {
+            return new SandboxSelectionContext(
+                true,
+                originalDcp,
+                workerCount,
+                probeBudget,
+                timingContext
+            );
         }
 
         public static SandboxSelectionContext enabled(
@@ -1638,11 +1672,11 @@ public final class ReplicationCandidateEnvelope {
             int workerCount,
             WorkerTimingContext timingContext
         ) {
-            return new SandboxSelectionContext(
-                true,
+            return enabled(
                 originalDcp,
                 workerCount,
-                timingContext
+                timingContext,
+                com.fpl26.rw.sandbox.SandboxAffectedPathResolver.DEFAULT_PROBE_BUDGET
             );
         }
 
@@ -1656,6 +1690,10 @@ public final class ReplicationCandidateEnvelope {
 
         public int workerCount() {
             return workerCount;
+        }
+
+        public int probeBudget() {
+            return probeBudget;
         }
 
         public boolean hasUsableTimingContext() {

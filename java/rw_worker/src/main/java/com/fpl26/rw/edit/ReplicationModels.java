@@ -180,6 +180,7 @@ public final class ReplicationModels {
         public final boolean clusteredSandboxEnabled;
         public final int clusteredSandboxWorkerCount;
         public final int clusteredSandboxGlobalCandidateCap;
+        public final int clusteredSandboxProbeBudget;
         public final double clusteredSandboxCloseReliefRatio;
         public final double clusteredSandboxSaferDestinationReliefRatio;
         public final double lutMinMovedSinkFraction;
@@ -226,6 +227,7 @@ public final class ReplicationModels {
             boolean clusteredSandboxEnabled,
             int clusteredSandboxWorkerCount,
             int clusteredSandboxGlobalCandidateCap,
+            int clusteredSandboxProbeBudget,
             double clusteredSandboxCloseReliefRatio,
             double clusteredSandboxSaferDestinationReliefRatio,
             double lutMinMovedSinkFraction,
@@ -271,6 +273,7 @@ public final class ReplicationModels {
             this.clusteredSandboxEnabled = clusteredSandboxEnabled;
             this.clusteredSandboxWorkerCount = clusteredSandboxWorkerCount;
             this.clusteredSandboxGlobalCandidateCap = clusteredSandboxGlobalCandidateCap;
+            this.clusteredSandboxProbeBudget = clusteredSandboxProbeBudget;
             this.clusteredSandboxCloseReliefRatio = clusteredSandboxCloseReliefRatio;
             this.clusteredSandboxSaferDestinationReliefRatio =
                 clusteredSandboxSaferDestinationReliefRatio;
@@ -326,6 +329,7 @@ public final class ReplicationModels {
                 JsonSupport.requiredBooleanField(json, "clustered_sandbox_enabled"),
                 JsonSupport.requiredIntField(json, "clustered_sandbox_worker_count"),
                 JsonSupport.requiredIntField(json, "clustered_sandbox_global_candidate_cap"),
+                JsonSupport.requiredIntField(json, "clustered_sandbox_probe_budget"),
                 JsonSupport.requiredDoubleField(json, "clustered_sandbox_close_relief_ratio"),
                 JsonSupport.requiredDoubleField(
                     json,
@@ -408,6 +412,7 @@ public final class ReplicationModels {
                 "clustered_sandbox_global_candidate_cap",
                 clusteredSandboxGlobalCandidateCap
             );
+            values.put("clustered_sandbox_probe_budget", clusteredSandboxProbeBudget);
             values.put(
                 "clustered_sandbox_close_relief_ratio",
                 clusteredSandboxCloseReliefRatio

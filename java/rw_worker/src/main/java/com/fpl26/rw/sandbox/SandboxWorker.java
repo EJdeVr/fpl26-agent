@@ -19,12 +19,29 @@ public final class SandboxWorker {
         int candidateOrder,
         String comparisonGroupId
     ) {
+        return measureOriginal(
+            originalDcp,
+            noopPlan,
+            candidateOrder,
+            comparisonGroupId,
+            SandboxAffectedPathResolver.DEFAULT_PROBE_BUDGET
+        );
+    }
+
+    public SandboxMeasurement measureOriginal(
+        Path originalDcp,
+        SandboxEditPlan noopPlan,
+        int candidateOrder,
+        String comparisonGroupId,
+        int probeBudget
+    ) {
         return measure(
             originalDcp,
             noopPlan == null ? SandboxEditPlan.noop("original_noop") : noopPlan,
             true,
             candidateOrder,
-            comparisonGroupId
+            comparisonGroupId,
+            probeBudget
         );
     }
 
@@ -43,12 +60,29 @@ public final class SandboxWorker {
         int candidateOrder,
         String comparisonGroupId
     ) {
+        return runEdit(
+            originalDcp,
+            plan,
+            candidateOrder,
+            comparisonGroupId,
+            SandboxAffectedPathResolver.DEFAULT_PROBE_BUDGET
+        );
+    }
+
+    public SandboxMeasurement runEdit(
+        Path originalDcp,
+        SandboxEditPlan plan,
+        int candidateOrder,
+        String comparisonGroupId,
+        int probeBudget
+    ) {
         return measure(
             originalDcp,
             plan,
             false,
             candidateOrder,
-            comparisonGroupId
+            comparisonGroupId,
+            probeBudget
         );
     }
 
@@ -57,7 +91,8 @@ public final class SandboxWorker {
         SandboxEditPlan plan,
         boolean originalNoop,
         int candidateOrder,
-        String comparisonGroupId
+        String comparisonGroupId,
+        int probeBudget
     ) {
         String candidateId = plan == null || plan.candidateId().isEmpty()
             ? "unnamed_sandbox_candidate"
@@ -87,7 +122,8 @@ public final class SandboxWorker {
             SandboxTimingMeasurement.TimingSnapshot timing =
                 SandboxTimingMeasurement.measure(
                     sandboxDesign,
-                    timingPlan
+                    timingPlan,
+                    probeBudget
                 );
             String exceptionClass = timing.exceptionClass();
             String exceptionMessage = timing.exceptionMessage();
@@ -147,7 +183,11 @@ public final class SandboxWorker {
                 ),
                 exceptionClass,
                 exceptionMessage,
-                routeRepairEvidenceWithAudit(routeRepair.routeRepairEvidence(), repairScopeAudit)
+                routeRepairEvidenceWithAudit(
+                    routeRepair.routeRepairEvidence(),
+                    repairScopeAudit,
+                    timing.probeCoverageSummary()
+                )
             );
         } catch (RuntimeException exc) {
             long endedAtEpochMs = System.currentTimeMillis();
@@ -222,13 +262,18 @@ public final class SandboxWorker {
 
     private static Map<String, Object> routeRepairEvidenceWithAudit(
         Map<String, Object> routeRepairEvidence,
-        SandboxRepairScopeAudit audit
+        SandboxRepairScopeAudit audit,
+        Map<String, Object> probeCoverageSummary
     ) {
         Map<String, Object> values = new LinkedHashMap<>();
         if (routeRepairEvidence != null) {
             values.putAll(routeRepairEvidence);
         }
         values.put("repair_scope_audit", audit == null ? SandboxRepairScopeAudit.notRun().toMap() : audit.toMap());
+        values.put(
+            "probe_coverage_summary",
+            probeCoverageSummary == null ? SandboxProbeCoverageSummary.empty().toMap() : probeCoverageSummary
+        );
         return values;
     }
 
