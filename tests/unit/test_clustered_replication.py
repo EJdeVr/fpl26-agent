@@ -917,6 +917,217 @@ class ClusteredReplicationPlanningTests(unittest.TestCase):
             text=True,
         )
 
+    def test_sandbox_probe_resolver_maps_canonical_probes_without_scoring(self) -> None:
+        javac = shutil.which("javac")
+        java = shutil.which("java")
+        if javac is None or java is None:
+            self.skipTest("javac/java not available")
+        try:
+            rapidwright_jar = discover_rapidwright_jar()
+        except Exception as exc:  # pragma: no cover - machine local dependency
+            self.skipTest(f"RapidWright jar unavailable: {exc}")
+        classes = self.root / "sandbox_probe_resolver_classes"
+        classes.mkdir(parents=True)
+        harness = self.root / "SandboxProbeResolverHarness.java"
+        harness.write_text(
+            textwrap.dedent(
+                """
+                package com.fpl26.rw.sandbox;
+
+                import java.util.List;
+                import java.util.Map;
+
+                public final class SandboxProbeResolverHarness {
+                    private static SandboxPhysicalSnapshot.CellFingerprint cell(String name) {
+                        return new SandboxPhysicalSnapshot.CellFingerprint(
+                            name,
+                            name.contains("sink") ? "FDRE" : "LUT6",
+                            "SLICE_X0Y0",
+                            name.contains("sink") ? "AFF" : "A6LUT",
+                            Map.of("Q", List.of("O"), "D", List.of("A1")),
+                            Map.of("O", "Q", "A1", "D"),
+                            Map.of("Q", "O", "D", "A1")
+                        );
+                    }
+
+                    private static SandboxPhysicalSnapshot.NetFingerprint net(
+                        String name,
+                        String source,
+                        List<String> sinks
+                    ) {
+                        return new SandboxPhysicalSnapshot.NetFingerprint(
+                            name,
+                            source,
+                            sinks,
+                            List.of("PIP_" + name),
+                            sinks
+                        );
+                    }
+
+                    private static SandboxPhysicalSnapshot snapshot(
+                        Map<String, SandboxPhysicalSnapshot.CellFingerprint> cells,
+                        Map<String, SandboxPhysicalSnapshot.NetFingerprint> nets,
+                        Map<String, String> pinToNet
+                    ) {
+                        return new SandboxPhysicalSnapshot(cells, nets, pinToNet);
+                    }
+
+                    private static void check(boolean condition, String message) {
+                        if (!condition) {
+                            throw new AssertionError(message);
+                        }
+                    }
+
+                    public static void main(String[] args) {
+                        SandboxPhysicalSnapshot noop = snapshot(
+                            Map.of("src", cell("src"), "sink", cell("sink")),
+                            Map.of("source_net", net("source_net", "src/Q", List.of("sink/D"))),
+                            Map.of("sink/D", "source_net")
+                        );
+                        SandboxPhysicalSnapshot edit = snapshot(
+                            Map.of("src", cell("src"), "src_clone", cell("src_clone"), "sink", cell("sink")),
+                            Map.of(
+                                "source_net", net("source_net", "src/Q", List.of()),
+                                "clone_net", net("clone_net", "src_clone/Q", List.of("sink/D")),
+                                "created_net", net("created_net", "src_clone/Q", List.of())
+                            ),
+                            Map.of("sink/D", "clone_net")
+                        );
+                        SandboxEditIdentityMap identities = new SandboxEditIdentityMap(
+                            Map.of("src", "src_clone"),
+                            Map.of("source_net", "clone_net"),
+                            Map.of("sink/D", "source_net"),
+                            Map.of("sink/D", "clone_net"),
+                            Map.of()
+                        );
+                        SandboxProbeSpec movedSinkProbe = new SandboxProbeSpec(
+                            SandboxProbeSpec.MOVED_SINK_DOWNSTREAM,
+                            "",
+                            "src/Q",
+                            "sink/D",
+                            "sink/D",
+                            "",
+                            "source_net",
+                            "",
+                            List.of("src/Q", "sink/D"),
+                            false,
+                            List.of("candidate_a")
+                        );
+
+                        SandboxProbeResolver.Resolution noopResolution =
+                            SandboxProbeResolver.resolve(noop, movedSinkProbe, identities, true);
+                        check(noopResolution.resolved(), "moved-sink probe should resolve in no-op");
+                        check(
+                            noopResolution.resolvedSourcePin().equals("src/Q"),
+                            "no-op should keep original source driver"
+                        );
+                        check(
+                            noopResolution.resolvedNetName().equals("source_net"),
+                            "no-op should use moved sink original net"
+                        );
+                        check(
+                            noopResolution.resolvedPathPins().equals(List.of("src/Q", "sink/D")),
+                            "no-op exact path pins should stay original"
+                        );
+
+                        SandboxProbeResolver.Resolution editResolution =
+                            SandboxProbeResolver.resolve(edit, movedSinkProbe, identities, false);
+                        check(editResolution.resolved(), "moved-sink probe should resolve in edit");
+                        check(
+                            editResolution.resolvedSourcePin().equals("src_clone/Q"),
+                            "edit should map original source to clone source"
+                        );
+                        check(
+                            editResolution.resolvedNetName().equals("clone_net"),
+                            "edit should use moved sink edited net"
+                        );
+                        check(
+                            editResolution.resolvedPathPins().equals(List.of("src_clone/Q", "sink/D")),
+                            "edit exact path pins should map through identity"
+                        );
+
+                        SandboxProbeSpec editOnly = SandboxProbeSpec.createdDriverPath(
+                            "created_net",
+                            "candidate_a"
+                        );
+                        SandboxProbeResolver.Resolution editOnlyNoop =
+                            SandboxProbeResolver.resolve(noop, editOnly, identities, true);
+                        check(
+                            editOnlyNoop.status().equals(SandboxProbeResolver.STATUS_ABSENT_IN_NOOP_EDIT_ONLY),
+                            "edit-only load probe should be absent in no-op, not unresolved"
+                        );
+                        SandboxProbeResolver.Resolution editOnlyEdit =
+                            SandboxProbeResolver.resolve(edit, editOnly, identities, false);
+                        check(editOnlyEdit.resolved(), "edit-only load probe should resolve in edited design");
+                        check(
+                            editOnlyEdit.resolvedNetName().equals("created_net"),
+                            "edit-only load should keep created net in edit"
+                        );
+
+                        SandboxProbeSpec missing = SandboxProbeSpec.changedNetBranch(
+                            "missing_net",
+                            "candidate_a"
+                        );
+                        SandboxProbeResolver.Resolution missingNoop =
+                            SandboxProbeResolver.resolve(noop, missing, identities, true);
+                        check(
+                            missingNoop.status().equals(SandboxProbeResolver.STATUS_UNRESOLVED),
+                            "missing no-op probe should be unresolved with evidence"
+                        );
+                        check(
+                            missingNoop.reason().contains("missing_net"),
+                            "unresolved probe should preserve missing object reason"
+                        );
+                        SandboxProbeResolver.Resolution missingEdit =
+                            SandboxProbeResolver.resolve(edit, missing, identities, false);
+                        check(
+                            missingEdit.status().equals(SandboxProbeResolver.STATUS_ABSENT_IN_EDIT_DELETED),
+                            "missing edit probe should be marked absent/deleted in edit"
+                        );
+                        check(
+                            missingEdit.toMap().get("reason").toString().contains("missing_net"),
+                            "resolution map should expose unresolved reason"
+                        );
+                    }
+                }
+                """
+            ),
+            encoding="utf-8",
+        )
+        sandbox_root = Path("java/rw_worker/src/main/java/com/fpl26/rw/sandbox")
+        context_root = Path("java/rw_worker/src/main/java/com/fpl26/rw/context")
+        subprocess.run(
+            [
+                javac,
+                "-cp",
+                str(rapidwright_jar),
+                "-d",
+                str(classes),
+                str(context_root / "WorkerCriticalPath.java"),
+                str(context_root / "WorkerCriticalPathSegment.java"),
+                str(sandbox_root / "SandboxPhysicalSnapshot.java"),
+                str(sandbox_root / "SandboxPhysicalDiff.java"),
+                str(sandbox_root / "SandboxProbeSpec.java"),
+                str(sandbox_root / "SandboxEditIdentityMap.java"),
+                str(sandbox_root / "SandboxProbeResolver.java"),
+                str(harness),
+            ],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        subprocess.run(
+            [
+                java,
+                "-cp",
+                os.pathsep.join([str(classes), str(rapidwright_jar)]),
+                "com.fpl26.rw.sandbox.SandboxProbeResolverHarness",
+            ],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+
     def test_normalized_params_are_deterministic_explicit_cap_profiles(self) -> None:
         small = normalize_clustered_replication_params(
             action_id=ActionId.REPLICATE_CLUSTERED_SMALL.value,
