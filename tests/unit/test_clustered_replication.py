@@ -4,9 +4,11 @@ import shutil
 import subprocess
 import textwrap
 import unittest
+import os
 from pathlib import Path
 
 from fpl26_agent.metrics.contest_clock import ContestCriticalPath
+from fpl26_agent.config import discover_rapidwright_jar
 from fpl26_agent.history.candidate_store import CandidateStore
 from fpl26_agent.policy.action_catalog import ActionCatalogEntry, ImplementationStatus
 from fpl26_agent.recipes.base import RecipeExecutionRequest
@@ -532,6 +534,170 @@ class ClusteredReplicationPlanningTests(unittest.TestCase):
         subprocess.run(compile_command, check=True, capture_output=True, text=True)
         subprocess.run(
             [java, "-cp", str(classes), "com.fpl26.rw.edit.SandboxPoolHarness"],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+
+    def test_sandbox_physical_snapshot_diff_fabricated_changes(self) -> None:
+        javac = shutil.which("javac")
+        java = shutil.which("java")
+        if javac is None or java is None:
+            self.skipTest("javac/java not available")
+        try:
+            rapidwright_jar = discover_rapidwright_jar()
+        except Exception as exc:  # pragma: no cover - machine local dependency
+            self.skipTest(f"RapidWright jar unavailable: {exc}")
+        classes = self.root / "sandbox_physical_diff_classes"
+        classes.mkdir(parents=True)
+        harness = self.root / "SandboxPhysicalDiffHarness.java"
+        harness.write_text(
+            textwrap.dedent(
+                """
+                package com.fpl26.rw.sandbox;
+
+                import java.util.List;
+                import java.util.Map;
+
+                public final class SandboxPhysicalDiffHarness {
+                    private static SandboxPhysicalSnapshot.CellFingerprint cell(
+                        String name,
+                        String type,
+                        String site,
+                        String bel
+                    ) {
+                        return new SandboxPhysicalSnapshot.CellFingerprint(
+                            name,
+                            type,
+                            site,
+                            bel,
+                            Map.of("I", List.of("A1"), "O", List.of("O")),
+                            Map.of("A1", "I", "O", "O"),
+                            Map.of("I", "A1", "O", "O")
+                        );
+                    }
+
+                    private static SandboxPhysicalSnapshot.NetFingerprint net(
+                        String name,
+                        String source,
+                        List<String> sinks,
+                        List<String> pips
+                    ) {
+                        return new SandboxPhysicalSnapshot.NetFingerprint(
+                            name,
+                            source,
+                            sinks,
+                            pips,
+                            sinks
+                        );
+                    }
+
+                    private static SandboxPhysicalSnapshot snapshot(
+                        Map<String, SandboxPhysicalSnapshot.CellFingerprint> cells,
+                        Map<String, SandboxPhysicalSnapshot.NetFingerprint> nets,
+                        Map<String, String> pinToNet
+                    ) {
+                        return new SandboxPhysicalSnapshot(cells, nets, pinToNet);
+                    }
+
+                    private static void check(boolean condition, String message) {
+                        if (!condition) {
+                            throw new AssertionError(message);
+                        }
+                    }
+
+                    public static void main(String[] args) {
+                        SandboxPhysicalSnapshot before = snapshot(
+                            Map.of(
+                                "src", cell("src", "LUT6", "SLICE_X0Y0", "A6LUT"),
+                                "sink", cell("sink", "FDRE", "SLICE_X1Y0", "AFF")
+                            ),
+                            Map.of(
+                                "net_a", net("net_a", "src/O", List.of("sink/D"), List.of("PIP_A")),
+                                "net_b", net("net_b", "src/O", List.of("other/D"), List.of("PIP_B")),
+                                "clk", net("clk", "BUFG/O", List.of("sink/C"), List.of("PIP_CLK_0"))
+                            ),
+                            Map.of(
+                                "sink/D", "net_a",
+                                "other/D", "net_b",
+                                "sink/C", "clk"
+                            )
+                        );
+
+                        SandboxPhysicalSnapshot after = snapshot(
+                            Map.of(
+                                "src", cell("src", "LUT6", "SLICE_X0Y0", "A6LUT"),
+                                "sink", cell("sink", "FDRE", "SLICE_X2Y0", "BFF"),
+                                "clone", cell("clone", "LUT6", "SLICE_X3Y0", "C6LUT")
+                            ),
+                            Map.of(
+                                "net_a", net("net_a", "src/O", List.of(), List.of("PIP_A")),
+                                "net_b", net("net_b", "src/O", List.of("other/D", "sink/D"), List.of("PIP_B")),
+                                "net_c", net("net_c", "clone/O", List.of("new_sink/D"), List.of("PIP_C")),
+                                "clk", net("clk", "BUFG/O", List.of("sink/C"), List.of("PIP_CLK_1"))
+                            ),
+                            Map.of(
+                                "sink/D", "net_b",
+                                "other/D", "net_b",
+                                "new_sink/D", "net_c",
+                                "sink/C", "clk"
+                            )
+                        );
+
+                        SandboxPhysicalDiff diff = SandboxPhysicalDiff.between(before, after);
+                        check(diff.createdCellNames().equals(List.of("clone")), "created cell should be detected");
+                        check(diff.movedCellNames().equals(List.of("sink")), "moved cell should be detected");
+                        check(diff.changedCellNames().contains("sink"), "changed cell should include moved cell");
+                        check(diff.createdNetNames().equals(List.of("net_c")), "created net should be detected");
+                        check(diff.changedNetSinkNames().contains("net_a"), "source net sink change should be detected");
+                        check(diff.changedNetSinkNames().contains("net_b"), "destination net sink change should be detected");
+                        check(diff.changedNetPipNames().contains("clk"), "PIP change should be detected");
+                        check(diff.routeOnlyNetNames().equals(List.of("clk")), "route-only net should be detected");
+                        check(diff.changedPinConnectivity().size() == 2, "pin connectivity changes should be detected");
+                        check(diff.movedSinkPins().size() == 1, "moved sink should require before and after nets");
+                        check(
+                            diff.movedSinkPins().get(0).pinName().equals("sink/D")
+                                && diff.movedSinkPins().get(0).beforeNetName().equals("net_a")
+                                && diff.movedSinkPins().get(0).afterNetName().equals("net_b"),
+                            "moved sink before/after nets should be preserved"
+                        );
+                        check(
+                            diff.changedBoundaryControlNetNames().contains("clk"),
+                            "changed clock/control route should be visible in control-net summary"
+                        );
+                        check(
+                            ((Integer) diff.toMap().get("moved_sink_pin_count")) == 1,
+                            "toMap should expose deterministic counts"
+                        );
+                    }
+                }
+                """
+            ),
+            encoding="utf-8",
+        )
+        sandbox_root = Path("java/rw_worker/src/main/java/com/fpl26/rw/sandbox")
+        subprocess.run(
+            [
+                javac,
+                "-cp",
+                str(rapidwright_jar),
+                "-d",
+                str(classes),
+                str(sandbox_root / "SandboxPhysicalSnapshot.java"),
+                str(sandbox_root / "SandboxPhysicalDiff.java"),
+                str(harness),
+            ],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        subprocess.run(
+            [
+                java,
+                "-cp",
+                os.pathsep.join([str(classes), str(rapidwright_jar)]),
+                "com.fpl26.rw.sandbox.SandboxPhysicalDiffHarness",
+            ],
             check=True,
             capture_output=True,
             text=True,
