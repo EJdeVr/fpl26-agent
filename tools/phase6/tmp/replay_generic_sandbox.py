@@ -948,7 +948,25 @@ public final class SandboxReplayMain {
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--dcp", required=True, type=Path, help="Original/input DCP to load in the sandbox")
+    parser.add_argument(
+        "--artifact-dir",
+        type=Path,
+        default=None,
+        help=(
+            "Benchmark artifact directory, either the scenario directory or its logs/ child. "
+            "When provided, the latest rw_clustered_replication_plan_*.json, "
+            "critical_paths_0001.json, and official_output.dcp are inferred when omitted."
+        ),
+    )
+    parser.add_argument(
+        "--summary-only",
+        action="store_true",
+        help=(
+            "Only parse current sandbox artifacts and path-coverage evidence. "
+            "This does not compile or run the Java replay helper."
+        ),
+    )
+    parser.add_argument("--dcp", type=Path, default=None, help="Original/input DCP to load in the sandbox")
     parser.add_argument(
         "--plan-json",
         action="append",
@@ -1030,6 +1048,36 @@ def parse_args() -> argparse.Namespace:
         "--inspect-nets-only",
         action="store_true",
         help="Load the DCP and report top fanout nets without applying edits or timing.",
+    )
+    parser.add_argument(
+        "--post-reject-critical-paths",
+        type=Path,
+        default=None,
+        help="Vivado post-reject critical-path JSON used to check sandbox evidence coverage.",
+    )
+    parser.add_argument(
+        "--post-reject-path-index",
+        type=int,
+        default=1,
+        help="1-based path_index to inspect from --post-reject-critical-paths. Defaults to 1.",
+    )
+    parser.add_argument(
+        "--check-seed-pin",
+        action="append",
+        default=[],
+        help="Pin that should be searched in sandbox evidence. May be repeated.",
+    )
+    parser.add_argument(
+        "--check-endpoint-pin",
+        action="append",
+        default=[],
+        help="Endpoint pin that should be searched in sandbox evidence. May be repeated.",
+    )
+    parser.add_argument(
+        "--check-path-pin",
+        action="append",
+        default=[],
+        help="Additional path pin to search in sandbox evidence. May be repeated.",
     )
     return parser.parse_args()
 
@@ -1153,10 +1201,368 @@ def parse_runner_stdout(stdout: str, stderr: str, returncode: int) -> dict[str, 
     }
 
 
+def infer_artifact_paths(args: argparse.Namespace) -> tuple[Path | None, list[Path], Path | None, Path | None]:
+    dcp = args.dcp.resolve() if args.dcp is not None else None
+    plan_jsons = [path.resolve() for path in (args.plan_json or [])]
+    timing_context = args.timing_context_json.resolve() if args.timing_context_json is not None else None
+    post_reject_paths = (
+        args.post_reject_critical_paths.resolve()
+        if args.post_reject_critical_paths is not None
+        else None
+    )
+    if args.artifact_dir is None:
+        return dcp, plan_jsons, timing_context, post_reject_paths
+
+    artifact = args.artifact_dir.resolve()
+    logs_dir = artifact if artifact.name == "logs" else artifact / "logs"
+    scenario_dir = artifact.parent if artifact.name == "logs" else artifact
+    if not logs_dir.exists():
+        raise FileNotFoundError(f"artifact logs directory not found: {logs_dir}")
+    if not plan_jsons:
+        plans = sorted(logs_dir.glob("rw_clustered_replication_plan_*.json"))
+        if not plans:
+            raise FileNotFoundError(f"no rw_clustered_replication_plan_*.json under {logs_dir}")
+        plan_jsons = [plans[-1].resolve()]
+    if dcp is None:
+        inferred_dcp = scenario_dir / "official_output.dcp"
+        if inferred_dcp.exists():
+            dcp = inferred_dcp.resolve()
+    if timing_context is None:
+        inferred_context = logs_dir / "critical_paths_0001.json"
+        if inferred_context.exists():
+            timing_context = inferred_context.resolve()
+    if post_reject_paths is None:
+        post_reject = sorted(logs_dir.glob("post_reject_critical_paths_*.json"))
+        if post_reject:
+            post_reject_paths = post_reject[0].resolve()
+    return dcp, plan_jsons, timing_context, post_reject_paths
+
+
+def load_json(path: Path) -> Any:
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def replication_plan_from_file(path: Path) -> dict[str, Any]:
+    raw = load_json(path)
+    plan = raw.get("replication_plan") if isinstance(raw, dict) else None
+    if plan is None:
+        plan = raw
+    if not isinstance(plan, dict):
+        raise ValueError(f"{path} does not contain a replication plan object")
+    return plan
+
+
+def short_value(value: Any, limit: int = 240) -> str:
+    text = str(value)
+    if len(text) <= limit:
+        return text
+    return text[: max(0, limit - 3)] + "..."
+
+
+def sandbox_measurement_summary(row: dict[str, Any]) -> dict[str, Any]:
+    fields = (
+        "candidate_id",
+        "candidate_order",
+        "original_noop",
+        "complete_and_routed",
+        "apply_succeeded",
+        "route_repair_succeeded",
+        "route_repair_status",
+        "unrouted_pin_count",
+        "sandbox_worst_rw_path_delay_ps",
+        "sandbox_worst_ensemble_delay_ps",
+        "sandbox_vivado_skeleton_worst_delay_ps",
+        "sandbox_relief_worst_delay_ps",
+        "sandbox_burden_worst_delay_ps",
+        "downstream_worst_delay_ps",
+        "worst_path_kind",
+        "worst_path_id",
+        "downstream_worst_path_id",
+        "selected_path_indices",
+        "relief_path_count",
+        "burden_probe_count",
+        "resolved_burden_probe_count",
+        "unresolved_burden_probe_count",
+        "downstream_probe_count",
+        "resolved_downstream_probe_count",
+        "unresolved_downstream_probe_count",
+        "resolved_path_count",
+        "unresolved_path_count",
+        "resolved_segment_count",
+        "unresolved_segment_count",
+        "exception_class",
+        "exception_message",
+    )
+    summary: dict[str, Any] = {}
+    for field in fields:
+        if field in row:
+            summary[field] = row[field]
+    if "candidate_id" in summary:
+        summary["candidate_id_short"] = short_value(summary["candidate_id"], 180)
+    return summary
+
+
+def sandbox_summary_from_plan(plan: dict[str, Any]) -> dict[str, Any]:
+    noop = plan.get("sandbox_original_noop_result")
+    results = plan.get("sandbox_results")
+    if not isinstance(noop, dict):
+        noop = {}
+    if not isinstance(results, list):
+        results = []
+    sandbox_fields = (
+        "sandbox_enabled",
+        "sandbox_executed",
+        "sandbox_status",
+        "sandbox_score_mode",
+        "sandbox_timing_mode",
+        "sandbox_execution_mode",
+        "sandbox_worker_count",
+        "sandbox_candidate_count",
+        "sandbox_parallel_candidate_count",
+        "sandbox_path_ensemble_size",
+        "sandbox_critical_path_count",
+        "noop_score_ps",
+        "best_edit_score_ps",
+        "sandbox_delta_ps",
+        "sandbox_noop_won",
+        "sandbox_decision_kind",
+        "sandbox_decision_message",
+        "sandbox_selected_candidate_id",
+        "sandbox_failure_kind",
+        "sandbox_failure_reason",
+        "final_consideration_candidate_count",
+        "candidate_object_pool_count",
+        "structural_ranked_candidate_count",
+    )
+    summary: dict[str, Any] = {field: plan.get(field) for field in sandbox_fields if field in plan}
+    if "sandbox_selected_candidate_id" in summary:
+        summary["sandbox_selected_candidate_id_short"] = short_value(
+            summary["sandbox_selected_candidate_id"],
+            220,
+        )
+    summary["sandbox_original_noop_result"] = sandbox_measurement_summary(noop)
+    summary["sandbox_results"] = [
+        sandbox_measurement_summary(row)
+        for row in results
+        if isinstance(row, dict)
+    ]
+    summary["sandbox_result_count"] = len(summary["sandbox_results"])
+    summary["sandbox_deduped_candidate_count"] = len(plan.get("sandbox_deduped_candidates") or [])
+    summary["sandbox_omitted_tactic_leader_count"] = len(
+        plan.get("sandbox_omitted_tactic_leaders") or []
+    )
+    return summary
+
+
+def sandbox_evidence_from_plan(plan: dict[str, Any]) -> dict[str, Any]:
+    evidence: dict[str, Any] = {}
+    for key, value in plan.items():
+        if key.startswith("sandbox_"):
+            evidence[key] = value
+    for key in (
+        "noop_score_ps",
+        "best_edit_score_ps",
+        "edit_worst_rw_delay_ps",
+        "noop_worst_rw_delay_ps",
+        "final_consideration_set",
+        "final_consideration_included",
+        "final_consideration_reasons",
+    ):
+        if key in plan:
+            evidence[key] = plan[key]
+    return evidence
+
+
+def find_term_paths(value: Any, term: str, limit: int = 20, path: str = "$") -> list[dict[str, Any]]:
+    if not term:
+        return []
+    matches: list[dict[str, Any]] = []
+    if isinstance(value, dict):
+        for key, child in value.items():
+            if len(matches) >= limit:
+                break
+            matches.extend(find_term_paths(child, term, limit - len(matches), f"{path}.{key}"))
+    elif isinstance(value, list):
+        for index, child in enumerate(value):
+            if len(matches) >= limit:
+                break
+            matches.extend(find_term_paths(child, term, limit - len(matches), f"{path}[{index}]"))
+    elif isinstance(value, str):
+        if term in value:
+            matches.append({"path": path, "value": short_value(value, 500)})
+    else:
+        text = str(value)
+        if term in text:
+            matches.append({"path": path, "value": short_value(text, 500)})
+    return matches[:limit]
+
+
+def load_post_reject_path(path: Path | None, requested_index: int) -> dict[str, Any]:
+    if path is None:
+        return {}
+    raw = load_json(path)
+    critical_paths = raw.get("critical_paths") if isinstance(raw, dict) else None
+    if not isinstance(critical_paths, list):
+        raise ValueError(f"{path} does not contain critical_paths")
+    selected: dict[str, Any] | None = None
+    for row in critical_paths:
+        if isinstance(row, dict) and int(row.get("path_index") or 0) == requested_index:
+            selected = row
+            break
+    if selected is None and critical_paths and isinstance(critical_paths[0], dict):
+        selected = critical_paths[0]
+    if selected is None:
+        return {}
+    pins = selected.get("pins") if isinstance(selected.get("pins"), list) else []
+    return {
+        "source_file": str(path),
+        "requested_path_index": requested_index,
+        "path_index": selected.get("path_index"),
+        "startpoint_pin": selected.get("startpoint_pin"),
+        "endpoint_pin": selected.get("endpoint_pin"),
+        "pins": pins,
+        "pin_count": len(pins),
+        "datapath_delay_ns": selected.get("datapath_delay_ns"),
+        "slack_ns": selected.get("slack_ns"),
+    }
+
+
+def path_coverage_checks(
+    plan: dict[str, Any],
+    post_reject_path: dict[str, Any],
+    seed_pins: list[str],
+    endpoint_pins: list[str],
+    extra_pins: list[str],
+) -> dict[str, Any]:
+    evidence = sandbox_evidence_from_plan(plan)
+    full_plan = plan
+    post_pins = [
+        str(pin)
+        for pin in (post_reject_path.get("pins") or [])
+        if isinstance(pin, str) and pin
+    ]
+    terms: list[tuple[str, str]] = []
+    for pin in seed_pins:
+        terms.append(("seed_pin", pin))
+    for pin in endpoint_pins:
+        terms.append(("endpoint_pin", pin))
+    for pin in extra_pins:
+        terms.append(("path_pin", pin))
+    if post_reject_path.get("startpoint_pin"):
+        terms.append(("post_reject_startpoint", str(post_reject_path["startpoint_pin"])))
+    if post_reject_path.get("endpoint_pin"):
+        terms.append(("post_reject_endpoint", str(post_reject_path["endpoint_pin"])))
+    for pin in post_pins:
+        terms.append(("post_reject_path_pin", pin))
+    deduped_terms: list[tuple[str, str]] = []
+    seen: set[tuple[str, str]] = set()
+    for kind, term in terms:
+        key = (kind, term)
+        if key not in seen:
+            seen.add(key)
+            deduped_terms.append(key)
+
+    checks = []
+    for kind, term in deduped_terms:
+        evidence_matches = find_term_paths(evidence, term, limit=12)
+        full_plan_matches = find_term_paths(full_plan, term, limit=12)
+        checks.append(
+            {
+                "kind": kind,
+                "term": term,
+                "present_in_sandbox_evidence": bool(evidence_matches),
+                "present_in_full_plan_json": bool(full_plan_matches),
+                "sandbox_evidence_match_count_limited": len(evidence_matches),
+                "full_plan_match_count_limited": len(full_plan_matches),
+                "sandbox_evidence_matches": evidence_matches,
+                "full_plan_matches": full_plan_matches,
+            }
+        )
+
+    measurement_rows: list[dict[str, Any]] = []
+    noop = evidence.get("sandbox_original_noop_result")
+    if isinstance(noop, dict):
+        measurement_rows.append(noop)
+    for row in evidence.get("sandbox_results") or []:
+        if isinstance(row, dict):
+            measurement_rows.append(row)
+    seed_endpoint_pairs = []
+    for seed in seed_pins:
+        for endpoint in endpoint_pins:
+            pair_rows = []
+            for row in measurement_rows:
+                serialized = json.dumps(row, ensure_ascii=False, sort_keys=True)
+                if seed in serialized and endpoint in serialized:
+                    pair_rows.append(short_value(row.get("candidate_id", "unknown"), 220))
+            seed_endpoint_pairs.append(
+                {
+                    "seed_pin": seed,
+                    "endpoint_pin": endpoint,
+                    "present_together_in_any_measurement": bool(pair_rows),
+                    "matching_measurement_candidate_ids": pair_rows[:10],
+                }
+            )
+
+    post_reject_sequence_present = False
+    if post_pins:
+        serialized_evidence = json.dumps(evidence, ensure_ascii=False, sort_keys=True)
+        post_reject_sequence_present = json.dumps(post_pins, ensure_ascii=False)[1:-1] in serialized_evidence
+
+    return {
+        "post_reject_path": post_reject_path,
+        "checked_term_count": len(checks),
+        "checks": checks,
+        "seed_endpoint_pairs": seed_endpoint_pairs,
+        "post_reject_exact_pin_sequence_present_in_sandbox_evidence": post_reject_sequence_present,
+        "can_prove_exact_path_present": post_reject_sequence_present,
+        "note": (
+            "Current sandbox evidence contains aggregate counts and worst path ids, not a full "
+            "materialized probe list. A seed or endpoint string match proves only that the term "
+            "appears in logged sandbox evidence; exact path presence requires the exact pin "
+            "sequence or a probe id containing both seed and endpoint."
+        ),
+    }
+
+
+def artifact_summary(plan_paths: list[Path], post_reject_path: dict[str, Any], args: argparse.Namespace) -> dict[str, Any]:
+    summaries = []
+    coverage = []
+    for plan_path in plan_paths:
+        plan = replication_plan_from_file(plan_path)
+        summaries.append(
+            {
+                "plan_path": str(plan_path),
+                "sandbox_summary": sandbox_summary_from_plan(plan),
+            }
+        )
+        coverage.append(
+            {
+                "plan_path": str(plan_path),
+                "path_coverage": path_coverage_checks(
+                    plan,
+                    post_reject_path,
+                    args.check_seed_pin,
+                    args.check_endpoint_pin,
+                    args.check_path_pin,
+                ),
+            }
+        )
+    return {
+        "plan_summaries": summaries,
+        "path_coverage_checks": coverage,
+    }
+
+
 def main() -> int:
     args = parse_args()
-    dcp = args.dcp.resolve()
-    if not dcp.exists():
+    dcp, inferred_plan_jsons, timing_context_arg, post_reject_paths = infer_artifact_paths(args)
+    args.plan_json = inferred_plan_jsons
+    args.timing_context_json = timing_context_arg
+    args.post_reject_critical_paths = post_reject_paths
+    post_reject_path = load_post_reject_path(post_reject_paths, args.post_reject_path_index)
+    if dcp is None and not args.summary_only:
+        raise ValueError("provide --dcp or --artifact-dir with official_output.dcp")
+    if dcp is not None and not dcp.exists():
         raise FileNotFoundError(dcp)
     plan_count = len(args.plan_json or []) + len(args.synthetic_plan or [])
     if plan_count == 0:
@@ -1164,10 +1570,28 @@ def main() -> int:
     if args.candidate_id and len(args.candidate_id) != plan_count:
         raise ValueError("--candidate-id must be supplied once per --plan-json/--synthetic-plan")
     timing_required = not (args.lower_only or args.inspect_nets_only or args.skip_timing)
-    if timing_required and args.timing_context_json is None:
+    if timing_required and args.timing_context_json is None and not args.summary_only:
         raise ValueError("--timing-context-json is required when replay timing is enabled")
 
     timestamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+    if args.summary_only:
+        output_path = args.output
+        if output_path is None:
+            output_path = TMP_ROOT / f"sandbox_replay_summary_{timestamp}.json"
+        output_path = output_path.resolve()
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        parsed = {
+            "status": "summary_only",
+            "original_dcp": "" if dcp is None else str(dcp),
+            "normalized_plan_paths": [str(path) for path in (args.plan_json or [])],
+            "timing_context_path": "" if args.timing_context_json is None else str(args.timing_context_json),
+            "post_reject_critical_paths": "" if post_reject_paths is None else str(post_reject_paths),
+            "artifact_summary": artifact_summary(args.plan_json or [], post_reject_path, args),
+        }
+        output_path.write_text(json.dumps(parsed, indent=2, sort_keys=False), encoding="utf-8")
+        print(output_path)
+        return 0
+
     work_dir = TMP_ROOT / f"_sandbox_replay_{timestamp}"
     normalized_dir = work_dir / "plans"
     source_dir = work_dir / "src" / "com" / "fpl26" / "rw" / "edit"
@@ -1262,6 +1686,8 @@ def main() -> int:
     parsed["normalized_plan_paths"] = plan_specs
     parsed["timing_context_path"] = "" if timing_context_path is None else str(timing_context_path)
     parsed["class_dir"] = str(classes_dir)
+    parsed["post_reject_critical_paths"] = "" if post_reject_paths is None else str(post_reject_paths)
+    parsed["artifact_summary"] = artifact_summary(args.plan_json or [], post_reject_path, args)
     if compile_result is not None:
         parsed["compile_result"] = compile_result
 
