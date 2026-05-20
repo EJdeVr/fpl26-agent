@@ -13,10 +13,12 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
 import textwrap
+from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -1242,6 +1244,23 @@ def load_json(path: Path) -> Any:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
+def critical_paths_from_value(value: Any) -> list[dict[str, Any]]:
+    if isinstance(value, list):
+        return [row for row in value if isinstance(row, dict)]
+    if not isinstance(value, dict):
+        return []
+    for key in ("critical_paths", "contest_critical_paths"):
+        rows = value.get(key)
+        if isinstance(rows, list):
+            return [row for row in rows if isinstance(row, dict)]
+    timing_context = value.get("timing_context")
+    if isinstance(timing_context, dict):
+        rows = timing_context.get("critical_paths")
+        if isinstance(rows, list):
+            return [row for row in rows if isinstance(row, dict)]
+    return []
+
+
 def replication_plan_from_file(path: Path) -> dict[str, Any]:
     raw = load_json(path)
     plan = raw.get("replication_plan") if isinstance(raw, dict) else None
@@ -1257,6 +1276,46 @@ def short_value(value: Any, limit: int = 240) -> str:
     if len(text) <= limit:
         return text
     return text[: max(0, limit - 3)] + "..."
+
+
+def classify_candidate_id(candidate_id: Any) -> str:
+    text = str(candidate_id or "")
+    lowered = text.lower()
+    if lowered.startswith("ff_driver_fanout_replication_v1") or "ff_driver_fanout" in lowered:
+        return "FF"
+    if lowered.startswith("lut_cell_replication_v1") or "lut_cell" in lowered:
+        return "LUT"
+    if lowered.startswith("short_cone_replication_v1") or "short_cone" in lowered:
+        return "SHORT_CONE"
+    if lowered.startswith("equivalent_driver_rewire_v1") or "equivalent_driver" in lowered:
+        return "ED"
+    if "ff" in lowered and "clone" in lowered:
+        return "FF"
+    return "UNKNOWN"
+
+
+def extract_site_bel(candidate_id: Any) -> dict[str, str]:
+    text = str(candidate_id or "")
+    patterns = (
+        r"replica_\d+@(?P<site>[A-Z]+_X\d+Y\d+)/(?P<bel>[A-Za-z0-9_]+)",
+        r"target=(?P<site>[A-Z]+_X\d+Y\d+)/(?P<bel>[A-Za-z0-9_]+)",
+        r"@(?P<site>[A-Z]+_X\d+Y\d+)/(?P<bel>[A-Za-z0-9_]+)@",
+    )
+    for pattern in patterns:
+        match = re.search(pattern, text)
+        if match:
+            return {
+                "site": match.group("site"),
+                "bel": match.group("bel"),
+            }
+    return {"site": "", "bel": ""}
+
+
+def replication_type_from_candidate_id(candidate_id: Any) -> str:
+    text = str(candidate_id or "")
+    if "|" in text:
+        return text.split("|", 1)[0]
+    return ""
 
 
 def sandbox_measurement_summary(row: dict[str, Any]) -> dict[str, Any]:
@@ -1354,6 +1413,98 @@ def sandbox_summary_from_plan(plan: dict[str, Any]) -> dict[str, Any]:
     return summary
 
 
+def sandbox_candidate_rows_from_plan(plan: dict[str, Any]) -> list[dict[str, Any]]:
+    rows: list[dict[str, Any]] = []
+    selected_id = str(plan.get("sandbox_selected_candidate_id") or "")
+    for index, item in enumerate(plan.get("final_consideration_set") or [], start=1):
+        if not isinstance(item, dict):
+            continue
+        row = {
+            "source": "final_consideration_set",
+            "order": index,
+            "candidate_id": item.get("candidate_id", ""),
+            "candidate_id_short": short_value(item.get("candidate_id", ""), 180),
+            "tactic": item.get("tactic", ""),
+            "replication_type": item.get("replication_type", ""),
+            "planner_admission_tier": item.get("planner_admission_tier", ""),
+            "sandbox_family_key": item.get("sandbox_family_key", ""),
+            "structural_impact_class": (
+                item.get("structural_impact", {}).get("structural_impact_class", "")
+                if isinstance(item.get("structural_impact"), dict)
+                else ""
+            ),
+            "moved_critical_sink_count": (
+                item.get("structural_impact", {}).get("moved_critical_sink_count", None)
+                if isinstance(item.get("structural_impact"), dict)
+                else None
+            ),
+            "source_fanout_drop": (
+                item.get("structural_impact", {}).get("source_fanout_drop", None)
+                if isinstance(item.get("structural_impact"), dict)
+                else None
+            ),
+        }
+        rows.append(row)
+    for index, item in enumerate(plan.get("sandbox_results") or [], start=1):
+        if not isinstance(item, dict):
+            continue
+        candidate_id = str(item.get("candidate_id") or "")
+        site_bel = extract_site_bel(candidate_id)
+        row = {
+            "source": "sandbox_results",
+            "order": item.get("candidate_order", index),
+            "candidate_id": candidate_id,
+            "candidate_id_short": short_value(candidate_id, 220),
+            "tactic": classify_candidate_id(candidate_id),
+            "replication_type": replication_type_from_candidate_id(candidate_id),
+            "site": site_bel["site"],
+            "bel": site_bel["bel"],
+            "selected": candidate_id == selected_id,
+            "complete_and_routed": item.get("complete_and_routed"),
+            "apply_succeeded": item.get("apply_succeeded"),
+            "route_repair_succeeded": item.get("route_repair_succeeded"),
+            "score_ps": first_present(
+                item,
+                "sandbox_worst_ensemble_delay_ps",
+                "sandbox_worst_rw_path_delay_ps",
+                "sandbox_score_ps",
+                "worst_probe_delay_ps",
+                "sandbox_vivado_skeleton_worst_delay_ps",
+            ),
+            "relief_ps": item.get("sandbox_relief_worst_delay_ps"),
+            "burden_ps": item.get("sandbox_burden_worst_delay_ps"),
+            "worst_path_kind": item.get("worst_path_kind", item.get("worst_probe_kind", "")),
+            "worst_path_id": item.get("worst_path_id", item.get("worst_probe_key", "")),
+            "resolved_path_count": item.get("resolved_path_count", item.get("resolved_probe_count")),
+            "resolved_burden_probe_count": item.get("resolved_burden_probe_count"),
+            "resolved_downstream_probe_count": item.get("resolved_downstream_probe_count"),
+            "failure_classification": item.get("failure_classification", ""),
+            "exception_class": item.get("exception_class", ""),
+            "exception_message": item.get("exception_message", ""),
+        }
+        rows.append(row)
+    tactic_counts = Counter(
+        row.get("tactic", "")
+        for row in rows
+        if row.get("source") == "sandbox_results" and row.get("tactic")
+    )
+    if tactic_counts:
+        rows.append(
+            {
+                "source": "sandbox_candidate_tactic_counts",
+                "counts": dict(sorted(tactic_counts.items())),
+            }
+        )
+    return rows
+
+
+def first_present(row: dict[str, Any], *keys: str) -> Any:
+    for key in keys:
+        if key in row and row[key] is not None:
+            return row[key]
+    return None
+
+
 def sandbox_evidence_from_plan(plan: dict[str, Any]) -> dict[str, Any]:
     evidence: dict[str, Any] = {}
     for key, value in plan.items():
@@ -1424,6 +1575,97 @@ def load_post_reject_path(path: Path | None, requested_index: int) -> dict[str, 
         "pin_count": len(pins),
         "datapath_delay_ns": selected.get("datapath_delay_ns"),
         "slack_ns": selected.get("slack_ns"),
+    }
+
+
+def first_branch_key(path: dict[str, Any]) -> str:
+    nets = path.get("nets")
+    source_pins = path.get("net_source_pins")
+    sink_pins = path.get("net_sink_pins")
+    if isinstance(nets, list) and isinstance(source_pins, list) and isinstance(sink_pins, list):
+        for net, source, sink in zip(nets, source_pins, sink_pins, strict=False):
+            if net and source and sink:
+                return f"{net}|{source}|{sink}"
+    return ""
+
+
+def timing_context_diversity_summary(
+    timing_context_path: Path | None,
+    post_reject_path: dict[str, Any],
+    seed_pins: list[str],
+    endpoint_pins: list[str],
+    extra_pins: list[str],
+) -> dict[str, Any]:
+    if timing_context_path is None:
+        return {"present": False, "reason": "missing_timing_context_json"}
+    raw = load_json(timing_context_path)
+    paths = critical_paths_from_value(raw)
+    if not paths:
+        return {
+            "present": True,
+            "path_count": 0,
+            "reason": "no_critical_paths",
+        }
+    startpoints = [str(path.get("startpoint_pin") or "") for path in paths]
+    endpoints = [str(path.get("endpoint_pin") or "") for path in paths]
+    first_branches = [first_branch_key(path) for path in paths]
+    diverse_keys = [
+        "|".join((start, end, branch))
+        for start, end, branch in zip(startpoints, endpoints, first_branches, strict=False)
+    ]
+    terms: list[tuple[str, str]] = []
+    for term in seed_pins:
+        terms.append(("seed_pin", term))
+    for term in endpoint_pins:
+        terms.append(("endpoint_pin", term))
+    for term in extra_pins:
+        terms.append(("path_pin", term))
+    if post_reject_path.get("startpoint_pin"):
+        terms.append(("post_reject_startpoint", str(post_reject_path["startpoint_pin"])))
+    if post_reject_path.get("endpoint_pin"):
+        terms.append(("post_reject_endpoint", str(post_reject_path["endpoint_pin"])))
+    for pin in post_reject_path.get("pins") or []:
+        if isinstance(pin, str) and pin:
+            terms.append(("post_reject_path_pin", pin))
+
+    term_checks = []
+    for kind, term in terms:
+        matches = find_term_paths(raw, term, limit=12)
+        term_checks.append(
+            {
+                "kind": kind,
+                "term": term,
+                "present_in_timing_context": bool(matches),
+                "match_count_limited": len(matches),
+                "matches": matches,
+            }
+        )
+
+    start_counter = Counter(startpoints)
+    endpoint_counter = Counter(endpoints)
+    diverse_counter = Counter(diverse_keys)
+    return {
+        "present": True,
+        "source_file": str(timing_context_path),
+        "path_count": len(paths),
+        "unique_startpoint_count": len(set(startpoints)),
+        "unique_endpoint_count": len(set(endpoints)),
+        "unique_first_branch_count": len(set(branch for branch in first_branches if branch)),
+        "unique_startpoint_endpoint_first_branch_count": len(set(diverse_keys)),
+        "all_paths_same_startpoint": len(set(startpoints)) == 1,
+        "all_paths_same_endpoint": len(set(endpoints)) == 1,
+        "startpoint_sample": list(dict.fromkeys(startpoints[:16])),
+        "endpoint_sample": list(dict.fromkeys(endpoints[:16])),
+        "most_common_startpoints": [
+            {"startpoint_pin": key, "count": count}
+            for key, count in start_counter.most_common(8)
+        ],
+        "most_common_endpoints": [
+            {"endpoint_pin": key, "count": count}
+            for key, count in endpoint_counter.most_common(8)
+        ],
+        "duplicate_diverse_key_count": sum(count - 1 for count in diverse_counter.values() if count > 1),
+        "term_checks": term_checks,
     }
 
 
@@ -1533,6 +1775,7 @@ def artifact_summary(plan_paths: list[Path], post_reject_path: dict[str, Any], a
             {
                 "plan_path": str(plan_path),
                 "sandbox_summary": sandbox_summary_from_plan(plan),
+                "candidate_summary": sandbox_candidate_rows_from_plan(plan),
             }
         )
         coverage.append(
@@ -1548,6 +1791,13 @@ def artifact_summary(plan_paths: list[Path], post_reject_path: dict[str, Any], a
             }
         )
     return {
+        "timing_context_diversity": timing_context_diversity_summary(
+            args.timing_context_json,
+            post_reject_path,
+            args.check_seed_pin,
+            args.check_endpoint_pin,
+            args.check_path_pin,
+        ),
         "plan_summaries": summaries,
         "path_coverage_checks": coverage,
     }
