@@ -3943,7 +3943,7 @@ class WorkerFeatureSourceTests(unittest.TestCase):
 
     def test_generic_sandbox_package_is_tactic_agnostic_and_wired_as_final_chooser(self) -> None:
         sandbox_root = JAVA_RW_ROOT / "sandbox"
-        expected_files = {"SandboxEditPlan.java", "SandboxRequest.java", "SandboxResult.java", "SandboxMeasurement.java", "SandboxComparator.java", "SandboxRunner.java", "SandboxWorker.java", "SandboxEditApplier.java", "SandboxTimingMeasurement.java", "SandboxTimingIntent.java", "SandboxPlanProvider.java", "PathPinRemap.java", "NetRemap.java", "CellCloneOp.java", "CellPlaceOp.java", "ControlledFfCloneOp.java", "PinDisconnectOp.java", "PinConnectOp.java", "SinkMoveOp.java", "NetCreateOp.java", "NetUnrouteOp.java", "NetFanoutCutOp.java", "RouteRepairScopeSpec.java"}
+        expected_files = {"SandboxEditPlan.java", "SandboxRequest.java", "SandboxResult.java", "SandboxMeasurement.java", "SandboxComparator.java", "SandboxRunner.java", "SandboxWorker.java", "SandboxEditApplier.java", "SandboxTimingMeasurement.java", "SandboxTimingIntent.java", "SandboxPlanProvider.java", "BurdenProbePath.java", "PathPinRemap.java", "NetRemap.java", "CellCloneOp.java", "CellPlaceOp.java", "ControlledFfCloneOp.java", "PinDisconnectOp.java", "PinConnectOp.java", "SinkMoveOp.java", "NetCreateOp.java", "NetUnrouteOp.java", "NetFanoutCutOp.java", "RouteRepairScopeSpec.java"}
         actual_files = {path.name for path in sandbox_root.glob("*.java")}
         self.assertTrue(expected_files.issubset(actual_files))
         sandbox_source = "\n".join(path.read_text(encoding="utf-8") for path in sorted(sandbox_root.glob("*.java")))
@@ -3960,7 +3960,7 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("critical_paths", context_source)
         self.assertIn("net_source_pins", context_source)
         self.assertIn("net_sink_pins", context_source)
-        for record_name in ("CellCloneOp", "CellPlaceOp", "ControlledFfCloneOp", "PinDisconnectOp", "PinConnectOp", "SinkMoveOp", "NetCreateOp", "NetUnrouteOp", "NetFanoutCutOp", "RouteRepairScopeSpec", "PathPinRemap", "NetRemap", "SandboxTimingIntent", "SandboxEditPlan", "SandboxRequest", "SandboxMeasurement", "SandboxResult"):
+        for record_name in ("CellCloneOp", "CellPlaceOp", "ControlledFfCloneOp", "PinDisconnectOp", "PinConnectOp", "SinkMoveOp", "NetCreateOp", "NetUnrouteOp", "NetFanoutCutOp", "RouteRepairScopeSpec", "BurdenProbePath", "PathPinRemap", "NetRemap", "SandboxTimingIntent", "SandboxEditPlan", "SandboxRequest", "SandboxMeasurement", "SandboxResult"):
             self.assertIn(f"record {record_name}", sandbox_source)
         self.assertIn("interface SandboxPlanProvider", sandbox_source)
         self.assertIn("FfControlledCloneApplier.applyControlledFfCloneReplication", sandbox_source)
@@ -3994,21 +3994,26 @@ class WorkerFeatureSourceTests(unittest.TestCase):
             "createdOrDestinationNetNames",
             "burdenedExistingNetNames",
             "boundaryNetNames",
+            "burdenProbePaths",
+            "burdenProbeSinkPinNames",
             "pathPinRemaps",
             "netRemaps",
         ):
             self.assertIn(intent_field, sandbox_source)
-        self.assertIn("vivado_path_ensemble_rw_exact_delta", timing_source)
+        self.assertIn("bounded_relief_burden_ensemble_worst_rw_delay", timing_source)
         self.assertIn("getTimingEdgeOfPath", timing_source)
         self.assertIn("new TimingManager(", timing_source)
         self.assertIn("RWRouteConfig", timing_source)
         self.assertNotIn("getMaxDelayPath", timing_source)
         self.assertIn("delayPs(edges)", timing_source)
         self.assertIn("MAX_SELECTED_PATHS = 96", timing_source)
+        self.assertIn("MAX_BURDEN_PROBES", timing_source)
+        self.assertIn("selectBurdenProbes", timing_source)
+        self.assertIn("burdenProbePaths()", timing_source)
         self.assertIn("selected.add(path)", timing_source)
         self.assertNotIn("pathTouchesAnchors", timing_source)
         self.assertIn("resolution hints", sandbox_source)
-        self.assertIn("must not be used as path-selection filters", sandbox_source)
+        self.assertIn("must not be used as candidate-specific path filters", sandbox_source)
         self.assertNotIn("boundedWorstBranchDelayPs", timing_source)
         self.assertNotIn("model.calcDelay(source, sink, net)", timing_source)
         self.assertNotIn("vivado_baseline_delay", timing_source)
@@ -4018,8 +4023,15 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("skeleton_timing_unavailable", timing_source)
         self.assertIn('"sandbox_vivado_skeleton_worst_delay_ps"', sandbox_source)
         self.assertIn('"sandbox_worst_rw_path_delay_ps"', sandbox_source)
+        self.assertIn('"sandbox_worst_ensemble_delay_ps"', sandbox_source)
+        self.assertIn('"sandbox_relief_worst_delay_ps"', sandbox_source)
+        self.assertIn('"sandbox_burden_worst_delay_ps"', sandbox_source)
+        self.assertIn('"burden_probe_count"', sandbox_source)
+        self.assertIn('"worst_path_kind"', sandbox_source)
         self.assertIn('"noop_worst_rw_delay_ps"', sandbox_source)
         self.assertIn('"edit_worst_rw_delay_ps"', sandbox_source)
+        self.assertIn('"noop_score_ps"', sandbox_source)
+        self.assertIn('"best_edit_score_ps"', sandbox_source)
         self.assertIn('"sandbox_delta_ps"', sandbox_source)
         self.assertIn('"sandbox_timing_mode"', sandbox_source)
         self.assertIn('"sandbox_timing_status"', sandbox_source)
@@ -4040,7 +4052,9 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertNotIn("sandbox_rw_" + "timing_high_fanout_guard", timing_source)
         self.assertIn("worker.measureOriginal(", runner_source)
         self.assertIn("worker.runEdit(", runner_source)
-        self.assertIn('SandboxEditPlan.noop("original_noop", sharedNoopTimingIntent(request))', runner_source)
+        self.assertIn('SandboxEditPlan.noop("original_noop", sharedIntent)', runner_source)
+        self.assertIn("sharedBatchTimingIntent", runner_source)
+        self.assertIn("mergeBatchTimingIntent", runner_source)
         self.assertNotIn('"original_noop|"', runner_source)
         self.assertIn("completeAndRouted", comparator_source)
         self.assertIn("comparisonGroupId", sandbox_source)
@@ -4050,7 +4064,7 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("Integer.compare(left.candidateOrder(), right.candidateOrder())", comparator_source)
         self.assertNotIn("candidateId().compareTo", comparator_source)
         self.assertIn("deltaPs", comparator_source)
-        self.assertIn("clustered_sandbox_vivado_skeleton_timing_tie", comparator_source)
+        self.assertIn("bounded_ensemble_noop_winner", comparator_source)
         self.assertIn("STATUS_INCONCLUSIVE", sandbox_source)
 
         selector_source = java_source("edit", "ReplicationCandidateEnvelope.java")
@@ -4140,6 +4154,7 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("fromClusteredPlanFields", clustered_sandbox_factory_source)
         self.assertIn("WorkerTimingContext", lowering_source)
         self.assertIn("new SandboxTimingIntent", clustered_sandbox_factory_source)
+        self.assertIn("new BurdenProbePath", clustered_sandbox_factory_source)
         self.assertIn("new PathPinRemap", clustered_sandbox_factory_source)
         self.assertIn("new NetRemap", clustered_sandbox_factory_source)
         self.assertNotIn("usesFanoutOptimizationFallback", lowering_source)
@@ -4154,6 +4169,7 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("ff_production_apply_method_contract", ff_driver_source)
         self.assertIn("ff_fanout_optimization_fallback_expected", ff_driver_source)
         self.assertIn("controlledFfSandboxPlan", ff_driver_source)
+        self.assertIn("burdenProbePathsForOriginalGroup", ff_driver_source)
         self.assertNotIn("SandboxPlanLowering.fromClusteredPlanFields", ff_driver_source)
         self.assertIn("List.of(controlledClone)", ff_driver_source)
         self.assertNotIn("new PinConnectOp", function_body(ff_driver_source, "private static SandboxEditPlan controlledFfSandboxPlan"))

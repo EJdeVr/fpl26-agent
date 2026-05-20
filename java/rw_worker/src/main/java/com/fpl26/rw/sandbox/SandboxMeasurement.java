@@ -15,6 +15,8 @@ public record SandboxMeasurement(
     int unresolvedPinCount,
     int unroutedPinCount,
     Double sandboxVivadoSkeletonWorstDelayPs,
+    Double sandboxReliefWorstDelayPs,
+    Double sandboxBurdenWorstDelayPs,
     String sandboxTimingMode,
     String sandboxTimingStatus,
     List<Integer> selectedPathIndices,
@@ -24,6 +26,12 @@ public record SandboxMeasurement(
     int unresolvedSegmentCount,
     boolean selectedPathTouchedEdit,
     int selectedPathEditedSegmentCount,
+    int reliefPathCount,
+    int burdenProbeCount,
+    int resolvedBurdenProbeCount,
+    int unresolvedBurdenProbeCount,
+    String worstPathKind,
+    String worstPathId,
     String capStatus,
     String capReason,
     String capObject,
@@ -62,6 +70,12 @@ public record SandboxMeasurement(
         resolvedSegmentCount = Math.max(0, resolvedSegmentCount);
         unresolvedSegmentCount = Math.max(0, unresolvedSegmentCount);
         selectedPathEditedSegmentCount = Math.max(0, selectedPathEditedSegmentCount);
+        reliefPathCount = Math.max(0, reliefPathCount);
+        burdenProbeCount = Math.max(0, burdenProbeCount);
+        resolvedBurdenProbeCount = Math.max(0, resolvedBurdenProbeCount);
+        unresolvedBurdenProbeCount = Math.max(0, unresolvedBurdenProbeCount);
+        worstPathKind = safeString(worstPathKind);
+        worstPathId = safeString(worstPathId);
         capStatus = safeString(capStatus);
         capReason = safeString(capReason);
         capObject = safeString(capObject);
@@ -157,6 +171,8 @@ public record SandboxMeasurement(
             0,
             0,
             null,
+            null,
+            null,
             "",
             "",
             List.of(),
@@ -166,6 +182,12 @@ public record SandboxMeasurement(
             0,
             false,
             0,
+            0,
+            0,
+            0,
+            0,
+            "",
+            "",
             "",
             "",
             "",
@@ -195,8 +217,11 @@ public record SandboxMeasurement(
         values.put("route_repair_status", routeRepairStatus);
         values.put("unresolved_pin_count", unresolvedPinCount);
         values.put("unrouted_pin_count", unroutedPinCount);
+        values.put("sandbox_worst_ensemble_delay_ps", sandboxVivadoSkeletonWorstDelayPs);
         values.put("sandbox_vivado_skeleton_worst_delay_ps", sandboxVivadoSkeletonWorstDelayPs);
         values.put("sandbox_worst_rw_path_delay_ps", sandboxVivadoSkeletonWorstDelayPs);
+        values.put("sandbox_relief_worst_delay_ps", sandboxReliefWorstDelayPs);
+        values.put("sandbox_burden_worst_delay_ps", sandboxBurdenWorstDelayPs);
         values.put("sandbox_timing_mode", sandboxTimingMode);
         values.put("sandbox_timing_status", sandboxTimingStatus);
         values.put("selected_path_indices", selectedPathIndices);
@@ -206,6 +231,12 @@ public record SandboxMeasurement(
         values.put("unresolved_segment_count", unresolvedSegmentCount);
         values.put("selected_path_touched_edit", selectedPathTouchedEdit);
         values.put("selected_path_edited_segment_count", selectedPathEditedSegmentCount);
+        values.put("relief_path_count", reliefPathCount);
+        values.put("burden_probe_count", burdenProbeCount);
+        values.put("resolved_burden_probe_count", resolvedBurdenProbeCount);
+        values.put("unresolved_burden_probe_count", unresolvedBurdenProbeCount);
+        values.put("worst_path_kind", worstPathKind);
+        values.put("worst_path_id", worstPathId);
         values.put("cap_status", capStatus);
         values.put("cap_reason", capReason);
         values.put("cap_object", capObject);

@@ -5,9 +5,9 @@ import java.util.List;
 
 public final class SandboxComparator {
     private static final double TIMING_DELTA_EPSILON_PS = 2.0d;
-    private static final String DECISION_KIND_EDIT_WINS = "vivado_skeleton_edit_winner";
-    private static final String DECISION_KIND_NOOP_WINS = "vivado_skeleton_noop_winner";
-    private static final String DECISION_KIND_INCONCLUSIVE = "vivado_skeleton_timing_inconclusive";
+    private static final String DECISION_KIND_EDIT_WINS = "bounded_ensemble_edit_winner";
+    private static final String DECISION_KIND_NOOP_WINS = "bounded_ensemble_noop_winner";
+    private static final String DECISION_KIND_INCONCLUSIVE = "bounded_ensemble_timing_inconclusive";
     private static final String DECISION_KIND_MEASUREMENT_FAILED = "sandbox_edit_measurement_failed";
 
     private SandboxComparator() {
@@ -15,9 +15,9 @@ public final class SandboxComparator {
 
     /*
      * Sandbox selection is intentionally narrow:
-     *   1. Measure the original no-op once on the fixed Vivado path ensemble.
-     *   2. Compare every routed edit against that same RW-to-RW baseline.
-     *   3. Use a tiny deadband so numerical noise becomes inconclusive.
+     *   1. Measure the original no-op once on the fixed bounded ensemble.
+     *   2. Measure every edit on that same relief+burden ensemble.
+     *   3. Pick the option with the lowest worst-ensemble RW delay.
      *
          * A no-op win is valid only when every executable edit that entered the
          * sandbox pool measured cleanly. Apply, repair, and timing failures are
@@ -63,8 +63,8 @@ public final class SandboxComparator {
         List<SandboxMeasurement> completeEdits = completeEdits(measurements);
         if (completeEdits.isEmpty()) {
             return Decision.inconclusive(
-                "clustered_sandbox_vivado_skeleton_timing_unavailable",
-                "no sandbox edit had complete routed Vivado skeleton timing"
+                "clustered_sandbox_bounded_ensemble_timing_unavailable",
+                "no sandbox edit had complete routed bounded-ensemble timing"
             );
         }
         SandboxMeasurement bestEdit = null;
@@ -81,18 +81,7 @@ public final class SandboxComparator {
                 false,
                 DECISION_KIND_EDIT_WINS,
                 "",
-                "edited Vivado path ensemble delay improved by " + deltaPs + " ps",
-                noop.sandboxVivadoSkeletonWorstDelayPs(),
-                bestEdit.sandboxVivadoSkeletonWorstDelayPs(),
-                deltaPs
-            );
-        }
-        if (Math.abs(deltaPs) <= TIMING_DELTA_EPSILON_PS) {
-            return Decision.inconclusive(
-                "clustered_sandbox_vivado_skeleton_timing_tie",
-                "best edited candidate and paired no-op were within "
-                    + TIMING_DELTA_EPSILON_PS
-                    + " ps",
+                "edited bounded ensemble score improved by " + deltaPs + " ps",
                 noop.sandboxVivadoSkeletonWorstDelayPs(),
                 bestEdit.sandboxVivadoSkeletonWorstDelayPs(),
                 deltaPs
@@ -104,7 +93,11 @@ public final class SandboxComparator {
             true,
             DECISION_KIND_NOOP_WINS,
             "clustered_sandbox_original_noop_wins",
-            "no-op Vivado path ensemble delay was better than the best edited candidate",
+            Math.abs(deltaPs) <= TIMING_DELTA_EPSILON_PS
+                ? "no-op bounded ensemble score tied the best edited candidate within "
+                    + TIMING_DELTA_EPSILON_PS
+                    + " ps"
+                : "no-op bounded ensemble score was better than the best edited candidate",
             noop.sandboxVivadoSkeletonWorstDelayPs(),
             bestEdit.sandboxVivadoSkeletonWorstDelayPs(),
             deltaPs

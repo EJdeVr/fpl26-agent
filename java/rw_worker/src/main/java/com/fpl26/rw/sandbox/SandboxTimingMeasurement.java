@@ -24,7 +24,7 @@ import java.util.Map;
 import java.util.Set;
 
 public final class SandboxTimingMeasurement {
-    public static final String TIMING_MODE = "vivado_path_ensemble_rw_exact_delta";
+    public static final String TIMING_MODE = "bounded_relief_burden_ensemble_worst_rw_delay";
 
     private static final int MAX_SELECTED_PATHS = 96;
     private static final int MAX_SELECTED_SEGMENTS = 1024;
@@ -32,6 +32,8 @@ public final class SandboxTimingMeasurement {
     private static final int MAX_TIMING_TOTAL_PIPS = 64_000;
     private static final int MAX_SINGLE_NET_FANOUT = 2_048;
     private static final int MAX_SINGLE_NET_PIPS = 12_000;
+    private static final int MAX_BURDEN_PROBES = 256;
+    private static final int MAX_BURDEN_PROBES_PER_NET = 32;
 
     private SandboxTimingMeasurement() {
     }
@@ -43,13 +45,17 @@ public final class SandboxTimingMeasurement {
      *   - A RapidWright Design copy after optional sandbox edit and route repair.
      *
      * It deliberately does not ask RapidWright for the max path in the whole
-     * design, or for a max path in a candidate-local net region. Those queries
-     * can choose unchanged side paths and make the sandbox compare the wrong
-     * object. Instead it builds a bounded TimingGraph from the fixed top-K
-     * Vivado critical-path ensemble plus SandboxTimingIntent remaps, then
-     * measures those same ordered skeletons for no-op and edit copies. The
-     * intent anchors are resolution hints for edited nets/pins, not filters
-     * that decide which paths get timed.
+     * design, and it does not add Vivado and RapidWright delays together. It
+     * builds one bounded ensemble and compares no-op/edit RW delays inside
+     * that same ensemble:
+     *
+     *   1. relief probes: fixed top-K Vivado critical path skeletons.
+     *   2. burden probes: existing source-to-sink branches on affected,
+     *      rerouted, boundary, or burdened-existing nets.
+     *
+     * The sandbox score is the slowest resolved probe in that bounded ensemble.
+     * No-op is just candidate zero with the same ensemble. The intent anchors
+     * are resolution/probe hints, not path-selection filters or scoring weights.
      */
     public static TimingSnapshot measure(Design design, SandboxEditPlan plan) {
         if (design == null) {
@@ -69,7 +75,13 @@ public final class SandboxTimingMeasurement {
             if (!selection.usable()) {
                 return TimingSnapshot.unavailable(selection.status(), selection.reason());
             }
-            NetSelection nets = resolveTimingNets(design, safeIntent, selection.paths());
+            BurdenProbeSelection burdenProbes = selectBurdenProbes(design, safeIntent);
+            NetSelection nets = resolveTimingNets(
+                design,
+                safeIntent,
+                selection.paths(),
+                burdenProbes.probes()
+            );
             if (!nets.usable()) {
                 return TimingSnapshot.capUnavailable(
                     nets.status(),
@@ -96,13 +108,21 @@ public final class SandboxTimingMeasurement {
             TimingGraph graph = manager.getTimingGraph();
 
             double worstDelayPs = Double.NEGATIVE_INFINITY;
+            double reliefWorstDelayPs = Double.NEGATIVE_INFINITY;
+            double burdenWorstDelayPs = Double.NEGATIVE_INFINITY;
+            String worstPathKind = "";
+            String worstPathId = "";
             int resolvedPathCount = 0;
             int unresolvedPathCount = 0;
             int resolvedSegmentCount = 0;
             int unresolvedSegmentCount = 0;
             for (WorkerCriticalPath path : selection.paths()) {
                 List<String> resolvedPins = resolvedPinNames(design, plan, path);
-                List<TimingEdge> edges = timingEdgesOfPath(graph, resolvedPins);
+                List<TimingEdge> edges = timingEdgesOfPath(
+                    graph,
+                    resolvedPins,
+                    1
+                );
                 if (edges.isEmpty()) {
                     unresolvedPathCount++;
                     unresolvedSegmentCount += path.segments().size();
@@ -116,7 +136,37 @@ public final class SandboxTimingMeasurement {
                 }
                 resolvedPathCount++;
                 resolvedSegmentCount += path.segments().size();
-                worstDelayPs = Math.max(worstDelayPs, delayPs);
+                reliefWorstDelayPs = Math.max(reliefWorstDelayPs, delayPs);
+                if (delayPs > worstDelayPs) {
+                    worstDelayPs = delayPs;
+                    worstPathKind = "relief_vivado_critical";
+                    worstPathId = "path_index=" + path.pathIndex();
+                }
+            }
+            int resolvedBurdenProbeCount = 0;
+            int unresolvedBurdenProbeCount = 0;
+            for (BurdenProbe probe : burdenProbes.probes()) {
+                List<TimingEdge> edges = timingEdgesOfPath(
+                    graph,
+                    List.of(probe.sourcePinName(), probe.sinkPinName()),
+                    1
+                );
+                if (edges.isEmpty()) {
+                    unresolvedBurdenProbeCount++;
+                    continue;
+                }
+                double delayPs = delayPs(edges);
+                if (!Double.isFinite(delayPs)) {
+                    unresolvedBurdenProbeCount++;
+                    continue;
+                }
+                resolvedBurdenProbeCount++;
+                burdenWorstDelayPs = Math.max(burdenWorstDelayPs, delayPs);
+                if (delayPs > worstDelayPs) {
+                    worstDelayPs = delayPs;
+                    worstPathKind = "burden_existing_net_branch";
+                    worstPathId = probe.id();
+                }
             }
             if (resolvedPathCount == 0 || !Double.isFinite(worstDelayPs)) {
                 return TimingSnapshot.unavailable(
@@ -131,6 +181,8 @@ public final class SandboxTimingMeasurement {
             }
             return new TimingSnapshot(
                 worstDelayPs,
+                Double.isFinite(reliefWorstDelayPs) ? reliefWorstDelayPs : null,
+                Double.isFinite(burdenWorstDelayPs) ? burdenWorstDelayPs : null,
                 TIMING_MODE,
                 "ok",
                 selection.indices(),
@@ -140,6 +192,12 @@ public final class SandboxTimingMeasurement {
                 unresolvedSegmentCount,
                 selection.touchedEdit(),
                 selection.editedSegmentCount(),
+                selection.paths().size(),
+                burdenProbes.probes().size(),
+                resolvedBurdenProbeCount,
+                unresolvedBurdenProbeCount,
+                worstPathKind,
+                worstPathId,
                 "ok",
                 "",
                 "",
@@ -158,7 +216,8 @@ public final class SandboxTimingMeasurement {
 
     private static List<TimingEdge> timingEdgesOfPath(
         TimingGraph graph,
-        List<String> pinNames
+        List<String> pinNames,
+        int minExpectedEdges
     ) {
         if (graph == null || pinNames == null || pinNames.size() < 2) {
             return List.of();
@@ -172,7 +231,10 @@ public final class SandboxTimingMeasurement {
                 System.setOut(sink);
                 System.setErr(sink);
                 List<TimingEdge> edges = graph.getTimingEdgeOfPath(pinNames);
-                return edges == null ? List.of() : edges;
+                if (edges == null || edges.size() < Math.max(1, minExpectedEdges)) {
+                    return List.of();
+                }
+                return edges;
             } catch (RuntimeException exc) {
                 return List.of();
             } finally {
@@ -285,6 +347,157 @@ public final class SandboxTimingMeasurement {
         return List.copyOf(deduped);
     }
 
+    private static BurdenProbeSelection selectBurdenProbes(
+        Design design,
+        SandboxTimingIntent intent
+    ) {
+        if (design == null || intent == null) {
+            return new BurdenProbeSelection(List.of(), 0, 0);
+        }
+        AnchorSet anchors = AnchorSet.from(intent);
+        LinkedHashSet<String> excludedPins = new LinkedHashSet<>();
+        addAll(excludedPins, intent.movedPinNames());
+        addAll(excludedPins, intent.movedSinkPinNames());
+        LinkedHashSet<String> excludedCells = new LinkedHashSet<>();
+        addAll(excludedCells, intent.movedCellNames());
+        List<BurdenProbe> probes = new ArrayList<>();
+        LinkedHashSet<String> probeIds = new LinkedHashSet<>();
+        int discoveredProbeCount = 0;
+        for (BurdenProbePath path : intent.burdenProbePaths()) {
+            if (
+                path == null
+                    || path.sourcePinName().isEmpty()
+                    || path.sinkPinName().isEmpty()
+            ) {
+                continue;
+            }
+            Net net = burdenProbeNetForPath(design, path);
+            if (isClockOrStatic(net) || net.getSource() == null) {
+                continue;
+            }
+            discoveredProbeCount++;
+            BurdenProbe probe = new BurdenProbe(
+                net.getName(),
+                path.sourcePinName(),
+                path.sinkPinName()
+            );
+            if (probes.size() < MAX_BURDEN_PROBES && probeIds.add(probe.id())) {
+                probes.add(probe);
+            }
+        }
+        for (String sinkPin : intent.burdenProbeSinkPinNames()) {
+            if (sinkPin == null || sinkPin.isEmpty()) {
+                continue;
+            }
+            Net net = burdenProbeNetForSink(design, intent, sinkPin);
+            if (isClockOrStatic(net) || net.getSource() == null) {
+                continue;
+            }
+            String sourcePin = logicalSourcePin(design, net);
+            if (sourcePin.isEmpty()) {
+                continue;
+            }
+            discoveredProbeCount++;
+            BurdenProbe probe = new BurdenProbe(net.getName(), sourcePin, sinkPin);
+            if (probes.size() < MAX_BURDEN_PROBES && probeIds.add(probe.id())) {
+                probes.add(probe);
+            }
+        }
+        for (String netName : comparableBurdenNetNames(intent)) {
+            Net net = design.getNet(netName);
+            if (isClockOrStatic(net) || net.getSource() == null || net.getSinkPins() == null) {
+                continue;
+            }
+            String sourcePin = logicalSourcePin(design, net);
+            if (sourcePin.isEmpty()) {
+                continue;
+            }
+            List<String> sinkPins = new ArrayList<>();
+            for (SitePinInst sink : net.getSinkPins()) {
+                String sinkPin = logicalPinForSitePin(design, sink);
+                if (
+                    sinkPin.isEmpty()
+                        || sinkPin.equals(sourcePin)
+                        || excludedPins.contains(sinkPin)
+                        || anchors.pinNames().contains(sinkPin)
+                        || excludedCells.contains(cellName(sinkPin))
+                ) {
+                    continue;
+                }
+                sinkPins.add(sinkPin);
+            }
+            sinkPins.sort(String::compareTo);
+            LinkedHashSet<String> uniqueSinks = new LinkedHashSet<>(sinkPins);
+            int keptForNet = 0;
+            for (String sinkPin : uniqueSinks) {
+                discoveredProbeCount++;
+                if (keptForNet >= MAX_BURDEN_PROBES_PER_NET) {
+                    continue;
+                }
+                if (probes.size() >= MAX_BURDEN_PROBES) {
+                    continue;
+                }
+                BurdenProbe probe = new BurdenProbe(netName, sourcePin, sinkPin);
+                if (!probeIds.add(probe.id())) {
+                    continue;
+                }
+                probes.add(probe);
+                keptForNet++;
+            }
+        }
+        return new BurdenProbeSelection(
+            List.copyOf(probes),
+            discoveredProbeCount,
+            Math.max(0, discoveredProbeCount - probes.size())
+        );
+    }
+
+    private static List<String> comparableBurdenNetNames(SandboxTimingIntent intent) {
+        LinkedHashSet<String> netNames = new LinkedHashSet<>();
+        if (intent != null) {
+            addAll(netNames, intent.affectedNetNames());
+            addAll(netNames, intent.reroutedNetNames());
+            addAll(netNames, intent.burdenedExistingNetNames());
+            addAll(netNames, intent.boundaryNetNames());
+        }
+        return List.copyOf(netNames);
+    }
+
+    private static Net burdenProbeNetForSink(
+        Design design,
+        SandboxTimingIntent intent,
+        String sinkPin
+    ) {
+        Net connected = connectedNet(design, sinkPin);
+        if (!isClockOrStatic(connected) && connected.getSource() != null) {
+            return connected;
+        }
+        for (String netName : comparableBurdenNetNames(intent)) {
+            Net net = design == null ? null : design.getNet(netName);
+            if (!isClockOrStatic(net) && net.getSource() != null && !logicalSourcePin(design, net).isEmpty()) {
+                return net;
+            }
+        }
+        return null;
+    }
+
+    private static Net burdenProbeNetForPath(Design design, BurdenProbePath path) {
+        if (design == null || path == null) {
+            return null;
+        }
+        if (!path.netName().isEmpty()) {
+            Net explicit = design.getNet(path.netName());
+            if (!isClockOrStatic(explicit) && explicit.getSource() != null) {
+                return explicit;
+            }
+        }
+        Net connected = connectedNet(design, path.sinkPinName());
+        if (!isClockOrStatic(connected) && connected.getSource() != null) {
+            return connected;
+        }
+        return null;
+    }
+
     private static PathSelection selectPaths(SandboxTimingIntent intent) {
         List<WorkerCriticalPath> uniquePaths = uniqueCriticalPaths(intent.criticalPaths());
         if (uniquePaths.isEmpty()) {
@@ -385,7 +598,8 @@ public final class SandboxTimingMeasurement {
     private static NetSelection resolveTimingNets(
         Design design,
         SandboxTimingIntent intent,
-        List<WorkerCriticalPath> selectedPaths
+        List<WorkerCriticalPath> selectedPaths,
+        List<BurdenProbe> burdenProbes
     ) {
         LinkedHashSet<Net> nets = new LinkedHashSet<>();
         for (WorkerCriticalPath path : selectedPaths) {
@@ -398,6 +612,14 @@ public final class SandboxTimingMeasurement {
         }
         for (String movedSinkPin : intent.movedSinkPinNames()) {
             addNet(nets, connectedNet(design, movedSinkPin));
+        }
+        for (String burdenSinkPin : intent.burdenProbeSinkPinNames()) {
+            addNet(nets, connectedNet(design, burdenSinkPin));
+        }
+        if (burdenProbes != null) {
+            for (BurdenProbe probe : burdenProbes) {
+                addNet(nets, design.getNet(probe.netName()));
+            }
         }
         if (nets.isEmpty()) {
             return NetSelection.failure(
@@ -534,8 +756,14 @@ public final class SandboxTimingMeasurement {
         if (design == null || net == null || net.getSource() == null) {
             return "";
         }
-        SitePinInst source = net.getSource();
-        SiteInst siteInst = source.getSiteInst();
+        return logicalPinForSitePin(design, net.getSource());
+    }
+
+    private static String logicalPinForSitePin(Design design, SitePinInst sitePin) {
+        if (design == null || sitePin == null) {
+            return "";
+        }
+        SiteInst siteInst = sitePin.getSiteInst();
         if (siteInst == null) {
             return "";
         }
@@ -546,7 +774,7 @@ public final class SandboxTimingMeasurement {
             for (String logicalPin : cell.getPinMappingsL2P().keySet()) {
                 try {
                     SitePinInst mapped = cell.getSitePinFromLogicalPin(logicalPin, List.of());
-                    if (source.equals(mapped)) {
+                    if (sitePin.equals(mapped)) {
                         return cell.getName() + "/" + logicalPin;
                     }
                 } catch (RuntimeException ignored) {
@@ -584,6 +812,8 @@ public final class SandboxTimingMeasurement {
 
     public record TimingSnapshot(
         Double skeletonWorstDelayPs,
+        Double reliefWorstDelayPs,
+        Double burdenWorstDelayPs,
         String timingMode,
         String timingStatus,
         List<Integer> selectedPathIndices,
@@ -593,6 +823,12 @@ public final class SandboxTimingMeasurement {
         int unresolvedSegmentCount,
         boolean selectedPathTouchedEdit,
         int selectedPathEditedSegmentCount,
+        int reliefPathCount,
+        int burdenProbeCount,
+        int resolvedBurdenProbeCount,
+        int unresolvedBurdenProbeCount,
+        String worstPathKind,
+        String worstPathId,
         String capStatus,
         String capReason,
         String capObject,
@@ -610,6 +846,12 @@ public final class SandboxTimingMeasurement {
             resolvedSegmentCount = Math.max(0, resolvedSegmentCount);
             unresolvedSegmentCount = Math.max(0, unresolvedSegmentCount);
             selectedPathEditedSegmentCount = Math.max(0, selectedPathEditedSegmentCount);
+            reliefPathCount = Math.max(0, reliefPathCount);
+            burdenProbeCount = Math.max(0, burdenProbeCount);
+            resolvedBurdenProbeCount = Math.max(0, resolvedBurdenProbeCount);
+            unresolvedBurdenProbeCount = Math.max(0, unresolvedBurdenProbeCount);
+            worstPathKind = worstPathKind == null ? "" : worstPathKind;
+            worstPathId = worstPathId == null ? "" : worstPathId;
             capStatus = capStatus == null ? "" : capStatus;
             capReason = capReason == null ? "" : capReason;
             capObject = capObject == null ? "" : capObject;
@@ -622,6 +864,8 @@ public final class SandboxTimingMeasurement {
         public static TimingSnapshot failure(String exceptionClass, String exceptionMessage) {
             return new TimingSnapshot(
                 null,
+                null,
+                null,
                 TIMING_MODE,
                 "timing_exception",
                 List.of(),
@@ -631,6 +875,12 @@ public final class SandboxTimingMeasurement {
                 0,
                 false,
                 0,
+                0,
+                0,
+                0,
+                0,
+                "",
+                "",
                 "",
                 "",
                 "",
@@ -656,6 +906,8 @@ public final class SandboxTimingMeasurement {
         ) {
             return new TimingSnapshot(
                 null,
+                null,
+                null,
                 TIMING_MODE,
                 status,
                 selectedPathIndices,
@@ -665,6 +917,12 @@ public final class SandboxTimingMeasurement {
                 unresolvedSegmentCount,
                 selectedPathTouchedEdit,
                 editedSegmentCount,
+                selectedPathIndices == null ? 0 : selectedPathIndices.size(),
+                0,
+                0,
+                0,
+                "",
+                "",
                 "",
                 "",
                 "",
@@ -688,6 +946,8 @@ public final class SandboxTimingMeasurement {
         ) {
             return new TimingSnapshot(
                 null,
+                null,
+                null,
                 TIMING_MODE,
                 status,
                 selectedPathIndices,
@@ -697,6 +957,12 @@ public final class SandboxTimingMeasurement {
                 selectedSegmentCount,
                 selectedPathTouchedEdit,
                 editedSegmentCount,
+                selectedPathIndices == null ? 0 : selectedPathIndices.size(),
+                0,
+                0,
+                0,
+                "",
+                "",
                 status,
                 reason,
                 capObject,
@@ -776,6 +1042,30 @@ public final class SandboxTimingMeasurement {
         }
     }
 
+    private record BurdenProbeSelection(
+        List<BurdenProbe> probes,
+        int discoveredProbeCount,
+        int cappedProbeCount
+    ) {
+        private BurdenProbeSelection {
+            probes = probes == null ? List.of() : List.copyOf(probes);
+            discoveredProbeCount = Math.max(0, discoveredProbeCount);
+            cappedProbeCount = Math.max(0, cappedProbeCount);
+        }
+    }
+
+    private record BurdenProbe(String netName, String sourcePinName, String sinkPinName) {
+        private BurdenProbe {
+            netName = netName == null ? "" : netName;
+            sourcePinName = sourcePinName == null ? "" : sourcePinName;
+            sinkPinName = sinkPinName == null ? "" : sinkPinName;
+        }
+
+        private String id() {
+            return netName + "|" + sourcePinName + "->" + sinkPinName;
+        }
+    }
+
     private record AnchorSet(Set<String> netNames, Set<String> pinNames, Set<String> cellNames) {
         private static AnchorSet from(SandboxTimingIntent intent) {
             LinkedHashSet<String> netNames = new LinkedHashSet<>();
@@ -791,6 +1081,7 @@ public final class SandboxTimingMeasurement {
             addAll(netNames, intent.boundaryNetNames());
             addAll(pinNames, intent.movedPinNames());
             addAll(pinNames, intent.movedSinkPinNames());
+            addAll(pinNames, intent.burdenProbeSinkPinNames());
             addAll(cellNames, intent.movedCellNames());
             for (PathPinRemap remap : intent.pathPinRemaps()) {
                 if (remap != null) {

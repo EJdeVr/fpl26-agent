@@ -20,6 +20,7 @@ import com.fpl26.rw.edit.StructuralRanker;
 import com.fpl26.rw.edit.ff.FfReplicationScoring.FfCandidateScore;
 import com.fpl26.rw.edit.SinkPartitioning.SinkPartitionPlan;
 import com.fpl26.rw.edit.ff.FfSourceClassifier.FfSourceClassEvidence;
+import com.fpl26.rw.sandbox.BurdenProbePath;
 import com.fpl26.rw.sandbox.ControlledFfCloneOp;
 import com.fpl26.rw.sandbox.NetRemap;
 import com.fpl26.rw.sandbox.PathPinRemap;
@@ -1324,6 +1325,7 @@ public final class FfDriverFanoutReplication {
         );
         List<String> affectedNets = uniqueStrings(listOfNonEmpty(candidate.sourceNetName));
         List<String> movedSinkPins = uniqueStrings(candidate.partition.replicaGroupPins);
+        List<BurdenProbePath> burdenProbePaths = burdenProbePathsForOriginalGroup(candidate);
         List<String> movedCells = new ArrayList<>();
         List<String> movedPins = new ArrayList<>();
         for (String sinkPin : movedSinkPins) {
@@ -1356,6 +1358,8 @@ public final class FfDriverFanoutReplication {
                 List.of(),
                 List.of(),
                 List.of(),
+                burdenProbePaths,
+                uniqueStrings(candidate.partition.originalGroupPins),
                 List.<PathPinRemap>of(),
                 List.<NetRemap>of()
             ),
@@ -1364,6 +1368,36 @@ public final class FfDriverFanoutReplication {
             movedSinkPins.size(),
             proofManifestId
         );
+    }
+
+    private static List<BurdenProbePath> burdenProbePathsForOriginalGroup(
+        FfReplicationPlanCandidate candidate
+    ) {
+        if (
+            candidate == null
+                || candidate.sourceNetName == null
+                || candidate.sourceNetName.isEmpty()
+                || candidate.driverPin == null
+                || candidate.driverPin.isEmpty()
+                || candidate.partition == null
+                || candidate.partition.originalGroupPins == null
+        ) {
+            return List.of();
+        }
+        List<BurdenProbePath> paths = new ArrayList<>();
+        for (String sinkPin : candidate.partition.originalGroupPins) {
+            if (sinkPin != null && !sinkPin.isEmpty()) {
+                paths.add(
+                    new BurdenProbePath(
+                        candidate.sourceNetName,
+                        candidate.driverPin,
+                        sinkPin,
+                        "retained_original_sink"
+                    )
+                );
+            }
+        }
+        return List.copyOf(paths);
     }
 
     private static String ffProductionApplyMethodContract(FfReplicationPlanCandidate candidate) {

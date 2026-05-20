@@ -106,6 +106,9 @@ public record SandboxResult(
         values.put("decision_kind", decisionKind);
         values.put("decision_reason", decisionReason);
         values.put("decision_message", decisionMessage);
+        values.put("sandbox_score_mode", "lowest_worst_bounded_ensemble_delay");
+        values.put("noop_score_ps", noopWorstRwDelayPs);
+        values.put("best_edit_score_ps", editWorstRwDelayPs);
         values.put("noop_worst_rw_delay_ps", noopWorstRwDelayPs);
         values.put("edit_worst_rw_delay_ps", editWorstRwDelayPs);
         values.put("sandbox_delta_ps", sandboxDeltaPs);

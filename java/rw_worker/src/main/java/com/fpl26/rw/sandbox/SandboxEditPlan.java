@@ -87,6 +87,27 @@ public record SandboxEditPlan(
         );
     }
 
+    public SandboxEditPlan withTimingIntent(SandboxTimingIntent timingIntent) {
+        return new SandboxEditPlan(
+            candidateId,
+            cellClones,
+            cellPlacements,
+            controlledFfClones,
+            pinDisconnects,
+            pinConnects,
+            sinkMoves,
+            netCreates,
+            netUnroutes,
+            netFanoutCuts,
+            repairScope,
+            timingIntent,
+            expectedChangedCells,
+            expectedChangedNets,
+            expectedChangedSinks,
+            proofManifestId
+        );
+    }
+
     private static String safeString(String value) {
         return value == null ? "" : value;
     }

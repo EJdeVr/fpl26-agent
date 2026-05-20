@@ -69,6 +69,9 @@ public final class ReplicationCandidateEnvelope {
         "sandbox_results",
         "sandbox_selected_candidate_id",
         "sandbox_noop_won",
+        "sandbox_score_mode",
+        "noop_score_ps",
+        "best_edit_score_ps",
         "sandbox_vivado_skeleton_worst_delay_ps",
         "noop_worst_rw_delay_ps",
         "edit_worst_rw_delay_ps",
@@ -1239,6 +1242,18 @@ public final class ReplicationCandidateEnvelope {
             }
         }
         tacticScoreComponents.put("sandbox_results", rows);
+        tacticScoreComponents.put(
+            "sandbox_score_mode",
+            result == null ? "" : "lowest_worst_bounded_ensemble_delay"
+        );
+        tacticScoreComponents.put(
+            "noop_score_ps",
+            result == null ? null : result.noopWorstRwDelayPs()
+        );
+        tacticScoreComponents.put(
+            "best_edit_score_ps",
+            result == null ? null : result.editWorstRwDelayPs()
+        );
         tacticScoreComponents.put(
             "sandbox_vivado_skeleton_worst_delay_ps",
             selected == null ? null : selected.sandboxVivadoSkeletonWorstDelayPs()

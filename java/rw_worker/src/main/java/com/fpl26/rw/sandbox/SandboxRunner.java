@@ -1,8 +1,11 @@
 package com.fpl26.rw.sandbox;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Comparator;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -55,19 +58,20 @@ public final class SandboxRunner {
 
     private static List<SandboxJob> jobsFor(SandboxRequest request) {
         /*
-         * The sandbox timing model uses one fixed Vivado critical-path
-         * ensemble for every candidate. That makes the original design's
-         * no-op timing a shared baseline, not a per-candidate overlay. The
-         * no-op is still submitted as a normal job so it participates in the
-         * same bounded worker pool as the edit measurements.
+         * The sandbox score is the worst RapidWright delay over one bounded
+         * ensemble: Vivado critical-path relief skeletons plus comparable
+         * existing-net burden probes collected from the whole candidate batch.
+         * The no-op uses that same batch-level ensemble and is submitted as a
+         * normal job so it participates in the same worker pool as the edits.
          */
         List<SandboxJob> jobs = new ArrayList<>();
+        SandboxTimingIntent sharedIntent = sharedBatchTimingIntent(request);
         int order = 0;
         jobs.add(
             new SandboxJob(
                 order++,
                 true,
-                SandboxEditPlan.noop("original_noop", sharedNoopTimingIntent(request)),
+                SandboxEditPlan.noop("original_noop", sharedIntent),
                 ""
             )
         );
@@ -79,7 +83,7 @@ public final class SandboxRunner {
                 new SandboxJob(
                     order++,
                     false,
-                    plan,
+                    plan.withTimingIntent(mergeBatchTimingIntent(sharedIntent, plan.timingIntent())),
                     plan.candidateId()
                 )
             );
@@ -87,23 +91,127 @@ public final class SandboxRunner {
         return jobs;
     }
 
-    private static SandboxTimingIntent sharedNoopTimingIntent(SandboxRequest request) {
+    private static SandboxTimingIntent sharedBatchTimingIntent(SandboxRequest request) {
         if (request == null || request.timingContext() == null) {
             return SandboxTimingIntent.empty();
         }
+        LinkedHashSet<String> affectedNetNames = new LinkedHashSet<>();
+        LinkedHashSet<String> reroutedNetNames = new LinkedHashSet<>();
+        LinkedHashSet<String> movedCellNames = new LinkedHashSet<>();
+        LinkedHashSet<String> movedPinNames = new LinkedHashSet<>();
+        LinkedHashSet<String> movedSinkPinNames = new LinkedHashSet<>();
+        LinkedHashSet<String> burdenedExistingNetNames = new LinkedHashSet<>();
+        LinkedHashSet<String> boundaryNetNames = new LinkedHashSet<>();
+        LinkedHashSet<BurdenProbePath> burdenProbePaths = new LinkedHashSet<>();
+        LinkedHashSet<String> burdenProbeSinkPinNames = new LinkedHashSet<>();
+        for (SandboxEditPlan plan : request.editPlans()) {
+            SandboxTimingIntent intent = plan == null ? null : plan.timingIntent();
+            if (intent == null) {
+                continue;
+            }
+            /*
+             * These are existing comparable structures: they exist in the
+             * original no-op design and in every edit copy. Created replica
+             * nets are intentionally not part of the shared burden ensemble.
+             */
+            addAll(affectedNetNames, intent.affectedNetNames());
+            addAll(reroutedNetNames, intent.reroutedNetNames());
+            addAll(burdenedExistingNetNames, intent.burdenedExistingNetNames());
+            addAll(boundaryNetNames, intent.boundaryNetNames());
+            addAll(movedCellNames, intent.movedCellNames());
+            addAll(movedPinNames, intent.movedPinNames());
+            addAll(movedSinkPinNames, intent.movedSinkPinNames());
+            addAllBurdenProbePaths(burdenProbePaths, intent.burdenProbePaths());
+            addAll(burdenProbeSinkPinNames, intent.burdenProbeSinkPinNames());
+        }
         return new SandboxTimingIntent(
             request.timingContext().criticalPaths(),
+            List.copyOf(affectedNetNames),
+            List.copyOf(reroutedNetNames),
+            List.copyOf(movedCellNames),
+            List.copyOf(movedPinNames),
+            List.copyOf(movedSinkPinNames),
             List.of(),
-            List.of(),
-            List.of(),
-            List.of(),
-            List.of(),
-            List.of(),
-            List.of(),
-            List.of(),
+            List.copyOf(burdenedExistingNetNames),
+            List.copyOf(boundaryNetNames),
+            List.copyOf(burdenProbePaths),
+            List.copyOf(burdenProbeSinkPinNames),
             List.of(),
             List.of()
         );
+    }
+
+    private static SandboxTimingIntent mergeBatchTimingIntent(
+        SandboxTimingIntent sharedIntent,
+        SandboxTimingIntent editIntent
+    ) {
+        SandboxTimingIntent shared = sharedIntent == null
+            ? SandboxTimingIntent.empty()
+            : sharedIntent;
+        SandboxTimingIntent edit = editIntent == null
+            ? SandboxTimingIntent.empty()
+            : editIntent;
+        return new SandboxTimingIntent(
+            shared.criticalPaths(),
+            union(shared.affectedNetNames(), edit.affectedNetNames()),
+            union(shared.reroutedNetNames(), edit.reroutedNetNames()),
+            union(shared.movedCellNames(), edit.movedCellNames()),
+            union(shared.movedPinNames(), edit.movedPinNames()),
+            union(shared.movedSinkPinNames(), edit.movedSinkPinNames()),
+            edit.createdOrDestinationNetNames(),
+            union(shared.burdenedExistingNetNames(), edit.burdenedExistingNetNames()),
+            union(shared.boundaryNetNames(), edit.boundaryNetNames()),
+            unionBurdenProbePaths(shared.burdenProbePaths(), edit.burdenProbePaths()),
+            union(shared.burdenProbeSinkPinNames(), edit.burdenProbeSinkPinNames()),
+            edit.pathPinRemaps(),
+            edit.netRemaps()
+        );
+    }
+
+    private static List<String> union(Collection<String> left, Collection<String> right) {
+        LinkedHashSet<String> values = new LinkedHashSet<>();
+        addAll(values, left);
+        addAll(values, right);
+        return List.copyOf(values);
+    }
+
+    private static List<BurdenProbePath> unionBurdenProbePaths(
+        Collection<BurdenProbePath> left,
+        Collection<BurdenProbePath> right
+    ) {
+        LinkedHashSet<BurdenProbePath> values = new LinkedHashSet<>();
+        addAllBurdenProbePaths(values, left);
+        addAllBurdenProbePaths(values, right);
+        return List.copyOf(values);
+    }
+
+    private static void addAll(Set<String> target, Collection<String> values) {
+        if (target == null || values == null) {
+            return;
+        }
+        for (String value : values) {
+            if (value != null && !value.isEmpty()) {
+                target.add(value);
+            }
+        }
+    }
+
+    private static void addAllBurdenProbePaths(
+        Set<BurdenProbePath> target,
+        Collection<BurdenProbePath> values
+    ) {
+        if (target == null || values == null) {
+            return;
+        }
+        for (BurdenProbePath value : values) {
+            if (
+                value != null
+                    && !value.sourcePinName().isEmpty()
+                    && !value.sinkPinName().isEmpty()
+            ) {
+                target.add(value);
+            }
+        }
     }
 
     private static List<SandboxMeasurement> runSerial(

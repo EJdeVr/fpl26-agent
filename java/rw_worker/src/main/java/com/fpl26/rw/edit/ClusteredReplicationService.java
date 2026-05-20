@@ -7994,6 +7994,9 @@ public final class ClusteredReplicationService {
                 copySandboxEvidenceField(evidence, envelope, "sandbox_results");
                 copySandboxEvidenceField(evidence, envelope, "sandbox_selected_candidate_id");
                 copySandboxEvidenceField(evidence, envelope, "sandbox_noop_won");
+                copySandboxEvidenceField(evidence, envelope, "sandbox_score_mode");
+                copySandboxEvidenceField(evidence, envelope, "noop_score_ps");
+                copySandboxEvidenceField(evidence, envelope, "best_edit_score_ps");
                 copySandboxEvidenceField(evidence, envelope, "sandbox_vivado_skeleton_worst_delay_ps");
                 copySandboxEvidenceField(evidence, envelope, "noop_worst_rw_delay_ps");
                 copySandboxEvidenceField(evidence, envelope, "edit_worst_rw_delay_ps");
