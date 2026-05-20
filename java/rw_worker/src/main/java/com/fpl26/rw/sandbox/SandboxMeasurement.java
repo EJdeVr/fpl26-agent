@@ -1,5 +1,6 @@
 package com.fpl26.rw.sandbox;
 
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -14,29 +15,19 @@ public record SandboxMeasurement(
     String routeRepairStatus,
     int unresolvedPinCount,
     int unroutedPinCount,
-    Double sandboxVivadoSkeletonWorstDelayPs,
-    Double sandboxReliefWorstDelayPs,
-    Double sandboxBurdenWorstDelayPs,
+    Double sandboxScorePs,
     String sandboxTimingMode,
     String sandboxTimingStatus,
-    List<Integer> selectedPathIndices,
-    int resolvedPathCount,
-    int unresolvedPathCount,
+    String probeUnionDigest,
+    int probeUnionSize,
+    int resolvedProbeCount,
+    int unresolvedProbeCount,
+    int absentProbeCount,
     int resolvedSegmentCount,
     int unresolvedSegmentCount,
-    boolean selectedPathTouchedEdit,
-    int selectedPathEditedSegmentCount,
-    int reliefPathCount,
-    int burdenProbeCount,
-    int resolvedBurdenProbeCount,
-    int unresolvedBurdenProbeCount,
-    int downstreamProbeCount,
-    int resolvedDownstreamProbeCount,
-    int unresolvedDownstreamProbeCount,
-    Double downstreamWorstDelayPs,
-    String downstreamWorstPathId,
-    String worstPathKind,
-    String worstPathId,
+    String worstProbeKind,
+    String worstProbeKey,
+    Double worstProbeDelayPs,
     String capStatus,
     String capReason,
     String capObject,
@@ -51,15 +42,9 @@ public record SandboxMeasurement(
     String failureClassification,
     String exceptionClass,
     String exceptionMessage,
+    List<Map<String, Object>> probeResolutionSample,
     Map<String, Object> routeRepairEvidence
 ) {
-    /*
-     * A complete measurement means the edit/no-op ran on an isolated Design
-     * copy, route repair left no unresolved pins, and the fixed Vivado
-     * critical-path ensemble resolved in RapidWright. The edit may touch none
-     * of those paths; that produces a zero/tie style comparison instead of a
-     * separate timing fallback or method-specific validity rule.
-     */
     public SandboxMeasurement {
         candidateId = safeString(candidateId);
         candidateOrder = Math.max(0, candidateOrder);
@@ -69,22 +54,15 @@ public record SandboxMeasurement(
         unroutedPinCount = Math.max(0, unroutedPinCount);
         sandboxTimingMode = safeString(sandboxTimingMode);
         sandboxTimingStatus = safeString(sandboxTimingStatus);
-        selectedPathIndices = selectedPathIndices == null ? List.of() : List.copyOf(selectedPathIndices);
-        resolvedPathCount = Math.max(0, resolvedPathCount);
-        unresolvedPathCount = Math.max(0, unresolvedPathCount);
+        probeUnionDigest = safeString(probeUnionDigest);
+        probeUnionSize = Math.max(0, probeUnionSize);
+        resolvedProbeCount = Math.max(0, resolvedProbeCount);
+        unresolvedProbeCount = Math.max(0, unresolvedProbeCount);
+        absentProbeCount = Math.max(0, absentProbeCount);
         resolvedSegmentCount = Math.max(0, resolvedSegmentCount);
         unresolvedSegmentCount = Math.max(0, unresolvedSegmentCount);
-        selectedPathEditedSegmentCount = Math.max(0, selectedPathEditedSegmentCount);
-        reliefPathCount = Math.max(0, reliefPathCount);
-        burdenProbeCount = Math.max(0, burdenProbeCount);
-        resolvedBurdenProbeCount = Math.max(0, resolvedBurdenProbeCount);
-        unresolvedBurdenProbeCount = Math.max(0, unresolvedBurdenProbeCount);
-        downstreamProbeCount = Math.max(0, downstreamProbeCount);
-        resolvedDownstreamProbeCount = Math.max(0, resolvedDownstreamProbeCount);
-        unresolvedDownstreamProbeCount = Math.max(0, unresolvedDownstreamProbeCount);
-        downstreamWorstPathId = safeString(downstreamWorstPathId);
-        worstPathKind = safeString(worstPathKind);
-        worstPathId = safeString(worstPathId);
+        worstProbeKind = safeString(worstProbeKind);
+        worstProbeKey = safeString(worstProbeKey);
         capStatus = safeString(capStatus);
         capReason = safeString(capReason);
         capObject = safeString(capObject);
@@ -99,6 +77,7 @@ public record SandboxMeasurement(
         failureClassification = safeString(failureClassification);
         exceptionClass = safeString(exceptionClass);
         exceptionMessage = safeString(exceptionMessage);
+        probeResolutionSample = immutableMapList(probeResolutionSample);
         routeRepairEvidence = routeRepairEvidence == null ? Map.of() : Map.copyOf(routeRepairEvidence);
     }
 
@@ -107,9 +86,9 @@ public record SandboxMeasurement(
             && routeRepairSucceeded
             && unresolvedPinCount == 0
             && unroutedPinCount == 0
-            && sandboxVivadoSkeletonWorstDelayPs != null
-            && Double.isFinite(sandboxVivadoSkeletonWorstDelayPs)
-            && resolvedPathCount > 0;
+            && sandboxScorePs != null
+            && Double.isFinite(sandboxScorePs)
+            && resolvedProbeCount > 0;
     }
 
     public static SandboxMeasurement failure(
@@ -180,28 +159,18 @@ public record SandboxMeasurement(
             0,
             0,
             null,
+            "",
+            "",
+            "",
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            "",
+            "",
             null,
-            null,
-            "",
-            "",
-            List.of(),
-            0,
-            0,
-            0,
-            0,
-            false,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            null,
-            "",
-            "",
-            "",
             "",
             "",
             "",
@@ -216,6 +185,7 @@ public record SandboxMeasurement(
             failureClassification,
             exceptionClass,
             exceptionMessage,
+            List.of(),
             Map.of()
         );
     }
@@ -231,31 +201,19 @@ public record SandboxMeasurement(
         values.put("route_repair_status", routeRepairStatus);
         values.put("unresolved_pin_count", unresolvedPinCount);
         values.put("unrouted_pin_count", unroutedPinCount);
-        values.put("sandbox_worst_ensemble_delay_ps", sandboxVivadoSkeletonWorstDelayPs);
-        values.put("sandbox_vivado_skeleton_worst_delay_ps", sandboxVivadoSkeletonWorstDelayPs);
-        values.put("sandbox_worst_rw_path_delay_ps", sandboxVivadoSkeletonWorstDelayPs);
-        values.put("sandbox_relief_worst_delay_ps", sandboxReliefWorstDelayPs);
-        values.put("sandbox_burden_worst_delay_ps", sandboxBurdenWorstDelayPs);
+        values.put("sandbox_score_ps", sandboxScorePs);
         values.put("sandbox_timing_mode", sandboxTimingMode);
         values.put("sandbox_timing_status", sandboxTimingStatus);
-        values.put("selected_path_indices", selectedPathIndices);
-        values.put("resolved_path_count", resolvedPathCount);
-        values.put("unresolved_path_count", unresolvedPathCount);
+        values.put("probe_union_digest", probeUnionDigest);
+        values.put("probe_union_size", probeUnionSize);
+        values.put("resolved_probe_count", resolvedProbeCount);
+        values.put("unresolved_probe_count", unresolvedProbeCount);
+        values.put("absent_probe_count", absentProbeCount);
         values.put("resolved_segment_count", resolvedSegmentCount);
         values.put("unresolved_segment_count", unresolvedSegmentCount);
-        values.put("selected_path_touched_edit", selectedPathTouchedEdit);
-        values.put("selected_path_edited_segment_count", selectedPathEditedSegmentCount);
-        values.put("relief_path_count", reliefPathCount);
-        values.put("burden_probe_count", burdenProbeCount);
-        values.put("resolved_burden_probe_count", resolvedBurdenProbeCount);
-        values.put("unresolved_burden_probe_count", unresolvedBurdenProbeCount);
-        values.put("downstream_probe_count", downstreamProbeCount);
-        values.put("resolved_downstream_probe_count", resolvedDownstreamProbeCount);
-        values.put("unresolved_downstream_probe_count", unresolvedDownstreamProbeCount);
-        values.put("downstream_worst_delay_ps", downstreamWorstDelayPs);
-        values.put("downstream_worst_path_id", downstreamWorstPathId);
-        values.put("worst_path_kind", worstPathKind);
-        values.put("worst_path_id", worstPathId);
+        values.put("worst_probe_kind", worstProbeKind);
+        values.put("worst_probe_key", worstProbeKey);
+        values.put("worst_probe_delay_ps", worstProbeDelayPs);
         values.put("cap_status", capStatus);
         values.put("cap_reason", capReason);
         values.put("cap_object", capObject);
@@ -271,11 +229,23 @@ public record SandboxMeasurement(
         values.put("complete_and_routed", completeAndRouted());
         values.put("exception_class", exceptionClass);
         values.put("exception_message", exceptionMessage);
+        values.put("probe_resolution_sample", probeResolutionSample);
         values.put("route_repair_evidence", routeRepairEvidence);
         return values;
     }
 
     private static String safeString(String value) {
         return value == null ? "" : value;
+    }
+
+    private static List<Map<String, Object>> immutableMapList(List<Map<String, Object>> values) {
+        if (values == null || values.isEmpty()) {
+            return List.of();
+        }
+        List<Map<String, Object>> copy = new ArrayList<>();
+        for (Map<String, Object> row : values) {
+            copy.add(row == null ? Map.of() : Map.copyOf(row));
+        }
+        return List.copyOf(copy);
     }
 }

@@ -92,28 +92,18 @@ class ClusteredReplicationPlanningTests(unittest.TestCase):
                             0,
                             0,
                             delayPs,
-                            delayPs,
-                            null,
-                            "bounded_relief_burden_ensemble_worst_rw_delay",
+                            "physical_diff_probe_union_worst_rw_delay",
                             "ok",
-                            List.of(0),
+                            "sha256:test_probe_union",
                             1,
-                            0,
-                            4,
-                            0,
-                            !originalNoop,
-                            originalNoop ? 0 : 1,
                             1,
                             0,
                             0,
+                            1,
                             0,
-                            0,
-                            0,
-                            0,
-                            null,
-                            "",
-                            "relief_vivado_critical",
-                            "path_index=0",
+                            "vivado_critical_path",
+                            "vivado_path|0",
+                            delayPs,
                             "ok",
                             "",
                             "",
@@ -128,6 +118,7 @@ class ClusteredReplicationPlanningTests(unittest.TestCase):
                             "none",
                             "",
                             "",
+                            List.of(),
                             Map.of()
                         );
                     }
@@ -144,28 +135,18 @@ class ClusteredReplicationPlanningTests(unittest.TestCase):
                             0,
                             0,
                             null,
+                            "",
+                            "",
+                            "",
+                            0,
+                            0,
+                            0,
+                            0,
+                            0,
+                            0,
+                            "",
+                            "",
                             null,
-                            null,
-                            "",
-                            "",
-                            List.of(),
-                            0,
-                            0,
-                            0,
-                            0,
-                            false,
-                            0,
-                            0,
-                            0,
-                            0,
-                            0,
-                            0,
-                            0,
-                            0,
-                            null,
-                            "",
-                            "",
-                            "",
                             "",
                             "",
                             "",
@@ -180,6 +161,7 @@ class ClusteredReplicationPlanningTests(unittest.TestCase):
                             "apply_failed",
                             "java.lang.IllegalStateException",
                             "synthetic edit apply failure",
+                            List.of(),
                             Map.of()
                         );
                     }
@@ -1239,7 +1221,8 @@ class ClusteredReplicationPlanningTests(unittest.TestCase):
         self.assertIn("measurementJobs.size()", runner_source)
         self.assertIn("measurePreparedCandidate", runner_source)
         self.assertIn("preparation.toFailedMeasurement()", worker_source)
-        self.assertIn("runEdit(\n                originalDcp", worker_source)
+        self.assertIn("if (cachedDesign == null)", worker_source)
+        self.assertIn("return measure(\n                originalDcp", worker_source)
         self.assertIn("cachedDesignStored", preparation_source)
 
     def test_normalized_params_are_deterministic_explicit_cap_profiles(self) -> None:

@@ -20,14 +20,15 @@ public record SandboxResult(
     String decisionKind,
     String decisionReason,
     String decisionMessage,
-    Double noopWorstRwDelayPs,
-    Double editWorstRwDelayPs,
+    Double noopScorePs,
+    Double bestEditScorePs,
     Double sandboxDeltaPs,
     Map<String, Object> executionEvidence
 ) {
     public static final String STATUS_OK = "ok";
     public static final String STATUS_FAILED = "failed";
     public static final String STATUS_INCONCLUSIVE = "inconclusive";
+    private static final String SCORE_MODE = "physical_diff_probe_union_worst_rw_delay";
 
     public SandboxResult {
         status = status == null ? "" : status;
@@ -105,15 +106,12 @@ public record SandboxResult(
         values.put("parallel_candidate_count", parallelCandidateCount);
         values.put("critical_path_count", criticalPathCount);
         values.put("critical_path_indices", criticalPathIndices);
-        values.put("sandbox_path_ensemble_size", criticalPathIndices.size());
         values.put("decision_kind", decisionKind);
         values.put("decision_reason", decisionReason);
         values.put("decision_message", decisionMessage);
-        values.put("sandbox_score_mode", "lowest_worst_bounded_ensemble_delay");
-        values.put("noop_score_ps", noopWorstRwDelayPs);
-        values.put("best_edit_score_ps", editWorstRwDelayPs);
-        values.put("noop_worst_rw_delay_ps", noopWorstRwDelayPs);
-        values.put("edit_worst_rw_delay_ps", editWorstRwDelayPs);
+        values.put("sandbox_score_mode", SCORE_MODE);
+        values.put("noop_score_ps", noopScorePs);
+        values.put("best_edit_score_ps", bestEditScorePs);
         values.put("sandbox_delta_ps", sandboxDeltaPs);
         values.put("execution_evidence", executionEvidence);
         for (Map.Entry<String, Object> entry : executionEvidence.entrySet()) {

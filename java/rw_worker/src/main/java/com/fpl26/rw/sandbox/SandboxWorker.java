@@ -20,38 +20,18 @@ public final class SandboxWorker {
         Path originalDcp,
         SandboxEditPlan noopPlan,
         int candidateOrder,
-        String comparisonGroupId
+        String comparisonGroupId,
+        List<SandboxProbeSpec> probeUnion,
+        String probeUnionDigest
     ) {
         return measure(
             originalDcp,
             noopPlan == null ? SandboxEditPlan.noop("original_noop") : noopPlan,
             true,
             candidateOrder,
-            comparisonGroupId
-        );
-    }
-
-    public SandboxMeasurement runEdit(Path originalDcp, SandboxEditPlan plan, int candidateOrder) {
-        return runEdit(
-            originalDcp,
-            plan,
-            candidateOrder,
-            plan == null ? "" : plan.candidateId()
-        );
-    }
-
-    public SandboxMeasurement runEdit(
-        Path originalDcp,
-        SandboxEditPlan plan,
-        int candidateOrder,
-        String comparisonGroupId
-    ) {
-        return measure(
-            originalDcp,
-            plan,
-            false,
-            candidateOrder,
-            comparisonGroupId
+            comparisonGroupId,
+            probeUnion,
+            probeUnionDigest
         );
     }
 
@@ -154,7 +134,9 @@ public final class SandboxWorker {
         Path originalDcp,
         SandboxCandidatePreparation preparation,
         SandboxEditPlan timingPlan,
-        SandboxDesignCache designCache
+        SandboxDesignCache designCache,
+        List<SandboxProbeSpec> probeUnion,
+        String probeUnionDigest
     ) {
         if (preparation == null) {
             return SandboxMeasurement.failure(
@@ -172,18 +154,23 @@ public final class SandboxWorker {
             ? null
             : designCache.take(cacheKey(preparation.candidateOrder(), preparation.candidateId()));
         if (cachedDesign == null) {
-            return runEdit(
+            return measure(
                 originalDcp,
                 plan,
+                false,
                 preparation.candidateOrder(),
-                preparation.comparisonGroupId()
+                preparation.comparisonGroupId(),
+                probeUnion,
+                probeUnionDigest
             );
         }
         return measurePreparedDesign(
             cachedDesign,
             preparation,
             plan,
-            true
+            true,
+            probeUnion,
+            probeUnionDigest
         );
     }
 
@@ -192,7 +179,9 @@ public final class SandboxWorker {
         SandboxEditPlan plan,
         boolean originalNoop,
         int candidateOrder,
-        String comparisonGroupId
+        String comparisonGroupId,
+        List<SandboxProbeSpec> probeUnion,
+        String probeUnionDigest
     ) {
         String candidateId = plan == null || plan.candidateId().isEmpty()
             ? "unnamed_sandbox_candidate"
@@ -210,7 +199,10 @@ public final class SandboxWorker {
             SandboxTimingMeasurement.TimingSnapshot timing =
                 SandboxTimingMeasurement.measure(
                     sandboxDesign,
-                    plan
+                    probeUnion,
+                    SandboxEditIdentityMapFactory.fromPlan(plan),
+                    originalNoop,
+                    probeUnionDigest
                 );
             String exceptionClass = timing.exceptionClass();
             String exceptionMessage = timing.exceptionMessage();
@@ -226,29 +218,19 @@ public final class SandboxWorker {
                 routeRepair.routeRepairStatus(),
                 0,
                 routeRepair.unroutedPinCountAfter(),
-                timing.skeletonWorstDelayPs(),
-                timing.reliefWorstDelayPs(),
-                timing.burdenWorstDelayPs(),
+                timing.scorePs(),
                 timing.timingMode(),
                 timing.timingStatus(),
-                timing.selectedPathIndices(),
-                timing.resolvedPathCount(),
-                timing.unresolvedPathCount(),
+                timing.probeUnionDigest(),
+                timing.probeUnionSize(),
+                timing.resolvedProbeCount(),
+                timing.unresolvedProbeCount(),
+                timing.absentProbeCount(),
                 timing.resolvedSegmentCount(),
                 timing.unresolvedSegmentCount(),
-                timing.selectedPathTouchedEdit(),
-                timing.selectedPathEditedSegmentCount(),
-                timing.reliefPathCount(),
-                timing.burdenProbeCount(),
-                timing.resolvedBurdenProbeCount(),
-                timing.unresolvedBurdenProbeCount(),
-                timing.downstreamProbeCount(),
-                timing.resolvedDownstreamProbeCount(),
-                timing.unresolvedDownstreamProbeCount(),
-                timing.downstreamWorstDelayPs(),
-                timing.downstreamWorstPathId(),
-                timing.worstPathKind(),
-                timing.worstPathId(),
+                timing.worstProbeKind(),
+                timing.worstProbeKey(),
+                timing.worstProbeDelayPs(),
                 timing.capStatus(),
                 timing.capReason(),
                 timing.capObject(),
@@ -265,11 +247,12 @@ public final class SandboxWorker {
                     routeSucceeded,
                     0,
                     routeRepair.unroutedPinCountAfter(),
-                    timing.skeletonWorstDelayPs(),
+                    timing.scorePs(),
                     exceptionClass
                 ),
                 exceptionClass,
                 exceptionMessage,
+                timing.probeResolutionSample(),
                 routeRepair.routeRepairEvidence()
             );
         } catch (RuntimeException exc) {
@@ -293,7 +276,9 @@ public final class SandboxWorker {
         Design sandboxDesign,
         SandboxCandidatePreparation preparation,
         SandboxEditPlan plan,
-        boolean cacheHit
+        boolean cacheHit,
+        List<SandboxProbeSpec> probeUnion,
+        String probeUnionDigest
     ) {
         String candidateId = preparation.candidateId().isEmpty()
             ? "unnamed_sandbox_candidate"
@@ -304,7 +289,10 @@ public final class SandboxWorker {
             SandboxTimingMeasurement.TimingSnapshot timing =
                 SandboxTimingMeasurement.measure(
                     sandboxDesign,
-                    plan
+                    probeUnion,
+                    SandboxEditIdentityMapFactory.fromPlan(plan),
+                    false,
+                    probeUnionDigest
                 );
             String exceptionClass = timing.exceptionClass();
             String exceptionMessage = timing.exceptionMessage();
@@ -319,29 +307,19 @@ public final class SandboxWorker {
                 preparation.routeRepairStatus(),
                 0,
                 preparation.unroutedPinCount(),
-                timing.skeletonWorstDelayPs(),
-                timing.reliefWorstDelayPs(),
-                timing.burdenWorstDelayPs(),
+                timing.scorePs(),
                 timing.timingMode(),
                 timing.timingStatus(),
-                timing.selectedPathIndices(),
-                timing.resolvedPathCount(),
-                timing.unresolvedPathCount(),
+                timing.probeUnionDigest(),
+                timing.probeUnionSize(),
+                timing.resolvedProbeCount(),
+                timing.unresolvedProbeCount(),
+                timing.absentProbeCount(),
                 timing.resolvedSegmentCount(),
                 timing.unresolvedSegmentCount(),
-                timing.selectedPathTouchedEdit(),
-                timing.selectedPathEditedSegmentCount(),
-                timing.reliefPathCount(),
-                timing.burdenProbeCount(),
-                timing.resolvedBurdenProbeCount(),
-                timing.unresolvedBurdenProbeCount(),
-                timing.downstreamProbeCount(),
-                timing.resolvedDownstreamProbeCount(),
-                timing.unresolvedDownstreamProbeCount(),
-                timing.downstreamWorstDelayPs(),
-                timing.downstreamWorstPathId(),
-                timing.worstPathKind(),
-                timing.worstPathId(),
+                timing.worstProbeKind(),
+                timing.worstProbeKey(),
+                timing.worstProbeDelayPs(),
                 timing.capStatus(),
                 timing.capReason(),
                 timing.capObject(),
@@ -358,11 +336,12 @@ public final class SandboxWorker {
                     preparation.routeRepairSucceeded(),
                     0,
                     preparation.unroutedPinCount(),
-                    timing.skeletonWorstDelayPs(),
+                    timing.scorePs(),
                     exceptionClass
                 ),
                 exceptionClass,
                 exceptionMessage,
+                timing.probeResolutionSample(),
                 routeRepairEvidenceWithCache(preparation.routeRepairEvidence(), cacheHit)
             );
         } catch (RuntimeException exc) {
@@ -388,7 +367,7 @@ public final class SandboxWorker {
          * checkpoint import. Parallel imports of the same DCP/EDIF bundle can
          * race inside RapidWright/Vivado EDIF handling and report a readable
          * sidecar as unusable. Once the Design is loaded, edit application,
-         * route repair, and skeleton timing run independently per worker.
+         * route repair, and probe-union timing run independently per worker.
          */
         synchronized (DESIGN_READ_LOCK) {
             return Design.readCheckpoint(originalDcp);
@@ -416,7 +395,7 @@ public final class SandboxWorker {
         boolean routeSucceeded,
         int unresolvedPinCount,
         int unroutedPinCount,
-        Double skeletonDelayPs,
+        Double scorePs,
         String exceptionClass
     ) {
         if (!applySucceeded) {
@@ -428,7 +407,7 @@ public final class SandboxWorker {
         if (unresolvedPinCount > 0 || unroutedPinCount > 0) {
             return "unrouted_or_unresolved_pins";
         }
-        if (skeletonDelayPs == null || !Double.isFinite(skeletonDelayPs)) {
+        if (scorePs == null || !Double.isFinite(scorePs)) {
             return exceptionClass == null || exceptionClass.isEmpty()
                 ? "timing_measurement_unavailable"
                 : "timing_measurement_failed";

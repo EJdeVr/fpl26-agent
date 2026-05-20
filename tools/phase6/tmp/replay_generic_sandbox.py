@@ -31,7 +31,11 @@ package com.fpl26.rw.edit;
 
 import com.fpl26.rw.sandbox.SandboxEditPlan;
 import com.fpl26.rw.sandbox.SandboxEditApplier;
+import com.fpl26.rw.sandbox.SandboxEditIdentityMapFactory;
 import com.fpl26.rw.sandbox.SandboxMeasurement;
+import com.fpl26.rw.sandbox.SandboxPhysicalDiff;
+import com.fpl26.rw.sandbox.SandboxPhysicalSnapshot;
+import com.fpl26.rw.sandbox.SandboxProbeUnionBuilder;
 import com.fpl26.rw.sandbox.SandboxRequest;
 import com.fpl26.rw.sandbox.SandboxResult;
 import com.fpl26.rw.sandbox.SandboxRunner;
@@ -158,7 +162,8 @@ public final class SandboxReplayMain {
                         skipTiming,
                         writeDcpDir,
                         originalOnly,
-                        skipOriginal
+                        skipOriginal,
+                        timingContext
                     )
                 );
             }
@@ -180,137 +185,104 @@ public final class SandboxReplayMain {
         boolean skipTiming,
         Path writeDcpDir,
         boolean originalOnly,
-        boolean skipOriginal
+        boolean skipOriginal,
+        WorkerTimingContext timingContext
     ) throws Exception {
         List<Map<String, Object>> measurements = new ArrayList<>();
-        SandboxTimingIntent sharedIntent = sharedBatchTimingIntent(editPlans);
+        SandboxProbeUnionBuilder.Result probeUnion = buildProbeUnion(
+            dcp,
+            editPlans,
+            skipRouteRepair,
+            skipTiming,
+            timingContext
+        );
         if (!skipOriginal) {
             measurements.add(
                 measureStage(
                     dcp,
-                    SandboxEditPlan.noop("original_noop", sharedIntent),
+                    SandboxEditPlan.noop("original_noop"),
                     true,
                     true,
                     skipTiming,
-                    writeDcpDir
+                    writeDcpDir,
+                    probeUnion
                 )
             );
         }
         if (!originalOnly) {
             for (SandboxEditPlan plan : editPlans) {
-                SandboxEditPlan mergedPlan = plan.withTimingIntent(
-                    mergeBatchTimingIntent(sharedIntent, plan.timingIntent())
-                );
                 measurements.add(
                     measureStage(
                         dcp,
-                        mergedPlan,
+                        plan,
                         false,
                         skipRouteRepair,
                         skipTiming,
-                        writeDcpDir
+                        writeDcpDir,
+                        probeUnion
                     )
                 );
             }
         }
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("status", "stage_replay");
-        result.put("shared_timing_intent", timingIntentSummary(sharedIntent));
+        result.put("probe_union", probeUnion.toMap());
         result.put("measurements", measurements);
         return result;
     }
 
-    private static SandboxTimingIntent sharedBatchTimingIntent(List<SandboxEditPlan> editPlans) {
-        if (editPlans == null || editPlans.isEmpty()) {
-            return SandboxTimingIntent.empty();
-        }
-        List<WorkerCriticalPath> criticalPaths = List.of();
-        LinkedHashSet<String> affectedNetNames = new LinkedHashSet<>();
-        LinkedHashSet<String> reroutedNetNames = new LinkedHashSet<>();
-        LinkedHashSet<String> movedCellNames = new LinkedHashSet<>();
-        LinkedHashSet<String> movedPinNames = new LinkedHashSet<>();
-        LinkedHashSet<String> movedSinkPinNames = new LinkedHashSet<>();
-        LinkedHashSet<String> burdenedExistingNetNames = new LinkedHashSet<>();
-        LinkedHashSet<String> boundaryNetNames = new LinkedHashSet<>();
-        LinkedHashSet<BurdenProbePath> burdenProbePaths = new LinkedHashSet<>();
-        LinkedHashSet<String> burdenProbeSinkPinNames = new LinkedHashSet<>();
-        for (SandboxEditPlan plan : editPlans) {
-            SandboxTimingIntent intent = plan == null ? null : plan.timingIntent();
-            if (intent == null) {
-                continue;
+    private static SandboxProbeUnionBuilder.Result buildProbeUnion(
+        Path dcp,
+        List<SandboxEditPlan> editPlans,
+        boolean skipRouteRepair,
+        boolean skipTiming,
+        WorkerTimingContext timingContext
+    ) {
+        List<SandboxProbeUnionBuilder.CandidateDiffContribution> contributions = new ArrayList<>();
+        if (!skipTiming && editPlans != null && !editPlans.isEmpty()) {
+            SandboxPhysicalSnapshot originalSnapshot =
+                SandboxPhysicalSnapshot.fromDesign(Design.readCheckpoint(dcp));
+            for (SandboxEditPlan plan : editPlans) {
+                if (plan == null) {
+                    continue;
+                }
+                contributions.add(
+                    new SandboxProbeUnionBuilder.CandidateDiffContribution(
+                        plan.candidateId(),
+                        physicalDiffForPlan(dcp, plan, skipRouteRepair, originalSnapshot)
+                    )
+                );
             }
-            if (criticalPaths.isEmpty() && !intent.criticalPaths().isEmpty()) {
-                criticalPaths = intent.criticalPaths();
-            }
-            addAll(affectedNetNames, intent.affectedNetNames());
-            addAll(reroutedNetNames, intent.reroutedNetNames());
-            addAll(movedCellNames, intent.movedCellNames());
-            addAll(movedPinNames, intent.movedPinNames());
-            addAll(movedSinkPinNames, intent.movedSinkPinNames());
-            addAll(burdenedExistingNetNames, intent.burdenedExistingNetNames());
-            addAll(boundaryNetNames, intent.boundaryNetNames());
-            addAllBurdenProbePaths(burdenProbePaths, intent.burdenProbePaths());
-            addAll(burdenProbeSinkPinNames, intent.burdenProbeSinkPinNames());
         }
-        return new SandboxTimingIntent(
-            criticalPaths,
-            List.copyOf(affectedNetNames),
-            List.copyOf(reroutedNetNames),
-            List.copyOf(movedCellNames),
-            List.copyOf(movedPinNames),
-            List.copyOf(movedSinkPinNames),
-            List.of(),
-            List.copyOf(burdenedExistingNetNames),
-            List.copyOf(boundaryNetNames),
-            List.copyOf(burdenProbePaths),
-            List.copyOf(burdenProbeSinkPinNames),
-            List.of(),
-            List.of()
+        return SandboxProbeUnionBuilder.build(
+            timingContext == null ? List.of() : timingContext.criticalPaths(),
+            contributions,
+            SandboxProbeUnionBuilder.Config.defaultConfig()
         );
     }
 
-    private static SandboxTimingIntent mergeBatchTimingIntent(
-        SandboxTimingIntent sharedIntent,
-        SandboxTimingIntent editIntent
+    private static SandboxPhysicalDiff physicalDiffForPlan(
+        Path dcp,
+        SandboxEditPlan plan,
+        boolean skipRouteRepair,
+        SandboxPhysicalSnapshot originalSnapshot
     ) {
-        SandboxTimingIntent shared = sharedIntent == null
-            ? SandboxTimingIntent.empty()
-            : sharedIntent;
-        SandboxTimingIntent edit = editIntent == null
-            ? SandboxTimingIntent.empty()
-            : editIntent;
-        return new SandboxTimingIntent(
-            shared.criticalPaths(),
-            union(shared.affectedNetNames(), edit.affectedNetNames()),
-            union(shared.reroutedNetNames(), edit.reroutedNetNames()),
-            union(shared.movedCellNames(), edit.movedCellNames()),
-            union(shared.movedPinNames(), edit.movedPinNames()),
-            union(shared.movedSinkPinNames(), edit.movedSinkPinNames()),
-            edit.createdOrDestinationNetNames(),
-            union(shared.burdenedExistingNetNames(), edit.burdenedExistingNetNames()),
-            union(shared.boundaryNetNames(), edit.boundaryNetNames()),
-            unionBurdenProbePaths(shared.burdenProbePaths(), edit.burdenProbePaths()),
-            union(shared.burdenProbeSinkPinNames(), edit.burdenProbeSinkPinNames()),
-            edit.pathPinRemaps(),
-            edit.netRemaps()
+        Design design = Design.readCheckpoint(dcp);
+        SandboxEditApplier.apply(design, plan);
+        if (!skipRouteRepair && plan.repairScope() != null && plan.repairScope().repairUnroutedPins()) {
+            if (plan.netFanoutCuts().isEmpty()) {
+                RouteRepair.repairUnroutedPinsOnSelectedNetsWithRwRoute(
+                    design,
+                    plan.repairScope().affectedNetNames()
+                );
+            } else {
+                RouteRepair.repairFanoutUnroutedPinsWithRwRoute(design);
+            }
+        }
+        return SandboxPhysicalDiff.between(
+            originalSnapshot,
+            SandboxPhysicalSnapshot.fromDesign(design)
         );
-    }
-
-    private static List<String> union(Collection<String> left, Collection<String> right) {
-        LinkedHashSet<String> values = new LinkedHashSet<>();
-        addAll(values, left);
-        addAll(values, right);
-        return List.copyOf(values);
-    }
-
-    private static List<BurdenProbePath> unionBurdenProbePaths(
-        Collection<BurdenProbePath> left,
-        Collection<BurdenProbePath> right
-    ) {
-        LinkedHashSet<BurdenProbePath> values = new LinkedHashSet<>();
-        addAllBurdenProbePaths(values, left);
-        addAllBurdenProbePaths(values, right);
-        return List.copyOf(values);
     }
 
     private static void addAll(Set<String> target, Collection<String> values) {
@@ -842,7 +814,8 @@ public final class SandboxReplayMain {
         boolean originalNoop,
         boolean skipRouteRepair,
         boolean skipTiming,
-        Path writeDcpDir
+        Path writeDcpDir,
+        SandboxProbeUnionBuilder.Result probeUnion
     ) {
         Map<String, Object> row = new LinkedHashMap<>();
         String candidateId = plan == null || plan.candidateId().isEmpty()
@@ -883,28 +856,28 @@ public final class SandboxReplayMain {
             if (!skipTiming) {
                 long timingStart = System.nanoTime();
                 SandboxTimingMeasurement.TimingSnapshot timing =
-                    SandboxTimingMeasurement.measure(design, plan);
+                    SandboxTimingMeasurement.measure(
+                        design,
+                        probeUnion.probes(),
+                        SandboxEditIdentityMapFactory.fromPlan(plan),
+                        originalNoop,
+                        probeUnion.probeUnionDigest()
+                    );
                 row.put("timing_ms", elapsedMs(timingStart));
-                row.put("sandbox_vivado_skeleton_worst_delay_ps", timing.skeletonWorstDelayPs());
-                row.put("sandbox_worst_rw_path_delay_ps", timing.skeletonWorstDelayPs());
-                row.put("sandbox_worst_ensemble_delay_ps", timing.skeletonWorstDelayPs());
-                row.put("sandbox_relief_worst_delay_ps", timing.reliefWorstDelayPs());
-                row.put("sandbox_burden_worst_delay_ps", timing.burdenWorstDelayPs());
+                row.put("sandbox_score_ps", timing.scorePs());
                 row.put("sandbox_timing_mode", timing.timingMode());
                 row.put("sandbox_timing_status", timing.timingStatus());
-                row.put("selected_path_indices", timing.selectedPathIndices());
-                row.put("relief_path_count", timing.reliefPathCount());
-                row.put("burden_probe_count", timing.burdenProbeCount());
-                row.put("resolved_burden_probe_count", timing.resolvedBurdenProbeCount());
-                row.put("unresolved_burden_probe_count", timing.unresolvedBurdenProbeCount());
-                row.put("resolved_path_count", timing.resolvedPathCount());
-                row.put("unresolved_path_count", timing.unresolvedPathCount());
+                row.put("probe_union_digest", timing.probeUnionDigest());
+                row.put("probe_union_size", timing.probeUnionSize());
+                row.put("resolved_probe_count", timing.resolvedProbeCount());
+                row.put("unresolved_probe_count", timing.unresolvedProbeCount());
+                row.put("absent_probe_count", timing.absentProbeCount());
                 row.put("resolved_segment_count", timing.resolvedSegmentCount());
                 row.put("unresolved_segment_count", timing.unresolvedSegmentCount());
-                row.put("worst_path_kind", timing.worstPathKind());
-                row.put("worst_path_id", timing.worstPathId());
-                row.put("selected_path_touched_edit", timing.selectedPathTouchedEdit());
-                row.put("selected_path_edited_segment_count", timing.selectedPathEditedSegmentCount());
+                row.put("worst_probe_kind", timing.worstProbeKind());
+                row.put("worst_probe_key", timing.worstProbeKey());
+                row.put("worst_probe_delay_ps", timing.worstProbeDelayPs());
+                row.put("probe_resolution_sample", timing.probeResolutionSample());
                 row.put("cap_status", timing.capStatus());
                 row.put("cap_reason", timing.capReason());
                 row.put("cap_object", timing.capObject());
@@ -1269,27 +1242,20 @@ def sandbox_measurement_summary(row: dict[str, Any]) -> dict[str, Any]:
         "route_repair_succeeded",
         "route_repair_status",
         "unrouted_pin_count",
-        "sandbox_worst_rw_path_delay_ps",
-        "sandbox_worst_ensemble_delay_ps",
-        "sandbox_vivado_skeleton_worst_delay_ps",
-        "sandbox_relief_worst_delay_ps",
-        "sandbox_burden_worst_delay_ps",
-        "downstream_worst_delay_ps",
-        "worst_path_kind",
-        "worst_path_id",
-        "downstream_worst_path_id",
-        "selected_path_indices",
-        "relief_path_count",
-        "burden_probe_count",
-        "resolved_burden_probe_count",
-        "unresolved_burden_probe_count",
-        "downstream_probe_count",
-        "resolved_downstream_probe_count",
-        "unresolved_downstream_probe_count",
-        "resolved_path_count",
-        "unresolved_path_count",
+        "sandbox_score_ps",
+        "sandbox_timing_mode",
+        "sandbox_timing_status",
+        "probe_union_digest",
+        "probe_union_size",
+        "resolved_probe_count",
+        "unresolved_probe_count",
+        "absent_probe_count",
         "resolved_segment_count",
         "unresolved_segment_count",
+        "worst_probe_kind",
+        "worst_probe_key",
+        "worst_probe_delay_ps",
+        "probe_resolution_sample",
         "exception_class",
         "exception_message",
     )
@@ -1319,7 +1285,8 @@ def sandbox_summary_from_plan(plan: dict[str, Any]) -> dict[str, Any]:
         "sandbox_worker_count",
         "sandbox_candidate_count",
         "sandbox_parallel_candidate_count",
-        "sandbox_path_ensemble_size",
+        "sandbox_probe_union_size",
+        "sandbox_probe_union_digest",
         "sandbox_critical_path_count",
         "noop_score_ps",
         "best_edit_score_ps",
@@ -1362,8 +1329,6 @@ def sandbox_evidence_from_plan(plan: dict[str, Any]) -> dict[str, Any]:
     for key in (
         "noop_score_ps",
         "best_edit_score_ps",
-        "edit_worst_rw_delay_ps",
-        "noop_worst_rw_delay_ps",
         "final_consideration_set",
         "final_consideration_included",
         "final_consideration_reasons",

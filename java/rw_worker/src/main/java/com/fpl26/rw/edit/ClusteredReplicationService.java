@@ -2607,10 +2607,10 @@ public final class ClusteredReplicationService {
                 reason
             )
         ) {
-            return "generic clustered sandbox Vivado skeleton timing was inconclusive, so structural ranking selected the candidate";
+            return "generic clustered sandbox probe-union timing was inconclusive, so structural ranking selected the candidate";
         }
         if (ReplicationCandidateEnvelope.CLUSTERED_SANDBOX_SKELETON_TIMING_TIE.equals(reason)) {
-            return "generic clustered sandbox Vivado skeleton timing tied no-op and edit, so structural ranking selected the candidate";
+            return "generic clustered sandbox probe-union timing tied no-op and edit, so structural ranking selected the candidate";
         }
         if (EQUIVALENT_DRIVER_CURRENT_WIRING_STRUCTURAL_BASELINE_WINS.equals(reason)) {
             return "equivalent-driver mutation did not beat the current-wiring no-op baseline under structural two-net ranking";
@@ -8005,17 +8005,16 @@ public final class ClusteredReplicationService {
                 copySandboxEvidenceField(evidence, envelope, "sandbox_execution_mode");
                 copySandboxEvidenceField(evidence, envelope, "sandbox_parallel_candidate_count");
                 copySandboxEvidenceField(evidence, envelope, "sandbox_candidate_count");
-                copySandboxEvidenceField(evidence, envelope, "sandbox_path_ensemble_size");
                 copySandboxEvidenceField(evidence, envelope, "sandbox_original_noop_result");
                 copySandboxEvidenceField(evidence, envelope, "sandbox_results");
                 copySandboxEvidenceField(evidence, envelope, "sandbox_selected_candidate_id");
                 copySandboxEvidenceField(evidence, envelope, "sandbox_noop_won");
                 copySandboxEvidenceField(evidence, envelope, "sandbox_score_mode");
+                copySandboxEvidenceField(evidence, envelope, "sandbox_probe_union_size");
+                copySandboxEvidenceField(evidence, envelope, "sandbox_probe_union_digest");
                 copySandboxEvidenceField(evidence, envelope, "noop_score_ps");
                 copySandboxEvidenceField(evidence, envelope, "best_edit_score_ps");
-                copySandboxEvidenceField(evidence, envelope, "sandbox_vivado_skeleton_worst_delay_ps");
-                copySandboxEvidenceField(evidence, envelope, "noop_worst_rw_delay_ps");
-                copySandboxEvidenceField(evidence, envelope, "edit_worst_rw_delay_ps");
+                copySandboxEvidenceField(evidence, envelope, "sandbox_selected_score_ps");
                 copySandboxEvidenceField(evidence, envelope, "sandbox_delta_ps");
                 copySandboxEvidenceField(evidence, envelope, "sandbox_status");
                 copySandboxEvidenceField(evidence, envelope, "sandbox_decision_kind");
