@@ -25,6 +25,8 @@ import com.fpl26.rw.sandbox.ControlledFfCloneOp;
 import com.fpl26.rw.sandbox.NetRemap;
 import com.fpl26.rw.sandbox.PathPinRemap;
 import com.fpl26.rw.sandbox.RouteRepairScopeSpec;
+import com.fpl26.rw.sandbox.SandboxAffectedBranchKind;
+import com.fpl26.rw.sandbox.SandboxAffectedBranchSeed;
 import com.fpl26.rw.sandbox.SandboxEditPlan;
 import com.fpl26.rw.sandbox.SandboxTimingIntent;
 import com.xilinx.rapidwright.design.Cell;
@@ -1328,6 +1330,11 @@ public final class FfDriverFanoutReplication {
         List<String> affectedNets = uniqueStrings(concatStrings(sourceNets, boundaryNetNames));
         List<String> movedSinkPins = uniqueStrings(candidate.partition.replicaGroupPins);
         List<BurdenProbePath> burdenProbePaths = burdenProbePathsForOriginalGroup(candidate);
+        List<SandboxAffectedBranchSeed> affectedBranchSeeds = controlledFfAffectedBranchSeeds(
+            candidateId,
+            candidate,
+            affectedNets
+        );
         List<String> movedCells = new ArrayList<>();
         List<String> movedPins = new ArrayList<>();
         for (String sinkPin : movedSinkPins) {
@@ -1365,12 +1372,249 @@ public final class FfDriverFanoutReplication {
                 List.<PathPinRemap>of(),
                 List.<NetRemap>of()
             ),
-            List.of(),
+            affectedBranchSeeds,
             Math.max(1, candidate.placementTargets.size()),
             Math.max(1, affectedNets.size()),
             movedSinkPins.size(),
             proofManifestId
         );
+    }
+
+    private static List<SandboxAffectedBranchSeed> controlledFfAffectedBranchSeeds(
+        String candidateId,
+        FfReplicationPlanCandidate candidate,
+        List<String> affectedNets
+    ) {
+        if (candidate == null || candidate.partition == null) {
+            return List.of();
+        }
+        List<SandboxAffectedBranchSeed> seeds = new ArrayList<>();
+        Set<String> seedKeys = new LinkedHashSet<>();
+        for (String sinkPin : candidate.partition.originalGroupPins) {
+            addFfSeed(
+                seeds,
+                seedKeys,
+                SandboxAffectedBranchKind.FF_ORIGINAL_Q_RETAINED_SINK,
+                "ff|original_retained|" + candidate.sourceNetName + "|" + sinkPin,
+                "original_q",
+                candidate.driverPin,
+                sinkPin,
+                candidate.sourceNetName,
+                "",
+                "",
+                candidateId,
+                "semantic"
+            );
+        }
+        for (int index = 0; index < candidate.partition.replicaGroupPinSets.size(); index++) {
+            String replicaCell = controlledFfReplicaCellName(candidate.sourceCellName, index);
+            String replicaQPin = replicaCell + "/Q";
+            String replicaNet = controlledFfReplicaQNetName(candidate.sourceCellName, index);
+            for (String sinkPin : candidate.partition.replicaGroupPinSets.get(index)) {
+                String priority = sinkPin != null && sinkPin.equals(candidate.partition.criticalSinkPin)
+                    ? "critical"
+                    : "semantic";
+                addFfSeed(
+                    seeds,
+                    seedKeys,
+                    SandboxAffectedBranchKind.FF_CLONE_Q_MOVED_SINK,
+                    "ff|clone_moved|replica_" + index + "|" + replicaNet + "|" + sinkPin,
+                    "clone_q",
+                    replicaQPin,
+                    sinkPin,
+                    replicaNet,
+                    candidate.driverPin,
+                    candidate.sourceNetName,
+                    candidateId,
+                    priority
+                );
+                addFfSeed(
+                    seeds,
+                    seedKeys,
+                    SandboxAffectedBranchKind.FF_ORIGINAL_Q_MOVED_SINK_NOOP_COUNTERPART,
+                    "ff|original_moved_noop|replica_" + index + "|" + candidate.sourceNetName + "|" + sinkPin,
+                    "original_q",
+                    candidate.driverPin,
+                    sinkPin,
+                    candidate.sourceNetName,
+                    replicaQPin,
+                    replicaNet,
+                    candidateId,
+                    priority.equals("critical") ? "critical_noop_counterpart" : "noop_counterpart"
+                );
+            }
+        }
+        addControlledFfBoundarySeeds(seeds, seedKeys, candidateId, candidate);
+        for (String affectedNet : affectedNets == null ? List.<String>of() : affectedNets) {
+            addFfSeed(
+                seeds,
+                seedKeys,
+                SandboxAffectedBranchKind.REPAIR_SCOPE_BRANCH,
+                "ff|repair_scope|" + affectedNet,
+                "repair_scope_net",
+                "",
+                "",
+                affectedNet,
+                "",
+                "",
+                candidateId,
+                "repair_scope"
+            );
+        }
+        return List.copyOf(seeds);
+    }
+
+    private static void addControlledFfBoundarySeeds(
+        List<SandboxAffectedBranchSeed> seeds,
+        Set<String> seedKeys,
+        String candidateId,
+        FfReplicationPlanCandidate candidate
+    ) {
+        for (int index = 0; index < candidate.placementTargets.size(); index++) {
+            PlacementTarget target = candidate.placementTargets.get(index);
+            String replicaCell = controlledFfReplicaCellName(candidate.sourceCellName, index);
+            if (target == null || target.belLocalPlacementQualityEvidence == null) {
+                continue;
+            }
+            addControlledFfBoundarySeedsFromEvidence(
+                seeds,
+                seedKeys,
+                candidateId,
+                candidate.sourceCellName,
+                replicaCell,
+                "replica_" + index,
+                target.belLocalPlacementQualityEvidence
+            );
+        }
+    }
+
+    private static void addControlledFfBoundarySeedsFromEvidence(
+        List<SandboxAffectedBranchSeed> seeds,
+        Set<String> seedKeys,
+        String candidateId,
+        String sourceCellName,
+        String replicaCell,
+        String replicaId,
+        Object evidence
+    ) {
+        if (evidence instanceof Map<?, ?> map) {
+            Object rows = map.get("required_site_wire_evidence");
+            if (rows instanceof List<?> list) {
+                addControlledFfBoundaryRows(seeds, seedKeys, candidateId, sourceCellName, replicaCell, replicaId, list);
+            }
+            for (Object child : map.values()) {
+                addControlledFfBoundarySeedsFromEvidence(
+                    seeds,
+                    seedKeys,
+                    candidateId,
+                    sourceCellName,
+                    replicaCell,
+                    replicaId,
+                    child
+                );
+            }
+        } else if (evidence instanceof List<?> list) {
+            addControlledFfBoundaryRows(seeds, seedKeys, candidateId, sourceCellName, replicaCell, replicaId, list);
+            for (Object child : list) {
+                addControlledFfBoundarySeedsFromEvidence(
+                    seeds,
+                    seedKeys,
+                    candidateId,
+                    sourceCellName,
+                    replicaCell,
+                    replicaId,
+                    child
+                );
+            }
+        }
+    }
+
+    private static void addControlledFfBoundaryRows(
+        List<SandboxAffectedBranchSeed> seeds,
+        Set<String> seedKeys,
+        String candidateId,
+        String sourceCellName,
+        String replicaCell,
+        String replicaId,
+        List<?> rows
+    ) {
+        for (Object rowObject : rows) {
+            if (!(rowObject instanceof Map<?, ?> row)) {
+                continue;
+            }
+            String logicalPin = valueString(row.get("logical_pin"));
+            String boundaryNet = valueString(row.get("source_boundary_net"));
+            String scope = valueString(row.get("scope"));
+            if (
+                logicalPin.isEmpty()
+                    || boundaryNet.isEmpty()
+                    || "Q".equals(logicalPin)
+                    || "output".equals(scope)
+            ) {
+                continue;
+            }
+            addFfSeed(
+                seeds,
+                seedKeys,
+                SandboxAffectedBranchKind.FF_BOUNDARY_INPUT_TO_CLONE,
+                "ff|boundary|" + replicaId + "|" + boundaryNet + "|" + replicaCell + "/" + logicalPin,
+                "boundary_net",
+                sourceCellName + "/" + logicalPin,
+                replicaCell + "/" + logicalPin,
+                boundaryNet,
+                "",
+                "",
+                candidateId,
+                "boundary"
+            );
+        }
+    }
+
+    private static void addFfSeed(
+        List<SandboxAffectedBranchSeed> seeds,
+        Set<String> seedKeys,
+        SandboxAffectedBranchKind kind,
+        String seedKey,
+        String sourcePinRole,
+        String sourcePinName,
+        String sinkPinName,
+        String netName,
+        String noopCounterpartPinName,
+        String noopCounterpartNetName,
+        String candidateId,
+        String priorityClass
+    ) {
+        if (seeds == null || seedKeys == null || kind == null) {
+            return;
+        }
+        SandboxAffectedBranchSeed seed = new SandboxAffectedBranchSeed(
+            kind,
+            seedKey,
+            sourcePinRole,
+            sourcePinName,
+            sinkPinName,
+            netName,
+            noopCounterpartPinName,
+            noopCounterpartNetName,
+            candidateId,
+            "ff",
+            priorityClass
+        );
+        if (seedKeys.add(seed.stableKey())) {
+            seeds.add(seed);
+        }
+    }
+
+    private static String controlledFfReplicaCellName(String sourceCellName, int index) {
+        return sourceCellName + "_controlled_clone_" + Math.max(0, index);
+    }
+
+    private static String controlledFfReplicaQNetName(String sourceCellName, int index) {
+        return sourceCellName + "_controlled_q" + (index <= 0 ? "" : "_" + index);
+    }
+
+    private static String valueString(Object value) {
+        return value == null ? "" : String.valueOf(value);
     }
 
     private static List<String> controlledFfSandboxBoundaryNetNames(

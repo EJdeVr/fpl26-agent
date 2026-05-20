@@ -73,6 +73,8 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         edit_plan_source = java_source("sandbox", "SandboxEditPlan.java")
         seed_source = java_source("sandbox", "SandboxAffectedBranchSeed.java")
         kind_source = java_source("sandbox", "SandboxAffectedBranchKind.java")
+        clustered_factory_source = java_source("edit", "ClusteredSandboxEditPlanFactory.java")
+        ff_driver_source = java_source("edit", "ff", "FfDriverFanoutReplication.java")
         replay_source = (REPO_ROOT / "tools" / "phase6" / "tmp" / "replay_generic_sandbox.py").read_text(
             encoding="utf-8"
         )
@@ -93,7 +95,10 @@ class WorkerFeatureSourceTests(unittest.TestCase):
             "ff_boundary_input_to_clone",
             "lut_clone_o_moved_sink",
             "lut_original_o_retained_sink",
+            "lut_original_o_moved_sink_noop_counterpart",
             "lut_boundary_input_to_clone",
+            "shortcone_old_output_retained_sink",
+            "shortcone_old_output_moved_sink_noop_counterpart",
             "shortcone_new_output_moved_sink",
             "shortcone_boundary_input",
             "ed_source_retained_sink",
@@ -105,7 +110,21 @@ class WorkerFeatureSourceTests(unittest.TestCase):
             with self.subTest(kind=kind):
                 self.assertIn(kind, kind_source)
         self.assertIn("affected_branch_seed_count", replay_source)
+        self.assertIn("affected_branch_seed_kind_counts", replay_source)
         self.assertIn("affected_branch_seed_sample", replay_source)
+        self.assertIn("addCloneMovedSinkSeeds", clustered_factory_source)
+        self.assertIn("addCloneRetainedSinkSeeds", clustered_factory_source)
+        self.assertIn("addBoundarySeed", clustered_factory_source)
+        self.assertIn("addEdAffectedBranchSeeds", clustered_factory_source)
+        self.assertIn("ED_DESTINATION_EXISTING_SINK", clustered_factory_source)
+        self.assertIn("ED_DESTINATION_MOVED_SINK", clustered_factory_source)
+        self.assertIn("LUT_BOUNDARY_INPUT_TO_CLONE", clustered_factory_source)
+        self.assertIn("SHORTCONE_BOUNDARY_INPUT", clustered_factory_source)
+        self.assertIn("controlledFfAffectedBranchSeeds", ff_driver_source)
+        self.assertIn("FF_CLONE_Q_MOVED_SINK", ff_driver_source)
+        self.assertIn("FF_ORIGINAL_Q_RETAINED_SINK", ff_driver_source)
+        self.assertIn("FF_ORIGINAL_Q_MOVED_SINK_NOOP_COUNTERPART", ff_driver_source)
+        self.assertIn("FF_BOUNDARY_INPUT_TO_CLONE", ff_driver_source)
 
     def test_worker_does_not_silently_convert_extractor_failure_to_empty_paths(self) -> None:
         timing_source = (

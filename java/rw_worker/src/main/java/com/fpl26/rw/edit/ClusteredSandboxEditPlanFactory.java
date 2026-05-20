@@ -11,6 +11,8 @@ import com.fpl26.rw.sandbox.PathPinRemap;
 import com.fpl26.rw.sandbox.PinConnectOp;
 import com.fpl26.rw.sandbox.PinDisconnectOp;
 import com.fpl26.rw.sandbox.RouteRepairScopeSpec;
+import com.fpl26.rw.sandbox.SandboxAffectedBranchKind;
+import com.fpl26.rw.sandbox.SandboxAffectedBranchSeed;
 import com.fpl26.rw.sandbox.SandboxEditPlan;
 import com.fpl26.rw.sandbox.SandboxTimingIntent;
 import com.fpl26.rw.sandbox.SinkMoveOp;
@@ -114,6 +116,8 @@ public final class ClusteredSandboxEditPlanFactory {
         Set<String> burdenProbeSinkPinNames = new LinkedHashSet<>();
         List<PathPinRemap> pathPinRemaps = new ArrayList<>();
         List<NetRemap> netRemaps = new ArrayList<>();
+        List<SandboxAffectedBranchSeed> affectedBranchSeeds = new ArrayList<>();
+        Set<String> affectedBranchSeedKeys = new LinkedHashSet<>();
         if (!sourceNet.isEmpty()) {
             affectedNets.add(sourceNet);
         }
@@ -140,8 +144,19 @@ public final class ClusteredSandboxEditPlanFactory {
                 netRemaps.add(new NetRemap(sourceNet, targetNet));
             }
             sinkMoves.addAll(sinkMovesForTarget(sinkClusters, sourceNet, targetNet, "replica_"));
+            addEdAffectedBranchSeeds(
+                affectedBranchSeeds,
+                affectedBranchSeedKeys,
+                candidateId,
+                sourceNet,
+                targetNet,
+                driverPin,
+                stringValue(selectedObject.get("alternative_driver_pin")),
+                sinkClusters
+            );
         } else {
             Map<String, String> replicaNetById = new LinkedHashMap<>();
+            Map<String, String> replicaDriverPinById = new LinkedHashMap<>();
             for (int index = 0; index < placementTargets.size(); index++) {
                 Map<String, Object> target = placementTargets.get(index);
                 String replicaId = stringValue(target.get("replica_id"));
@@ -187,6 +202,17 @@ public final class ClusteredSandboxEditPlanFactory {
                     boundaryNetNames.add(boundaryNet);
                     movedPinNames.add(cloneName + "/" + logicalPin);
                     addPathPinRemap(pathPinRemaps, targetSourceCell, cloneName, logicalPin);
+                    addBoundarySeed(
+                        affectedBranchSeeds,
+                        affectedBranchSeedKeys,
+                        candidateId,
+                        replicationType,
+                        boundaryNet,
+                        cloneName,
+                        logicalPin,
+                        targetSourceCell + "/" + logicalPin,
+                        replicaId
+                    );
                 }
                 boolean rootLike = targetSourceCell.equals(sourceCell)
                     || "lut_cell_replication_v1".equals(replicationType)
@@ -194,6 +220,7 @@ public final class ClusteredSandboxEditPlanFactory {
                 if (rootLike && !replicaNetById.containsKey(replicaId)) {
                     String replicaNet = sandboxReplicaNetName(targetSourceCell, replicaId);
                     replicaNetById.put(replicaId, replicaNet);
+                    replicaDriverPinById.put(replicaId, cloneName + "/" + outputPin);
                     netCreates.add(new NetCreateOp(replicaNet));
                     addPinConnect(pinConnects, pinConnectKeys, cloneName, outputPin, replicaNet);
                     affectedNets.add(replicaNet);
@@ -213,13 +240,41 @@ public final class ClusteredSandboxEditPlanFactory {
                 sinkMoves.addAll(
                     sinkMovesForExactGroup(sinkClusters, sourceNet, entry.getValue(), entry.getKey())
                 );
+                addCloneMovedSinkSeeds(
+                    affectedBranchSeeds,
+                    affectedBranchSeedKeys,
+                    candidateId,
+                    replicationType,
+                    driverPin,
+                    sourceNet,
+                    replicaDriverPinById.getOrDefault(entry.getKey(), ""),
+                    entry.getValue(),
+                    sinkClusters,
+                    entry.getKey()
+                );
             }
+            addCloneRetainedSinkSeeds(
+                affectedBranchSeeds,
+                affectedBranchSeedKeys,
+                candidateId,
+                replicationType,
+                driverPin,
+                sourceNet,
+                sinkClusters
+            );
         }
 
         for (String affectedNet : affectedNets) {
             if (!affectedNet.isEmpty()) {
                 netUnroutes.add(new NetUnrouteOp(affectedNet));
                 reroutedNetNames.add(affectedNet);
+                addRepairScopeSeed(
+                    affectedBranchSeeds,
+                    affectedBranchSeedKeys,
+                    candidateId,
+                    replicationType,
+                    affectedNet
+                );
             }
         }
         int changedSinkCount = sinkMoves.size();
@@ -250,7 +305,7 @@ public final class ClusteredSandboxEditPlanFactory {
                 pathPinRemaps,
                 netRemaps
             ),
-            List.of(),
+            affectedBranchSeeds,
             cellClones.size(),
             affectedNets.size(),
             changedSinkCount,
@@ -259,6 +314,367 @@ public final class ClusteredSandboxEditPlanFactory {
                 firstNonEmpty(stringValue(plan.get("plan_digest")), stringValue(plan.get("scope_digest")))
             )
         );
+    }
+
+    private static void addEdAffectedBranchSeeds(
+        List<SandboxAffectedBranchSeed> seeds,
+        Set<String> seedKeys,
+        String candidateId,
+        String sourceNet,
+        String targetNet,
+        String sourceDriverPin,
+        String destinationDriverPin,
+        List<Map<String, Object>> sinkClusters
+    ) {
+        String destinationPin = firstNonEmpty(destinationDriverPin, targetNet);
+        for (String sinkPin : sinkPinsForGroup(sinkClusters, "original")) {
+            addSeed(
+                seeds,
+                seedKeys,
+                SandboxAffectedBranchKind.ED_SOURCE_RETAINED_SINK,
+                "ed|source_retained|" + sourceNet + "|" + sinkPin,
+                "source_driver",
+                sourceDriverPin,
+                sinkPin,
+                sourceNet,
+                "",
+                "",
+                candidateId,
+                "equivalent_driver",
+                "semantic"
+            );
+        }
+        addSeed(
+            seeds,
+            seedKeys,
+            SandboxAffectedBranchKind.ED_DESTINATION_EXISTING_SINK,
+            "ed|destination_existing|" + targetNet,
+            "destination_driver",
+            destinationPin,
+            "",
+            targetNet,
+            "",
+            "",
+            candidateId,
+            "equivalent_driver",
+            "burden"
+        );
+        for (String sinkPin : sinkPinsForPrefix(sinkClusters, "replica_")) {
+            addSeed(
+                seeds,
+                seedKeys,
+                SandboxAffectedBranchKind.ED_DESTINATION_MOVED_SINK,
+                "ed|destination_moved|" + targetNet + "|" + sinkPin,
+                "destination_driver",
+                destinationPin,
+                sinkPin,
+                targetNet,
+                sourceDriverPin,
+                sourceNet,
+                candidateId,
+                "equivalent_driver",
+                "semantic"
+            );
+            addSeed(
+                seeds,
+                seedKeys,
+                SandboxAffectedBranchKind.ED_SOURCE_MOVED_SINK_NOOP_COUNTERPART,
+                "ed|source_moved_noop|" + sourceNet + "|" + sinkPin,
+                "source_driver",
+                sourceDriverPin,
+                sinkPin,
+                sourceNet,
+                destinationPin,
+                targetNet,
+                candidateId,
+                "equivalent_driver",
+                "noop_counterpart"
+            );
+        }
+    }
+
+    private static void addCloneRetainedSinkSeeds(
+        List<SandboxAffectedBranchSeed> seeds,
+        Set<String> seedKeys,
+        String candidateId,
+        String replicationType,
+        String sourceDriverPin,
+        String sourceNet,
+        List<Map<String, Object>> sinkClusters
+    ) {
+        SandboxAffectedBranchKind kind = retainedSinkKind(replicationType);
+        if (kind == null) {
+            return;
+        }
+        String tacticFamily = tacticFamily(replicationType);
+        for (String sinkPin : sinkPinsForGroup(sinkClusters, "original")) {
+            addSeed(
+                seeds,
+                seedKeys,
+                kind,
+                tacticFamily + "|original_retained|" + sourceNet + "|" + sinkPin,
+                originalSourceRole(replicationType),
+                sourceDriverPin,
+                sinkPin,
+                sourceNet,
+                "",
+                "",
+                candidateId,
+                tacticFamily,
+                "semantic"
+            );
+        }
+    }
+
+    private static void addCloneMovedSinkSeeds(
+        List<SandboxAffectedBranchSeed> seeds,
+        Set<String> seedKeys,
+        String candidateId,
+        String replicationType,
+        String sourceDriverPin,
+        String sourceNet,
+        String cloneDriverPin,
+        String replicaNet,
+        List<Map<String, Object>> sinkClusters,
+        String replicaGroupId
+    ) {
+        SandboxAffectedBranchKind movedKind = cloneMovedSinkKind(replicationType);
+        SandboxAffectedBranchKind noopKind = movedSinkNoopCounterpartKind(replicationType);
+        String tacticFamily = tacticFamily(replicationType);
+        for (String sinkPin : sinkPinsForGroup(sinkClusters, replicaGroupId)) {
+            if (movedKind != null) {
+                addSeed(
+                    seeds,
+                    seedKeys,
+                    movedKind,
+                    tacticFamily + "|clone_moved|" + replicaGroupId + "|" + replicaNet + "|" + sinkPin,
+                    cloneSourceRole(replicationType),
+                    cloneDriverPin,
+                    sinkPin,
+                    replicaNet,
+                    sourceDriverPin,
+                    sourceNet,
+                    candidateId,
+                    tacticFamily,
+                    "semantic"
+                );
+            }
+            if (noopKind != null) {
+                addSeed(
+                    seeds,
+                    seedKeys,
+                    noopKind,
+                    tacticFamily + "|source_moved_noop|" + replicaGroupId + "|" + sourceNet + "|" + sinkPin,
+                    originalSourceRole(replicationType),
+                    sourceDriverPin,
+                    sinkPin,
+                    sourceNet,
+                    cloneDriverPin,
+                    replicaNet,
+                    candidateId,
+                    tacticFamily,
+                    "noop_counterpart"
+                );
+            }
+        }
+    }
+
+    private static void addBoundarySeed(
+        List<SandboxAffectedBranchSeed> seeds,
+        Set<String> seedKeys,
+        String candidateId,
+        String replicationType,
+        String boundaryNet,
+        String cloneName,
+        String logicalPin,
+        String sourceLogicalPin,
+        String replicaId
+    ) {
+        SandboxAffectedBranchKind kind = boundaryInputKind(replicationType);
+        if (kind == null || boundaryNet.isEmpty() || cloneName.isEmpty() || logicalPin.isEmpty()) {
+            return;
+        }
+        String tacticFamily = tacticFamily(replicationType);
+        addSeed(
+            seeds,
+            seedKeys,
+            kind,
+            tacticFamily + "|boundary|" + replicaId + "|" + boundaryNet + "|" + cloneName + "/" + logicalPin,
+            "boundary_net",
+            firstNonEmpty(sourceLogicalPin, boundaryNet),
+            cloneName + "/" + logicalPin,
+            boundaryNet,
+            "",
+            "",
+            candidateId,
+            tacticFamily,
+            "boundary"
+        );
+    }
+
+    private static void addRepairScopeSeed(
+        List<SandboxAffectedBranchSeed> seeds,
+        Set<String> seedKeys,
+        String candidateId,
+        String replicationType,
+        String netName
+    ) {
+        if (netName == null || netName.isEmpty()) {
+            return;
+        }
+        String tacticFamily = tacticFamily(replicationType);
+        addSeed(
+            seeds,
+            seedKeys,
+            SandboxAffectedBranchKind.REPAIR_SCOPE_BRANCH,
+            tacticFamily + "|repair_scope|" + netName,
+            "repair_scope_net",
+            "",
+            "",
+            netName,
+            "",
+            "",
+            candidateId,
+            tacticFamily,
+            "repair_scope"
+        );
+    }
+
+    private static void addSeed(
+        List<SandboxAffectedBranchSeed> seeds,
+        Set<String> seedKeys,
+        SandboxAffectedBranchKind kind,
+        String seedKey,
+        String sourcePinRole,
+        String sourcePinName,
+        String sinkPinName,
+        String netName,
+        String noopCounterpartPinName,
+        String noopCounterpartNetName,
+        String candidateId,
+        String tacticFamily,
+        String priorityClass
+    ) {
+        if (seeds == null || seedKeys == null || kind == null) {
+            return;
+        }
+        SandboxAffectedBranchSeed seed = new SandboxAffectedBranchSeed(
+            kind,
+            seedKey,
+            sourcePinRole,
+            sourcePinName,
+            sinkPinName,
+            netName,
+            noopCounterpartPinName,
+            noopCounterpartNetName,
+            candidateId,
+            tacticFamily,
+            priorityClass
+        );
+        if (seedKeys.add(seed.stableKey())) {
+            seeds.add(seed);
+        }
+    }
+
+    private static SandboxAffectedBranchKind retainedSinkKind(String replicationType) {
+        return switch (replicationType) {
+            case FF_DRIVER_FANOUT_REPLICATION -> SandboxAffectedBranchKind.FF_ORIGINAL_Q_RETAINED_SINK;
+            case "lut_cell_replication_v1" -> SandboxAffectedBranchKind.LUT_ORIGINAL_O_RETAINED_SINK;
+            case "short_cone_replication_v1" -> SandboxAffectedBranchKind.SHORTCONE_OLD_OUTPUT_RETAINED_SINK;
+            default -> null;
+        };
+    }
+
+    private static SandboxAffectedBranchKind cloneMovedSinkKind(String replicationType) {
+        return switch (replicationType) {
+            case FF_DRIVER_FANOUT_REPLICATION -> SandboxAffectedBranchKind.FF_CLONE_Q_MOVED_SINK;
+            case "lut_cell_replication_v1" -> SandboxAffectedBranchKind.LUT_CLONE_O_MOVED_SINK;
+            case "short_cone_replication_v1" -> SandboxAffectedBranchKind.SHORTCONE_NEW_OUTPUT_MOVED_SINK;
+            default -> null;
+        };
+    }
+
+    private static SandboxAffectedBranchKind movedSinkNoopCounterpartKind(String replicationType) {
+        return switch (replicationType) {
+            case FF_DRIVER_FANOUT_REPLICATION ->
+                SandboxAffectedBranchKind.FF_ORIGINAL_Q_MOVED_SINK_NOOP_COUNTERPART;
+            case "lut_cell_replication_v1" ->
+                SandboxAffectedBranchKind.LUT_ORIGINAL_O_MOVED_SINK_NOOP_COUNTERPART;
+            case "short_cone_replication_v1" ->
+                SandboxAffectedBranchKind.SHORTCONE_OLD_OUTPUT_MOVED_SINK_NOOP_COUNTERPART;
+            default -> null;
+        };
+    }
+
+    private static SandboxAffectedBranchKind boundaryInputKind(String replicationType) {
+        return switch (replicationType) {
+            case FF_DRIVER_FANOUT_REPLICATION -> SandboxAffectedBranchKind.FF_BOUNDARY_INPUT_TO_CLONE;
+            case "lut_cell_replication_v1" -> SandboxAffectedBranchKind.LUT_BOUNDARY_INPUT_TO_CLONE;
+            case "short_cone_replication_v1" -> SandboxAffectedBranchKind.SHORTCONE_BOUNDARY_INPUT;
+            default -> null;
+        };
+    }
+
+    private static String tacticFamily(String replicationType) {
+        return switch (replicationType) {
+            case FF_DRIVER_FANOUT_REPLICATION -> "ff";
+            case "lut_cell_replication_v1" -> "lut";
+            case "short_cone_replication_v1" -> "shortcone";
+            case EQUIVALENT_DRIVER_REWIRE -> "equivalent_driver";
+            default -> "generic";
+        };
+    }
+
+    private static String cloneSourceRole(String replicationType) {
+        return switch (replicationType) {
+            case FF_DRIVER_FANOUT_REPLICATION -> "clone_q";
+            case "lut_cell_replication_v1" -> "clone_o";
+            case "short_cone_replication_v1" -> "new_cone_output";
+            default -> "clone_output";
+        };
+    }
+
+    private static String originalSourceRole(String replicationType) {
+        return switch (replicationType) {
+            case FF_DRIVER_FANOUT_REPLICATION -> "original_q";
+            case "lut_cell_replication_v1" -> "original_o";
+            case "short_cone_replication_v1" -> "old_cone_output";
+            default -> "original_driver";
+        };
+    }
+
+    private static List<String> sinkPinsForGroup(
+        List<Map<String, Object>> sinkClusters,
+        String groupId
+    ) {
+        List<String> pins = new ArrayList<>();
+        if (sinkClusters == null || groupId == null || groupId.isEmpty()) {
+            return pins;
+        }
+        for (Map<String, Object> group : sinkClusters) {
+            if (!groupId.equals(stringValue(group.get("cluster_id")))) {
+                continue;
+            }
+            pins.addAll(stringList(group.get("sink_pins")));
+        }
+        return pins;
+    }
+
+    private static List<String> sinkPinsForPrefix(
+        List<Map<String, Object>> sinkClusters,
+        String groupPrefix
+    ) {
+        List<String> pins = new ArrayList<>();
+        if (sinkClusters == null || groupPrefix == null || groupPrefix.isEmpty()) {
+            return pins;
+        }
+        for (Map<String, Object> group : sinkClusters) {
+            if (!stringValue(group.get("cluster_id")).startsWith(groupPrefix)) {
+                continue;
+            }
+            pins.addAll(stringList(group.get("sink_pins")));
+        }
+        return pins;
     }
 
     private static void collectMovedSinkPins(

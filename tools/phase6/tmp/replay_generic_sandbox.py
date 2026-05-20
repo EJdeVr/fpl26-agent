@@ -122,6 +122,7 @@ public final class SandboxReplayMain {
                 row.put("expected_changed_nets", editPlan.expectedChangedNets());
                 row.put("expected_changed_sinks", editPlan.expectedChangedSinks());
                 row.put("affected_branch_seed_count", editPlan.affectedBranchSeeds().size());
+                row.put("affected_branch_seed_kind_counts", countAffectedBranchSeedKinds(editPlan.affectedBranchSeeds()));
                 row.put("affected_branch_seed_sample", sampleAffectedBranchSeeds(editPlan.affectedBranchSeeds(), 16));
                 row.put("timing_intent", timingIntentSummary(editPlan.timingIntent()));
                 lowered.add(row);
@@ -398,6 +399,21 @@ public final class SandboxReplayMain {
             rows.add(row);
         }
         return rows;
+    }
+
+    private static Map<String, Integer> countAffectedBranchSeedKinds(List<SandboxAffectedBranchSeed> seeds) {
+        Map<String, Integer> counts = new LinkedHashMap<>();
+        if (seeds == null) {
+            return counts;
+        }
+        for (SandboxAffectedBranchSeed seed : seeds) {
+            if (seed == null) {
+                continue;
+            }
+            String kind = seed.kind().jsonValue();
+            counts.put(kind, counts.getOrDefault(kind, 0) + 1);
+        }
+        return counts;
     }
 
     private static List<Map<String, Object>> sampleAffectedBranchSeeds(
