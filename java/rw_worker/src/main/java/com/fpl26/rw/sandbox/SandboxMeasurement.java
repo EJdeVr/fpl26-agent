@@ -30,6 +30,11 @@ public record SandboxMeasurement(
     int burdenProbeCount,
     int resolvedBurdenProbeCount,
     int unresolvedBurdenProbeCount,
+    int downstreamProbeCount,
+    int resolvedDownstreamProbeCount,
+    int unresolvedDownstreamProbeCount,
+    Double downstreamWorstDelayPs,
+    String downstreamWorstPathId,
     String worstPathKind,
     String worstPathId,
     String capStatus,
@@ -74,6 +79,10 @@ public record SandboxMeasurement(
         burdenProbeCount = Math.max(0, burdenProbeCount);
         resolvedBurdenProbeCount = Math.max(0, resolvedBurdenProbeCount);
         unresolvedBurdenProbeCount = Math.max(0, unresolvedBurdenProbeCount);
+        downstreamProbeCount = Math.max(0, downstreamProbeCount);
+        resolvedDownstreamProbeCount = Math.max(0, resolvedDownstreamProbeCount);
+        unresolvedDownstreamProbeCount = Math.max(0, unresolvedDownstreamProbeCount);
+        downstreamWorstPathId = safeString(downstreamWorstPathId);
         worstPathKind = safeString(worstPathKind);
         worstPathId = safeString(worstPathId);
         capStatus = safeString(capStatus);
@@ -186,6 +195,11 @@ public record SandboxMeasurement(
             0,
             0,
             0,
+            0,
+            0,
+            0,
+            null,
+            "",
             "",
             "",
             "",
@@ -235,6 +249,11 @@ public record SandboxMeasurement(
         values.put("burden_probe_count", burdenProbeCount);
         values.put("resolved_burden_probe_count", resolvedBurdenProbeCount);
         values.put("unresolved_burden_probe_count", unresolvedBurdenProbeCount);
+        values.put("downstream_probe_count", downstreamProbeCount);
+        values.put("resolved_downstream_probe_count", resolvedDownstreamProbeCount);
+        values.put("unresolved_downstream_probe_count", unresolvedDownstreamProbeCount);
+        values.put("downstream_worst_delay_ps", downstreamWorstDelayPs);
+        values.put("downstream_worst_path_id", downstreamWorstPathId);
         values.put("worst_path_kind", worstPathKind);
         values.put("worst_path_id", worstPathId);
         values.put("cap_status", capStatus);

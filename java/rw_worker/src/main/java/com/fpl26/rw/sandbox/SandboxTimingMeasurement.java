@@ -7,6 +7,8 @@ import com.xilinx.rapidwright.design.Design;
 import com.xilinx.rapidwright.design.Net;
 import com.xilinx.rapidwright.design.SiteInst;
 import com.xilinx.rapidwright.design.SitePinInst;
+import com.xilinx.rapidwright.edif.EDIFCellInst;
+import com.xilinx.rapidwright.edif.EDIFPort;
 import com.xilinx.rapidwright.rwroute.RWRouteConfig;
 import com.xilinx.rapidwright.timing.TimingEdge;
 import com.xilinx.rapidwright.timing.TimingGraph;
@@ -15,12 +17,14 @@ import com.xilinx.rapidwright.timing.TimingManager;
 import java.io.OutputStream;
 import java.io.PrintStream;
 import java.util.ArrayList;
+import java.util.ArrayDeque;
 import java.util.Collection;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Queue;
 import java.util.Set;
 
 public final class SandboxTimingMeasurement {
@@ -34,6 +38,12 @@ public final class SandboxTimingMeasurement {
     private static final int MAX_SINGLE_NET_PIPS = 12_000;
     private static final int MAX_BURDEN_PROBES = 256;
     private static final int MAX_BURDEN_PROBES_PER_NET = 32;
+    private static final int MAX_DOWNSTREAM_PROBES = 256;
+    private static final int MAX_DOWNSTREAM_PROBES_PER_SEED = 16;
+    private static final int MAX_DOWNSTREAM_CELLS_PER_SEED = 256;
+    private static final int MAX_DOWNSTREAM_NETS_PER_SEED = 256;
+    private static final int MAX_DOWNSTREAM_DEPTH = 12;
+    private static final int MAX_FULL_DOWNSTREAM_PATH_EDGES = 96;
 
     private SandboxTimingMeasurement() {
     }
@@ -50,8 +60,11 @@ public final class SandboxTimingMeasurement {
      * that same ensemble:
      *
      *   1. relief probes: fixed top-K Vivado critical path skeletons.
-     *   2. burden probes: existing source-to-sink branches on affected,
+     *   2. branch burden probes: existing source-to-sink branches on affected,
      *      rerouted, boundary, or burdened-existing nets.
+     *   3. downstream burden probes: full bounded timing-graph paths from the
+     *      current driver of a moved/affected sink through its downstream cone
+     *      to sequential endpoints.
      *
      * The sandbox score is the slowest resolved probe in that bounded ensemble.
      * No-op is just candidate zero with the same ensemble. The intent anchors
@@ -76,11 +89,14 @@ public final class SandboxTimingMeasurement {
                 return TimingSnapshot.unavailable(selection.status(), selection.reason());
             }
             BurdenProbeSelection burdenProbes = selectBurdenProbes(design, safeIntent);
+            DownstreamProbeSelection downstreamProbes =
+                selectDownstreamProbes(design, safeIntent);
             NetSelection nets = resolveTimingNets(
                 design,
                 safeIntent,
                 selection.paths(),
-                burdenProbes.probes()
+                burdenProbes.probes(),
+                downstreamProbes.timingNets()
             );
             if (!nets.usable()) {
                 return TimingSnapshot.capUnavailable(
@@ -110,6 +126,8 @@ public final class SandboxTimingMeasurement {
             double worstDelayPs = Double.NEGATIVE_INFINITY;
             double reliefWorstDelayPs = Double.NEGATIVE_INFINITY;
             double burdenWorstDelayPs = Double.NEGATIVE_INFINITY;
+            double downstreamWorstDelayPs = Double.NEGATIVE_INFINITY;
+            String downstreamWorstPathId = "";
             String worstPathKind = "";
             String worstPathId = "";
             int resolvedPathCount = 0;
@@ -143,8 +161,8 @@ public final class SandboxTimingMeasurement {
                     worstPathId = "path_index=" + path.pathIndex();
                 }
             }
-            int resolvedBurdenProbeCount = 0;
-            int unresolvedBurdenProbeCount = 0;
+            int resolvedBranchBurdenProbeCount = 0;
+            int unresolvedBranchBurdenProbeCount = 0;
             for (BurdenProbe probe : burdenProbes.probes()) {
                 List<TimingEdge> edges = timingEdgesOfPath(
                     graph,
@@ -152,19 +170,48 @@ public final class SandboxTimingMeasurement {
                     1
                 );
                 if (edges.isEmpty()) {
-                    unresolvedBurdenProbeCount++;
+                    unresolvedBranchBurdenProbeCount++;
                     continue;
                 }
                 double delayPs = delayPs(edges);
                 if (!Double.isFinite(delayPs)) {
-                    unresolvedBurdenProbeCount++;
+                    unresolvedBranchBurdenProbeCount++;
                     continue;
                 }
-                resolvedBurdenProbeCount++;
+                resolvedBranchBurdenProbeCount++;
                 burdenWorstDelayPs = Math.max(burdenWorstDelayPs, delayPs);
                 if (delayPs > worstDelayPs) {
                     worstDelayPs = delayPs;
                     worstPathKind = "burden_existing_net_branch";
+                    worstPathId = probe.id();
+                }
+            }
+            int resolvedDownstreamProbeCount = 0;
+            int unresolvedDownstreamProbeCount = 0;
+            for (FullPathProbe probe : downstreamProbes.probes()) {
+                List<TimingEdge> edges = timingEdgesOfPath(
+                    graph,
+                    probe.pinNames(),
+                    1
+                );
+                if (edges.isEmpty() || edges.size() > MAX_FULL_DOWNSTREAM_PATH_EDGES) {
+                    unresolvedDownstreamProbeCount++;
+                    continue;
+                }
+                double delayPs = delayPs(edges);
+                if (!Double.isFinite(delayPs)) {
+                    unresolvedDownstreamProbeCount++;
+                    continue;
+                }
+                resolvedDownstreamProbeCount++;
+                if (delayPs > downstreamWorstDelayPs) {
+                    downstreamWorstDelayPs = delayPs;
+                    downstreamWorstPathId = probe.id();
+                }
+                burdenWorstDelayPs = Math.max(burdenWorstDelayPs, delayPs);
+                if (delayPs > worstDelayPs) {
+                    worstDelayPs = delayPs;
+                    worstPathKind = "burden_downstream_full_path";
                     worstPathId = probe.id();
                 }
             }
@@ -193,9 +240,14 @@ public final class SandboxTimingMeasurement {
                 selection.touchedEdit(),
                 selection.editedSegmentCount(),
                 selection.paths().size(),
-                burdenProbes.probes().size(),
-                resolvedBurdenProbeCount,
-                unresolvedBurdenProbeCount,
+                burdenProbes.probes().size() + downstreamProbes.probes().size(),
+                resolvedBranchBurdenProbeCount + resolvedDownstreamProbeCount,
+                unresolvedBranchBurdenProbeCount + unresolvedDownstreamProbeCount,
+                downstreamProbes.probes().size(),
+                resolvedDownstreamProbeCount,
+                unresolvedDownstreamProbeCount,
+                Double.isFinite(downstreamWorstDelayPs) ? downstreamWorstDelayPs : null,
+                downstreamWorstPathId,
                 worstPathKind,
                 worstPathId,
                 "ok",
@@ -452,6 +504,227 @@ public final class SandboxTimingMeasurement {
         );
     }
 
+    private static DownstreamProbeSelection selectDownstreamProbes(
+        Design design,
+        SandboxTimingIntent intent
+    ) {
+        if (design == null || intent == null) {
+            return new DownstreamProbeSelection(List.of(), Set.of(), 0, 0);
+        }
+        LinkedHashSet<String> seedPins = downstreamSeedPins(design, intent);
+        LinkedHashSet<String> probeIds = new LinkedHashSet<>();
+        LinkedHashSet<Net> timingNets = new LinkedHashSet<>();
+        List<List<FullPathProbe>> probesBySeed = new ArrayList<>();
+        int discoveredProbeCount = 0;
+        for (String seedPin : seedPins) {
+            DownstreamCone cone = downstreamConeFromSeed(design, seedPin);
+            addAllNets(timingNets, cone.timingNets());
+            if (cone.sourcePinName().isEmpty()) {
+                continue;
+            }
+            List<FullPathProbe> seedProbes = new ArrayList<>();
+            for (FullPathProbe coneProbe : cone.probes()) {
+                String endpointPin = coneProbe.endpointPinName();
+                if (
+                    endpointPin == null
+                        || endpointPin.isEmpty()
+                        || endpointPin.equals(cone.sourcePinName())
+                ) {
+                    continue;
+                }
+                discoveredProbeCount++;
+                FullPathProbe probe = new FullPathProbe(
+                    cone.sourceNetName(),
+                    cone.sourcePinName(),
+                    seedPin,
+                    endpointPin,
+                    coneProbe.pinNames()
+                );
+                if (!probeIds.add(probe.id())) {
+                    continue;
+                }
+                seedProbes.add(probe);
+                if (seedProbes.size() >= MAX_DOWNSTREAM_PROBES_PER_SEED) {
+                    break;
+                }
+            }
+            if (!seedProbes.isEmpty()) {
+                probesBySeed.add(List.copyOf(seedProbes));
+            }
+        }
+        List<FullPathProbe> probes = new ArrayList<>();
+        for (
+            int probeIndex = 0;
+            probeIndex < MAX_DOWNSTREAM_PROBES_PER_SEED && probes.size() < MAX_DOWNSTREAM_PROBES;
+            probeIndex++
+        ) {
+            for (List<FullPathProbe> seedProbes : probesBySeed) {
+                if (probes.size() >= MAX_DOWNSTREAM_PROBES) {
+                    break;
+                }
+                if (probeIndex < seedProbes.size()) {
+                    probes.add(seedProbes.get(probeIndex));
+                }
+            }
+        }
+        return new DownstreamProbeSelection(
+            List.copyOf(probes),
+            Set.copyOf(timingNets),
+            discoveredProbeCount,
+            Math.max(0, discoveredProbeCount - probes.size())
+        );
+    }
+
+    private static LinkedHashSet<String> downstreamSeedPins(
+        Design design,
+        SandboxTimingIntent intent
+    ) {
+        LinkedHashSet<String> seedPins = new LinkedHashSet<>();
+        addAll(seedPins, intent.movedSinkPinNames());
+        addAll(seedPins, intent.burdenProbeSinkPinNames());
+        for (String movedPin : intent.movedPinNames()) {
+            if (isInputPin(design, movedPin)) {
+                seedPins.add(movedPin);
+            }
+        }
+        for (String movedCellName : intent.movedCellNames()) {
+            Cell movedCell = design.getCell(movedCellName);
+            for (String inputPin : logicalInputPins(movedCell)) {
+                seedPins.add(movedCellName + "/" + inputPin);
+            }
+        }
+        for (String netName : downstreamSeedNetNames(intent)) {
+            Net net = design.getNet(netName);
+            if (isClockOrStatic(net) || net.getSinkPins() == null) {
+                continue;
+            }
+            List<String> pins = new ArrayList<>();
+            for (SitePinInst sink : net.getSinkPins()) {
+                String sinkPin = logicalPinForSitePin(design, sink);
+                if (!sinkPin.isEmpty()) {
+                    pins.add(sinkPin);
+                }
+            }
+            pins.sort(String::compareTo);
+            seedPins.addAll(pins);
+        }
+        return seedPins;
+    }
+
+    private static List<String> downstreamSeedNetNames(SandboxTimingIntent intent) {
+        LinkedHashSet<String> netNames = new LinkedHashSet<>();
+        if (intent != null) {
+            addAll(netNames, intent.affectedNetNames());
+            addAll(netNames, intent.reroutedNetNames());
+            addAll(netNames, intent.createdOrDestinationNetNames());
+            addAll(netNames, intent.burdenedExistingNetNames());
+            addAll(netNames, intent.boundaryNetNames());
+        }
+        return List.copyOf(netNames);
+    }
+
+    private static DownstreamCone downstreamConeFromSeed(Design design, String seedPin) {
+        if (design == null || seedPin == null || seedPin.isEmpty()) {
+            return DownstreamCone.empty();
+        }
+        Net sourceNet = connectedNet(design, seedPin);
+        if (isClockOrStatic(sourceNet) || sourceNet.getSource() == null) {
+            return DownstreamCone.empty();
+        }
+        String sourcePin = logicalSourcePin(design, sourceNet);
+        if (sourcePin.isEmpty()) {
+            return DownstreamCone.empty();
+        }
+        LinkedHashSet<Net> timingNets = new LinkedHashSet<>();
+        addNet(timingNets, sourceNet);
+        List<FullPathProbe> probes = new ArrayList<>();
+        LinkedHashSet<String> probeIds = new LinkedHashSet<>();
+        Queue<ConeCell> queue = new ArrayDeque<>();
+        LinkedHashSet<String> visitedCells = new LinkedHashSet<>();
+        String seedCellName = cellName(seedPin);
+        List<String> seedPath = dedupeConsecutivePins(List.of(sourcePin, seedPin));
+        if (isSequentialEndpointPin(design, seedPin)) {
+            FullPathProbe probe = new FullPathProbe(
+                sourceNet.getName(),
+                sourcePin,
+                seedPin,
+                seedPin,
+                seedPath
+            );
+            if (probeIds.add(probe.id())) {
+                probes.add(probe);
+            }
+        } else if (!seedCellName.isEmpty()) {
+            queue.add(new ConeCell(seedCellName, 0, seedPath));
+        }
+        while (
+            !queue.isEmpty()
+                && visitedCells.size() < MAX_DOWNSTREAM_CELLS_PER_SEED
+                && timingNets.size() < MAX_DOWNSTREAM_NETS_PER_SEED
+                && probes.size() < MAX_DOWNSTREAM_PROBES_PER_SEED
+        ) {
+            ConeCell item = queue.remove();
+            if (item.depth() > MAX_DOWNSTREAM_DEPTH || !visitedCells.add(item.cellName())) {
+                continue;
+            }
+            Cell cell = design.getCell(item.cellName());
+            if (cell == null) {
+                continue;
+            }
+            for (String outputPin : logicalOutputPins(cell)) {
+                Net net = connectedNet(design, cell.getName() + "/" + outputPin);
+                if (isClockOrStatic(net) || net.getSinkPins() == null) {
+                    continue;
+                }
+                addNet(timingNets, net);
+                List<String> sinkPins = new ArrayList<>();
+                for (SitePinInst sink : net.getSinkPins()) {
+                    String sinkPin = logicalPinForSitePin(design, sink);
+                    if (!sinkPin.isEmpty()) {
+                        sinkPins.add(sinkPin);
+                    }
+                }
+                sinkPins.sort(String::compareTo);
+                for (String sinkPin : sinkPins) {
+                    if (probes.size() >= MAX_DOWNSTREAM_PROBES_PER_SEED) {
+                        break;
+                    }
+                    List<String> nextPath = new ArrayList<>(item.pathPins());
+                    nextPath.add(cell.getName() + "/" + outputPin);
+                    nextPath.add(sinkPin);
+                    nextPath = dedupeConsecutivePins(nextPath);
+                    if (isSequentialEndpointPin(design, sinkPin)) {
+                        FullPathProbe probe = new FullPathProbe(
+                            sourceNet.getName(),
+                            sourcePin,
+                            seedPin,
+                            sinkPin,
+                            nextPath
+                        );
+                        if (probeIds.add(probe.id())) {
+                            probes.add(probe);
+                        }
+                        continue;
+                    }
+                    String nextCellName = cellName(sinkPin);
+                    if (
+                        !nextCellName.isEmpty()
+                            && !visitedCells.contains(nextCellName)
+                            && item.depth() + 1 <= MAX_DOWNSTREAM_DEPTH
+                    ) {
+                        queue.add(new ConeCell(nextCellName, item.depth() + 1, nextPath));
+                    }
+                }
+            }
+        }
+        return new DownstreamCone(
+            sourceNet.getName(),
+            sourcePin,
+            List.copyOf(probes),
+            Set.copyOf(timingNets)
+        );
+    }
+
     private static List<String> comparableBurdenNetNames(SandboxTimingIntent intent) {
         LinkedHashSet<String> netNames = new LinkedHashSet<>();
         if (intent != null) {
@@ -599,7 +872,8 @@ public final class SandboxTimingMeasurement {
         Design design,
         SandboxTimingIntent intent,
         List<WorkerCriticalPath> selectedPaths,
-        List<BurdenProbe> burdenProbes
+        List<BurdenProbe> burdenProbes,
+        Collection<Net> downstreamTimingNets
     ) {
         LinkedHashSet<Net> nets = new LinkedHashSet<>();
         for (WorkerCriticalPath path : selectedPaths) {
@@ -621,6 +895,7 @@ public final class SandboxTimingMeasurement {
                 addNet(nets, design.getNet(probe.netName()));
             }
         }
+        addAllNets(nets, downstreamTimingNets);
         if (nets.isEmpty()) {
             return NetSelection.failure(
                 "skeleton_no_resolved_timing_nets",
@@ -752,6 +1027,153 @@ public final class SandboxTimingMeasurement {
         }
     }
 
+    private static boolean isInputPin(Design design, String logicalPin) {
+        Cell cell = cellForLogicalPin(design, logicalPin);
+        return isInputPin(cell, pinName(logicalPin));
+    }
+
+    private static boolean isInputPin(Cell cell, String pin) {
+        if (cell == null) {
+            return false;
+        }
+        EDIFPort port = edifPort(cell, pin);
+        if (port != null) {
+            try {
+                return port.isInput();
+            } catch (RuntimeException ignored) {
+                return false;
+            }
+        }
+        return inputPinNameFallback(pin);
+    }
+
+    private static boolean isOutputPin(Cell cell, String pinName) {
+        if (cell == null || pinName == null || pinName.isEmpty()) {
+            return false;
+        }
+        EDIFPort port = edifPort(cell, pinName);
+        if (port != null) {
+            try {
+                return port.isOutput();
+            } catch (RuntimeException ignored) {
+                return false;
+            }
+        }
+        return outputPinNameFallback(pinName);
+    }
+
+    private static List<String> logicalOutputPins(Cell cell) {
+        if (cell == null || cell.getPinMappingsL2P() == null) {
+            return List.of();
+        }
+        List<String> pins = new ArrayList<>();
+        for (String pinName : cell.getPinMappingsL2P().keySet()) {
+            if (isOutputPin(cell, pinName)) {
+                pins.add(pinName);
+            }
+        }
+        pins.sort(String::compareTo);
+        return List.copyOf(pins);
+    }
+
+    private static List<String> logicalInputPins(Cell cell) {
+        if (cell == null || cell.getPinMappingsL2P() == null) {
+            return List.of();
+        }
+        List<String> pins = new ArrayList<>();
+        for (String pinName : cell.getPinMappingsL2P().keySet()) {
+            if (isInputPin(cell, pinName)) {
+                pins.add(pinName);
+            }
+        }
+        pins.sort(String::compareTo);
+        return List.copyOf(pins);
+    }
+
+    private static boolean isSequentialEndpointPin(Design design, String logicalPin) {
+        Cell cell = cellForLogicalPin(design, logicalPin);
+        if (cell == null) {
+            return false;
+        }
+        String pin = pinName(logicalPin);
+        if (pin.isEmpty() || isClockPinName(pin) || !isInputPin(design, logicalPin)) {
+            return false;
+        }
+        String type = safeCellType(cell);
+        return type.startsWith("FD")
+            || type.startsWith("LD")
+            || type.startsWith("RAM")
+            || type.startsWith("URAM")
+            || type.startsWith("FIFO")
+            || type.startsWith("DSP")
+            || type.contains("RAMB")
+            || type.contains("URAM")
+            || type.contains("DSP");
+    }
+
+    private static Cell cellForLogicalPin(Design design, String logicalPin) {
+        if (design == null || logicalPin == null || logicalPin.isEmpty()) {
+            return null;
+        }
+        String cellName = cellName(logicalPin);
+        return cellName.isEmpty() ? null : design.getCell(cellName);
+    }
+
+    private static EDIFPort edifPort(Cell cell, String pinName) {
+        if (cell == null || pinName == null || pinName.isEmpty()) {
+            return null;
+        }
+        try {
+            EDIFCellInst inst = cell.getEDIFCellInst();
+            return inst == null ? null : inst.getPort(pinName);
+        } catch (RuntimeException exc) {
+            return null;
+        }
+    }
+
+    private static boolean outputPinNameFallback(String pinName) {
+        String pin = pinName == null ? "" : pinName.toUpperCase();
+        return pin.equals("O")
+            || pin.equals("Q")
+            || pin.equals("CO")
+            || pin.matches("O\\d+")
+            || pin.matches("Q\\d+")
+            || pin.startsWith("O[")
+            || pin.startsWith("Q[")
+            || pin.startsWith("DO")
+            || pin.startsWith("DOUT")
+            || pin.startsWith("OUT")
+            || pin.equals("S")
+            || pin.startsWith("S[")
+            || pin.startsWith("P[");
+    }
+
+    private static boolean inputPinNameFallback(String pinName) {
+        String pin = pinName == null ? "" : pinName.toUpperCase();
+        return !pin.isEmpty() && !outputPinNameFallback(pin);
+    }
+
+    private static boolean isClockPinName(String pinName) {
+        String pin = pinName == null ? "" : pinName.toUpperCase();
+        return pin.equals("C")
+            || pin.equals("CLK")
+            || pin.startsWith("CLK")
+            || pin.equals("G")
+            || pin.equals("GCLK");
+    }
+
+    private static String safeCellType(Cell cell) {
+        if (cell == null) {
+            return "";
+        }
+        try {
+            String type = cell.getType();
+            return type == null ? "" : type.toUpperCase();
+        } catch (RuntimeException exc) {
+            return "";
+        }
+    }
+
     private static String logicalSourcePin(Design design, Net net) {
         if (design == null || net == null || net.getSource() == null) {
             return "";
@@ -853,9 +1275,26 @@ public final class SandboxTimingMeasurement {
         return slash <= 0 ? "" : logicalPin.substring(0, slash);
     }
 
+    private static String pinName(String logicalPin) {
+        if (logicalPin == null) {
+            return "";
+        }
+        int slash = logicalPin.lastIndexOf('/');
+        return slash < 0 || slash >= logicalPin.length() - 1 ? "" : logicalPin.substring(slash + 1);
+    }
+
     private static void addNet(Set<Net> nets, Net net) {
         if (nets != null && net != null) {
             nets.add(net);
+        }
+    }
+
+    private static void addAllNets(Set<Net> target, Collection<Net> values) {
+        if (target == null || values == null) {
+            return;
+        }
+        for (Net value : values) {
+            addNet(target, value);
         }
     }
 
@@ -887,6 +1326,11 @@ public final class SandboxTimingMeasurement {
         int burdenProbeCount,
         int resolvedBurdenProbeCount,
         int unresolvedBurdenProbeCount,
+        int downstreamProbeCount,
+        int resolvedDownstreamProbeCount,
+        int unresolvedDownstreamProbeCount,
+        Double downstreamWorstDelayPs,
+        String downstreamWorstPathId,
         String worstPathKind,
         String worstPathId,
         String capStatus,
@@ -910,6 +1354,10 @@ public final class SandboxTimingMeasurement {
             burdenProbeCount = Math.max(0, burdenProbeCount);
             resolvedBurdenProbeCount = Math.max(0, resolvedBurdenProbeCount);
             unresolvedBurdenProbeCount = Math.max(0, unresolvedBurdenProbeCount);
+            downstreamProbeCount = Math.max(0, downstreamProbeCount);
+            resolvedDownstreamProbeCount = Math.max(0, resolvedDownstreamProbeCount);
+            unresolvedDownstreamProbeCount = Math.max(0, unresolvedDownstreamProbeCount);
+            downstreamWorstPathId = downstreamWorstPathId == null ? "" : downstreamWorstPathId;
             worstPathKind = worstPathKind == null ? "" : worstPathKind;
             worstPathId = worstPathId == null ? "" : worstPathId;
             capStatus = capStatus == null ? "" : capStatus;
@@ -939,6 +1387,11 @@ public final class SandboxTimingMeasurement {
                 0,
                 0,
                 0,
+                0,
+                0,
+                0,
+                null,
+                "",
                 "",
                 "",
                 "",
@@ -981,6 +1434,11 @@ public final class SandboxTimingMeasurement {
                 0,
                 0,
                 0,
+                0,
+                0,
+                0,
+                null,
+                "",
                 "",
                 "",
                 "",
@@ -1021,6 +1479,11 @@ public final class SandboxTimingMeasurement {
                 0,
                 0,
                 0,
+                0,
+                0,
+                0,
+                null,
+                "",
                 "",
                 "",
                 status,
@@ -1123,6 +1586,72 @@ public final class SandboxTimingMeasurement {
 
         private String id() {
             return netName + "|" + sourcePinName + "->" + sinkPinName;
+        }
+    }
+
+    private record DownstreamProbeSelection(
+        List<FullPathProbe> probes,
+        Set<Net> timingNets,
+        int discoveredProbeCount,
+        int cappedProbeCount
+    ) {
+        private DownstreamProbeSelection {
+            probes = probes == null ? List.of() : List.copyOf(probes);
+            timingNets = timingNets == null ? Set.of() : Set.copyOf(timingNets);
+            discoveredProbeCount = Math.max(0, discoveredProbeCount);
+            cappedProbeCount = Math.max(0, cappedProbeCount);
+        }
+    }
+
+    private record FullPathProbe(
+        String sourceNetName,
+        String sourcePinName,
+        String seedPinName,
+        String endpointPinName,
+        List<String> pinNames
+    ) {
+        private FullPathProbe {
+            sourceNetName = sourceNetName == null ? "" : sourceNetName;
+            sourcePinName = sourcePinName == null ? "" : sourcePinName;
+            seedPinName = seedPinName == null ? "" : seedPinName;
+            endpointPinName = endpointPinName == null ? "" : endpointPinName;
+            pinNames = pinNames == null ? List.of() : List.copyOf(pinNames);
+        }
+
+        private String id() {
+            return sourceNetName
+                + "|"
+                + sourcePinName
+                + "->"
+                + endpointPinName
+                + "|seed="
+                + seedPinName;
+        }
+    }
+
+    private record DownstreamCone(
+        String sourceNetName,
+        String sourcePinName,
+        List<FullPathProbe> probes,
+        Set<Net> timingNets
+    ) {
+        private DownstreamCone {
+            sourceNetName = sourceNetName == null ? "" : sourceNetName;
+            sourcePinName = sourcePinName == null ? "" : sourcePinName;
+            probes = probes == null ? List.of() : List.copyOf(probes);
+            timingNets = timingNets == null ? Set.of() : Set.copyOf(timingNets);
+        }
+
+        private static DownstreamCone empty() {
+            return new DownstreamCone("", "", List.of(), Set.of());
+        }
+    }
+
+    private record ConeCell(String cellName, int depth, List<String> pathPins) {
+        private ConeCell {
+            cellName = cellName == null ? "" : cellName;
+            depth = Math.max(0, depth);
+            pathPins = pathPins == null ? List.of() : List.copyOf(pathPins);
         }
     }
 
