@@ -540,6 +540,8 @@ class ClusteredReplicationPlanningTests(unittest.TestCase):
                             new SandboxRepairScopeAudit.NetFingerprint(
                                 "changed_net",
                                 true,
+                                false,
+                                false,
                                 "SRC/O",
                                 List.of("SINK/A"),
                                 List.of("PIP_A")
@@ -550,6 +552,8 @@ class ClusteredReplicationPlanningTests(unittest.TestCase):
                             new SandboxRepairScopeAudit.NetFingerprint(
                                 "unchanged_net",
                                 true,
+                                false,
+                                false,
                                 "SRC2/O",
                                 List.of("SINK2/A"),
                                 List.of("PIP_C")
@@ -560,6 +564,8 @@ class ClusteredReplicationPlanningTests(unittest.TestCase):
                             new SandboxRepairScopeAudit.NetFingerprint(
                                 "unrelated_net",
                                 true,
+                                false,
+                                false,
                                 "SRC3/O",
                                 List.of("SINK3/A"),
                                 List.of("PIP_X")
@@ -571,6 +577,8 @@ class ClusteredReplicationPlanningTests(unittest.TestCase):
                             new SandboxRepairScopeAudit.NetFingerprint(
                                 "changed_net",
                                 true,
+                                false,
+                                false,
                                 "SRC/O",
                                 List.of("SINK/A"),
                                 List.of("PIP_B")
@@ -581,6 +589,8 @@ class ClusteredReplicationPlanningTests(unittest.TestCase):
                             new SandboxRepairScopeAudit.NetFingerprint(
                                 "unchanged_net",
                                 true,
+                                false,
+                                false,
                                 "SRC2/O",
                                 List.of("SINK2/A"),
                                 List.of("PIP_C")
@@ -591,6 +601,8 @@ class ClusteredReplicationPlanningTests(unittest.TestCase):
                             new SandboxRepairScopeAudit.NetFingerprint(
                                 "unrelated_net",
                                 true,
+                                false,
+                                false,
                                 "SRC3/O",
                                 List.of("SINK3/A"),
                                 List.of("PIP_Y")
@@ -647,6 +659,7 @@ class ClusteredReplicationPlanningTests(unittest.TestCase):
                 str(sandbox_root / "SandboxAffectedBranchKind.java"),
                 str(sandbox_root / "SandboxAffectedBranchSeed.java"),
                 str(sandbox_root / "RouteRepairScopeSpec.java"),
+                str(sandbox_root / "SandboxDataTimingProbeFilter.java"),
                 str(sandbox_root / "SandboxRepairScopeAudit.java"),
                 str(harness_root / "SandboxEditPlan.java"),
                 str(harness),

@@ -75,11 +75,12 @@ public final class SandboxReplayMain {
 
     public static void main(String[] args) throws Exception {
         try {
-            if (args.length < 12 || ((args.length - 10) % 2) != 0) {
+            if (args.length < 13 || ((args.length - 11) % 2) != 0) {
                 throw new IllegalArgumentException(
                     "usage: SandboxReplayMain <dcp> <worker_count> <lower_only> "
                         + "<skip_route_repair> <skip_timing> <write_dcp_dir_or_empty> "
                         + "<timing_context_json_or_empty> "
+                        + "<probe_budget> "
                         + "<plan_json> <candidate_id>..."
                 );
             }
@@ -94,12 +95,13 @@ public final class SandboxReplayMain {
             String writeDcpDirRaw = args[8];
             Path writeDcpDir = writeDcpDirRaw.isEmpty() ? null : Path.of(writeDcpDirRaw);
             String timingContextRaw = args[9];
+            int probeBudget = Integer.parseInt(args[10]);
             WorkerTimingContext timingContext = timingContextRaw.isEmpty()
                 ? WorkerTimingContext.empty()
                 : WorkerTimingContextParser.parse(Files.readString(Path.of(timingContextRaw)));
             List<SandboxEditPlan> editPlans = new ArrayList<>();
             List<Map<String, Object>> lowered = new ArrayList<>();
-            for (int index = 10; index < args.length; index += 2) {
+            for (int index = 11; index < args.length; index += 2) {
                 String planSpec = args[index];
                 String candidateId = args[index + 1];
                 SandboxEditPlan editPlan = planSpec.startsWith("synthetic:")
@@ -140,6 +142,7 @@ public final class SandboxReplayMain {
             output.put("inspect_nets_only", inspectNetsOnly);
             output.put("write_dcp_dir", writeDcpDir == null ? "" : writeDcpDir.toString());
             output.put("timing_context_path", timingContextRaw);
+            output.put("probe_budget", probeBudget);
             output.put("timing_context_critical_path_count", timingContext.criticalPathCount());
             output.put("timing_context_critical_path_indices", timingContext.criticalPathIndices());
             output.put("lowered_edit_plans", lowered);
@@ -152,7 +155,7 @@ public final class SandboxReplayMain {
                 output.put("sandbox_result", Map.of());
             } else if (!originalOnly && !skipOriginal && !skipRouteRepair && !skipTiming && writeDcpDir == null) {
                 SandboxResult result = new SandboxRunner().run(
-                    new SandboxRequest(dcp, editPlans, workerCount, timingContext)
+                    new SandboxRequest(dcp, editPlans, workerCount, timingContext, probeBudget)
                 );
                 output.put("sandbox_result", result.toMap());
             } else {
@@ -165,7 +168,8 @@ public final class SandboxReplayMain {
                         skipTiming,
                         writeDcpDir,
                         originalOnly,
-                        skipOriginal
+                        skipOriginal,
+                        probeBudget
                     )
                 );
             }
@@ -187,7 +191,8 @@ public final class SandboxReplayMain {
         boolean skipTiming,
         Path writeDcpDir,
         boolean originalOnly,
-        boolean skipOriginal
+        boolean skipOriginal,
+        int probeBudget
     ) throws Exception {
         List<Map<String, Object>> measurements = new ArrayList<>();
         SandboxTimingIntent sharedIntent = sharedBatchTimingIntent(editPlans);
@@ -199,7 +204,8 @@ public final class SandboxReplayMain {
                     true,
                     true,
                     skipTiming,
-                    writeDcpDir
+                    writeDcpDir,
+                    probeBudget
                 )
             );
         }
@@ -215,7 +221,8 @@ public final class SandboxReplayMain {
                         false,
                         skipRouteRepair,
                         skipTiming,
-                        writeDcpDir
+                        writeDcpDir,
+                        probeBudget
                     )
                 );
             }
@@ -884,7 +891,8 @@ public final class SandboxReplayMain {
         boolean originalNoop,
         boolean skipRouteRepair,
         boolean skipTiming,
-        Path writeDcpDir
+        Path writeDcpDir,
+        int probeBudget
     ) {
         Map<String, Object> row = new LinkedHashMap<>();
         String candidateId = plan == null || plan.candidateId().isEmpty()
@@ -933,7 +941,7 @@ public final class SandboxReplayMain {
             if (!skipTiming) {
                 long timingStart = System.nanoTime();
                 SandboxTimingMeasurement.TimingSnapshot timing =
-                    SandboxTimingMeasurement.measure(design, timingPlan);
+                    SandboxTimingMeasurement.measure(design, timingPlan, probeBudget);
                 row.put("timing_ms", elapsedMs(timingStart));
                 row.put("sandbox_score_ps", timing.scorePs());
                 row.put("sandbox_worst_full_path_probe_delay_ps", timing.scorePs());
@@ -1051,6 +1059,15 @@ def parse_args() -> argparse.Namespace:
         help="Candidate id for the matching --plan-json. Defaults to a deterministic id from the plan.",
     )
     parser.add_argument("--worker-count", type=int, default=1)
+    parser.add_argument(
+        "--probe-budget",
+        type=int,
+        default=512,
+        help=(
+            "Bounded affected-path probe budget passed to the Java sandbox replay. "
+            "Defaults to the production fallback of 512."
+        ),
+    )
     parser.add_argument(
         "--timing-context-json",
         type=Path,
@@ -1182,6 +1199,9 @@ def normalize_timing_context(context_path: Path, out_path: Path) -> Path:
         )
     if not context.get("critical_paths"):
         raise ValueError(f"{context_path} does not contain any critical paths")
+    diversity = diversity_evidence_from_value(raw)
+    if diversity.get("present") and "critical_path_diversity" not in context:
+        context["critical_path_diversity"] = diversity["evidence"]
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_text(json.dumps(context, indent=2, sort_keys=False), encoding="utf-8")
     return out_path
@@ -1317,6 +1337,35 @@ def critical_paths_from_value(value: Any) -> list[dict[str, Any]]:
         if isinstance(rows, list):
             return [row for row in rows if isinstance(row, dict)]
     return []
+
+
+def diversity_evidence_from_value(value: Any) -> dict[str, Any]:
+    if not isinstance(value, dict):
+        return {"present": False, "reason": "timing_context_not_object"}
+    candidate_keys = (
+        "critical_path_diversity",
+        "contest_critical_path_diversity",
+        "diversity_evidence",
+        "production_diversity_evidence",
+    )
+    for key in candidate_keys:
+        row = value.get(key)
+        if isinstance(row, dict):
+            return {
+                "present": True,
+                "source_key": key,
+                "evidence": row,
+            }
+    timing_context = value.get("timing_context")
+    if isinstance(timing_context, dict):
+        nested = diversity_evidence_from_value(timing_context)
+        if nested.get("present"):
+            nested["source_key"] = "timing_context." + str(nested.get("source_key"))
+            return nested
+    return {
+        "present": False,
+        "reason": "structured_diversity_evidence_absent_in_artifact",
+    }
 
 
 def replication_plan_from_file(path: Path) -> dict[str, Any]:
@@ -1807,12 +1856,14 @@ def timing_context_diversity_summary(
     if timing_context_path is None:
         return {"present": False, "reason": "missing_timing_context_json"}
     raw = load_json(timing_context_path)
+    structured_evidence = diversity_evidence_from_value(raw)
     paths = critical_paths_from_value(raw)
     if not paths:
         return {
             "present": True,
             "path_count": 0,
             "reason": "no_critical_paths",
+            "structured_diversity_evidence": structured_evidence,
         }
     startpoints = [str(path.get("startpoint_pin") or "") for path in paths]
     endpoints = [str(path.get("endpoint_pin") or "") for path in paths]
@@ -1855,6 +1906,7 @@ def timing_context_diversity_summary(
     return {
         "present": True,
         "source_file": str(timing_context_path),
+        "structured_diversity_evidence": structured_evidence,
         "path_count": len(paths),
         "unique_startpoint_count": len(set(startpoints)),
         "unique_endpoint_count": len(set(endpoints)),
@@ -2128,6 +2180,7 @@ def main() -> int:
         str(bool(args.inspect_nets_only)).lower(),
         "" if args.write_dcp_dir is None else str(args.write_dcp_dir.resolve()),
         "" if timing_context_path is None else str(timing_context_path),
+        str(max(1, args.probe_budget)),
     ]
     for plan_spec, candidate_id in zip(plan_specs, candidate_ids, strict=True):
         java_args.extend([plan_spec, candidate_id])

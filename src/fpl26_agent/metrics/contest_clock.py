@@ -7,6 +7,7 @@ from fpl26_agent.utils.timing_math import contest_fmax_mhz
 
 CONTEST_CLOCK_PREFIX = "FPL26_CONTEST_CLOCK"
 CONTEST_PATH_PREFIX = "FPL26_CONTEST_PATH"
+CONTEST_DIVERSE_PATHS_PREFIX = "FPL26_CONTEST_DIVERSE_PATHS"
 
 
 @dataclass(frozen=True)
@@ -53,6 +54,68 @@ class ContestCriticalPath:
             "nets": list(self.nets),
             "net_source_pins": list(self.net_source_pins),
             "net_sink_pins": list(self.net_sink_pins),
+        }
+
+
+@dataclass(frozen=True)
+class ContestCriticalPathDiversityEvidence:
+    schema_version: int
+    requested: int
+    raw_limit: int
+    nworst_limit: int
+    raw_seed_count: int
+    mandatory_count: int
+    seed_count: int
+    family_count: int
+    family_pin_count: int
+    family_path_query_limit: int
+    family_path_query_count: int
+    combined_candidate_count: int
+    emitted_count: int
+    duplicate_skipped_count: int
+    duplicate_group_count: int
+    max_duplicate_group_size: int
+    dominant_duplicate_startpoint: str | None
+    dominant_duplicate_endpoint: str | None
+    dominant_duplicate_first_branch: tuple[str, ...]
+    dominant_duplicate_slack_min_ns: float | None
+    dominant_duplicate_slack_max_ns: float | None
+    sort_by_group: bool
+    family_sampled_large: int
+    family_skipped_unresolved: int
+    family_max_pins: int
+    large_family_sample_limit: int
+    policy: str
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "schema_version": self.schema_version,
+            "requested": self.requested,
+            "raw_limit": self.raw_limit,
+            "nworst_limit": self.nworst_limit,
+            "raw_seed_count": self.raw_seed_count,
+            "mandatory_count": self.mandatory_count,
+            "seed_count": self.seed_count,
+            "family_count": self.family_count,
+            "family_pin_count": self.family_pin_count,
+            "family_path_query_limit": self.family_path_query_limit,
+            "family_path_query_count": self.family_path_query_count,
+            "combined_candidate_count": self.combined_candidate_count,
+            "emitted_count": self.emitted_count,
+            "duplicate_skipped_count": self.duplicate_skipped_count,
+            "duplicate_group_count": self.duplicate_group_count,
+            "max_duplicate_group_size": self.max_duplicate_group_size,
+            "dominant_duplicate_startpoint": self.dominant_duplicate_startpoint,
+            "dominant_duplicate_endpoint": self.dominant_duplicate_endpoint,
+            "dominant_duplicate_first_branch": list(self.dominant_duplicate_first_branch),
+            "dominant_duplicate_slack_min_ns": self.dominant_duplicate_slack_min_ns,
+            "dominant_duplicate_slack_max_ns": self.dominant_duplicate_slack_max_ns,
+            "sort_by_group": self.sort_by_group,
+            "family_sampled_large": self.family_sampled_large,
+            "family_skipped_unresolved": self.family_skipped_unresolved,
+            "family_max_pins": self.family_max_pins,
+            "large_family_sample_limit": self.large_family_sample_limit,
+            "policy": self.policy,
         }
 
 
@@ -123,6 +186,72 @@ def parse_contest_critical_paths_output(output: str) -> tuple[ContestCriticalPat
     return tuple(paths)
 
 
+def parse_contest_critical_path_diversity_output(
+    output: str,
+) -> ContestCriticalPathDiversityEvidence | None:
+    for line in output.splitlines():
+        if not line.startswith(CONTEST_DIVERSE_PATHS_PREFIX):
+            continue
+        fields = parse_key_value_line(line, CONTEST_DIVERSE_PATHS_PREFIX)
+        max_duplicate_group_size = optional_int(fields, "max_duplicate_group_size", 0)
+        duplicate_group_count = optional_int(fields, "duplicate_group_count", 0)
+        has_duplicate_group = duplicate_group_count > 0 and max_duplicate_group_size > 0
+        return ContestCriticalPathDiversityEvidence(
+            schema_version=optional_int(fields, "schema_version", 1),
+            requested=optional_int(fields, "requested", 0),
+            raw_limit=optional_int(fields, "raw_limit", 0),
+            nworst_limit=optional_int(fields, "nworst_limit", 0),
+            raw_seed_count=optional_int(fields, "raw_seed_count", 0),
+            mandatory_count=optional_int(fields, "mandatory_count", 0),
+            seed_count=optional_int(fields, "seed_count", 0),
+            family_count=optional_int(fields, "family_count", 0),
+            family_pin_count=optional_int(fields, "family_pin_count", 0),
+            family_path_query_limit=optional_int(fields, "family_path_query_limit", 0),
+            family_path_query_count=optional_int(fields, "family_path_query_count", 0),
+            combined_candidate_count=optional_int(fields, "combined_candidate_count", 0),
+            emitted_count=optional_int(fields, "emitted_count", 0),
+            duplicate_skipped_count=optional_int(fields, "duplicate_skipped_count", 0),
+            duplicate_group_count=duplicate_group_count,
+            max_duplicate_group_size=max_duplicate_group_size,
+            dominant_duplicate_startpoint=optional_single_name(
+                fields,
+                "dominant_duplicate_startpoint",
+            )
+            if has_duplicate_group
+            else None,
+            dominant_duplicate_endpoint=optional_single_name(
+                fields,
+                "dominant_duplicate_endpoint",
+            )
+            if has_duplicate_group
+            else None,
+            dominant_duplicate_first_branch=parse_name_list(
+                fields.get("dominant_duplicate_first_branch", "-")
+            )
+            if has_duplicate_group
+            else (),
+            dominant_duplicate_slack_min_ns=optional_float(
+                fields,
+                "dominant_duplicate_slack_min_ns",
+            )
+            if has_duplicate_group
+            else None,
+            dominant_duplicate_slack_max_ns=optional_float(
+                fields,
+                "dominant_duplicate_slack_max_ns",
+            )
+            if has_duplicate_group
+            else None,
+            sort_by_group=optional_int(fields, "sort_by_group", 0) != 0,
+            family_sampled_large=optional_int(fields, "family_sampled_large", 0),
+            family_skipped_unresolved=optional_int(fields, "family_skipped_unresolved", 0),
+            family_max_pins=optional_int(fields, "family_max_pins", 0),
+            large_family_sample_limit=optional_int(fields, "large_family_sample_limit", 0),
+            policy=fields.get("policy", ""),
+        )
+    return None
+
+
 def parse_key_value_line(line: str, prefix: str) -> dict[str, str]:
     parts = line.strip().split()
     if not parts or parts[0] != prefix:
@@ -159,6 +288,26 @@ def require_int(fields: dict[str, str], key: str) -> int:
         raise ValueError(f"Invalid integer field {key!r}: {fields.get(key)!r}") from exc
 
 
+def optional_float(fields: dict[str, str], key: str) -> float | None:
+    value = fields.get(key)
+    if value is None or value in ("", "-"):
+        return None
+    try:
+        return float(value)
+    except ValueError as exc:
+        raise ValueError(f"Invalid float field {key!r}: {value!r}") from exc
+
+
+def optional_int(fields: dict[str, str], key: str, default: int) -> int:
+    value = fields.get(key)
+    if value is None or value in ("", "-"):
+        return default
+    try:
+        return int(value)
+    except ValueError as exc:
+        raise ValueError(f"Invalid integer field {key!r}: {value!r}") from exc
+
+
 def parse_name_list(value: str) -> tuple[str, ...]:
     if value == "-":
         return ()
@@ -192,3 +341,10 @@ def parse_single_name(value: str, field_name: str) -> str:
     if len(names) != 1:
         raise ValueError(f"Expected exactly one escaped name in field {field_name!r}: {value!r}")
     return names[0]
+
+
+def optional_single_name(fields: dict[str, str], key: str) -> str | None:
+    value = fields.get(key)
+    if value is None or value in ("", "-"):
+        return None
+    return parse_single_name(value, key)

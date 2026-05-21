@@ -13,6 +13,7 @@ import com.fpl26.rw.sandbox.PinDisconnectOp;
 import com.fpl26.rw.sandbox.RouteRepairScopeSpec;
 import com.fpl26.rw.sandbox.SandboxAffectedBranchKind;
 import com.fpl26.rw.sandbox.SandboxAffectedBranchSeed;
+import com.fpl26.rw.sandbox.SandboxDataTimingProbeFilter;
 import com.fpl26.rw.sandbox.SandboxEditPlan;
 import com.fpl26.rw.sandbox.SandboxTimingIntent;
 import com.fpl26.rw.sandbox.SinkMoveOp;
@@ -485,6 +486,9 @@ public final class ClusteredSandboxEditPlanFactory {
     ) {
         SandboxAffectedBranchKind kind = boundaryInputKind(replicationType);
         if (kind == null || boundaryNet.isEmpty() || cloneName.isEmpty() || logicalPin.isEmpty()) {
+            return;
+        }
+        if (!SandboxDataTimingProbeFilter.isDataTimingProbe(boundaryNet, cloneName + "/" + logicalPin)) {
             return;
         }
         String tacticFamily = tacticFamily(replicationType);

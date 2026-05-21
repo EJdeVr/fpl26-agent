@@ -74,6 +74,82 @@ class VivadoSessionTests(unittest.TestCase):
         self.assertEqual(metrics.clock_name, "clk")
         self.assertEqual(paths[0].net_source_pins, ("a/Q",))
 
+    def test_query_contest_clock_paths_and_diversity_parses_structured_evidence(self) -> None:
+        session = VivadoSession()
+        sample = "\n".join(
+            [
+                "FPL26_CONTEST_CLOCK schema_version=1 clock_name=clk "
+                "period_ns=4.000000 wns_ns=-0.250000 fmax_mhz=235.294118 path_group=clk",
+                "FPL26_CONTEST_DIVERSE_PATHS schema_version=3 requested=20 raw_limit=20 "
+                "nworst_limit=8 raw_seed_count=20 mandatory_count=1 seed_count=8 "
+                "family_count=2 family_pin_count=5 family_path_query_limit=10 "
+                "family_path_query_count=5 combined_candidate_count=26 emitted_count=9 "
+                "duplicate_skipped_count=17 duplicate_group_count=1 max_duplicate_group_size=4 "
+                "dominant_duplicate_startpoint=a/C dominant_duplicate_endpoint=b/D "
+                "dominant_duplicate_first_branch=n|a/Q|b/D "
+                "dominant_duplicate_slack_min_ns=-0.250000 "
+                "dominant_duplicate_slack_max_ns=-0.200000 sort_by_group=1 "
+                "family_sampled_large=0 family_skipped_unresolved=0 family_max_pins=40 "
+                "large_family_sample_limit=10 policy=start_endpoint_first_branch_v4",
+                "FPL26_CONTEST_PATH schema_version=1 index=1 slack_ns=-0.250000 "
+                "requirement_ns=4.000000 datapath_delay_ns=4.250000 "
+                "net_delay_ns=2.000000 logic_delay_ns=2.250000 logic_levels=3 "
+                "group=clk startpoint_pin=a/C endpoint_pin=b/D pins=a/Q|b/D "
+                "cells=a|b nets=a_to_b net_source_pins=a/Q net_sink_pins=b/D",
+            ]
+        )
+        with mock.patch.object(session, "run_tcl", return_value=TclRunResult(sample)) as run:
+            metrics, paths, diversity = session.query_contest_clock_critical_paths_and_diversity(
+                "clk",
+                20,
+            )
+
+        script = run.call_args.args[0]
+        self.assertIn("fpl26_query_contest_clock_and_critical_paths", script)
+        self.assertEqual(metrics.clock_name, "clk")
+        self.assertEqual(paths[0].path_index, 1)
+        self.assertIsNotNone(diversity)
+        assert diversity is not None
+        self.assertEqual(diversity.requested, 20)
+        self.assertEqual(diversity.family_path_query_count, 5)
+        self.assertEqual(diversity.dominant_duplicate_first_branch, ("n", "a/Q", "b/D"))
+
+    def test_query_contest_critical_paths_with_diversity_keeps_old_path_method_compatible(self) -> None:
+        session = VivadoSession()
+        sample = "\n".join(
+            [
+                "FPL26_CONTEST_DIVERSE_PATHS schema_version=3 requested=5 raw_limit=5 "
+                "nworst_limit=5 raw_seed_count=5 mandatory_count=0 seed_count=5 "
+                "family_count=0 family_pin_count=0 family_path_query_limit=5 "
+                "family_path_query_count=0 combined_candidate_count=5 emitted_count=1 "
+                "duplicate_skipped_count=4 duplicate_group_count=0 max_duplicate_group_size=0 "
+                "dominant_duplicate_startpoint=- dominant_duplicate_endpoint=- "
+                "dominant_duplicate_first_branch=- dominant_duplicate_slack_min_ns=0.000000 "
+                "dominant_duplicate_slack_max_ns=0.000000 sort_by_group=0 "
+                "family_sampled_large=0 family_skipped_unresolved=0 family_max_pins=10 "
+                "large_family_sample_limit=5 policy=start_endpoint_first_branch_v4",
+                "FPL26_CONTEST_PATH schema_version=1 index=1 slack_ns=-0.250000 "
+                "requirement_ns=4.000000 datapath_delay_ns=4.250000 "
+                "net_delay_ns=2.000000 logic_delay_ns=2.250000 logic_levels=3 "
+                "group=clk startpoint_pin=a/C endpoint_pin=b/D pins=a/Q|b/D "
+                "cells=a|b nets=a_to_b net_source_pins=a/Q net_sink_pins=b/D",
+            ]
+        )
+        with mock.patch.object(session, "run_tcl", return_value=TclRunResult(sample)):
+            paths = session.query_contest_critical_paths("clk", 5)
+        with mock.patch.object(session, "run_tcl", return_value=TclRunResult(sample)):
+            paths_with_evidence, diversity = session.query_contest_critical_paths_with_diversity(
+                "clk",
+                5,
+            )
+
+        self.assertEqual(paths[0].path_index, 1)
+        self.assertEqual(paths_with_evidence[0].path_index, 1)
+        self.assertIsNotNone(diversity)
+        assert diversity is not None
+        self.assertEqual(diversity.duplicate_group_count, 0)
+        self.assertIsNone(diversity.dominant_duplicate_startpoint)
+
     def test_fast_gate_sources_helper_and_parses_output(self) -> None:
         session = VivadoSession()
         sample = (

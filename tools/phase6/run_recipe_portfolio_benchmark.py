@@ -792,7 +792,14 @@ class CountingVivadoSession:
     def query_contest_critical_paths(self, clock_name: str, max_paths: int):
         started = time.perf_counter()
         try:
-            paths = self._inner.query_contest_critical_paths(clock_name, max_paths)
+            diversity_evidence = None
+            if hasattr(self._inner, "query_contest_critical_paths_with_diversity"):
+                paths, diversity_evidence = self._inner.query_contest_critical_paths_with_diversity(
+                    clock_name,
+                    max_paths,
+                )
+            else:
+                paths = self._inner.query_contest_critical_paths(clock_name, max_paths)
         except Exception as exc:
             self._timeline.event(
                 "vivado.critical_paths",
@@ -803,7 +810,7 @@ class CountingVivadoSession:
                 traceback_text=traceback.format_exc(),
             )
             raise
-        artifact = self._critical_paths_artifact(paths)
+        artifact = self._critical_paths_artifact(paths, diversity_evidence)
         self._timeline.event(
             "vivado.critical_paths",
             duration_sec=time.perf_counter() - started,
@@ -812,6 +819,7 @@ class CountingVivadoSession:
                 "requested_path_count": max_paths,
                 "returned_path_count": len(paths),
                 "critical_paths_artifact": str(artifact),
+                "critical_path_diversity": evidence_to_dict(diversity_evidence),
                 "critical_path_summary": [critical_path_summary(path) for path in paths[:5]],
             },
         )
@@ -820,7 +828,21 @@ class CountingVivadoSession:
     def query_contest_clock_and_critical_paths(self, clock_name: str, max_paths: int):
         started = time.perf_counter()
         try:
-            metrics, paths = self._inner.query_contest_clock_and_critical_paths(clock_name, max_paths)
+            diversity_evidence = None
+            if hasattr(self._inner, "query_contest_clock_critical_paths_and_diversity"):
+                (
+                    metrics,
+                    paths,
+                    diversity_evidence,
+                ) = self._inner.query_contest_clock_critical_paths_and_diversity(
+                    clock_name,
+                    max_paths,
+                )
+            else:
+                metrics, paths = self._inner.query_contest_clock_and_critical_paths(
+                    clock_name,
+                    max_paths,
+                )
         except Exception as exc:
             self._timeline.event(
                 "vivado.contest_clock_and_critical_paths",
@@ -831,7 +853,7 @@ class CountingVivadoSession:
                 traceback_text=traceback.format_exc(),
             )
             raise
-        artifact = self._critical_paths_artifact(paths)
+        artifact = self._critical_paths_artifact(paths, diversity_evidence)
         self._timeline.event(
             "vivado.contest_clock_and_critical_paths",
             duration_sec=time.perf_counter() - started,
@@ -840,6 +862,7 @@ class CountingVivadoSession:
                 "requested_path_count": max_paths,
                 "returned_path_count": len(paths),
                 "critical_paths_artifact": str(artifact),
+                "critical_path_diversity": evidence_to_dict(diversity_evidence),
                 "critical_path_summary": [critical_path_summary(path) for path in paths[:5]],
             },
         )
@@ -1060,10 +1083,19 @@ class CountingVivadoSession:
         )
         return result
 
-    def _critical_paths_artifact(self, paths: Iterable[Any]) -> Path:
+    def _critical_paths_artifact(self, paths: Iterable[Any], diversity_evidence: Any = None) -> Path:
         index = len([event for event in self._timeline.events if event["event_type"].startswith("vivado.critical")]) + 1
         artifact = self._timeline.timeline_json.parent / f"critical_paths_{index:04d}.json"
-        write_json_atomic(artifact, [path.to_dict() if hasattr(path, "to_dict") else path for path in paths])
+        write_json_atomic(
+            artifact,
+            {
+                "critical_paths": [
+                    path.to_dict() if hasattr(path, "to_dict") else path
+                    for path in paths
+                ],
+                "critical_path_diversity": evidence_to_dict(diversity_evidence),
+            },
+        )
         return artifact
 
 
@@ -3175,6 +3207,16 @@ def contest_to_dict(metrics) -> dict[str, Any]:
         "fmax_mhz": metrics.fmax_mhz,
         "path_group": metrics.path_group,
     }
+
+
+def evidence_to_dict(evidence) -> dict[str, Any] | None:
+    if evidence is None:
+        return None
+    if hasattr(evidence, "to_dict"):
+        return evidence.to_dict()
+    if isinstance(evidence, Mapping):
+        return dict(evidence)
+    return {"value": str(evidence)}
 
 
 def fast_gate_to_dict(gate) -> dict[str, Any]:

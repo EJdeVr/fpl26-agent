@@ -30,6 +30,7 @@ public final class SandboxTimingMeasurement {
     private static final int MAX_TIMING_TOTAL_PIPS = 64_000;
     private static final int MAX_SINGLE_NET_FANOUT = 2_048;
     private static final int MAX_SINGLE_NET_PIPS = 12_000;
+    private static final int MAX_TIMING_GRAPH_UNRESOLVED_SAMPLES = 32;
 
     private SandboxTimingMeasurement() {
     }
@@ -88,7 +89,10 @@ public final class SandboxTimingMeasurement {
                         0,
                         "",
                         "",
-                        null
+                        null,
+                        List.of(),
+                        List.of(),
+                        0
                     )
                 );
             }
@@ -115,7 +119,10 @@ public final class SandboxTimingMeasurement {
                         0,
                         "",
                         "",
-                        null
+                        null,
+                        List.of(),
+                        List.of(),
+                        0
                     )
                 );
             }
@@ -142,6 +149,7 @@ public final class SandboxTimingMeasurement {
             int unresolvedSegmentCount = 0;
             int resolvedBurdenProbeCount = 0;
             int unresolvedBurdenProbeCount = 0;
+            List<Map<String, Object>> timingGraphUnresolvedSamples = new ArrayList<>();
             for (SandboxResolvedPathProbe probe : selection.probes()) {
                 WorkerCriticalPath path = probe.path();
                 List<String> resolvedPins = resolvedPinNames(design, plan, path);
@@ -153,6 +161,12 @@ public final class SandboxTimingMeasurement {
                 if (edges.isEmpty()) {
                     unresolvedPathCount++;
                     unresolvedSegmentCount += path.segments().size();
+                    addTimingGraphProbeSample(
+                        timingGraphUnresolvedSamples,
+                        probe,
+                        resolvedPins,
+                        "timing_graph_getTimingEdgeOfPath_empty"
+                    );
                     if (probe.kind() != SandboxAffectedBranchKind.VIVADO_CRITICAL_PATH) {
                         unresolvedBurdenProbeCount++;
                     }
@@ -162,6 +176,12 @@ public final class SandboxTimingMeasurement {
                 if (!Double.isFinite(delayPs)) {
                     unresolvedPathCount++;
                     unresolvedSegmentCount += path.segments().size();
+                    addTimingGraphProbeSample(
+                        timingGraphUnresolvedSamples,
+                        probe,
+                        resolvedPins,
+                        "timing_graph_delay_not_finite"
+                    );
                     if (probe.kind() != SandboxAffectedBranchKind.VIVADO_CRITICAL_PATH) {
                         unresolvedBurdenProbeCount++;
                     }
@@ -196,7 +216,10 @@ public final class SandboxTimingMeasurement {
                         unresolvedPathCount,
                         worstPathKind,
                         worstPathId,
-                        null
+                        null,
+                        timingGraphUnresolvedSamples,
+                        List.of(),
+                        0
                     )
                 );
             }
@@ -237,7 +260,10 @@ public final class SandboxTimingMeasurement {
                     unresolvedPathCount,
                     worstPathKind,
                     worstPathId,
-                    worstDelayPs
+                    worstDelayPs,
+                    timingGraphUnresolvedSamples,
+                    List.of(),
+                    0
                 )
             );
         } catch (RuntimeException exc) {
@@ -327,7 +353,10 @@ public final class SandboxTimingMeasurement {
         int timingGraphUnresolvedProbeCount,
         String worstPathKind,
         String worstPathId,
-        Double worstPathDelayPs
+        Double worstPathDelayPs,
+        List<Map<String, Object>> timingGraphUnresolvedSamples,
+        List<Map<String, Object>> timingGraphSkippedSamples,
+        int timingGraphSkippedProbeCount
     ) {
         Map<String, Object> values = new LinkedHashMap<>(
             coverage == null ? SandboxProbeCoverageSummary.empty().toMap() : coverage.toMap()
@@ -345,7 +374,46 @@ public final class SandboxTimingMeasurement {
         values.put("worst_resolved_full_path_kind", worstPathKind == null ? "" : worstPathKind);
         values.put("worst_resolved_full_path_key", worstPathId == null ? "" : worstPathId);
         values.put("worst_resolved_full_path_delay_ps", worstPathDelayPs);
+        values.put(
+            "timing_graph_unresolved_probe_samples",
+            timingGraphUnresolvedSamples == null ? List.of() : timingGraphUnresolvedSamples
+        );
+        values.put(
+            "timing_graph_skipped_probe_count",
+            Math.max(0, timingGraphSkippedProbeCount)
+        );
+        values.put(
+            "timing_graph_skipped_probe_samples",
+            timingGraphSkippedSamples == null ? List.of() : timingGraphSkippedSamples
+        );
         return values;
+    }
+
+    private static void addTimingGraphProbeSample(
+        List<Map<String, Object>> samples,
+        SandboxResolvedPathProbe probe,
+        List<String> resolvedPins,
+        String reason
+    ) {
+        if (samples == null || samples.size() >= MAX_TIMING_GRAPH_UNRESOLVED_SAMPLES) {
+            return;
+        }
+        Map<String, Object> sample = new LinkedHashMap<>();
+        sample.put("kind", probe == null ? "" : probe.kind().jsonValue());
+        sample.put("stable_key", probe == null ? "" : probe.stableKey());
+        sample.put("seed_key", probe == null ? "" : probe.seedKey());
+        sample.put("seed_stable_digest", probe == null ? "" : probe.seedStableDigest());
+        sample.put("resolution_kind", probe == null ? "" : probe.resolutionKind());
+        sample.put("reason", reason == null ? "" : reason);
+        sample.put("resolved_pin_count", resolvedPins == null ? 0 : resolvedPins.size());
+        sample.put("resolved_pins", resolvedPins == null ? List.of() : resolvedPins);
+        WorkerCriticalPathSegment crossing = probe == null
+            ? new WorkerCriticalPathSegment("", "", "")
+            : probe.crossingSegment();
+        sample.put("crossing_net_name", crossing.netName());
+        sample.put("crossing_source_pin_name", crossing.sourcePinName());
+        sample.put("crossing_sink_pin_name", crossing.sinkPinName());
+        samples.add(sample);
     }
 
     private static List<String> resolvedPinNames(
@@ -408,7 +476,14 @@ public final class SandboxTimingMeasurement {
         Map<String, String> pinRemaps
     ) {
         String remapped = remappedPinIfPresent(design, segment.sinkPinName(), pinRemaps);
-        return remapped.isEmpty() ? segment.sinkPinName() : remapped;
+        if (!remapped.isEmpty()) {
+            return remapped;
+        }
+        if (logicalPinExists(design, segment.sinkPinName())) {
+            return segment.sinkPinName();
+        }
+        String logicalFromSitePin = logicalPinForSitePinIdentity(design, segment.sinkPinName());
+        return logicalFromSitePin.isEmpty() ? "" : logicalFromSitePin;
     }
 
     private static String remappedPinIfPresent(
@@ -602,6 +677,10 @@ public final class SandboxTimingMeasurement {
         if (design == null || logicalPin == null || logicalPin.isEmpty()) {
             return null;
         }
+        SitePinInst sitePin = sitePinFromIdentity(design, logicalPin);
+        if (sitePin != null && sitePin.getNet() != null) {
+            return sitePin.getNet();
+        }
         int slash = logicalPin.lastIndexOf('/');
         if (slash <= 0 || slash >= logicalPin.length() - 1) {
             return null;
@@ -742,6 +821,49 @@ public final class SandboxTimingMeasurement {
         if (nets != null && net != null) {
             nets.add(net);
         }
+    }
+
+    private static String logicalPinForSitePinIdentity(Design design, String sitePinIdentity) {
+        SitePinInst sitePin = sitePinFromIdentity(design, sitePinIdentity);
+        return sitePin == null ? "" : logicalPinForSitePin(design, sitePin);
+    }
+
+    private static SitePinInst sitePinFromIdentity(Design design, String sitePinIdentity) {
+        if (design == null || sitePinIdentity == null || sitePinIdentity.isEmpty()) {
+            return null;
+        }
+        int slash = sitePinIdentity.indexOf('/');
+        if (slash <= 0 || slash >= sitePinIdentity.length() - 1) {
+            return null;
+        }
+        String siteName = sitePinIdentity.substring(0, slash);
+        String pinName = normalizeSitePinName(sitePinIdentity.substring(slash + 1));
+        if (siteName.isEmpty() || pinName.isEmpty()) {
+            return null;
+        }
+        SiteInst siteInst;
+        try {
+            siteInst = design.getSiteInst(siteName);
+        } catch (RuntimeException exc) {
+            siteInst = null;
+        }
+        if (siteInst == null) {
+            return null;
+        }
+        try {
+            SitePinInst pin = siteInst.getSitePinInst(pinName);
+            if (pin != null) {
+                return pin;
+            }
+        } catch (RuntimeException ignored) {
+            // Fall through to a stable scan of site pins.
+        }
+        for (SitePinInst candidate : siteInst.getSitePinInsts()) {
+            if (candidate != null && sameNonEmpty(pinName, safeSitePinName(candidate))) {
+                return candidate;
+            }
+        }
+        return null;
     }
 
     private static boolean isClockOrStatic(Net net) {

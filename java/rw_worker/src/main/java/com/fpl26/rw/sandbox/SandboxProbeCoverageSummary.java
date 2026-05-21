@@ -215,7 +215,7 @@ public record SandboxProbeCoverageSummary(
                 semanticCap,
                 Math.max(1, Math.min(8, budget / 64)),
                 Math.max(1, Math.min(16, budget / 32)),
-                Math.max(1, Math.min(64, budget / 8)),
+                Math.max(1, Math.min(semanticCap, budget / 8)),
                 Math.min(16, Math.max(0, budget / 32)),
                 4,
                 4,

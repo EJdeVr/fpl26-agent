@@ -91,9 +91,7 @@ public final class SandboxAffectedPathResolver {
                     unresolvedSeeds.add(
                         SandboxProbeCoverageSummary.UnresolvedSeed.of(
                             seed,
-                            hasAnyAnchor(seed)
-                                ? "no_full_critical_path_crosses_seed_branch"
-                                : "missing_seed_branch_anchor"
+                            unresolvedReasonForSeed(seed)
                         )
                     );
                     if (seed.kind() == SandboxAffectedBranchKind.REPAIR_SCOPE_BRANCH) {
@@ -221,6 +219,16 @@ public final class SandboxAffectedPathResolver {
             }
         }
         return List.copyOf(matches);
+    }
+
+    private static String unresolvedReasonForSeed(SandboxAffectedBranchSeed seed) {
+        if (!hasAnyAnchor(seed)) {
+            return "missing_seed_branch_anchor";
+        }
+        if (seed == null || seed.sinkPinName().isEmpty()) {
+            return "missing_sink_pin_for_full_path_probe";
+        }
+        return "no_full_critical_path_crosses_seed_branch";
     }
 
     private static void addSiblingReserveProbes(
@@ -538,9 +546,17 @@ public final class SandboxAffectedPathResolver {
         if (seed == null || segment == null) {
             return false;
         }
-        return fieldMatches(seed.netName(), segment.netName())
+        return netMatches(seed, segment.netName())
             && sourceMatches(seed, segment.sourcePinName())
             && fieldMatches(seed.sinkPinName(), segment.sinkPinName());
+    }
+
+    private static boolean netMatches(SandboxAffectedBranchSeed seed, String segmentNet) {
+        if (seed.netName().isEmpty() && seed.noopCounterpartNetName().isEmpty()) {
+            return true;
+        }
+        return fieldMatches(seed.netName(), segmentNet)
+            || fieldMatches(seed.noopCounterpartNetName(), segmentNet);
     }
 
     private static boolean sourceMatches(SandboxAffectedBranchSeed seed, String segmentSource) {

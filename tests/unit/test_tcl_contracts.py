@@ -22,6 +22,7 @@ class TclContractTests(unittest.TestCase):
         self.assertNotIn("clock_count != 1", helper)
         self.assertIn("get_timing_paths -setup -from $clocks -to $clocks", helper)
         self.assertIn("get_property REQUIREMENT $path", helper)
+        self.assertIn("proc fpl26_query_worst_contest_clock_path {clocks}", helper)
         self.assertIn("fpl26_query_contest_clock_and_critical_paths", helper)
         self.assertIn("fpl26_emit_contest_clock_from_path", helper)
         self.assertIn("fpl26_emit_contest_path", helper)
@@ -52,16 +53,75 @@ class TclContractTests(unittest.TestCase):
     def test_contest_critical_path_query_selects_diverse_paths(self) -> None:
         helper = self._contest_helper()
 
-        self.assertIn("proc fpl26_query_diverse_contest_paths {clocks max_paths}", helper)
         self.assertIn("proc fpl26_select_diverse_timing_paths {raw_paths max_paths}", helper)
         self.assertIn("proc fpl26_diverse_path_key {path path_index}", helper)
         self.assertIn("proc fpl26_first_branch_key_for_path {path}", helper)
-        self.assertIn("-unique_pins", helper)
+        self.assertIn("proc fpl26_indexed_family_regex {pin_name}", helper)
+        self.assertIn("proc fpl26_sample_indexed_family_pins", helper)
+        self.assertIn("proc fpl26_collect_indexed_start_family_pins", helper)
+        self.assertIn("proc fpl26_query_one_path_per_start_pin", helper)
+        self.assertIn("proc fpl26_record_duplicate_dominance {candidate_paths}", helper)
+        self.assertIn("set key [fpl26_diverse_path_key $path $path_index]", helper)
+        self.assertIn("set duplicate_first_branches($key) [fpl26_first_branch_key_for_path $path]", helper)
+        self.assertIn("proc fpl26_query_diverse_contest_paths {clocks max_paths {mandatory_paths {}}}", helper)
         self.assertIn("set raw_limit $max_paths", helper)
-        self.assertIn("set nworst_limit $max_paths", helper)
-        self.assertIn("-nworst $nworst_limit -max_paths $raw_limit", helper)
-        self.assertIn("policy=start_endpoint_first_branch_v1", helper)
+        self.assertIn("set nworst_limit [expr {max(1, min($max_paths, 8))}]", helper)
+        self.assertIn("-sort_by group -nworst $nworst_limit -max_paths $raw_limit", helper)
+        self.assertIn("set worst_path [fpl26_query_worst_contest_clock_path $clocks]", helper)
+        self.assertIn("set seed_input_paths $mandatory_paths", helper)
+        self.assertIn("set combined_paths $mandatory_paths", helper)
+        self.assertIn("-from $pin -to $clocks -nworst 1 -max_paths 1", helper)
+        self.assertIn("set large_family_sample_limit", helper)
+        self.assertIn("set nearest_record_limit", helper)
+        self.assertLess(
+            helper.index("set nearest_record_limit"),
+            helper.index("set spread_count"),
+        )
+        self.assertIn(
+            "set family_path_query_limit [expr {min($max_paths, min(max(8, $max_paths / 2), 32))}]",
+            helper,
+        )
+        self.assertIn(
+            "fpl26_query_one_path_per_start_pin $family_pins $clocks $family_path_query_limit",
+            helper,
+        )
+        self.assertIn("family_sampled_large=%d", helper)
+        self.assertIn("large_family_sample_limit=%d", helper)
+        self.assertIn("policy=start_endpoint_first_branch_plus_indexed_start_family_v4", helper)
         self.assertIn("FPL26_CONTEST_DIVERSE_PATHS", helper)
+        self.assertIn("schema_version=3", helper)
+        self.assertIn("raw_seed_count=%d", helper)
+        self.assertIn("mandatory_count=%d", helper)
+        self.assertIn("family_pin_count=%d", helper)
+        self.assertIn("family_path_query_count=%d", helper)
+        self.assertIn("combined_candidate_count=%d", helper)
+        self.assertIn("emitted_count=%d", helper)
+        self.assertIn("duplicate_skipped_count=%d", helper)
+        self.assertIn("duplicate_group_count=%d", helper)
+        self.assertIn("max_duplicate_group_size=%d", helper)
+        self.assertIn("dominant_duplicate_startpoint=%s", helper)
+        self.assertIn("dominant_duplicate_endpoint=%s", helper)
+        self.assertIn("dominant_duplicate_first_branch=%s", helper)
+        self.assertIn("dominant_duplicate_slack_min_ns=%.6f", helper)
+        self.assertIn("dominant_duplicate_slack_max_ns=%.6f", helper)
+        self.assertIn("family_skipped_unresolved=%d", helper)
+        self.assertNotIn("unique_pins=%d", helper)
+        self.assertNotIn("raw_count=%d", helper)
+        self.assertNotIn("emitted=%d", helper)
+        self.assertNotIn("skipped_duplicate=%d", helper)
+        self.assertNotIn("family_skipped_large=%d", helper)
+        self.assertIn(
+            "fpl26_emit_contest_clock_from_path $clock_name $clock_count $worst_path",
+            helper,
+        )
+        self.assertNotIn(
+            "fpl26_emit_contest_clock_from_path $clock_name $clock_count [lindex $paths 0]",
+            helper,
+        )
+        self.assertNotIn(
+            "if {[llength $pins] > $max_family_pins} {\n            incr skipped_large\n            continue",
+            helper,
+        )
         self.assertNotIn("expr {$max_paths * 8}", helper)
         self.assertNotIn(
             "set paths [get_timing_paths -setup -from $clocks -to $clocks -nworst $max_paths -max_paths $max_paths]",

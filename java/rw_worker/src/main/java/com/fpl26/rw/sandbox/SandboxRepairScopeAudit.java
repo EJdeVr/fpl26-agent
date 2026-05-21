@@ -26,6 +26,7 @@ public final class SandboxRepairScopeAudit {
     private final List<String> repairScopeNetNames;
     private final List<NetAudit> netAudits;
     private final List<SandboxAffectedBranchSeed> changedBranchSeeds;
+    private final List<NonDataBranchEvidence> nonDataChangedBranches;
     private final List<String> unroutedPinsBefore;
     private final List<String> unroutedPinsAfter;
 
@@ -35,6 +36,7 @@ public final class SandboxRepairScopeAudit {
         List<String> repairScopeNetNames,
         List<NetAudit> netAudits,
         List<SandboxAffectedBranchSeed> changedBranchSeeds,
+        List<NonDataBranchEvidence> nonDataChangedBranches,
         List<String> unroutedPinsBefore,
         List<String> unroutedPinsAfter
     ) {
@@ -47,6 +49,9 @@ public final class SandboxRepairScopeAudit {
         this.changedBranchSeeds = changedBranchSeeds == null
             ? List.of()
             : List.copyOf(changedBranchSeeds);
+        this.nonDataChangedBranches = nonDataChangedBranches == null
+            ? List.of()
+            : List.copyOf(nonDataChangedBranches);
         this.unroutedPinsBefore = unroutedPinsBefore == null
             ? List.of()
             : List.copyOf(unroutedPinsBefore);
@@ -129,6 +134,7 @@ public final class SandboxRepairScopeAudit {
         boolean snapshotsUsable = "ok".equals(status);
         List<NetAudit> audits = new ArrayList<>();
         List<SandboxAffectedBranchSeed> seeds = new ArrayList<>();
+        List<NonDataBranchEvidence> nonDataBranches = new ArrayList<>();
         Set<String> seedKeys = new LinkedHashSet<>();
         for (String netName : scope) {
             NetFingerprint left = safeBefore.nets().get(netName);
@@ -136,7 +142,14 @@ public final class SandboxRepairScopeAudit {
             NetAudit audit = NetAudit.compare(netName, left, right);
             audits.add(audit);
             if (snapshotsUsable && audit.changed()) {
-                addChangedBranchSeeds(seeds, seedKeys, safeString(candidateId), safeString(tacticFamily), audit);
+                addChangedBranchSeeds(
+                    seeds,
+                    nonDataBranches,
+                    seedKeys,
+                    safeString(candidateId),
+                    safeString(tacticFamily),
+                    audit
+                );
             }
         }
         return new SandboxRepairScopeAudit(
@@ -145,13 +158,23 @@ public final class SandboxRepairScopeAudit {
             scope,
             audits,
             seeds,
+            nonDataBranches,
             unroutedPinsBefore,
             unroutedPinsAfter
         );
     }
 
     public static SandboxRepairScopeAudit notRun() {
-        return new SandboxRepairScopeAudit("not_run", "", List.of(), List.of(), List.of(), List.of(), List.of());
+        return new SandboxRepairScopeAudit(
+            "not_run",
+            "",
+            List.of(),
+            List.of(),
+            List.of(),
+            List.of(),
+            List.of(),
+            List.of()
+        );
     }
 
     public List<SandboxAffectedBranchSeed> changedBranchSeeds() {
@@ -176,6 +199,11 @@ public final class SandboxRepairScopeAudit {
         values.put("unrouted_pin_count_after", unroutedPinsAfter.size());
         values.put("changed_branch_seed_count", changedBranchSeeds.size());
         values.put("changed_branch_seed_sample", seedSample(changedBranchSeeds, MAX_EVIDENCE_ITEMS));
+        values.put("non_data_changed_branch_count", nonDataChangedBranches.size());
+        values.put(
+            "non_data_changed_branch_sample",
+            nonDataBranchSample(nonDataChangedBranches, MAX_EVIDENCE_ITEMS)
+        );
         values.put("max_changed_branch_seeds_per_net", MAX_CHANGED_BRANCH_SEEDS_PER_NET);
         values.put("net_audits", netAuditMaps());
         return values;
@@ -241,6 +269,7 @@ public final class SandboxRepairScopeAudit {
 
     private static void addChangedBranchSeeds(
         List<SandboxAffectedBranchSeed> seeds,
+        List<NonDataBranchEvidence> nonDataBranches,
         Set<String> seedKeys,
         String candidateId,
         String tacticFamily,
@@ -252,9 +281,21 @@ public final class SandboxRepairScopeAudit {
         String sourcePin = firstNonEmpty(audit.sourcePinAfter(), audit.sourcePinBefore());
         List<String> sinkPins = audit.changedSinkPins();
         int emitted = 0;
+        int inspected = 0;
         for (String sinkPin : sinkPins) {
-            if (emitted >= MAX_CHANGED_BRANCH_SEEDS_PER_NET) {
+            if (inspected >= MAX_CHANGED_BRANCH_SEEDS_PER_NET) {
                 break;
+            }
+            inspected++;
+            String nonDataReason = audit.nonDataReasonForBranch(sinkPin);
+            if (!nonDataReason.isEmpty()) {
+                nonDataBranches.add(new NonDataBranchEvidence(
+                    audit.netName(),
+                    sinkPin,
+                    audit.changeReason(),
+                    nonDataReason
+                ));
+                continue;
             }
             SandboxAffectedBranchSeed seed = new SandboxAffectedBranchSeed(
                 SandboxAffectedBranchKind.REPAIR_SCOPE_BRANCH,
@@ -287,6 +328,8 @@ public final class SandboxRepairScopeAudit {
         return new NetFingerprint(
             netName,
             true,
+            safeClockNet(net),
+            safeStaticNet(net),
             sitePinIdentity(net.getSource()),
             sitePinIdentities(net.getSinkPins()),
             pipKeys(net.getPIPs())
@@ -344,6 +387,23 @@ public final class SandboxRepairScopeAudit {
                 continue;
             }
             values.add(seed.toMap());
+        }
+        return values;
+    }
+
+    private static List<Map<String, Object>> nonDataBranchSample(
+        List<NonDataBranchEvidence> branches,
+        int limit
+    ) {
+        List<Map<String, Object>> values = new ArrayList<>();
+        if (branches == null || limit <= 0) {
+            return values;
+        }
+        for (NonDataBranchEvidence branch : branches) {
+            if (branch == null || values.size() >= limit) {
+                continue;
+            }
+            values.add(branch.toMap());
         }
         return values;
     }
@@ -437,6 +497,45 @@ public final class SandboxRepairScopeAudit {
         return value == null ? "" : value;
     }
 
+    private static boolean safeClockNet(Net net) {
+        try {
+            return net != null && net.isClockNet();
+        } catch (RuntimeException exc) {
+            return false;
+        }
+    }
+
+    private static boolean safeStaticNet(Net net) {
+        try {
+            return net != null && net.isStaticNet();
+        } catch (RuntimeException exc) {
+            return false;
+        }
+    }
+
+    private record NonDataBranchEvidence(
+        String netName,
+        String sinkPinName,
+        String changeReason,
+        String nonDataReason
+    ) {
+        private NonDataBranchEvidence {
+            netName = safeString(netName);
+            sinkPinName = safeString(sinkPinName);
+            changeReason = safeString(changeReason);
+            nonDataReason = safeString(nonDataReason);
+        }
+
+        private Map<String, Object> toMap() {
+            Map<String, Object> values = new LinkedHashMap<>();
+            values.put("net", netName);
+            values.put("sink_pin", sinkPinName);
+            values.put("change_reason", changeReason);
+            values.put("non_data_reason", nonDataReason);
+            return values;
+        }
+    }
+
     public record ScopeSnapshot(
         List<String> scopeNetNames,
         Map<String, NetFingerprint> nets,
@@ -454,6 +553,8 @@ public final class SandboxRepairScopeAudit {
     public record NetFingerprint(
         String netName,
         boolean present,
+        boolean clockNet,
+        boolean staticNet,
         String sourcePinName,
         List<String> sinkPinNames,
         List<String> pipKeys
@@ -466,7 +567,7 @@ public final class SandboxRepairScopeAudit {
         }
 
         private static NetFingerprint missing(String netName) {
-            return new NetFingerprint(netName, false, "", List.of(), List.of());
+            return new NetFingerprint(netName, false, false, false, "", List.of(), List.of());
         }
 
         private String sinkDigest() {
@@ -480,6 +581,8 @@ public final class SandboxRepairScopeAudit {
         private Map<String, Object> toMap() {
             Map<String, Object> values = new LinkedHashMap<>();
             values.put("present", present);
+            values.put("clock_net", clockNet);
+            values.put("static_net", staticNet);
             values.put("source_pin", sourcePinName);
             values.put("sink_count", sinkPinNames.size());
             values.put("sink_digest", sinkDigest());
@@ -576,6 +679,16 @@ public final class SandboxRepairScopeAudit {
                 values.add(netName + "|net_level_branch");
             }
             return List.copyOf(values);
+        }
+
+        private String nonDataReasonForBranch(String sinkPin) {
+            if ((after != null && after.clockNet()) || (before != null && before.clockNet())) {
+                return "clock_net";
+            }
+            if ((after != null && after.staticNet()) || (before != null && before.staticNet())) {
+                return "static_net";
+            }
+            return SandboxDataTimingProbeFilter.nonDataReason(null, netName, sinkPin);
         }
 
         private Map<String, Object> toMap() {

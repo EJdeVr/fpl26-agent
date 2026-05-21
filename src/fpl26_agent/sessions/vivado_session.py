@@ -16,7 +16,9 @@ from fpl26_agent.config import repo_root
 from fpl26_agent.metrics.contest_clock import (
     ContestClockMetrics,
     ContestCriticalPath,
+    ContestCriticalPathDiversityEvidence,
     parse_contest_clock_output,
+    parse_contest_critical_path_diversity_output,
     parse_contest_critical_paths_output,
 )
 from fpl26_agent.metrics.route_status import FastGateResult, parse_fast_gate_output
@@ -376,6 +378,23 @@ class VivadoSession:
         )
         return parse_contest_critical_paths_output(self.run_tcl(script).stdout)
 
+    def query_contest_critical_paths_with_diversity(
+        self,
+        clock_name: str,
+        max_paths: int,
+    ) -> tuple[tuple[ContestCriticalPath, ...], ContestCriticalPathDiversityEvidence | None]:
+        script = "\n".join(
+            [
+                f"source {tcl_word(self.project_root / 'tcl' / 'contest_clock.tcl')}",
+                f"fpl26_query_contest_critical_paths {tcl_word(clock_name)} {int(max_paths)}",
+            ]
+        )
+        output = self.run_tcl(script).stdout
+        return (
+            parse_contest_critical_paths_output(output),
+            parse_contest_critical_path_diversity_output(output),
+        )
+
     def query_contest_clock_and_critical_paths(
         self,
         clock_name: str,
@@ -392,6 +411,31 @@ class VivadoSession:
         )
         output = self.run_tcl(script).stdout
         return parse_contest_clock_output(output), parse_contest_critical_paths_output(output)
+
+    def query_contest_clock_critical_paths_and_diversity(
+        self,
+        clock_name: str,
+        max_paths: int,
+    ) -> tuple[
+        ContestClockMetrics,
+        tuple[ContestCriticalPath, ...],
+        ContestCriticalPathDiversityEvidence | None,
+    ]:
+        script = "\n".join(
+            [
+                f"source {tcl_word(self.project_root / 'tcl' / 'contest_clock.tcl')}",
+                (
+                    "fpl26_query_contest_clock_and_critical_paths "
+                    f"{tcl_word(clock_name)} {int(max_paths)}"
+                ),
+            ]
+        )
+        output = self.run_tcl(script).stdout
+        return (
+            parse_contest_clock_output(output),
+            parse_contest_critical_paths_output(output),
+            parse_contest_critical_path_diversity_output(output),
+        )
 
     def run_fast_gate(self) -> FastGateResult:
         script = "\n".join(
