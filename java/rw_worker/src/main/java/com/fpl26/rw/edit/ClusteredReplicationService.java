@@ -6885,6 +6885,11 @@ public final class ClusteredReplicationService {
         private final int controlledFfPlacementFrontierKept;
         private final int controlledFfPlacementFrontierDroppedDominated;
         private final int controlledFfPlacementFrontierDroppedCap;
+        private final int controlledFfExactDuplicatePlanDeduped;
+        private final int controlledFfStreamingStopped;
+        private final int controlledFfStreamingSkippedAlternatives;
+        private final Map<String, Integer> controlledFfStreamingStopReasons;
+        private final int controlledFfStreamingEvidenceSize;
         private final int controlledFfAssessmentCalls;
         private final long controlledFfAssessmentNanos;
         private final int controlledFfFeasibilityChecks;
@@ -6930,6 +6935,15 @@ public final class ClusteredReplicationService {
                 diagnostics.controlledFfPlacementFrontierDroppedDominated;
             this.controlledFfPlacementFrontierDroppedCap =
                 diagnostics.controlledFfPlacementFrontierDroppedCap;
+            this.controlledFfExactDuplicatePlanDeduped =
+                diagnostics.controlledFfExactDuplicatePlanDeduped;
+            this.controlledFfStreamingStopped = diagnostics.controlledFfStreamingStopped;
+            this.controlledFfStreamingSkippedAlternatives =
+                diagnostics.controlledFfStreamingSkippedAlternatives;
+            this.controlledFfStreamingStopReasons =
+                new LinkedHashMap<>(diagnostics.controlledFfStreamingStopReasons);
+            this.controlledFfStreamingEvidenceSize =
+                diagnostics.controlledFfStreamingEvidence.size();
             this.controlledFfAssessmentCalls = diagnostics.controlledFfAssessmentCalls;
             this.controlledFfAssessmentNanos = diagnostics.controlledFfAssessmentNanos;
             this.controlledFfFeasibilityChecks =
@@ -6973,6 +6987,13 @@ public final class ClusteredReplicationService {
         private int controlledFfPlacementFrontierKept = 0;
         private int controlledFfPlacementFrontierDroppedDominated = 0;
         private int controlledFfPlacementFrontierDroppedCap = 0;
+        private int controlledFfExactDuplicatePlanDeduped = 0;
+        private int controlledFfStreamingStopped = 0;
+        private int controlledFfStreamingSkippedAlternatives = 0;
+        private final Map<String, Integer> controlledFfStreamingStopReasons =
+            new LinkedHashMap<>();
+        private final List<Map<String, Object>> controlledFfStreamingEvidence =
+            new ArrayList<>();
         private int controlledFfAssessmentCalls = 0;
         private long controlledFfAssessmentNanos = 0L;
         private int controlledFfFeasibilityChecks = 0;
@@ -7080,6 +7101,30 @@ public final class ClusteredReplicationService {
                 0,
                 diagnostics.controlledFfPlacementFrontierDroppedCap
                     - snapshot.controlledFfPlacementFrontierDroppedCap
+            );
+            controlledFfExactDuplicatePlanDeduped += Math.max(
+                0,
+                diagnostics.controlledFfExactDuplicatePlanDeduped
+                    - snapshot.controlledFfExactDuplicatePlanDeduped
+            );
+            controlledFfStreamingStopped += Math.max(
+                0,
+                diagnostics.controlledFfStreamingStopped
+                    - snapshot.controlledFfStreamingStopped
+            );
+            controlledFfStreamingSkippedAlternatives += Math.max(
+                0,
+                diagnostics.controlledFfStreamingSkippedAlternatives
+                    - snapshot.controlledFfStreamingSkippedAlternatives
+            );
+            mergeCounterDelta(
+                controlledFfStreamingStopReasons,
+                diagnostics.controlledFfStreamingStopReasons,
+                snapshot.controlledFfStreamingStopReasons
+            );
+            appendStreamingEvidenceDelta(
+                diagnostics.controlledFfStreamingEvidence,
+                snapshot.controlledFfStreamingEvidenceSize
             );
             controlledFfAssessmentCalls += Math.max(
                 0,
@@ -7274,6 +7319,34 @@ public final class ClusteredReplicationService {
                 sampleMaps(controlledFfFeasibilityEvidence, 4)
             );
             evidence.put(
+                "ff_exact_duplicate_plan_deduped_count",
+                controlledFfExactDuplicatePlanDeduped
+            );
+            evidence.put("ff_streaming_policy", "best_first_value_threshold_v1");
+            evidence.put("ff_streaming_stopped_count", controlledFfStreamingStopped);
+            evidence.put(
+                "ff_streaming_skipped_alternative_count",
+                controlledFfStreamingSkippedAlternatives
+            );
+            evidence.put(
+                "ff_streaming_stop_reasons",
+                new LinkedHashMap<>(controlledFfStreamingStopReasons)
+            );
+            Map.Entry<String, Integer> dominantFfStreamingStop =
+                dominantCounterEntry(controlledFfStreamingStopReasons);
+            evidence.put(
+                "ff_streaming_stopped",
+                controlledFfStreamingStopped > 0
+            );
+            evidence.put(
+                "ff_streaming_stop_reason",
+                dominantFfStreamingStop == null ? "" : dominantFfStreamingStop.getKey()
+            );
+            evidence.put(
+                "ff_streaming_evidence",
+                sampleMaps(controlledFfStreamingEvidence, 4)
+            );
+            evidence.put(
                 "ff_rejections_by_reason",
                 new LinkedHashMap<>(controlledFfRejectionsByReason)
             );
@@ -7354,6 +7427,25 @@ public final class ClusteredReplicationService {
                 }
                 Map<String, Object> row = current.get(index);
                 controlledFfFeasibilityEvidence.add(
+                    row == null ? Map.of() : new LinkedHashMap<>(row)
+                );
+            }
+        }
+
+        private void appendStreamingEvidenceDelta(
+            List<Map<String, Object>> current,
+            int baselineSize
+        ) {
+            if (current == null || current.isEmpty()) {
+                return;
+            }
+            int start = Math.max(0, Math.min(baselineSize, current.size()));
+            for (int index = start; index < current.size(); index++) {
+                if (controlledFfStreamingEvidence.size() >= 4) {
+                    break;
+                }
+                Map<String, Object> row = current.get(index);
+                controlledFfStreamingEvidence.add(
                     row == null ? Map.of() : new LinkedHashMap<>(row)
                 );
             }
@@ -8276,6 +8368,13 @@ public final class ClusteredReplicationService {
         private int controlledFfPlacementFrontierCapPerPartition = 0;
         private final List<Map<String, Object>> controlledFfPlacementFrontierEvidence =
             new ArrayList<>();
+        private int controlledFfExactDuplicatePlanDeduped = 0;
+        private int controlledFfStreamingStopped = 0;
+        private int controlledFfStreamingSkippedAlternatives = 0;
+        private final Map<String, Integer> controlledFfStreamingStopReasons =
+            new LinkedHashMap<>();
+        private final List<Map<String, Object>> controlledFfStreamingEvidence =
+            new ArrayList<>();
         private int controlledFfFeasibilityChecks = 0;
         private int controlledFfFeasibilityRejected = 0;
         private final Map<String, Integer> controlledFfFeasibilityRejectionsByReason =
@@ -8816,6 +8915,13 @@ public final class ClusteredReplicationService {
         }
 
         @Override
+        public void recordControlledFfExactDuplicatePlanDeduped(
+            Map<String, Object> evidence
+        ) {
+            controlledFfExactDuplicatePlanDeduped++;
+        }
+
+        @Override
         public void recordControlledFfPlacementFrontier(
             SinkPartitionPlan partition,
             int generatedPlacementCount,
@@ -8869,6 +8975,52 @@ public final class ClusteredReplicationService {
                 )
             );
             controlledFfPlacementFrontierEvidence.add(evidence);
+        }
+
+        @Override
+        public void recordControlledFfStreaming(Map<String, Object> evidence) {
+            Map<String, Object> cleanEvidence = evidence == null
+                ? Map.of()
+                : new LinkedHashMap<>(evidence);
+            boolean stopped = Boolean.TRUE.equals(cleanEvidence.get("ff_streaming_stopped"));
+            if (stopped) {
+                controlledFfStreamingStopped++;
+                String reason = String.valueOf(
+                    cleanEvidence.getOrDefault(
+                        "ff_streaming_stop_reason",
+                        "unknown_ff_streaming_stop"
+                    )
+                );
+                if (reason == null || reason.isEmpty()) {
+                    reason = "unknown_ff_streaming_stop";
+                }
+                controlledFfStreamingStopReasons.put(
+                    reason,
+                    controlledFfStreamingStopReasons.getOrDefault(reason, 0) + 1
+                );
+            }
+            controlledFfStreamingSkippedAlternatives += intEvidenceValue(
+                cleanEvidence,
+                "ff_streaming_skipped_alternative_count"
+            );
+            if (controlledFfStreamingEvidence.size() < MAX_SUMMARIES) {
+                controlledFfStreamingEvidence.add(cleanEvidence);
+            }
+        }
+
+        private static int intEvidenceValue(Map<String, Object> evidence, String key) {
+            if (evidence == null || key == null || key.isEmpty()) {
+                return 0;
+            }
+            Object value = evidence.get(key);
+            if (value instanceof Number number) {
+                return Math.max(0, number.intValue());
+            }
+            try {
+                return Math.max(0, Integer.parseInt(String.valueOf(value)));
+            } catch (NumberFormatException ex) {
+                return 0;
+            }
         }
 
         @Override
@@ -9518,6 +9670,25 @@ public final class ClusteredReplicationService {
             summary.put(
                 "ff_placement_frontier_evidence",
                 sampleMaps(controlledFfPlacementFrontierEvidence, 8)
+            );
+            summary.put("ff_streaming_policy", "best_first_value_threshold_v1");
+            summary.put(
+                "ff_exact_duplicate_plan_deduped_count",
+                controlledFfExactDuplicatePlanDeduped
+            );
+            summary.put("ff_streaming_stopped", controlledFfStreamingStopped > 0);
+            summary.put("ff_streaming_stopped_count", controlledFfStreamingStopped);
+            summary.put(
+                "ff_streaming_skipped_alternative_count",
+                controlledFfStreamingSkippedAlternatives
+            );
+            summary.put(
+                "ff_streaming_stop_reasons",
+                new LinkedHashMap<>(controlledFfStreamingStopReasons)
+            );
+            summary.put(
+                "ff_streaming_evidence",
+                sampleMaps(controlledFfStreamingEvidence, 8)
             );
             summary.put("ff_feasibility_check_count", controlledFfFeasibilityChecks);
             summary.put(

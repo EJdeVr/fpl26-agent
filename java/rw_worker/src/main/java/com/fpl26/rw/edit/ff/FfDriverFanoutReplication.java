@@ -88,6 +88,7 @@ public final class FfDriverFanoutReplication {
     private static final String FF_PARTITION_ORDERING_POLICY = "cheap_fmax_impact_v1";
     private static final String FF_PLACEMENT_ORDERING_POLICY =
         "cheap_quality_before_assessment_v1";
+    private static final String FF_STREAMING_POLICY = "best_first_value_threshold_v1";
     private static final int DEFAULT_FF_GREEN_FANOUT_THRESHOLD = 4;
     private static final int DEFAULT_FF_MODEL_ELIGIBLE_MIN_FANOUT = 2;
 
@@ -169,6 +170,8 @@ public final class FfDriverFanoutReplication {
 
         void recordControlledFfCandidateAccepted(Map<String, Object> scoreComponents);
 
+        void recordControlledFfExactDuplicatePlanDeduped(Map<String, Object> evidence);
+
         void recordControlledFfPartitionFrontier(
             int rawPartitionCount,
             int orientedPartitionCount,
@@ -186,6 +189,8 @@ public final class FfDriverFanoutReplication {
             List<Map<String, Object>> keptPlacementEvidence,
             List<Map<String, Object>> droppedPlacementEvidence
         );
+
+        void recordControlledFfStreaming(Map<String, Object> evidence);
 
         void recordFanoutOptimizationFallbackCandidateAccepted();
 
@@ -558,6 +563,7 @@ public final class FfDriverFanoutReplication {
             diagnostics.recordPlacementIndexAccess(emptySitePlacementIndex, sourceCell);
         }
         int acceptedControlledBeforeSource = ffCandidates.size();
+        Set<String> retainedExactPlanKeys = ffExactPlanKeys(ffCandidates);
         FfReplicationPlanCandidate fallbackBaselineCandidate = null;
         int placementAlternativesPerPartition =
             placementAlternativesPerPartition(actionParams, ffPartitions.size());
@@ -616,6 +622,10 @@ public final class FfDriverFanoutReplication {
             List<ControlledFfPlacementCandidate> validPlacementCandidates =
                 new ArrayList<>();
             int placementPreAssessmentRank = 0;
+            boolean streamingStopped = false;
+            String streamingStopReason = "";
+            double streamingStopThreshold = Double.NaN;
+            double streamingStopNextScore = Double.NaN;
             for (List<PlacementTarget> targets : targetAlternatives) {
                 placementPreAssessmentRank++;
                 Map<String, Object> placementOrderingEvidence =
@@ -727,6 +737,22 @@ public final class FfDriverFanoutReplication {
                     );
                     continue;
                 }
+                String productionApplyMethod = ffProductionApplyMethodContract(
+                    assessment.components
+                );
+                String exactPlanKey = ffExactPlanKey(
+                    sourceCell.getName(),
+                    sourceNet.getName(),
+                    evidence.sourcePinName(),
+                    ffPartition,
+                    targets,
+                    productionApplyMethod
+                );
+                assessment.components.put("ff_exact_plan_key", exactPlanKey);
+                assessment.components.put(
+                    "ff_exact_plan_dedupe_policy",
+                    "source_partition_replica_placement_apply_method_v1"
+                );
                 FfCandidateScore score = scoreFfDriverCandidate(
                     design,
                     sourceCell,
@@ -759,11 +785,62 @@ public final class FfDriverFanoutReplication {
                     );
                     continue;
                 }
+                score.components.put("ff_exact_plan_key", exactPlanKey);
+                score.components.put(
+                    "ff_exact_plan_dedupe_policy",
+                    "source_partition_replica_placement_apply_method_v1"
+                );
+                if (!retainedExactPlanKeys.add(exactPlanKey)) {
+                    Map<String, Object> duplicateEvidence = new LinkedHashMap<>(
+                        score.components
+                    );
+                    duplicateEvidence.put(
+                        "ff_exact_duplicate_plan_deduped",
+                        true
+                    );
+                    duplicateEvidence.put(
+                        "ff_exact_duplicate_plan_dedupe_reason",
+                        "same_source_partition_replica_placement_apply_method"
+                    );
+                    diagnostics.recordControlledFfExactDuplicatePlanDeduped(
+                        duplicateEvidence
+                    );
+                    continue;
+                }
                 validPlacementCandidates.add(new ControlledFfPlacementCandidate(
                     targets,
                     score
                 ));
+                FfStreamingDecision streamingDecision = ffStreamingStopDecision(
+                    design,
+                    sourceCell,
+                    recovered,
+                    ffPartition,
+                    validPlacementCandidates,
+                    placementFrontierCapPerPartition,
+                    targetAlternatives,
+                    placementPreAssessmentRank
+                );
+                if (streamingDecision.stop()) {
+                    streamingStopped = true;
+                    streamingStopReason = streamingDecision.reason();
+                    streamingStopThreshold = streamingDecision.threshold();
+                    streamingStopNextScore = streamingDecision.nextScore();
+                    break;
+                }
             }
+            diagnostics.recordControlledFfStreaming(ffStreamingEvidence(
+                ffPartition,
+                partitionRank,
+                targetAlternatives.size(),
+                placementPreAssessmentRank,
+                validPlacementCandidates.size(),
+                placementFrontierCapPerPartition,
+                streamingStopped,
+                streamingStopReason,
+                streamingStopThreshold,
+                streamingStopNextScore
+            ));
             PlacementFrontierSelection frontierSelection =
                 selectControlledFfPlacementFrontier(
                     validPlacementCandidates,
@@ -827,6 +904,7 @@ public final class FfDriverFanoutReplication {
         if (
             ffCandidates.size() == acceptedControlledBeforeSource
                 && fallbackBaselineCandidate != null
+                && retainedExactPlanKeys.add(ffExactPlanKey(fallbackBaselineCandidate))
         ) {
             ffCandidates.add(fallbackBaselineCandidate);
             diagnostics.recordFanoutOptimizationFallbackCandidateAccepted();
@@ -1642,6 +1720,163 @@ public final class FfDriverFanoutReplication {
             keys.add(target == null ? "" : target.placementKey());
         }
         return String.join("+", keys);
+    }
+
+    private static FfStreamingDecision ffStreamingStopDecision(
+        Design design,
+        Cell sourceCell,
+        RecoveredSinkSet recovered,
+        SinkPartitionPlan partition,
+        List<ControlledFfPlacementCandidate> validPlacementCandidates,
+        int frontierCapPerPartition,
+        List<List<PlacementTarget>> orderedAlternatives,
+        int assessedAlternativeCount
+    ) {
+        if (
+            validPlacementCandidates == null
+                || orderedAlternatives == null
+                || validPlacementCandidates.isEmpty()
+        ) {
+            return FfStreamingDecision.keepGoing();
+        }
+        int cap = Math.max(1, frontierCapPerPartition);
+        if (validPlacementCandidates.size() < cap) {
+            return FfStreamingDecision.keepGoing();
+        }
+        if (assessedAlternativeCount >= orderedAlternatives.size()) {
+            return FfStreamingDecision.keepGoing();
+        }
+        PlacementFrontierSelection currentFrontier =
+            selectControlledFfPlacementFrontier(validPlacementCandidates, cap);
+        if (currentFrontier.kept().size() < cap) {
+            return FfStreamingDecision.keepGoing();
+        }
+        double threshold = Double.POSITIVE_INFINITY;
+        for (ControlledFfPlacementCandidate candidate : currentFrontier.kept()) {
+            threshold = Math.min(
+                threshold,
+                frontierMetric(candidate, "ff_placement_pre_assessment_score")
+            );
+        }
+        if (!Double.isFinite(threshold)) {
+            return FfStreamingDecision.keepGoing();
+        }
+        List<PlacementTarget> nextTargets = orderedAlternatives.get(assessedAlternativeCount);
+        double nextScore = ffPlacementOrderingScore(
+            design,
+            sourceCell,
+            recovered,
+            partition,
+            nextTargets
+        );
+        if (nextScore < threshold) {
+            return new FfStreamingDecision(
+                true,
+                "remaining_alternatives_below_candidate_pool_threshold",
+                threshold,
+                nextScore
+            );
+        }
+        return FfStreamingDecision.keepGoing();
+    }
+
+    private static Map<String, Object> ffStreamingEvidence(
+        SinkPartitionPlan partition,
+        int partitionRank,
+        int generatedAlternativeCount,
+        int assessedAlternativeCount,
+        int retainedCandidateCount,
+        int frontierCapPerPartition,
+        boolean stopped,
+        String stopReason,
+        double threshold,
+        double nextScore
+    ) {
+        Map<String, Object> evidence = new LinkedHashMap<>();
+        evidence.put("ff_streaming_policy", FF_STREAMING_POLICY);
+        evidence.put("ff_partition_rank", Math.max(0, partitionRank));
+        evidence.put("partition_key", partition == null ? "" : partition.partitionKey());
+        evidence.put("ff_streaming_generated_alternative_count", Math.max(0, generatedAlternativeCount));
+        evidence.put("ff_streaming_assessed_alternative_count", Math.max(0, assessedAlternativeCount));
+        evidence.put("ff_streaming_skipped_alternative_count", Math.max(
+            0,
+            generatedAlternativeCount - assessedAlternativeCount
+        ));
+        evidence.put("ff_streaming_retained_candidate_count", Math.max(0, retainedCandidateCount));
+        evidence.put("ff_streaming_frontier_cap_per_partition", Math.max(1, frontierCapPerPartition));
+        evidence.put("ff_streaming_stopped", stopped);
+        evidence.put("ff_streaming_stop_reason", stopped ? safeString(stopReason) : "");
+        evidence.put(
+            "ff_streaming_threshold_score",
+            Double.isFinite(threshold) ? roundedSignedMetric(threshold) : null
+        );
+        evidence.put(
+            "ff_streaming_next_unassessed_score",
+            Double.isFinite(nextScore) ? roundedSignedMetric(nextScore) : null
+        );
+        return evidence;
+    }
+
+    private static Set<String> ffExactPlanKeys(List<FfReplicationPlanCandidate> candidates) {
+        Set<String> keys = new LinkedHashSet<>();
+        if (candidates == null || candidates.isEmpty()) {
+            return keys;
+        }
+        for (FfReplicationPlanCandidate candidate : candidates) {
+            String key = ffExactPlanKey(candidate);
+            if (!key.isEmpty()) {
+                keys.add(key);
+            }
+        }
+        return keys;
+    }
+
+    private static String ffExactPlanKey(FfReplicationPlanCandidate candidate) {
+        if (candidate == null) {
+            return "";
+        }
+        return ffExactPlanKey(
+            candidate.sourceCellName,
+            candidate.sourceNetName,
+            candidate.driverPin,
+            candidate.partition,
+            candidate.placementTargets,
+            ffProductionApplyMethodContract(candidate)
+        );
+    }
+
+    private static String ffExactPlanKey(
+        String sourceCellName,
+        String sourceNetName,
+        String driverPin,
+        SinkPartitionPlan partition,
+        List<PlacementTarget> placementTargets,
+        String productionApplyMethod
+    ) {
+        return safeString(sourceCellName)
+            + "|"
+            + safeString(sourceNetName)
+            + "|"
+            + safeString(driverPin)
+            + "|"
+            + (partition == null ? "" : partition.partitionKey())
+            + "|replicas="
+            + Math.max(0, placementTargets == null ? 0 : placementTargets.size())
+            + "|placements="
+            + ReplicationCandidateEnvelope.placementTieBreaker(placementTargets)
+            + "|apply="
+            + safeString(productionApplyMethod);
+    }
+
+    private record FfStreamingDecision(
+        boolean stop,
+        String reason,
+        double threshold,
+        double nextScore
+    ) {
+        private static FfStreamingDecision keepGoing() {
+            return new FfStreamingDecision(false, "", Double.NaN, Double.NaN);
+        }
     }
 
     private static List<List<PlacementTarget>> uniquePlacementTargetAlternatives(
@@ -2589,6 +2824,13 @@ public final class FfDriverFanoutReplication {
         return "fanout_optimization_cut_fanout_v1";
     }
 
+    private static String ffProductionApplyMethodContract(Map<String, Object> components) {
+        if (ffControlledPreApplyAdmission(components)) {
+            return "controlled_ff_clone_v1";
+        }
+        return "fanout_optimization_cut_fanout_v1";
+    }
+
     private static boolean ffControlledPreApplyAdmission(FfReplicationPlanCandidate candidate) {
         if (candidate == null || candidate.score == null || candidate.score.components == null) {
             return false;
@@ -2598,6 +2840,22 @@ public final class FfDriverFanoutReplication {
         );
         String status = String.valueOf(
             candidate.score.components.getOrDefault("pre_apply_admission_status", "")
+        );
+        boolean admitted = admission.equals("controlled_lone_ff_clone_allowed")
+            || admission.equals("controlled_multi_ff_clone_allowed")
+            || admission.equals("site_local_d_try_then_prove");
+        return admitted && !status.equals("rejected");
+    }
+
+    private static boolean ffControlledPreApplyAdmission(Map<String, Object> components) {
+        if (components == null) {
+            return false;
+        }
+        String admission = String.valueOf(
+            components.getOrDefault("pre_apply_admission", "")
+        );
+        String status = String.valueOf(
+            components.getOrDefault("pre_apply_admission_status", "")
         );
         boolean admitted = admission.equals("controlled_lone_ff_clone_allowed")
             || admission.equals("controlled_multi_ff_clone_allowed")

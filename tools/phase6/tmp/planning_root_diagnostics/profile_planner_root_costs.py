@@ -165,8 +165,19 @@ def print_human(report: dict[str, Any], *, top: int) -> None:
                 + f"placement_valid={row.get('ff_placement_alternatives_valid')} "
                 + f"frontier_kept={row.get('ff_placement_frontier_kept_count')} "
                 + f"assessment_calls={row.get('ff_assessment_calls')} "
-                + f"assessment_ms={row.get('ff_assessment_ms')}"
+                + f"assessment_ms={row.get('ff_assessment_ms')} "
+                + f"stream_stopped={row.get('ff_streaming_stopped')} "
+                + f"stream_skipped={row.get('ff_streaming_skipped_alternative_count')} "
+                + f"deduped={row.get('ff_exact_duplicate_plan_deduped_count')}"
             )
+            streaming_reasons = row.get("ff_streaming_stop_reasons")
+            if isinstance(streaming_reasons, dict) and streaming_reasons:
+                ranked = sorted(
+                    streaming_reasons.items(),
+                    key=lambda item: (-_int(item[1], 0), str(item[0])),
+                )
+                text = ", ".join(f"{key}={value}" for key, value in ranked[:6])
+                print(f"    ff_streaming_stop_reasons: {text}")
             reasons = row.get("ff_rejections_by_reason")
             if isinstance(reasons, dict) and reasons:
                 ranked = sorted(

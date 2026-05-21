@@ -4170,6 +4170,47 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn('"ff_partition_ordering_policy"', summary_source)
         self.assertIn('"ff_placement_ordering_policy"', summary_source)
 
+    def test_ff_streaming_and_exact_plan_dedupe_are_value_based(self) -> None:
+        edit_source = java_worker_sources()
+        ff_source = java_source("edit", "ff", "FfDriverFanoutReplication.java")
+
+        collect_source = function_body(
+            ff_source,
+            "public static boolean collectPlanCandidatesForRecoveredSource",
+        )
+        streaming_decision_source = function_body(
+            ff_source,
+            "private static FfStreamingDecision ffStreamingStopDecision",
+        )
+        summary_source = function_body(
+            edit_source,
+            "private Map<String, Object> ffSearchSummary",
+        )
+
+        self.assertIn("best_first_value_threshold_v1", ff_source)
+        self.assertIn("retainedExactPlanKeys", collect_source)
+        self.assertIn("recordControlledFfExactDuplicatePlanDeduped", collect_source)
+        self.assertLess(
+            collect_source.index("recordControlledFfExactDuplicatePlanDeduped"),
+            collect_source.index("validPlacementCandidates.add"),
+        )
+        self.assertIn("ff_streaming_stopped", summary_source)
+        self.assertIn("ff_streaming_stop_reason", edit_source)
+        self.assertIn("ff_exact_duplicate_plan_deduped_count", summary_source)
+        self.assertIn("ff_exact_duplicate_plan_deduped_count", edit_source)
+        self.assertIn("ffPlacementOrderingScore", streaming_decision_source)
+        self.assertIn("frontierMetric(candidate, \"ff_placement_pre_assessment_score\")", streaming_decision_source)
+        self.assertIn("nextScore < threshold", streaming_decision_source)
+        self.assertNotIn("assessedAlternativeCount >= cap", streaming_decision_source)
+
+        self.assertIn("sourceCellName", ff_source)
+        self.assertIn("sourceNetName", ff_source)
+        self.assertIn("driverPin", ff_source)
+        self.assertIn("partition.partitionKey()", ff_source)
+        self.assertIn("replicas=", ff_source)
+        self.assertIn("ReplicationCandidateEnvelope.placementTieBreaker", ff_source)
+        self.assertIn("productionApplyMethod", ff_source)
+
     def test_clustered_replication_apply_proves_source_driver_pin_before_mutation(self) -> None:
         edit_source = java_worker_sources()
 
