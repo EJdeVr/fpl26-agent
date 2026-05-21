@@ -199,6 +199,7 @@ def replication_certificate(
         "preset_ref": action_id,
         "action_params": {
             "allowed_replication_types": [replication_type],
+            "planning_root_generation_policy": "vivado_path_1_only_v1",
             "max_sink_groups": 3,
             "max_replicas": max(replica_count, 1),
             "lut_min_moved_sink_fraction": 0.05,
@@ -240,6 +241,7 @@ def replication_certificate(
             "max_changed_nets": max(6, len(changed_nets)),
             "placement_search_radius_tiles": 20,
             "cluster_policy": "timing_region_balanced_v1",
+            "planning_root_generation_policy": "vivado_path_1_only_v1",
             "only_use_empty_sites": True,
             "repair_mode": "targeted_nets_delay",
             "timeout_sec": 120,

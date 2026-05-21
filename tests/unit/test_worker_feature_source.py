@@ -1381,14 +1381,17 @@ class WorkerFeatureSourceTests(unittest.TestCase):
             planner_source.index("sourcePrimitiveCanFeedAllowedReplication"),
             planner_source.index("sinkRecoveryCache.recoveredSinks"),
         )
-        self.assertIn("FfPlacementTargetIndex.forSource", ff_plan_source)
+        self.assertIn("cache.placementIndex", ff_plan_source)
+        self.assertIn("FfPlacementTargetIndex.forSource", edit_source)
         self.assertIn("findFlipFlopPlacementTargetAlternatives", edit_source)
         self.assertIn("placementAlternativesPerPartition", ff_plan_source)
         self.assertIn("placementFrontierSearchAlternativesPerPartition", ff_plan_source)
-        self.assertIn("ffPlacementFrontierTargetAlternatives", ff_plan_source)
+        self.assertIn("cache.placementAlternatives", ff_plan_source)
+        self.assertIn("ffPlacementFrontierTargetAlternatives", edit_source)
         self.assertIn("emptySitePlacementIndex", ff_plan_source)
         self.assertIn("selectControlledFfPlacementFrontier", ff_plan_source)
-        self.assertIn("controlledFfPlanAssessment", ff_plan_source)
+        self.assertIn("cache.assessment", ff_plan_source)
+        self.assertIn("controlledFfPlanAssessment", edit_source)
         self.assertIn("rejectControlledFfCandidate", ff_plan_source)
         self.assertIn("controlledFfPlanFallbackBaselineAllowed", ff_plan_source)
         self.assertIn("fanout_optimization_fallback_baseline_candidate", edit_source)
@@ -1423,7 +1426,7 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("full_topology_score", score_source)
         self.assertIn("ff_search_summary", edit_source)
         self.assertLess(
-            ff_plan_source.index("controlledFfPlanAssessment"),
+            ff_plan_source.index("cache.assessment"),
             ff_plan_source.index("scoreFfDriverCandidate"),
         )
         self.assertLess(
@@ -2359,6 +2362,9 @@ class WorkerFeatureSourceTests(unittest.TestCase):
             self.assertIn(field, root_source + selector_source)
         self.assertIn("root.markSelected(\"path_index_1\")", selector_source)
         self.assertIn("root.markSelected(\"true_worst_path\")", selector_source)
+        self.assertIn("planningRootGenerationPolicy(actionParams)", selector_source)
+        self.assertIn("PLANNING_ROOT_GENERATION_POLICY_VIVADO_PATH_1_ONLY", selector_source)
+        self.assertIn("root.markPruned(\"planning_root_generation_policy_non_primary\")", selector_source)
         self.assertIn("root.markSelected(\"cheap_fmax_impact_rank\")", selector_source)
         self.assertIn("root.markPruned(\"planning_root_budget_pruned\")", selector_source)
         self.assertIn("100.0 / (1.0 + Math.max(0.0, bestSlackDeficitPs))", root_source)
@@ -2460,6 +2466,8 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("recordPlanningRootSelection", diagnostics_source)
         self.assertIn("planningRootSelectionSummary", diagnostics_source)
         self.assertIn("putPlanningRootSummaryFields", diagnostics_source)
+        self.assertIn('"planning_root_generation_policy"', cluster_source)
+        self.assertIn('"generation_policy_skipped_root_count"', cluster_source)
         for field in (
             '"planning_root_selection"',
             '"planning_root_key"',
@@ -3948,10 +3956,11 @@ class WorkerFeatureSourceTests(unittest.TestCase):
             "private static final class PlanningRootCostProfile",
         )
         pre_placement_source = collect_source[
-            : collect_source.index("FfPlacementTargetIndex.forSource")
+            : collect_source.index("cache.placementIndex")
         ]
 
-        self.assertIn("assessFfFeasibility", pre_placement_source)
+        self.assertIn("cache.feasibility", pre_placement_source)
+        self.assertIn("assessFfFeasibility", edit_source)
         self.assertIn("recordControlledFfFeasibility", pre_placement_source)
         self.assertIn("ff_feasibility_site_local_or_unrouted_d_boundary_not_cloneable", feasibility_source)
         self.assertIn('"local_lut_source".equals(dataSourceEvidence.get("classification"))', feasibility_source)
@@ -4152,11 +4161,11 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("rankFfPartitionsForAssessment", collect_source)
         self.assertLess(
             collect_source.index("rankFfPartitionsForAssessment"),
-            collect_source.index("FfPlacementTargetIndex.forSource"),
+            collect_source.index("cache.placementIndex"),
         )
         self.assertLess(
             collect_source.index("ffPlacementOrderingEvidence"),
-            collect_source.index("controlledFfPlanAssessment"),
+            collect_source.index("cache.assessment"),
         )
         self.assertIn("orderFfPlacementAlternativesForAssessment", target_alternatives_source)
         self.assertIn("ffPartitionOrderingScore", partition_rank_source)
@@ -4211,6 +4220,74 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("ReplicationCandidateEnvelope.placementTieBreaker", ff_source)
         self.assertIn("productionApplyMethod", ff_source)
 
+    def test_ff_planning_cache_is_request_local_and_reported(self) -> None:
+        cluster_source = java_source("edit", "ClusteredReplicationService.java")
+        ff_source = java_source("edit", "ff", "FfDriverFanoutReplication.java")
+        collect_source = function_body(
+            ff_source,
+            "public static boolean collectPlanCandidatesForRecoveredSource",
+        )
+        cache_source = class_body(ff_source, "public static final class FfPlanningCache")
+        planner_source = function_body(
+            cluster_source,
+            "private static String planClusteredReplicationCandidate",
+        )
+        diagnostics_source = class_body(cluster_source, "private static final class PlannerDiagnostics")
+        summary_source = function_body(
+            cluster_source,
+            "private Map<String, Object> ffSearchSummary",
+        )
+
+        self.assertIn("public static final class FfPlanningCache", ff_source)
+        self.assertIn("new FfDriverFanoutReplication.FfPlanningCache()", planner_source)
+        self.assertIn("ffPlanningCache", planner_source)
+        self.assertIn("cache.feasibility", collect_source)
+        self.assertIn("cache.placementIndex", collect_source)
+        self.assertIn("cache.placementAlternatives", collect_source)
+        self.assertIn("cache.assessment", collect_source)
+        self.assertIn("source_feasibility_hits", cache_source)
+        self.assertIn("placement_index_hits", cache_source)
+        self.assertIn("plan_assessment_hits", cache_source)
+        self.assertIn("diagnostics.recordFfCache(ffPlanningCache.toMap())", planner_source)
+        self.assertIn("private Map<String, Object> ffCacheSummary", diagnostics_source)
+        self.assertIn("private void recordFfCache", diagnostics_source)
+        self.assertIn('"ff_cache"', summary_source)
+
+    def test_ff_root_feedback_influences_planning_rank_without_sandbox_coupling(self) -> None:
+        cluster_source = java_source("edit", "ClusteredReplicationService.java")
+        feedback_source = class_body(cluster_source, "private static final class PlanningRootFfFeedback")
+        root_source = class_body(cluster_source, "private static final class PlanningRoot {")
+        selector_source = class_body(cluster_source, "private static final class PlanningRootSelector {")
+        planner_source = function_body(
+            cluster_source,
+            "private static String planClusteredReplicationCandidate",
+        )
+        compare_source = function_body(cluster_source, "private static int comparePlanningRoots")
+
+        self.assertIn("cheap_source_sink_ff_feasibility_hint_v1", cluster_source)
+        self.assertIn("PlanningRootFfFeedback.from", selector_source)
+        self.assertIn("Design design", selector_source)
+        self.assertIn("List<String> allowedReplicationTypes", selector_source)
+        self.assertIn("sourceSupportedFf", feedback_source)
+        self.assertIn("sourceNetDataLike", feedback_source)
+        self.assertIn("criticalDataSinkCandidate", feedback_source)
+        self.assertIn("supported_ff_data_root_with_near_critical_sink", feedback_source)
+        self.assertIn("source_net_not_data_like", feedback_source)
+        self.assertIn("score += ffFeedback.scoreAdjustment", root_source)
+        self.assertIn('"planning_root_ff_feedback_status"', root_source)
+        self.assertIn('"planning_root_ff_feedback_reason"', root_source)
+        self.assertIn("PlanningRootSelector.select(\n            design,", planner_source)
+        self.assertLess(
+            compare_source.index("touchesPathIndexOne"),
+            compare_source.index("cheapScore"),
+        )
+        self.assertLess(
+            compare_source.index("touchesTrueWorstPath"),
+            compare_source.index("cheapScore"),
+        )
+        self.assertNotIn("clusteredSandboxGlobalCandidateCap", feedback_source + selector_source)
+        self.assertNotIn("clusteredSandboxEnabled", feedback_source + selector_source)
+
     def test_clustered_replication_apply_proves_source_driver_pin_before_mutation(self) -> None:
         edit_source = java_worker_sources()
 
@@ -4258,6 +4335,7 @@ class WorkerFeatureSourceTests(unittest.TestCase):
             "timing_estimate_max_boundary_to_output_ratio",
             "timing_estimate_geometry_slack_ratio",
             "timing_estimate_pruning_mode",
+            "planning_root_generation_policy",
             "clustered_sandbox_enabled",
             "clustered_sandbox_worker_count",
             "clustered_sandbox_global_candidate_cap",
@@ -4309,6 +4387,7 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("Double.isFinite", validate_source)
         self.assertIn('List.of("strong_only", "boundary_hard", "score_only")', validate_source)
         self.assertIn("timing_estimate_param_fields", edit_source)
+        self.assertIn("planning_root_param_fields", edit_source)
         self.assertIn("clustered_sandbox_param_fields", edit_source)
         self.assertIn("scoring_threshold_param_fields", edit_source)
 

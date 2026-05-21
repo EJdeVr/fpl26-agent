@@ -123,6 +123,28 @@ def print_human(report: dict[str, Any], *, top: int) -> None:
         "max_contributing_root_rank",
     ):
         print(f"{key}: {report.get(key)}")
+    diagnostics = report.get("planner_diagnostics")
+    if isinstance(diagnostics, dict):
+        ff_summary = diagnostics.get("ff_search_summary")
+        if isinstance(ff_summary, dict):
+            cache = ff_summary.get("ff_cache")
+            if isinstance(cache, dict) and cache:
+                print(
+                    "ff_cache: "
+                    + " ".join(
+                        f"{key}={cache.get(key)}"
+                        for key in (
+                            "source_feasibility_hits",
+                            "source_feasibility_misses",
+                            "placement_index_hits",
+                            "placement_index_misses",
+                            "placement_alternative_hits",
+                            "placement_alternative_misses",
+                            "plan_assessment_hits",
+                            "plan_assessment_misses",
+                        )
+                    )
+                )
     print("root_costs:")
     for row in report.get("root_costs", [])[: max(0, top)]:
         if not isinstance(row, dict):

@@ -328,6 +328,273 @@ public final class FfDriverFanoutReplication {
         }
     }
 
+    public static final class FfPlanningCache {
+        private final Map<String, FfFeasibility> feasibilityByKey = new LinkedHashMap<>();
+        private final Map<String, FfPlacementTargetIndex> placementIndexByKey =
+            new LinkedHashMap<>();
+        private final Map<String, List<List<PlacementTarget>>> placementAlternativesByKey =
+            new LinkedHashMap<>();
+        private final Map<String, ControlledFfPlanAssessment> assessmentByKey =
+            new LinkedHashMap<>();
+        private int sourceFeasibilityHits = 0;
+        private int sourceFeasibilityMisses = 0;
+        private int movableSinkClassificationHits = 0;
+        private int movableSinkClassificationMisses = 0;
+        private int partitionFeasibilityHits = 0;
+        private int partitionFeasibilityMisses = 0;
+        private int sourceSiteBelCheckHits = 0;
+        private int sourceSiteBelCheckMisses = 0;
+        private int placementIndexHits = 0;
+        private int placementIndexMisses = 0;
+        private int placementAlternativeHits = 0;
+        private int placementAlternativeMisses = 0;
+        private int planAssessmentHits = 0;
+        private int planAssessmentMisses = 0;
+
+        private FfFeasibility feasibility(
+            Design design,
+            Net sourceNet,
+            Cell sourceCell,
+            RecoveredSinkSet recovered,
+            CriticalNetEvidenceView evidence,
+            List<SinkPartitionPlan> partitions,
+            FfSourceClassEvidence ffSourceClass,
+            ReplicationActionParams actionParams
+        ) {
+            String key = feasibilityKey(sourceNet, sourceCell, recovered, evidence, partitions);
+            FfFeasibility cached = feasibilityByKey.get(key);
+            if (cached != null) {
+                sourceFeasibilityHits++;
+                movableSinkClassificationHits++;
+                partitionFeasibilityHits++;
+                sourceSiteBelCheckHits++;
+                return cached;
+            }
+            sourceFeasibilityMisses++;
+            movableSinkClassificationMisses++;
+            partitionFeasibilityMisses++;
+            sourceSiteBelCheckMisses++;
+            FfFeasibility computed = assessFfFeasibility(
+                design,
+                sourceNet,
+                sourceCell,
+                recovered,
+                evidence,
+                partitions,
+                ffSourceClass,
+                actionParams
+            );
+            feasibilityByKey.put(key, computed);
+            return computed;
+        }
+
+        private FfPlacementTargetIndex placementIndex(
+            Design design,
+            Cell sourceCell,
+            boolean onlyUseEmptySites
+        ) {
+            String key = placementIndexKey(sourceCell, onlyUseEmptySites);
+            FfPlacementTargetIndex cached = placementIndexByKey.get(key);
+            if (cached != null) {
+                placementIndexHits++;
+                return cached;
+            }
+            placementIndexMisses++;
+            FfPlacementTargetIndex computed = FfPlacementTargetIndex.forSource(
+                design,
+                sourceCell,
+                onlyUseEmptySites
+            );
+            placementIndexByKey.put(key, computed);
+            return computed;
+        }
+
+        private List<List<PlacementTarget>> placementAlternatives(
+            Design design,
+            Cell sourceCell,
+            ReplicationActionParams actionParams,
+            SinkPartitionPlan partition,
+            RecoveredSinkSet recovered,
+            FfPlacementTargetIndex placementIndex,
+            FfPlacementTargetIndex emptySitePlacementIndex,
+            int maxAlternatives
+        ) {
+            String key = placementAlternativesKey(
+                sourceCell,
+                actionParams,
+                partition,
+                maxAlternatives
+            );
+            List<List<PlacementTarget>> cached = placementAlternativesByKey.get(key);
+            if (cached != null) {
+                placementAlternativeHits++;
+                return copyPlacementAlternatives(cached);
+            }
+            placementAlternativeMisses++;
+            List<List<PlacementTarget>> computed = ffPlacementFrontierTargetAlternatives(
+                design,
+                sourceCell,
+                actionParams,
+                partition,
+                recovered,
+                placementIndex,
+                emptySitePlacementIndex,
+                maxAlternatives
+            );
+            placementAlternativesByKey.put(key, copyPlacementAlternatives(computed));
+            return computed;
+        }
+
+        private ControlledFfPlanAssessment assessment(
+            Design design,
+            Cell sourceCell,
+            Net sourceNet,
+            ReplicationActionParams actionParams,
+            RecoveredSinkSet recovered,
+            SinkPartitionPlan partition,
+            List<PlacementTarget> targets
+        ) {
+            String key = assessmentKey(sourceCell, sourceNet, partition, targets);
+            ControlledFfPlanAssessment cached = assessmentByKey.get(key);
+            if (cached != null) {
+                planAssessmentHits++;
+                return cached.copy();
+            }
+            planAssessmentMisses++;
+            ControlledFfPlanAssessment computed = controlledFfPlanAssessment(
+                design,
+                sourceCell,
+                sourceNet,
+                actionParams,
+                recovered,
+                partition,
+                targets
+            );
+            assessmentByKey.put(key, computed.copy());
+            return computed;
+        }
+
+        public Map<String, Object> toMap() {
+            Map<String, Object> cache = new LinkedHashMap<>();
+            cache.put("source_feasibility_hits", sourceFeasibilityHits);
+            cache.put("source_feasibility_misses", sourceFeasibilityMisses);
+            cache.put("movable_sink_classification_hits", movableSinkClassificationHits);
+            cache.put("movable_sink_classification_misses", movableSinkClassificationMisses);
+            cache.put("partition_feasibility_hits", partitionFeasibilityHits);
+            cache.put("partition_feasibility_misses", partitionFeasibilityMisses);
+            cache.put("source_site_bel_check_hits", sourceSiteBelCheckHits);
+            cache.put("source_site_bel_check_misses", sourceSiteBelCheckMisses);
+            cache.put("placement_index_hits", placementIndexHits);
+            cache.put("placement_index_misses", placementIndexMisses);
+            cache.put("placement_alternative_hits", placementAlternativeHits);
+            cache.put("placement_alternative_misses", placementAlternativeMisses);
+            cache.put("plan_assessment_hits", planAssessmentHits);
+            cache.put("plan_assessment_misses", planAssessmentMisses);
+            cache.put("source_feasibility_key_count", feasibilityByKey.size());
+            cache.put("placement_index_key_count", placementIndexByKey.size());
+            cache.put("placement_alternative_key_count", placementAlternativesByKey.size());
+            cache.put("plan_assessment_key_count", assessmentByKey.size());
+            return cache;
+        }
+
+        private static String feasibilityKey(
+            Net sourceNet,
+            Cell sourceCell,
+            RecoveredSinkSet recovered,
+            CriticalNetEvidenceView evidence,
+            List<SinkPartitionPlan> partitions
+        ) {
+            return sourceKey(sourceCell, sourceNet)
+                + "|critical="
+                + (evidence == null ? "" : safeString(evidence.sinkPinName()))
+                + "|sinks="
+                + stableStrings(recovered == null ? List.of() : recovered.logicalPins)
+                + "|partitions="
+                + partitionKeys(partitions);
+        }
+
+        private static String placementIndexKey(Cell sourceCell, boolean onlyUseEmptySites) {
+            return cellKey(sourceCell) + "|empty=" + onlyUseEmptySites;
+        }
+
+        private static String placementAlternativesKey(
+            Cell sourceCell,
+            ReplicationActionParams actionParams,
+            SinkPartitionPlan partition,
+            int maxAlternatives
+        ) {
+            return cellKey(sourceCell)
+                + "|partition="
+                + (partition == null ? "" : partition.partitionKey())
+                + "|only_empty="
+                + (actionParams != null && actionParams.onlyUseEmptySites)
+                + "|max="
+                + Math.max(0, maxAlternatives);
+        }
+
+        private static String assessmentKey(
+            Cell sourceCell,
+            Net sourceNet,
+            SinkPartitionPlan partition,
+            List<PlacementTarget> targets
+        ) {
+            return sourceKey(sourceCell, sourceNet)
+                + "|partition="
+                + (partition == null ? "" : partition.partitionKey())
+                + "|placements="
+                + ReplicationCandidateEnvelope.placementTieBreaker(targets);
+        }
+
+        private static String sourceKey(Cell sourceCell, Net sourceNet) {
+            return cellKey(sourceCell)
+                + "|"
+                + (sourceNet == null ? "" : safeString(sourceNet.getName()));
+        }
+
+        private static String cellKey(Cell sourceCell) {
+            return sourceCell == null ? "" : safeString(sourceCell.getName());
+        }
+
+        private static String partitionKeys(List<SinkPartitionPlan> partitions) {
+            List<String> keys = new ArrayList<>();
+            if (partitions != null) {
+                for (SinkPartitionPlan partition : partitions) {
+                    if (partition != null) {
+                        keys.add(partition.partitionKey());
+                    }
+                }
+            }
+            keys.sort(String::compareTo);
+            return String.join(",", keys);
+        }
+
+        private static String stableStrings(List<String> values) {
+            List<String> clean = new ArrayList<>();
+            if (values != null) {
+                for (String value : values) {
+                    if (value != null && !value.isEmpty()) {
+                        clean.add(value);
+                    }
+                }
+            }
+            clean.sort(String::compareTo);
+            return String.join(",", clean);
+        }
+
+        private static List<List<PlacementTarget>> copyPlacementAlternatives(
+            List<List<PlacementTarget>> alternatives
+        ) {
+            if (alternatives == null || alternatives.isEmpty()) {
+                return List.of();
+            }
+            List<List<PlacementTarget>> copy = new ArrayList<>();
+            for (List<PlacementTarget> alternative : alternatives) {
+                copy.add(alternative == null ? List.of() : List.copyOf(alternative));
+            }
+            return List.copyOf(copy);
+        }
+    }
+
     public static boolean isSupportedFlipFlop(Cell cell) {
         if (cell == null || cell.getBEL() == null || !cell.getBEL().isFF()) {
             return false;
@@ -384,8 +651,12 @@ public final class FfDriverFanoutReplication {
         RecoveredSinkSet recovered,
         FfSourceClassEvidence ffSourceClass,
         Diagnostics diagnostics,
-        List<FfReplicationPlanCandidate> ffCandidates
+        List<FfReplicationPlanCandidate> ffCandidates,
+        FfPlanningCache planningCache
     ) {
+        FfPlanningCache cache = planningCache == null
+            ? new FfPlanningCache()
+            : planningCache;
         if (!allowedReplicationTypes.contains(REPLICATION_TYPE)) {
             return false;
         }
@@ -522,7 +793,7 @@ public final class FfDriverFanoutReplication {
             orientedPartitionCount,
             ffPartitions.size()
         );
-        FfFeasibility ffFeasibility = assessFfFeasibility(
+        FfFeasibility ffFeasibility = cache.feasibility(
             design,
             sourceNet,
             sourceCell,
@@ -546,16 +817,15 @@ public final class FfDriverFanoutReplication {
             );
             return true;
         }
-        FfPlacementTargetIndex ffPlacementIndex =
-            FfPlacementTargetIndex.forSource(
-                design,
-                sourceCell,
-                actionParams.onlyUseEmptySites
-            );
+        FfPlacementTargetIndex ffPlacementIndex = cache.placementIndex(
+            design,
+            sourceCell,
+            actionParams.onlyUseEmptySites
+        );
         diagnostics.recordPlacementIndexAccess(ffPlacementIndex, sourceCell);
         FfPlacementTargetIndex emptySitePlacementIndex = null;
         if (!actionParams.onlyUseEmptySites) {
-            emptySitePlacementIndex = FfPlacementTargetIndex.forSource(
+            emptySitePlacementIndex = cache.placementIndex(
                 design,
                 sourceCell,
                 true
@@ -578,7 +848,7 @@ public final class FfDriverFanoutReplication {
         for (SinkPartitionPlan ffPartition : ffPartitions) {
             long placementSearchStarted = System.nanoTime();
             List<List<PlacementTarget>> targetAlternatives =
-                ffPlacementFrontierTargetAlternatives(
+                cache.placementAlternatives(
                     design,
                     sourceCell,
                     actionParams,
@@ -640,7 +910,7 @@ public final class FfDriverFanoutReplication {
                 diagnostics.recordControlledFfCandidateEvaluated();
                 long assessmentStarted = System.nanoTime();
                 ControlledFfPlanAssessment assessment =
-                    controlledFfPlanAssessment(
+                    cache.assessment(
                         design,
                         sourceCell,
                         sourceNet,
@@ -3646,6 +3916,15 @@ public final class FfDriverFanoutReplication {
                 rejectionReason,
                 message,
                 components
+            );
+        }
+
+        private ControlledFfPlanAssessment copy() {
+            return new ControlledFfPlanAssessment(
+                accepted,
+                rejectionReason,
+                message,
+                components == null ? Map.of() : new LinkedHashMap<>(components)
             );
         }
     }

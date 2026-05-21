@@ -1176,6 +1176,8 @@ class ClusteredReplicationPlanningTests(unittest.TestCase):
         self.assertEqual(small.planner_algorithm, CLUSTERED_REPLICATION_PLANNER_ALGORITHM)
         self.assertEqual(medium.planner_algorithm, CLUSTERED_REPLICATION_PLANNER_ALGORITHM)
         self.assertEqual(small.cluster_policy, medium.cluster_policy)
+        self.assertEqual(small.planning_root_generation_policy, "vivado_path_1_only_v1")
+        self.assertEqual(medium.planning_root_generation_policy, "vivado_path_1_only_v1")
         self.assertEqual(small.repair_mode, medium.repair_mode)
         self.assertTrue(small.timing_estimate_enabled)
         self.assertFalse(small.timing_estimate_use_for_pruning)
@@ -1206,6 +1208,7 @@ class ClusteredReplicationPlanningTests(unittest.TestCase):
         self.assertEqual(small.short_cone_model_positive_cap_bump_min_benefit_ps, 50.0)
         self.assertEqual(small.short_cone_model_positive_cap_bump_max_candidates, 1)
         self.assertIn("timing_estimate_enabled", small.to_action_params())
+        self.assertIn("planning_root_generation_policy", small.to_action_params())
         self.assertIn("lut_min_moved_sink_fraction", small.to_action_params())
         self.assertIn("timing_estimate_pruning_mode", small.to_action_params())
         self.assertIn("load_relief_path_impact_enabled", small.to_action_params())
@@ -1353,6 +1356,14 @@ class ClusteredReplicationPlanningTests(unittest.TestCase):
             normalize_clustered_replication_params(
                 action_id=ActionId.REPLICATE_CLUSTERED_SMALL.value,
                 params={**_base_params(), "lut_boundary_benefit_gate_mode": "surprise"},
+            )
+        with self.assertRaisesRegex(ValueError, "unsupported_replication_param"):
+            normalize_clustered_replication_params(
+                action_id=ActionId.REPLICATE_CLUSTERED_SMALL.value,
+                params={
+                    **_base_params(),
+                    "planning_root_generation_policy": "sample_everything",
+                },
             )
         with self.assertRaisesRegex(ValueError, "invalid_replication_limit"):
             normalize_clustered_replication_params(
@@ -2341,6 +2352,7 @@ def _base_params() -> dict:
         "max_changed_nets": 8,
         "placement_search_radius_tiles": 12,
         "cluster_policy": "timing_region_balanced_v1",
+        "planning_root_generation_policy": "vivado_path_1_only_v1",
         "only_use_empty_sites": True,
         "repair_mode": "targeted_nets_delay",
         "timeout_sec": 180,

@@ -169,6 +169,7 @@ public final class ReplicationModels {
         public final int maxChangedNets;
         public final int placementSearchRadiusTiles;
         public final String clusterPolicy;
+        public final String planningRootGenerationPolicy;
         public final boolean onlyUseEmptySites;
         public final String repairMode;
         public final int timeoutSec;
@@ -216,6 +217,7 @@ public final class ReplicationModels {
             int maxChangedNets,
             int placementSearchRadiusTiles,
             String clusterPolicy,
+            String planningRootGenerationPolicy,
             boolean onlyUseEmptySites,
             String repairMode,
             int timeoutSec,
@@ -262,6 +264,7 @@ public final class ReplicationModels {
             this.maxChangedNets = maxChangedNets;
             this.placementSearchRadiusTiles = placementSearchRadiusTiles;
             this.clusterPolicy = clusterPolicy;
+            this.planningRootGenerationPolicy = planningRootGenerationPolicy;
             this.onlyUseEmptySites = onlyUseEmptySites;
             this.repairMode = repairMode;
             this.timeoutSec = timeoutSec;
@@ -318,6 +321,7 @@ public final class ReplicationModels {
                 JsonSupport.requiredIntField(json, "max_changed_nets"),
                 JsonSupport.requiredIntField(json, "placement_search_radius_tiles"),
                 JsonSupport.requiredStringField(json, "cluster_policy"),
+                JsonSupport.requiredStringField(json, "planning_root_generation_policy"),
                 JsonSupport.requiredBooleanField(json, "only_use_empty_sites"),
                 JsonSupport.requiredStringField(json, "repair_mode"),
                 JsonSupport.requiredIntField(json, "timeout_sec"),
@@ -389,6 +393,7 @@ public final class ReplicationModels {
             values.put("max_changed_nets", maxChangedNets);
             values.put("placement_search_radius_tiles", placementSearchRadiusTiles);
             values.put("cluster_policy", clusterPolicy);
+            values.put("planning_root_generation_policy", planningRootGenerationPolicy);
             values.put("only_use_empty_sites", onlyUseEmptySites);
             values.put("repair_mode", repairMode);
             values.put("timeout_sec", timeoutSec);

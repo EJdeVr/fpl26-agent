@@ -47,6 +47,12 @@ SUPPORTED_REPLICATION_TYPES = (
 
 CLUSTER_POLICY_TIMING_REGION_BALANCED = "timing_region_balanced_v1"
 SUPPORTED_CLUSTER_POLICIES = {CLUSTER_POLICY_TIMING_REGION_BALANCED}
+PLANNING_ROOT_GENERATION_POLICY_VIVADO_PATH_1_ONLY = "vivado_path_1_only_v1"
+PLANNING_ROOT_GENERATION_POLICY_DIVERSE_NEAR_CRITICAL = "diverse_near_critical_v1"
+SUPPORTED_PLANNING_ROOT_GENERATION_POLICIES = {
+    PLANNING_ROOT_GENERATION_POLICY_VIVADO_PATH_1_ONLY,
+    PLANNING_ROOT_GENERATION_POLICY_DIVERSE_NEAR_CRITICAL,
+}
 REPAIR_MODE_TARGETED_NETS_DELAY = "targeted_nets_delay"
 SUPPORTED_REPAIR_MODES = {REPAIR_MODE_TARGETED_NETS_DELAY}
 BENEFIT_GATE_MODE_HARD = "hard"
@@ -248,6 +254,7 @@ class ClusteredReplicationNormalizedParams:
     max_changed_nets: int
     placement_search_radius_tiles: int
     cluster_policy: str
+    planning_root_generation_policy: str
     only_use_empty_sites: bool
     repair_mode: str
     timeout_sec: int
@@ -313,6 +320,9 @@ class ClusteredReplicationNormalizedParams:
             "max_changed_nets": self.max_changed_nets,
             "placement_search_radius_tiles": self.placement_search_radius_tiles,
             "cluster_policy": self.cluster_policy,
+            "planning_root_generation_policy": (
+                self.planning_root_generation_policy
+            ),
             "only_use_empty_sites": self.only_use_empty_sites,
             "repair_mode": self.repair_mode,
             "timeout_sec": self.timeout_sec,
@@ -586,6 +596,7 @@ def normalize_clustered_replication_params(
         "max_changed_nets",
         "placement_search_radius_tiles",
         "cluster_policy",
+        "planning_root_generation_policy",
         "only_use_empty_sites",
         "repair_mode",
         "timeout_sec",
@@ -624,6 +635,11 @@ def normalize_clustered_replication_params(
     cluster_policy = str(params.get("cluster_policy") or "")
     if cluster_policy not in SUPPORTED_CLUSTER_POLICIES:
         raise ValueError(INVALID_CLUSTER_POLICY)
+    planning_root_generation_policy = _required_choice(
+        params.get("planning_root_generation_policy"),
+        SUPPORTED_PLANNING_ROOT_GENERATION_POLICIES,
+        UNSUPPORTED_REPLICATION_PARAM,
+    )
     only_use_empty_sites = params.get("only_use_empty_sites")
     if not isinstance(only_use_empty_sites, bool):
         raise ValueError(UNSUPPORTED_REPLICATION_PARAM)
@@ -752,6 +768,7 @@ def normalize_clustered_replication_params(
     return ClusteredReplicationNormalizedParams(
         allowed_replication_types=allowed_types,
         cluster_policy=cluster_policy,
+        planning_root_generation_policy=planning_root_generation_policy,
         only_use_empty_sites=only_use_empty_sites,
         repair_mode=repair_mode,
         timing_estimate_enabled=timing_estimate_enabled,

@@ -1592,6 +1592,7 @@ def clustered_replication_params():
         "max_changed_nets": 8,
         "placement_search_radius_tiles": 12,
         "cluster_policy": "timing_region_balanced_v1",
+        "planning_root_generation_policy": "vivado_path_1_only_v1",
         "only_use_empty_sites": True,
         "repair_mode": "targeted_nets_delay",
         "timeout_sec": 180,

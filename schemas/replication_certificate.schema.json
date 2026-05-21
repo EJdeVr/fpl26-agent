@@ -120,6 +120,7 @@
         "max_changed_nets",
         "placement_search_radius_tiles",
         "cluster_policy",
+        "planning_root_generation_policy",
         "only_use_empty_sites",
         "repair_mode",
         "timeout_sec",
@@ -178,6 +179,9 @@
         "max_changed_nets": { "type": "integer", "minimum": 0 },
         "placement_search_radius_tiles": { "type": "integer", "minimum": 0 },
         "cluster_policy": { "type": "string", "minLength": 1 },
+        "planning_root_generation_policy": {
+          "enum": ["vivado_path_1_only_v1", "diverse_near_critical_v1"]
+        },
         "only_use_empty_sites": { "type": "boolean" },
         "repair_mode": { "type": "string", "minLength": 1 },
         "timeout_sec": { "type": "integer", "minimum": 1 },

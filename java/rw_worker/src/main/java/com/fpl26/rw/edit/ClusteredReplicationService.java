@@ -140,10 +140,16 @@ public final class ClusteredReplicationService {
     private static final int EQUIVALENT_DRIVER_PRE_SANDBOX_RANK_TRACE_LIMIT = 16;
     private static final String PLANNING_ROOT_SELECTION_POLICY =
         "fmax_frontier_ranked_source_root_v1";
+    private static final String PLANNING_ROOT_GENERATION_POLICY_VIVADO_PATH_1_ONLY =
+        "vivado_path_1_only_v1";
+    private static final String PLANNING_ROOT_GENERATION_POLICY_DIVERSE_NEAR_CRITICAL =
+        "diverse_near_critical_v1";
     private static final int PLANNING_ROOT_MIN_BUDGET = 16;
     private static final int PLANNING_ROOT_CANDIDATE_OBJECT_MULTIPLIER = 4;
     private static final int PLANNING_ROOT_MAX_EVIDENCE_PER_ROOT = 4;
     private static final double PLANNING_ROOT_TRUE_WORST_EPSILON_PS = 0.001;
+    private static final String PLANNING_ROOT_FF_FEEDBACK_POLICY =
+        "cheap_source_sink_ff_feasibility_hint_v1";
 
     private final DcpStore store;
 
@@ -727,6 +733,14 @@ public final class ClusteredReplicationService {
             }
         }
         JsonSupport.requiredStringField(actionParamsJson, "cluster_policy");
+        validateRequiredMode(
+            actionParamsJson,
+            "planning_root_generation_policy",
+            List.of(
+                PLANNING_ROOT_GENERATION_POLICY_VIVADO_PATH_1_ONLY,
+                PLANNING_ROOT_GENERATION_POLICY_DIVERSE_NEAR_CRITICAL
+            )
+        );
         JsonSupport.requiredStringField(actionParamsJson, "repair_mode");
         JsonSupport.requiredBooleanField(actionParamsJson, "only_use_empty_sites");
         JsonSupport.requiredBooleanField(actionParamsJson, "timing_estimate_enabled");
@@ -949,6 +963,9 @@ public final class ClusteredReplicationService {
                 "bel",
                 "reason_tags"
             ))
+            + ",\"planning_root_param_fields\":" + stringArrayJson(List.of(
+                "planning_root_generation_policy"
+            ))
             + ",\"timing_estimate_param_fields\":" + stringArrayJson(List.of(
                 "timing_estimate_enabled",
                 "timing_estimate_use_for_pruning",
@@ -1040,6 +1057,7 @@ public final class ClusteredReplicationService {
             + "\"max_changed_nets\":6,"
             + "\"placement_search_radius_tiles\":20,"
             + "\"cluster_policy\":\"timing_region_balanced_v1\","
+            + "\"planning_root_generation_policy\":\"vivado_path_1_only_v1\","
             + "\"only_use_empty_sites\":true,"
             + "\"repair_mode\":\"targeted_nets_delay\","
             + "\"timeout_sec\":120,"
@@ -1272,6 +1290,8 @@ public final class ClusteredReplicationService {
         SinkRecoveryCache sinkRecoveryCache = new SinkRecoveryCache();
         ShortConeDiscoveryCache shortConeDiscoveryCache = new ShortConeDiscoveryCache();
         LutSourceFactCache lutSourceFactCache = new LutSourceFactCache();
+        FfDriverFanoutReplication.FfPlanningCache ffPlanningCache =
+            new FfDriverFanoutReplication.FfPlanningCache();
         EquivalentDriverIndexLazyCache equivalentDriverIndex =
             new EquivalentDriverIndexLazyCache(
                 design,
@@ -1291,8 +1311,10 @@ public final class ClusteredReplicationService {
                 diagnostics
             );
         PlanningRootSelection planningRootSelection = PlanningRootSelector.select(
+            design,
             criticalNetEvidence,
             actionParams,
+            allowedReplicationTypes,
             criticalPathObjects.size(),
             criticalNetEvidence.size()
         );
@@ -1588,7 +1610,8 @@ public final class ClusteredReplicationService {
                         recovered,
                         ffSourceClass,
                         diagnostics,
-                        ffCandidates
+                        ffCandidates,
+                        ffPlanningCache
                     );
                     if (ffHandled) {
                         continue;
@@ -2501,6 +2524,7 @@ public final class ClusteredReplicationService {
                 diagnostics.finishPlanningRootCost(rootCostSnapshot);
             }
         }
+        diagnostics.recordFfCache(ffPlanningCache.toMap());
         List<ReplicationCandidateEnvelope> candidateEnvelopes = new ArrayList<>();
         candidateEnvelopes.addAll(FfDriverFanoutReplication.candidateEnvelopes(
             ffCandidates,
@@ -7525,6 +7549,235 @@ public final class ClusteredReplicationService {
         }
     }
 
+    private static final class PlanningRootFfFeedback {
+        private final String policy;
+        private final String status;
+        private final String reason;
+        private final double scoreAdjustment;
+        private final boolean ffTacticEnabled;
+        private final boolean sourceResolved;
+        private final boolean sourceSupportedFf;
+        private final boolean sourceNetDataLike;
+        private final boolean criticalDataSinkCandidate;
+        private final int dataSinkEvidenceCount;
+        private final int controlSinkEvidenceCount;
+
+        private PlanningRootFfFeedback(
+            String status,
+            String reason,
+            double scoreAdjustment,
+            boolean ffTacticEnabled,
+            boolean sourceResolved,
+            boolean sourceSupportedFf,
+            boolean sourceNetDataLike,
+            boolean criticalDataSinkCandidate,
+            int dataSinkEvidenceCount,
+            int controlSinkEvidenceCount
+        ) {
+            this.policy = PLANNING_ROOT_FF_FEEDBACK_POLICY;
+            this.status = safeString(status);
+            this.reason = safeString(reason);
+            this.scoreAdjustment = scoreAdjustment;
+            this.ffTacticEnabled = ffTacticEnabled;
+            this.sourceResolved = sourceResolved;
+            this.sourceSupportedFf = sourceSupportedFf;
+            this.sourceNetDataLike = sourceNetDataLike;
+            this.criticalDataSinkCandidate = criticalDataSinkCandidate;
+            this.dataSinkEvidenceCount = Math.max(0, dataSinkEvidenceCount);
+            this.controlSinkEvidenceCount = Math.max(0, controlSinkEvidenceCount);
+        }
+
+        private static PlanningRootFfFeedback from(
+            Design design,
+            PlanningRootKey key,
+            List<CriticalNetEvidence> evidenceList,
+            List<String> allowedReplicationTypes
+        ) {
+            boolean ffEnabled =
+                allowedReplicationTypes != null
+                    && allowedReplicationTypes.contains(FF_DRIVER_FANOUT_REPLICATION);
+            if (!ffEnabled) {
+                return new PlanningRootFfFeedback(
+                    "not_applicable",
+                    "ff_tactic_disabled",
+                    0.0,
+                    false,
+                    false,
+                    false,
+                    false,
+                    false,
+                    0,
+                    0
+                );
+            }
+            if (design == null || key == null) {
+                return new PlanningRootFfFeedback(
+                    "uncertain",
+                    "design_or_root_key_missing",
+                    0.0,
+                    true,
+                    false,
+                    false,
+                    false,
+                    false,
+                    0,
+                    0
+                );
+            }
+            Cell sourceCell = design.getCell(key.sourceCellName);
+            Net sourceNet = design.getNet(key.netName);
+            boolean sourceResolved = sourceCell != null && sourceNet != null;
+            if (!sourceResolved) {
+                return new PlanningRootFfFeedback(
+                    "uncertain",
+                    "source_cell_or_net_unresolved",
+                    0.0,
+                    true,
+                    false,
+                    false,
+                    false,
+                    false,
+                    0,
+                    0
+                );
+            }
+            boolean supportedFf = isSupportedFlipFlop(sourceCell);
+            if (!supportedFf) {
+                return new PlanningRootFfFeedback(
+                    "not_applicable",
+                    "source_not_supported_ff",
+                    0.0,
+                    true,
+                    true,
+                    false,
+                    true,
+                    false,
+                    0,
+                    0
+                );
+            }
+            String netName = sourceNet.getName();
+            boolean dataLikeNet =
+                !sourceNet.isClockNet()
+                    && !sourceNet.isStaticNet()
+                    && !clockLike(netName)
+                    && !staticLike(netName)
+                    && !controlLike(netName);
+            int dataSinkEvidenceCount = 0;
+            int controlSinkEvidenceCount = 0;
+            boolean nearCriticalDataSink = false;
+            if (evidenceList != null) {
+                for (CriticalNetEvidence evidence : evidenceList) {
+                    if (evidence == null || safeString(evidence.sinkPinName()).isEmpty()) {
+                        continue;
+                    }
+                    if (isControlLogicalSinkPin(evidence.sinkPinName())) {
+                        controlSinkEvidenceCount++;
+                        continue;
+                    }
+                    dataSinkEvidenceCount++;
+                    if (
+                        evidence.criticalPathIndex() == 1
+                            || evidence.criticalPathSlackDeficitPs()
+                                <= PLANNING_ROOT_TRUE_WORST_EPSILON_PS
+                    ) {
+                        nearCriticalDataSink = true;
+                    }
+                }
+            }
+            if (!dataLikeNet) {
+                return new PlanningRootFfFeedback(
+                    "rejected_hint",
+                    "source_net_not_data_like",
+                    -80.0,
+                    true,
+                    true,
+                    true,
+                    false,
+                    nearCriticalDataSink,
+                    dataSinkEvidenceCount,
+                    controlSinkEvidenceCount
+                );
+            }
+            if (dataSinkEvidenceCount <= 0) {
+                return new PlanningRootFfFeedback(
+                    "rejected_hint",
+                    "no_data_sink_evidence",
+                    -60.0,
+                    true,
+                    true,
+                    true,
+                    true,
+                    false,
+                    dataSinkEvidenceCount,
+                    controlSinkEvidenceCount
+                );
+            }
+            if (!nearCriticalDataSink) {
+                return new PlanningRootFfFeedback(
+                    "uncertain",
+                    "data_sink_not_near_true_worst",
+                    -10.0,
+                    true,
+                    true,
+                    true,
+                    true,
+                    false,
+                    dataSinkEvidenceCount,
+                    controlSinkEvidenceCount
+                );
+            }
+            double boost = Math.min(120.0, 40.0 + dataSinkEvidenceCount * 10.0);
+            return new PlanningRootFfFeedback(
+                "feasible_hint",
+                "supported_ff_data_root_with_near_critical_sink",
+                boost,
+                true,
+                true,
+                true,
+                true,
+                true,
+                dataSinkEvidenceCount,
+                controlSinkEvidenceCount
+            );
+        }
+
+        private Map<String, Object> toMap() {
+            Map<String, Object> evidence = new LinkedHashMap<>();
+            evidence.put("policy", policy);
+            evidence.put("status", status);
+            evidence.put("reason", reason);
+            evidence.put("score_adjustment", roundedSignedMetric(scoreAdjustment));
+            evidence.put("ff_tactic_enabled", ffTacticEnabled);
+            evidence.put("source_resolved", sourceResolved);
+            evidence.put("source_supported_ff", sourceSupportedFf);
+            evidence.put("source_net_data_like", sourceNetDataLike);
+            evidence.put("critical_data_sink_candidate", criticalDataSinkCandidate);
+            evidence.put("data_sink_evidence_count", dataSinkEvidenceCount);
+            evidence.put("control_sink_evidence_count", controlSinkEvidenceCount);
+            return evidence;
+        }
+
+        private static PlanningRootFfFeedback notApplicable() {
+            return new PlanningRootFfFeedback(
+                "not_applicable",
+                "",
+                0.0,
+                false,
+                false,
+                false,
+                false,
+                false,
+                0,
+                0
+            );
+        }
+
+        private static String safeString(String value) {
+            return value == null ? "" : value;
+        }
+    }
+
     private static final class PlanningRoot {
         private final PlanningRootKey key;
         private final List<CriticalNetEvidence> evidenceList;
@@ -7536,6 +7789,7 @@ public final class ClusteredReplicationService {
         private final boolean touchesTrueWorstPath;
         private final int nearCriticalPathCount;
         private final int sinkCount;
+        private final PlanningRootFfFeedback ffFeedback;
         private final double cheapScore;
         private int rank = 0;
         private boolean selected = false;
@@ -7544,9 +7798,13 @@ public final class ClusteredReplicationService {
 
         private PlanningRoot(
             PlanningRootKey key,
-            List<CriticalNetEvidence> evidenceList
+            List<CriticalNetEvidence> evidenceList,
+            PlanningRootFfFeedback ffFeedback
         ) {
             this.key = key;
+            this.ffFeedback = ffFeedback == null
+                ? PlanningRootFfFeedback.notApplicable()
+                : ffFeedback;
             List<CriticalNetEvidence> cleanEvidence = new ArrayList<>();
             if (evidenceList != null) {
                 for (CriticalNetEvidence evidence : evidenceList) {
@@ -7642,6 +7900,7 @@ public final class ClusteredReplicationService {
             evidence.put("near_critical_path_count", nearCriticalPathCount);
             evidence.put("sink_count", sinkCount);
             evidence.put("cheap_score", cheapScore);
+            evidence.put("ff_feasibility_feedback", ffFeedback.toMap());
             return evidence;
         }
 
@@ -7663,6 +7922,13 @@ public final class ClusteredReplicationService {
             evidence.put("planning_root_best_slack_deficit_ps", roundedMetric(bestSlackDeficitPs));
             evidence.put("planning_root_touches_path_index_1", touchesPathIndexOne);
             evidence.put("planning_root_touches_true_worst_path", touchesTrueWorstPath);
+            evidence.put("planning_root_ff_feedback_policy", ffFeedback.policy);
+            evidence.put("planning_root_ff_feedback_status", ffFeedback.status);
+            evidence.put("planning_root_ff_feedback_reason", ffFeedback.reason);
+            evidence.put(
+                "planning_root_ff_feedback_score_adjustment",
+                roundedSignedMetric(ffFeedback.scoreAdjustment)
+            );
             return evidence;
         }
 
@@ -7690,6 +7956,7 @@ public final class ClusteredReplicationService {
             score += Math.min(100.0, pathIndicesTouched.size() * 10.0);
             score += Math.min(50.0, criticalSinkPins.size() * 5.0);
             score += Math.min(25.0, evidenceList.size());
+            score += ffFeedback.scoreAdjustment;
             return score;
         }
 
@@ -7700,6 +7967,7 @@ public final class ClusteredReplicationService {
 
     private static final class PlanningRootSelection {
         private final String selectionPolicy;
+        private final String generationPolicy;
         private final int rawCriticalPathCount;
         private final int rawBranchEvidenceCount;
         private final int dedupBranchScopeCount;
@@ -7708,11 +7976,13 @@ public final class ClusteredReplicationService {
         private final int selectedPlanningRootCount;
         private final int planningRootBudget;
         private final int prunedRootCount;
+        private final int generationPolicySkippedRootCount;
         private final List<PlanningRoot> selectedRoots;
         private final List<PlanningRoot> prunedRoots;
 
         private PlanningRootSelection(
             String selectionPolicy,
+            String generationPolicy,
             int rawCriticalPathCount,
             int rawBranchEvidenceCount,
             int dedupBranchScopeCount,
@@ -7723,6 +7993,7 @@ public final class ClusteredReplicationService {
             List<PlanningRoot> prunedRoots
         ) {
             this.selectionPolicy = safeString(selectionPolicy);
+            this.generationPolicy = safeString(generationPolicy);
             this.rawCriticalPathCount = Math.max(0, rawCriticalPathCount);
             this.rawBranchEvidenceCount = Math.max(0, rawBranchEvidenceCount);
             this.dedupBranchScopeCount = Math.max(0, dedupBranchScopeCount);
@@ -7733,11 +8004,19 @@ public final class ClusteredReplicationService {
             this.prunedRoots = Collections.unmodifiableList(new ArrayList<>(prunedRoots));
             this.selectedPlanningRootCount = this.selectedRoots.size();
             this.prunedRootCount = this.prunedRoots.size();
+            int generationPolicySkipped = 0;
+            for (PlanningRoot root : this.prunedRoots) {
+                if ("planning_root_generation_policy_non_primary".equals(root.pruneReason)) {
+                    generationPolicySkipped++;
+                }
+            }
+            this.generationPolicySkippedRootCount = generationPolicySkipped;
         }
 
         private Map<String, Object> toMap() {
             Map<String, Object> evidence = new LinkedHashMap<>();
             evidence.put("selection_policy", selectionPolicy);
+            evidence.put("planning_root_generation_policy", generationPolicy);
             evidence.put("raw_critical_path_count", rawCriticalPathCount);
             evidence.put("raw_branch_evidence_count", rawBranchEvidenceCount);
             evidence.put("dedup_branch_scope_count", dedupBranchScopeCount);
@@ -7750,6 +8029,10 @@ public final class ClusteredReplicationService {
                 PlanningRootSelector.planningRootBudgetOverride() > 0
             );
             evidence.put("pruned_root_count", prunedRootCount);
+            evidence.put(
+                "generation_policy_skipped_root_count",
+                generationPolicySkippedRootCount
+            );
             evidence.put("top_selected_roots", rootMaps(selectedRoots));
             evidence.put("top_pruned_roots", rootMaps(prunedRoots));
             return evidence;
@@ -7778,8 +8061,10 @@ public final class ClusteredReplicationService {
 
     private static final class PlanningRootSelector {
         private static PlanningRootSelection select(
+            Design design,
             List<CriticalNetEvidence> criticalNetEvidence,
             ReplicationActionParams actionParams,
+            List<String> allowedReplicationTypes,
             int rawCriticalPathCount,
             int dedupBranchScopeCount
         ) {
@@ -7795,14 +8080,26 @@ public final class ClusteredReplicationService {
             List<PlanningRoot> rankedRoots = new ArrayList<>();
             for (List<CriticalNetEvidence> rootEvidence : evidenceByRoot.values()) {
                 if (!rootEvidence.isEmpty()) {
+                    PlanningRootKey rootKey = PlanningRootKey.of(rootEvidence.get(0));
                     rankedRoots.add(new PlanningRoot(
-                        PlanningRootKey.of(rootEvidence.get(0)),
-                        rootEvidence
+                        rootKey,
+                        rootEvidence,
+                        PlanningRootFfFeedback.from(
+                            design,
+                            rootKey,
+                            rootEvidence,
+                            allowedReplicationTypes
+                        )
                     ));
                 }
             }
             rankedRoots.sort(ClusteredReplicationService::comparePlanningRoots);
             int planningRootBudget = planningRootBudget(actionParams, rankedRoots.size());
+            String generationPolicy = planningRootGenerationPolicy(actionParams);
+            boolean primaryCriticalPathOnly =
+                PLANNING_ROOT_GENERATION_POLICY_VIVADO_PATH_1_ONLY.equals(
+                    generationPolicy
+                );
             int eligibleFmaxFrontierRootCount = eligibleFmaxFrontierRootCount(
                 actionParams,
                 rankedRoots
@@ -7825,6 +8122,9 @@ public final class ClusteredReplicationService {
                 } else if (root.touchesTrueWorstPath) {
                     root.markSelected("true_worst_path");
                     selectedRoots.add(root);
+                } else if (primaryCriticalPathOnly) {
+                    root.markPruned("planning_root_generation_policy_non_primary");
+                    prunedRoots.add(root);
                 } else if (selectedRoots.size() < selectionLimit) {
                     root.markSelected("cheap_fmax_impact_rank");
                     selectedRoots.add(root);
@@ -7835,6 +8135,7 @@ public final class ClusteredReplicationService {
             }
             return new PlanningRootSelection(
                 PLANNING_ROOT_SELECTION_POLICY,
+                generationPolicy,
                 rawCriticalPathCount,
                 sourceEvidence.size(),
                 dedupBranchScopeCount,
@@ -7844,6 +8145,19 @@ public final class ClusteredReplicationService {
                 selectedRoots,
                 prunedRoots
             );
+        }
+
+        private static String planningRootGenerationPolicy(
+            ReplicationActionParams actionParams
+        ) {
+            if (actionParams == null || actionParams.planningRootGenerationPolicy == null) {
+                return PLANNING_ROOT_GENERATION_POLICY_VIVADO_PATH_1_ONLY;
+            }
+            String value = actionParams.planningRootGenerationPolicy;
+            if (PLANNING_ROOT_GENERATION_POLICY_DIVERSE_NEAR_CRITICAL.equals(value)) {
+                return value;
+            }
+            return PLANNING_ROOT_GENERATION_POLICY_VIVADO_PATH_1_ONLY;
         }
 
         private static int planningRootBudget(
@@ -8334,6 +8648,7 @@ public final class ClusteredReplicationService {
         private Map<String, Object> timingEstimateParams = Map.of();
         private Map<String, Object> activeScoringThresholds = Map.of();
         private Map<String, Object> planningRootSelectionSummary = Map.of();
+        private Map<String, Object> ffCacheSummary = Map.of();
         private final Map<String, PlanningRootCostProfile> planningRootCostProfiles =
             new LinkedHashMap<>();
         private final Map<String, Map<String, Object>> candidateSummariesByKey =
@@ -8507,6 +8822,12 @@ public final class ClusteredReplicationService {
 
         private Map<String, Object> planningRootSelectionSummary() {
             return planningRootSelectionSummary;
+        }
+
+        private void recordFfCache(Map<String, Object> summary) {
+            ffCacheSummary = summary == null
+                ? Map.of()
+                : new LinkedHashMap<>(summary);
         }
 
         private PlanningRootCostSnapshot beginPlanningRootCost(PlanningRoot root) {
@@ -9691,6 +10012,7 @@ public final class ClusteredReplicationService {
                 sampleMaps(controlledFfStreamingEvidence, 8)
             );
             summary.put("ff_feasibility_check_count", controlledFfFeasibilityChecks);
+            summary.put("ff_cache", ffCacheSummary);
             summary.put(
                 "ff_feasibility_rejected_count",
                 controlledFfFeasibilityRejected

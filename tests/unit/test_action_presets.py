@@ -51,6 +51,14 @@ class ActionPresetConfigTests(unittest.TestCase):
         self.assertEqual(medium.allowed_replication_types, SUPPORTED_REPLICATION_TYPES)
         self.assertEqual(small.planner_algorithm, medium.planner_algorithm)
         self.assertEqual(small.cluster_policy, medium.cluster_policy)
+        self.assertEqual(
+            small_params["planning_root_generation_policy"],
+            "vivado_path_1_only_v1",
+        )
+        self.assertEqual(
+            medium_params["planning_root_generation_policy"],
+            "vivado_path_1_only_v1",
+        )
         self.assertEqual(small.repair_mode, "targeted_nets_delay")
         self.assertTrue(small_params["timing_estimate_enabled"])
         self.assertTrue(medium_params["timing_estimate_enabled"])

@@ -42,6 +42,7 @@ _CLUSTERED_REPLICATION_ACTION_PARAM_FIELDS = (
     "max_changed_nets",
     "placement_search_radius_tiles",
     "cluster_policy",
+    "planning_root_generation_policy",
     "only_use_empty_sites",
     "repair_mode",
     "timeout_sec",
@@ -134,6 +135,10 @@ _CLUSTERED_REPLICATION_TIMING_PRUNING_MODES = {
     "strong_only",
     "boundary_hard",
     "score_only",
+}
+_CLUSTERED_REPLICATION_PLANNING_ROOT_GENERATION_POLICIES = {
+    "vivado_path_1_only_v1",
+    "diverse_near_critical_v1",
 }
 _DETOUR_MOVE_ACTION_PARAM_FIELDS = (
     "max_candidate_cells",
@@ -1964,6 +1969,12 @@ def _validate_clustered_replication_action_params(
     ):
         raise RwWorkerClientError(
             f"{context}.timing_estimate_pruning_mode has unsupported mode"
+        )
+    if values.get("planning_root_generation_policy") not in (
+        _CLUSTERED_REPLICATION_PLANNING_ROOT_GENERATION_POLICIES
+    ):
+        raise RwWorkerClientError(
+            f"{context}.planning_root_generation_policy has unsupported mode"
         )
     for field_name in ("cluster_policy", "repair_mode"):
         if not isinstance(values.get(field_name), str) or not values.get(field_name):
