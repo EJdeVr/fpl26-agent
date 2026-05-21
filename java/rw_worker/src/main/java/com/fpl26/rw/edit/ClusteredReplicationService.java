@@ -9476,11 +9476,16 @@ public final class ClusteredReplicationService {
             summary.put("oriented_ff_partition_count", controlledFfOrientedPartitions);
             summary.put("deduped_ff_partition_count", controlledFfOrientedPartitions);
             summary.put("bounded_ff_partition_count", controlledFfBoundedPartitions);
+            summary.put("ff_partition_ordering_policy", "cheap_fmax_impact_v1");
             summary.put("sink_partitions_evaluated", controlledFfSinkPartitionsEvaluated);
             summary.put("legal_site_bel_choices_evaluated", controlledFfPlacementTargetsEvaluated);
             summary.put(
                 "ff_placement_frontier_policy",
                 "nondominated_existing_metrics_v1"
+            );
+            summary.put(
+                "ff_placement_ordering_policy",
+                "cheap_quality_before_assessment_v1"
             );
             summary.put(
                 "ff_placement_frontier_cap_per_partition",

@@ -7,6 +7,8 @@ import com.fpl26.rw.edit.ClusteredCandidate;
 import com.fpl26.rw.edit.EditSize;
 import com.fpl26.rw.edit.FunctionalProof;
 import com.fpl26.rw.edit.PlacementSearch.FfPlacementTargetIndex;
+import com.fpl26.rw.edit.PlacementSearch.SiteCentroid;
+import com.fpl26.rw.edit.PlacementSearch.SitePoint;
 import com.fpl26.rw.edit.ReplicationModels.PinNetEvidence;
 import com.fpl26.rw.edit.ReplicationCandidateEnvelope;
 import com.fpl26.rw.edit.ReplicationModels.PlacementTarget;
@@ -49,13 +51,18 @@ import java.util.Set;
 import static com.fpl26.rw.edit.BoundaryEvidence.boundaryNetEvidenceWithoutTarget;
 import static com.fpl26.rw.edit.NetSafety.safeVivadoRepairNet;
 import static com.fpl26.rw.edit.NetSafety.staticLike;
+import static com.fpl26.rw.edit.PlacementSearch.belLocalPlacementQualityScore;
+import static com.fpl26.rw.edit.PlacementSearch.centroidPoint;
 import static com.fpl26.rw.edit.PlacementSearch.compatiblePlacementsForPhysicalFamily;
 import static com.fpl26.rw.edit.PlacementSearch.dominantClockRegion;
 import static com.fpl26.rw.edit.PlacementSearch.findFlipFlopPlacementTargetAlternatives;
 import static com.fpl26.rw.edit.PlacementSearch.isFabricSliceSite;
+import static com.fpl26.rw.edit.PlacementSearch.meanDistance;
 import static com.fpl26.rw.edit.PlacementSearch.placementTargetLegalityRejectionReason;
 import static com.fpl26.rw.edit.PlacementSearch.placementTargetMaps;
 import static com.fpl26.rw.edit.PlacementSearch.siteClockRegion;
+import static com.fpl26.rw.edit.PlacementSearch.sinkBoundingSpan;
+import static com.fpl26.rw.edit.PlacementSearch.totalDistance;
 import static com.fpl26.rw.edit.PostMutationEvidence.connectedNetNameStrict;
 import static com.fpl26.rw.edit.PostMutationEvidence.pinNetEvidence;
 import static com.fpl26.rw.edit.ff.FfBoundaryPlanner.boundaryNetForFfPin;
@@ -78,6 +85,9 @@ public final class FfDriverFanoutReplication {
     private static final String LUT_CELL_REPLICATION = "lut_cell_replication_v1";
     private static final String EQUIVALENT_DRIVER_REWIRE = "equivalent_driver_rewire_v1";
     private static final String SHORT_CONE_REPLICATION = "short_cone_replication_v1";
+    private static final String FF_PARTITION_ORDERING_POLICY = "cheap_fmax_impact_v1";
+    private static final String FF_PLACEMENT_ORDERING_POLICY =
+        "cheap_quality_before_assessment_v1";
     private static final int DEFAULT_FF_GREEN_FANOUT_THRESHOLD = 4;
     private static final int DEFAULT_FF_MODEL_ELIGIBLE_MIN_FANOUT = 2;
 
@@ -495,6 +505,13 @@ public final class FfDriverFanoutReplication {
             }
             ffPartitions = boundedPartitions;
         }
+        ffPartitions = rankFfPartitionsForAssessment(
+            sourceNet,
+            sourceCell,
+            recovered,
+            evidence,
+            ffPartitions
+        );
         diagnostics.recordControlledFfPartitionFrontier(
             rawPartitionCount,
             orientedPartitionCount,
@@ -572,6 +589,16 @@ public final class FfDriverFanoutReplication {
             diagnostics.recordControlledFfSinkPartitionEvaluated(
                 targetAlternatives.size()
             );
+            int partitionRank = ffPartitionRank(ffPartition, ffPartitions);
+            Map<String, Object> partitionOrderingEvidence =
+                ffPartitionOrderingEvidence(
+                    sourceNet,
+                    sourceCell,
+                    recovered,
+                    evidence,
+                    ffPartition,
+                    partitionRank
+                );
             if (targetAlternatives.isEmpty()) {
                 diagnostics.rejectControlledFfCandidate(
                     "empty_ff_placement_target_unavailable",
@@ -582,13 +609,24 @@ public final class FfDriverFanoutReplication {
                     recovered,
                     ffPartition,
                     null,
-                    Map.of()
+                    partitionOrderingEvidence
                 );
                 continue;
             }
             List<ControlledFfPlacementCandidate> validPlacementCandidates =
                 new ArrayList<>();
+            int placementPreAssessmentRank = 0;
             for (List<PlacementTarget> targets : targetAlternatives) {
+                placementPreAssessmentRank++;
+                Map<String, Object> placementOrderingEvidence =
+                    ffPlacementOrderingEvidence(
+                        design,
+                        sourceCell,
+                        recovered,
+                        ffPartition,
+                        targets,
+                        placementPreAssessmentRank
+                    );
                 diagnostics.recordControlledFfCandidateEvaluated();
                 long assessmentStarted = System.nanoTime();
                 ControlledFfPlanAssessment assessment =
@@ -602,6 +640,8 @@ public final class FfDriverFanoutReplication {
                         targets
                     );
                 diagnostics.recordControlledFfAssessment(assessmentStarted);
+                assessment.components.putAll(partitionOrderingEvidence);
+                assessment.components.putAll(placementOrderingEvidence);
                 putPlanningRootEvidence(assessment.components, evidence);
                 mergeFfSourceClassEvidence(assessment.components, ffSourceClass);
                 SourceSuspicionProof.Proof sourceSuspicionProof =
@@ -1022,6 +1062,237 @@ public final class FfDriverFanoutReplication {
         components.putAll(planningRootEvidence);
     }
 
+    private static List<SinkPartitionPlan> rankFfPartitionsForAssessment(
+        Net sourceNet,
+        Cell sourceCell,
+        RecoveredSinkSet recovered,
+        CriticalNetEvidenceView evidence,
+        List<SinkPartitionPlan> partitions
+    ) {
+        if (partitions == null || partitions.isEmpty()) {
+            return List.of();
+        }
+        List<SinkPartitionPlan> ranked = new ArrayList<>(partitions);
+        ranked.sort(
+            Comparator
+                .comparingDouble((SinkPartitionPlan partition) ->
+                    ffPartitionOrderingScore(
+                        sourceNet,
+                        sourceCell,
+                        recovered,
+                        evidence,
+                        partition
+                    )
+                )
+                .reversed()
+                .thenComparing(SinkPartitionPlan::partitionKey)
+        );
+        return List.copyOf(ranked);
+    }
+
+    private static int ffPartitionRank(
+        SinkPartitionPlan partition,
+        List<SinkPartitionPlan> rankedPartitions
+    ) {
+        if (partition == null || rankedPartitions == null) {
+            return 0;
+        }
+        String key = partition.partitionKey();
+        for (int index = 0; index < rankedPartitions.size(); index++) {
+            SinkPartitionPlan candidate = rankedPartitions.get(index);
+            if (candidate != null && candidate.partitionKey().equals(key)) {
+                return index + 1;
+            }
+        }
+        return 0;
+    }
+
+    private static Map<String, Object> ffPartitionOrderingEvidence(
+        Net sourceNet,
+        Cell sourceCell,
+        RecoveredSinkSet recovered,
+        CriticalNetEvidenceView evidence,
+        SinkPartitionPlan partition,
+        int rank
+    ) {
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("ff_partition_ordering_policy", FF_PARTITION_ORDERING_POLICY);
+        result.put("ff_partition_rank", Math.max(0, rank));
+        result.put(
+            "ff_partition_ordering_score",
+            roundedSignedMetric(
+                ffPartitionOrderingScore(
+                    sourceNet,
+                    sourceCell,
+                    recovered,
+                    evidence,
+                    partition
+                )
+            )
+        );
+        result.put(
+            "ff_partition_moves_critical_sink",
+            partition != null && partition.criticalSinkMovedToReplica()
+        );
+        result.put(
+            "ff_partition_true_worst_context",
+            evidence != null && evidence.criticalPathSlackDeficitPs() <= 0.001
+        );
+        result.put(
+            "ff_partition_path_index_one_context",
+            evidence != null && evidence.criticalPathIndex() == 1
+        );
+        result.put(
+            "ff_partition_best_slack_deficit_ps",
+            evidence == null
+                ? 0.0
+                : roundedMetric(Math.max(0.0, evidence.criticalPathSlackDeficitPs()))
+        );
+        result.put(
+            "ff_partition_moved_sink_count",
+            partition == null ? 0 : partition.replicaGroupPins.size()
+        );
+        result.put(
+            "ff_partition_original_sink_count",
+            partition == null ? 0 : partition.originalGroupPins.size()
+        );
+        result.put(
+            "ff_partition_replica_count",
+            partition == null ? 0 : partition.replicaGroupPinSets.size()
+        );
+        result.put(
+            "ff_partition_fanout_relief_score",
+            roundedScore(ffPartitionFanoutReliefScore(partition, recovered))
+        );
+        result.put(
+            "ff_partition_sink_spread_score",
+            roundedScore(ffPartitionSinkSpreadScore(partition, recovered))
+        );
+        result.put(
+            "ff_partition_data_sink_safety_score",
+            roundedScore(ffPartitionDataSinkSafetyScore(partition))
+        );
+        result.put(
+            "ff_partition_boundary_burden_score",
+            roundedScore(ffPartitionBoundaryBurdenScore(partition))
+        );
+        return result;
+    }
+
+    private static double ffPartitionOrderingScore(
+        Net sourceNet,
+        Cell sourceCell,
+        RecoveredSinkSet recovered,
+        CriticalNetEvidenceView evidence,
+        SinkPartitionPlan partition
+    ) {
+        if (partition == null || recovered == null) {
+            return 0.0;
+        }
+        double slackDeficitPs = evidence == null
+            ? 0.0
+            : Math.max(0.0, evidence.criticalPathSlackDeficitPs());
+        double criticalityScore = 1.0 / (1.0 + (slackDeficitPs / 100.0));
+        boolean trueWorst =
+            evidence != null && evidence.criticalPathSlackDeficitPs() <= 0.001;
+        boolean pathIndexOne = evidence != null && evidence.criticalPathIndex() == 1;
+        double fanoutRelief = ffPartitionFanoutReliefScore(partition, recovered);
+        double sinkSpread = ffPartitionSinkSpreadScore(partition, recovered);
+        double balance = ffPartitionBalanceScore(partition, recovered);
+        double dataSafety = ffPartitionDataSinkSafetyScore(partition);
+        double boundaryBurden = ffPartitionBoundaryBurdenScore(partition);
+        double sourceFanoutScore = sourceNet == null
+            ? 0.0
+            : bounded(
+                Math.log1p(Math.max(sourceNet.getFanOut(), recovered.logicalPins.size()))
+                    / Math.log1p(Math.max(2, recovered.logicalPins.size()))
+            );
+        double supportedSourceBonus = isSupportedFlipFlop(sourceCell) ? 1.0 : 0.0;
+        return (
+            (partition.criticalSinkMovedToReplica() ? 1000.0 : 0.0)
+                + (trueWorst ? 350.0 : 0.0)
+                + (pathIndexOne ? 150.0 : 0.0)
+                + (criticalityScore * 120.0)
+                + (fanoutRelief * 90.0)
+                + (sinkSpread * 70.0)
+                + (balance * 35.0)
+                + (dataSafety * 30.0)
+                + (sourceFanoutScore * 20.0)
+                + (supportedSourceBonus * 10.0)
+                + (boundaryBurden * 15.0)
+        );
+    }
+
+    private static double ffPartitionFanoutReliefScore(
+        SinkPartitionPlan partition,
+        RecoveredSinkSet recovered
+    ) {
+        if (partition == null || recovered == null || recovered.logicalPins.isEmpty()) {
+            return 0.0;
+        }
+        return bounded(
+            partition.replicaGroupPins.size()
+                / (double) Math.max(1, recovered.logicalPins.size())
+        );
+    }
+
+    private static double ffPartitionSinkSpreadScore(
+        SinkPartitionPlan partition,
+        RecoveredSinkSet recovered
+    ) {
+        if (partition == null || recovered == null || recovered.sinkSiteEvidence.isEmpty()) {
+            return 0.0;
+        }
+        SiteCentroid originalCentroid = centroidPoint(
+            partition.originalGroupPins,
+            recovered.sinkSiteEvidence
+        );
+        SiteCentroid replicaCentroid = centroidPoint(
+            partition.replicaGroupPins,
+            recovered.sinkSiteEvidence
+        );
+        if (!originalCentroid.hasValue() || !replicaCentroid.hasValue()) {
+            return 0.0;
+        }
+        double span = Math.max(1.0, sinkBoundingSpan(recovered.sinkSiteEvidence.values()));
+        return bounded(originalCentroid.distanceTo(replicaCentroid) / span);
+    }
+
+    private static double ffPartitionBalanceScore(
+        SinkPartitionPlan partition,
+        RecoveredSinkSet recovered
+    ) {
+        if (partition == null || recovered == null || recovered.logicalPins.isEmpty()) {
+            return 0.0;
+        }
+        int smallerGroup = Math.min(
+            partition.originalGroupPins.size(),
+            partition.replicaGroupPins.size()
+        );
+        return bounded((2.0 * smallerGroup) / Math.max(1, recovered.logicalPins.size()));
+    }
+
+    private static double ffPartitionDataSinkSafetyScore(SinkPartitionPlan partition) {
+        if (partition == null || partition.replicaGroupPins.isEmpty()) {
+            return 0.0;
+        }
+        int controlPins = 0;
+        for (String pin : partition.replicaGroupPins) {
+            if (FfSourceClassifier.isControlLogicalSinkPin(pin)) {
+                controlPins++;
+            }
+        }
+        return 1.0
+            - bounded(controlPins / (double) Math.max(1, partition.replicaGroupPins.size()));
+    }
+
+    private static double ffPartitionBoundaryBurdenScore(SinkPartitionPlan partition) {
+        if (partition == null || partition.replicaGroupPinSets.isEmpty()) {
+            return 0.0;
+        }
+        return 1.0 / (double) Math.max(1, partition.replicaGroupPinSets.size());
+    }
+
     private static List<List<PlacementTarget>> ffPlacementFrontierTargetAlternatives(
         Design design,
         Cell sourceCell,
@@ -1048,7 +1319,13 @@ public final class FfDriverFanoutReplication {
             )
         );
         if (actionParams.onlyUseEmptySites || emptySitePlacementIndex == null) {
-            return List.copyOf(alternatives);
+            return orderFfPlacementAlternativesForAssessment(
+                design,
+                sourceCell,
+                recovered,
+                ffPartition,
+                alternatives
+            );
         }
 
         /*
@@ -1070,7 +1347,301 @@ public final class FfDriverFanoutReplication {
                 maxAlternatives
             )
         );
-        return uniquePlacementTargetAlternatives(alternatives);
+        return orderFfPlacementAlternativesForAssessment(
+            design,
+            sourceCell,
+            recovered,
+            ffPartition,
+            uniquePlacementTargetAlternatives(alternatives)
+        );
+    }
+
+    private static List<List<PlacementTarget>> orderFfPlacementAlternativesForAssessment(
+        Design design,
+        Cell sourceCell,
+        RecoveredSinkSet recovered,
+        SinkPartitionPlan partition,
+        List<List<PlacementTarget>> alternatives
+    ) {
+        if (alternatives == null || alternatives.isEmpty()) {
+            return List.of();
+        }
+        List<List<PlacementTarget>> ordered = new ArrayList<>();
+        for (List<PlacementTarget> alternative : alternatives) {
+            if (alternative != null && !alternative.isEmpty()) {
+                ordered.add(List.copyOf(alternative));
+            }
+        }
+        ordered.sort(
+            Comparator
+                .comparingDouble((List<PlacementTarget> targets) ->
+                    ffPlacementOrderingScore(design, sourceCell, recovered, partition, targets)
+                )
+                .reversed()
+                .thenComparing(FfDriverFanoutReplication::placementAlternativeKey)
+        );
+        return List.copyOf(ordered);
+    }
+
+    private static Map<String, Object> ffPlacementOrderingEvidence(
+        Design design,
+        Cell sourceCell,
+        RecoveredSinkSet recovered,
+        SinkPartitionPlan partition,
+        List<PlacementTarget> targets,
+        int rank
+    ) {
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("ff_placement_ordering_policy", FF_PLACEMENT_ORDERING_POLICY);
+        result.put("ff_placement_pre_assessment_rank", Math.max(0, rank));
+        result.put("ff_placement_pre_assessment_key", placementAlternativeKey(targets));
+        result.put(
+            "ff_placement_pre_assessment_score",
+            roundedSignedMetric(
+                ffPlacementOrderingScore(design, sourceCell, recovered, partition, targets)
+            )
+        );
+        result.put(
+            "ff_placement_pre_assessment_quality",
+            roundedScore(ffPlacementQualityScore(design, recovered, partition, targets))
+        );
+        result.put(
+            "ff_placement_pre_assessment_route_reduction",
+            roundedScore(
+                ffPlacementRouteReductionScore(
+                    design,
+                    sourceCell,
+                    recovered,
+                    partition,
+                    targets
+                )
+            )
+        );
+        result.put(
+            "ff_placement_pre_assessment_critical_distance_reduction",
+            roundedSignedMetric(
+                ffPlacementCriticalSinkDistanceReduction(
+                    design,
+                    sourceCell,
+                    recovered,
+                    partition,
+                    targets
+                )
+            )
+        );
+        result.put(
+            "ff_placement_pre_assessment_boundary_risk",
+            roundedScore(ffPlacementBoundaryRisk(targets))
+        );
+        return result;
+    }
+
+    private static double ffPlacementOrderingScore(
+        Design design,
+        Cell sourceCell,
+        RecoveredSinkSet recovered,
+        SinkPartitionPlan partition,
+        List<PlacementTarget> targets
+    ) {
+        double placementQuality = ffPlacementQualityScore(
+            design,
+            recovered,
+            partition,
+            targets
+        );
+        double routeReduction = ffPlacementRouteReductionScore(
+            design,
+            sourceCell,
+            recovered,
+            partition,
+            targets
+        );
+        double criticalDistance = ffPlacementCriticalSinkDistanceReduction(
+            design,
+            sourceCell,
+            recovered,
+            partition,
+            targets
+        );
+        double boundaryRisk = ffPlacementBoundaryRisk(targets);
+        return (
+            (criticalDistance * 500.0)
+                + (routeReduction * 300.0)
+                + (placementQuality * 160.0)
+                + ((1.0 - boundaryRisk) * 80.0)
+        );
+    }
+
+    private static double ffPlacementQualityScore(
+        Design design,
+        RecoveredSinkSet recovered,
+        SinkPartitionPlan partition,
+        List<PlacementTarget> targets
+    ) {
+        if (
+            design == null
+                || recovered == null
+                || partition == null
+                || targets == null
+                || targets.isEmpty()
+        ) {
+            return 0.0;
+        }
+        double span = Math.max(1.0, sinkBoundingSpan(recovered.sinkSiteEvidence.values()));
+        double weightedScore = 0.0;
+        int weightedCount = 0;
+        for (int index = 0; index < targets.size(); index++) {
+            PlacementTarget target = targets.get(index);
+            List<String> pins = index < partition.replicaGroupPinSets.size()
+                ? partition.replicaGroupPinSets.get(index)
+                : partition.replicaGroupPins;
+            SiteCentroid centroid = centroidPoint(pins, recovered.sinkSiteEvidence);
+            SitePoint targetPoint = SitePoint.fromTarget(design, target);
+            String targetRegion = target == null || target.resolveSite(design) == null
+                ? ""
+                : siteClockRegion(target.resolveSite(design));
+            String replicaRegion = dominantClockRegion(pins, recovered.sinkSiteEvidence);
+            double regionScore =
+                !targetRegion.isEmpty() && targetRegion.equals(replicaRegion) ? 1.0 : 0.0;
+            double distanceScore = 0.0;
+            if (targetPoint.hasValue() && centroid.hasValue()) {
+                distanceScore =
+                    1.0 - bounded(centroid.distanceTo(targetPoint) / Math.max(1.0, span));
+            }
+            double belLocalScore = belLocalPlacementQualityScore(target);
+            double score = bounded(
+                (0.58 * regionScore)
+                    + (0.30 * distanceScore)
+                    + (0.12 * belLocalScore)
+            );
+            int pinCount = Math.max(1, pins.size());
+            weightedScore += score * pinCount;
+            weightedCount += pinCount;
+        }
+        return weightedCount <= 0 ? 0.0 : bounded(weightedScore / weightedCount);
+    }
+
+    private static double ffPlacementRouteReductionScore(
+        Design design,
+        Cell sourceCell,
+        RecoveredSinkSet recovered,
+        SinkPartitionPlan partition,
+        List<PlacementTarget> targets
+    ) {
+        if (
+            sourceCell == null
+                || recovered == null
+                || partition == null
+                || targets == null
+                || targets.isEmpty()
+        ) {
+            return 0.0;
+        }
+        SitePoint sourcePoint = SitePoint.fromCell(sourceCell);
+        if (!sourcePoint.hasValue()) {
+            return 0.0;
+        }
+        double before = meanDistance(
+            sourcePoint,
+            partition.originalSinkPins,
+            recovered.sinkSiteEvidence
+        );
+        double afterOriginal = totalDistance(
+            sourcePoint,
+            partition.originalGroupPins,
+            recovered.sinkSiteEvidence
+        );
+        double afterReplica = 0.0;
+        for (int index = 0; index < partition.replicaGroupPinSets.size(); index++) {
+            if (index >= targets.size()) {
+                return 0.0;
+            }
+            SitePoint targetPoint = SitePoint.fromTarget(design, targets.get(index));
+            if (!targetPoint.hasValue()) {
+                return 0.0;
+            }
+            afterReplica += totalDistance(
+                targetPoint,
+                partition.replicaGroupPinSets.get(index),
+                recovered.sinkSiteEvidence
+            );
+        }
+        double after = (afterOriginal + afterReplica)
+            / Math.max(1, partition.originalSinkPins.size());
+        return before <= 0.0 ? 0.0 : bounded((before - after) / before);
+    }
+
+    private static double ffPlacementCriticalSinkDistanceReduction(
+        Design design,
+        Cell sourceCell,
+        RecoveredSinkSet recovered,
+        SinkPartitionPlan partition,
+        List<PlacementTarget> targets
+    ) {
+        if (
+            sourceCell == null
+                || recovered == null
+                || partition == null
+                || targets == null
+                || targets.isEmpty()
+        ) {
+            return 0.0;
+        }
+        SitePoint sourcePoint = SitePoint.fromCell(sourceCell);
+        SitePoint criticalSinkPoint = SitePoint.fromEvidence(
+            recovered.sinkSiteEvidence.get(partition.criticalSinkPin)
+        );
+        if (!sourcePoint.hasValue() || !criticalSinkPoint.hasValue()) {
+            return 0.0;
+        }
+        SitePoint targetPoint = null;
+        for (int index = 0; index < partition.replicaGroupPinSets.size(); index++) {
+            if (
+                partition.replicaGroupPinSets.get(index).contains(partition.criticalSinkPin)
+                    && index < targets.size()
+            ) {
+                targetPoint = SitePoint.fromTarget(design, targets.get(index));
+                break;
+            }
+        }
+        if (targetPoint == null || !targetPoint.hasValue()) {
+            return 0.0;
+        }
+        double before = sourcePoint.distanceTo(criticalSinkPoint);
+        return before <= 0.0
+            ? 0.0
+            : (before - targetPoint.distanceTo(criticalSinkPoint)) / before;
+    }
+
+    private static double ffPlacementBoundaryRisk(List<PlacementTarget> targets) {
+        if (targets == null || targets.isEmpty()) {
+            return 1.0;
+        }
+        double total = 0.0;
+        int count = 0;
+        for (PlacementTarget target : targets) {
+            if (target == null) {
+                continue;
+            }
+            Map<String, Object> evidence = target.belLocalPlacementQualityEvidence;
+            double outputCost = numericComponent(evidence, "output_site_wire_pin_mapping_cost");
+            double controlCost = numericComponent(evidence, "ff_control_set_control_pin_cost");
+            double boundaryCost = numericComponent(evidence, "boundary_input_route_cost");
+            total += bounded((outputCost + controlCost + boundaryCost) / 3.0);
+            count++;
+        }
+        return count <= 0 ? 1.0 : bounded(total / count);
+    }
+
+    private static String placementAlternativeKey(List<PlacementTarget> targets) {
+        if (targets == null || targets.isEmpty()) {
+            return "";
+        }
+        List<String> keys = new ArrayList<>();
+        for (PlacementTarget target : targets) {
+            keys.add(target == null ? "" : target.placementKey());
+        }
+        return String.join("+", keys);
     }
 
     private static List<List<PlacementTarget>> uniquePlacementTargetAlternatives(
@@ -1381,6 +1952,14 @@ public final class FfDriverFanoutReplication {
         row.put("status", status == null ? "" : status);
         row.put("reason", reason == null ? "" : reason);
         row.put("placement_key", placementFrontierPlacementKey(candidate));
+        row.put(
+            "ff_partition_rank",
+            (int) frontierMetric(candidate, "ff_partition_rank")
+        );
+        row.put(
+            "ff_placement_pre_assessment_rank",
+            (int) frontierMetric(candidate, "ff_placement_pre_assessment_rank")
+        );
         PlacementTarget target = firstPlacementTarget(candidate);
         row.put("site", target == null ? "" : target.site);
         row.put("bel", target == null ? "" : target.bel);

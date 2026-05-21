@@ -4116,6 +4116,60 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("ffDataSitePinRequirement(requirement)", pin_compatibility_source)
         self.assertIn("netFromSitePin(siteInst, requirement.physicalPin)", pin_compatibility_source)
 
+    def test_ff_partitions_and_placements_are_ranked_before_assessment(self) -> None:
+        edit_source = java_worker_sources()
+        ff_source = java_source("edit", "ff", "FfDriverFanoutReplication.java")
+
+        collect_source = function_body(
+            ff_source,
+            "public static boolean collectPlanCandidatesForRecoveredSource",
+        )
+        target_alternatives_source = function_body(
+            ff_source,
+            "private static List<List<PlacementTarget>> ffPlacementFrontierTargetAlternatives",
+        )
+        partition_rank_source = function_body(
+            ff_source,
+            "private static List<SinkPartitionPlan> rankFfPartitionsForAssessment",
+        )
+        placement_rank_source = function_body(
+            ff_source,
+            "private static List<List<PlacementTarget>> orderFfPlacementAlternativesForAssessment",
+        )
+        partition_evidence_source = function_body(
+            ff_source,
+            "private static Map<String, Object> ffPartitionOrderingEvidence",
+        )
+        placement_evidence_source = function_body(
+            ff_source,
+            "private static Map<String, Object> ffPlacementOrderingEvidence",
+        )
+        summary_source = function_body(
+            edit_source,
+            "private Map<String, Object> ffSearchSummary",
+        )
+
+        self.assertIn("rankFfPartitionsForAssessment", collect_source)
+        self.assertLess(
+            collect_source.index("rankFfPartitionsForAssessment"),
+            collect_source.index("FfPlacementTargetIndex.forSource"),
+        )
+        self.assertLess(
+            collect_source.index("ffPlacementOrderingEvidence"),
+            collect_source.index("controlledFfPlanAssessment"),
+        )
+        self.assertIn("orderFfPlacementAlternativesForAssessment", target_alternatives_source)
+        self.assertIn("ffPartitionOrderingScore", partition_rank_source)
+        self.assertIn("ffPlacementOrderingScore", placement_rank_source)
+        self.assertIn("ff_partition_ordering_policy", partition_evidence_source)
+        self.assertIn("cheap_fmax_impact_v1", ff_source)
+        self.assertIn("ff_partition_rank", partition_evidence_source)
+        self.assertIn("ff_placement_ordering_policy", placement_evidence_source)
+        self.assertIn("cheap_quality_before_assessment_v1", ff_source)
+        self.assertIn("ff_placement_pre_assessment_rank", placement_evidence_source)
+        self.assertIn('"ff_partition_ordering_policy"', summary_source)
+        self.assertIn('"ff_placement_ordering_policy"', summary_source)
+
     def test_clustered_replication_apply_proves_source_driver_pin_before_mutation(self) -> None:
         edit_source = java_worker_sources()
 
