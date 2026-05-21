@@ -489,6 +489,7 @@ class Phase6ReplicationControllerTests(unittest.TestCase):
             [request["replication_plan"]["selected_object"]["source_cell"] for request in rw_worker.apply_requests],
             ["top/src_ff_a", "top/src_ff_b"],
         )
+        self.assertEqual(session.critical_path_queries, 1)
 
 
 class Phase6FakeSession:
@@ -503,6 +504,7 @@ class Phase6FakeSession:
         self.opened: list[Path] = []
         self.route_runs: list[tuple[str, tuple[str, ...], tuple[str, ...], int]] = []
         self.current_content = ""
+        self.critical_path_queries = 0
 
     def __enter__(self) -> Phase6FakeSession:
         return self
@@ -519,6 +521,7 @@ class Phase6FakeSession:
         return self.contest_metrics.pop(0)
 
     def query_contest_critical_paths(self, clock_name: str, max_paths: int):
+        self.critical_path_queries += 1
         return contest_paths(clock_name)
 
     def run_fast_gate(self) -> FastGateResult:

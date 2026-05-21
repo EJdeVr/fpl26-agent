@@ -89,6 +89,7 @@ class BaselineRunResult:
     contest_metrics: ContestClockMetrics
     fast_gate: FastGateResult
     feature_snapshot: FeatureSnapshot
+    contest_critical_paths: tuple[object, ...] = ()
 
     def to_candidate_result(self) -> CandidateResult:
         return CandidateResult.baseline(
@@ -414,6 +415,7 @@ def run_control_loop(
             current_snapshot = baseline.feature_snapshot
             current_best_metrics = baseline.contest_metrics
             current_best_fast_gate = baseline.fast_gate
+            current_critical_paths = baseline.contest_critical_paths
             official_fingerprint_cache = OfficialLogicalFingerprintCache()
             physopt_recipe = PhysoptPortfolioRecipe()
             selective_reroute_recipe = SelectiveRerouteRecipe()
@@ -451,6 +453,7 @@ def run_control_loop(
                     current_phase=current_phase,
                     failed_replication_scope_digests_by_action=failed_replication_scope_digests_by_action,
                     failed_movement_scope_digests_by_action=failed_movement_scope_digests_by_action,
+                    critical_paths=current_critical_paths,
                 )
                 if selected is None:
                     stop_reason = NO_EXECUTABLE_ACTION
@@ -786,6 +789,7 @@ def run_control_loop(
                     )
                     current_snapshot = measured_best.feature_snapshot
                     current_best_fast_gate = measured_best.fast_gate
+                    current_critical_paths = measured_best.contest_critical_paths
                 else:
                     if is_clustered_replication_action(selected.action_id):
                         _record_failed_replication_scope(
@@ -958,6 +962,7 @@ def _measure_loaded_best(
         contest_metrics=contest_metrics,
         fast_gate=fast_gate,
         feature_snapshot=feature_snapshot,
+        contest_critical_paths=tuple(contest_paths),
     )
 
 
@@ -1018,8 +1023,9 @@ def _select_next_untried_action(
     current_phase: int,
     failed_replication_scope_digests_by_action: Mapping[str, Iterable[str]] | None = None,
     failed_movement_scope_digests_by_action: Mapping[str, Iterable[str]] | None = None,
+    critical_paths: Iterable[object] | None = None,
 ) -> PlannedControlAction | None:
-    critical_paths: tuple[object, ...] | None = None
+    critical_paths = tuple(critical_paths or ()) or None
     for action in ranked:
         if not action.admission.executable:
             continue

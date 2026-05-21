@@ -91,8 +91,8 @@ public final class SandboxTimingMeasurement {
                         "",
                         null,
                         List.of(),
-                        List.of(),
-                        0
+                        selection.skippedProbeSamples(),
+                        selection.skippedProbeCount()
                     )
                 );
             }
@@ -121,8 +121,8 @@ public final class SandboxTimingMeasurement {
                         "",
                         null,
                         List.of(),
-                        List.of(),
-                        0
+                        selection.skippedProbeSamples(),
+                        selection.skippedProbeCount()
                     )
                 );
             }
@@ -218,8 +218,8 @@ public final class SandboxTimingMeasurement {
                         worstPathId,
                         null,
                         timingGraphUnresolvedSamples,
-                        List.of(),
-                        0
+                        selection.skippedProbeSamples(),
+                        selection.skippedProbeCount()
                     )
                 );
             }
@@ -262,8 +262,8 @@ public final class SandboxTimingMeasurement {
                     worstPathId,
                     worstDelayPs,
                     timingGraphUnresolvedSamples,
-                    List.of(),
-                    0
+                    selection.skippedProbeSamples(),
+                    selection.skippedProbeCount()
                 )
             );
         } catch (RuntimeException exc) {
@@ -541,32 +541,77 @@ public final class SandboxTimingMeasurement {
                 "resolved probe set contained no usable full-path probes"
             );
         }
+        List<SandboxResolvedPathProbe> selected = new ArrayList<>();
+        List<Map<String, Object>> skippedSamples = new ArrayList<>();
         int totalSegments = 0;
         int reliefProbeCount = 0;
         int burdenProbeCount = 0;
+        int skippedProbeCount = 0;
         for (SandboxResolvedPathProbe probe : unique.values()) {
             WorkerCriticalPath path = probe.path();
-            totalSegments += path.segments().size();
+            int segmentCount = path.segments().size();
+            if (
+                !selected.isEmpty()
+                    && totalSegments + segmentCount > MAX_SELECTED_SEGMENTS
+            ) {
+                skippedProbeCount++;
+                addProbeSelectionSkipSample(
+                    skippedSamples,
+                    probe,
+                    segmentCount,
+                    "selected_full_path_segment_budget_exceeded"
+                );
+                continue;
+            }
+            selected.add(probe);
+            totalSegments += segmentCount;
             if (probe.kind() == SandboxAffectedBranchKind.VIVADO_CRITICAL_PATH) {
                 reliefProbeCount++;
             } else {
                 burdenProbeCount++;
             }
         }
-        if (totalSegments > MAX_SELECTED_SEGMENTS) {
+        if (selected.isEmpty()) {
             return ProbeSelection.unavailable(
-                "affected_path_segment_cap_exceeded",
-                "selected full-path probe segment count exceeded cap"
+                "affected_path_no_segment_budget_for_probe",
+                "selected full-path probe segment budget could not include a usable probe"
             );
         }
         return new ProbeSelection(
-            List.copyOf(unique.values()),
+            List.copyOf(selected),
             "ok",
-            "",
+            skippedProbeCount > 0
+                ? "selected full-path probe segment budget skipped lower-priority probes"
+                : "",
             totalSegments,
             reliefProbeCount,
-            burdenProbeCount
+            burdenProbeCount,
+            skippedProbeCount,
+            skippedSamples
         );
+    }
+
+    private static void addProbeSelectionSkipSample(
+        List<Map<String, Object>> samples,
+        SandboxResolvedPathProbe probe,
+        int segmentCount,
+        String reason
+    ) {
+        if (samples == null || samples.size() >= MAX_TIMING_GRAPH_UNRESOLVED_SAMPLES) {
+            return;
+        }
+        Map<String, Object> sample = new LinkedHashMap<>();
+        sample.put("kind", probe == null ? "" : probe.kind().jsonValue());
+        sample.put("stable_key", probe == null ? "" : probe.stableKey());
+        sample.put("seed_key", probe == null ? "" : probe.seedKey());
+        sample.put("reason", reason == null ? "" : reason);
+        sample.put(
+            "path_index",
+            probe == null || probe.path() == null ? 0 : probe.path().pathIndex()
+        );
+        sample.put("segment_count", Math.max(0, segmentCount));
+        sample.put("selected_segment_budget", MAX_SELECTED_SEGMENTS);
+        samples.add(sample);
     }
 
     private static NetSelection resolveTimingNetsForResolvedProbes(
@@ -1113,7 +1158,9 @@ public final class SandboxTimingMeasurement {
         String reason,
         int totalSegmentCount,
         int reliefProbeCount,
-        int burdenProbeCount
+        int burdenProbeCount,
+        int skippedProbeCount,
+        List<Map<String, Object>> skippedProbeSamples
     ) {
         private ProbeSelection {
             probes = probes == null ? List.of() : List.copyOf(probes);
@@ -1122,6 +1169,10 @@ public final class SandboxTimingMeasurement {
             totalSegmentCount = Math.max(0, totalSegmentCount);
             reliefProbeCount = Math.max(0, reliefProbeCount);
             burdenProbeCount = Math.max(0, burdenProbeCount);
+            skippedProbeCount = Math.max(0, skippedProbeCount);
+            skippedProbeSamples = skippedProbeSamples == null
+                ? List.of()
+                : List.copyOf(skippedProbeSamples);
         }
 
         private boolean usable() {
@@ -1155,7 +1206,9 @@ public final class SandboxTimingMeasurement {
                 reason,
                 0,
                 0,
-                0
+                0,
+                0,
+                List.of()
             );
         }
     }
