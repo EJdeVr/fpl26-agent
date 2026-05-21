@@ -14,7 +14,7 @@ public record SandboxMeasurement(
     String routeRepairStatus,
     int unresolvedPinCount,
     int unroutedPinCount,
-    Double sandboxVivadoSkeletonWorstDelayPs,
+    Double sandboxScorePs,
     Double sandboxReliefWorstDelayPs,
     Double sandboxBurdenWorstDelayPs,
     String sandboxTimingMode,
@@ -24,8 +24,6 @@ public record SandboxMeasurement(
     int unresolvedPathCount,
     int resolvedSegmentCount,
     int unresolvedSegmentCount,
-    boolean selectedPathTouchedEdit,
-    int selectedPathEditedSegmentCount,
     int reliefPathCount,
     int burdenProbeCount,
     int resolvedBurdenProbeCount,
@@ -55,10 +53,10 @@ public record SandboxMeasurement(
 ) {
     /*
      * A complete measurement means the edit/no-op ran on an isolated Design
-     * copy, route repair left no unresolved pins, and the fixed Vivado
-     * critical-path ensemble resolved in RapidWright. The edit may touch none
-     * of those paths; that produces a zero/tie style comparison instead of a
-     * separate timing fallback or method-specific validity rule.
+     * copy, route repair left no unresolved pins, and at least one bounded
+     * affected-path full probe resolved in RapidWright. The edit may only
+     * resolve the shared Vivado critical-path probes; coverage evidence records
+     * that explicitly instead of falling back to a separate timing model.
      */
     public SandboxMeasurement {
         candidateId = safeString(candidateId);
@@ -74,7 +72,6 @@ public record SandboxMeasurement(
         unresolvedPathCount = Math.max(0, unresolvedPathCount);
         resolvedSegmentCount = Math.max(0, resolvedSegmentCount);
         unresolvedSegmentCount = Math.max(0, unresolvedSegmentCount);
-        selectedPathEditedSegmentCount = Math.max(0, selectedPathEditedSegmentCount);
         reliefPathCount = Math.max(0, reliefPathCount);
         burdenProbeCount = Math.max(0, burdenProbeCount);
         resolvedBurdenProbeCount = Math.max(0, resolvedBurdenProbeCount);
@@ -99,7 +96,7 @@ public record SandboxMeasurement(
         failureClassification = safeString(failureClassification);
         exceptionClass = safeString(exceptionClass);
         exceptionMessage = safeString(exceptionMessage);
-        routeRepairEvidence = routeRepairEvidence == null ? Map.of() : Map.copyOf(routeRepairEvidence);
+        routeRepairEvidence = routeRepairEvidence == null ? Map.of() : new LinkedHashMap<>(routeRepairEvidence);
     }
 
     public boolean completeAndRouted() {
@@ -107,8 +104,8 @@ public record SandboxMeasurement(
             && routeRepairSucceeded
             && unresolvedPinCount == 0
             && unroutedPinCount == 0
-            && sandboxVivadoSkeletonWorstDelayPs != null
-            && Double.isFinite(sandboxVivadoSkeletonWorstDelayPs)
+            && sandboxScorePs != null
+            && Double.isFinite(sandboxScorePs)
             && resolvedPathCount > 0;
     }
 
@@ -189,8 +186,6 @@ public record SandboxMeasurement(
             0,
             0,
             0,
-            false,
-            0,
             0,
             0,
             0,
@@ -231,9 +226,8 @@ public record SandboxMeasurement(
         values.put("route_repair_status", routeRepairStatus);
         values.put("unresolved_pin_count", unresolvedPinCount);
         values.put("unrouted_pin_count", unroutedPinCount);
-        values.put("sandbox_worst_ensemble_delay_ps", sandboxVivadoSkeletonWorstDelayPs);
-        values.put("sandbox_vivado_skeleton_worst_delay_ps", sandboxVivadoSkeletonWorstDelayPs);
-        values.put("sandbox_worst_rw_path_delay_ps", sandboxVivadoSkeletonWorstDelayPs);
+        values.put("sandbox_score_ps", sandboxScorePs);
+        values.put("sandbox_worst_full_path_probe_delay_ps", sandboxScorePs);
         values.put("sandbox_relief_worst_delay_ps", sandboxReliefWorstDelayPs);
         values.put("sandbox_burden_worst_delay_ps", sandboxBurdenWorstDelayPs);
         values.put("sandbox_timing_mode", sandboxTimingMode);
@@ -243,8 +237,6 @@ public record SandboxMeasurement(
         values.put("unresolved_path_count", unresolvedPathCount);
         values.put("resolved_segment_count", resolvedSegmentCount);
         values.put("unresolved_segment_count", unresolvedSegmentCount);
-        values.put("selected_path_touched_edit", selectedPathTouchedEdit);
-        values.put("selected_path_edited_segment_count", selectedPathEditedSegmentCount);
         values.put("relief_path_count", reliefPathCount);
         values.put("burden_probe_count", burdenProbeCount);
         values.put("resolved_burden_probe_count", resolvedBurdenProbeCount);
@@ -256,6 +248,8 @@ public record SandboxMeasurement(
         values.put("downstream_worst_path_id", downstreamWorstPathId);
         values.put("worst_path_kind", worstPathKind);
         values.put("worst_path_id", worstPathId);
+        values.put("worst_full_path_probe_kind", worstPathKind);
+        values.put("worst_full_path_probe_key", worstPathId);
         values.put("cap_status", capStatus);
         values.put("cap_reason", capReason);
         values.put("cap_object", capObject);
@@ -271,8 +265,83 @@ public record SandboxMeasurement(
         values.put("complete_and_routed", completeAndRouted());
         values.put("exception_class", exceptionClass);
         values.put("exception_message", exceptionMessage);
+        flattenTimingEvidence(values, routeRepairEvidence);
         values.put("route_repair_evidence", routeRepairEvidence);
         return values;
+    }
+
+    private static void flattenTimingEvidence(
+        Map<String, Object> values,
+        Map<String, Object> evidence
+    ) {
+        if (values == null || evidence == null || evidence.isEmpty()) {
+            return;
+        }
+        Object repairAudit = evidence.get("repair_scope_audit");
+        if (repairAudit != null) {
+            values.put("repair_scope_audit", repairAudit);
+        }
+        Object coverage = evidence.get("probe_coverage_summary");
+        if (!(coverage instanceof Map<?, ?> coverageMap)) {
+            return;
+        }
+        values.put("probe_coverage_summary", coverage);
+        putIfPresent(values, coverageMap, "probe_budget", "probe_budget");
+        putIfPresent(values, coverageMap, "derived_caps", "derived_probe_caps");
+        putIfPresent(values, coverageMap, "probe_coverage_by_kind", "probe_coverage_by_kind");
+        putIfPresent(values, coverageMap, "unresolved_seed_samples", "unresolved_seed_samples");
+        putIfPresent(values, coverageMap, "generated_probe_seed_count", "generated_probe_seed_count");
+        putIfPresent(values, coverageMap, "resolved_full_path_probe_count", "resolved_full_path_probe_count");
+        putIfPresent(values, coverageMap, "unresolved_probe_seed_count", "unresolved_probe_seed_count");
+        putIfPresent(values, coverageMap, "capped_probe_seed_count", "capped_probe_seed_count");
+        putIfPresent(
+            values,
+            coverageMap,
+            "selected_full_path_probe_count",
+            "selected_full_path_probe_count"
+        );
+        putIfPresent(
+            values,
+            coverageMap,
+            "timing_graph_resolved_full_path_probe_count",
+            "timing_graph_resolved_full_path_probe_count"
+        );
+        putIfPresent(
+            values,
+            coverageMap,
+            "timing_graph_unresolved_full_path_probe_count",
+            "timing_graph_unresolved_full_path_probe_count"
+        );
+        putIfPresent(
+            values,
+            coverageMap,
+            "worst_resolved_full_path_kind",
+            "worst_resolved_full_path_kind"
+        );
+        putIfPresent(
+            values,
+            coverageMap,
+            "worst_resolved_full_path_key",
+            "worst_resolved_full_path_key"
+        );
+        putIfPresent(
+            values,
+            coverageMap,
+            "worst_resolved_full_path_delay_ps",
+            "worst_resolved_full_path_delay_ps"
+        );
+    }
+
+    private static void putIfPresent(
+        Map<String, Object> values,
+        Map<?, ?> source,
+        String sourceKey,
+        String outputKey
+    ) {
+        Object value = source.get(sourceKey);
+        if (value != null) {
+            values.put(outputKey, value);
+        }
     }
 
     private static String safeString(String value) {

@@ -5,9 +5,9 @@ import java.util.List;
 
 public final class SandboxComparator {
     private static final double TIMING_DELTA_EPSILON_PS = 2.0d;
-    private static final String DECISION_KIND_EDIT_WINS = "bounded_ensemble_edit_winner";
-    private static final String DECISION_KIND_NOOP_WINS = "bounded_ensemble_noop_winner";
-    private static final String DECISION_KIND_INCONCLUSIVE = "bounded_ensemble_timing_inconclusive";
+    private static final String DECISION_KIND_EDIT_WINS = "affected_path_edit_winner";
+    private static final String DECISION_KIND_NOOP_WINS = "affected_path_noop_winner";
+    private static final String DECISION_KIND_INCONCLUSIVE = "affected_path_timing_inconclusive";
     private static final String DECISION_KIND_MEASUREMENT_FAILED = "sandbox_edit_measurement_failed";
 
     private SandboxComparator() {
@@ -15,9 +15,9 @@ public final class SandboxComparator {
 
     /*
      * Sandbox selection is intentionally narrow:
-     *   1. Measure the original no-op once on the fixed bounded ensemble.
-     *   2. Measure every edit on that same relief+burden ensemble.
-     *   3. Pick the option with the lowest worst-ensemble RW delay.
+     *   1. Measure the original no-op once on bounded full-path probes.
+     *   2. Measure every edit on bounded affected-path full probes.
+     *   3. Pick the option with the lowest worst resolved RW full-path delay.
      *
          * A no-op win is valid only when every executable edit that entered the
          * sandbox pool measured cleanly. Apply, repair, and timing failures are
@@ -35,8 +35,8 @@ public final class SandboxComparator {
         if (noop == null || !noop.completeAndRouted()) {
             return Decision.failed(
                 noop == null ? "original_noop" : noop.candidateId(),
-                "clustered_sandbox_original_noop_timing_unavailable",
-                "shared no-op Vivado skeleton timing did not complete"
+                "clustered_sandbox_original_noop_affected_path_timing_unavailable",
+                "shared no-op affected-path timing did not complete"
             );
         }
         List<SandboxMeasurement> editMeasurements = editMeasurements(measurements);
@@ -44,7 +44,7 @@ public final class SandboxComparator {
             return Decision.inconclusive(
                 "clustered_sandbox_no_edit_measurements",
                 "sandbox comparison requires at least one executable edit measurement",
-                noop.sandboxVivadoSkeletonWorstDelayPs(),
+                noop.sandboxScorePs(),
                 null,
                 null
             );
@@ -55,16 +55,16 @@ public final class SandboxComparator {
                 failedEdit.candidateId(),
                 "clustered_sandbox_edit_measurement_failed",
                 failedEditFailureMessage(failedEdit),
-                noop.sandboxVivadoSkeletonWorstDelayPs(),
-                failedEdit.sandboxVivadoSkeletonWorstDelayPs(),
+                noop.sandboxScorePs(),
+                failedEdit.sandboxScorePs(),
                 null
             );
         }
         List<SandboxMeasurement> completeEdits = completeEdits(measurements);
         if (completeEdits.isEmpty()) {
             return Decision.inconclusive(
-                "clustered_sandbox_bounded_ensemble_timing_unavailable",
-                "no sandbox edit had complete routed bounded-ensemble timing"
+                "clustered_sandbox_affected_path_timing_unavailable",
+                "no sandbox edit had complete routed affected-path timing"
             );
         }
         SandboxMeasurement bestEdit = null;
@@ -81,9 +81,9 @@ public final class SandboxComparator {
                 false,
                 DECISION_KIND_EDIT_WINS,
                 "",
-                "edited bounded ensemble score improved by " + deltaPs + " ps",
-                noop.sandboxVivadoSkeletonWorstDelayPs(),
-                bestEdit.sandboxVivadoSkeletonWorstDelayPs(),
+                "edited affected-path score improved by " + deltaPs + " ps",
+                noop.sandboxScorePs(),
+                bestEdit.sandboxScorePs(),
                 deltaPs
             );
         }
@@ -92,14 +92,14 @@ public final class SandboxComparator {
             noop.candidateId(),
             true,
             DECISION_KIND_NOOP_WINS,
-            "clustered_sandbox_original_noop_wins",
-            Math.abs(deltaPs) <= TIMING_DELTA_EPSILON_PS
-                ? "no-op bounded ensemble score tied the best edited candidate within "
+                "clustered_sandbox_original_noop_wins",
+                Math.abs(deltaPs) <= TIMING_DELTA_EPSILON_PS
+                ? "no-op affected-path score tied the best edited candidate within "
                     + TIMING_DELTA_EPSILON_PS
                     + " ps"
-                : "no-op bounded ensemble score was better than the best edited candidate",
-            noop.sandboxVivadoSkeletonWorstDelayPs(),
-            bestEdit.sandboxVivadoSkeletonWorstDelayPs(),
+                : "no-op affected-path score was better than the best edited candidate",
+            noop.sandboxScorePs(),
+            bestEdit.sandboxScorePs(),
             deltaPs
         );
     }
@@ -155,8 +155,8 @@ public final class SandboxComparator {
 
     private static int compareEdits(SandboxMeasurement left, SandboxMeasurement right) {
         int deltaCompare = Double.compare(
-            left.sandboxVivadoSkeletonWorstDelayPs(),
-            right.sandboxVivadoSkeletonWorstDelayPs()
+            left.sandboxScorePs(),
+            right.sandboxScorePs()
         );
         if (deltaCompare != 0) {
             return deltaCompare;
@@ -165,8 +165,7 @@ public final class SandboxComparator {
     }
 
     private static double deltaPs(SandboxMeasurement noop, SandboxMeasurement edit) {
-        return edit.sandboxVivadoSkeletonWorstDelayPs()
-            - noop.sandboxVivadoSkeletonWorstDelayPs();
+        return edit.sandboxScorePs() - noop.sandboxScorePs();
     }
 
     private static String failedEditFailureMessage(SandboxMeasurement edit) {

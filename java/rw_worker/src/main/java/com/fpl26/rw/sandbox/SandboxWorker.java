@@ -139,7 +139,7 @@ public final class SandboxWorker {
                 routeRepair.routeRepairStatus(),
                 0,
                 routeRepair.unroutedPinCountAfter(),
-                timing.skeletonWorstDelayPs(),
+                timing.scorePs(),
                 timing.reliefWorstDelayPs(),
                 timing.burdenWorstDelayPs(),
                 timing.timingMode(),
@@ -149,8 +149,6 @@ public final class SandboxWorker {
                 timing.unresolvedPathCount(),
                 timing.resolvedSegmentCount(),
                 timing.unresolvedSegmentCount(),
-                timing.selectedPathTouchedEdit(),
-                timing.selectedPathEditedSegmentCount(),
                 timing.reliefPathCount(),
                 timing.burdenProbeCount(),
                 timing.resolvedBurdenProbeCount(),
@@ -178,7 +176,7 @@ public final class SandboxWorker {
                     routeSucceeded,
                     0,
                     routeRepair.unroutedPinCountAfter(),
-                    timing.skeletonWorstDelayPs(),
+                    timing.scorePs(),
                     exceptionClass
                 ),
                 exceptionClass,
@@ -224,7 +222,7 @@ public final class SandboxWorker {
         boolean routeSucceeded,
         int unresolvedPinCount,
         int unroutedPinCount,
-        Double skeletonDelayPs,
+        Double scorePs,
         String exceptionClass
     ) {
         if (!applySucceeded) {
@@ -236,7 +234,7 @@ public final class SandboxWorker {
         if (unresolvedPinCount > 0 || unroutedPinCount > 0) {
             return "unrouted_or_unresolved_pins";
         }
-        if (skeletonDelayPs == null || !Double.isFinite(skeletonDelayPs)) {
+        if (scorePs == null || !Double.isFinite(scorePs)) {
             return exceptionClass == null || exceptionClass.isEmpty()
                 ? "timing_measurement_unavailable"
                 : "timing_measurement_failed";

@@ -2595,14 +2595,18 @@ public final class ClusteredReplicationService {
             return "generic clustered sandbox failed due to infrastructure/code evidence, not a valid planner confidence rejection";
         }
         if (
-            ReplicationCandidateEnvelope.CLUSTERED_SANDBOX_SKELETON_TIMING_UNAVAILABLE.equals(
+            ReplicationCandidateEnvelope.CLUSTERED_SANDBOX_AFFECTED_PATH_TIMING_UNAVAILABLE.equals(
                 reason
             )
         ) {
-            return "generic clustered sandbox Vivado skeleton timing was inconclusive, so structural ranking selected the candidate";
+            return "generic clustered sandbox affected-path timing was inconclusive, so structural ranking selected the candidate";
         }
-        if (ReplicationCandidateEnvelope.CLUSTERED_SANDBOX_SKELETON_TIMING_TIE.equals(reason)) {
-            return "generic clustered sandbox Vivado skeleton timing tied no-op and edit, so structural ranking selected the candidate";
+        if (
+            ReplicationCandidateEnvelope.CLUSTERED_SANDBOX_AFFECTED_PATH_TIMING_TIE.equals(
+                reason
+            )
+        ) {
+            return "generic clustered sandbox affected-path timing tied no-op and edit, so structural ranking selected the candidate";
         }
         if (EQUIVALENT_DRIVER_CURRENT_WIRING_STRUCTURAL_BASELINE_WINS.equals(reason)) {
             return "equivalent-driver mutation did not beat the current-wiring no-op baseline under structural two-net ranking";
@@ -8005,7 +8009,8 @@ public final class ClusteredReplicationService {
                 copySandboxEvidenceField(evidence, envelope, "sandbox_score_mode");
                 copySandboxEvidenceField(evidence, envelope, "noop_score_ps");
                 copySandboxEvidenceField(evidence, envelope, "best_edit_score_ps");
-                copySandboxEvidenceField(evidence, envelope, "sandbox_vivado_skeleton_worst_delay_ps");
+                copySandboxEvidenceField(evidence, envelope, "sandbox_score_ps");
+                copySandboxEvidenceField(evidence, envelope, "sandbox_worst_full_path_probe_delay_ps");
                 copySandboxEvidenceField(evidence, envelope, "noop_worst_rw_delay_ps");
                 copySandboxEvidenceField(evidence, envelope, "edit_worst_rw_delay_ps");
                 copySandboxEvidenceField(evidence, envelope, "sandbox_delta_ps");

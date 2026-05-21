@@ -211,6 +211,7 @@ class ClusteredReplicationPlanningTests(unittest.TestCase):
                 import com.fpl26.rw.sandbox.SandboxAffectedPathResolver;
                 import com.fpl26.rw.sandbox.SandboxProbeCoverageSummary;
                 import com.fpl26.rw.sandbox.SandboxResolvedPathProbe;
+                import java.util.ArrayList;
                 import java.util.List;
                 import java.util.Map;
 
@@ -219,6 +220,48 @@ class ClusteredReplicationPlanningTests(unittest.TestCase):
                         if (!condition) {
                             throw new AssertionError(message);
                         }
+                    }
+
+                    private static WorkerCriticalPath vectorPath(
+                        int index,
+                        int bit,
+                        String endpoint
+                    ) {
+                        return new WorkerCriticalPath(
+                            index,
+                            -0.10 - (index / 1000.0),
+                            10.0,
+                            9.5,
+                            5.0,
+                            4.5,
+                            6,
+                            "clk",
+                            "top/vector_reg[" + bit + "]/C",
+                            endpoint,
+                            List.of(
+                                "top/vector_reg[" + bit + "]/Q",
+                                "top/vector_lut[" + bit + "]/I1",
+                                endpoint
+                            ),
+                            List.of(
+                                "top/vector_reg[" + bit + "]",
+                                "top/vector_lut[" + bit + "]",
+                                "top/end_reg"
+                            ),
+                            List.of(
+                                new WorkerCriticalPathSegment(
+                                    "top/vector[" + bit + "]",
+                                    "top/vector_reg[" + bit + "]/Q",
+                                    "top/vector_lut[" + bit + "]/I1"
+                                ),
+                                new WorkerCriticalPathSegment(
+                                    "top/vector_downstream",
+                                    "top/vector_lut[" + bit + "]/O",
+                                    endpoint
+                                )
+                            ),
+                            "{}"
+                        );
                     }
 
                     @SuppressWarnings("unchecked")
@@ -329,6 +372,65 @@ class ClusteredReplicationPlanningTests(unittest.TestCase):
                         check(!unresolved.isEmpty(), "unresolved seed should be sampled");
                         Map<String, Object> caps = (Map<String, Object>) coverageMap.get("derived_caps");
                         check(Integer.valueOf(6).equals(caps.get("probe_budget")), "budget should be logged");
+
+                        List<WorkerCriticalPath> vectorPaths = new ArrayList<>();
+                        vectorPaths.add(vectorPath(0, 16, "top/end_reg/D"));
+                        for (int bit = 0; bit < 12; bit++) {
+                            vectorPaths.add(vectorPath(bit + 1, bit, "top/end_reg/D"));
+                        }
+                        SandboxAffectedBranchSeed vectorSeed = new SandboxAffectedBranchSeed(
+                            SandboxAffectedBranchKind.FF_CLONE_Q_MOVED_SINK,
+                            "ff|vector_moved",
+                            "clone_q",
+                            "top/vector_reg[16]_clone/Q",
+                            "top/vector_lut[16]/I1",
+                            "top/vector[16]",
+                            "top/vector_reg[16]/Q",
+                            "top/vector[16]",
+                            "candidate_vector",
+                            "ff",
+                            "semantic"
+                        );
+                        SandboxAffectedPathResolver.Result siblingResult =
+                            SandboxAffectedPathResolver.resolve(vectorPaths, List.of(vectorSeed), 256);
+                        SandboxProbeCoverageSummary siblingCoverage = siblingResult.coverageSummary();
+                        Map<String, Object> siblingCoverageMap = siblingCoverage.toMap();
+                        Map<String, Object> siblingByKind =
+                            (Map<String, Object>) siblingCoverageMap.get("probe_coverage_by_kind");
+                        Map<String, Object> directVectorCoverage =
+                            (Map<String, Object>) siblingByKind.get("ff_clone_q_moved_sink");
+                        check(
+                            Integer.valueOf(1).equals(directVectorCoverage.get("resolved_full_path")),
+                            "direct affected seed should still resolve before sibling reserve"
+                        );
+                        Map<String, Object> siblingRow =
+                            (Map<String, Object>) siblingByKind.get("vivado_sibling_critical_path");
+                        check(siblingRow != null, "sibling coverage row should be emitted");
+                        check(
+                            Integer.valueOf(4).equals(siblingRow.get("resolved_full_path")),
+                            "vector sibling reserve should respect per-family cap"
+                        );
+                        Map<String, Object> siblingCaps =
+                            (Map<String, Object>) siblingCoverageMap.get("derived_caps");
+                        check(
+                            Integer.valueOf(8).equals(siblingCaps.get("sibling_path_reserve")),
+                            "sibling reserve should derive from the single probe budget"
+                        );
+                        check(
+                            Integer.valueOf(4).equals(siblingCaps.get("sibling_per_family_cap")),
+                            "per-family sibling cap should be logged"
+                        );
+                        List<String> repeatedKeys = new ArrayList<>();
+                        SandboxAffectedPathResolver.Result repeatedSiblingResult =
+                            SandboxAffectedPathResolver.resolve(vectorPaths, List.of(vectorSeed), 256);
+                        for (SandboxResolvedPathProbe probe : repeatedSiblingResult.probes()) {
+                            repeatedKeys.add(probe.stableKey());
+                        }
+                        List<String> firstKeys = new ArrayList<>();
+                        for (SandboxResolvedPathProbe probe : siblingResult.probes()) {
+                            firstKeys.add(probe.stableKey());
+                        }
+                        check(firstKeys.equals(repeatedKeys), "sibling probe ordering should be stable");
                     }
                 }
                 """
@@ -602,15 +704,13 @@ class ClusteredReplicationPlanningTests(unittest.TestCase):
                             delayPs,
                             delayPs,
                             null,
-                            "bounded_relief_burden_ensemble_worst_rw_delay",
+                            "bounded_affected_path_full_probe_worst_rw_delay",
                             "ok",
                             List.of(0),
                             1,
                             0,
                             4,
                             0,
-                            !originalNoop,
-                            originalNoop ? 0 : 1,
                             1,
                             0,
                             0,
@@ -660,8 +760,6 @@ class ClusteredReplicationPlanningTests(unittest.TestCase):
                             0,
                             0,
                             0,
-                            0,
-                            false,
                             0,
                             0,
                             0,

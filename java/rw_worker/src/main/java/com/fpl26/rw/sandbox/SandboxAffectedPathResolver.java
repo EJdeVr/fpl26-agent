@@ -6,9 +6,11 @@ import com.fpl26.rw.context.WorkerCriticalPathSegment;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Comparator;
+import java.util.LinkedHashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 public final class SandboxAffectedPathResolver {
     public static final int DEFAULT_PROBE_BUDGET = 512;
@@ -35,6 +37,8 @@ public final class SandboxAffectedPathResolver {
             new ArrayList<>();
         Map<String, SandboxResolvedPathProbe> probes = new LinkedHashMap<>();
         List<WorkerCriticalPath> paths = uniqueCriticalPaths(criticalPaths);
+        Map<String, SiblingContext> directSiblingContexts = new LinkedHashMap<>();
+        LinkedHashSet<String> editFamilyKeys = familyKeysForSeeds(affectedBranchSeeds);
 
         int emittedVivadoPaths = 0;
         String vivadoKind = SandboxAffectedBranchKind.VIVADO_CRITICAL_PATH.jsonValue();
@@ -55,14 +59,25 @@ public final class SandboxAffectedPathResolver {
         }
 
         int acceptedSemanticSeeds = 0;
+        int acceptedRepairAuditSeeds = 0;
         if (affectedBranchSeeds != null) {
-            for (SandboxAffectedBranchSeed seed : affectedBranchSeeds) {
+            for (SandboxAffectedBranchSeed seed : prioritizedSeeds(affectedBranchSeeds)) {
                 if (seed == null) {
                     continue;
                 }
                 String kind = seed.kind().jsonValue();
                 generated(counters, kind);
-                if (acceptedSemanticSeeds >= caps.semanticSeedCap()) {
+                if (
+                    seed.kind() == SandboxAffectedBranchKind.REPAIR_SCOPE_BRANCH
+                        && acceptedRepairAuditSeeds >= caps.repairAuditSeedCap()
+                ) {
+                    capped(counters, kind);
+                    continue;
+                }
+                if (
+                    seed.kind() != SandboxAffectedBranchKind.REPAIR_SCOPE_BRANCH
+                        && acceptedSemanticSeeds >= caps.semanticSeedCap()
+                ) {
                     capped(counters, kind);
                     continue;
                 }
@@ -81,9 +96,14 @@ public final class SandboxAffectedPathResolver {
                                 : "missing_seed_branch_anchor"
                         )
                     );
-                    acceptedSemanticSeeds++;
+                    if (seed.kind() == SandboxAffectedBranchKind.REPAIR_SCOPE_BRANCH) {
+                        acceptedRepairAuditSeeds++;
+                    } else {
+                        acceptedSemanticSeeds++;
+                    }
                     continue;
                 }
+                recordDirectSiblingContexts(directSiblingContexts, seed, matches);
                 boolean addedOrMatched = false;
                 for (SandboxResolvedPathProbe probe : matches) {
                     if (probes.size() >= caps.finalFullPathCap()) {
@@ -96,9 +116,22 @@ public final class SandboxAffectedPathResolver {
                 if (addedOrMatched) {
                     resolved(counters, kind);
                 }
-                acceptedSemanticSeeds++;
+                if (seed.kind() == SandboxAffectedBranchKind.REPAIR_SCOPE_BRANCH) {
+                    acceptedRepairAuditSeeds++;
+                } else {
+                    acceptedSemanticSeeds++;
+                }
             }
         }
+
+        addSiblingReserveProbes(
+            paths,
+            directSiblingContexts,
+            editFamilyKeys,
+            counters,
+            probes,
+            caps
+        );
 
         List<SandboxResolvedPathProbe> resolvedProbes = List.copyOf(probes.values());
         SandboxProbeCoverageSummary coverage = SandboxProbeCoverageSummary.fromCounters(
@@ -111,6 +144,56 @@ public final class SandboxAffectedPathResolver {
             uniqueProbePaths(resolvedProbes),
             coverage
         );
+    }
+
+    private static List<SandboxAffectedBranchSeed> prioritizedSeeds(
+        Collection<SandboxAffectedBranchSeed> seeds
+    ) {
+        if (seeds == null || seeds.isEmpty()) {
+            return List.of();
+        }
+        List<IndexedSeed> indexed = new ArrayList<>();
+        int index = 0;
+        for (SandboxAffectedBranchSeed seed : seeds) {
+            if (seed != null) {
+                indexed.add(new IndexedSeed(seed, index));
+            }
+            index++;
+        }
+        indexed.sort(
+            Comparator
+                .comparingInt((IndexedSeed row) -> seedPriority(row.seed()))
+                .thenComparingInt(IndexedSeed::index)
+        );
+        List<SandboxAffectedBranchSeed> ordered = new ArrayList<>();
+        for (IndexedSeed row : indexed) {
+            ordered.add(row.seed());
+        }
+        return List.copyOf(ordered);
+    }
+
+    private static int seedPriority(SandboxAffectedBranchSeed seed) {
+        if (seed == null || seed.kind() == null) {
+            return 100;
+        }
+        return switch (seed.kind()) {
+            case FF_CLONE_Q_MOVED_SINK,
+                LUT_CLONE_O_MOVED_SINK,
+                SHORTCONE_NEW_OUTPUT_MOVED_SINK,
+                ED_DESTINATION_MOVED_SINK -> 10;
+            case FF_ORIGINAL_Q_MOVED_SINK_NOOP_COUNTERPART,
+                LUT_ORIGINAL_O_MOVED_SINK_NOOP_COUNTERPART,
+                ED_SOURCE_MOVED_SINK_NOOP_COUNTERPART -> 20;
+            case REPAIR_SCOPE_BRANCH -> 30;
+            case FF_BOUNDARY_INPUT_TO_CLONE,
+                LUT_BOUNDARY_INPUT_TO_CLONE,
+                SHORTCONE_BOUNDARY_INPUT,
+                ED_DESTINATION_EXISTING_SINK -> 40;
+            case FF_ORIGINAL_Q_RETAINED_SINK,
+                LUT_ORIGINAL_O_RETAINED_SINK,
+                ED_SOURCE_RETAINED_SINK -> 50;
+            default -> 60;
+        };
     }
 
     private static List<SandboxResolvedPathProbe> resolvedProbesForSeed(
@@ -138,6 +221,314 @@ public final class SandboxAffectedPathResolver {
             }
         }
         return List.copyOf(matches);
+    }
+
+    private static void addSiblingReserveProbes(
+        List<WorkerCriticalPath> paths,
+        Map<String, SiblingContext> directSiblingContexts,
+        Set<String> editFamilyKeys,
+        Map<String, SandboxProbeCoverageSummary.MutableCoverage> counters,
+        Map<String, SandboxResolvedPathProbe> probes,
+        SandboxProbeCoverageSummary.DerivedCaps caps
+    ) {
+        if (paths == null || paths.isEmpty() || caps.siblingPathReserve() <= 0) {
+            return;
+        }
+        int remainingReserve = caps.siblingPathReserve();
+        remainingReserve = addDirectContextSiblings(
+            paths,
+            directSiblingContexts,
+            counters,
+            probes,
+            caps,
+            remainingReserve
+        );
+        if (remainingReserve <= 0) {
+            return;
+        }
+        addEditFamilySiblings(
+            paths,
+            editFamilyKeys,
+            directSiblingContexts,
+            counters,
+            probes,
+            caps,
+            remainingReserve
+        );
+    }
+
+    private static int addDirectContextSiblings(
+        List<WorkerCriticalPath> paths,
+        Map<String, SiblingContext> directSiblingContexts,
+        Map<String, SandboxProbeCoverageSummary.MutableCoverage> counters,
+        Map<String, SandboxResolvedPathProbe> probes,
+        SandboxProbeCoverageSummary.DerivedCaps caps,
+        int remainingReserve
+    ) {
+        if (directSiblingContexts == null || directSiblingContexts.isEmpty()) {
+            return remainingReserve;
+        }
+        String kind = SandboxAffectedBranchKind.VIVADO_SIBLING_CRITICAL_PATH.jsonValue();
+        int selected = 0;
+        Map<String, Integer> selectedByFamily = new LinkedHashMap<>();
+        Map<String, Integer> selectedByEndpoint = new LinkedHashMap<>();
+        for (SiblingContext context : directSiblingContexts.values()) {
+            if (remainingReserve <= 0 || selected >= caps.siblingPathReserve()) {
+                break;
+            }
+            for (WorkerCriticalPath path : paths) {
+                if (remainingReserve <= 0 || selected >= caps.siblingPathReserve()) {
+                    break;
+                }
+                if (!isSiblingCandidate(path, context)) {
+                    continue;
+                }
+                generated(counters, kind);
+                if (
+                    selectedByFamily.getOrDefault(context.familyKey(), 0) >= caps.siblingPerFamilyCap()
+                        || selectedByEndpoint.getOrDefault(context.endpointPin(), 0) >= caps.siblingPerEndpointCap()
+                        || probes.size() >= caps.finalFullPathCap()
+                ) {
+                    capped(counters, kind);
+                    continue;
+                }
+                SandboxResolvedPathProbe probe = siblingProbe(
+                    SandboxAffectedBranchKind.VIVADO_SIBLING_CRITICAL_PATH,
+                    context.familyKey(),
+                    path,
+                    "sibling_path_present_in_diverse_vivado_context"
+                );
+                probes.putIfAbsent(probe.stableKey(), probe);
+                resolved(counters, kind);
+                selectedByFamily.merge(context.familyKey(), 1, Integer::sum);
+                selectedByEndpoint.merge(context.endpointPin(), 1, Integer::sum);
+                selected++;
+                remainingReserve--;
+            }
+        }
+        return remainingReserve;
+    }
+
+    private static void addEditFamilySiblings(
+        List<WorkerCriticalPath> paths,
+        Set<String> editFamilyKeys,
+        Map<String, SiblingContext> directSiblingContexts,
+        Map<String, SandboxProbeCoverageSummary.MutableCoverage> counters,
+        Map<String, SandboxResolvedPathProbe> probes,
+        SandboxProbeCoverageSummary.DerivedCaps caps,
+        int remainingReserve
+    ) {
+        if (editFamilyKeys == null || editFamilyKeys.isEmpty() || remainingReserve <= 0) {
+            return;
+        }
+        String kind = SandboxAffectedBranchKind.EDIT_FAMILY_SIBLING_PATH.jsonValue();
+        LinkedHashSet<String> directContextKeys = new LinkedHashSet<>();
+        if (directSiblingContexts != null) {
+            directContextKeys.addAll(directSiblingContexts.keySet());
+        }
+        Map<String, List<WorkerCriticalPath>> groups = groupedPathsByFamilyEndpoint(
+            paths,
+            editFamilyKeys,
+            directContextKeys
+        );
+        int selected = 0;
+        Map<String, Integer> selectedByFamily = new LinkedHashMap<>();
+        Map<String, Integer> selectedByEndpoint = new LinkedHashMap<>();
+        for (Map.Entry<String, List<WorkerCriticalPath>> entry : groups.entrySet()) {
+            if (remainingReserve <= 0 || selected >= caps.siblingPathReserve()) {
+                break;
+            }
+            List<WorkerCriticalPath> groupPaths = entry.getValue();
+            if (groupPaths.size() < 2) {
+                continue;
+            }
+            String familyKey = familyKeyFromGroupKey(entry.getKey());
+            String endpointPin = endpointFromGroupKey(entry.getKey());
+            for (WorkerCriticalPath path : groupPaths) {
+                if (remainingReserve <= 0 || selected >= caps.siblingPathReserve()) {
+                    break;
+                }
+                generated(counters, kind);
+                if (
+                    selectedByFamily.getOrDefault(familyKey, 0) >= caps.siblingPerFamilyCap()
+                        || selectedByEndpoint.getOrDefault(endpointPin, 0) >= caps.siblingPerEndpointCap()
+                        || probes.size() >= caps.finalFullPathCap()
+                ) {
+                    capped(counters, kind);
+                    continue;
+                }
+                SandboxResolvedPathProbe probe = siblingProbe(
+                    SandboxAffectedBranchKind.EDIT_FAMILY_SIBLING_PATH,
+                    familyKey,
+                    path,
+                    "edit_family_indexed_sibling_in_diverse_context"
+                );
+                probes.putIfAbsent(probe.stableKey(), probe);
+                resolved(counters, kind);
+                selectedByFamily.merge(familyKey, 1, Integer::sum);
+                selectedByEndpoint.merge(endpointPin, 1, Integer::sum);
+                selected++;
+                remainingReserve--;
+            }
+        }
+    }
+
+    private static SandboxResolvedPathProbe siblingProbe(
+        SandboxAffectedBranchKind kind,
+        String familyKey,
+        WorkerCriticalPath path,
+        String resolutionKind
+    ) {
+        WorkerCriticalPathSegment firstSegment =
+            path == null || path.segments().isEmpty()
+                ? new WorkerCriticalPathSegment("", "", "")
+                : path.segments().get(0);
+        return SandboxResolvedPathProbe.siblingPath(
+            kind,
+            familyKey,
+            path == null ? "" : path.endpointPin(),
+            path,
+            path == null || path.segments().isEmpty() ? -1 : 0,
+            firstSegment,
+            resolutionKind
+        );
+    }
+
+    private static boolean isSiblingCandidate(
+        WorkerCriticalPath path,
+        SiblingContext context
+    ) {
+        if (path == null || context == null || !context.endpointPin().equals(path.endpointPin())) {
+            return false;
+        }
+        if (context.directPathKeys().contains(SandboxResolvedPathProbe.pathKey(path))) {
+            return false;
+        }
+        return pathFamilyKeys(path).contains(context.familyKey());
+    }
+
+    private static Map<String, List<WorkerCriticalPath>> groupedPathsByFamilyEndpoint(
+        List<WorkerCriticalPath> paths,
+        Set<String> editFamilyKeys,
+        Set<String> excludedGroupKeys
+    ) {
+        Map<String, List<WorkerCriticalPath>> groups = new LinkedHashMap<>();
+        if (paths == null || editFamilyKeys == null || editFamilyKeys.isEmpty()) {
+            return groups;
+        }
+        for (WorkerCriticalPath path : paths) {
+            for (String familyKey : pathFamilyKeys(path)) {
+                if (!editFamilyKeys.contains(familyKey)) {
+                    continue;
+                }
+                String groupKey = siblingGroupKey(familyKey, path.endpointPin());
+                if (excludedGroupKeys != null && excludedGroupKeys.contains(groupKey)) {
+                    continue;
+                }
+                groups.computeIfAbsent(groupKey, ignored -> new ArrayList<>()).add(path);
+            }
+        }
+        return groups;
+    }
+
+    private static void recordDirectSiblingContexts(
+        Map<String, SiblingContext> contexts,
+        SandboxAffectedBranchSeed seed,
+        List<SandboxResolvedPathProbe> matches
+    ) {
+        if (contexts == null || seed == null || matches == null || matches.isEmpty()) {
+            return;
+        }
+        for (String familyKey : familyKeysForSeed(seed)) {
+            for (SandboxResolvedPathProbe probe : matches) {
+                WorkerCriticalPath path = probe == null ? null : probe.path();
+                if (path == null || path.endpointPin().isEmpty()) {
+                    continue;
+                }
+                String contextKey = siblingGroupKey(familyKey, path.endpointPin());
+                SiblingContext existing = contexts.get(contextKey);
+                SiblingContext next = existing == null
+                    ? new SiblingContext(familyKey, path.endpointPin(), new LinkedHashSet<>())
+                    : existing;
+                next.directPathKeys().add(SandboxResolvedPathProbe.pathKey(path));
+                contexts.putIfAbsent(contextKey, next);
+            }
+        }
+    }
+
+    private static LinkedHashSet<String> familyKeysForSeeds(
+        Collection<SandboxAffectedBranchSeed> seeds
+    ) {
+        LinkedHashSet<String> keys = new LinkedHashSet<>();
+        if (seeds == null) {
+            return keys;
+        }
+        for (SandboxAffectedBranchSeed seed : seeds) {
+            keys.addAll(familyKeysForSeed(seed));
+        }
+        return keys;
+    }
+
+    private static LinkedHashSet<String> familyKeysForSeed(SandboxAffectedBranchSeed seed) {
+        LinkedHashSet<String> keys = new LinkedHashSet<>();
+        if (seed == null) {
+            return keys;
+        }
+        addFamilyKey(keys, "pin", seed.sourcePinName());
+        addFamilyKey(keys, "pin", seed.noopCounterpartPinName());
+        addFamilyKey(keys, "pin", seed.sinkPinName());
+        addFamilyKey(keys, "net", seed.netName());
+        addFamilyKey(keys, "net", seed.noopCounterpartNetName());
+        return keys;
+    }
+
+    private static LinkedHashSet<String> pathFamilyKeys(WorkerCriticalPath path) {
+        LinkedHashSet<String> keys = new LinkedHashSet<>();
+        if (path == null) {
+            return keys;
+        }
+        addFamilyKey(keys, "pin", path.startpointPin());
+        if (!path.segments().isEmpty()) {
+            WorkerCriticalPathSegment first = path.segments().get(0);
+            addFamilyKey(keys, "pin", first.sourcePinName());
+            addFamilyKey(keys, "net", first.netName());
+        }
+        return keys;
+    }
+
+    private static void addFamilyKey(Set<String> keys, String prefix, String value) {
+        String key = indexedFamilyKey(prefix, value);
+        if (!key.isEmpty()) {
+            keys.add(key);
+        }
+    }
+
+    private static String indexedFamilyKey(String prefix, String value) {
+        String text = value == null ? "" : value.replace('\\', '/');
+        if (text.isEmpty() || !text.matches(".*\\[\\d+\\].*")) {
+            return "";
+        }
+        return (prefix == null ? "" : prefix)
+            + ":"
+            + text.replaceAll("\\[\\d+\\]", "[]");
+    }
+
+    private static String siblingGroupKey(String familyKey, String endpointPin) {
+        return (familyKey == null ? "" : familyKey)
+            + "|endpoint="
+            + (endpointPin == null ? "" : endpointPin);
+    }
+
+    private static String familyKeyFromGroupKey(String groupKey) {
+        String key = groupKey == null ? "" : groupKey;
+        int marker = key.lastIndexOf("|endpoint=");
+        return marker < 0 ? key : key.substring(0, marker);
+    }
+
+    private static String endpointFromGroupKey(String groupKey) {
+        String key = groupKey == null ? "" : groupKey;
+        int marker = key.lastIndexOf("|endpoint=");
+        return marker < 0 ? "" : key.substring(marker + "|endpoint=".length());
     }
 
     private static boolean seedMatchesSegment(
@@ -252,6 +643,24 @@ public final class SandboxAffectedPathResolver {
             key,
             ignored -> new SandboxProbeCoverageSummary.MutableCoverage()
         );
+    }
+
+    private record SiblingContext(
+        String familyKey,
+        String endpointPin,
+        LinkedHashSet<String> directPathKeys
+    ) {
+        private SiblingContext {
+            familyKey = familyKey == null ? "" : familyKey;
+            endpointPin = endpointPin == null ? "" : endpointPin;
+            directPathKeys = directPathKeys == null ? new LinkedHashSet<>() : directPathKeys;
+        }
+    }
+
+    private record IndexedSeed(SandboxAffectedBranchSeed seed, int index) {
+        private IndexedSeed {
+            index = Math.max(0, index);
+        }
     }
 
     public record Result(

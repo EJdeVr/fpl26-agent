@@ -935,9 +935,8 @@ public final class SandboxReplayMain {
                 SandboxTimingMeasurement.TimingSnapshot timing =
                     SandboxTimingMeasurement.measure(design, timingPlan);
                 row.put("timing_ms", elapsedMs(timingStart));
-                row.put("sandbox_vivado_skeleton_worst_delay_ps", timing.skeletonWorstDelayPs());
-                row.put("sandbox_worst_rw_path_delay_ps", timing.skeletonWorstDelayPs());
-                row.put("sandbox_worst_ensemble_delay_ps", timing.skeletonWorstDelayPs());
+                row.put("sandbox_score_ps", timing.scorePs());
+                row.put("sandbox_worst_full_path_probe_delay_ps", timing.scorePs());
                 row.put("sandbox_relief_worst_delay_ps", timing.reliefWorstDelayPs());
                 row.put("sandbox_burden_worst_delay_ps", timing.burdenWorstDelayPs());
                 row.put("sandbox_timing_mode", timing.timingMode());
@@ -953,13 +952,12 @@ public final class SandboxReplayMain {
                 row.put("unresolved_segment_count", timing.unresolvedSegmentCount());
                 row.put("worst_path_kind", timing.worstPathKind());
                 row.put("worst_path_id", timing.worstPathId());
-                row.put("selected_path_touched_edit", timing.selectedPathTouchedEdit());
-                row.put("selected_path_edited_segment_count", timing.selectedPathEditedSegmentCount());
                 row.put("cap_status", timing.capStatus());
                 row.put("cap_reason", timing.capReason());
                 row.put("cap_object", timing.capObject());
                 row.put("cap_value", timing.capValue());
                 row.put("cap_limit", timing.capLimit());
+                row.put("probe_coverage_summary", timing.probeCoverageSummary());
                 row.put("timing_exception_class", timing.exceptionClass());
                 row.put("timing_exception_message", timing.exceptionMessage());
             }
@@ -1331,6 +1329,23 @@ def replication_plan_from_file(path: Path) -> dict[str, Any]:
     return plan
 
 
+def sandbox_summary_view(plan: dict[str, Any]) -> dict[str, Any]:
+    """Return the plan object that carries sandbox decision fields.
+
+    Successful plan artifacts store sandbox evidence directly on the replication
+    plan. Some rejected/no-plan artifacts instead preserve the same fields under
+    sandbox_rejection_evidence. Summary replay should explain both shapes.
+    """
+    if not isinstance(plan, dict):
+        return {}
+    evidence = plan.get("sandbox_rejection_evidence")
+    if isinstance(evidence, dict):
+        merged = dict(plan)
+        merged.update(evidence)
+        return merged
+    return plan
+
+
 def short_value(value: Any, limit: int = 240) -> str:
     text = str(value)
     if len(text) <= limit:
@@ -1388,6 +1403,8 @@ def sandbox_measurement_summary(row: dict[str, Any]) -> dict[str, Any]:
         "route_repair_succeeded",
         "route_repair_status",
         "unrouted_pin_count",
+        "sandbox_score_ps",
+        "sandbox_worst_full_path_probe_delay_ps",
         "sandbox_worst_rw_path_delay_ps",
         "sandbox_worst_ensemble_delay_ps",
         "sandbox_vivado_skeleton_worst_delay_ps",
@@ -1418,7 +1435,121 @@ def sandbox_measurement_summary(row: dict[str, Any]) -> dict[str, Any]:
             summary[field] = row[field]
     if "candidate_id" in summary:
         summary["candidate_id_short"] = short_value(summary["candidate_id"], 180)
+    if "worst_path_kind" in summary:
+        summary["worst_full_path_probe_kind"] = summary["worst_path_kind"]
+    if "worst_path_id" in summary:
+        summary["worst_full_path_probe_key"] = summary["worst_path_id"]
+    coverage = row.get("probe_coverage_summary")
+    route_repair_evidence = row.get("route_repair_evidence")
+    if isinstance(route_repair_evidence, dict):
+        repair_audit = route_repair_evidence.get("repair_scope_audit")
+        if isinstance(repair_audit, dict):
+            summary["repair_scope_audit"] = repair_audit
+            summary["repair_scope_audit_status"] = repair_audit.get("status")
+            summary["repair_scope_audit_changed_branch_seed_count"] = repair_audit.get(
+                "changed_branch_seed_count"
+            )
+    if not isinstance(coverage, dict) and isinstance(route_repair_evidence, dict):
+        coverage = route_repair_evidence.get("probe_coverage_summary")
+    if isinstance(coverage, dict):
+        summary["probe_coverage_summary"] = coverage
+        summary["probe_coverage_by_kind"] = coverage.get("probe_coverage_by_kind", {})
+        derived_caps = coverage.get("derived_caps")
+        if isinstance(derived_caps, dict):
+            summary["probe_budget"] = derived_caps.get("probe_budget")
+            summary["derived_probe_caps"] = derived_caps
+        summary["selected_full_path_probe_count"] = coverage.get(
+            "selected_full_path_probe_count"
+        )
+        summary["timing_graph_resolved_full_path_probe_count"] = coverage.get(
+            "timing_graph_resolved_full_path_probe_count"
+        )
+        summary["timing_graph_unresolved_full_path_probe_count"] = coverage.get(
+            "timing_graph_unresolved_full_path_probe_count"
+        )
+        sibling_summary = sibling_probe_summary(coverage)
+        summary["sibling_probe_summary"] = sibling_summary
+        summary["sibling_eligible_count"] = sibling_summary["eligible_count"]
+        summary["sibling_selected_count"] = sibling_summary["selected_count"]
+        summary["sibling_cap"] = sibling_summary["cap"]
+        summary["vivado_only_warning"] = vivado_only_warning(coverage)
+    else:
+        summary["sibling_probe_summary"] = {
+            "present": False,
+            "reason": "probe_coverage_summary_absent_in_artifact",
+            "eligible_count": 0,
+            "selected_count": 0,
+            "capped_count": 0,
+            "cap": None,
+        }
+        summary["vivado_only_warning"] = {
+            "present": False,
+            "reason": "probe_coverage_summary_absent_in_artifact",
+        }
     return summary
+
+
+def sibling_probe_summary(coverage: dict[str, Any]) -> dict[str, Any]:
+    by_kind = coverage.get("probe_coverage_by_kind")
+    if not isinstance(by_kind, dict):
+        by_kind = {}
+    derived_caps = coverage.get("derived_caps")
+    if not isinstance(derived_caps, dict):
+        derived_caps = {}
+    sibling_kinds = ("vivado_sibling_critical_path", "edit_family_sibling_path")
+    eligible = 0
+    selected = 0
+    capped = 0
+    rows: dict[str, Any] = {}
+    for kind in sibling_kinds:
+        row = by_kind.get(kind)
+        if not isinstance(row, dict):
+            continue
+        rows[kind] = row
+        eligible += int(row.get("generated") or 0)
+        selected += int(row.get("resolved_full_path") or 0)
+        capped += int(row.get("capped") or 0)
+    return {
+        "present": True,
+        "eligible_count": eligible,
+        "selected_count": selected,
+        "capped_count": capped,
+        "cap": derived_caps.get("sibling_path_reserve"),
+        "per_family_cap": derived_caps.get("sibling_per_family_cap"),
+        "per_endpoint_cap": derived_caps.get("sibling_per_endpoint_cap"),
+        "coverage_by_kind": rows,
+    }
+
+
+def vivado_only_warning(coverage: dict[str, Any]) -> dict[str, Any]:
+    by_kind = coverage.get("probe_coverage_by_kind")
+    if not isinstance(by_kind, dict):
+        return {"present": False, "reason": "probe_coverage_by_kind_absent"}
+    vivado_resolved = 0
+    non_vivado_resolved = 0
+    non_vivado_generated = 0
+    for kind, row in by_kind.items():
+        if not isinstance(row, dict):
+            continue
+        resolved = int(row.get("resolved_full_path") or 0)
+        generated = int(row.get("generated") or 0)
+        if kind == "vivado_critical_path":
+            vivado_resolved += resolved
+        else:
+            non_vivado_resolved += resolved
+            non_vivado_generated += generated
+    warning = vivado_resolved > 0 and non_vivado_generated > 0 and non_vivado_resolved == 0
+    return {
+        "present": warning,
+        "vivado_resolved_full_path_count": vivado_resolved,
+        "non_vivado_generated_probe_seed_count": non_vivado_generated,
+        "non_vivado_resolved_full_path_count": non_vivado_resolved,
+        "reason": (
+            "score_effectively_vivado_critical_paths_only"
+            if warning
+            else "non_vivado_full_path_coverage_present_or_no_non_vivado_seeds"
+        ),
+    }
 
 
 def sandbox_summary_from_plan(plan: dict[str, Any]) -> dict[str, Any]:
@@ -1466,6 +1597,22 @@ def sandbox_summary_from_plan(plan: dict[str, Any]) -> dict[str, Any]:
         if isinstance(row, dict)
     ]
     summary["sandbox_result_count"] = len(summary["sandbox_results"])
+    failed_jobs = [
+        row
+        for row in summary["sandbox_results"]
+        if row.get("complete_and_routed") is False
+        or row.get("failure_classification") not in (None, "", "none")
+        or row.get("exception_class")
+    ]
+    summary["sandbox_failed_job_count"] = len(failed_jobs)
+    summary["sandbox_failed_jobs"] = failed_jobs
+    all_measurements = [summary["sandbox_original_noop_result"], *summary["sandbox_results"]]
+    summary["sandbox_vivado_only_warning_count"] = sum(
+        1
+        for row in all_measurements
+        if isinstance(row.get("vivado_only_warning"), dict)
+        and row["vivado_only_warning"].get("present")
+    )
     summary["sandbox_deduped_candidate_count"] = len(plan.get("sandbox_deduped_candidates") or [])
     summary["sandbox_omitted_tactic_leader_count"] = len(
         plan.get("sandbox_omitted_tactic_leaders") or []
@@ -1525,9 +1672,10 @@ def sandbox_candidate_rows_from_plan(plan: dict[str, Any]) -> list[dict[str, Any
             "route_repair_succeeded": item.get("route_repair_succeeded"),
             "score_ps": first_present(
                 item,
+                "sandbox_score_ps",
+                "sandbox_worst_full_path_probe_delay_ps",
                 "sandbox_worst_ensemble_delay_ps",
                 "sandbox_worst_rw_path_delay_ps",
-                "sandbox_score_ps",
                 "worst_probe_delay_ps",
                 "sandbox_vivado_skeleton_worst_delay_ps",
             ),
@@ -1831,18 +1979,19 @@ def artifact_summary(plan_paths: list[Path], post_reject_path: dict[str, Any], a
     coverage = []
     for plan_path in plan_paths:
         plan = replication_plan_from_file(plan_path)
+        summary_plan = sandbox_summary_view(plan)
         summaries.append(
             {
                 "plan_path": str(plan_path),
-                "sandbox_summary": sandbox_summary_from_plan(plan),
-                "candidate_summary": sandbox_candidate_rows_from_plan(plan),
+                "sandbox_summary": sandbox_summary_from_plan(summary_plan),
+                "candidate_summary": sandbox_candidate_rows_from_plan(summary_plan),
             }
         )
         coverage.append(
             {
                 "plan_path": str(plan_path),
                 "path_coverage": path_coverage_checks(
-                    plan,
+                    summary_plan,
                     post_reject_path,
                     args.check_seed_pin,
                     args.check_endpoint_pin,

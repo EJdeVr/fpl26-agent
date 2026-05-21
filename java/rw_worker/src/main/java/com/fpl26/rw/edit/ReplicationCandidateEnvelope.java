@@ -20,10 +20,10 @@ public final class ReplicationCandidateEnvelope {
         "clustered_sandbox_infrastructure_failure";
     public static final String CLUSTERED_SANDBOX_ORIGINAL_NOOP_WINS =
         "clustered_sandbox_original_noop_wins";
-    public static final String CLUSTERED_SANDBOX_SKELETON_TIMING_UNAVAILABLE =
-        "clustered_sandbox_vivado_skeleton_timing_unavailable";
-    public static final String CLUSTERED_SANDBOX_SKELETON_TIMING_TIE =
-        "clustered_sandbox_vivado_skeleton_timing_tie";
+    public static final String CLUSTERED_SANDBOX_AFFECTED_PATH_TIMING_UNAVAILABLE =
+        "clustered_sandbox_affected_path_timing_unavailable";
+    public static final String CLUSTERED_SANDBOX_AFFECTED_PATH_TIMING_TIE =
+        "clustered_sandbox_affected_path_timing_tie";
     public static final String CLUSTERED_SANDBOX_MISSING_TIMING_CONTEXT =
         "missing_or_invalid_timing_context";
 
@@ -72,7 +72,8 @@ public final class ReplicationCandidateEnvelope {
         "sandbox_score_mode",
         "noop_score_ps",
         "best_edit_score_ps",
-        "sandbox_vivado_skeleton_worst_delay_ps",
+        "sandbox_score_ps",
+        "sandbox_worst_full_path_probe_delay_ps",
         "noop_worst_rw_delay_ps",
         "edit_worst_rw_delay_ps",
         "sandbox_delta_ps",
@@ -664,7 +665,7 @@ public final class ReplicationCandidateEnvelope {
                 editPlans.size(),
                 result,
                 result.decisionReason().isEmpty()
-                    ? CLUSTERED_SANDBOX_SKELETON_TIMING_UNAVAILABLE
+                    ? CLUSTERED_SANDBOX_AFFECTED_PATH_TIMING_UNAVAILABLE
                     : result.decisionReason(),
                 result.decisionKind().isEmpty()
                     ? "planner_confidence_inconclusive_structural_leader_used"
@@ -1245,7 +1246,7 @@ public final class ReplicationCandidateEnvelope {
         tacticScoreComponents.put("sandbox_results", rows);
         tacticScoreComponents.put(
             "sandbox_score_mode",
-            result == null ? "" : "lowest_worst_bounded_ensemble_delay"
+            result == null ? "" : "bounded_affected_path_full_probe_worst_rw_delay"
         );
         tacticScoreComponents.put(
             "noop_score_ps",
@@ -1256,8 +1257,12 @@ public final class ReplicationCandidateEnvelope {
             result == null ? null : result.editWorstRwDelayPs()
         );
         tacticScoreComponents.put(
-            "sandbox_vivado_skeleton_worst_delay_ps",
-            selected == null ? null : selected.sandboxVivadoSkeletonWorstDelayPs()
+            "sandbox_score_ps",
+            selected == null ? null : selected.sandboxScorePs()
+        );
+        tacticScoreComponents.put(
+            "sandbox_worst_full_path_probe_delay_ps",
+            selected == null ? null : selected.sandboxScorePs()
         );
         tacticScoreComponents.put(
             "noop_worst_rw_delay_ps",

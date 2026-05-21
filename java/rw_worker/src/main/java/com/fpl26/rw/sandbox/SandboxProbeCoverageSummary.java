@@ -185,6 +185,9 @@ public record SandboxProbeCoverageSummary(
         int endpointCapPerBranch,
         int highFanoutSampleCap,
         int repairAuditSeedCap,
+        int siblingPathReserve,
+        int siblingPerFamilyCap,
+        int siblingPerEndpointCap,
         int finalFullPathCap
     ) {
         public DerivedCaps {
@@ -194,6 +197,9 @@ public record SandboxProbeCoverageSummary(
             endpointCapPerBranch = Math.max(1, endpointCapPerBranch);
             highFanoutSampleCap = Math.max(1, highFanoutSampleCap);
             repairAuditSeedCap = Math.max(1, repairAuditSeedCap);
+            siblingPathReserve = Math.max(0, siblingPathReserve);
+            siblingPerFamilyCap = Math.max(1, siblingPerFamilyCap);
+            siblingPerEndpointCap = Math.max(1, siblingPerEndpointCap);
             finalFullPathCap = Math.max(1, finalFullPathCap);
         }
 
@@ -210,6 +216,9 @@ public record SandboxProbeCoverageSummary(
                 Math.max(1, Math.min(8, budget / 64)),
                 Math.max(1, Math.min(16, budget / 32)),
                 Math.max(1, Math.min(64, budget / 8)),
+                Math.min(16, Math.max(0, budget / 32)),
+                4,
+                4,
                 budget
             );
         }
@@ -222,6 +231,9 @@ public record SandboxProbeCoverageSummary(
             values.put("endpoint_cap_per_branch", endpointCapPerBranch);
             values.put("high_fanout_sample_cap", highFanoutSampleCap);
             values.put("repair_audit_seed_cap", repairAuditSeedCap);
+            values.put("sibling_path_reserve", siblingPathReserve);
+            values.put("sibling_per_family_cap", siblingPerFamilyCap);
+            values.put("sibling_per_endpoint_cap", siblingPerEndpointCap);
             values.put("final_full_path_cap", finalFullPathCap);
             return values;
         }

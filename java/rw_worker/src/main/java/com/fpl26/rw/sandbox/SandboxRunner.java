@@ -58,20 +58,23 @@ public final class SandboxRunner {
 
     private static List<SandboxJob> jobsFor(SandboxRequest request) {
         /*
-         * The sandbox score is the worst RapidWright delay over one bounded
-         * ensemble: Vivado critical-path relief skeletons plus comparable
-         * existing-net burden probes collected from the whole candidate batch.
-         * The no-op uses that same batch-level ensemble and is submitted as a
-         * normal job so it participates in the same worker pool as the edits.
+         * The sandbox score is the worst RapidWright delay over bounded
+         * full-path probes. Semantic affected-branch seeds are collected from
+         * the whole edit batch so the shared no-op and every edit see the same
+         * global edit intent; repair-scope audit seeds remain candidate-local
+         * and are added by the worker after apply/repair.
          */
         List<SandboxJob> jobs = new ArrayList<>();
         SandboxTimingIntent sharedIntent = sharedBatchTimingIntent(request);
+        List<SandboxAffectedBranchSeed> sharedAffectedBranchSeeds =
+            sharedBatchAffectedBranchSeeds(request);
         int order = 0;
         jobs.add(
             new SandboxJob(
                 order++,
                 true,
-                SandboxEditPlan.noop("original_noop", sharedIntent),
+                SandboxEditPlan.noop("original_noop", sharedIntent)
+                    .withAffectedBranchSeeds(sharedAffectedBranchSeeds),
                 ""
             )
         );
@@ -79,11 +82,19 @@ public final class SandboxRunner {
             if (plan == null) {
                 continue;
             }
+            SandboxEditPlan sharedPlan = plan
+                .withTimingIntent(mergeBatchTimingIntent(sharedIntent, plan.timingIntent()))
+                .withAffectedBranchSeeds(
+                    mergeBatchAffectedBranchSeeds(
+                        sharedAffectedBranchSeeds,
+                        plan.affectedBranchSeeds()
+                    )
+                );
             jobs.add(
                 new SandboxJob(
                     order++,
                     false,
-                    plan.withTimingIntent(mergeBatchTimingIntent(sharedIntent, plan.timingIntent())),
+                    sharedPlan,
                     plan.candidateId()
                 )
             );
@@ -168,6 +179,34 @@ public final class SandboxRunner {
         );
     }
 
+    private static List<SandboxAffectedBranchSeed> sharedBatchAffectedBranchSeeds(
+        SandboxRequest request
+    ) {
+        LinkedHashSet<String> seen = new LinkedHashSet<>();
+        List<SandboxAffectedBranchSeed> seeds = new ArrayList<>();
+        if (request == null) {
+            return List.of();
+        }
+        for (SandboxEditPlan plan : request.editPlans()) {
+            if (plan == null) {
+                continue;
+            }
+            addAllAffectedBranchSeeds(seeds, seen, plan.affectedBranchSeeds());
+        }
+        return List.copyOf(seeds);
+    }
+
+    private static List<SandboxAffectedBranchSeed> mergeBatchAffectedBranchSeeds(
+        Collection<SandboxAffectedBranchSeed> sharedSeeds,
+        Collection<SandboxAffectedBranchSeed> editSeeds
+    ) {
+        LinkedHashSet<String> seen = new LinkedHashSet<>();
+        List<SandboxAffectedBranchSeed> seeds = new ArrayList<>();
+        addAllAffectedBranchSeeds(seeds, seen, sharedSeeds);
+        addAllAffectedBranchSeeds(seeds, seen, editSeeds);
+        return List.copyOf(seeds);
+    }
+
     private static List<String> union(Collection<String> left, Collection<String> right) {
         LinkedHashSet<String> values = new LinkedHashSet<>();
         addAll(values, left);
@@ -209,6 +248,21 @@ public final class SandboxRunner {
                     && !value.sourcePinName().isEmpty()
                     && !value.sinkPinName().isEmpty()
             ) {
+                target.add(value);
+            }
+        }
+    }
+
+    private static void addAllAffectedBranchSeeds(
+        List<SandboxAffectedBranchSeed> target,
+        Set<String> seen,
+        Collection<SandboxAffectedBranchSeed> values
+    ) {
+        if (target == null || seen == null || values == null) {
+            return;
+        }
+        for (SandboxAffectedBranchSeed value : values) {
+            if (value != null && seen.add(value.stableKey())) {
                 target.add(value);
             }
         }

@@ -4001,7 +4001,7 @@ class WorkerFeatureSourceTests(unittest.TestCase):
 
     def test_generic_sandbox_package_is_tactic_agnostic_and_wired_as_final_chooser(self) -> None:
         sandbox_root = JAVA_RW_ROOT / "sandbox"
-        expected_files = {"SandboxEditPlan.java", "SandboxRequest.java", "SandboxResult.java", "SandboxMeasurement.java", "SandboxComparator.java", "SandboxRunner.java", "SandboxWorker.java", "SandboxEditApplier.java", "SandboxTimingMeasurement.java", "SandboxTimingIntent.java", "SandboxPlanProvider.java", "SandboxRepairScopeAudit.java", "BurdenProbePath.java", "PathPinRemap.java", "NetRemap.java", "SandboxAffectedBranchSeed.java", "SandboxAffectedBranchKind.java", "CellCloneOp.java", "CellPlaceOp.java", "ControlledFfCloneOp.java", "PinDisconnectOp.java", "PinConnectOp.java", "SinkMoveOp.java", "NetCreateOp.java", "NetUnrouteOp.java", "NetFanoutCutOp.java", "RouteRepairScopeSpec.java"}
+        expected_files = {"SandboxEditPlan.java", "SandboxRequest.java", "SandboxResult.java", "SandboxMeasurement.java", "SandboxComparator.java", "SandboxRunner.java", "SandboxWorker.java", "SandboxEditApplier.java", "SandboxTimingMeasurement.java", "SandboxTimingIntent.java", "SandboxPlanProvider.java", "SandboxRepairScopeAudit.java", "SandboxAffectedPathResolver.java", "SandboxResolvedPathProbe.java", "SandboxProbeCoverageSummary.java", "BurdenProbePath.java", "PathPinRemap.java", "NetRemap.java", "SandboxAffectedBranchSeed.java", "SandboxAffectedBranchKind.java", "CellCloneOp.java", "CellPlaceOp.java", "ControlledFfCloneOp.java", "PinDisconnectOp.java", "PinConnectOp.java", "SinkMoveOp.java", "NetCreateOp.java", "NetUnrouteOp.java", "NetFanoutCutOp.java", "RouteRepairScopeSpec.java"}
         actual_files = {path.name for path in sandbox_root.glob("*.java")}
         self.assertTrue(expected_files.issubset(actual_files))
         sandbox_source = "\n".join(path.read_text(encoding="utf-8") for path in sorted(sandbox_root.glob("*.java")))
@@ -4027,6 +4027,21 @@ class WorkerFeatureSourceTests(unittest.TestCase):
             self.assertNotIn(forbidden_import, sandbox_source)
         self.assertNotIn("Timing" + "EstimateService", sandbox_source)
         self.assertNotIn("getWorstSlack", sandbox_source)
+        for stale_name in (
+            "physical_diff_probe_union",
+            "SandboxPhysicalSnapshot",
+            "SandboxPhysicalDiff",
+            "SandboxDesignCache",
+            "DesignCache",
+            "getMaxDelayPath",
+            "getMaxDelay",
+            "bounded_relief_burden",
+            "bounded_ensemble",
+            "selectedPathTouchedEdit",
+            '"selected_path_touched_edit"',
+            "sandbox_vivado_skeleton_worst_delay_ps",
+        ):
+            self.assertNotIn(stale_name, sandbox_source)
 
         runner_source = java_source("sandbox", "SandboxRunner.java")
         worker_source = java_source("sandbox", "SandboxWorker.java")
@@ -4058,7 +4073,7 @@ class WorkerFeatureSourceTests(unittest.TestCase):
             "netRemaps",
         ):
             self.assertIn(intent_field, sandbox_source)
-        self.assertIn("bounded_relief_burden_ensemble_worst_rw_delay", timing_source)
+        self.assertIn("bounded_affected_path_full_probe_worst_rw_delay", timing_source)
         self.assertIn("getTimingEdgeOfPath", timing_source)
         self.assertIn("getSiteWireNameFromLogicalPin", timing_source)
         self.assertIn("safeSiteWireName", timing_source)
@@ -4067,11 +4082,13 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("RWRouteConfig", timing_source)
         self.assertNotIn("getMaxDelayPath", timing_source)
         self.assertIn("delayPs(edges)", timing_source)
-        self.assertIn("MAX_SELECTED_PATHS = 96", timing_source)
-        self.assertIn("MAX_BURDEN_PROBES", timing_source)
-        self.assertIn("selectBurdenProbes", timing_source)
-        self.assertIn("burdenProbePaths()", timing_source)
-        self.assertIn("selected.add(path)", timing_source)
+        self.assertIn("SandboxAffectedPathResolver.resolve", timing_source)
+        self.assertIn("SandboxResolvedPathProbe", timing_source)
+        self.assertIn("selectResolvedProbes", timing_source)
+        self.assertIn("resolveTimingNetsForResolvedProbes", timing_source)
+        self.assertIn("coverageSummaryWithTiming", timing_source)
+        self.assertNotIn("selectBurdenProbes(design", timing_source)
+        self.assertNotIn("selectDownstreamProbes(design", timing_source)
         self.assertNotIn("pathTouchesAnchors", timing_source)
         self.assertIn("resolution hints", sandbox_source)
         self.assertIn("must not be used as candidate-specific path filters", sandbox_source)
@@ -4081,10 +4098,12 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertNotIn("datapathDelayNs() +", timing_source)
         self.assertNotIn("bounded_affected_net_timing_model_worst_branch", timing_source)
         self.assertNotIn("bounded_critical_corridor_timing_graph_max_path", timing_source)
-        self.assertIn("skeleton_timing_unavailable", timing_source)
-        self.assertIn('"sandbox_vivado_skeleton_worst_delay_ps"', sandbox_source)
-        self.assertIn('"sandbox_worst_rw_path_delay_ps"', sandbox_source)
-        self.assertIn('"sandbox_worst_ensemble_delay_ps"', sandbox_source)
+        self.assertIn("affected_path_timing_unavailable", timing_source)
+        self.assertIn('"sandbox_score_ps"', sandbox_source)
+        self.assertIn('"sandbox_worst_full_path_probe_delay_ps"', sandbox_source)
+        self.assertNotIn('"sandbox_vivado_skeleton_worst_delay_ps"', sandbox_source)
+        self.assertNotIn('"sandbox_worst_rw_path_delay_ps"', sandbox_source)
+        self.assertNotIn('"sandbox_worst_ensemble_delay_ps"', sandbox_source)
         self.assertIn('"sandbox_relief_worst_delay_ps"', sandbox_source)
         self.assertIn('"sandbox_burden_worst_delay_ps"', sandbox_source)
         self.assertIn('"burden_probe_count"', sandbox_source)
@@ -4099,7 +4118,7 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn('"selected_path_indices"', sandbox_source)
         self.assertIn('"resolved_path_count"', sandbox_source)
         self.assertIn('"unresolved_segment_count"', sandbox_source)
-        self.assertIn('"selected_path_touched_edit"', sandbox_source)
+        self.assertNotIn('"selected_path_touched_edit"', sandbox_source)
         self.assertIn('"cap_status"', sandbox_source)
         self.assertNotIn('"sandbox_corridor_status"', sandbox_source)
         self.assertNotIn('"destination_or_new_net_fanout"', sandbox_source)
@@ -4114,6 +4133,8 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("worker.measureOriginal(", runner_source)
         self.assertIn("worker.runEdit(", runner_source)
         self.assertIn('SandboxEditPlan.noop("original_noop", sharedIntent)', runner_source)
+        self.assertIn("sharedBatchAffectedBranchSeeds", runner_source)
+        self.assertIn("mergeBatchAffectedBranchSeeds", runner_source)
         self.assertIn("sharedBatchTimingIntent", runner_source)
         self.assertIn("mergeBatchTimingIntent", runner_source)
         self.assertNotIn('"original_noop|"', runner_source)
@@ -4125,10 +4146,23 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("Integer.compare(left.candidateOrder(), right.candidateOrder())", comparator_source)
         self.assertNotIn("candidateId().compareTo", comparator_source)
         self.assertIn("deltaPs", comparator_source)
-        self.assertIn("bounded_ensemble_noop_winner", comparator_source)
+        self.assertIn("affected_path_noop_winner", comparator_source)
+        self.assertNotIn("bounded_ensemble", comparator_source)
         self.assertIn("STATUS_INCONCLUSIVE", sandbox_source)
 
         repair_audit_source = java_source("sandbox", "SandboxRepairScopeAudit.java")
+        affected_resolver_source = java_source("sandbox", "SandboxAffectedPathResolver.java")
+        affected_kind_source = java_source("sandbox", "SandboxAffectedBranchKind.java")
+        coverage_source = java_source("sandbox", "SandboxProbeCoverageSummary.java")
+        self.assertIn("VIVADO_SIBLING_CRITICAL_PATH", affected_kind_source)
+        self.assertIn("EDIT_FAMILY_SIBLING_PATH", affected_kind_source)
+        self.assertIn("addSiblingReserveProbes", affected_resolver_source)
+        self.assertIn("indexedFamilyKey", affected_resolver_source)
+        self.assertIn("siblingPathReserve", coverage_source)
+        self.assertIn("siblingPerFamilyCap", coverage_source)
+        self.assertIn("siblingPerEndpointCap", coverage_source)
+        self.assertNotIn("Design ", affected_resolver_source)
+        self.assertNotIn("getNets()", affected_resolver_source)
         self.assertIn("SandboxRepairScopeAudit.capture", worker_source)
         self.assertIn("SandboxRepairScopeAudit.auditAfterRepair", worker_source)
         self.assertIn("routeRepairEvidenceWithAudit", worker_source)
@@ -4157,6 +4191,18 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         server_source = java_source("RwWorkerServer.java")
         feature_service_source = java_source("FeatureService.java")
         replay_source = (REPO_ROOT / "tools" / "phase6" / "tmp" / "replay_generic_sandbox.py").read_text(encoding="utf-8")
+        sandbox_production_source = "\n".join((sandbox_source, selector_source, service_source))
+        for stale_name in (
+            "physical_diff_probe_union",
+            "SandboxPhysicalSnapshot",
+            "SandboxPhysicalDiff",
+            "SandboxDesignCache",
+            "full_design_physical_diff",
+            "bounded_ensemble",
+            "selectedPathTouchedEdit",
+            "sandbox_vivado_skeleton_worst_delay_ps",
+        ):
+            self.assertNotIn(stale_name, sandbox_production_source)
 
         self.assertIn('optionalObjectField(line, "timing_context")', server_source)
         self.assertIn("WorkerTimingContextParser.parse(request.timingContextJson)", server_source)
@@ -4208,11 +4254,11 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertNotIn("SandboxPlanLowering.fromPlanJson", selector_source)
         self.assertIn("clustered_sandbox_infrastructure_failure", selector_source)
         self.assertIn("clustered_sandbox_original_noop_wins", selector_source)
-        self.assertIn("clustered_sandbox_vivado_skeleton_timing_unavailable", selector_source)
-        self.assertIn("clustered_sandbox_vivado_skeleton_timing_tie", selector_source)
+        self.assertIn("clustered_sandbox_affected_path_timing_unavailable", selector_source)
+        self.assertIn("clustered_sandbox_affected_path_timing_tie", selector_source)
         self.assertIn("CLUSTERED_SANDBOX_INFRASTRUCTURE_FAILURE", service_source)
         self.assertIn("CLUSTERED_SANDBOX_ORIGINAL_NOOP_WINS", service_source)
-        self.assertIn("CLUSTERED_SANDBOX_SKELETON_TIMING_UNAVAILABLE", service_source)
+        self.assertIn("CLUSTERED_SANDBOX_AFFECTED_PATH_TIMING_UNAVAILABLE", service_source)
         self.assertIn("sandbox_rejection_evidence", service_source)
         self.assertIn("recordSandboxRejectionEvidence", service_source)
         self.assertIn('copySandboxEvidenceField(evidence, envelope, "final_consideration_candidate_count")', service_source)
@@ -4266,9 +4312,11 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("reroute_first_critical_net", replay_source)
         self.assertIn("same_site_move_first_critical_cell", replay_source)
         self.assertIn("move_first_critical_cell_to_empty_site", replay_source)
-        self.assertIn("sandbox_vivado_skeleton_worst_delay_ps", replay_source)
+        self.assertIn("sandbox_score_ps", replay_source)
+        self.assertIn("sandbox_worst_full_path_probe_delay_ps", replay_source)
         self.assertIn("sandbox_timing_mode", replay_source)
-        self.assertIn("selected_path_touched_edit", replay_source)
+        self.assertIn("vivado_only_warning", replay_source)
+        self.assertIn("repair_scope_audit", replay_source)
         self.assertNotIn("retainEquivalentDriverDestinationSkyline", service_source)
         self.assertNotIn("equivalentDriverDominates", service_source)
         self.assertNotIn("nondominated_structural_tradeoff_v1", service_source)

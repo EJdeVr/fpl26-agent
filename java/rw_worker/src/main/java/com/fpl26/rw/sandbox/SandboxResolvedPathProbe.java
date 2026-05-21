@@ -79,6 +79,41 @@ public record SandboxResolvedPathProbe(
         );
     }
 
+    public static SandboxResolvedPathProbe siblingPath(
+        SandboxAffectedBranchKind kind,
+        String familyKey,
+        String endpointPin,
+        WorkerCriticalPath path,
+        int crossingSegmentIndex,
+        WorkerCriticalPathSegment crossingSegment,
+        String resolutionKind
+    ) {
+        SandboxAffectedBranchKind safeKind =
+            kind == SandboxAffectedBranchKind.EDIT_FAMILY_SIBLING_PATH
+                ? kind
+                : SandboxAffectedBranchKind.VIVADO_SIBLING_CRITICAL_PATH;
+        String safeFamilyKey = safeString(familyKey);
+        String safeEndpointPin = safeString(endpointPin);
+        return new SandboxResolvedPathProbe(
+            safeKind,
+            "sibling_path|"
+                + safeKind.jsonValue()
+                + "|family="
+                + safeFamilyKey
+                + "|endpoint="
+                + safeEndpointPin
+                + "|"
+                + pathKey(path),
+            "",
+            safeFamilyKey,
+            "",
+            path,
+            crossingSegmentIndex,
+            crossingSegment,
+            safeString(resolutionKind)
+        );
+    }
+
     public List<String> pinNames() {
         return path == null ? List.of() : path.pinNames();
     }

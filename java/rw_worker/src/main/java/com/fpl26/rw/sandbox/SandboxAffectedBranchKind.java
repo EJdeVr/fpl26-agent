@@ -2,6 +2,8 @@ package com.fpl26.rw.sandbox;
 
 public enum SandboxAffectedBranchKind {
     VIVADO_CRITICAL_PATH("vivado_critical_path"),
+    VIVADO_SIBLING_CRITICAL_PATH("vivado_sibling_critical_path"),
+    EDIT_FAMILY_SIBLING_PATH("edit_family_sibling_path"),
     FF_CLONE_Q_MOVED_SINK("ff_clone_q_moved_sink"),
     FF_ORIGINAL_Q_RETAINED_SINK("ff_original_q_retained_sink"),
     FF_ORIGINAL_Q_MOVED_SINK_NOOP_COUNTERPART("ff_original_q_moved_sink_noop_counterpart"),
