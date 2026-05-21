@@ -236,7 +236,18 @@ public final class ClusteredReplicationService {
                     safeTimingContext
                 );
                 if (!plan.isEmpty()) {
-                    return "\"status\":\"ok\",\"replication_plan\":" + plan;
+                    return "\"status\":\"ok\",\"replication_plan\":"
+                        + plan
+                        + ",\"planner_diagnostics\":"
+                        + jsonValue(plannerDiagnosticsPayload(
+                            plannerDiagnostics,
+                            actionParams,
+                            PlacementSearch.currentPlacementBucketSummary(),
+                            PlacementSearch.currentPlacementTargetIndexCacheSummary(),
+                            shortConeRejectedCandidateSummaries(
+                                plannerDiagnostics.rejectedCandidateSummaries
+                            )
+                        ), false);
                 }
             } catch (IllegalArgumentException exc) {
                 return error("replication_planning_failed", exc.getMessage());
@@ -280,6 +291,16 @@ public final class ClusteredReplicationService {
                     ), false)
                     + ",\"rejected_candidate_summaries\":"
                     + jsonValue(plannerDiagnostics.rejectedCandidateSummaries, false)
+                    + ",\"planner_diagnostics\":"
+                    + jsonValue(plannerDiagnosticsPayload(
+                        plannerDiagnostics,
+                        actionParams,
+                        PlacementSearch.currentPlacementBucketSummary(),
+                        PlacementSearch.currentPlacementTargetIndexCacheSummary(),
+                        shortConeRejectedCandidateSummaries(
+                            plannerDiagnostics.rejectedCandidateSummaries
+                        )
+                    ), false)
             );
         } finally {
             PlacementSearch.endShortConeIndexedPlacementStats(shortConeIndexedPlacementStats);
@@ -1279,40 +1300,43 @@ public final class ClusteredReplicationService {
         CriticalPathTouchIndex criticalPathTouchIndex =
             CriticalPathTouchIndex.fromPathObjects(criticalPathObjects);
         for (PlanningRoot planningRoot : planningRootSelection.selectedRoots()) {
-            for (CriticalNetEvidence rootEvidence : planningRoot.orderedEvidenceForPlanning()) {
-                CriticalNetEvidence evidence = rootEvidence.withPlanningRoot(planningRoot);
-                Net sourceNet = design.getNet(evidence.netName);
-                Cell sourceCell = design.getCell(evidence.sourceCellName);
-                if (sourceNet == null || sourceCell == null) {
-                    diagnostics.reject(
-                        "unresolved_critical_path_source",
-                        "critical-path net/source cell could not be resolved in RapidWright design",
-                        evidence,
-                        sourceNet,
-                        sourceCell,
-                        null
-                    );
-                    continue;
-                }
-                diagnostics.recordCandidate(evidence, sourceNet, sourceCell, null);
-                if (!FfDriverFanoutReplication.sourcePrimitiveCanFeedAllowedReplication(
-                        sourceCell,
-                        allowedReplicationTypes,
-                        isSupportedLutCell(sourceCell)
-                    )) {
-                    diagnostics.reject(
-                        "unsupported_replication_driver",
-                        FfDriverFanoutReplication.unsupportedReplicationDriverMessage(
+            PlanningRootCostSnapshot rootCostSnapshot =
+                diagnostics.beginPlanningRootCost(planningRoot);
+            try {
+                for (CriticalNetEvidence rootEvidence : planningRoot.orderedEvidenceForPlanning()) {
+                    CriticalNetEvidence evidence = rootEvidence.withPlanningRoot(planningRoot);
+                    Net sourceNet = design.getNet(evidence.netName);
+                    Cell sourceCell = design.getCell(evidence.sourceCellName);
+                    if (sourceNet == null || sourceCell == null) {
+                        diagnostics.reject(
+                            "unresolved_critical_path_source",
+                            "critical-path net/source cell could not be resolved in RapidWright design",
+                            evidence,
+                            sourceNet,
                             sourceCell,
-                            allowedReplicationTypes
-                        ),
-                        evidence,
-                        sourceNet,
-                        sourceCell,
-                        null
-                    );
-                    continue;
-                }
+                            null
+                        );
+                        continue;
+                    }
+                    diagnostics.recordCandidate(evidence, sourceNet, sourceCell, null);
+                    if (!FfDriverFanoutReplication.sourcePrimitiveCanFeedAllowedReplication(
+                            sourceCell,
+                            allowedReplicationTypes,
+                            isSupportedLutCell(sourceCell)
+                        )) {
+                        diagnostics.reject(
+                            "unsupported_replication_driver",
+                            FfDriverFanoutReplication.unsupportedReplicationDriverMessage(
+                                sourceCell,
+                                allowedReplicationTypes
+                            ),
+                            evidence,
+                            sourceNet,
+                            sourceCell,
+                            null
+                        );
+                        continue;
+                    }
                 LutSourceFacts lutSourceFacts = null;
                 if (
                     (allowedReplicationTypes.contains(LUT_CELL_REPLICATION)
@@ -2472,6 +2496,9 @@ public final class ClusteredReplicationService {
                         }
                     }
                 }
+                }
+            } finally {
+                diagnostics.finishPlanningRootCost(rootCostSnapshot);
             }
         }
         List<ReplicationCandidateEnvelope> candidateEnvelopes = new ArrayList<>();
@@ -2579,6 +2606,7 @@ public final class ClusteredReplicationService {
             candidateEnvelopes,
             diagnostics.planningRootSelectionSummary()
         );
+        diagnostics.recordFinalCandidatePool(candidateEnvelopes);
         return ReplicationCandidateEnvelope.selectPlanJson(
             candidateEnvelopes,
             suppressedScopes,
@@ -2632,6 +2660,50 @@ public final class ClusteredReplicationService {
             return "equivalent-driver mutation did not beat the current-wiring no-op baseline under structural two-net ranking";
         }
         return "clustered replication candidate was rejected by structural planning or the generic sandbox final chooser";
+    }
+
+    private static Map<String, Object> plannerDiagnosticsPayload(
+        PlannerDiagnostics diagnostics,
+        ReplicationActionParams actionParams,
+        Map<String, Object> placementBucketSummary,
+        Map<String, Object> placementIndexCacheSummary,
+        List<Map<String, Object>> shortConeRejectedSummaries
+    ) {
+        Map<String, Object> payload = new LinkedHashMap<>();
+        if (diagnostics == null) {
+            return payload;
+        }
+        payload.put("planning_root_selection", diagnostics.planningRootSelectionSummary());
+        payload.put("planning_root_costs", diagnostics.planningRootCostSummaries());
+        payload.put("candidate_object_pool_count", diagnostics.candidateObjectPoolCount);
+        payload.put("candidate_summaries", diagnostics.candidateSummaries());
+        payload.put("rejected_counts_by_reason", new LinkedHashMap<>(diagnostics.rejectedCounts));
+        payload.put("equivalent_driver_index_summary", diagnostics.equivalentDriverIndexSummary());
+        payload.put("sandbox_rejection_evidence", diagnostics.sandboxRejectionEvidence());
+        payload.put("ff_search_summary", diagnostics.ffSearchSummary(0, 0));
+        payload.put("lut_search_summary", diagnostics.lutSearchSummary(0, 0));
+        payload.put(
+            "short_cone_search_summary",
+            shortConeSearchSummary(
+                0,
+                shortConeRejectedSummaries == null ? List.of() : shortConeRejectedSummaries,
+                diagnostics,
+                actionParams
+            )
+        );
+        payload.put(
+            "placement_bucket_summary",
+            placementBucketSummary == null ? Map.of() : placementBucketSummary
+        );
+        payload.put(
+            "placement_index_cache_summary",
+            placementIndexCacheSummary == null ? Map.of() : placementIndexCacheSummary
+        );
+        payload.put(
+            "rejected_candidate_summaries",
+            sampleMaps(diagnostics.rejectedCandidateSummaries, PlannerDiagnostics.MAX_SUMMARIES)
+        );
+        return payload;
     }
 
     private static int collectEquivalentDriverCandidateEnvelopes(
@@ -2912,6 +2984,7 @@ public final class ClusteredReplicationService {
             if (candidate.score.criticalSinkMoved) {
                 reasonTags.add("critical_timing_sink_moved_to_alternative");
             }
+            diagnostics.recordEquivalentDriverCandidateAccepted();
             equivalentDriverCandidates.add(equivalentDriverEnvelope(
                 actionId,
                 sourceIdentity,
@@ -6795,6 +6868,225 @@ public final class ClusteredReplicationService {
         }
     }
 
+    private static final class PlanningRootCostSnapshot {
+        private final PlanningRootCostProfile profile;
+        private final long startedNanos;
+        private final int candidateObjectPoolCount;
+        private final int rejectedCount;
+        private final int controlledFfCandidatesEvaluated;
+        private final int controlledFfCandidatesAccepted;
+        private final int controlledFfCandidatesRejected;
+        private final int lutCandidatesEvaluated;
+        private final int lutCandidatesAccepted;
+        private final int lutCandidatesRejected;
+        private final int shortConeCandidatesEvaluated;
+        private final int shortConeCandidatesAccepted;
+        private final int shortConeCandidatesRejected;
+        private final int equivalentDriverCandidatesAccepted;
+
+        private PlanningRootCostSnapshot(
+            PlanningRootCostProfile profile,
+            PlannerDiagnostics diagnostics
+        ) {
+            this.profile = profile;
+            this.startedNanos = System.nanoTime();
+            this.candidateObjectPoolCount = diagnostics.candidateObjectPoolCount;
+            this.rejectedCount = diagnostics.totalRejectedCount();
+            this.controlledFfCandidatesEvaluated =
+                diagnostics.controlledFfCandidatesEvaluated;
+            this.controlledFfCandidatesAccepted =
+                diagnostics.controlledFfCandidatesAccepted;
+            this.controlledFfCandidatesRejected =
+                diagnostics.controlledFfCandidatesRejected;
+            this.lutCandidatesEvaluated = diagnostics.lutCandidatesEvaluated;
+            this.lutCandidatesAccepted = diagnostics.lutCandidatesAccepted;
+            this.lutCandidatesRejected = diagnostics.lutCandidatesRejected;
+            this.shortConeCandidatesEvaluated = diagnostics.shortConeCandidatesEvaluated;
+            this.shortConeCandidatesAccepted = diagnostics.shortConeCandidatesAccepted;
+            this.shortConeCandidatesRejected = diagnostics.shortConeCandidatesRejected;
+            this.equivalentDriverCandidatesAccepted =
+                diagnostics.equivalentDriverCandidatesAccepted;
+        }
+    }
+
+    private static final class PlanningRootCostProfile {
+        private final String rootKey;
+        private final Map<String, Object> rootEvidence;
+        private int visits = 0;
+        private int orderedEvidenceCount = 0;
+        private long runtimeNanos = 0L;
+        private int candidateObjectDelta = 0;
+        private int rejectedDelta = 0;
+        private int controlledFfEvaluated = 0;
+        private int controlledFfAccepted = 0;
+        private int controlledFfRejected = 0;
+        private int lutEvaluated = 0;
+        private int lutAccepted = 0;
+        private int lutRejected = 0;
+        private int shortConeEvaluated = 0;
+        private int shortConeAccepted = 0;
+        private int shortConeRejected = 0;
+        private int equivalentDriverAccepted = 0;
+        private int finalCandidatePoolCount = 0;
+        private double bestCandidateScore = Double.NEGATIVE_INFINITY;
+        private final Set<String> tacticAttempts = new LinkedHashSet<>();
+        private final Set<String> finalCandidateTactics = new LinkedHashSet<>();
+
+        private PlanningRootCostProfile(PlanningRoot root) {
+            Map<String, Object> evidence = root == null
+                ? Map.of()
+                : root.candidateEvidenceMap();
+            this.rootEvidence = new LinkedHashMap<>(evidence);
+            this.rootKey = String.valueOf(
+                this.rootEvidence.getOrDefault("planning_root_key", "")
+            );
+        }
+
+        private void beginVisit(PlanningRoot root) {
+            visits++;
+            orderedEvidenceCount += root == null
+                ? 0
+                : root.orderedEvidenceForPlanning().size();
+        }
+
+        private void finishVisit(
+            PlanningRootCostSnapshot snapshot,
+            PlannerDiagnostics diagnostics
+        ) {
+            runtimeNanos += Math.max(0L, System.nanoTime() - snapshot.startedNanos);
+            candidateObjectDelta += Math.max(
+                0,
+                diagnostics.candidateObjectPoolCount - snapshot.candidateObjectPoolCount
+            );
+            rejectedDelta += Math.max(0, diagnostics.totalRejectedCount() - snapshot.rejectedCount);
+            int ffEval = Math.max(
+                0,
+                diagnostics.controlledFfCandidatesEvaluated
+                    - snapshot.controlledFfCandidatesEvaluated
+            );
+            int ffAccepted = Math.max(
+                0,
+                diagnostics.controlledFfCandidatesAccepted
+                    - snapshot.controlledFfCandidatesAccepted
+            );
+            int ffRejected = Math.max(
+                0,
+                diagnostics.controlledFfCandidatesRejected
+                    - snapshot.controlledFfCandidatesRejected
+            );
+            int lutEval = Math.max(
+                0,
+                diagnostics.lutCandidatesEvaluated - snapshot.lutCandidatesEvaluated
+            );
+            int lutAccept = Math.max(
+                0,
+                diagnostics.lutCandidatesAccepted - snapshot.lutCandidatesAccepted
+            );
+            int lutReject = Math.max(
+                0,
+                diagnostics.lutCandidatesRejected - snapshot.lutCandidatesRejected
+            );
+            int shortEval = Math.max(
+                0,
+                diagnostics.shortConeCandidatesEvaluated
+                    - snapshot.shortConeCandidatesEvaluated
+            );
+            int shortAccept = Math.max(
+                0,
+                diagnostics.shortConeCandidatesAccepted
+                    - snapshot.shortConeCandidatesAccepted
+            );
+            int shortReject = Math.max(
+                0,
+                diagnostics.shortConeCandidatesRejected
+                    - snapshot.shortConeCandidatesRejected
+            );
+            int edAccept = Math.max(
+                0,
+                diagnostics.equivalentDriverCandidatesAccepted
+                    - snapshot.equivalentDriverCandidatesAccepted
+            );
+            controlledFfEvaluated += ffEval;
+            controlledFfAccepted += ffAccepted;
+            controlledFfRejected += ffRejected;
+            lutEvaluated += lutEval;
+            lutAccepted += lutAccept;
+            lutRejected += lutReject;
+            shortConeEvaluated += shortEval;
+            shortConeAccepted += shortAccept;
+            shortConeRejected += shortReject;
+            equivalentDriverAccepted += edAccept;
+            if (ffEval + ffAccepted + ffRejected > 0) {
+                tacticAttempts.add(FF_DRIVER_FANOUT_REPLICATION);
+            }
+            if (lutEval + lutAccept + lutReject > 0) {
+                tacticAttempts.add(LUT_CELL_REPLICATION);
+            }
+            if (shortEval + shortAccept + shortReject > 0) {
+                tacticAttempts.add(SHORT_CONE_REPLICATION);
+            }
+            if (edAccept > 0) {
+                tacticAttempts.add(EQUIVALENT_DRIVER_REWIRE);
+            }
+        }
+
+        private void recordFinalCandidate(ReplicationCandidateEnvelope candidate) {
+            if (candidate == null) {
+                return;
+            }
+            finalCandidatePoolCount++;
+            if (candidate.replicationType != null && !candidate.replicationType.isEmpty()) {
+                finalCandidateTactics.add(candidate.replicationType);
+            }
+            if (Double.isFinite(candidate.plannerScore)) {
+                bestCandidateScore = Math.max(bestCandidateScore, candidate.plannerScore);
+            }
+        }
+
+        private Map<String, Object> toMap() {
+            Map<String, Object> evidence = new LinkedHashMap<>(rootEvidence);
+            evidence.put("visits", visits);
+            evidence.put("ordered_evidence_count", orderedEvidenceCount);
+            evidence.put(
+                "runtime_ms",
+                roundedMetric(PlannerDiagnostics.nanosToMillis(runtimeNanos))
+            );
+            evidence.put("candidate_object_delta", candidateObjectDelta);
+            evidence.put("rejected_count_delta", rejectedDelta);
+            evidence.put("candidate_count_generated", candidateCountGenerated());
+            evidence.put("accepted_count", candidateCountGenerated());
+            evidence.put("rejected_count", rejectedDelta);
+            evidence.put("tactic_attempts", new ArrayList<>(tacticAttempts));
+            evidence.put("ff_candidates_evaluated", controlledFfEvaluated);
+            evidence.put("ff_candidates_accepted", controlledFfAccepted);
+            evidence.put("ff_candidates_rejected", controlledFfRejected);
+            evidence.put("lut_candidates_evaluated", lutEvaluated);
+            evidence.put("lut_candidates_accepted", lutAccepted);
+            evidence.put("lut_candidates_rejected", lutRejected);
+            evidence.put("short_cone_candidates_evaluated", shortConeEvaluated);
+            evidence.put("short_cone_candidates_accepted", shortConeAccepted);
+            evidence.put("short_cone_candidates_rejected", shortConeRejected);
+            evidence.put("equivalent_driver_candidates_accepted", equivalentDriverAccepted);
+            evidence.put("final_candidate_pool_count", finalCandidatePoolCount);
+            evidence.put("contributed_to_final_candidate_pool", finalCandidatePoolCount > 0);
+            evidence.put("final_candidate_tactics", new ArrayList<>(finalCandidateTactics));
+            evidence.put(
+                "best_candidate_score",
+                Double.isFinite(bestCandidateScore)
+                    ? roundedMetric(bestCandidateScore)
+                    : null
+            );
+            return evidence;
+        }
+
+        private int candidateCountGenerated() {
+            return controlledFfAccepted
+                + lutAccepted
+                + shortConeAccepted
+                + equivalentDriverAccepted;
+        }
+    }
+
     private static final class PlanningRootKey {
         private final String sourceCellName;
         private final String netName;
@@ -7059,6 +7351,10 @@ public final class ClusteredReplicationService {
             evidence.put("eligible_fmax_frontier_root_count", eligibleFmaxFrontierRootCount);
             evidence.put("selected_planning_root_count", selectedPlanningRootCount);
             evidence.put("planning_root_budget", planningRootBudget);
+            evidence.put(
+                "planning_root_budget_diagnostic_override",
+                PlanningRootSelector.planningRootBudgetOverride() > 0
+            );
             evidence.put("pruned_root_count", prunedRootCount);
             evidence.put("top_selected_roots", rootMaps(selectedRoots));
             evidence.put("top_pruned_roots", rootMaps(prunedRoots));
@@ -7163,6 +7459,10 @@ public final class ClusteredReplicationService {
             if (uniqueRootCount <= 0) {
                 return 0;
             }
+            int diagnosticOverride = planningRootBudgetOverride();
+            if (diagnosticOverride > 0) {
+                return Math.min(uniqueRootCount, diagnosticOverride);
+            }
             int maxCandidateObjects = actionParams == null
                 ? 1
                 : Math.max(1, actionParams.maxCandidateObjects);
@@ -7170,6 +7470,19 @@ public final class ClusteredReplicationService {
                 (long) maxCandidateObjects * PLANNING_ROOT_CANDIDATE_OBJECT_MULTIPLIER;
             long requestedBudget = Math.max((long) PLANNING_ROOT_MIN_BUDGET, scaledBudget);
             return Math.min(uniqueRootCount, (int) Math.min(Integer.MAX_VALUE, requestedBudget));
+        }
+
+        private static int planningRootBudgetOverride() {
+            String rawValue = System.getProperty("fpl26.planningRootBudgetOverride", "");
+            if (rawValue == null || rawValue.isBlank()) {
+                return 0;
+            }
+            try {
+                int value = Integer.parseInt(rawValue.trim());
+                return Math.max(0, value);
+            } catch (NumberFormatException exc) {
+                return 0;
+            }
         }
 
         private static int eligibleFmaxFrontierRootCount(
@@ -7627,6 +7940,8 @@ public final class ClusteredReplicationService {
         private Map<String, Object> timingEstimateParams = Map.of();
         private Map<String, Object> activeScoringThresholds = Map.of();
         private Map<String, Object> planningRootSelectionSummary = Map.of();
+        private final Map<String, PlanningRootCostProfile> planningRootCostProfiles =
+            new LinkedHashMap<>();
         private final Map<String, Map<String, Object>> candidateSummariesByKey =
             new LinkedHashMap<>();
         private final Set<String> rejectedSummaryKeys = new LinkedHashSet<>();
@@ -7746,6 +8061,7 @@ public final class ClusteredReplicationService {
         private boolean equivalentDriverIndexBuildCalled = false;
         private long equivalentDriverIndexBuildNanos = 0L;
         private int equivalentDriverIndexCandidateKeyCount = 0;
+        private int equivalentDriverCandidatesAccepted = 0;
         private String equivalentDriverIndexSkipReason = "equivalent_driver_tactic_disabled";
         private Map<String, Object> equivalentDriverLogicalConnectivitySummary = Map.of();
         private Map<String, Object> sandboxRejectionEvidence = Map.of();
@@ -7784,11 +8100,78 @@ public final class ClusteredReplicationService {
             return planningRootSelectionSummary;
         }
 
+        private PlanningRootCostSnapshot beginPlanningRootCost(PlanningRoot root) {
+            String key = root == null ? "" : root.key.stableKey();
+            PlanningRootCostProfile profile = planningRootCostProfiles.get(key);
+            if (profile == null) {
+                profile = new PlanningRootCostProfile(root);
+                planningRootCostProfiles.put(key, profile);
+            }
+            profile.beginVisit(root);
+            return new PlanningRootCostSnapshot(profile, this);
+        }
+
+        private void finishPlanningRootCost(PlanningRootCostSnapshot snapshot) {
+            if (snapshot == null || snapshot.profile == null) {
+                return;
+            }
+            snapshot.profile.finishVisit(snapshot, this);
+        }
+
+        private void recordEquivalentDriverCandidateAccepted() {
+            equivalentDriverCandidatesAccepted++;
+        }
+
+        private void recordFinalCandidatePool(
+            List<ReplicationCandidateEnvelope> candidateEnvelopes
+        ) {
+            if (candidateEnvelopes == null) {
+                return;
+            }
+            for (ReplicationCandidateEnvelope candidate : candidateEnvelopes) {
+                if (candidate == null || candidate.tacticScoreComponents == null) {
+                    continue;
+                }
+                Object rootKeyValue = candidate.tacticScoreComponents.get("planning_root_key");
+                String rootKey = rootKeyValue == null ? "" : String.valueOf(rootKeyValue);
+                if (rootKey.isEmpty()) {
+                    continue;
+                }
+                PlanningRootCostProfile profile = planningRootCostProfiles.get(rootKey);
+                if (profile != null) {
+                    profile.recordFinalCandidate(candidate);
+                }
+            }
+        }
+
+        private List<Map<String, Object>> planningRootCostSummaries() {
+            List<Map<String, Object>> summaries = new ArrayList<>();
+            for (PlanningRootCostProfile profile : planningRootCostProfiles.values()) {
+                if (profile == null) {
+                    continue;
+                }
+                summaries.add(profile.toMap());
+            }
+            return summaries;
+        }
+
+        private int totalRejectedCount() {
+            int total = 0;
+            for (Integer count : rejectedCounts.values()) {
+                total += count == null ? 0 : Math.max(0, count);
+            }
+            return total;
+        }
+
         private void putPlanningRootSummaryFields(Map<String, Object> summary) {
             if (summary == null) {
                 return;
             }
             summary.put("planning_root_selection", planningRootSelectionSummary);
+            summary.put(
+                "planning_root_costs",
+                sampleMaps(planningRootCostSummaries(), MAX_SUMMARIES)
+            );
         }
 
         private void recordCandidate(
