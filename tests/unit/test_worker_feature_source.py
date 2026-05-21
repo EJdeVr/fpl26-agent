@@ -3916,6 +3916,54 @@ class WorkerFeatureSourceTests(unittest.TestCase):
             precondition_source,
         )
 
+    def test_ff_driver_feasibility_rejects_uncloneable_d_before_placement(self) -> None:
+        edit_source = java_worker_sources()
+        profiler_source = (
+            REPO_ROOT
+            / "tools"
+            / "phase6"
+            / "tmp"
+            / "planning_root_diagnostics"
+            / "profile_planner_root_costs.py"
+        ).read_text(encoding="utf-8")
+
+        collect_source = function_body(
+            edit_source,
+            "public static boolean collectPlanCandidatesForRecoveredSource",
+        )
+        feasibility_source = function_body(
+            edit_source,
+            "private static FfFeasibility assessFfFeasibility",
+        )
+        boundary_source = function_body(
+            edit_source,
+            "public static BoundaryNetEvidence boundaryNetEvidenceWithoutTarget",
+        )
+        diagnostics_source = class_body(
+            edit_source,
+            "private static final class PlannerDiagnostics",
+        )
+        profile_source = class_body(
+            edit_source,
+            "private static final class PlanningRootCostProfile",
+        )
+        pre_placement_source = collect_source[
+            : collect_source.index("FfPlacementTargetIndex.forSource")
+        ]
+
+        self.assertIn("assessFfFeasibility", pre_placement_source)
+        self.assertIn("recordControlledFfFeasibility", pre_placement_source)
+        self.assertIn("ff_feasibility_site_local_or_unrouted_d_boundary_not_cloneable", feasibility_source)
+        self.assertIn('"local_lut_source".equals(dataSourceEvidence.get("classification"))', feasibility_source)
+        self.assertIn('"compound_ff_clone_required".equals(', feasibility_source)
+        self.assertIn("boundaryNetEvidenceWithoutTarget", feasibility_source)
+        self.assertIn("BoundaryNetEvidence.fromNet", boundary_source)
+        self.assertIn("controlledFfFeasibilityChecks", diagnostics_source)
+        self.assertIn("controlledFfFeasibilityRejectionsByReason", diagnostics_source)
+        self.assertIn('"ff_feasibility_check_count"', profile_source)
+        self.assertIn('"ff_feasibility_rejection_reason"', profile_source)
+        self.assertIn("ff_feasibility_sample", profiler_source)
+
     def test_replication_certificate_records_two_stage_proof(self) -> None:
         edit_source = java_worker_sources()
 

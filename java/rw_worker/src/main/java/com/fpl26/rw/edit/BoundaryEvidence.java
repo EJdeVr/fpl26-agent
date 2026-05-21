@@ -102,6 +102,42 @@ public final class BoundaryEvidence {
         );
     }
 
+    public static BoundaryNetEvidence boundaryNetEvidenceWithoutTarget(
+        Design design,
+        Cell sourceCell,
+        String pinName,
+        PinNetEvidence pinEvidence,
+        Net net
+    ) {
+        if (design == null || sourceCell == null || pinName == null) {
+            return BoundaryNetEvidence.unavailable(pinName, "missing_source_context");
+        }
+        if (pinEvidence == null) {
+            return BoundaryNetEvidence.unavailable(pinName, "missing_pin_net_evidence");
+        }
+        String netName = net == null ? pinEvidence.certificateNetName() : net.getName();
+        if (net == null) {
+            return BoundaryNetEvidence.unresolved(
+                pinName,
+                pinEvidence,
+                netName,
+                "boundary_net_not_resolved_in_design"
+            );
+        }
+        Cell driverCell = physicalDriverCellForNet(design, net);
+        return BoundaryNetEvidence.fromNet(
+            design,
+            sourceCell,
+            pinName,
+            pinEvidence,
+            net,
+            null,
+            0.0,
+            1.0,
+            driverCell
+        );
+    }
+
     public static Cell physicalDriverCellForNet(Design design, Net net) {
         if (design == null || net == null || net.getSource() == null || net.getSource().getSiteInst() == null) {
             return null;

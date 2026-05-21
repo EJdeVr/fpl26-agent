@@ -2,10 +2,12 @@ package com.fpl26.rw.edit.ff;
 
 import com.fpl26.rw.context.WorkerTimingContext;
 import com.fpl26.rw.edit.CandidatePlanFactory;
+import com.fpl26.rw.edit.BoundaryEvidence.BoundaryNetEvidence;
 import com.fpl26.rw.edit.ClusteredCandidate;
 import com.fpl26.rw.edit.EditSize;
 import com.fpl26.rw.edit.FunctionalProof;
 import com.fpl26.rw.edit.PlacementSearch.FfPlacementTargetIndex;
+import com.fpl26.rw.edit.ReplicationModels.PinNetEvidence;
 import com.fpl26.rw.edit.ReplicationCandidateEnvelope;
 import com.fpl26.rw.edit.ReplicationModels.PlacementTarget;
 import com.fpl26.rw.edit.ReplicationModels.RecoveredSinkSet;
@@ -44,6 +46,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
+import static com.fpl26.rw.edit.BoundaryEvidence.boundaryNetEvidenceWithoutTarget;
 import static com.fpl26.rw.edit.NetSafety.safeVivadoRepairNet;
 import static com.fpl26.rw.edit.NetSafety.staticLike;
 import static com.fpl26.rw.edit.PlacementSearch.compatiblePlacementsForPhysicalFamily;
@@ -54,8 +57,11 @@ import static com.fpl26.rw.edit.PlacementSearch.placementTargetLegalityRejection
 import static com.fpl26.rw.edit.PlacementSearch.placementTargetMaps;
 import static com.fpl26.rw.edit.PlacementSearch.siteClockRegion;
 import static com.fpl26.rw.edit.PostMutationEvidence.connectedNetNameStrict;
+import static com.fpl26.rw.edit.PostMutationEvidence.pinNetEvidence;
+import static com.fpl26.rw.edit.ff.FfBoundaryPlanner.boundaryNetForFfPin;
 import static com.fpl26.rw.edit.ff.FfBoundaryPlanner.controlledFfBoundaryCostComponents;
 import static com.fpl26.rw.edit.ff.FfBoundaryPlanner.controlledFfBoundaryPreconditionError;
+import static com.fpl26.rw.edit.ff.FfBoundaryPlanner.dataSourceTopologyEvidence;
 import static com.fpl26.rw.edit.ff.FfBoundaryPlanner.resetPinForPrimitive;
 import static com.fpl26.rw.edit.ff.FfReplicationScoring.controlledFfDecisionFromReason;
 import static com.fpl26.rw.edit.ff.FfReplicationScoring.controlledFfPhysicalBenefitRejectionMessage;
@@ -159,6 +165,8 @@ public final class FfDriverFanoutReplication {
             int boundedPartitionCount
         );
 
+        void recordControlledFfFeasibility(Map<String, Object> evidence);
+
         void recordControlledFfPlacementFrontier(
             SinkPartitionPlan partition,
             int generatedPlacementCount,
@@ -261,6 +269,47 @@ public final class FfDriverFanoutReplication {
         private String selectionReason(ControlledFfPlacementCandidate candidate) {
             String reason = selectionReasons.get(candidate);
             return reason == null || reason.isEmpty() ? "nondominated" : reason;
+        }
+    }
+
+    private static final class FfFeasibility {
+        private final boolean accepted;
+        private final String reason;
+        private final String message;
+        private final Map<String, Object> evidence;
+
+        private FfFeasibility(
+            boolean accepted,
+            String reason,
+            String message,
+            Map<String, Object> evidence
+        ) {
+            this.accepted = accepted;
+            this.reason = safeString(reason);
+            this.message = safeString(message);
+            this.evidence = evidence == null
+                ? Map.of()
+                : new LinkedHashMap<>(evidence);
+        }
+
+        private static FfFeasibility accepted(Map<String, Object> evidence) {
+            return new FfFeasibility(true, "", "", evidence);
+        }
+
+        private static FfFeasibility rejected(
+            String reason,
+            String message,
+            Map<String, Object> evidence
+        ) {
+            return new FfFeasibility(false, reason, message, evidence);
+        }
+
+        private Map<String, Object> toMap() {
+            Map<String, Object> result = new LinkedHashMap<>(evidence);
+            result.put("status", accepted ? "accepted" : "rejected");
+            result.put("reason", reason);
+            result.put("message", message);
+            return result;
         }
     }
 
@@ -451,6 +500,30 @@ public final class FfDriverFanoutReplication {
             orientedPartitionCount,
             ffPartitions.size()
         );
+        FfFeasibility ffFeasibility = assessFfFeasibility(
+            design,
+            sourceNet,
+            sourceCell,
+            recovered,
+            evidence,
+            ffPartitions,
+            ffSourceClass,
+            actionParams
+        );
+        Map<String, Object> ffFeasibilityEvidence = ffFeasibility.toMap();
+        diagnostics.recordControlledFfFeasibility(ffFeasibilityEvidence);
+        if (!ffFeasibility.accepted) {
+            diagnostics.reject(
+                ffFeasibility.reason,
+                ffFeasibility.message,
+                evidence,
+                sourceNet,
+                sourceCell,
+                recovered,
+                Map.of("ff_feasibility", ffFeasibilityEvidence)
+            );
+            return true;
+        }
         FfPlacementTargetIndex ffPlacementIndex =
             FfPlacementTargetIndex.forSource(
                 design,
@@ -719,6 +792,220 @@ public final class FfDriverFanoutReplication {
             diagnostics.recordFanoutOptimizationFallbackCandidateAccepted();
         }
         return true;
+    }
+
+    private static FfFeasibility assessFfFeasibility(
+        Design design,
+        Net sourceNet,
+        Cell sourceCell,
+        RecoveredSinkSet recovered,
+        CriticalNetEvidenceView evidence,
+        List<SinkPartitionPlan> partitions,
+        FfSourceClassEvidence ffSourceClass,
+        ReplicationActionParams actionParams
+    ) {
+        Map<String, Object> result = new LinkedHashMap<>();
+        String sourceNetName = sourceNet == null ? "" : safeString(sourceNet.getName());
+        String sourceCellName = sourceCell == null ? "" : safeString(sourceCell.getName());
+        String criticalSinkPin = evidence == null ? "" : safeString(evidence.sinkPinName());
+        int totalSinkCount = recovered == null ? 0 : recovered.logicalPins.size();
+        int movableDataSinkCount = 0;
+        if (recovered != null) {
+            for (String logicalPin : recovered.logicalPins) {
+                if (!FfSourceClassifier.isControlLogicalSinkPin(logicalPin)) {
+                    movableDataSinkCount++;
+                }
+            }
+        }
+        boolean criticalSinkControlLike =
+            !criticalSinkPin.isEmpty()
+                && FfSourceClassifier.isControlLogicalSinkPin(criticalSinkPin);
+        boolean criticalSinkRecovered =
+            recovered != null && recovered.logicalPins.contains(criticalSinkPin);
+        boolean criticalSinkMovable = false;
+        boolean anyDataReplicaSink = false;
+        int partitionsMovingCriticalSink = 0;
+        if (partitions != null) {
+            for (SinkPartitionPlan partition : partitions) {
+                if (partition == null) {
+                    continue;
+                }
+                if (
+                    !criticalSinkPin.isEmpty()
+                        && partition.replicaGroupPins.contains(criticalSinkPin)
+                        && !criticalSinkControlLike
+                ) {
+                    criticalSinkMovable = true;
+                    partitionsMovingCriticalSink++;
+                }
+                for (String pin : partition.replicaGroupPins) {
+                    if (!FfSourceClassifier.isControlLogicalSinkPin(pin)) {
+                        anyDataReplicaSink = true;
+                        break;
+                    }
+                }
+            }
+        }
+        result.put("source_cell", sourceCellName);
+        result.put("source_net", sourceNetName);
+        result.put("source_supported_ff", isSupportedFlipFlop(sourceCell));
+        result.put("source_net_clock", sourceNet != null && sourceNet.isClockNet());
+        result.put("source_net_static", sourceNet != null && sourceNet.isStaticNet());
+        result.put("source_net_static_like", staticLike(sourceNetName));
+        result.put("source_cell_site", sourceCell == null ? "" : safeString(sourceCell.getSiteName()));
+        result.put("source_cell_bel", sourceCell == null ? "" : safeString(sourceCell.getBELName()));
+        result.put("sink_count", totalSinkCount);
+        result.put("movable_data_sink_count", movableDataSinkCount);
+        result.put("critical_sink_pin", criticalSinkPin);
+        result.put("critical_sink_control_like", criticalSinkControlLike);
+        result.put("critical_sink_recovered", criticalSinkRecovered);
+        result.put("critical_sink_movable", criticalSinkMovable);
+        result.put("partitions_moving_critical_sink", partitionsMovingCriticalSink);
+        result.put("partition_count", partitions == null ? 0 : partitions.size());
+        result.put("any_data_replica_sink", anyDataReplicaSink);
+        result.put(
+            "ff_source_classification",
+            ffSourceClass == null ? "" : safeString(ffSourceClass.classification)
+        );
+        result.put(
+            "ff_source_name_only_suspicion",
+            ffSourceClass != null && ffSourceClass.isNameOnlySuspicion()
+        );
+        if (!isSupportedFlipFlop(sourceCell)) {
+            return FfFeasibility.rejected(
+                "ff_feasibility_unsupported_source",
+                "FF feasibility requires a supported FF source",
+                result
+            );
+        }
+        if (sourceNet == null || sourceNet.isClockNet() || sourceNet.isStaticNet() || staticLike(sourceNetName)) {
+            return FfFeasibility.rejected(
+                "ff_feasibility_source_net_not_data_like",
+                "FF feasibility rejected source net that is missing, clock, or static-like",
+                result
+            );
+        }
+        if (ffSourceClass != null && ffSourceClass.isStructuralHardReject()) {
+            return FfFeasibility.rejected(
+                "ff_feasibility_source_class_hard_reject",
+                ffSourceClass.message,
+                result
+            );
+        }
+        if (movableDataSinkCount <= 0) {
+            return FfFeasibility.rejected(
+                "ff_feasibility_no_movable_data_sink",
+                "FF feasibility found no movable data-like sinks",
+                result
+            );
+        }
+        if (criticalSinkControlLike) {
+            return FfFeasibility.rejected(
+                "ff_feasibility_critical_sink_not_data_like",
+                "FF feasibility rejected control-like critical sink",
+                result
+            );
+        }
+        if (!anyDataReplicaSink) {
+            return FfFeasibility.rejected(
+                "ff_feasibility_no_data_replica_partition",
+                "FF feasibility found no partition that moves a data-like sink",
+                result
+            );
+        }
+        Map<SiteTypeEnum, Set<String>> compatiblePlacements =
+            compatiblePlacementsForPhysicalFamily(design, sourceCell);
+        int compatibleBelCount = 0;
+        for (Set<String> bels : compatiblePlacements.values()) {
+            compatibleBelCount += bels == null ? 0 : bels.size();
+        }
+        result.put("compatible_site_type_count", compatiblePlacements.size());
+        result.put("compatible_bel_count", compatibleBelCount);
+        if (compatibleBelCount <= 0) {
+            return FfFeasibility.rejected(
+                "ff_feasibility_no_compatible_ff_placement_region",
+                "FF feasibility found no compatible FF site/BEL family for the source",
+                result
+            );
+        }
+        PinNetEvidence dataPinEvidence = pinNetEvidence(design, sourceCellName, "D");
+        Net dataNet = boundaryNetForFfPin(design, sourceCell, "D");
+        BoundaryNetEvidence dataBoundary = boundaryNetEvidenceWithoutTarget(
+            design,
+            sourceCell,
+            "D",
+            dataPinEvidence,
+            dataNet
+        );
+        Map<String, Object> dataSourceEvidence =
+            dataSourceTopologyEvidence(design, sourceCell, dataNet, dataBoundary);
+        result.put("data_boundary_net", dataBoundary.netName);
+        result.put("data_boundary_classification", dataBoundary.classification);
+        result.put("data_boundary_failure_reason", dataBoundary.failureReason);
+        result.put("data_boundary_resolved_net", dataBoundary.resolvedNet);
+        result.put("data_boundary_static_net", dataBoundary.staticNet);
+        result.put("data_boundary_clock_net", dataBoundary.clockNet);
+        result.put("data_boundary_control_like_net", dataBoundary.controlLikeNet);
+        result.put("data_boundary_fixed_route", dataBoundary.fixedRoute);
+        result.put("data_boundary_has_physical_source", dataBoundary.hasPhysicalSource);
+        result.put("data_boundary_has_physical_sinks", dataBoundary.hasPhysicalSinks);
+        result.put("data_boundary_has_pips", dataBoundary.hasPips);
+        result.put("data_boundary_pip_count", dataBoundary.pipCount);
+        result.put("data_boundary_physical_sink_count", dataBoundary.physicalSinkCount);
+        result.put("data_boundary_site_local_only", dataBoundary.siteLocalOnly);
+        result.put(
+            "data_boundary_inter_site_route_evidence",
+            dataBoundary.interSiteRouteEvidence
+        );
+        result.put(
+            "data_source_classification",
+            safeString(String.valueOf(dataSourceEvidence.getOrDefault("classification", "")))
+        );
+        result.put(
+            "data_source_planner_decision",
+            safeString(String.valueOf(dataSourceEvidence.getOrDefault("planner_decision", "")))
+        );
+        result.put("data_source_topology_evidence", dataSourceEvidence);
+        if (!dataBoundary.resolvedNet) {
+            return FfFeasibility.rejected(
+                "ff_feasibility_unresolved_d_boundary",
+                "FF feasibility could not resolve the source FF D boundary net",
+                result
+            );
+        }
+        if (
+            dataBoundary.fixedRoute
+                || dataBoundary.staticNet
+                || dataBoundary.staticLikeNet
+                || dataBoundary.clockNet
+                || dataBoundary.clockLikeNet
+                || dataBoundary.controlLikeNet
+        ) {
+            return FfFeasibility.rejected(
+                "ff_feasibility_unsafe_d_boundary",
+                "FF feasibility rejected unsafe source FF D boundary",
+                result
+            );
+        }
+        boolean localLutTryThenProve =
+            "local_lut_source".equals(dataSourceEvidence.get("classification"))
+                && "compound_ff_clone_required".equals(
+                    dataSourceEvidence.get("planner_decision")
+                );
+        boolean siteLocalOrUnroutedBoundary =
+            dataBoundary.siteLocalOnly
+                || "site_local_or_unrouted_boundary".equals(dataBoundary.classification)
+                || "site_local_boundary_net".equals(dataBoundary.classification);
+        result.put("data_boundary_local_lut_try_then_prove_allowed", localLutTryThenProve);
+        if (siteLocalOrUnroutedBoundary && !localLutTryThenProve) {
+            return FfFeasibility.rejected(
+                "ff_feasibility_site_local_or_unrouted_d_boundary_not_cloneable",
+                "FF feasibility rejected site-local/unrouted D boundary before placement enumeration",
+                result
+            );
+        }
+        result.put("accepted_reason", "cheap_ff_feasibility_passed");
+        return FfFeasibility.accepted(result);
     }
 
     private static void putPlanningRootEvidence(
@@ -2224,6 +2511,10 @@ public final class FfDriverFanoutReplication {
             return 0.0;
         }
         return Math.round(value * 1000000.0) / 1000000.0;
+    }
+
+    private static String safeString(String value) {
+        return value == null ? "" : value;
     }
 
     private static List<Map<String, Object>> copyMapList(

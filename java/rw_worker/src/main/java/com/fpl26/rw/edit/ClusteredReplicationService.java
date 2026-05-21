@@ -6887,7 +6887,11 @@ public final class ClusteredReplicationService {
         private final int controlledFfPlacementFrontierDroppedCap;
         private final int controlledFfAssessmentCalls;
         private final long controlledFfAssessmentNanos;
+        private final int controlledFfFeasibilityChecks;
+        private final int controlledFfFeasibilityRejected;
         private final Map<String, Integer> controlledFfRejectionsByReason;
+        private final Map<String, Integer> controlledFfFeasibilityRejectionsByReason;
+        private final int controlledFfFeasibilityEvidenceSize;
         private final int lutCandidatesEvaluated;
         private final int lutCandidatesAccepted;
         private final int lutCandidatesRejected;
@@ -6928,8 +6932,16 @@ public final class ClusteredReplicationService {
                 diagnostics.controlledFfPlacementFrontierDroppedCap;
             this.controlledFfAssessmentCalls = diagnostics.controlledFfAssessmentCalls;
             this.controlledFfAssessmentNanos = diagnostics.controlledFfAssessmentNanos;
+            this.controlledFfFeasibilityChecks =
+                diagnostics.controlledFfFeasibilityChecks;
+            this.controlledFfFeasibilityRejected =
+                diagnostics.controlledFfFeasibilityRejected;
             this.controlledFfRejectionsByReason =
                 new LinkedHashMap<>(diagnostics.controlledFfRejectionsByReason);
+            this.controlledFfFeasibilityRejectionsByReason =
+                new LinkedHashMap<>(diagnostics.controlledFfFeasibilityRejectionsByReason);
+            this.controlledFfFeasibilityEvidenceSize =
+                diagnostics.controlledFfFeasibilityEvidence.size();
             this.lutCandidatesEvaluated = diagnostics.lutCandidatesEvaluated;
             this.lutCandidatesAccepted = diagnostics.lutCandidatesAccepted;
             this.lutCandidatesRejected = diagnostics.lutCandidatesRejected;
@@ -6963,8 +6975,14 @@ public final class ClusteredReplicationService {
         private int controlledFfPlacementFrontierDroppedCap = 0;
         private int controlledFfAssessmentCalls = 0;
         private long controlledFfAssessmentNanos = 0L;
+        private int controlledFfFeasibilityChecks = 0;
+        private int controlledFfFeasibilityRejected = 0;
         private final Map<String, Integer> controlledFfRejectionsByReason =
             new LinkedHashMap<>();
+        private final Map<String, Integer> controlledFfFeasibilityRejectionsByReason =
+            new LinkedHashMap<>();
+        private final List<Map<String, Object>> controlledFfFeasibilityEvidence =
+            new ArrayList<>();
         private int lutEvaluated = 0;
         private int lutAccepted = 0;
         private int lutRejected = 0;
@@ -7073,10 +7091,29 @@ public final class ClusteredReplicationService {
                 diagnostics.controlledFfAssessmentNanos
                     - snapshot.controlledFfAssessmentNanos
             );
+            controlledFfFeasibilityChecks += Math.max(
+                0,
+                diagnostics.controlledFfFeasibilityChecks
+                    - snapshot.controlledFfFeasibilityChecks
+            );
+            controlledFfFeasibilityRejected += Math.max(
+                0,
+                diagnostics.controlledFfFeasibilityRejected
+                    - snapshot.controlledFfFeasibilityRejected
+            );
             mergeCounterDelta(
                 controlledFfRejectionsByReason,
                 diagnostics.controlledFfRejectionsByReason,
                 snapshot.controlledFfRejectionsByReason
+            );
+            mergeCounterDelta(
+                controlledFfFeasibilityRejectionsByReason,
+                diagnostics.controlledFfFeasibilityRejectionsByReason,
+                snapshot.controlledFfFeasibilityRejectionsByReason
+            );
+            appendFeasibilityEvidenceDelta(
+                diagnostics.controlledFfFeasibilityEvidence,
+                snapshot.controlledFfFeasibilityEvidenceSize
             );
             int lutEval = Math.max(
                 0,
@@ -7120,7 +7157,13 @@ public final class ClusteredReplicationService {
             shortConeAccepted += shortAccept;
             shortConeRejected += shortReject;
             equivalentDriverAccepted += edAccept;
-            if (ffEval + ffAccepted + ffRejected > 0) {
+            if (
+                ffEval
+                    + ffAccepted
+                    + ffRejected
+                    + controlledFfFeasibilityChecks
+                    > 0
+            ) {
                 tacticAttempts.add(FF_DRIVER_FANOUT_REPLICATION);
             }
             if (lutEval + lutAccept + lutReject > 0) {
@@ -7198,6 +7241,38 @@ public final class ClusteredReplicationService {
                     PlannerDiagnostics.nanosToMillis(controlledFfAssessmentNanos)
                 )
             );
+            evidence.put("ff_feasibility_check_count", controlledFfFeasibilityChecks);
+            evidence.put("ff_feasibility_rejected_count", controlledFfFeasibilityRejected);
+            evidence.put(
+                "ff_feasibility_status",
+                controlledFfFeasibilityChecks <= 0
+                    ? "not_run"
+                    : controlledFfFeasibilityRejected > 0
+                        ? "rejected"
+                        : "accepted"
+            );
+            evidence.put(
+                "ff_feasibility_rejections_by_reason",
+                new LinkedHashMap<>(controlledFfFeasibilityRejectionsByReason)
+            );
+            Map.Entry<String, Integer> dominantFfFeasibilityRejection =
+                dominantCounterEntry(controlledFfFeasibilityRejectionsByReason);
+            evidence.put(
+                "ff_feasibility_rejection_reason",
+                dominantFfFeasibilityRejection == null
+                    ? ""
+                    : dominantFfFeasibilityRejection.getKey()
+            );
+            evidence.put(
+                "ff_feasibility_rejection_count",
+                dominantFfFeasibilityRejection == null
+                    ? 0
+                    : Math.max(0, dominantFfFeasibilityRejection.getValue())
+            );
+            evidence.put(
+                "ff_feasibility_evidence",
+                sampleMaps(controlledFfFeasibilityEvidence, 4)
+            );
             evidence.put(
                 "ff_rejections_by_reason",
                 new LinkedHashMap<>(controlledFfRejectionsByReason)
@@ -7262,6 +7337,25 @@ public final class ClusteredReplicationService {
                     continue;
                 }
                 destination.put(key, destination.getOrDefault(key, 0) + delta);
+            }
+        }
+
+        private void appendFeasibilityEvidenceDelta(
+            List<Map<String, Object>> current,
+            int baselineSize
+        ) {
+            if (current == null || current.isEmpty()) {
+                return;
+            }
+            int start = Math.max(0, Math.min(baselineSize, current.size()));
+            for (int index = start; index < current.size(); index++) {
+                if (controlledFfFeasibilityEvidence.size() >= 4) {
+                    break;
+                }
+                Map<String, Object> row = current.get(index);
+                controlledFfFeasibilityEvidence.add(
+                    row == null ? Map.of() : new LinkedHashMap<>(row)
+                );
             }
         }
 
@@ -8182,6 +8276,12 @@ public final class ClusteredReplicationService {
         private int controlledFfPlacementFrontierCapPerPartition = 0;
         private final List<Map<String, Object>> controlledFfPlacementFrontierEvidence =
             new ArrayList<>();
+        private int controlledFfFeasibilityChecks = 0;
+        private int controlledFfFeasibilityRejected = 0;
+        private final Map<String, Integer> controlledFfFeasibilityRejectionsByReason =
+            new LinkedHashMap<>();
+        private final List<Map<String, Object>> controlledFfFeasibilityEvidence =
+            new ArrayList<>();
         private int fanoutOptimizationFallbackCandidatesAccepted = 0;
         private int lutSinkPartitionsEvaluated = 0;
         private int lutPlacementTargetsEvaluated = 0;
@@ -8685,6 +8785,34 @@ public final class ClusteredReplicationService {
             controlledFfRawPartitions += Math.max(0, rawPartitionCount);
             controlledFfOrientedPartitions += Math.max(0, orientedPartitionCount);
             controlledFfBoundedPartitions += Math.max(0, boundedPartitionCount);
+        }
+
+        @Override
+        public void recordControlledFfFeasibility(Map<String, Object> evidence) {
+            controlledFfFeasibilityChecks++;
+            Map<String, Object> cleanEvidence = evidence == null
+                ? Map.of()
+                : new LinkedHashMap<>(evidence);
+            String status = String.valueOf(cleanEvidence.getOrDefault("status", ""));
+            if ("rejected".equals(status)) {
+                controlledFfFeasibilityRejected++;
+                String reason = String.valueOf(
+                    cleanEvidence.getOrDefault(
+                        "reason",
+                        "unknown_ff_feasibility_rejection"
+                    )
+                );
+                if (reason == null || reason.isEmpty()) {
+                    reason = "unknown_ff_feasibility_rejection";
+                }
+                controlledFfFeasibilityRejectionsByReason.put(
+                    reason,
+                    controlledFfFeasibilityRejectionsByReason.getOrDefault(reason, 0) + 1
+                );
+            }
+            if (controlledFfFeasibilityEvidence.size() < MAX_SUMMARIES) {
+                controlledFfFeasibilityEvidence.add(cleanEvidence);
+            }
         }
 
         @Override
@@ -9386,6 +9514,19 @@ public final class ClusteredReplicationService {
                 "ff_placement_frontier_evidence",
                 sampleMaps(controlledFfPlacementFrontierEvidence, 8)
             );
+            summary.put("ff_feasibility_check_count", controlledFfFeasibilityChecks);
+            summary.put(
+                "ff_feasibility_rejected_count",
+                controlledFfFeasibilityRejected
+            );
+            summary.put(
+                "ff_feasibility_rejections_by_reason",
+                new LinkedHashMap<>(controlledFfFeasibilityRejectionsByReason)
+            );
+            summary.put(
+                "ff_feasibility_evidence",
+                sampleMaps(controlledFfFeasibilityEvidence, 8)
+            );
             summary.put("controlled_candidates_evaluated", controlledFfCandidatesEvaluated);
             summary.put("controlled_candidates_rejected", controlledFfCandidatesRejected);
             summary.put("controlled_candidates_accepted", controlledFfCandidatesAccepted);
@@ -9672,6 +9813,11 @@ public final class ClusteredReplicationService {
             counters.put(
                 "placement_alternative_search_ms",
                 roundedMetric(nanosToMillis(placementAlternativeSearchNanos))
+            );
+            counters.put("ff_feasibility_check_count", controlledFfFeasibilityChecks);
+            counters.put(
+                "ff_feasibility_rejected_count",
+                controlledFfFeasibilityRejected
             );
             counters.put("controlled_ff_assessment_calls", controlledFfAssessmentCalls);
             counters.put(

@@ -141,12 +141,18 @@ def print_human(report: dict[str, Any], *, top: int) -> None:
             + f"attempts={attempts_text} "
             + f"key={row.get('planning_root_key')}"
         )
-        if _int(row.get("ff_candidates_evaluated"), 0) > 0 or _int(
-            row.get("ff_candidates_rejected"),
-            0,
-        ) > 0:
+        ff_feasibility_checks = _int(row.get("ff_feasibility_check_count"), 0)
+        if (
+            ff_feasibility_checks > 0
+            or _int(row.get("ff_candidates_evaluated"), 0) > 0
+            or _int(row.get("ff_candidates_rejected"), 0) > 0
+        ):
             print(
                 "    ff "
+                + f"feasibility={row.get('ff_feasibility_status')}:"
+                + f"{row.get('ff_feasibility_rejection_reason')} "
+                + f"feasibility_checks={row.get('ff_feasibility_check_count')} "
+                + f"feasibility_rejected={row.get('ff_feasibility_rejected_count')} "
                 + f"eval={row.get('ff_candidates_evaluated')} "
                 + f"accepted={row.get('ff_candidates_accepted')} "
                 + f"rejected={row.get('ff_candidates_rejected')} "
@@ -169,6 +175,26 @@ def print_human(report: dict[str, Any], *, top: int) -> None:
                 )
                 text = ", ".join(f"{key}={value}" for key, value in ranked[:6])
                 print(f"    ff_rejections_by_reason: {text}")
+            feasibility_reasons = row.get("ff_feasibility_rejections_by_reason")
+            if isinstance(feasibility_reasons, dict) and feasibility_reasons:
+                ranked = sorted(
+                    feasibility_reasons.items(),
+                    key=lambda item: (-_int(item[1], 0), str(item[0])),
+                )
+                text = ", ".join(f"{key}={value}" for key, value in ranked[:6])
+                print(f"    ff_feasibility_rejections_by_reason: {text}")
+            feasibility_samples = row.get("ff_feasibility_evidence")
+            if isinstance(feasibility_samples, list) and feasibility_samples:
+                sample = feasibility_samples[0]
+                if isinstance(sample, dict):
+                    print(
+                        "    ff_feasibility_sample: "
+                        + f"movable_data={sample.get('movable_data_sink_count')} "
+                        + f"critical_movable={sample.get('critical_sink_movable')} "
+                        + f"d_boundary={sample.get('data_boundary_classification')} "
+                        + f"d_source={sample.get('data_source_classification')}/"
+                        + f"{sample.get('data_source_planner_decision')}"
+                    )
 
 
 def main() -> int:
