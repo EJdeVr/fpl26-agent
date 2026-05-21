@@ -138,6 +138,12 @@ public final class ClusteredReplicationService {
     private static final String ECOTOOLS_TOPOLOGY_PRECONDITION_FAILED =
         "ecotools_topology_precondition_failed";
     private static final int EQUIVALENT_DRIVER_PRE_SANDBOX_RANK_TRACE_LIMIT = 16;
+    private static final String PLANNING_ROOT_SELECTION_POLICY =
+        "fmax_frontier_ranked_source_root_v1";
+    private static final int PLANNING_ROOT_MIN_BUDGET = 16;
+    private static final int PLANNING_ROOT_CANDIDATE_OBJECT_MULTIPLIER = 4;
+    private static final int PLANNING_ROOT_MAX_EVIDENCE_PER_ROOT = 4;
+    private static final double PLANNING_ROOT_TRUE_WORST_EPSILON_PS = 0.001;
 
     private final DcpStore store;
 
@@ -1263,9 +1269,18 @@ public final class ClusteredReplicationService {
                 worstCriticalPathSlackNs,
                 diagnostics
             );
+        PlanningRootSelection planningRootSelection = PlanningRootSelector.select(
+            criticalNetEvidence,
+            actionParams,
+            criticalPathObjects.size(),
+            criticalNetEvidence.size()
+        );
+        diagnostics.recordPlanningRootSelection(planningRootSelection);
         CriticalPathTouchIndex criticalPathTouchIndex =
             CriticalPathTouchIndex.fromPathObjects(criticalPathObjects);
-        for (CriticalNetEvidence evidence : criticalNetEvidence) {
+        for (PlanningRoot planningRoot : planningRootSelection.selectedRoots()) {
+            for (CriticalNetEvidence rootEvidence : planningRoot.orderedEvidenceForPlanning()) {
+                CriticalNetEvidence evidence = rootEvidence.withPlanningRoot(planningRoot);
                 Net sourceNet = design.getNet(evidence.netName);
                 Cell sourceCell = design.getCell(evidence.sourceCellName);
                 if (sourceNet == null || sourceCell == null) {
@@ -2457,6 +2472,7 @@ public final class ClusteredReplicationService {
                         }
                     }
                 }
+            }
         }
         List<ReplicationCandidateEnvelope> candidateEnvelopes = new ArrayList<>();
         candidateEnvelopes.addAll(FfDriverFanoutReplication.candidateEnvelopes(
@@ -2558,6 +2574,10 @@ public final class ClusteredReplicationService {
         attachEquivalentDriverIndexSummary(
             candidateEnvelopes,
             diagnostics.equivalentDriverIndexSummary()
+        );
+        attachPlanningRootSelectionSummary(
+            candidateEnvelopes,
+            diagnostics.planningRootSelectionSummary()
         );
         return ReplicationCandidateEnvelope.selectPlanJson(
             candidateEnvelopes,
@@ -2930,6 +2950,28 @@ public final class ClusteredReplicationService {
             putEquivalentDriverIndexSummaryFields(
                 envelope.tacticScoreComponents,
                 indexSummary
+            );
+        }
+    }
+
+    private static void attachPlanningRootSelectionSummary(
+        List<ReplicationCandidateEnvelope> candidateEnvelopes,
+        Map<String, Object> planningRootSelectionSummary
+    ) {
+        if (
+            candidateEnvelopes == null
+                || planningRootSelectionSummary == null
+                || planningRootSelectionSummary.isEmpty()
+        ) {
+            return;
+        }
+        for (ReplicationCandidateEnvelope envelope : candidateEnvelopes) {
+            if (envelope == null || envelope.tacticScoreComponents == null) {
+                continue;
+            }
+            envelope.tacticScoreComponents.put(
+                "planning_root_selection",
+                new LinkedHashMap<>(planningRootSelectionSummary)
             );
         }
     }
@@ -4429,6 +4471,7 @@ public final class ClusteredReplicationService {
         putBudgetSummaryFields(summary, diagnostics);
         if (diagnostics != null) {
             putEquivalentDriverIndexSummaryFields(summary, diagnostics.equivalentDriverIndexSummary());
+            diagnostics.putPlanningRootSummaryFields(summary);
         }
         summary.put("short_cone_candidate_search", "ranked_short_cone_replication_v1");
         summary.put("critical_net_evidence_count", diagnostics == null ? 0 : diagnostics.criticalNetEvidenceCount);
@@ -5833,6 +5876,21 @@ public final class ClusteredReplicationService {
             "critical_path_slack_deficit_over_strong_unfavorable_margin_v1"
         );
         components.put("critical_path_rank_evidence", rankEvidence);
+        putPlanningRootEvidence(components, evidence);
+    }
+
+    private static void putPlanningRootEvidence(
+        Map<String, Object> components,
+        CriticalNetEvidenceView evidence
+    ) {
+        if (components == null || evidence == null) {
+            return;
+        }
+        Map<String, Object> planningRootEvidence = evidence.planningRootEvidence();
+        if (planningRootEvidence == null || planningRootEvidence.isEmpty()) {
+            return;
+        }
+        components.putAll(planningRootEvidence);
     }
 
     private static double roundedMetric(double value) {
@@ -6571,6 +6629,7 @@ public final class ClusteredReplicationService {
         private final int criticalPathIndex;
         private final double criticalPathSlackNs;
         private final double criticalPathSlackDeficitPs;
+        private final Map<String, Object> planningRootEvidence;
 
         private CriticalNetEvidence(
             String netName,
@@ -6579,6 +6638,26 @@ public final class ClusteredReplicationService {
             int criticalPathIndex,
             double criticalPathSlackNs,
             double criticalPathSlackDeficitPs
+        ) {
+            this(
+                netName,
+                sourcePinName,
+                sinkPinName,
+                criticalPathIndex,
+                criticalPathSlackNs,
+                criticalPathSlackDeficitPs,
+                Map.of()
+            );
+        }
+
+        private CriticalNetEvidence(
+            String netName,
+            String sourcePinName,
+            String sinkPinName,
+            int criticalPathIndex,
+            double criticalPathSlackNs,
+            double criticalPathSlackDeficitPs,
+            Map<String, Object> planningRootEvidence
         ) {
             this.netName = netName;
             this.sourcePinName = sourcePinName;
@@ -6593,6 +6672,9 @@ public final class ClusteredReplicationService {
                     ? criticalPathSlackDeficitPs
                     : 0.0
             );
+            this.planningRootEvidence = planningRootEvidence == null
+                ? Map.of()
+                : Collections.unmodifiableMap(new LinkedHashMap<>(planningRootEvidence));
         }
 
         private static List<CriticalNetEvidence> fromPathJson(
@@ -6691,6 +6773,503 @@ public final class ClusteredReplicationService {
         public double criticalPathSlackDeficitPs() {
             return criticalPathSlackDeficitPs;
         }
+
+        @Override
+        public Map<String, Object> planningRootEvidence() {
+            return planningRootEvidence;
+        }
+
+        private CriticalNetEvidence withPlanningRoot(PlanningRoot root) {
+            if (root == null) {
+                return this;
+            }
+            return new CriticalNetEvidence(
+                netName,
+                sourcePinName,
+                sinkPinName,
+                criticalPathIndex,
+                criticalPathSlackNs,
+                criticalPathSlackDeficitPs,
+                root.candidateEvidenceMap()
+            );
+        }
+    }
+
+    private static final class PlanningRootKey {
+        private final String sourceCellName;
+        private final String netName;
+        private final String sourcePinName;
+        private final String stableKey;
+
+        private PlanningRootKey(
+            String sourceCellName,
+            String netName,
+            String sourcePinName
+        ) {
+            this.sourceCellName = safeString(sourceCellName);
+            this.netName = safeString(netName);
+            this.sourcePinName = safeString(sourcePinName);
+            this.stableKey =
+                this.sourceCellName + "|" + this.netName + "|" + this.sourcePinName;
+        }
+
+        private static PlanningRootKey of(CriticalNetEvidence evidence) {
+            return new PlanningRootKey(
+                evidence == null ? "" : evidence.sourceCellName(),
+                evidence == null ? "" : evidence.netName(),
+                evidence == null ? "" : evidence.sourcePinName()
+            );
+        }
+
+        private String stableKey() {
+            return stableKey;
+        }
+
+        private Map<String, Object> toMap() {
+            Map<String, Object> evidence = new LinkedHashMap<>();
+            evidence.put("source_cell", sourceCellName);
+            evidence.put("source_net", netName);
+            evidence.put("source_pin", sourcePinName);
+            evidence.put("planning_root_key", stableKey);
+            return evidence;
+        }
+
+        private static String safeString(String value) {
+            return value == null ? "" : value;
+        }
+    }
+
+    private static final class PlanningRoot {
+        private final PlanningRootKey key;
+        private final List<CriticalNetEvidence> evidenceList;
+        private final Set<String> criticalSinkPins;
+        private final Set<Integer> pathIndicesTouched;
+        private final double bestSlackNs;
+        private final double bestSlackDeficitPs;
+        private final boolean touchesPathIndexOne;
+        private final boolean touchesTrueWorstPath;
+        private final int nearCriticalPathCount;
+        private final int sinkCount;
+        private final double cheapScore;
+        private int rank = 0;
+        private boolean selected = false;
+        private String selectionReason = "";
+        private String pruneReason = "";
+
+        private PlanningRoot(
+            PlanningRootKey key,
+            List<CriticalNetEvidence> evidenceList
+        ) {
+            this.key = key;
+            List<CriticalNetEvidence> cleanEvidence = new ArrayList<>();
+            if (evidenceList != null) {
+                for (CriticalNetEvidence evidence : evidenceList) {
+                    if (evidence != null) {
+                        cleanEvidence.add(evidence);
+                    }
+                }
+            }
+            cleanEvidence.sort(ClusteredReplicationService::compareRootEvidence);
+            this.evidenceList = Collections.unmodifiableList(cleanEvidence);
+            LinkedHashSet<String> sinks = new LinkedHashSet<>();
+            LinkedHashSet<Integer> paths = new LinkedHashSet<>();
+            double bestSlack = Double.POSITIVE_INFINITY;
+            double bestDeficit = Double.POSITIVE_INFINITY;
+            boolean pathIndexOne = false;
+            boolean trueWorst = false;
+            for (CriticalNetEvidence evidence : cleanEvidence) {
+                if (!safeString(evidence.sinkPinName()).isEmpty()) {
+                    sinks.add(evidence.sinkPinName());
+                }
+                paths.add(evidence.criticalPathIndex());
+                if (evidence.criticalPathIndex() == 1) {
+                    pathIndexOne = true;
+                }
+                if (evidence.criticalPathSlackDeficitPs()
+                    <= PLANNING_ROOT_TRUE_WORST_EPSILON_PS) {
+                    trueWorst = true;
+                }
+                if (Double.isFinite(evidence.criticalPathSlackNs())) {
+                    bestSlack = Math.min(bestSlack, evidence.criticalPathSlackNs());
+                }
+                if (Double.isFinite(evidence.criticalPathSlackDeficitPs())) {
+                    bestDeficit = Math.min(bestDeficit, evidence.criticalPathSlackDeficitPs());
+                }
+            }
+            this.criticalSinkPins = Collections.unmodifiableSet(sinks);
+            this.pathIndicesTouched = Collections.unmodifiableSet(paths);
+            this.bestSlackNs = Double.isFinite(bestSlack) ? bestSlack : Double.NaN;
+            this.bestSlackDeficitPs = Double.isFinite(bestDeficit) ? bestDeficit : 0.0;
+            this.touchesPathIndexOne = pathIndexOne;
+            this.touchesTrueWorstPath = trueWorst;
+            this.nearCriticalPathCount = nearCriticalPathCount(cleanEvidence);
+            this.sinkCount = sinks.size();
+            this.cheapScore = cheapScore();
+        }
+
+        private List<CriticalNetEvidence> orderedEvidenceForPlanning() {
+            List<CriticalNetEvidence> ordered = new ArrayList<>();
+            Set<String> seenSinkPins = new LinkedHashSet<>();
+            for (CriticalNetEvidence evidence : evidenceList) {
+                String sink = safeString(evidence.sinkPinName());
+                if (!seenSinkPins.add(sink)) {
+                    continue;
+                }
+                ordered.add(evidence);
+                if (ordered.size() >= PLANNING_ROOT_MAX_EVIDENCE_PER_ROOT) {
+                    break;
+                }
+            }
+            return Collections.unmodifiableList(ordered);
+        }
+
+        private void markRank(int rank) {
+            this.rank = Math.max(0, rank);
+        }
+
+        private void markSelected(String reason) {
+            selected = true;
+            selectionReason = safeString(reason);
+            pruneReason = "";
+        }
+
+        private void markPruned(String reason) {
+            selected = false;
+            pruneReason = safeString(reason);
+            selectionReason = "";
+        }
+
+        private Map<String, Object> toMap() {
+            Map<String, Object> evidence = new LinkedHashMap<>(key.toMap());
+            evidence.put("rank", rank);
+            evidence.put("selected", selected);
+            evidence.put("selection_reason", selectionReason);
+            evidence.put("prune_reason", pruneReason);
+            evidence.put("evidence_count", evidenceList.size());
+            evidence.put("critical_sink_count", criticalSinkPins.size());
+            evidence.put("critical_sink_pins", new ArrayList<>(criticalSinkPins));
+            evidence.put("path_indices_touched", new ArrayList<>(pathIndicesTouched));
+            evidence.put("best_slack_ns", bestSlackNs);
+            evidence.put("best_slack_deficit_ps", bestSlackDeficitPs);
+            evidence.put("touches_path_index_1", touchesPathIndexOne);
+            evidence.put("touches_true_worst_path", touchesTrueWorstPath);
+            evidence.put("near_critical_path_count", nearCriticalPathCount);
+            evidence.put("sink_count", sinkCount);
+            evidence.put("cheap_score", cheapScore);
+            return evidence;
+        }
+
+        private Map<String, Object> candidateEvidenceMap() {
+            Map<String, Object> evidence = new LinkedHashMap<>();
+            evidence.put("planning_root_key", key.stableKey());
+            evidence.put("planning_root_source_cell", key.sourceCellName);
+            evidence.put("planning_root_source_net", key.netName);
+            evidence.put("planning_root_source_pin", key.sourcePinName);
+            evidence.put("planning_root_rank", rank);
+            evidence.put("planning_root_cheap_score", roundedMetric(cheapScore));
+            evidence.put("planning_root_selection_reason", selectionReason);
+            evidence.put("planning_root_evidence_count", evidenceList.size());
+            evidence.put("planning_root_critical_sink_count", criticalSinkPins.size());
+            evidence.put(
+                "planning_root_best_slack_ns",
+                Double.isFinite(bestSlackNs) ? roundedSignedMetric(bestSlackNs) : null
+            );
+            evidence.put("planning_root_best_slack_deficit_ps", roundedMetric(bestSlackDeficitPs));
+            evidence.put("planning_root_touches_path_index_1", touchesPathIndexOne);
+            evidence.put("planning_root_touches_true_worst_path", touchesTrueWorstPath);
+            return evidence;
+        }
+
+        private int nearCriticalPathCount(List<CriticalNetEvidence> evidenceList) {
+            LinkedHashSet<Integer> nearCriticalPaths = new LinkedHashSet<>();
+            for (CriticalNetEvidence evidence : evidenceList) {
+                if (evidence.criticalPathIndex() == 1
+                    || evidence.criticalPathSlackDeficitPs()
+                        <= PLANNING_ROOT_TRUE_WORST_EPSILON_PS) {
+                    nearCriticalPaths.add(evidence.criticalPathIndex());
+                }
+            }
+            return nearCriticalPaths.size();
+        }
+
+        private double cheapScore() {
+            double score = 0.0;
+            if (touchesPathIndexOne) {
+                score += 1000.0;
+            }
+            if (touchesTrueWorstPath) {
+                score += 750.0;
+            }
+            score += 100.0 / (1.0 + Math.max(0.0, bestSlackDeficitPs));
+            score += Math.min(100.0, pathIndicesTouched.size() * 10.0);
+            score += Math.min(50.0, criticalSinkPins.size() * 5.0);
+            score += Math.min(25.0, evidenceList.size());
+            return score;
+        }
+
+        private static String safeString(String value) {
+            return value == null ? "" : value;
+        }
+    }
+
+    private static final class PlanningRootSelection {
+        private final String selectionPolicy;
+        private final int rawCriticalPathCount;
+        private final int rawBranchEvidenceCount;
+        private final int dedupBranchScopeCount;
+        private final int uniquePlanningRootCount;
+        private final int eligibleFmaxFrontierRootCount;
+        private final int selectedPlanningRootCount;
+        private final int planningRootBudget;
+        private final int prunedRootCount;
+        private final List<PlanningRoot> selectedRoots;
+        private final List<PlanningRoot> prunedRoots;
+
+        private PlanningRootSelection(
+            String selectionPolicy,
+            int rawCriticalPathCount,
+            int rawBranchEvidenceCount,
+            int dedupBranchScopeCount,
+            int uniquePlanningRootCount,
+            int eligibleFmaxFrontierRootCount,
+            int planningRootBudget,
+            List<PlanningRoot> selectedRoots,
+            List<PlanningRoot> prunedRoots
+        ) {
+            this.selectionPolicy = safeString(selectionPolicy);
+            this.rawCriticalPathCount = Math.max(0, rawCriticalPathCount);
+            this.rawBranchEvidenceCount = Math.max(0, rawBranchEvidenceCount);
+            this.dedupBranchScopeCount = Math.max(0, dedupBranchScopeCount);
+            this.uniquePlanningRootCount = Math.max(0, uniquePlanningRootCount);
+            this.eligibleFmaxFrontierRootCount = Math.max(0, eligibleFmaxFrontierRootCount);
+            this.planningRootBudget = Math.max(0, planningRootBudget);
+            this.selectedRoots = Collections.unmodifiableList(new ArrayList<>(selectedRoots));
+            this.prunedRoots = Collections.unmodifiableList(new ArrayList<>(prunedRoots));
+            this.selectedPlanningRootCount = this.selectedRoots.size();
+            this.prunedRootCount = this.prunedRoots.size();
+        }
+
+        private Map<String, Object> toMap() {
+            Map<String, Object> evidence = new LinkedHashMap<>();
+            evidence.put("selection_policy", selectionPolicy);
+            evidence.put("raw_critical_path_count", rawCriticalPathCount);
+            evidence.put("raw_branch_evidence_count", rawBranchEvidenceCount);
+            evidence.put("dedup_branch_scope_count", dedupBranchScopeCount);
+            evidence.put("unique_planning_root_count", uniquePlanningRootCount);
+            evidence.put("eligible_fmax_frontier_root_count", eligibleFmaxFrontierRootCount);
+            evidence.put("selected_planning_root_count", selectedPlanningRootCount);
+            evidence.put("planning_root_budget", planningRootBudget);
+            evidence.put("pruned_root_count", prunedRootCount);
+            evidence.put("top_selected_roots", rootMaps(selectedRoots));
+            evidence.put("top_pruned_roots", rootMaps(prunedRoots));
+            return evidence;
+        }
+
+        private List<PlanningRoot> selectedRoots() {
+            return selectedRoots;
+        }
+
+        private static List<Map<String, Object>> rootMaps(List<PlanningRoot> roots) {
+            List<Map<String, Object>> maps = new ArrayList<>();
+            if (roots == null) {
+                return maps;
+            }
+            int limit = Math.min(16, roots.size());
+            for (int index = 0; index < limit; index++) {
+                maps.add(roots.get(index).toMap());
+            }
+            return maps;
+        }
+
+        private static String safeString(String value) {
+            return value == null ? "" : value;
+        }
+    }
+
+    private static final class PlanningRootSelector {
+        private static PlanningRootSelection select(
+            List<CriticalNetEvidence> criticalNetEvidence,
+            ReplicationActionParams actionParams,
+            int rawCriticalPathCount,
+            int dedupBranchScopeCount
+        ) {
+            List<CriticalNetEvidence> sourceEvidence = criticalNetEvidence == null
+                ? List.of()
+                : criticalNetEvidence;
+            Map<String, List<CriticalNetEvidence>> evidenceByRoot = new LinkedHashMap<>();
+            for (CriticalNetEvidence evidence : sourceEvidence) {
+                PlanningRootKey key = PlanningRootKey.of(evidence);
+                evidenceByRoot.computeIfAbsent(key.stableKey(), ignored -> new ArrayList<>())
+                    .add(evidence);
+            }
+            List<PlanningRoot> rankedRoots = new ArrayList<>();
+            for (List<CriticalNetEvidence> rootEvidence : evidenceByRoot.values()) {
+                if (!rootEvidence.isEmpty()) {
+                    rankedRoots.add(new PlanningRoot(
+                        PlanningRootKey.of(rootEvidence.get(0)),
+                        rootEvidence
+                    ));
+                }
+            }
+            rankedRoots.sort(ClusteredReplicationService::comparePlanningRoots);
+            int planningRootBudget = planningRootBudget(actionParams, rankedRoots.size());
+            int eligibleFmaxFrontierRootCount = eligibleFmaxFrontierRootCount(
+                actionParams,
+                rankedRoots
+            );
+            int mandatoryRootCount = 0;
+            for (PlanningRoot root : rankedRoots) {
+                if (root.touchesPathIndexOne || root.touchesTrueWorstPath) {
+                    mandatoryRootCount++;
+                }
+            }
+            int selectionLimit = Math.max(planningRootBudget, mandatoryRootCount);
+            List<PlanningRoot> selectedRoots = new ArrayList<>();
+            List<PlanningRoot> prunedRoots = new ArrayList<>();
+            for (int index = 0; index < rankedRoots.size(); index++) {
+                PlanningRoot root = rankedRoots.get(index);
+                root.markRank(index + 1);
+                if (root.touchesPathIndexOne) {
+                    root.markSelected("path_index_1");
+                    selectedRoots.add(root);
+                } else if (root.touchesTrueWorstPath) {
+                    root.markSelected("true_worst_path");
+                    selectedRoots.add(root);
+                } else if (selectedRoots.size() < selectionLimit) {
+                    root.markSelected("cheap_fmax_impact_rank");
+                    selectedRoots.add(root);
+                } else {
+                    root.markPruned("planning_root_budget_pruned");
+                    prunedRoots.add(root);
+                }
+            }
+            return new PlanningRootSelection(
+                PLANNING_ROOT_SELECTION_POLICY,
+                rawCriticalPathCount,
+                sourceEvidence.size(),
+                dedupBranchScopeCount,
+                rankedRoots.size(),
+                eligibleFmaxFrontierRootCount,
+                planningRootBudget,
+                selectedRoots,
+                prunedRoots
+            );
+        }
+
+        private static int planningRootBudget(
+            ReplicationActionParams actionParams,
+            int uniqueRootCount
+        ) {
+            if (uniqueRootCount <= 0) {
+                return 0;
+            }
+            int maxCandidateObjects = actionParams == null
+                ? 1
+                : Math.max(1, actionParams.maxCandidateObjects);
+            long scaledBudget =
+                (long) maxCandidateObjects * PLANNING_ROOT_CANDIDATE_OBJECT_MULTIPLIER;
+            long requestedBudget = Math.max((long) PLANNING_ROOT_MIN_BUDGET, scaledBudget);
+            return Math.min(uniqueRootCount, (int) Math.min(Integer.MAX_VALUE, requestedBudget));
+        }
+
+        private static int eligibleFmaxFrontierRootCount(
+            ReplicationActionParams actionParams,
+            List<PlanningRoot> roots
+        ) {
+            if (roots == null || roots.isEmpty()) {
+                return 0;
+            }
+            double plausibleBenefitPs = actionParams == null
+                ? 150.0
+                : Math.max(1.0, actionParams.timingEstimateStrongUnfavorableMarginPs);
+            int count = 0;
+            for (PlanningRoot root : roots) {
+                if (root.touchesPathIndexOne
+                    || root.touchesTrueWorstPath
+                    || root.bestSlackDeficitPs <= plausibleBenefitPs) {
+                    count++;
+                }
+            }
+            return count;
+        }
+    }
+
+    private static int compareRootEvidence(
+        CriticalNetEvidence left,
+        CriticalNetEvidence right
+    ) {
+        int pathIndexOne = Boolean.compare(
+            right.criticalPathIndex() == 1,
+            left.criticalPathIndex() == 1
+        );
+        if (pathIndexOne != 0) {
+            return pathIndexOne;
+        }
+        int trueWorst = Boolean.compare(
+            right.criticalPathSlackDeficitPs() <= PLANNING_ROOT_TRUE_WORST_EPSILON_PS,
+            left.criticalPathSlackDeficitPs() <= PLANNING_ROOT_TRUE_WORST_EPSILON_PS
+        );
+        if (trueWorst != 0) {
+            return trueWorst;
+        }
+        int slackDeficit = Double.compare(
+            left.criticalPathSlackDeficitPs(),
+            right.criticalPathSlackDeficitPs()
+        );
+        if (slackDeficit != 0) {
+            return slackDeficit;
+        }
+        int pathIndex = Integer.compare(left.criticalPathIndex(), right.criticalPathIndex());
+        if (pathIndex != 0) {
+            return pathIndex;
+        }
+        int sink = left.sinkPinName().compareTo(right.sinkPinName());
+        if (sink != 0) {
+            return sink;
+        }
+        int source = left.sourcePinName().compareTo(right.sourcePinName());
+        if (source != 0) {
+            return source;
+        }
+        return left.netName().compareTo(right.netName());
+    }
+
+    private static int comparePlanningRoots(PlanningRoot left, PlanningRoot right) {
+        int pathIndexOne = Boolean.compare(right.touchesPathIndexOne, left.touchesPathIndexOne);
+        if (pathIndexOne != 0) {
+            return pathIndexOne;
+        }
+        int trueWorst = Boolean.compare(right.touchesTrueWorstPath, left.touchesTrueWorstPath);
+        if (trueWorst != 0) {
+            return trueWorst;
+        }
+        int cheapScore = Double.compare(right.cheapScore, left.cheapScore);
+        if (cheapScore != 0) {
+            return cheapScore;
+        }
+        int slackDeficit = Double.compare(left.bestSlackDeficitPs, right.bestSlackDeficitPs);
+        if (slackDeficit != 0) {
+            return slackDeficit;
+        }
+        int nearCritical = Integer.compare(
+            right.nearCriticalPathCount,
+            left.nearCriticalPathCount
+        );
+        if (nearCritical != 0) {
+            return nearCritical;
+        }
+        int pathCount = Integer.compare(
+            right.pathIndicesTouched.size(),
+            left.pathIndicesTouched.size()
+        );
+        if (pathCount != 0) {
+            return pathCount;
+        }
+        int sinkCount = Integer.compare(right.sinkCount, left.sinkCount);
+        if (sinkCount != 0) {
+            return sinkCount;
+        }
+        return left.key.stableKey().compareTo(right.key.stableKey());
     }
 
     private static final class SinkRecoveryCache {
@@ -7047,6 +7626,7 @@ public final class ClusteredReplicationService {
         private final Map<String, Integer> plannerDecisionCounts = new LinkedHashMap<>();
         private Map<String, Object> timingEstimateParams = Map.of();
         private Map<String, Object> activeScoringThresholds = Map.of();
+        private Map<String, Object> planningRootSelectionSummary = Map.of();
         private final Map<String, Map<String, Object>> candidateSummariesByKey =
             new LinkedHashMap<>();
         private final Set<String> rejectedSummaryKeys = new LinkedHashSet<>();
@@ -7192,6 +7772,23 @@ public final class ClusteredReplicationService {
                 skippedDuplicateCriticalNetScopeCount,
                 Math.max(0, duplicateScopeCount)
             );
+        }
+
+        private void recordPlanningRootSelection(PlanningRootSelection selection) {
+            planningRootSelectionSummary = selection == null
+                ? Map.of()
+                : selection.toMap();
+        }
+
+        private Map<String, Object> planningRootSelectionSummary() {
+            return planningRootSelectionSummary;
+        }
+
+        private void putPlanningRootSummaryFields(Map<String, Object> summary) {
+            if (summary == null) {
+                return;
+            }
+            summary.put("planning_root_selection", planningRootSelectionSummary);
         }
 
         private void recordCandidate(
@@ -8135,6 +8732,7 @@ public final class ClusteredReplicationService {
             putBudgetSummaryFields(summary, this);
             putEquivalentDriverIndexSummaryFields(summary, equivalentDriverIndexSummary());
             summary.put("candidate_object_pool_count", candidateObjectPoolCount);
+            putPlanningRootSummaryFields(summary);
             summary.put("critical_net_evidence_count", criticalNetEvidenceCount);
             summary.put(
                 "critical_net_exploration_scope_count",
@@ -8302,6 +8900,7 @@ public final class ClusteredReplicationService {
             putPlacementBucketSummaryFields(summary);
             putBudgetSummaryFields(summary, this);
             putEquivalentDriverIndexSummaryFields(summary, equivalentDriverIndexSummary());
+            putPlanningRootSummaryFields(summary);
             summary.put("critical_net_evidence_count", criticalNetEvidenceCount);
             summary.put(
                 "critical_net_exploration_scope_count",
@@ -8399,6 +8998,7 @@ public final class ClusteredReplicationService {
             putPlacementBucketSummaryFields(counters);
             putBudgetSummaryFields(counters, this);
             putEquivalentDriverIndexSummaryFields(counters, equivalentDriverIndexSummary());
+            putPlanningRootSummaryFields(counters);
             counters.put("critical_net_evidence_count", criticalNetEvidenceCount);
             counters.put(
                 "critical_net_exploration_scope_count",
@@ -8809,6 +9409,7 @@ public final class ClusteredReplicationService {
                 "critical_path_slack_deficit_ps",
                 roundedMetric(evidence.criticalPathSlackDeficitPs())
             );
+            putPlanningRootEvidence(summary, evidence);
             summary.put("primitive_type", sourceCell == null ? null : sourceCell.getType());
             summary.put("source_site", sourceCell == null ? null : sourceCell.getSiteName());
             summary.put("source_bel", sourceCell == null ? null : sourceCell.getBELName());

@@ -864,11 +864,10 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("criticalSinkDistanceReduction < -geometrySlackRatio", short_scoring_source)
         self.assertIn('"within_geometry_slack"', short_scoring_source)
         self.assertIn("ShortConeReplicationPlanner.candidateEnvelopes", planner_source)
-        self.assertIn("remainingShortConeCandidateTopologyBudget", planner_source)
-        self.assertIn("short_cone_candidate_topology_budget_exhausted", planner_source)
-        self.assertIn("maxShortConeAlternativesPerPartition", planner_source)
-        self.assertIn("maxShortConeAlternativesForPartition", planner_source)
-        self.assertIn("remainingShortConeCandidateTopologyBudget--", planner_source)
+        self.assertNotIn("remainingShortConeCandidateTopologyBudget", planner_source)
+        self.assertNotIn("short_cone_candidate_topology_budget_exhausted", planner_source)
+        self.assertNotIn("maxShortConeAlternativesPerPartition", planner_source)
+        self.assertNotIn("maxShortConeAlternativesForPartition", planner_source)
         rejection_block = planner_source[planner_source.index("if (!score.accepted())") : planner_source.index("shortConeCandidates.add")]
         self.assertIn("shortConeRejectedCandidateSummaries.add", rejection_block)
         self.assertIn("continue;", rejection_block)
@@ -947,7 +946,9 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         )
         runtime_source = function_body(cluster_source, "private Map<String, Object> runtimeCounters")
 
-        loop_prefix = planner_source[: planner_source.index("for (CriticalNetEvidence evidence")]
+        loop_prefix = planner_source[
+            : planner_source.index("for (PlanningRoot planningRoot : planningRootSelection.selectedRoots())")
+        ]
         self.assertIn("new EquivalentDriverIndexLazyCache", loop_prefix)
         self.assertNotIn("EquivalentDriverRewire.buildEquivalentDriverIndex(design)", loop_prefix)
         self.assertIn("EquivalentDriverIndexLazyCache equivalentDriverIndex", collect_source)
@@ -1888,7 +1889,7 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("SinkRecoveryCache sinkRecoveryCache = new SinkRecoveryCache()", planner_source)
         self.assertLess(
             planner_source.index("LutSourceFactCache lutSourceFactCache = new LutSourceFactCache()"),
-            planner_source.index("for (CriticalNetEvidence evidence : criticalNetEvidence)"),
+            planner_source.index("for (PlanningRoot planningRoot : planningRootSelection.selectedRoots())"),
         )
         self.assertIn("lutSourceFactCache.factsFor(", planner_source)
         self.assertIn("factsByKey.get(key)", cache_source)
@@ -1955,7 +1956,7 @@ class WorkerFeatureSourceTests(unittest.TestCase):
             self.assertIn(declaration, planner_source)
             self.assertLess(
                 planner_source.index(declaration),
-                planner_source.index("for (CriticalNetEvidence evidence : criticalNetEvidence)"),
+                planner_source.index("for (PlanningRoot planningRoot : planningRootSelection.selectedRoots())"),
             )
 
         self.assertIn("private final Map<String, RecoveredSinkSet> recoveredSinksByKey", sink_cache_source)
@@ -2311,6 +2312,170 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertNotIn("rejectedCounts.put", budget_record_source)
         self.assertNotIn("recordLutRejection", budget_record_source)
         self.assertNotIn("rejectedCandidateSummaries", budget_record_source)
+
+    def test_planning_root_selector_scaffolding_groups_by_source_scope(self) -> None:
+        cluster_source = java_source("edit", "ClusteredReplicationService.java")
+        key_source = class_body(cluster_source, "private static final class PlanningRootKey {")
+        root_source = class_body(cluster_source, "private static final class PlanningRoot {")
+        selection_source = class_body(cluster_source, "private static final class PlanningRootSelection {")
+        selector_source = class_body(cluster_source, "private static final class PlanningRootSelector {")
+
+        self.assertIn("private static final class PlanningRootKey", cluster_source)
+        self.assertIn("private static final class PlanningRoot", cluster_source)
+        self.assertIn("private static final class PlanningRootSelection", cluster_source)
+        self.assertIn("private static final class PlanningRootSelector", cluster_source)
+        self.assertIn("this.sourceCellName + \"|\" + this.netName + \"|\" + this.sourcePinName", key_source)
+        self.assertNotIn("sinkPinName", key_source)
+        self.assertIn("private final List<CriticalNetEvidence> evidenceList", root_source)
+        self.assertIn("private final Set<String> criticalSinkPins", root_source)
+        self.assertIn("private final Set<Integer> pathIndicesTouched", root_source)
+        self.assertIn("orderedEvidenceForPlanning", root_source)
+        self.assertIn("PLANNING_ROOT_MAX_EVIDENCE_PER_ROOT", root_source)
+        self.assertIn("raw_branch_evidence_count", selection_source)
+        self.assertIn("unique_planning_root_count", selection_source)
+        self.assertIn("selected_planning_root_count", selection_source)
+        self.assertIn("Map<String, List<CriticalNetEvidence>> evidenceByRoot", selector_source)
+        self.assertIn("PlanningRootKey.of(evidence)", selector_source)
+        self.assertIn("evidenceByRoot.values()", selector_source)
+
+    def test_planning_root_selector_ranks_by_fmax_signals_deterministically(self) -> None:
+        cluster_source = java_source("edit", "ClusteredReplicationService.java")
+        root_source = class_body(cluster_source, "private static final class PlanningRoot {")
+        selector_source = class_body(cluster_source, "private static final class PlanningRootSelector {")
+        compare_source = function_body(cluster_source, "private static int comparePlanningRoots")
+        evidence_compare_source = function_body(cluster_source, "private static int compareRootEvidence")
+
+        for field in (
+            "touchesPathIndexOne",
+            "touchesTrueWorstPath",
+            "nearCriticalPathCount",
+            "bestSlackNs",
+            "bestSlackDeficitPs",
+            "cheapScore",
+            "selectionReason",
+            "pruneReason",
+            "rank",
+        ):
+            self.assertIn(field, root_source + selector_source)
+        self.assertIn("root.markSelected(\"path_index_1\")", selector_source)
+        self.assertIn("root.markSelected(\"true_worst_path\")", selector_source)
+        self.assertIn("root.markSelected(\"cheap_fmax_impact_rank\")", selector_source)
+        self.assertIn("root.markPruned(\"planning_root_budget_pruned\")", selector_source)
+        self.assertIn("100.0 / (1.0 + Math.max(0.0, bestSlackDeficitPs))", root_source)
+        self.assertLess(
+            compare_source.index("touchesPathIndexOne"),
+            compare_source.index("touchesTrueWorstPath"),
+        )
+        self.assertLess(
+            compare_source.index("touchesTrueWorstPath"),
+            compare_source.index("cheapScore"),
+        )
+        self.assertLess(
+            compare_source.index("cheapScore"),
+            compare_source.index("bestSlackDeficitPs"),
+        )
+        self.assertIn("return left.key.stableKey().compareTo(right.key.stableKey())", compare_source)
+        self.assertLess(
+            evidence_compare_source.index("criticalPathIndex() == 1"),
+            evidence_compare_source.index("criticalPathSlackDeficitPs() <= PLANNING_ROOT_TRUE_WORST_EPSILON_PS"),
+        )
+        self.assertLess(
+            evidence_compare_source.index("criticalPathIndex()"),
+            evidence_compare_source.index("sinkPinName"),
+        )
+
+    def test_planning_root_budget_is_planner_only_not_sandbox_cap(self) -> None:
+        cluster_source = java_source("edit", "ClusteredReplicationService.java")
+        budget_source = function_body(cluster_source, "private static int planningRootBudget")
+        selector_source = class_body(cluster_source, "private static final class PlanningRootSelector {")
+
+        self.assertIn("Math.max(1, actionParams.maxCandidateObjects)", budget_source)
+        self.assertIn("PLANNING_ROOT_CANDIDATE_OBJECT_MULTIPLIER", budget_source)
+        self.assertIn("PLANNING_ROOT_MIN_BUDGET", budget_source)
+        self.assertIn("Math.min(uniqueRootCount", budget_source)
+        self.assertNotIn("clusteredSandboxGlobalCandidateCap", selector_source)
+
+    def test_planning_root_selector_integrates_before_expensive_candidate_generation(self) -> None:
+        cluster_source = java_source("edit", "ClusteredReplicationService.java")
+        planner_source = function_body(
+            cluster_source,
+            "private static String planClusteredReplicationCandidate",
+        )
+
+        self.assertIn("PlanningRootSelector.select", planner_source)
+        self.assertIn("diagnostics.recordPlanningRootSelection(planningRootSelection)", planner_source)
+        self.assertIn(
+            "for (PlanningRoot planningRoot : planningRootSelection.selectedRoots())",
+            planner_source,
+        )
+        self.assertIn(
+            "for (CriticalNetEvidence rootEvidence : planningRoot.orderedEvidenceForPlanning())",
+            planner_source,
+        )
+        self.assertIn("CriticalNetEvidence evidence = rootEvidence.withPlanningRoot(planningRoot)", planner_source)
+        self.assertNotIn("for (CriticalNetEvidence evidence : criticalNetEvidence)", planner_source)
+        self.assertIn("deduplicatedCriticalNetEvidence(", planner_source)
+        self.assertLess(
+            planner_source.index("PlanningRootSelector.select"),
+            planner_source.index("for (PlanningRoot planningRoot"),
+        )
+        self.assertLess(
+            planner_source.index("for (PlanningRoot planningRoot"),
+            planner_source.index("Net sourceNet = design.getNet"),
+        )
+
+    def test_planning_root_selection_evidence_reaches_summaries_and_candidates(self) -> None:
+        cluster_source = java_source("edit", "ClusteredReplicationService.java")
+        ff_interface_source = class_body(
+            java_source("edit", "ff", "FfDriverFanoutReplication.java"),
+            "public interface CriticalNetEvidenceView",
+        )
+        ff_driver_source = java_source("edit", "ff", "FfDriverFanoutReplication.java")
+        envelope_source = java_source("edit", "ReplicationCandidateEnvelope.java")
+        critical_evidence_source = class_body(cluster_source, "private static final class CriticalNetEvidence")
+        diagnostics_source = class_body(cluster_source, "private static final class PlannerDiagnostics")
+        fallback_source = function_body(cluster_source, "private static void putCriticalPathFallbackEvidence")
+        planning_evidence_source = function_body(cluster_source, "private static void putPlanningRootEvidence")
+        summary_source = function_body(cluster_source, "private Map<String, Object> ffSearchSummary")
+        lut_summary_source = function_body(cluster_source, "private Map<String, Object> lutSearchSummary")
+        short_summary_source = function_body(
+            cluster_source,
+            "private static Map<String, Object> shortConeSearchSummary",
+        )
+        runtime_source = function_body(cluster_source, "private Map<String, Object> runtimeCounters")
+        candidate_summary_source = function_body(
+            cluster_source,
+            "private static Map<String, Object> candidateSummary",
+        )
+        attach_source = function_body(
+            cluster_source,
+            "private static void attachPlanningRootSelectionSummary",
+        )
+
+        self.assertIn("default Map<String, Object> planningRootEvidence()", ff_interface_source)
+        self.assertIn("putPlanningRootEvidence(assessment.components, evidence)", ff_driver_source)
+        self.assertIn("private final Map<String, Object> planningRootEvidence", critical_evidence_source)
+        self.assertIn("withPlanningRoot(PlanningRoot root)", critical_evidence_source)
+        self.assertIn("root.candidateEvidenceMap()", critical_evidence_source)
+        self.assertIn("recordPlanningRootSelection", diagnostics_source)
+        self.assertIn("planningRootSelectionSummary", diagnostics_source)
+        self.assertIn("putPlanningRootSummaryFields", diagnostics_source)
+        for field in (
+            '"planning_root_selection"',
+            '"planning_root_key"',
+            '"planning_root_rank"',
+            '"planning_root_cheap_score"',
+            '"planning_root_selection_reason"',
+        ):
+            self.assertIn(field, envelope_source + cluster_source)
+        self.assertIn("putPlanningRootEvidence(components, evidence)", fallback_source)
+        self.assertIn("components.putAll(planningRootEvidence)", planning_evidence_source)
+        self.assertIn("putPlanningRootEvidence(summary, evidence)", candidate_summary_source)
+        self.assertIn("putPlanningRootSummaryFields(summary)", summary_source)
+        self.assertIn("putPlanningRootSummaryFields(summary)", lut_summary_source)
+        self.assertIn("diagnostics.putPlanningRootSummaryFields(summary)", short_summary_source)
+        self.assertIn("putPlanningRootSummaryFields(counters)", runtime_source)
+        self.assertIn("envelope.tacticScoreComponents.put", attach_source)
 
     def test_lut_placement_index_ordering_and_legality_are_deterministic(self) -> None:
         placement_source = java_source("edit", "PlacementSearch.java")

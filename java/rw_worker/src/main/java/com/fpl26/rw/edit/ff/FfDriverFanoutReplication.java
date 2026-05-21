@@ -98,6 +98,10 @@ public final class FfDriverFanoutReplication {
         default double criticalPathSlackDeficitPs() {
             return 0.0;
         }
+
+        default Map<String, Object> planningRootEvidence() {
+            return Map.of();
+        }
     }
 
     public interface Diagnostics {
@@ -525,6 +529,7 @@ public final class FfDriverFanoutReplication {
                         targets
                     );
                 diagnostics.recordControlledFfAssessment(assessmentStarted);
+                putPlanningRootEvidence(assessment.components, evidence);
                 mergeFfSourceClassEvidence(assessment.components, ffSourceClass);
                 SourceSuspicionProof.Proof sourceSuspicionProof =
                     SourceSuspicionProof.prove(
@@ -714,6 +719,20 @@ public final class FfDriverFanoutReplication {
             diagnostics.recordFanoutOptimizationFallbackCandidateAccepted();
         }
         return true;
+    }
+
+    private static void putPlanningRootEvidence(
+        Map<String, Object> components,
+        CriticalNetEvidenceView evidence
+    ) {
+        if (components == null || evidence == null) {
+            return;
+        }
+        Map<String, Object> planningRootEvidence = evidence.planningRootEvidence();
+        if (planningRootEvidence == null || planningRootEvidence.isEmpty()) {
+            return;
+        }
+        components.putAll(planningRootEvidence);
     }
 
     private static List<List<PlacementTarget>> ffPlacementFrontierTargetAlternatives(
