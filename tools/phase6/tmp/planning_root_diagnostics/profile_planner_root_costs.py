@@ -141,6 +141,34 @@ def print_human(report: dict[str, Any], *, top: int) -> None:
             + f"attempts={attempts_text} "
             + f"key={row.get('planning_root_key')}"
         )
+        if _int(row.get("ff_candidates_evaluated"), 0) > 0 or _int(
+            row.get("ff_candidates_rejected"),
+            0,
+        ) > 0:
+            print(
+                "    ff "
+                + f"eval={row.get('ff_candidates_evaluated')} "
+                + f"accepted={row.get('ff_candidates_accepted')} "
+                + f"rejected={row.get('ff_candidates_rejected')} "
+                + f"dominant_reject={row.get('ff_dominant_rejection_reason')}:"
+                + f"{row.get('ff_dominant_rejection_count')} "
+                + f"partitions={row.get('ff_raw_partition_count')}/"
+                + f"{row.get('ff_oriented_partition_count')}/"
+                + f"{row.get('ff_bounded_partition_count')} "
+                + f"placement_gen={row.get('ff_placement_alternatives_generated')} "
+                + f"placement_valid={row.get('ff_placement_alternatives_valid')} "
+                + f"frontier_kept={row.get('ff_placement_frontier_kept_count')} "
+                + f"assessment_calls={row.get('ff_assessment_calls')} "
+                + f"assessment_ms={row.get('ff_assessment_ms')}"
+            )
+            reasons = row.get("ff_rejections_by_reason")
+            if isinstance(reasons, dict) and reasons:
+                ranked = sorted(
+                    reasons.items(),
+                    key=lambda item: (-_int(item[1], 0), str(item[0])),
+                )
+                text = ", ".join(f"{key}={value}" for key, value in ranked[:6])
+                print(f"    ff_rejections_by_reason: {text}")
 
 
 def main() -> int:

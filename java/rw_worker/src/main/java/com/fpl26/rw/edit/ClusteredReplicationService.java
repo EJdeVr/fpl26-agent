@@ -6876,6 +6876,18 @@ public final class ClusteredReplicationService {
         private final int controlledFfCandidatesEvaluated;
         private final int controlledFfCandidatesAccepted;
         private final int controlledFfCandidatesRejected;
+        private final int controlledFfRawPartitions;
+        private final int controlledFfOrientedPartitions;
+        private final int controlledFfBoundedPartitions;
+        private final int controlledFfSinkPartitionsEvaluated;
+        private final int controlledFfPlacementFrontierGenerated;
+        private final int controlledFfPlacementFrontierValid;
+        private final int controlledFfPlacementFrontierKept;
+        private final int controlledFfPlacementFrontierDroppedDominated;
+        private final int controlledFfPlacementFrontierDroppedCap;
+        private final int controlledFfAssessmentCalls;
+        private final long controlledFfAssessmentNanos;
+        private final Map<String, Integer> controlledFfRejectionsByReason;
         private final int lutCandidatesEvaluated;
         private final int lutCandidatesAccepted;
         private final int lutCandidatesRejected;
@@ -6898,6 +6910,26 @@ public final class ClusteredReplicationService {
                 diagnostics.controlledFfCandidatesAccepted;
             this.controlledFfCandidatesRejected =
                 diagnostics.controlledFfCandidatesRejected;
+            this.controlledFfRawPartitions = diagnostics.controlledFfRawPartitions;
+            this.controlledFfOrientedPartitions =
+                diagnostics.controlledFfOrientedPartitions;
+            this.controlledFfBoundedPartitions = diagnostics.controlledFfBoundedPartitions;
+            this.controlledFfSinkPartitionsEvaluated =
+                diagnostics.controlledFfSinkPartitionsEvaluated;
+            this.controlledFfPlacementFrontierGenerated =
+                diagnostics.controlledFfPlacementFrontierGenerated;
+            this.controlledFfPlacementFrontierValid =
+                diagnostics.controlledFfPlacementFrontierValid;
+            this.controlledFfPlacementFrontierKept =
+                diagnostics.controlledFfPlacementFrontierKept;
+            this.controlledFfPlacementFrontierDroppedDominated =
+                diagnostics.controlledFfPlacementFrontierDroppedDominated;
+            this.controlledFfPlacementFrontierDroppedCap =
+                diagnostics.controlledFfPlacementFrontierDroppedCap;
+            this.controlledFfAssessmentCalls = diagnostics.controlledFfAssessmentCalls;
+            this.controlledFfAssessmentNanos = diagnostics.controlledFfAssessmentNanos;
+            this.controlledFfRejectionsByReason =
+                new LinkedHashMap<>(diagnostics.controlledFfRejectionsByReason);
             this.lutCandidatesEvaluated = diagnostics.lutCandidatesEvaluated;
             this.lutCandidatesAccepted = diagnostics.lutCandidatesAccepted;
             this.lutCandidatesRejected = diagnostics.lutCandidatesRejected;
@@ -6920,6 +6952,19 @@ public final class ClusteredReplicationService {
         private int controlledFfEvaluated = 0;
         private int controlledFfAccepted = 0;
         private int controlledFfRejected = 0;
+        private int controlledFfRawPartitions = 0;
+        private int controlledFfOrientedPartitions = 0;
+        private int controlledFfBoundedPartitions = 0;
+        private int controlledFfSinkPartitionsEvaluated = 0;
+        private int controlledFfPlacementFrontierGenerated = 0;
+        private int controlledFfPlacementFrontierValid = 0;
+        private int controlledFfPlacementFrontierKept = 0;
+        private int controlledFfPlacementFrontierDroppedDominated = 0;
+        private int controlledFfPlacementFrontierDroppedCap = 0;
+        private int controlledFfAssessmentCalls = 0;
+        private long controlledFfAssessmentNanos = 0L;
+        private final Map<String, Integer> controlledFfRejectionsByReason =
+            new LinkedHashMap<>();
         private int lutEvaluated = 0;
         private int lutAccepted = 0;
         private int lutRejected = 0;
@@ -6973,6 +7018,65 @@ public final class ClusteredReplicationService {
                 0,
                 diagnostics.controlledFfCandidatesRejected
                     - snapshot.controlledFfCandidatesRejected
+            );
+            controlledFfRawPartitions += Math.max(
+                0,
+                diagnostics.controlledFfRawPartitions - snapshot.controlledFfRawPartitions
+            );
+            controlledFfOrientedPartitions += Math.max(
+                0,
+                diagnostics.controlledFfOrientedPartitions
+                    - snapshot.controlledFfOrientedPartitions
+            );
+            controlledFfBoundedPartitions += Math.max(
+                0,
+                diagnostics.controlledFfBoundedPartitions
+                    - snapshot.controlledFfBoundedPartitions
+            );
+            controlledFfSinkPartitionsEvaluated += Math.max(
+                0,
+                diagnostics.controlledFfSinkPartitionsEvaluated
+                    - snapshot.controlledFfSinkPartitionsEvaluated
+            );
+            controlledFfPlacementFrontierGenerated += Math.max(
+                0,
+                diagnostics.controlledFfPlacementFrontierGenerated
+                    - snapshot.controlledFfPlacementFrontierGenerated
+            );
+            controlledFfPlacementFrontierValid += Math.max(
+                0,
+                diagnostics.controlledFfPlacementFrontierValid
+                    - snapshot.controlledFfPlacementFrontierValid
+            );
+            controlledFfPlacementFrontierKept += Math.max(
+                0,
+                diagnostics.controlledFfPlacementFrontierKept
+                    - snapshot.controlledFfPlacementFrontierKept
+            );
+            controlledFfPlacementFrontierDroppedDominated += Math.max(
+                0,
+                diagnostics.controlledFfPlacementFrontierDroppedDominated
+                    - snapshot.controlledFfPlacementFrontierDroppedDominated
+            );
+            controlledFfPlacementFrontierDroppedCap += Math.max(
+                0,
+                diagnostics.controlledFfPlacementFrontierDroppedCap
+                    - snapshot.controlledFfPlacementFrontierDroppedCap
+            );
+            controlledFfAssessmentCalls += Math.max(
+                0,
+                diagnostics.controlledFfAssessmentCalls
+                    - snapshot.controlledFfAssessmentCalls
+            );
+            controlledFfAssessmentNanos += Math.max(
+                0L,
+                diagnostics.controlledFfAssessmentNanos
+                    - snapshot.controlledFfAssessmentNanos
+            );
+            mergeCounterDelta(
+                controlledFfRejectionsByReason,
+                diagnostics.controlledFfRejectionsByReason,
+                snapshot.controlledFfRejectionsByReason
             );
             int lutEval = Math.max(
                 0,
@@ -7060,6 +7164,56 @@ public final class ClusteredReplicationService {
             evidence.put("ff_candidates_evaluated", controlledFfEvaluated);
             evidence.put("ff_candidates_accepted", controlledFfAccepted);
             evidence.put("ff_candidates_rejected", controlledFfRejected);
+            evidence.put("ff_raw_partition_count", controlledFfRawPartitions);
+            evidence.put("ff_oriented_partition_count", controlledFfOrientedPartitions);
+            evidence.put("ff_bounded_partition_count", controlledFfBoundedPartitions);
+            evidence.put(
+                "ff_sink_partitions_evaluated",
+                controlledFfSinkPartitionsEvaluated
+            );
+            evidence.put(
+                "ff_placement_alternatives_generated",
+                controlledFfPlacementFrontierGenerated
+            );
+            evidence.put(
+                "ff_placement_alternatives_valid",
+                controlledFfPlacementFrontierValid
+            );
+            evidence.put(
+                "ff_placement_frontier_kept_count",
+                controlledFfPlacementFrontierKept
+            );
+            evidence.put(
+                "ff_placement_frontier_dropped_dominated_count",
+                controlledFfPlacementFrontierDroppedDominated
+            );
+            evidence.put(
+                "ff_placement_frontier_dropped_cap_count",
+                controlledFfPlacementFrontierDroppedCap
+            );
+            evidence.put("ff_assessment_calls", controlledFfAssessmentCalls);
+            evidence.put(
+                "ff_assessment_ms",
+                roundedMetric(
+                    PlannerDiagnostics.nanosToMillis(controlledFfAssessmentNanos)
+                )
+            );
+            evidence.put(
+                "ff_rejections_by_reason",
+                new LinkedHashMap<>(controlledFfRejectionsByReason)
+            );
+            Map.Entry<String, Integer> dominantFfRejection =
+                dominantCounterEntry(controlledFfRejectionsByReason);
+            evidence.put(
+                "ff_dominant_rejection_reason",
+                dominantFfRejection == null ? "" : dominantFfRejection.getKey()
+            );
+            evidence.put(
+                "ff_dominant_rejection_count",
+                dominantFfRejection == null
+                    ? 0
+                    : Math.max(0, dominantFfRejection.getValue())
+            );
             evidence.put("lut_candidates_evaluated", lutEvaluated);
             evidence.put("lut_candidates_accepted", lutAccepted);
             evidence.put("lut_candidates_rejected", lutRejected);
@@ -7084,6 +7238,60 @@ public final class ClusteredReplicationService {
                 + lutAccepted
                 + shortConeAccepted
                 + equivalentDriverAccepted;
+        }
+
+        private static void mergeCounterDelta(
+            Map<String, Integer> destination,
+            Map<String, Integer> current,
+            Map<String, Integer> baseline
+        ) {
+            if (destination == null || current == null || current.isEmpty()) {
+                return;
+            }
+            for (Map.Entry<String, Integer> entry : current.entrySet()) {
+                String key = entry.getKey();
+                if (key == null || key.isEmpty()) {
+                    continue;
+                }
+                int delta = Math.max(
+                    0,
+                    nonNegative(entry.getValue())
+                        - nonNegative(baseline == null ? null : baseline.get(key))
+                );
+                if (delta <= 0) {
+                    continue;
+                }
+                destination.put(key, destination.getOrDefault(key, 0) + delta);
+            }
+        }
+
+        private static Map.Entry<String, Integer> dominantCounterEntry(
+            Map<String, Integer> counts
+        ) {
+            if (counts == null || counts.isEmpty()) {
+                return null;
+            }
+            Map.Entry<String, Integer> best = null;
+            for (Map.Entry<String, Integer> entry : counts.entrySet()) {
+                if (entry == null || entry.getKey() == null) {
+                    continue;
+                }
+                if (
+                    best == null
+                        || nonNegative(entry.getValue()) > nonNegative(best.getValue())
+                        || (
+                            nonNegative(entry.getValue()) == nonNegative(best.getValue())
+                                && entry.getKey().compareTo(best.getKey()) < 0
+                        )
+                ) {
+                    best = entry;
+                }
+            }
+            return best;
+        }
+
+        private static int nonNegative(Integer value) {
+            return value == null ? 0 : Math.max(0, value);
         }
     }
 
@@ -7958,6 +8166,8 @@ public final class ClusteredReplicationService {
         private int controlledFfMultiCandidatesAccepted = 0;
         private int controlledFfSpeculativeCandidatesAccepted = 0;
         private int controlledFfCandidatesRejected = 0;
+        private final Map<String, Integer> controlledFfRejectionsByReason =
+            new LinkedHashMap<>();
         private int controlledFfRawPartitions = 0;
         private int controlledFfOrientedPartitions = 0;
         private int controlledFfBoundedPartitions = 0;
@@ -8869,6 +9079,13 @@ public final class ClusteredReplicationService {
             Map<String, Object> scoreComponents
         ) {
             controlledFfCandidatesRejected++;
+            String ffRejectionReason = reason == null || reason.isEmpty()
+                ? "unknown_controlled_ff_rejection"
+                : reason;
+            controlledFfRejectionsByReason.put(
+                ffRejectionReason,
+                controlledFfRejectionsByReason.getOrDefault(ffRejectionReason, 0) + 1
+            );
             rejectedCounts.put(reason, rejectedCounts.getOrDefault(reason, 0) + 1);
             String decision = plannerDecisionForRejection(reason, message, scoreComponents);
             recordPlannerDecision(decision);
@@ -9172,6 +9389,10 @@ public final class ClusteredReplicationService {
             summary.put("controlled_candidates_evaluated", controlledFfCandidatesEvaluated);
             summary.put("controlled_candidates_rejected", controlledFfCandidatesRejected);
             summary.put("controlled_candidates_accepted", controlledFfCandidatesAccepted);
+            summary.put(
+                "controlled_ff_rejections_by_reason",
+                new LinkedHashMap<>(controlledFfRejectionsByReason)
+            );
             summary.put(
                 "accepted_controlled_lone_ff_clone_count",
                 controlledFfLoneCandidatesAccepted
