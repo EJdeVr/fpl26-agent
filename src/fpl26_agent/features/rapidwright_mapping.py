@@ -22,9 +22,11 @@ from fpl26_agent.types import CheckpointIdentity
 
 
 RAPIDWRIGHT_MAPPING_REPORT_SCHEMA = "rapidwright_mapping_report_v1"
+RAPIDWRIGHT_ENRICHMENT_SCHEMA = "rapidwright_enrichment_v1"
 RAPIDWRIGHT_MAPPING_REPORT_SOURCE = "RapidWright routed DCP"
 
 _FORBIDDEN_REPORT_FIELDS = {
+    "geometry",
     "launch_data_pin_xy",
     "capture_data_pin_centroid_xy",
     "capture_data_pin_spread_tiles",
@@ -50,6 +52,7 @@ _FORBIDDEN_REPORT_FIELDS = {
     "action_score",
     "action_scores",
     "pathology_guess",
+    "centroid_xy",
 }
 
 
@@ -187,6 +190,11 @@ def build_candidate_group_mapping_payload(
             for path in matching_paths
             for pin in _string_sequence(path.get("net_sink_pins"), "net_sink_pins")
         )
+        capture_data_pins = _unique_ordered(
+            pin
+            for path in matching_paths
+            for pin in _optional_pin(path.get("capture_data_pin"))
+        )
         groups_payload.append(
             {
                 "candidate_group_id": candidate_group_id,
@@ -196,6 +204,7 @@ def build_candidate_group_mapping_payload(
                 "first_data_source_pin": canonical_selector.first_data_source_pin,
                 "through_data_pins": list(canonical_selector.through_data_pins),
                 "timing_endpoint_pins": list(canonical_selector.timing_endpoint_pins),
+                "capture_data_pins": capture_data_pins,
                 "ordered_pins": ordered_pins,
                 "ordered_cells": ordered_cells,
                 "ordered_nets": ordered_nets,
@@ -343,6 +352,263 @@ def validate_rapidwright_mapping_report(
     ):
         _non_negative_int(summary.get(field_name), f"summary.{field_name}")
     _validate_finite_json(report)
+
+
+def validate_rapidwright_enrichment_report(
+    report: Mapping[str, Any],
+    *,
+    checkpoint: CheckpointIdentity | Mapping[str, Any],
+    candidate_path_group_snapshot: Mapping[str, Any],
+) -> None:
+    if not isinstance(report, Mapping):
+        raise RapidWrightMappingError("RapidWright enrichment report must be an object")
+    if report.get("schema_version") != RAPIDWRIGHT_ENRICHMENT_SCHEMA:
+        raise RapidWrightMappingError(
+            "RapidWright enrichment report schema_version must be "
+            f"{RAPIDWRIGHT_ENRICHMENT_SCHEMA!r}"
+        )
+    if report.get("source") != RAPIDWRIGHT_MAPPING_REPORT_SOURCE:
+        raise RapidWrightMappingError(
+            "RapidWright enrichment report source must be "
+            f"{RAPIDWRIGHT_MAPPING_REPORT_SOURCE!r}"
+        )
+    snapshot = _validate_snapshot(candidate_path_group_snapshot)
+    target_clock = _non_empty_string(snapshot.get("target_clock"), "snapshot.target_clock")
+    if report.get("target_clock") != target_clock:
+        raise RapidWrightMappingError("RapidWright enrichment report target_clock mismatch")
+    expected_identity = _checkpoint_payload(checkpoint)
+    actual_identity = report.get("checkpoint_identity")
+    if not isinstance(actual_identity, Mapping):
+        raise RapidWrightMappingError("RapidWright enrichment checkpoint_identity must be an object")
+    if not _same_path(actual_identity.get("path"), expected_identity["path"]):
+        raise RapidWrightMappingError("RapidWright enrichment checkpoint_identity.path mismatch")
+    if actual_identity.get("sha256") != expected_identity["sha256"]:
+        raise RapidWrightMappingError("RapidWright enrichment checkpoint_identity.sha256 mismatch")
+    if actual_identity.get("byte_count") != expected_identity["byte_count"]:
+        raise RapidWrightMappingError(
+            "RapidWright enrichment checkpoint_identity.byte_count mismatch"
+        )
+    mapping_report = report.get("mapping_report")
+    if not isinstance(mapping_report, Mapping):
+        raise RapidWrightMappingError("RapidWright enrichment report requires mapping_report")
+    validate_rapidwright_mapping_report(
+        mapping_report,
+        checkpoint=checkpoint,
+        candidate_path_group_snapshot=candidate_path_group_snapshot,
+    )
+
+    snapshot_groups = _candidate_groups(snapshot)
+    report_groups = report.get("candidate_groups")
+    if not isinstance(report_groups, Sequence) or isinstance(
+        report_groups,
+        (str, bytes, bytearray),
+    ):
+        raise RapidWrightMappingError("enrichment candidate_groups must be a list")
+    if report.get("candidate_group_count") != len(snapshot_groups):
+        raise RapidWrightMappingError("enrichment candidate_group_count mismatch")
+    if len(report_groups) != len(snapshot_groups):
+        raise RapidWrightMappingError("enrichment candidate_groups length mismatch")
+    for index, (snapshot_group, report_group) in enumerate(
+        zip(snapshot_groups, report_groups, strict=True)
+    ):
+        if not isinstance(report_group, Mapping):
+            raise RapidWrightMappingError(
+                f"enrichment candidate_groups[{index}] must be an object"
+            )
+        expected_group_id = _non_empty_string(
+            snapshot_group.get("candidate_group_id"),
+            f"snapshot.candidate_path_groups[{index}].candidate_group_id",
+        )
+        if report_group.get("candidate_group_id") != expected_group_id:
+            raise RapidWrightMappingError(
+                f"enrichment candidate_groups[{index}].candidate_group_id mismatch"
+            )
+        if report_group.get("generated_vivado_path_group_name") != expected_group_id:
+            raise RapidWrightMappingError(
+                "enrichment generated_vivado_path_group_name mismatch"
+            )
+        geometry = report_group.get("geometry")
+        if not isinstance(geometry, Mapping):
+            raise RapidWrightMappingError(
+                f"enrichment candidate_groups[{index}].geometry must be an object"
+            )
+        _validate_geometry_block(geometry, f"candidate_groups[{index}].geometry")
+    _ensure_no_enrichment_forbidden_fields(report)
+    _validate_finite_json(report)
+
+
+def apply_rapidwright_enrichment_to_snapshot(
+    snapshot: Mapping[str, Any],
+    enrichment_report: Mapping[str, Any],
+) -> dict[str, Any]:
+    validate_rapidwright_enrichment_report(
+        enrichment_report,
+        checkpoint=enrichment_report.get("checkpoint_identity", {}),
+        candidate_path_group_snapshot=snapshot,
+    )
+    enrichment_groups = enrichment_report.get("candidate_groups", [])
+    geometry_by_group_id = {
+        group["candidate_group_id"]: group["geometry"]
+        for group in enrichment_groups
+        if isinstance(group, Mapping)
+    }
+    result = {str(key): _copy_json_like(value) for key, value in snapshot.items()}
+    result_groups: list[dict[str, Any]] = []
+    for group in _candidate_groups(snapshot):
+        candidate_group_id = _non_empty_string(
+            group.get("candidate_group_id"),
+            "candidate_path_groups[].candidate_group_id",
+        )
+        if candidate_group_id not in geometry_by_group_id:
+            raise RapidWrightMappingError(
+                f"Missing RapidWright geometry for {candidate_group_id}"
+            )
+        group_payload = {
+            str(key): _copy_json_like(value)
+            for key, value in dict(group).items()
+        }
+        group_payload["geometry"] = _copy_json_like(geometry_by_group_id[candidate_group_id])
+        result_groups.append(group_payload)
+    result["candidate_path_groups"] = result_groups
+    return result
+
+
+def _validate_geometry_block(geometry: Mapping[str, Any], field: str) -> None:
+    if geometry.get("source") != RAPIDWRIGHT_MAPPING_REPORT_SOURCE:
+        raise RapidWrightMappingError(f"{field}.source mismatch")
+    for key in (
+        "launch_data_pin_xy",
+        "capture_data_pin_centroid_xy",
+        "endpoint_midpoint_xy",
+        "interior_logic_centroid_xy",
+    ):
+        _validate_coordinate_or_unavailable(geometry.get(key), f"{field}.{key}")
+    _validate_number_or_unavailable(
+        geometry.get("capture_data_pin_spread_tiles"),
+        f"{field}.capture_data_pin_spread_tiles",
+        minimum=0.0,
+    )
+    _validate_number_or_unavailable(
+        geometry.get("source_to_capture_centroid_distance_tiles"),
+        f"{field}.source_to_capture_centroid_distance_tiles",
+        minimum=0.0,
+    )
+    bbox = geometry.get("cell_bbox_tiles")
+    if isinstance(bbox, Mapping):
+        xmin = _non_negative_int(bbox.get("xmin"), f"{field}.cell_bbox_tiles.xmin")
+        xmax = _non_negative_int(bbox.get("xmax"), f"{field}.cell_bbox_tiles.xmax")
+        ymin = _non_negative_int(bbox.get("ymin"), f"{field}.cell_bbox_tiles.ymin")
+        ymax = _non_negative_int(bbox.get("ymax"), f"{field}.cell_bbox_tiles.ymax")
+        area = _non_negative_int(
+            bbox.get("area_tiles2"),
+            f"{field}.cell_bbox_tiles.area_tiles2",
+        )
+        if xmax < xmin or ymax < ymin:
+            raise RapidWrightMappingError(f"{field}.cell_bbox_tiles bounds are inverted")
+        if area != (xmax - xmin + 1) * (ymax - ymin + 1):
+            raise RapidWrightMappingError(
+                f"{field}.cell_bbox_tiles.area_tiles2 does not match bounds"
+            )
+    else:
+        _validate_unavailable_object(bbox, f"{field}.cell_bbox_tiles")
+    balance = geometry.get("logic_placement_balance")
+    if not isinstance(balance, Mapping):
+        raise RapidWrightMappingError(f"{field}.logic_placement_balance must be an object")
+    if balance.get("definition") != "Interior logic cells only; excludes launch/capture endpoints.":
+        raise RapidWrightMappingError(
+            f"{field}.logic_placement_balance.definition mismatch"
+        )
+    if balance.get("available") is False:
+        _validate_unavailable_object(balance, f"{field}.logic_placement_balance")
+    else:
+        for key in (
+            "along_launch_to_capture_fraction",
+            "source_side_cell_fraction",
+            "sink_side_cell_fraction",
+        ):
+            value = _finite_number(balance.get(key), f"{field}.logic_placement_balance.{key}")
+            if value < 0.0 or value > 1.0:
+                raise RapidWrightMappingError(
+                    f"{field}.logic_placement_balance.{key} must be in [0, 1]"
+                )
+        _validate_number_or_unavailable(
+            balance.get("perpendicular_offset_tiles"),
+            f"{field}.logic_placement_balance.perpendicular_offset_tiles",
+            minimum=0.0,
+        )
+    _non_negative_int(geometry.get("clock_region_span"), f"{field}.clock_region_span")
+    _validate_number_or_unavailable(
+        geometry.get("clb_site_headroom_in_expanded_bbox"),
+        f"{field}.clb_site_headroom_in_expanded_bbox",
+        minimum=0.0,
+        maximum=1.0,
+    )
+    mix = geometry.get("hard_block_endpoint_mix")
+    if not isinstance(mix, Mapping):
+        raise RapidWrightMappingError(f"{field}.hard_block_endpoint_mix must be an object")
+    total = 0.0
+    for key in ("clb", "bram", "dsp", "uram"):
+        value = _finite_number(mix.get(key), f"{field}.hard_block_endpoint_mix.{key}")
+        if value < 0.0 or value > 1.0:
+            raise RapidWrightMappingError(
+                f"{field}.hard_block_endpoint_mix.{key} must be in [0, 1]"
+            )
+        total += value
+    classified_count = mix.get("classified_endpoint_count")
+    if isinstance(classified_count, int) and not isinstance(classified_count, bool) and classified_count > 0:
+        if abs(total - 1.0) > 0.000001:
+            raise RapidWrightMappingError(
+                f"{field}.hard_block_endpoint_mix fractions must sum to 1.0"
+            )
+
+
+def _validate_coordinate_or_unavailable(value: Any, field: str) -> None:
+    if isinstance(value, Mapping):
+        _validate_unavailable_object(value, field)
+        return
+    if not isinstance(value, Sequence) or isinstance(value, (str, bytes, bytearray)):
+        raise RapidWrightMappingError(f"{field} must be an [x, y] pair or unavailable object")
+    if len(value) != 2:
+        raise RapidWrightMappingError(f"{field} must contain two coordinates")
+    _finite_number(value[0], f"{field}[0]")
+    _finite_number(value[1], f"{field}[1]")
+
+
+def _validate_number_or_unavailable(
+    value: Any,
+    field: str,
+    *,
+    minimum: float | None = None,
+    maximum: float | None = None,
+) -> None:
+    if isinstance(value, Mapping):
+        _validate_unavailable_object(value, field)
+        return
+    number = _finite_number(value, field)
+    if minimum is not None and number < minimum:
+        raise RapidWrightMappingError(f"{field} must be >= {minimum}")
+    if maximum is not None and number > maximum:
+        raise RapidWrightMappingError(f"{field} must be <= {maximum}")
+
+
+def _validate_unavailable_object(value: Any, field: str) -> None:
+    if not isinstance(value, Mapping):
+        raise RapidWrightMappingError(f"{field} must be an unavailable object")
+    if value.get("available") is not False:
+        raise RapidWrightMappingError(f"{field}.available must be false")
+    _non_empty_string(value.get("reason"), f"{field}.reason")
+
+
+def _finite_number(value: Any, field: str) -> float:
+    if isinstance(value, bool) or value is None:
+        raise RapidWrightMappingError(f"{field} must be a finite number")
+    try:
+        result = float(value)
+    except (TypeError, ValueError) as exc:
+        raise RapidWrightMappingError(f"{field} must be a finite number") from exc
+    if not math.isfinite(result):
+        raise RapidWrightMappingError(f"{field} must be finite")
+    return result
 
 
 def _validate_snapshot(snapshot: Mapping[str, Any]) -> Mapping[str, Any]:
@@ -516,6 +782,51 @@ def _ensure_no_forbidden_fields(value: Any) -> None:
     if isinstance(value, Sequence) and not isinstance(value, (str, bytes, bytearray)):
         for item in value:
             _ensure_no_forbidden_fields(item)
+
+
+def _ensure_no_enrichment_forbidden_fields(value: Any) -> None:
+    forbidden = {
+        "route_bbox_tiles",
+        "route_centroid_xy",
+        "route_detour_shape",
+        "hard_block_route_crossing_score",
+        "detour_ratio",
+        "direct_distance",
+        "routed_length",
+        "route_pressure",
+        "route_pressure_windows",
+        "fanout_hot_nets",
+        "congestion_score",
+        "root_cause",
+        "root_cause_label",
+        "recommended_action",
+        "recommended_actions",
+        "action_score",
+        "action_scores",
+        "pathology_guess",
+        "centroid_xy",
+    }
+    if isinstance(value, Mapping):
+        for key, item in value.items():
+            if key == "mapping_report":
+                continue
+            if key in forbidden:
+                raise RapidWrightMappingError(
+                    f"RapidWright enrichment report includes out-of-scope field {key!r}"
+                )
+            _ensure_no_enrichment_forbidden_fields(item)
+        return
+    if isinstance(value, Sequence) and not isinstance(value, (str, bytes, bytearray)):
+        for item in value:
+            _ensure_no_enrichment_forbidden_fields(item)
+
+
+def _copy_json_like(value: Any) -> Any:
+    if isinstance(value, Mapping):
+        return {str(key): _copy_json_like(item) for key, item in value.items()}
+    if isinstance(value, Sequence) and not isinstance(value, (str, bytes, bytearray)):
+        return [_copy_json_like(item) for item in value]
+    return value
 
 
 def _same_path(left: Any, right: Any) -> bool:

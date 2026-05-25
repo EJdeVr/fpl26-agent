@@ -23,6 +23,7 @@ from fpl26_agent.config import FeatureExtractionConfig
 from fpl26_agent.config import repo_root
 from fpl26_agent.features.rapidwright_mapping import (
     build_candidate_group_mapping_payload,
+    validate_rapidwright_enrichment_report,
     validate_rapidwright_mapping_report,
 )
 from fpl26_agent.metrics.contest_clock import ContestCriticalPath
@@ -410,11 +411,18 @@ class RwWorkerClient:
             params=request_payload,
             timeout_sec=self.feature_timeout_sec,
         )
-        validate_rapidwright_mapping_report(
-            response.result,
-            checkpoint=checkpoint,
-            candidate_path_group_snapshot=candidate_path_group_snapshot,
-        )
+        if mapping_only:
+            validate_rapidwright_mapping_report(
+                response.result,
+                checkpoint=checkpoint,
+                candidate_path_group_snapshot=candidate_path_group_snapshot,
+            )
+        else:
+            validate_rapidwright_enrichment_report(
+                response.result,
+                checkpoint=checkpoint,
+                candidate_path_group_snapshot=candidate_path_group_snapshot,
+            )
         return response
 
     def localize_and_unroute_selective_reroute(

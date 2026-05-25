@@ -36,8 +36,10 @@ from fpl26_agent.features.candidate_groups import (
 )
 from fpl26_agent.features.global_context import build_global_context
 from fpl26_agent.features.rapidwright_mapping import (
+    RAPIDWRIGHT_ENRICHMENT_SCHEMA,
     RAPIDWRIGHT_MAPPING_REPORT_SCHEMA,
     RAPIDWRIGHT_MAPPING_REPORT_SOURCE,
+    apply_rapidwright_enrichment_to_snapshot,
 )
 from fpl26_agent.features.vivado_timing import (
     VIVADO_CRITICAL_PATH_EXPORT_SCHEMA,
@@ -249,7 +251,7 @@ def run_benchmark(args: argparse.Namespace) -> int:
             "nworst": args.path_group_validation_nworst,
         },
         "rapidwright_mapping": {
-            "mapping_only": True,
+            "mapping_only": False,
         },
         "cases": records,
     }
@@ -366,6 +368,8 @@ def run_one_case(
     cleanup = DcpCleanupResult()
     global_context_payload: dict[str, Any] | None = None
     rapidwright_mapping_report: dict[str, Any] | None = None
+    rapidwright_enrichment_report: dict[str, Any] | None = None
+    candidate_snapshot: dict[str, Any] | None = None
 
     try:
         operation = "initialize_official_checkpoint"
@@ -533,19 +537,49 @@ def run_one_case(
         )
 
         operation = "enrich_candidate_path_groups"
-        mapping_response = rw_worker.enrich_candidate_path_groups(
+        enrichment_response = rw_worker.enrich_candidate_path_groups(
             checkpoint=reload_provenance.checkpoint,
             candidate_path_group_snapshot=candidate_snapshot,
             vivado_path_export=critical_path_export,
-            mapping_only=True,
+            mapping_only=False,
         )
-        rapidwright_mapping_report = dict(mapping_response.result)
+        rapidwright_enrichment_report = dict(enrichment_response.result)
+        embedded_mapping_report = rapidwright_enrichment_report.get("mapping_report")
+        if not isinstance(embedded_mapping_report, dict):
+            raise FeatureExtractionBenchmarkError(
+                "RapidWright enrichment response did not include mapping_report"
+            )
+        rapidwright_mapping_report = embedded_mapping_report
         write_json_atomic(
             artifact_paths[contracts.RAPIDWRIGHT_MAPPING_REPORT_ARTIFACT],
             rapidwright_mapping_report,
         )
         producer_statuses[contracts.RAPIDWRIGHT_MAPPING_REPORT_ARTIFACT] = (
             _rapidwright_mapping_report_status(rapidwright_mapping_report)
+        )
+
+        write_json_atomic(
+            artifact_paths[contracts.RAPIDWRIGHT_ENRICHMENT_ARTIFACT],
+            rapidwright_enrichment_report,
+        )
+        producer_statuses[contracts.RAPIDWRIGHT_ENRICHMENT_ARTIFACT] = (
+            _rapidwright_enrichment_status(rapidwright_enrichment_report)
+        )
+
+        operation = "apply_rapidwright_enrichment_to_snapshot"
+        candidate_snapshot = apply_rapidwright_enrichment_to_snapshot(
+            candidate_snapshot,
+            rapidwright_enrichment_report,
+        )
+        write_json_atomic(
+            artifact_paths[contracts.CANDIDATE_PATH_GROUP_SNAPSHOT_ARTIFACT],
+            candidate_snapshot,
+        )
+        producer_statuses[contracts.CANDIDATE_PATH_GROUP_SNAPSHOT_ARTIFACT] = (
+            _candidate_path_group_snapshot_status(
+                candidate_snapshot,
+                top_k=args.top_k_candidate_groups,
+            )
         )
         status = "succeeded"
     except Exception as exc:
@@ -697,6 +731,46 @@ def run_one_case(
                 )
             except Exception as artifact_exc:
                 failure["artifact_write_error"] = _exception_summary(artifact_exc)
+            failed_enrichment_artifact = _failed_artifact(
+                artifact_name=contracts.RAPIDWRIGHT_ENRICHMENT_ARTIFACT,
+                schema_or_contract_version=RAPIDWRIGHT_ENRICHMENT_SCHEMA,
+                producer="RapidWright CandidateGroupFeatureService enrichment",
+                reason=(
+                    "RapidWright candidate group enrichment failed; no synthetic "
+                    "geometry emitted."
+                ),
+                error=_exception_summary(exc),
+            )
+            producer_statuses[contracts.RAPIDWRIGHT_ENRICHMENT_ARTIFACT] = (
+                failed_enrichment_artifact
+            )
+            try:
+                write_json_atomic(
+                    artifact_paths[contracts.RAPIDWRIGHT_ENRICHMENT_ARTIFACT],
+                    failed_enrichment_artifact,
+                )
+            except Exception as artifact_exc:
+                failure["artifact_write_error"] = _exception_summary(artifact_exc)
+        if operation == "apply_rapidwright_enrichment_to_snapshot":
+            failed_artifact = _failed_artifact(
+                artifact_name=contracts.CANDIDATE_PATH_GROUP_SNAPSHOT_ARTIFACT,
+                schema_or_contract_version=(
+                    contracts.CANDIDATE_PATH_GROUP_SNAPSHOT_SCHEMA_VERSION
+                ),
+                producer="fpl26_agent.features.rapidwright_mapping",
+                reason="RapidWright placement geometry could not be applied to the snapshot.",
+                error=_exception_summary(exc),
+            )
+            producer_statuses[contracts.CANDIDATE_PATH_GROUP_SNAPSHOT_ARTIFACT] = (
+                failed_artifact
+            )
+            try:
+                write_json_atomic(
+                    artifact_paths[contracts.CANDIDATE_PATH_GROUP_SNAPSHOT_ARTIFACT],
+                    failed_artifact,
+                )
+            except Exception as artifact_exc:
+                failure["artifact_write_error"] = _exception_summary(artifact_exc)
     finally:
         close_results = _close_tools(vivado=vivado, rw_worker=rw_worker)
         tools["close_results"] = close_results
@@ -750,8 +824,12 @@ def run_one_case(
         record["failure"] = failure
     if global_context_payload is not None:
         record["global_context"] = global_context_payload
+    if candidate_snapshot is not None:
+        record["candidate_path_group_snapshot"] = candidate_snapshot
     if rapidwright_mapping_report is not None:
         record["rapidwright_mapping_report"] = rapidwright_mapping_report
+    if rapidwright_enrichment_report is not None:
+        record["rapidwright_enrichment"] = rapidwright_enrichment_report
     write_json_atomic(artifact_paths[contracts.FINAL_FEATURE_EXTRACTION_ARTIFACT], record)
     return record
 
@@ -875,12 +953,11 @@ def _producer_statuses() -> dict[str, dict[str, Any]]:
             producer="RapidWright CandidateGroupFeatureService mapping",
             reason="RapidWright name/object mapping has not run yet for this case.",
         ),
-        contracts.RAPIDWRIGHT_ENRICHMENT_ARTIFACT: _not_implemented_artifact(
+        contracts.RAPIDWRIGHT_ENRICHMENT_ARTIFACT: _pending_artifact(
             artifact_name=contracts.RAPIDWRIGHT_ENRICHMENT_ARTIFACT,
-            schema_or_contract_version="not_defined_until_prompts_8_to_14",
+            schema_or_contract_version=RAPIDWRIGHT_ENRICHMENT_SCHEMA,
             producer="RapidWright CandidateGroupFeatureService enrichment",
-            implemented_by_prompt=8,
-            reason="RapidWright geometry, route, fanout, blockers, pressure, and evidence flags are added by later prompts.",
+            reason="RapidWright placement geometry enrichment has not run yet for this case.",
         ),
     }
 
@@ -899,6 +976,7 @@ def _candidate_path_group_snapshot_status(
     first_timing_source = None
     validated_group_count = 0
     generated_group_path_tcl_count = 0
+    geometry_group_count = 0
     if isinstance(candidate_path_groups, list):
         for group in candidate_path_groups:
             if not isinstance(group, dict):
@@ -911,6 +989,11 @@ def _candidate_path_group_snapshot_status(
             selector = group.get("selector")
             if isinstance(selector, dict) and selector.get("generated_group_path_tcl"):
                 generated_group_path_tcl_count += 1
+            geometry = group.get("geometry")
+            if isinstance(geometry, dict) and geometry.get("source") == (
+                RAPIDWRIGHT_MAPPING_REPORT_SOURCE
+            ):
+                geometry_group_count += 1
     return {
         "artifact_name": contracts.CANDIDATE_PATH_GROUP_SNAPSHOT_ARTIFACT,
         "schema_or_contract_version": (
@@ -923,6 +1006,7 @@ def _candidate_path_group_snapshot_status(
         "emitted_group_count": group_count,
         "validated_group_count": validated_group_count,
         "generated_group_path_tcl_count": generated_group_path_tcl_count,
+        "geometry_group_count": geometry_group_count,
         "current_most_critical_group_id": snapshot.get(
             "current_most_critical_group_id"
         ),
@@ -1134,6 +1218,49 @@ def _rapidwright_mapping_report_status(report: dict[str, Any]) -> dict[str, Any]
     }
 
 
+def _rapidwright_enrichment_status(report: dict[str, Any]) -> dict[str, Any]:
+    candidate_groups = report.get("candidate_groups", [])
+    group_count = len(candidate_groups) if isinstance(candidate_groups, list) else 0
+    geometry_group_count = 0
+    complete_endpoint_geometry_count = 0
+    unavailable_geometry_fields = 0
+    if isinstance(candidate_groups, list):
+        for group in candidate_groups:
+            if not isinstance(group, dict):
+                continue
+            geometry = group.get("geometry")
+            if not isinstance(geometry, dict):
+                continue
+            if geometry.get("source") == RAPIDWRIGHT_MAPPING_REPORT_SOURCE:
+                geometry_group_count += 1
+            if (
+                isinstance(geometry.get("launch_data_pin_xy"), list)
+                and isinstance(geometry.get("capture_data_pin_centroid_xy"), list)
+            ):
+                complete_endpoint_geometry_count += 1
+            for value in geometry.values():
+                if isinstance(value, dict) and value.get("available") is False:
+                    unavailable_geometry_fields += 1
+    summary = report.get("summary", {})
+    return {
+        "artifact_name": contracts.RAPIDWRIGHT_ENRICHMENT_ARTIFACT,
+        "schema_or_contract_version": RAPIDWRIGHT_ENRICHMENT_SCHEMA,
+        "producer": "RapidWright CandidateGroupFeatureService enrichment",
+        "status": "ok",
+        "source": report.get("source", RAPIDWRIGHT_MAPPING_REPORT_SOURCE),
+        "target_clock": report.get("target_clock"),
+        "candidate_group_count": group_count,
+        "geometry_group_count": geometry_group_count,
+        "complete_endpoint_geometry_count": complete_endpoint_geometry_count,
+        "unavailable_geometry_field_count": unavailable_geometry_fields,
+        "groups_with_geometry_diagnostics": (
+            summary.get("groups_with_geometry_diagnostics")
+            if isinstance(summary, dict)
+            else None
+        ),
+    }
+
+
 def _failed_artifact(
     *,
     artifact_name: str,
@@ -1149,24 +1276,6 @@ def _failed_artifact(
         "status": "failed",
         "reason": reason,
         "error": error,
-    }
-
-
-def _not_implemented_artifact(
-    *,
-    artifact_name: str,
-    schema_or_contract_version: str,
-    producer: str,
-    implemented_by_prompt: int,
-    reason: str,
-) -> dict[str, Any]:
-    return {
-        "artifact_name": artifact_name,
-        "schema_or_contract_version": schema_or_contract_version,
-        "producer": producer,
-        "status": "not_implemented",
-        "implemented_by_prompt": implemented_by_prompt,
-        "reason": reason,
     }
 
 
