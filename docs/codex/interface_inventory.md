@@ -633,6 +633,15 @@ P3 QA hardening:
 ---
 
 ## 7. Policy schema contract
+### Local action registry seam
+- Owner: `src/fpl26_agent/actions/`.
+- Prompt 04 introduces a final-shaped local action metadata registry before LLM integration. It is not the executor and does not change controller dispatch.
+- `ActionSpec` exposes `action_id`, `name`, `description`, JSON-schema-like `params_schema`, `ActionToolContract`, `equivalence_mode`, optional `estimated_runtime_sec`, tags, and optional `legacy_catalog_id`.
+- `ActionToolContract` is phase-free and records only whether Vivado/RapidWright are required or mutated plus the candidate source (`vivado`, `rapidwright`, `none`, or `unknown`).
+- First-class physopt specs cover `physopt.runtime` and `physopt.explore` with Vivado-only mutation, `RECIPE_CERTIFICATE` equivalence, preset-derived runtime estimates, and permissive smoke params (`{}`) while rejecting unknown keys or the wrong `physopt_mode`.
+- `build_default_action_registry(...)` includes metadata-only wrappers for existing non-noop legacy catalog entries so benchmark manifests can be validated against a final-shaped action surface while execution still flows through the current controller.
+- `tools/benchmark/run_recipe_portfolio_benchmark.py` validates manifest `action_id` and scripted action params through the registry before starting Vivado or RapidWright and emits compact selected action-spec summaries in `planner_trace.jsonl`.
+
 ### Files
 - `schemas/policy_request.schema.json`
 - `schemas/policy_response.schema.json`

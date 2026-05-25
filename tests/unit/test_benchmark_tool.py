@@ -145,6 +145,62 @@ class ControlLoopBenchmarkToolTests(unittest.TestCase):
             ).read_text(encoding="utf-8")
             self.assertIn("planner_decision", trace)
             self.assertIn("legacy_controller_action_filter", trace)
+            self.assertIn("selected_action_spec", trace)
+            self.assertIn("physopt.runtime", trace)
+
+    def test_dry_run_rejects_unknown_manifest_action_through_registry(self) -> None:
+        tool = _load_tool_module()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            manifest_path = root / "manifest.yaml"
+            output_dir = root / "outputs"
+            work_dir = root / "work"
+            manifest_path.write_text(
+                "\n".join(
+                    [
+                        "run:",
+                        "  max_iterations: 1",
+                        f"  output_dir: {output_dir.as_posix()}",
+                        f"  work_dir: {work_dir.as_posix()}",
+                        "  compile_worker: never",
+                        "benchmarks:",
+                        "  - id: vexriscv_re-place_2025.1",
+                        "    filter: vexriscv_re-place_2025.1",
+                        "scenarios:",
+                        "  - id: bad_action",
+                        "    planner: scripted",
+                        "    actions:",
+                        "      - action_id: missing.action",
+                        "        params: {}",
+                        "        rationale: must fail before tool startup",
+                        "",
+                    ]
+                ),
+                encoding="utf-8",
+            )
+
+            with patch.object(
+                sys,
+                "argv",
+                [
+                    "run_recipe_portfolio_benchmark.py",
+                    "--manifest",
+                    str(manifest_path),
+                    "--dry-run",
+                ],
+            ):
+                exit_code = tool.main()
+
+            self.assertEqual(exit_code, 2)
+            scenario_dirs = list(output_dir.glob("*/vexriscv_re-place_2025.1/bad_action"))
+            self.assertEqual(len(scenario_dirs), 1)
+            scenario_dir = scenario_dirs[0]
+            summary = (scenario_dir / "summary.json").read_text(encoding="utf-8")
+            timeline = (scenario_dir / "timeline.jsonl").read_text(encoding="utf-8")
+            self.assertIn("action_registry_validation", summary)
+            self.assertIn("Unknown action_id: missing.action", summary)
+            self.assertIn("dcp.exception", timeline)
+            self.assertTrue((scenario_dir / "planner_trace.jsonl").exists())
 
 
 def _load_tool_module():

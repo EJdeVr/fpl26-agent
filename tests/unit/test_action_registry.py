@@ -1,0 +1,108 @@
+from __future__ import annotations
+
+import unittest
+
+from fpl26_agent.actions import ActionRegistry, ActionSpec, ActionToolContract
+from fpl26_agent.actions.registry import build_default_action_registry
+from fpl26_agent.planning import PlanningRequest
+from fpl26_agent.policy.action_catalog import P4_VALIDATION_NOOP
+from fpl26_agent.types import ActionId, EquivalenceMode
+
+
+class ActionRegistryTests(unittest.TestCase):
+    def test_default_registry_exposes_first_class_physopt_specs(self) -> None:
+        registry = build_default_action_registry()
+
+        runtime = registry.get(ActionId.PHYSOPT_RUNTIME.value)
+        explore = registry.get(ActionId.PHYSOPT_EXPLORE.value)
+
+        self.assertEqual(runtime.action_id, "physopt.runtime")
+        self.assertEqual(explore.action_id, "physopt.explore")
+        self.assertTrue(runtime.tool_contract.requires_vivado)
+        self.assertFalse(runtime.tool_contract.requires_rapidwright)
+        self.assertEqual(runtime.tool_contract.candidate_source, "vivado")
+        self.assertEqual(runtime.equivalence_mode_value, EquivalenceMode.RECIPE_CERTIFICATE.value)
+        self.assertEqual(runtime.estimated_runtime_sec, 180)
+
+    def test_specs_are_phase_free(self) -> None:
+        registry = build_default_action_registry()
+        forbidden = {
+            "phase",
+            "implementation_phase",
+            "implementation_status",
+            "scaffold_only",
+        }
+
+        for spec in registry.all_specs():
+            payload = spec.to_dict()
+            self.assertFalse(forbidden & set(payload), spec.action_id)
+            self.assertNotIn("P4", repr(payload))
+            self.assertNotIn("P5", repr(payload))
+            self.assertNotIn("P6", repr(payload))
+            self.assertNotIn("P7", repr(payload))
+
+    def test_physopt_params_validation_accepts_smoke_shapes(self) -> None:
+        registry = build_default_action_registry()
+
+        registry.validate_params(ActionId.PHYSOPT_RUNTIME.value, {})
+        registry.validate_params(
+            ActionId.PHYSOPT_RUNTIME.value,
+            {"physopt_mode": "scoped_routing_opt"},
+        )
+
+    def test_physopt_params_validation_rejects_unknown_or_wrong_shapes(self) -> None:
+        registry = build_default_action_registry()
+
+        with self.assertRaisesRegex(ValueError, "Additional properties"):
+            registry.validate_params(ActionId.PHYSOPT_RUNTIME.value, {"unknown": True})
+
+        with self.assertRaisesRegex(ValueError, "not one of"):
+            registry.validate_params(
+                ActionId.PHYSOPT_RUNTIME.value,
+                {"physopt_mode": "scoped_placement_routing_opt"},
+            )
+
+    def test_unknown_action_fails_cleanly_and_no_noop_is_registered(self) -> None:
+        registry = build_default_action_registry()
+
+        self.assertIsNone(registry.maybe_get(P4_VALIDATION_NOOP))
+        with self.assertRaisesRegex(ValueError, "Unknown action_id"):
+            registry.validate_action_id("missing.action")
+        with self.assertRaises(KeyError):
+            registry.get("missing.action")
+
+    def test_planning_request_can_carry_compact_registry_specs(self) -> None:
+        registry = build_default_action_registry()
+        request = PlanningRequest(
+            iteration_index=0,
+            scenario_id="physopt_runtime_smoke",
+            action_specs=registry.compact_specs(),
+        )
+
+        payload = request.to_json_dict()
+
+        self.assertGreater(len(payload["action_specs"]), 1)
+        self.assertEqual(payload["action_specs"][0]["action_id"], ActionId.PHYSOPT_RUNTIME.value)
+
+    def test_registry_rejects_duplicate_specs(self) -> None:
+        spec = ActionSpec(
+            action_id="custom.action",
+            name="Custom Action",
+            description="Unit-test action.",
+            params_schema={"type": "object"},
+            tool_contract=ActionToolContract(
+                requires_vivado=False,
+                requires_rapidwright=False,
+                mutates_vivado=False,
+                mutates_rapidwright=False,
+                candidate_source="none",
+            ),
+            equivalence_mode=EquivalenceMode.NOT_RUN,
+        )
+
+        with self.assertRaisesRegex(ValueError, "Duplicate action spec"):
+            ActionRegistry([spec, spec])
+
+
+if __name__ == "__main__":
+    unittest.main()
