@@ -72,7 +72,7 @@ public final class DetourMoveService {
         "pathology_guess",
         "pathology_confidence"
     );
-    private static final Map<String, DetourMoveHardCaps> P7_HARD_CAPS = Map.of(
+    private static final Map<String, DetourMoveHardCaps> DETOUR_MOVE_HARD_CAPS = Map.of(
         MOVE_DETOUR_GUIDED,
         new DetourMoveHardCaps(16, 1, 16, 16, 12, 12, 8.0, 0, 240),
         MOVE_DETOUR_GUIDED_FENCE_AWARE,
@@ -2185,7 +2185,7 @@ public final class DetourMoveService {
         }
 
         private static DetourMoveActionParams fromJson(String actionId, String json) {
-            DetourMoveHardCaps hardCaps = P7_HARD_CAPS.get(actionId);
+            DetourMoveHardCaps hardCaps = DETOUR_MOVE_HARD_CAPS.get(actionId);
             if (hardCaps == null) {
                 throw new DetourMoveParamException("unsupported_detour_move_action");
             }

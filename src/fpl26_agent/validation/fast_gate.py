@@ -26,7 +26,7 @@ class FastGateDecision:
 
 
 def evaluate_fast_gate(vivado_session: FastGateRunner) -> FastGateDecision:
-    """Run Vivado's fast gate and map its evidence to P4 reason codes."""
+    """Run Vivado's fast gate and map its evidence to rejection reasons."""
 
     try:
         result = vivado_session.run_fast_gate()

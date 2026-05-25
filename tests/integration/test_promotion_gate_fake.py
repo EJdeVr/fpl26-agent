@@ -1,4 +1,4 @@
-from __future__ import annotations
+﻿from __future__ import annotations
 
 import shutil
 import unittest
@@ -111,8 +111,8 @@ class PromotionGateFakeIntegrationTests(unittest.TestCase):
         return PromotionGateRequest(
             candidate_id=f"candidate-{scratch.stem}",
             iteration=1,
-            action_id="p4.validation_noop",
-            action_params={"mode": "noop"},
+            action_id="test.validation_action",
+            action_params={"mode": "test"},
             equivalence_mode=EquivalenceMode.EXACT_LOGICAL_HASH,
             contest_clock="clk_fpl26contest",
             current_best_checkpoint=self.official,
@@ -189,3 +189,4 @@ def _metrics(*, wns: float, fmax: float) -> ContestClockMetrics:
 
 if __name__ == "__main__":
     unittest.main()
+

@@ -1,4 +1,4 @@
-from __future__ import annotations
+﻿from __future__ import annotations
 
 import json
 import shutil
@@ -1322,8 +1322,8 @@ class PromotionGateTests(unittest.TestCase):
         return PromotionGateRequest(
             candidate_id=candidate_id or f"candidate-{scratch.stem}",
             iteration=1,
-            action_id="p4.validation_noop",
-            action_params={"mode": "noop"},
+            action_id="test.validation_action",
+            action_params={"mode": "test"},
             equivalence_mode=EquivalenceMode.EXACT_LOGICAL_HASH,
             contest_clock="clk_fpl26contest",
             current_best_checkpoint=self.official,
@@ -1512,3 +1512,4 @@ def _fast_gate(
 
 if __name__ == "__main__":
     unittest.main()
+

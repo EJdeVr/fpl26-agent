@@ -23,7 +23,7 @@ from fpl26_agent.validation.recipe_certificates import (
 
 
 CLUSTERED_REPLICATION_RECIPE_NAME = "clustered_replication"
-CLUSTERED_REPLICATION_RECIPE_VERSION = "p6-seam5-short-cone-region-clustering"
+CLUSTERED_REPLICATION_RECIPE_VERSION = "clustered-replication-v1"
 CLUSTERED_REPLICATION_PLANNER_ALGORITHM = "clustered_replication_v1"
 CLUSTERED_REPLICATION_CERTIFICATE_KIND = "clustered_replication_v1"
 
@@ -129,10 +129,10 @@ class ClusteredReplicationHardCaps:
     clustered_sandbox_probe_budget: int
 
 
-# Presets are the policy surface. These code constants are hard safety caps for
-# early P6, documented and tested so accidentally broad YAML cannot expand the
-# first replication planner into an implementation-wide rewrite.
-P6_REPLICATION_HARD_CAPS_BY_ACTION = {
+# Presets are the policy surface. These code constants are hard safety caps so
+# accidentally broad YAML cannot expand the first replication planner into an
+# implementation-wide rewrite.
+CLUSTERED_REPLICATION_HARD_CAPS_BY_ACTION = {
     REPLICATE_CLUSTERED_SMALL: ClusteredReplicationHardCaps(
         max_candidate_objects=24,
         max_paths_scanned=16,
@@ -611,7 +611,7 @@ def normalize_clustered_replication_params(
         field: _positive_int(params.get(field), INVALID_REPLICATION_LIMIT)
         for field in _CAP_FIELDS
     }
-    hard_caps = P6_REPLICATION_HARD_CAPS_BY_ACTION[action_id]
+    hard_caps = CLUSTERED_REPLICATION_HARD_CAPS_BY_ACTION[action_id]
     normalized_caps = {
         field: min(requested_caps[field], int(getattr(hard_caps, field)))
         for field in _CAP_FIELDS
@@ -1507,7 +1507,7 @@ def _finalize_replication_certificate(
         "method",
         _worker_method_for_replication_type(payload.get("replication_type")),
     )
-    worker_evidence.setdefault("worker_version", "p6-seam5-python-finalized")
+    worker_evidence.setdefault("worker_version", "clustered-replication-python-v1")
     worker_evidence["plan_digest"] = str(
         worker_evidence.get("plan_digest") or plan.get("plan_digest") or ""
     )

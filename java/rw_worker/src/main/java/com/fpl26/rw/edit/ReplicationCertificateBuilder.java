@@ -68,7 +68,7 @@ public final class ReplicationCertificateBuilder {
         certificate.put("vivado_repair_scope", vivadoRepairScope);
         Map<String, Object> workerEvidence = new LinkedHashMap<>();
         workerEvidence.put("method", workerMethod);
-        workerEvidence.put("worker_version", "p6-seam5-rw-worker");
+        workerEvidence.put("worker_version", "clustered-replication-rw-worker-v1");
         workerEvidence.put("plan_digest", planDigest);
         workerEvidence.put("proof_stages", proofStages);
         certificate.put("worker_evidence", workerEvidence);

@@ -22,9 +22,9 @@ from fpl26_agent.utils.json_io import read_json
 from fpl26_agent.validation.checkpoint_manager import fingerprint_checkpoint
 
 
-P7_MOVEMENT_SCHEMA_VERSION = 1
+DETOUR_MOVE_SCHEMA_VERSION = 1
 DETOUR_LOCAL_MOVE_RECIPE_NAME = "detour_local_move"
-DETOUR_LOCAL_MOVE_RECIPE_VERSION = "p7-seam6-minimal-recipe"
+DETOUR_LOCAL_MOVE_RECIPE_VERSION = "detour-local-move-v1"
 DETOUR_MOVE_PLAN_KIND = "detour_local_move_v1"
 DETOUR_PHYSICAL_MOVE_PROOF_KIND = "detour_physical_move_v1"
 
@@ -85,7 +85,7 @@ class DetourMoveHardCaps:
     timeout_sec: int
 
 
-P7_DETOUR_MOVE_HARD_CAPS_BY_ACTION = {
+DETOUR_MOVE_HARD_CAPS_BY_ACTION = {
     MOVE_DETOUR_GUIDED: DetourMoveHardCaps(
         max_candidate_cells=16,
         max_moved_cells=1,
@@ -241,7 +241,7 @@ class DetourMovePlan:
     rejected_candidate_summaries: tuple[Mapping[str, Any], ...]
     placement_bucket_summary: Mapping[str, Any]
     plan_kind: str = DETOUR_MOVE_PLAN_KIND
-    schema_version: int = P7_MOVEMENT_SCHEMA_VERSION
+    schema_version: int = DETOUR_MOVE_SCHEMA_VERSION
 
     def __post_init__(self) -> None:
         if self.action_id not in DETOUR_MOVE_ACTION_IDS:
@@ -332,7 +332,7 @@ class DetourMoveApplyResponse:
     plan_digest: str | None
     scope_digest: str | None
     rejection_reason: str | None = None
-    schema_version: int = P7_MOVEMENT_SCHEMA_VERSION
+    schema_version: int = DETOUR_MOVE_SCHEMA_VERSION
 
     def __post_init__(self) -> None:
         if self.status not in {"ok", "error"}:
@@ -408,7 +408,7 @@ class DetourLocalMoveExecutionResult:
 
     def __post_init__(self) -> None:
         if self.equivalence_mode != EquivalenceMode.EXACT_LOGICAL_HASH:
-            raise ValueError("P7 detour movement must use exact logical hash")
+            raise ValueError("detour movement must use exact logical hash")
         if self.mutated and self.failure_reason_code is not None:
             raise ValueError("Mutated detour result cannot carry a failure reason")
         if not self.mutated and not self.failure_reason_code:
@@ -508,7 +508,7 @@ class DetourMoveProof:
     proof_stages: Mapping[str, Any]
     final_signoff_authority: Mapping[str, Any]
     proof_kind: str = DETOUR_PHYSICAL_MOVE_PROOF_KIND
-    schema_version: int = P7_MOVEMENT_SCHEMA_VERSION
+    schema_version: int = DETOUR_MOVE_SCHEMA_VERSION
 
     def __post_init__(self) -> None:
         if self.action_id not in DETOUR_MOVE_ACTION_IDS:
@@ -958,7 +958,7 @@ def normalize_detour_move_params(
         params.get("max_boundary_route_cost"),
         INVALID_DETOUR_MOVE_LIMIT,
     )
-    hard_caps = P7_DETOUR_MOVE_HARD_CAPS_BY_ACTION[action_id]
+    hard_caps = DETOUR_MOVE_HARD_CAPS_BY_ACTION[action_id]
     normalized_caps: dict[str, int | float] = {
         field: min(requested_caps[field], getattr(hard_caps, field))
         for field in _CAP_FIELDS

@@ -7,7 +7,7 @@ from fpl26_agent.metrics.route_status import FastGateResult
 from tools.phase3.run_feature_extractor_benchmark import fast_gate_to_dict
 
 
-class Phase3BenchmarkSerializationTests(unittest.TestCase):
+class FeatureExtractorBenchmarkSerializationTests(unittest.TestCase):
     def test_fast_gate_serialization_preserves_raw_line(self) -> None:
         raw_line = (
             "FPL26_FAST_GATE schema_version=1 route_ok=1 hold_ok=1 "

@@ -1,6 +1,6 @@
 # Control Loop Recipe Portfolio Benchmark
 
-This directory contains the general benchmark harness used during Python control-loop restructuring. It is intentionally final-shaped: new cleanup seams should keep this tool working while the production runtime moves away from historical wrappers.
+This directory contains the general benchmark harness used to prove the Python runtime loop during restructuring and cleanup. It is intentionally final-shaped: new cleanup seams should keep this tool working.
 
 The current implementation supports two runtime engine labels:
 
@@ -42,7 +42,7 @@ For ad hoc non-manifest runs, use `--planner scripted`, `--planner null`, or `--
 
 - `scripted` records a final-shaped planner decision. Supported actions are selected by the runtime loop.
 - `null` records a stop decision and writes the artifact contract without running FPGA tools.
-- `current-policy` delegates selection to the legacy deterministic controller path and records that delegation in `planner_trace.jsonl`.
+- `current-policy` is a compatibility label. Forced runtime-loop scenarios are translated into scripted action choices and recorded in `planner_trace.jsonl`.
 
 Scripted action `params` are preserved in planner traces and validated against the action registry before tool startup.
 

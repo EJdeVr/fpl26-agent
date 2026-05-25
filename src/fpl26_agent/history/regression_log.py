@@ -68,7 +68,7 @@ class RegressionRecord:
 
 
 class RegressionLog:
-    """Append-only JSONL recorder for compact P4 rejection/no-gain history."""
+    """Append-only JSONL recorder for compact rejection/no-gain history."""
 
     def __init__(
         self,

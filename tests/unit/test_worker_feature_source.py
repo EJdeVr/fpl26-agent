@@ -331,7 +331,7 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("movement_plan", detour_source)
         self.assertIn("detour-move-plan-sha256", detour_source)
         self.assertIn("detour-move-scope-sha256", detour_source)
-        self.assertIn("P7_HARD_CAPS", detour_source)
+        self.assertIn("DETOUR_MOVE_HARD_CAPS", detour_source)
         self.assertIn("detour_move_hard_cap_exceeded", detour_source)
         self.assertIn("read_only", detour_source)
         self.assertIn("no_candidate_dcp_written", detour_source)
@@ -2306,7 +2306,7 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertNotIn("recordLutRejection", budget_record_source)
         self.assertNotIn("rejectedCandidateSummaries", budget_record_source)
 
-    def test_planning_root_selector_scaffolding_groups_by_source_scope(self) -> None:
+    def test_planning_root_selector_groups_by_source_scope(self) -> None:
         cluster_source = java_source("edit", "ClusteredReplicationService.java")
         key_source = class_body(cluster_source, "private static final class PlanningRootKey {")
         root_source = class_body(cluster_source, "private static final class PlanningRoot {")

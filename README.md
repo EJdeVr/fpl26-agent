@@ -1,15 +1,26 @@
 # fpl26-agent
 
-Deterministic baseline harness for the FPL 2026 FPGA backend optimizer.
+`fpl26-agent` is a contest-clock optimizer control plane for already implemented UltraScale+ `xcvu3p` design checkpoints. It coordinates persistent Vivado and RapidWright sessions, measures the current best design, asks a bounded planner for registered actions, executes deterministic recipes, and promotes only candidates that pass legality, timing, and equivalence gates.
 
-Phase 1 established the Python entry point, default configuration, logging shape, Vivado-backed contest-clock measurement, and checkpoint ownership. Phase 2 has begun with a narrow RapidWright worker service: Python can start a persistent local Java worker, health-check it over a bounded line-delimited JSON stdio protocol, and round-trip real DCPs through RapidWright `Design.readCheckpoint` / `writeCheckpoint`.
+The current primary optimization smoke path is the general benchmark harness running `fpl26_agent.runtime.loop.run_optimizer_loop(...)` with a scripted `physopt.runtime` action. The installed CLI currently performs synchronized startup and measurement through `run_baseline_harness(...)`; switching the CLI itself to the final runtime loop is a separate implementation task.
 
-## Seam 1 CLI
+## Repository Shape
 
-The current executable skeleton accepts:
+- `src/fpl26_agent/runtime/` - final runtime loop, context, results, measurement, and tool-state tracking
+- `src/fpl26_agent/planning/` - pure planner interfaces plus null/scripted planners
+- `src/fpl26_agent/actions/` - action metadata registry and executable action objects
+- `src/fpl26_agent/sessions/` - persistent Vivado and RapidWright process clients
+- `src/fpl26_agent/validation/` - fast gate, promotion gate, equivalence, checkpoint lifecycle, certificates
+- `src/fpl26_agent/recipes/` - deterministic tool-facing recipe implementations
+- `tools/benchmark/` - general control-loop benchmark and restructuring safety harness
+- `docs/` - current architecture docs, API references, source material, and preserved legacy development docs
+
+Historical development material is preserved under `docs/legacy_development/`. The old `tools/phase6` and `tools/phase7` directories are historical and are not part of current runtime cleanup.
+
+## CLI Measurement Path
 
 ```powershell
-python -m fpl26_agent.main --input-dcp <path> --output-dcp <path> --contest-clock clk_fpl26contest
+python -m fpl26_agent.main --input-dcp <input.dcp> --output-dcp <output.dcp> --contest-clock clk_fpl26contest
 ```
 
 Optional flags:
@@ -20,26 +31,42 @@ Optional flags:
 --json-logs
 ```
 
-`--input-dcp` is validated as an existing file. `--output-dcp` is normalized but not written by seam 1. Later Phase 1 seams will canonicalize that path to `official_output.dcp`, start Vivado, and manage scratch checkpoints.
+This path validates arguments, loads config, starts persistent Vivado and RapidWright sessions, canonicalizes the input into the official output location, measures contest-clock timing, runs the fast gate, builds a feature snapshot, and exits.
 
-## Development
+## Benchmark Path
 
-Run the seam 1 unit tests with:
-
-```powershell
-python -m unittest discover -s tests/unit
-```
-
-Run the Phase 2 worker lifecycle smoke with:
+Dry run without FPGA tools:
 
 ```powershell
-$env:PYTHONPATH='src'; python -m unittest tests.integration.test_rw_worker_lifecycle
+python tools/benchmark/run_recipe_portfolio_benchmark.py --manifest tools/benchmark/benchmark_manifest.example.yaml --dry-run
 ```
 
-Run the Phase 2 checkpoint roundtrip smoke with:
+Light real smoke, when Vivado, RapidWright, and DCP inputs are available:
 
 ```powershell
-$env:PYTHONPATH='src'; python -m unittest tests.integration.test_rw_worker_checkpoint_roundtrip
+python tools/benchmark/run_recipe_portfolio_benchmark.py --runtime loop --planner scripted --filter vexriscv_re-place_2025.1 --scenarios physopt.runtime --max-dcps 1 --max-iterations 1
+python tools/benchmark/run_recipe_portfolio_benchmark.py --runtime loop --planner scripted --filter amd_mini-isp_2025.1 --scenarios physopt.runtime --max-dcps 1 --max-iterations 1
 ```
 
-The worker server entry point is `com.fpl26.rw.RwWorkerServer`. Until the Gradle build is wired into broader automation, the integration test compiles the server with `javac` into an ignored temporary directory under `tests/integration/work` and adds the pip-installed RapidWright standalone jar to the Java classpath.
+Real benchmark runs should be launched outside restrictive sandboxes so Vivado and Java can start. By default the benchmark deletes bulky output and scratch DCP bundles after recording checkpoint identities and evidence. Use `--save-output-dcp` and `--save-scratch-dcps` only when forensic DCP retention is needed.
+
+## Tests
+
+```powershell
+python -m compileall -q src\fpl26_agent tools\benchmark
+python -m pytest tests\unit tests\golden -q
+python -m pytest tests\integration -q
+```
+
+Real-tool tests and benchmark smokes require local Vivado, Java/RapidWright, and public benchmark DCPs. They should report environment blockers honestly rather than being hidden behind broad skips.
+
+## Current Docs
+
+- `docs/architecture.md`
+- `docs/runtime_loop.md`
+- `docs/action_registry.md`
+- `docs/planning.md`
+- `docs/benchmarking.md`
+- `docs/testing.md`
+- `docs/artifacts.md`
+- `docs/codex/README.md`

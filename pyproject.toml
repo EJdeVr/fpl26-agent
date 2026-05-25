@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "fpl26-agent"
 version = "0.1.0"
-description = "Deterministic baseline harness for the FPL 2026 FPGA backend optimizer."
+description = "Runtime control plane for the FPL 2026 FPGA backend optimizer."
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [

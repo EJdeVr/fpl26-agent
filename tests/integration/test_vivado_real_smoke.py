@@ -109,13 +109,13 @@ class RealVivadoSmokeTests(unittest.TestCase):
         self.assertGreater(first.canonical_token_count, 0)
 
     @unittest.skipUnless(
-        os.environ.get("FPL26_REAL_DCP") and os.environ.get("FPL26_REAL_P5_PHYSOPT_SMOKE"),
-        "Set FPL26_REAL_DCP and FPL26_REAL_P5_PHYSOPT_SMOKE=1 to run the mutating P5 physopt smoke.",
+        os.environ.get("FPL26_REAL_DCP") and os.environ.get("FPL26_REAL_PHYSOPT_SMOKE"),
+        "Set FPL26_REAL_DCP and FPL26_REAL_PHYSOPT_SMOKE=1 to run the mutating physopt smoke.",
     )
-    def test_p5_physopt_runtime_smoke_on_scratch_copy(self) -> None:
+    def test_physopt_runtime_smoke_on_scratch_copy(self) -> None:
         source_dcp = Path(os.environ["FPL26_REAL_DCP"])
         vivado_executable = os.environ.get("FPL26_VIVADO_EXECUTABLE", "vivado")
-        artifact_dir = repo_root() / "tests" / "integration" / "work" / "vivado_real_p5_physopt"
+        artifact_dir = repo_root() / "tests" / "integration" / "work" / "vivado_real_physopt"
         shutil.rmtree(artifact_dir, ignore_errors=True)
         artifact_dir.mkdir(parents=True)
         scratch_dcp = artifact_dir / "scratch_physopt_runtime.dcp"
@@ -146,16 +146,16 @@ class RealVivadoSmokeTests(unittest.TestCase):
         self.assertIsInstance(gate.pulse_width_ok, bool)
 
     @unittest.skipUnless(
-        os.environ.get("FPL26_REAL_DCP") and os.environ.get("FPL26_REAL_P5_REROUTE_SMOKE"),
-        "Set FPL26_REAL_DCP and FPL26_REAL_P5_REROUTE_SMOKE=1 to run the mutating P5 reroute smoke.",
+        os.environ.get("FPL26_REAL_DCP") and os.environ.get("FPL26_REAL_REROUTE_SMOKE"),
+        "Set FPL26_REAL_DCP and FPL26_REAL_REROUTE_SMOKE=1 to run the mutating reroute smoke.",
     )
-    def test_p5_reroute_hot_branch_smoke_on_scratch_copy(self) -> None:
+    def test_reroute_hot_branch_smoke_on_scratch_copy(self) -> None:
         source_dcp = Path(os.environ["FPL26_REAL_DCP"])
         clock_name = os.environ.get("FPL26_CONTEST_CLOCK", "clk_fpl26contest")
         vivado_executable = os.environ.get("FPL26_VIVADO_EXECUTABLE", "vivado")
         if shutil.which("javac") is None or shutil.which("java") is None:
             self.skipTest("Java toolchain not available")
-        artifact_dir = repo_root() / "tests" / "integration" / "work" / "vivado_real_p5_reroute"
+        artifact_dir = repo_root() / "tests" / "integration" / "work" / "vivado_real_reroute"
         shutil.rmtree(artifact_dir, ignore_errors=True)
         artifact_dir.mkdir(parents=True)
         classes_dir = artifact_dir / "classes"

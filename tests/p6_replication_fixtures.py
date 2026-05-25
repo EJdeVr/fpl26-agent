@@ -327,7 +327,7 @@ def replication_certificate(
                 "equivalent_driver_rewire_v1": "equivalent_driver_rewire_v1",
                 "short_cone_replication_v1": "short_cone_clone_v1",
             }[replication_type],
-            "worker_version": "p6-seam1-fixture",
+            "worker_version": "clustered-replication-fixture-v1",
             "plan_digest": "replication-plan-sha256:" + "0" * 64,
             "proof_stages": _proof_stages(replication_type, replica_count, changed_cells, changed_nets),
         },

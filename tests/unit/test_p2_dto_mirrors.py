@@ -47,12 +47,12 @@ class P2DtoMirrorTests(unittest.TestCase):
             },
         )
         self.assertEqual(
-            EditRequest("edit-1", checkpoint, "noop").to_dict(),
+            EditRequest("edit-1", checkpoint, "test_action").to_dict(),
             {
                 "schema_version": SCHEMA_VERSION,
                 "edit_id": "edit-1",
                 "checkpoint": checkpoint_json,
-                "action": "noop",
+                "action": "test_action",
             },
         )
         feature_response = FeatureResponse(

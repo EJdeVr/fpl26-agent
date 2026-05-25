@@ -1,0 +1,80 @@
+# Runtime Loop
+
+The final runtime loop lives in `src/fpl26_agent/runtime/loop.py` as `run_optimizer_loop(context)`.
+
+It is the primary control-flow owner for the current optimizer smoke path. It does not call the old controller loop. The root CLI still uses `run_baseline_harness(...)` for synchronized measurement; benchmark smokes use this runtime loop directly.
+
+## Inputs
+
+`RunContext` carries the state the loop needs:
+
+- `RunIdentity`: run id plus optional benchmark/scenario ids
+- `RunPaths`: input checkpoint, official output, scratch root, artifacts, logs, worker home
+- config and policy thresholds
+- `CheckpointManager`
+- persistent Vivado and RapidWright session objects
+- optional `ActionRegistry`
+- optional `ActionPlanner`
+- `RunBudget`
+
+If no planner is supplied, the loop uses `NullPlanner`.
+
+## Loop Shape
+
+1. Initialize the official checkpoint through `CheckpointManager.initialize_official()`.
+2. Enter persistent Vivado and RapidWright sessions.
+3. Load the initial working best through `ToolStateTracker.load_initial_best(...)`.
+4. Measure the loaded best with `measure_current_best(...)`.
+5. Build a `PlanningRequest` from the feature snapshot, current metrics, action specs, previous attempts, and remaining budget.
+6. Ask the planner for a `PlannerDecision`.
+7. Stop cleanly if the planner returns `stop`.
+8. Validate the selected `action_id` and params through `ActionRegistry`.
+9. Fetch the executable action object with `registry.get_action(...)`.
+10. Call `action.prepare(...)`.
+11. Assert tool-state readiness using the action tool contract.
+12. Call `action.execute(...)` with an `ActionExecutionRequest`.
+13. If no mutation occurred, restore dirty tool state and record a rejected candidate.
+14. If mutation occurred, record the saved candidate, write recipe provenance, and run the promotion gate.
+15. On rejection, the promotion gate and tool-state lifecycle restore clean best.
+16. On promotion, the official output is updated and engines are synchronized.
+17. Remeasure after promotion.
+18. Return `RuntimeRunResult`.
+
+## Measurement
+
+`runtime.measurement.measure_current_best(...)` asks Vivado for contest-clock metrics and critical paths, runs the fast gate, asks RapidWright for worker feature data using the checkpoint identity and Vivado path context, then builds the Python `FeatureSnapshot`.
+
+Measurement is deliberately independent of planners, actions, recipes, benchmarks, and controller compatibility.
+
+## Candidate Authority
+
+Actions may produce candidates, but they do not promote them. Promotion goes only through `validation.promotion_gate.run_promotion_gate(...)`, which checks fast legality, contest-clock gain, equivalence, persistence, and checkpoint synchronization.
+
+The durable contest-facing checkpoint is `official_output.dcp`. Candidates are scratch files until the promotion gate accepts them.
+
+## Current Supported Execution
+
+The current runtime loop supports:
+
+- measure-only behavior through `max_iterations=0`
+- clean no-action behavior through `NullPlanner`
+- scripted `physopt.runtime` and `physopt.explore` through executable physopt action objects
+
+Other registered actions may be metadata-only. If selected before they have executable action wrappers, they fail before tool mutation with an unsupported-runtime-action result.
+
+## Result Shape
+
+The loop returns `RuntimeRunResult`, which includes:
+
+- run identity and status
+- stop reason
+- baseline/current/final metrics where available
+- feature snapshot
+- iteration records
+- candidate records
+- action attempt records
+- promotion summary
+- action catalog snapshot
+- planner/action trace records
+- tool-state snapshots
+- artifact paths

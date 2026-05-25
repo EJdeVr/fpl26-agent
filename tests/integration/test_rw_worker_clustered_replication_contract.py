@@ -29,8 +29,8 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 
-public final class P6Seam5ContractHarness {
-    private P6Seam5ContractHarness() {
+public final class ClusteredReplicationContractHarness {
+    private ClusteredReplicationContractHarness() {
     }
 
     public static void main(String[] args) throws Exception {
@@ -505,8 +505,8 @@ class RwWorkerClusteredReplicationContractTests(unittest.TestCase):
         self.assertFalse(candidate_path.exists())
 
     def test_opt_in_real_dcp_plan_failure_returns_seam5_planner_contract_fields(self) -> None:
-        if os.environ.get("FPL26_REAL_P6_SEAM5_CONTRACT_SMOKE") != "1":
-            self.skipTest("set FPL26_REAL_P6_SEAM5_CONTRACT_SMOKE=1 to run real-DCP smoke")
+        if os.environ.get("FPL26_REAL_CLUSTERED_REPLICATION_CONTRACT_SMOKE") != "1":
+            self.skipTest("set FPL26_REAL_CLUSTERED_REPLICATION_CONTRACT_SMOKE=1 to run real-DCP smoke")
         if not SANDBOX_DCP.is_file():
             self.skipTest(f"real DCP fixture not available: {SANDBOX_DCP}")
 
@@ -558,7 +558,7 @@ class RwWorkerClusteredReplicationContractTests(unittest.TestCase):
         )
 
     def _compile_harness(self) -> None:
-        harness_path = self.tmp / "P6Seam5ContractHarness.java"
+        harness_path = self.tmp / "ClusteredReplicationContractHarness.java"
         harness_path.write_text(HARNESS_SOURCE, encoding="utf-8")
         classpath = os.pathsep.join(
             [str(self.classes_dir), str(find_rapidwright_jar())]
@@ -587,7 +587,7 @@ class RwWorkerClusteredReplicationContractTests(unittest.TestCase):
                 f"-Duser.home={self.tmp.as_posix()}",
                 "-cp",
                 classpath,
-                "com.fpl26.rw.P6Seam5ContractHarness",
+                "com.fpl26.rw.ClusteredReplicationContractHarness",
                 *(str(arg) for arg in args),
             ],
             check=True,
@@ -694,7 +694,7 @@ def _equivalent_plan(
     plan = {
         "schema_version": 1,
         "recipe": "clustered_replication",
-        "recipe_version": "p6-seam5-short-cone-region-clustering",
+        "recipe_version": "clustered-replication-v1",
         "planner_algorithm": "clustered_replication_v1",
         "certificate_kind": "clustered_replication_v1",
         "action_id": "replicate.clustered.small",
@@ -753,7 +753,7 @@ def _short_cone_plan(
     plan = {
         "schema_version": 1,
         "recipe": "clustered_replication",
-        "recipe_version": "p6-seam5-short-cone-region-clustering",
+        "recipe_version": "clustered-replication-v1",
         "planner_algorithm": "clustered_replication_v1",
         "certificate_kind": "clustered_replication_v1",
         "action_id": "replicate.clustered.small",

@@ -1633,7 +1633,7 @@ def complete_clustered_replication_plan():
     plan = {
         "schema_version": 1,
         "recipe": "clustered_replication",
-        "recipe_version": "p6-seam5-short-cone-region-clustering",
+        "recipe_version": "clustered-replication-v1",
         "planner_algorithm": "clustered_replication_v1",
         "certificate_kind": "clustered_replication_v1",
         "action_id": "replicate.clustered.small",

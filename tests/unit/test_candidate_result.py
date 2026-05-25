@@ -70,8 +70,8 @@ class CandidateResultTests(unittest.TestCase):
         result = CandidateResult(
             candidate_id="candidate-0001",
             iteration=1,
-            action_id="p4.validation_noop",
-            action_params={"mode": "noop"},
+            action_id="test.validation_action",
+            action_params={"mode": "test"},
             checkpoint_path=Path("scratch_1.dcp"),
             scratch_dcp=Path("scratch_1.dcp"),
             official_output=Path("official_output.dcp"),
@@ -93,7 +93,7 @@ class CandidateResultTests(unittest.TestCase):
 
         serialized = result.to_dict()
 
-        self.assertEqual(serialized["action_params"], {"mode": "noop"})
+        self.assertEqual(serialized["action_params"], {"mode": "test"})
         self.assertEqual(serialized["contest_before"]["wns_ns"], -0.25)
         self.assertEqual(serialized["contest_after"]["wns_ns"], -0.10)
         self.assertEqual(serialized["equivalence_outcome"], "PASS")

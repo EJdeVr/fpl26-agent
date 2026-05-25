@@ -1,28 +1,11 @@
 # AGENTS.md
 
 ## Purpose
-This file gives durable, repo-level guidance for implementing and reviewing the FPL 2026 FPGA backend optimizer. It should tell an implementation agent how to work in this repository and which architectural rules may not be violated.
 
-This file is intentionally stable and compact. It is not the place for detailed phase scopes, file-by-file status tracking, interface deltas, test matrices, assumptions, open issues, handoff narratives, or review notes. Those belong under `docs/codex/`.
+This file is the durable operating contract for agents working on `fpl26-agent`. It should stay compact, current, and architecture-focused. Detailed historical development notes live under `docs/legacy_development/`; do not treat them as current runtime truth.
 
-## Companion repo-memory files
-Keep detailed and fast-changing project memory in these artifacts instead of growing this file:
+## Project Objective
 
-- `docs/codex/README.md` - routing map for choosing the smallest relevant repo-memory context
-- `docs/codex/repo_map.md` — planned vs actual tree, create/edit phase per path, phase alignment status
-- `docs/codex/module_ownership.md` — module responsibilities and ownership boundaries
-- `docs/codex/dependency_map.md` — risky seams, dependency edges, and review-trigger boundaries
-- `docs/codex/interface_inventory.md` — Python/Java/Tcl/schema/config/filesystem interfaces and versioned contracts
-- `docs/codex/invariants_checklist.md` — auditable non-negotiable rules
-- `docs/codex/test_inventory.md` — required unit/integration/golden/benchmark coverage by phase
-- `docs/codex/assumptions_ledger.md` — explicit working assumptions and how to verify them
-- `docs/codex/open_issues_ledger.md` — unresolved issues and decision points
-- `docs/codex/phase_briefs/` — phase-specific scope, blocked files, acceptance checks, and prompt boundaries
-- `docs/codex/handoffs/` — per-task and per-review handoff notes
-
-If a change belongs naturally in one of those files, put it there instead of expanding `AGENTS.md`.
-
-## Project objective and contest semantics
 Build a contest-aligned optimizer for already placed-and-routed UltraScale+ `xcvu3p` DCPs.
 
 The optimizer consumes an implemented input DCP and must produce an output DCP that is:
@@ -33,264 +16,166 @@ The optimizer consumes an implemented input DCP and must produce an output DCP t
 - pulse-width-clean,
 - faster on the contest clock.
 
-The optimization target is the contest clock only. Do not optimize generic overall WNS as the primary objective. Treat the relevant clock as explicit input, normally `clk_fpl26contest`.
+The optimization target is the contest clock only. Treat the relevant clock as explicit input, normally `clk_fpl26contest`. Do not optimize generic overall WNS as the primary objective.
 
-Treat the scored quantity as contest-clock Fmax, not generic “timing met.” The core contest-clock relation is:
-
-- `Fmax = 1000 / (PERIOD - WNS)`
-
-The evaluator validates the last written output DCP at timeout. Therefore the optimizer must keep the best legal candidate mirrored to the official output location immediately after promotion.
-
-## Contest rules that must shape the code
-Treat these as hard engineering constraints:
-
-- The submission is invoked by the contest repository entry flow and must read an input DCP and write an improved output DCP.
-- Remote LLM access is allowed only through OpenRouter and only via `OPENROUTER_API_KEY`.
-- No other remote LLM service is allowed.
-- Other than permitted OpenRouter access, no communication with outside services is allowed.
-- The output DCP qualifies only if:
-  - `report_route_status` shows fully routed with zero routing errors,
-  - `report_timing_summary` shows hold and pulse-width requirements met,
-  - the output remains functionally equivalent to the input.
-
-If there is any ambiguity between a convenience implementation choice and these rules, the rules win.
-
-## Searchable reference databases
-- Use `docs/api_refs/API_INDEX.md` or `docs/api_refs/API_INDEX.json` to find the relevant capability.
-- Use `docs/api_refs/CONTRACTS.md` for shared input/output/type/side-effect conventions.
-- Before writing tool-facing code, open the relevant Vivado or RapidWright method card and its `Contract` section.
-- Search first with patterns like `rg "timing|clock|route|phys_opt" docs/api_refs/vivado` or `rg "Design|SiteInst|BEL|PIP|checkpoint" docs/api_refs/rapidwright`.
-- If you find any information to be incorrect, or when you find useful methods not in the api_refs, update the relevant api_ref and note the source.
-
-## Durable implementation lessons from the public materials
-The public contest materials imply a flow that is:
-
-- local rather than global,
-- persistent rather than repeatedly reopening tool state,
-- recipe-based rather than inventing transforms online,
-- Vivado-validated rather than trusting approximate timing as final truth.
-
-Runtime policy should mostly choose among prepared actions. Candidate generation, legality checks, signoff timing, and unrestricted transform search remain deterministic and tool-driven.
-
-Prefer incremental repair after bounded local edits. Batch compatible local edits before an expensive Vivado roundtrip when that reduces runtime without widening damage. Abandon or escalate tactics that repeatedly fail to improve contest-clock Fmax.
-
-## Expected repository shape
-Keep the stable high-level architecture below unless a human explicitly approves an architecture change.
+The scored quantity is contest-clock Fmax:
 
 ```text
-fpl26-agent/
-├── pyproject.toml
-├── README.md
-├── configs/
-├── schemas/
-├── src/fpl26_agent/
-│   ├── sessions/
-│   ├── metrics/
-│   ├── features/
-│   ├── policy/
-│   ├── recipes/
-│   ├── validation/
-│   ├── history/
-│   └── utils/
-├── java/rw_worker/
-├── tcl/
-└── tests/
+Fmax = 1000 / (PERIOD - WNS)
 ```
 
-Interpretation:
+The evaluator validates the last written output DCP at timeout. Therefore every accepted improvement must be mirrored to the official output checkpoint immediately after promotion.
 
-- `configs/` holds defaults, benchmark overrides, and action presets.
-- `schemas/` holds versioned JSON schemas for policy, feature snapshots, candidate results, and equivalence results.
-- `src/fpl26_agent/` is the Python control plane.
-- `java/rw_worker/` is the persistent RapidWright worker.
-- `tcl/` holds bounded Tcl entrypoints and preset wrappers for Vivado.
-- `tests/` holds unit, integration, golden, and benchmark-facing tests.
+## Current Architecture
 
-Detailed ownership, file-by-file phase plans, and actual-vs-planned drift belong in `docs/codex/repo_map.md`.
-
-## Contest integration principle
-The optimizer must fit into the contest repository’s invocation flow rather than requiring a custom orchestration environment. Benchmark-scale differences matter; small, medium, large, and huge designs should not all trigger the same action policy.
-
-External setup details such as benchmark download commands, machine-local paths, or shell conventions belong in setup documentation or phase briefs, not here.
-
-## Architectural thesis
-The system is a persistent local-ECO engine, not a broad search tool and not an open-ended agentic runtime.
+The Python runtime loop is the control plane. The primary loop is `fpl26_agent.runtime.loop.run_optimizer_loop(...)`.
 
 Core split:
 
-- **Python control plane** orchestrates run state, policy, validation, logging, and promotion logic.
-- **Persistent Java RapidWright worker** handles fast physical analysis, geometry-aware candidate generation, approximate ranking support, local edit planning/application, and checkpoint rewrites.
-- **Persistent Vivado session** is the only legality and signoff oracle. It owns authoritative contest-clock timing, incremental repair, route completeness checks, hold checks, pulse-width checks, and final promotion truth.
-- **LLM runtime policy**, when eventually enabled, is a bounded selector over a fixed action library. It is never allowed to invent unrestricted Tcl, arbitrary ECOs, or replace deterministic measurement and validation.
+- Python runtime owns run context, measurement, planning, action dispatch, checkpoint/tool-state coordination, candidate records, and promotion orchestration.
+- Vivado remains the signoff, timing, legality, repair, hold, pulse-width, and promotion oracle.
+- The RapidWright worker remains the physical analysis and local edit helper. RapidWright evidence can guide or generate candidates, but it is not signoff truth.
+- Planners choose only bounded registered actions.
+- `ActionRegistry` is the source of allowed action IDs, parameter schemas, tool contracts, equivalence modes, and executable action objects.
+- The promotion gate is the only path to durable official output.
 
-## Development surface vs target runtime
-Phase 0 setup is Windows-native, but runtime code must remain portable to the contest runtime environment. Do not bake Windows-only assumptions into optimizer runtime logic, path handling, subprocess behavior, or file conventions.
+Future LLM policy plugs into `planning.ActionPlanner`. No live LLM client is implemented now.
 
-## Phase 0 path policy
-Use one path universe for setup and agent work: native Windows paths, native Windows Vivado, and PowerShell. WSL2 may be used later for shell ergonomics only; it is not the baseline.
+## Required Docs
 
-Keep immutable benchmark inputs outside the repo. For this workspace, the path policy is:
+Use these current docs for live architecture:
 
-- repo: `C:\THESIS\fpl26-agent\`
-- read-only benchmark inputs: `C:\THESIS\fpl26-benchmarks\Input\`
-- optimizer outputs: `C:\THESIS\fpl26-benchmarks\Output\`
-- scratch checkpoints: `C:\THESIS\fpl26-benchmarks\Scratch\`
+- `README.md` - project overview, current CLI/benchmark entry points, repository shape, and quick commands.
+- `docs/architecture.md` - system split across runtime, planners, actions, recipes, Vivado, RapidWright, validation, and artifacts.
+- `docs/runtime_loop.md` - exact control-loop shape, measurement flow, planner/action dispatch, promotion handling, and result model.
+- `docs/action_registry.md` - allowed action metadata, parameter schemas, executable action objects, and how to add actions without changing the loop.
+- `docs/planning.md` - planner interfaces, null/scripted planners, compatibility policy notes, and future LLM integration boundary.
+- `docs/benchmarking.md` - general benchmark harness, manifests, fake vs real smoke runs, required outputs, and DCP retention controls.
+- `docs/testing.md` - compile/test commands, real-tool testing expectations, and rewrite/delete policy for old tests.
+- `docs/artifacts.md` - checkpoint ownership, candidate evidence, benchmark output layout, cleanup defaults, and artifact retention rules.
+- `docs/codex/README.md` - routing note explaining that `docs/codex` is no longer the active development-memory tree.
 
-Do not store large/binary benchmark DCPs inside the repo. Do not scan the full benchmark tree unless a task explicitly requires it; use `benchmarks/public/manifest.yaml` and direct paths instead. Runtime code must never mutate original inputs, must keep `official_output.dcp` in the configured output area, and must keep trial `scratch_<iteration>.dcp` files in the configured scratch area.
+Preserved historical material is under `docs/legacy_development/`. Do not edit `docs/legacy*` unless explicitly asked. Do not use legacy docs as current API truth without verifying against code.
 
-## Non-negotiable constraints
-These are architectural rules, not style preferences.
+Do not edit `docs/api_refs/` or `docs/sources/` during ordinary runtime documentation cleanup unless the task specifically asks for API-reference or source-material maintenance.
 
-1. **Strict phase order**
-   - Work remains phase-oriented.
-   - Do not pull later-phase runtime behavior forward unless an approved phase brief explicitly permits it.
-   - Do not widen scope by convenience.
+## Contest Rules
 
-2. **Deterministic infrastructure before runtime model policy**
-   - Measurement, checkpoint management, legality checks, schemas, feature extraction, rules, and validation come before online model policy.
-   - Before Phase 9 there is no online LLM usage.
+Treat these as hard constraints:
 
-3. **Persistent-session discipline**
-   - Vivado and RapidWright are intended to stay warm for the run.
-   - Repeated cold starts are correctness fallbacks, not the normal control path.
-   - Any restart path must preserve deterministic reload semantics from an explicit checkpoint path.
+- The submission must read an input DCP and write an improved output DCP.
+- Remote LLM access is allowed only through OpenRouter and only via `OPENROUTER_API_KEY`.
+- No other remote LLM service is allowed.
+- Other than permitted OpenRouter access, no communication with outside services is allowed.
+- The output DCP qualifies only if route status is clean, hold and pulse-width checks pass, and the output remains functionally equivalent to the input.
 
-4. **Canonical checkpoint ownership and rollback**
-   - At startup, canonicalize the accepted input checkpoint to `official_output.dcp`.
-   - `official_output.dcp` remains the durable, contest-facing authoritative best legal checkpoint on disk.
-   - Tool sessions may be loaded on a byte-proven working-best copy or saved candidate for the current generation when a higher-level lifecycle coordinator can prove the state.
-   - Low-level Vivado and RapidWright load methods remain literal: explicit `open_checkpoint(...)` / `reload_from(...)` calls must not silently skip because two files have the same bytes.
-   - Candidates are saved to explicit `scratch_<iteration>.dcp` or candidate DCP paths before promotion or evidence persistence.
-   - Recipe engine contracts decide which engines read clean best state and which engines become dirty or stale after mutation.
-   - On rejection, discard or quarantine scratch only after restoring every dirty or stale required engine; do not reload engines that lifecycle proof shows remained clean best.
-   - On promotion, overwrite `official_output.dcp` immediately, verify the promoted file identity, record the promoted metrics, mark already-current engines clean for the new generation, and reload only engines that missed the promoted mutation or are stale.
+If convenience conflicts with these rules, the rules win.
 
-5. **Immediate promotion semantics**
-   - The contest validates the last written output file at timeout.
-   - Every new best legal candidate must therefore be mirrored to the official output path immediately.
+## Runtime Invariants
 
-6. **Equivalence is a hard gate**
-   - Improvement without equivalence is still failure.
-   - Every recipe must declare its equivalence class before entering the action catalog.
-   - Physical-only actions must prove no logical-netlist change.
-   - Topology-changing actions must emit a recipe-local equivalence certificate and pass the equivalence gate before promotion.
+### Persistent Sessions
 
-7. **Schema-first modularity**
-   - All cross-language boundaries must be schema-backed and versioned.
-   - This includes Python↔Java, Python↔Tcl, policy request/response, candidate results, and equivalence results.
-   - When a dataclass changes, update the matching schema, DTO mirror, and boundary tests in the same phase.
+Vivado and RapidWright are intended to stay warm for a run. Repeated cold starts are correctness fallbacks, not the normal path. Any restart path must reload from an explicit checkpoint path.
 
-8. **Config-governed policy**
-   - Heuristic thresholds belong in config, not hidden code.
-   - Benchmark-specific overrides belong in `configs/public_benchmarks.yaml`, not code branches.
-   - Terms such as *moderate*, *strong*, *weak*, or *near zero* are invalid unless backed by named config keys.
-   - Active threshold values must be logged in the run record.
+### Checkpoint Ownership
 
-9. **Contest-semantic alignment**
-   - Optimize the contest clock, not generic overall WNS.
-   - Favor local post-route ECO tactics over broad reimplementation.
-   - Keep the best legal checkpoint continuously available.
-   - Do not spend model calls on work deterministic APIs already perform cheaply and reliably.
+- Original benchmark inputs are read-only sources.
+- `official_output.dcp` is the durable contest-facing best checkpoint.
+- Scratch checkpoints are candidates until promoted.
+- Low-level Vivado and RapidWright load methods remain literal: `open_checkpoint(...)` and `reload_from(...)` must not silently skip because two files have the same bytes.
+- On rejection, restore every dirty or stale required engine before discarding candidate files.
+- On promotion, overwrite `official_output.dcp`, verify identity, record promoted metrics, mark current engines clean when valid, and reload only engines that missed the promoted mutation or are stale.
 
-10. **RapidWright/Vivado truth hierarchy is fixed**
-    - RapidWright is for fast analysis, geometry, ranking support, local candidate generation, selective unplace/move/unroute, clustered replication planning, and batched edits.
-    - RapidWright timing or RWRoute output may help localization and ranking but are not signoff truth.
-    - Vivado alone owns authoritative timing, legality, hold, pulse-width, and final promotion decisions.
+### Promotion Authority
 
-11. **Bounded runtime LLM role**
-    - No online LLM before Phase 9.
-    - After Phase 9, the LLM may only choose among schema-listed actions and presets.
-    - The LLM is allowed only after deterministic rules and cheap sweeps are exhausted or the top actions are genuinely close.
-    - LLM output must be schema-validated and guarded on time, budget, and action whitelist.
-    - The LLM must never emit unrestricted Tcl, arbitrary ECO plans, or free-form action spaces.
+Only `validation.promotion_gate.run_promotion_gate(...)` may promote a candidate. Actions and recipes may write candidates, but they must not make them durable directly.
 
-12. **Stop rules and anti-thrashing discipline**
-    - Do not spend the hour on repeated near-identical failed heavy actions.
-    - Avoid broad search branches without explicit abandonment criteria.
-    - Prefer a few high-leverage local actions with logged reasons for retry, fallback, or abandonment.
+Promotion requires:
 
-13. **Design-scale conservatism**
-    - Full or near-full reimplementation is not the default strategy.
-    - Localized ECO surgery, batching, and selective repair are the norm.
-    - Be especially conservative on the largest designs.
+- fast legality gate pass,
+- contest-clock Fmax improvement,
+- declared equivalence pass,
+- successful candidate/evidence persistence,
+- synchronized tool state.
 
-14. **Specialist recipe guardrails**
-    - `clockopt.once` is a specialist wrapper, not a general early-phase action.
-    - `clockopt.once` is not available for policy admission before Phase 10 even if the enum exists earlier.
-    - Tightened-clock bootstrap must restore the original constraint state before final promotion.
+Improvement without equivalence is failure. Equivalence without contest-clock gain is not a promoted optimization.
 
-15. **No unconstrained late expansion**
-    - Do not add unconstrained action families late in the project.
-    - Do not rewrite stable architecture once module contracts are established.
+### Planner Boundaries
 
-## Measurement and validation guidance
-Treat measurement as a first-class subsystem.
+A planner may return `stop`, `invalid`, or a registered action choice. It must never emit:
 
-- Query contest-clock timing authoritatively and explicitly.
-- Do not assume the top line of a generic timing summary is the contest answer on multi-clock designs.
-- Keep separate fast-gate and promotion-gate logic.
-- Fast gate rejects obvious failures quickly: illegality, unrouted design, hold regression, pulse-width regression, equivalence failure, or no-gain candidates.
-- Promotion gate is authoritative and conservative.
-- Always log enough data to explain why a candidate was rejected, promoted, or abandoned.
+- arbitrary Tcl,
+- arbitrary RapidWright edit scripts,
+- direct checkpoint mutations,
+- action IDs not in `ActionRegistry`,
+- params that bypass the action schema.
 
-## Repo-memory maintenance rules
-`AGENTS.md` is not the execution log. Keep it stable and let `docs/codex/README.md` route agents to the right memory artifact for each task.
+Runtime mutation must flow through executable action objects and deterministic recipes.
 
-If a bounded seam changes repo truth, update the affected `docs/codex/` memory artifact in the same seam. Artifact-specific update rules live in the relevant files and in `docs/codex/README.md`.
+### Schema And Config Discipline
 
-Minimum rule: if code changed but the relevant repo-memory artifact is now stale, the seam is not complete.
+Cross-boundary data should remain structured and versioned. This includes Python to Java, Python to Tcl, planner decisions, feature snapshots, candidate records, and equivalence results.
 
-### Handoffs and review notes
-Create or update a handoff note under `docs/codex/handoffs/` when:
+Heuristic thresholds belong in config, not hidden branches. Benchmark-specific overrides belong in config files, not action code.
 
-- a bounded seam ends,
-- work stops before the phase is complete,
-- a review thread finds actionable issues,
-- a branch is abandoned and a smaller retry is needed,
-- a human checkpoint needs a concise state summary.
+## Tooling And Historical Directories
 
-A handoff note should capture:
-- scope completed,
-- files changed,
-- commands/tests run,
-- observed external-tool facts,
-- accepted and rejected outcomes,
-- open risks,
-- the next smallest bounded task.
+`tools/benchmark/` is the current general control-loop benchmark harness. It must pass after restructuring seams.
 
-### Phase briefs
-Phase briefs are human-authored scope controls. Codex must not create missing phase briefs, fill skeletal placeholders, or rewrite phase boundaries.
+`tools/phase6` and `tools/phase7` are historical. Do not edit them for current runtime cleanup.
 
-If the current phase brief is missing or still a placeholder, do not treat it as implementation approval. Ask for the human-authored brief or work only within an explicit user-provided scope.
+Generated DCPs, scratch checkpoints, worker build output, benchmark output runs, and temporary tool directories must not be committed.
 
-## Default operating model
-Default repo workflow:
+## Testing Expectations
 
-- one fresh git worktree per phase,
-- one primary mutable implementation thread per worktree,
-- separate read-only review only for high-risk seams,
-- one human checkpoint at phase exit.
+For code changes, run the focused tests for the touched boundary and then the relevant broad suite:
 
-## When to split or resequence work
-If a patch crosses multiple language, tool, or schema boundaries, or grows beyond one clean interface seam, stop and split by seam rather than continuing as one large patch.
+```powershell
+python -m compileall -q src\fpl26_agent tools\benchmark
+python -m pytest tests\unit tests\golden -q
+python -m pytest tests\integration -q
+```
 
-Codex should propose seams. It should not silently fan out the project structure or open parallel mutable work on its own.
+For benchmark-sensitive changes, also run:
 
-## Review and QA rule
-Use separate read-only review plus human review for cross-language, schema, external-tool, checkpoint, equivalence, runtime-LLM, or late specialist-recipe boundary changes.
+```powershell
+python tools\benchmark\run_recipe_portfolio_benchmark.py --manifest tools\benchmark\benchmark_manifest.example.yaml --dry-run
+```
 
-## Required pre-task context
-Do not rely on `AGENTS.md` alone when the task depends on phase status, recent boundary decisions, unresolved issues, or prior review findings.
+When Vivado, Java/RapidWright, and benchmark DCPs are available, run light real smokes outside restrictive sandboxes:
 
-Before touching code, use `docs/codex/README.md` to choose the smallest repo-native context bundle that fully covers the task. Always include the exact files in scope and the exact tests or checks appropriate to the boundary.
+```powershell
+python tools\benchmark\run_recipe_portfolio_benchmark.py --runtime loop --planner scripted --filter vexriscv_re-place_2025.1 --scenarios physopt.runtime --max-dcps 1 --max-iterations 1
+python tools\benchmark\run_recipe_portfolio_benchmark.py --runtime loop --planner scripted --filter amd_mini-isp_2025.1 --scenarios physopt.runtime --max-dcps 1 --max-iterations 1
+```
 
-If a required phase brief is missing or skeletal, do not create it. Pause for human scope or proceed only if the user has provided an explicit bounded task that does not depend on the missing brief.
+If real tools or DCPs are unavailable, report that as an environment blocker. Do not claim real-tool proof from dry runs or skipped tests.
 
-## Bounded-seam exit rule
-Every bounded seam must end with all three of the following:
+## Test Maintenance Policy
 
-- the exact tests appropriate to the touched boundary have been run,
-- the relevant `docs/codex/` memory artifacts and any required handoff note have been updated,
-- the seam is committed as a coherent checkpoint.
+Rewrite tests that protect permanent behavior:
 
-Do not leave code changed while handoff notes, repo memory, or verification records still describe the old state.
+- runtime loop,
+- action registry,
+- planner validation,
+- measurement,
+- checkpoint and tool state,
+- promotion, rejection, and rollback,
+- equivalence,
+- feature snapshots,
+- config/resources,
+- Vivado/RapidWright protocols,
+- benchmark artifacts.
+
+Delete tests only when they preserve removed development wording, historical source shape, or obsolete wrapper names. Do not broad-skip failures to get a green run.
+
+## Working Rules For Agents
+
+- Read the current docs and code before changing behavior.
+- Prefer `rg` and targeted file reads.
+- Keep edits scoped to the requested seam.
+- Preserve user changes in the worktree.
+- Use `apply_patch` for manual edits.
+- Do not touch `docs/legacy*`, `docs/api_refs`, `docs/sources`, `tools/phase6`, or `tools/phase7` unless explicitly requested.
+- For real benchmark runs in this workspace, request outside-sandbox execution each time so Vivado and Java can start.
+- End bounded seams with tests, documentation updates, and a coherent git checkpoint when the task calls for an implementation checkpoint.

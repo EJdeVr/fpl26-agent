@@ -7,7 +7,7 @@ from pathlib import Path
 from fpl26_agent.config import repo_root
 
 
-class Phase3BenchmarkToolTests(unittest.TestCase):
+class FeatureExtractorBenchmarkToolTests(unittest.TestCase):
     def _tool_source(self) -> str:
         path = repo_root() / "tools" / "phase3" / "run_feature_extractor_benchmark.py"
         return path.read_text(encoding="utf-8")

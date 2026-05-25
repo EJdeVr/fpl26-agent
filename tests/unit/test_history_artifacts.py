@@ -1,4 +1,4 @@
-from __future__ import annotations
+﻿from __future__ import annotations
 
 import json
 import shutil
@@ -73,7 +73,7 @@ class HistoryArtifactTests(unittest.TestCase):
             EquivalenceResult(
                 candidate_id="candidate-0001",
                 iteration=1,
-                action_id="p4.validation_noop",
+                action_id="test.validation_action",
                 required=True,
                 mode=EquivalenceMode.EXACT_LOGICAL_HASH,
                 ok=True,
@@ -170,7 +170,7 @@ def _candidate_result() -> CandidateResult:
     return CandidateResult(
         candidate_id="candidate-0001",
         iteration=1,
-        action_id="p4.validation_noop",
+        action_id="test.validation_action",
         action_params={},
         checkpoint_path=Path("scratch_1.dcp"),
         scratch_dcp=Path("scratch_1.dcp"),
@@ -380,3 +380,4 @@ def _movement_proof() -> DetourMoveProof:
 
 if __name__ == "__main__":
     unittest.main()
+

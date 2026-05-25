@@ -1,4 +1,4 @@
-from __future__ import annotations
+﻿from __future__ import annotations
 
 import unittest
 from pathlib import Path
@@ -89,7 +89,7 @@ class CandidateResultSchemaTests(unittest.TestCase):
             EquivalenceResult(
                 candidate_id="candidate-0001",
                 iteration=1,
-                action_id="p4.validation_noop",
+                action_id="test.validation_action",
                 required=True,
                 mode=EquivalenceMode.EXACT_LOGICAL_HASH,
                 ok=True,
@@ -104,7 +104,7 @@ class CandidateResultSchemaTests(unittest.TestCase):
             EquivalenceResult(
                 candidate_id="candidate-0002",
                 iteration=2,
-                action_id="p4.validation_noop",
+                action_id="test.validation_action",
                 required=True,
                 mode=EquivalenceMode.EXACT_LOGICAL_HASH,
                 ok=False,
@@ -122,7 +122,7 @@ class CandidateResultSchemaTests(unittest.TestCase):
         invalid = EquivalenceResult(
             candidate_id="candidate-0003",
             iteration=3,
-            action_id="p4.validation_noop",
+            action_id="test.validation_action",
             required=True,
             mode=EquivalenceMode.EXACT_LOGICAL_HASH,
             ok=True,
@@ -141,7 +141,7 @@ class CandidateResultSchemaTests(unittest.TestCase):
         invalid = EquivalenceResult(
             candidate_id="candidate-0004",
             iteration=4,
-            action_id="p4.validation_noop",
+            action_id="test.validation_action",
             required=True,
             mode=EquivalenceMode.EXACT_LOGICAL_HASH,
             ok=True,
@@ -276,7 +276,7 @@ def _exact_hash_pass_result() -> EquivalenceResult:
     return EquivalenceResult(
         candidate_id="candidate-0001",
         iteration=1,
-        action_id="p4.validation_noop",
+        action_id="test.validation_action",
         required=True,
         mode=EquivalenceMode.EXACT_LOGICAL_HASH,
         ok=True,
@@ -292,7 +292,7 @@ def _exact_hash_fail_result() -> EquivalenceResult:
     return EquivalenceResult(
         candidate_id="candidate-0002",
         iteration=2,
-        action_id="p4.validation_noop",
+        action_id="test.validation_action",
         required=True,
         mode=EquivalenceMode.EXACT_LOGICAL_HASH,
         ok=False,
@@ -308,8 +308,8 @@ def _no_gain_rejected_candidate_fixture() -> CandidateResult:
     return CandidateResult(
         candidate_id="candidate-0002",
         iteration=2,
-        action_id="p4.validation_noop",
-        action_params={"mode": "noop"},
+        action_id="test.validation_action",
+        action_params={"mode": "test"},
         checkpoint_path=Path("scratch_1.dcp"),
         scratch_dcp=Path("scratch_1.dcp"),
         official_output=Path("official_output.dcp"),
@@ -408,3 +408,4 @@ def _promoted_candidate_fixture() -> CandidateResult:
 
 if __name__ == "__main__":
     unittest.main()
+

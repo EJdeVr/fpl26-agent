@@ -5306,7 +5306,7 @@ public final class ClusteredReplicationService {
         Map<String, Object> plan = new LinkedHashMap<>();
         plan.put("schema_version", 1);
         plan.put("recipe", "clustered_replication");
-        plan.put("recipe_version", "p6-seam5-short-cone-region-clustering");
+        plan.put("recipe_version", "clustered-replication-v1");
         plan.put("planner_algorithm", "clustered_replication_v1");
         plan.put("certificate_kind", "clustered_replication_v1");
         plan.put("action_id", actionId);

@@ -1,4 +1,4 @@
-from __future__ import annotations
+﻿from __future__ import annotations
 
 import json
 import shutil
@@ -132,7 +132,7 @@ class EquivalencePlaceholderTests(unittest.TestCase):
         result = EquivalenceResult(
             candidate_id="candidate-0001",
             iteration=1,
-            action_id="p4.validation_noop",
+            action_id="test.validation_action",
             required=True,
             mode=EquivalenceMode.EXACT_LOGICAL_HASH,
             ok=True,
@@ -311,7 +311,7 @@ class LogicalFingerprintTests(unittest.TestCase):
                 artifact_dir=root / "equivalence",
                 candidate_id="candidate-0001",
                 iteration=1,
-                action_id="p4.validation_noop",
+                action_id="test.validation_action",
             )
 
             self.assertTrue(result.ok)
@@ -347,7 +347,7 @@ class LogicalFingerprintTests(unittest.TestCase):
                 artifact_dir=root / "equivalence",
                 candidate_id="candidate-0002",
                 iteration=2,
-                action_id="p4.validation_noop",
+                action_id="test.validation_action",
             )
 
             self.assertFalse(result.ok)
@@ -515,7 +515,7 @@ class LogicalFingerprintTests(unittest.TestCase):
                 artifact_dir=root / "equivalence",
                 candidate_id="candidate-0001",
                 iteration=1,
-                action_id="p4.validation_noop",
+                action_id="test.validation_action",
                 official_fingerprint_cache=cache,
             )
             second = compare_exact_logical_hash(
@@ -525,7 +525,7 @@ class LogicalFingerprintTests(unittest.TestCase):
                 artifact_dir=root / "equivalence",
                 candidate_id="candidate-0002",
                 iteration=2,
-                action_id="p4.validation_noop",
+                action_id="test.validation_action",
                 official_fingerprint_cache=cache,
             )
 
@@ -561,7 +561,7 @@ class LogicalFingerprintTests(unittest.TestCase):
                 artifact_dir=root / "equivalence",
                 candidate_id="candidate-0001",
                 iteration=1,
-                action_id="p4.validation_noop",
+                action_id="test.validation_action",
                 official_fingerprint_cache=cache,
             )
             before.write_text("official-v2-changed", encoding="utf-8")
@@ -572,7 +572,7 @@ class LogicalFingerprintTests(unittest.TestCase):
                 artifact_dir=root / "equivalence",
                 candidate_id="candidate-0002",
                 iteration=2,
-                action_id="p4.validation_noop",
+                action_id="test.validation_action",
                 official_fingerprint_cache=cache,
             )
 
@@ -606,7 +606,7 @@ class LogicalFingerprintTests(unittest.TestCase):
                 artifact_dir=root / "equivalence",
                 candidate_id="candidate-0001",
                 iteration=1,
-                action_id="p4.validation_noop",
+                action_id="test.validation_action",
                 official_fingerprint_cache=cache,
             )
             self.assertIsNotNone(cache.fingerprint)
@@ -619,7 +619,7 @@ class LogicalFingerprintTests(unittest.TestCase):
                 artifact_dir=root / "equivalence",
                 candidate_id="candidate-0002",
                 iteration=2,
-                action_id="p4.validation_noop",
+                action_id="test.validation_action",
                 official_fingerprint_cache=cache,
             )
 
@@ -635,7 +635,7 @@ class LogicalFingerprintTests(unittest.TestCase):
                 artifact_dir=Path(tmp),
                 candidate_id="candidate-0003",
                 iteration=3,
-                action_id="p4.validation_noop",
+                action_id="test.validation_action",
             )
 
             self.assertFalse(result.ok)
@@ -688,7 +688,7 @@ class LogicalFingerprintTests(unittest.TestCase):
                 artifact_dir=evidence,
                 candidate_id=candidate_id,
                 iteration=7,
-                action_id="p4.validation_noop",
+                action_id="test.validation_action",
             )
 
             self.assertFalse(result.ok)
@@ -1030,3 +1030,4 @@ def _reroute_certificate_scope_data(before_checkpoint: Path) -> dict[str, object
 
 if __name__ == "__main__":
     unittest.main()
+
