@@ -31,8 +31,13 @@ from runner import prepare_worker_classpath  # type: ignore[import-not-found]
 from fpl26_agent.config import AgentConfig, load_config
 from fpl26_agent.features import contracts
 from fpl26_agent.features.candidate_groups import (
+    BRANCH_SPLITTING_REPORT_SCHEMA_VERSION,
+    BranchSplittingConfig,
     apply_selector_validation_to_snapshot,
+    apply_branch_splitting_results,
     build_candidate_path_group_snapshot,
+    build_selector_valid_branch_split_snapshot,
+    plan_branch_splitting,
 )
 from fpl26_agent.features.global_context import build_global_context
 from fpl26_agent.features.rapidwright_mapping import (
@@ -256,6 +261,9 @@ def run_benchmark(args: argparse.Namespace) -> int:
             "max_paths": args.path_group_validation_max_paths,
             "nworst": args.path_group_validation_nworst,
         },
+        "branch_splitting": BranchSplittingConfig(
+            parent_inspection_limit=args.top_k_candidate_groups,
+        ).to_dict(),
         "rapidwright_mapping": {
             "mapping_only": False,
             "high_fanout_min_source": "feature_extraction.high_fanout_min",
@@ -380,6 +388,7 @@ def run_one_case(
     rapidwright_mapping_report: dict[str, Any] | None = None
     rapidwright_enrichment_report: dict[str, Any] | None = None
     vivado_blocker_report: dict[str, Any] | None = None
+    branch_splitting_report: dict[str, Any] | None = None
     candidate_snapshot: dict[str, Any] | None = None
 
     try:
@@ -637,6 +646,255 @@ def run_one_case(
                 top_k=args.top_k_candidate_groups,
             )
         )
+        operation = "plan_branch_splitting"
+        branch_config = BranchSplittingConfig(
+            parent_inspection_limit=args.top_k_candidate_groups,
+        )
+        branch_plan = plan_branch_splitting(
+            candidate_snapshot,
+            vivado_path_export=critical_path_export,
+            rapidwright_enrichment_report=rapidwright_enrichment_report,
+            top_k=args.top_k_candidate_groups,
+            selector_validation_max_paths=args.selector_validation_max_paths,
+            selector_validation_nworst=args.selector_validation_nworst,
+            config=branch_config,
+        )
+        branch_splitting_report = branch_plan.report
+        write_json_atomic(
+            artifact_paths[contracts.BRANCH_SPLITTING_REPORT_ARTIFACT],
+            branch_splitting_report,
+        )
+        producer_statuses[contracts.BRANCH_SPLITTING_REPORT_ARTIFACT] = (
+            _branch_splitting_status(branch_splitting_report)
+        )
+
+        split_candidate_groups = branch_plan.split_candidate_snapshot.get(
+            "candidate_path_groups",
+            [],
+        )
+        if isinstance(split_candidate_groups, list) and split_candidate_groups:
+            operation = "validate_branch_split_selectors"
+            split_selector_validation_export = validate_candidate_selectors(
+                vivado,
+                branch_plan.split_candidate_snapshot,
+                max_paths=args.selector_validation_max_paths,
+                nworst=args.selector_validation_nworst,
+            )
+
+            operation = "filter_selector_valid_branch_splits"
+            selector_valid_split_snapshot = build_selector_valid_branch_split_snapshot(
+                branch_plan.split_candidate_snapshot,
+                split_selector_validation_export,
+            )
+            selector_valid_groups = selector_valid_split_snapshot.get(
+                "candidate_path_groups",
+                [],
+            )
+            if isinstance(selector_valid_groups, list) and selector_valid_groups:
+                operation = "validate_branch_split_path_groups"
+                split_path_group_validation_export = validate_vivado_path_groups(
+                    vivado,
+                    selector_valid_split_snapshot,
+                    max_paths=args.path_group_validation_max_paths,
+                    nworst=args.path_group_validation_nworst,
+                )
+                operation = "apply_branch_split_path_group_validation"
+                selector_valid_split_snapshot = apply_path_group_validation_to_snapshot(
+                    selector_valid_split_snapshot,
+                    split_path_group_validation_export,
+                )
+            else:
+                split_path_group_validation_export = VivadoPathGroupValidationExport(
+                    target_clock=branch_plan.split_candidate_snapshot["target_clock"],
+                    max_paths_requested=args.path_group_validation_max_paths,
+                    nworst_requested=args.path_group_validation_nworst,
+                    results=(),
+                )
+
+            operation = "apply_branch_splitting_results"
+            previous_candidate_ids = _candidate_group_ids(candidate_snapshot)
+            branch_result = apply_branch_splitting_results(
+                candidate_snapshot,
+                branch_splitting_report=branch_splitting_report,
+                selector_valid_split_snapshot=selector_valid_split_snapshot,
+                split_selector_validation_export=split_selector_validation_export,
+                split_path_group_validation_export=(
+                    split_path_group_validation_export.to_dict()
+                ),
+                top_k=args.top_k_candidate_groups,
+            )
+            branch_splitting_report = branch_result.report
+            candidate_snapshot = branch_result.candidate_path_group_snapshot
+            replacement_applied = (
+                _candidate_group_ids(candidate_snapshot) != previous_candidate_ids
+            )
+            write_json_atomic(
+                artifact_paths[contracts.BRANCH_SPLITTING_REPORT_ARTIFACT],
+                branch_splitting_report,
+            )
+            producer_statuses[contracts.BRANCH_SPLITTING_REPORT_ARTIFACT] = (
+                _branch_splitting_status(branch_splitting_report)
+            )
+            write_json_atomic(
+                artifact_paths[contracts.CANDIDATE_PATH_GROUP_SNAPSHOT_ARTIFACT],
+                candidate_snapshot,
+            )
+            producer_statuses[contracts.CANDIDATE_PATH_GROUP_SNAPSHOT_ARTIFACT] = (
+                _candidate_path_group_snapshot_status(
+                    candidate_snapshot,
+                    top_k=args.top_k_candidate_groups,
+                )
+            )
+
+            if replacement_applied:
+                operation = "validate_final_candidate_selectors"
+                selector_validation_export = validate_candidate_selectors(
+                    vivado,
+                    candidate_snapshot,
+                    max_paths=args.selector_validation_max_paths,
+                    nworst=args.selector_validation_nworst,
+                )
+                write_json_atomic(
+                    artifact_paths[contracts.SELECTOR_VALIDATION_ARTIFACT],
+                    selector_validation_export.to_dict(),
+                )
+                producer_statuses[contracts.SELECTOR_VALIDATION_ARTIFACT] = (
+                    _selector_validation_status(selector_validation_export)
+                )
+
+                operation = "apply_final_selector_validation_to_snapshot"
+                candidate_snapshot = apply_selector_validation_to_snapshot(
+                    candidate_snapshot,
+                    selector_validation_export,
+                )
+                write_json_atomic(
+                    artifact_paths[contracts.CANDIDATE_PATH_GROUP_SNAPSHOT_ARTIFACT],
+                    candidate_snapshot,
+                )
+                producer_statuses[contracts.CANDIDATE_PATH_GROUP_SNAPSHOT_ARTIFACT] = (
+                    _candidate_path_group_snapshot_status(
+                        candidate_snapshot,
+                        top_k=args.top_k_candidate_groups,
+                    )
+                )
+
+                operation = "validate_final_vivado_path_groups"
+                path_group_validation_export = validate_vivado_path_groups(
+                    vivado,
+                    candidate_snapshot,
+                    max_paths=args.path_group_validation_max_paths,
+                    nworst=args.path_group_validation_nworst,
+                )
+                write_json_atomic(
+                    artifact_paths[contracts.VIVADO_PATH_GROUP_VALIDATION_ARTIFACT],
+                    path_group_validation_export.to_dict(),
+                )
+                producer_statuses[contracts.VIVADO_PATH_GROUP_VALIDATION_ARTIFACT] = (
+                    _vivado_path_group_validation_status(path_group_validation_export)
+                )
+
+                operation = "apply_final_path_group_validation_to_snapshot"
+                candidate_snapshot = apply_path_group_validation_to_snapshot(
+                    candidate_snapshot,
+                    path_group_validation_export,
+                )
+                write_json_atomic(
+                    artifact_paths[contracts.CANDIDATE_PATH_GROUP_SNAPSHOT_ARTIFACT],
+                    candidate_snapshot,
+                )
+                producer_statuses[contracts.CANDIDATE_PATH_GROUP_SNAPSHOT_ARTIFACT] = (
+                    _candidate_path_group_snapshot_status(
+                        candidate_snapshot,
+                        top_k=args.top_k_candidate_groups,
+                    )
+                )
+
+                operation = "enrich_final_candidate_path_groups"
+                enrichment_response = rw_worker.enrich_candidate_path_groups(
+                    checkpoint=reload_provenance.checkpoint,
+                    candidate_path_group_snapshot=candidate_snapshot,
+                    vivado_path_export=critical_path_export,
+                    mapping_only=False,
+                    high_fanout_min=config.feature_extraction.high_fanout_min,
+                    vivado_congestion_summary=global_context_payload.get(
+                        "vivado_congestion_summary"
+                    ),
+                )
+                rapidwright_enrichment_report = dict(enrichment_response.result)
+                route_pressure_summary = rapidwright_enrichment_report.get(
+                    "rapidwright_routing_pressure_summary"
+                )
+                if isinstance(route_pressure_summary, dict):
+                    global_context_payload["rapidwright_routing_pressure_summary"] = (
+                        route_pressure_summary
+                    )
+                    write_json_atomic(
+                        artifact_paths[contracts.GLOBAL_CONTEXT_ARTIFACT],
+                        global_context_payload,
+                    )
+                    producer_statuses[contracts.GLOBAL_CONTEXT_ARTIFACT] = (
+                        _global_context_status(global_context_payload)
+                    )
+                embedded_mapping_report = rapidwright_enrichment_report.get(
+                    "mapping_report"
+                )
+                if not isinstance(embedded_mapping_report, dict):
+                    raise FeatureExtractionBenchmarkError(
+                        "RapidWright final enrichment response did not include mapping_report"
+                    )
+                rapidwright_mapping_report = embedded_mapping_report
+                write_json_atomic(
+                    artifact_paths[contracts.RAPIDWRIGHT_MAPPING_REPORT_ARTIFACT],
+                    rapidwright_mapping_report,
+                )
+                producer_statuses[contracts.RAPIDWRIGHT_MAPPING_REPORT_ARTIFACT] = (
+                    _rapidwright_mapping_report_status(rapidwright_mapping_report)
+                )
+                write_json_atomic(
+                    artifact_paths[contracts.RAPIDWRIGHT_ENRICHMENT_ARTIFACT],
+                    rapidwright_enrichment_report,
+                )
+                producer_statuses[contracts.RAPIDWRIGHT_ENRICHMENT_ARTIFACT] = (
+                    _rapidwright_enrichment_status(rapidwright_enrichment_report)
+                )
+
+                operation = "apply_final_rapidwright_enrichment_to_snapshot"
+                candidate_snapshot = apply_rapidwright_enrichment_to_snapshot(
+                    candidate_snapshot,
+                    rapidwright_enrichment_report,
+                )
+                operation = "collect_final_vivado_candidate_group_blockers"
+                vivado_blocker_report = collect_candidate_group_blockers(
+                    vivado,
+                    checkpoint=reload_provenance.checkpoint,
+                    candidate_path_group_snapshot=candidate_snapshot,
+                    vivado_path_export=critical_path_export,
+                )
+                rapidwright_enrichment_report = attach_vivado_blockers_to_enrichment(
+                    rapidwright_enrichment_report,
+                    vivado_blocker_report,
+                )
+                candidate_snapshot = apply_vivado_blockers_to_snapshot(
+                    candidate_snapshot,
+                    vivado_blocker_report,
+                )
+                write_json_atomic(
+                    artifact_paths[contracts.RAPIDWRIGHT_ENRICHMENT_ARTIFACT],
+                    rapidwright_enrichment_report,
+                )
+                producer_statuses[contracts.RAPIDWRIGHT_ENRICHMENT_ARTIFACT] = (
+                    _rapidwright_enrichment_status(rapidwright_enrichment_report)
+                )
+                write_json_atomic(
+                    artifact_paths[contracts.CANDIDATE_PATH_GROUP_SNAPSHOT_ARTIFACT],
+                    candidate_snapshot,
+                )
+                producer_statuses[contracts.CANDIDATE_PATH_GROUP_SNAPSHOT_ARTIFACT] = (
+                    _candidate_path_group_snapshot_status(
+                        candidate_snapshot,
+                        top_k=args.top_k_candidate_groups,
+                    )
+                )
         status = "succeeded"
     except Exception as exc:
         failure = {
@@ -679,7 +937,11 @@ def run_one_case(
                 )
             except Exception as artifact_exc:
                 failure["artifact_write_error"] = _exception_summary(artifact_exc)
-        if operation == "validate_candidate_selectors":
+        if operation in {
+            "validate_candidate_selectors",
+            "validate_branch_split_selectors",
+            "validate_final_candidate_selectors",
+        }:
             failed_artifact = _failed_artifact(
                 artifact_name=contracts.SELECTOR_VALIDATION_ARTIFACT,
                 schema_or_contract_version=VIVADO_SELECTOR_VALIDATION_SCHEMA,
@@ -695,7 +957,11 @@ def run_one_case(
                 )
             except Exception as artifact_exc:
                 failure["artifact_write_error"] = _exception_summary(artifact_exc)
-        if operation == "apply_selector_validation_to_snapshot":
+        if operation in {
+            "apply_selector_validation_to_snapshot",
+            "filter_selector_valid_branch_splits",
+            "apply_final_selector_validation_to_snapshot",
+        }:
             failed_artifact = _failed_artifact(
                 artifact_name=contracts.CANDIDATE_PATH_GROUP_SNAPSHOT_ARTIFACT,
                 schema_or_contract_version=(
@@ -715,7 +981,11 @@ def run_one_case(
                 )
             except Exception as artifact_exc:
                 failure["artifact_write_error"] = _exception_summary(artifact_exc)
-        if operation == "validate_vivado_path_groups":
+        if operation in {
+            "validate_vivado_path_groups",
+            "validate_branch_split_path_groups",
+            "validate_final_vivado_path_groups",
+        }:
             failed_artifact = _failed_artifact(
                 artifact_name=contracts.VIVADO_PATH_GROUP_VALIDATION_ARTIFACT,
                 schema_or_contract_version=VIVADO_PATH_GROUP_VALIDATION_SCHEMA,
@@ -733,7 +1003,11 @@ def run_one_case(
                 )
             except Exception as artifact_exc:
                 failure["artifact_write_error"] = _exception_summary(artifact_exc)
-        if operation == "apply_path_group_validation_to_snapshot":
+        if operation in {
+            "apply_path_group_validation_to_snapshot",
+            "apply_branch_split_path_group_validation",
+            "apply_final_path_group_validation_to_snapshot",
+        }:
             failed_artifact = _failed_artifact(
                 artifact_name=contracts.CANDIDATE_PATH_GROUP_SNAPSHOT_ARTIFACT,
                 schema_or_contract_version=(
@@ -769,7 +1043,10 @@ def run_one_case(
                 )
             except Exception as artifact_exc:
                 failure["artifact_write_error"] = _exception_summary(artifact_exc)
-        if operation == "enrich_candidate_path_groups":
+        if operation in {
+            "enrich_candidate_path_groups",
+            "enrich_final_candidate_path_groups",
+        }:
             failed_artifact = _failed_artifact(
                 artifact_name=contracts.RAPIDWRIGHT_MAPPING_REPORT_ARTIFACT,
                 schema_or_contract_version=RAPIDWRIGHT_MAPPING_REPORT_SCHEMA,
@@ -807,7 +1084,10 @@ def run_one_case(
                 )
             except Exception as artifact_exc:
                 failure["artifact_write_error"] = _exception_summary(artifact_exc)
-        if operation == "apply_rapidwright_enrichment_to_snapshot":
+        if operation in {
+            "apply_rapidwright_enrichment_to_snapshot",
+            "apply_final_rapidwright_enrichment_to_snapshot",
+        }:
             failed_artifact = _failed_artifact(
                 artifact_name=contracts.CANDIDATE_PATH_GROUP_SNAPSHOT_ARTIFACT,
                 schema_or_contract_version=(
@@ -830,7 +1110,10 @@ def run_one_case(
                 )
             except Exception as artifact_exc:
                 failure["artifact_write_error"] = _exception_summary(artifact_exc)
-        if operation == "collect_vivado_candidate_group_blockers":
+        if operation in {
+            "collect_vivado_candidate_group_blockers",
+            "collect_final_vivado_candidate_group_blockers",
+        }:
             failed_artifact = _failed_artifact(
                 artifact_name=contracts.CANDIDATE_PATH_GROUP_SNAPSHOT_ARTIFACT,
                 schema_or_contract_version=(
@@ -849,6 +1132,27 @@ def run_one_case(
             try:
                 write_json_atomic(
                     artifact_paths[contracts.CANDIDATE_PATH_GROUP_SNAPSHOT_ARTIFACT],
+                    failed_artifact,
+                )
+            except Exception as artifact_exc:
+                failure["artifact_write_error"] = _exception_summary(artifact_exc)
+        if operation in {
+            "plan_branch_splitting",
+            "apply_branch_splitting_results",
+        }:
+            failed_artifact = _failed_artifact(
+                artifact_name=contracts.BRANCH_SPLITTING_REPORT_ARTIFACT,
+                schema_or_contract_version=BRANCH_SPLITTING_REPORT_SCHEMA_VERSION,
+                producer="fpl26_agent.features.candidate_groups.branch_splitting",
+                reason="Branch splitting failed; no synthetic split report emitted.",
+                error=_exception_summary(exc),
+            )
+            producer_statuses[contracts.BRANCH_SPLITTING_REPORT_ARTIFACT] = (
+                failed_artifact
+            )
+            try:
+                write_json_atomic(
+                    artifact_paths[contracts.BRANCH_SPLITTING_REPORT_ARTIFACT],
                     failed_artifact,
                 )
             except Exception as artifact_exc:
@@ -921,6 +1225,8 @@ def run_one_case(
         record["rapidwright_enrichment"] = rapidwright_enrichment_report
     if vivado_blocker_report is not None:
         record["vivado_blocker_report"] = vivado_blocker_report
+    if branch_splitting_report is not None:
+        record["branch_splitting_report"] = branch_splitting_report
     write_json_atomic(artifact_paths[contracts.FINAL_FEATURE_EXTRACTION_ARTIFACT], record)
     return record
 
@@ -1015,6 +1321,7 @@ def _verify_prompt0_contracts() -> None:
         contracts.GLOBAL_CONTEXT_ARTIFACT,
         contracts.RAPIDWRIGHT_MAPPING_REPORT_ARTIFACT,
         contracts.RAPIDWRIGHT_ENRICHMENT_ARTIFACT,
+        contracts.BRANCH_SPLITTING_REPORT_ARTIFACT,
         contracts.FINAL_FEATURE_EXTRACTION_ARTIFACT,
     }
     if set(contracts.FEATURE_EXTRACTION_ARTIFACT_FILENAMES) != required_artifacts:
@@ -1053,6 +1360,12 @@ def _producer_statuses() -> dict[str, dict[str, Any]]:
                 "has not run yet for this case."
             ),
         ),
+        contracts.BRANCH_SPLITTING_REPORT_ARTIFACT: _pending_artifact(
+            artifact_name=contracts.BRANCH_SPLITTING_REPORT_ARTIFACT,
+            schema_or_contract_version=BRANCH_SPLITTING_REPORT_SCHEMA_VERSION,
+            producer="fpl26_agent.features.candidate_groups.branch_splitting",
+            reason="Branch splitting has not run yet for this case.",
+        ),
     }
 
 
@@ -1077,6 +1390,7 @@ def _candidate_path_group_snapshot_status(
     blocker_group_count = 0
     overlap_group_count = 0
     pressure_overlap_group_count = 0
+    through_branch_split_group_count = 0
     hot_net_count = 0
     if isinstance(candidate_path_groups, list):
         for group in candidate_path_groups:
@@ -1090,6 +1404,11 @@ def _candidate_path_group_snapshot_status(
             selector = group.get("selector")
             if isinstance(selector, dict) and selector.get("generated_group_path_tcl"):
                 generated_group_path_tcl_count += 1
+            if (
+                isinstance(selector, dict)
+                and selector.get("group_kind") == "through_branch_split"
+            ):
+                through_branch_split_group_count += 1
             geometry = group.get("geometry")
             if isinstance(geometry, dict) and geometry.get("source") == (
                 RAPIDWRIGHT_MAPPING_REPORT_SOURCE
@@ -1133,6 +1452,7 @@ def _candidate_path_group_snapshot_status(
         "emitted_group_count": group_count,
         "validated_group_count": validated_group_count,
         "generated_group_path_tcl_count": generated_group_path_tcl_count,
+        "through_branch_split_group_count": through_branch_split_group_count,
         "geometry_group_count": geometry_group_count,
         "route_branch_group_count": route_branch_group_count,
         "route_branch_count": route_branch_count,
@@ -1196,6 +1516,32 @@ def _vivado_path_group_validation_status(
         "failed_candidate_group_ids": failed_groups,
         "report_timing_failed_candidate_group_ids": report_failures,
         "cleanup_failed_candidate_group_ids": cleanup_failures,
+    }
+
+
+def _branch_splitting_status(report: dict[str, Any]) -> dict[str, Any]:
+    parents = report.get("parents_inspected", [])
+    if not isinstance(parents, list):
+        parents = []
+    accepted_count = report.get("accepted_child_count", 0)
+    replacement_count = report.get("replacement_count", 0)
+    proposed_count = report.get("proposed_child_count", 0)
+    attempted_count = sum(
+        1 for parent in parents if isinstance(parent, dict) and parent.get("split_attempted")
+    )
+    return {
+        "artifact_name": contracts.BRANCH_SPLITTING_REPORT_ARTIFACT,
+        "schema_or_contract_version": BRANCH_SPLITTING_REPORT_SCHEMA_VERSION,
+        "producer": "fpl26_agent.features.candidate_groups.branch_splitting",
+        "status": "ok",
+        "source": "candidate group validation + RapidWright branch evidence",
+        "target_clock": report.get("target_clock"),
+        "parents_inspected_count": len(parents),
+        "split_attempted_count": attempted_count,
+        "proposed_child_count": proposed_count,
+        "accepted_child_count": accepted_count,
+        "replacement_count": replacement_count,
+        "final_emitted_group_ids": report.get("final_emitted_group_ids", []),
     }
 
 
@@ -1577,6 +1923,20 @@ def _checkpoint_id(input_identity: dict[str, Any]) -> str:
     if isinstance(sha256, str) and sha256:
         return f"iter_00_start_{sha256[:16]}"
     return "iter_00_start"
+
+
+def _candidate_group_ids(snapshot: dict[str, Any]) -> list[str]:
+    groups = snapshot.get("candidate_path_groups", [])
+    if not isinstance(groups, list):
+        return []
+    result: list[str] = []
+    for group in groups:
+        if not isinstance(group, dict):
+            continue
+        candidate_group_id = group.get("candidate_group_id")
+        if isinstance(candidate_group_id, str):
+            result.append(candidate_group_id)
+    return result
 
 
 def _close_tools(

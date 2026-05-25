@@ -7,6 +7,7 @@ from typing import Any
 
 from fpl26_agent.features.candidate_groups import (
     GROUP_KIND_EXACT_SOURCE_TO_ENDPOINT,
+    GROUP_KIND_THROUGH_BRANCH_SPLIT,
     SELECTOR_POLICY_SETUP_SAME_CLOCK_EXACT_PINS,
 )
 from fpl26_agent.features.contracts import (
@@ -85,11 +86,16 @@ def build_candidate_group_mapping_payload(
     snapshot = _validate_snapshot(candidate_path_group_snapshot)
     target_clock = _non_empty_string(snapshot.get("target_clock"), "snapshot.target_clock")
     checkpoint_payload = _checkpoint_payload(checkpoint)
-    path_records = _path_records_by_candidate_group_id(vivado_path_export, target_clock)
+    snapshot_groups = _candidate_groups(snapshot)
+    path_records = _path_records_by_candidate_group_id(
+        vivado_path_export,
+        target_clock,
+        snapshot_groups,
+    )
 
     groups_payload: list[dict[str, Any]] = []
     seen_group_ids: set[str] = set()
-    for index, group in enumerate(_candidate_groups(snapshot)):
+    for index, group in enumerate(snapshot_groups):
         candidate_group_id = _non_empty_string(
             group.get("candidate_group_id"),
             f"candidate_path_groups[{index}].candidate_group_id",
@@ -1192,6 +1198,7 @@ def _candidate_groups(snapshot: Mapping[str, Any]) -> list[Mapping[str, Any]]:
 def _path_records_by_candidate_group_id(
     vivado_path_export: VivadoCriticalPathExport | Mapping[str, Any],
     expected_target_clock: str,
+    candidate_groups: Sequence[Mapping[str, Any]] | None = None,
 ) -> dict[str, list[Mapping[str, Any]]]:
     export = (
         vivado_path_export.to_dict()
@@ -1214,6 +1221,72 @@ def _path_records_by_candidate_group_id(
     ):
         raise RapidWrightMappingError("vivado_path_export.paths must be a list")
     records_by_group_id: dict[str, list[Mapping[str, Any]]] = {}
+    if candidate_groups is not None:
+        for group_index, group in enumerate(candidate_groups):
+            if not isinstance(group, Mapping):
+                raise RapidWrightMappingError(
+                    f"candidate_groups[{group_index}] must be an object"
+                )
+            candidate_group_id = _non_empty_string(
+                group.get("candidate_group_id"),
+                f"candidate_groups[{group_index}].candidate_group_id",
+            )
+            selector = group.get("selector")
+            if not isinstance(selector, Mapping):
+                raise RapidWrightMappingError(
+                    f"candidate_groups[{group_index}].selector must be an object"
+                )
+            group_kind = _non_empty_string(
+                selector.get("group_kind"),
+                f"candidate_groups[{group_index}].selector.group_kind",
+            )
+            if group_kind not in (
+                GROUP_KIND_EXACT_SOURCE_TO_ENDPOINT,
+                GROUP_KIND_THROUGH_BRANCH_SPLIT,
+            ):
+                raise RapidWrightMappingError(
+                    f"unsupported candidate selector group_kind: {group_kind}"
+                )
+            canonical_selector = CandidatePathSelector(
+                target_clock=expected_target_clock,
+                group_kind=group_kind,
+                timing_startpoint_pin=_non_empty_string(
+                    selector.get("timing_startpoint_pin"),
+                    f"candidate_groups[{group_index}].selector.timing_startpoint_pin",
+                ),
+                first_data_source_pin=_non_empty_string(
+                    selector.get("first_data_source_pin"),
+                    f"candidate_groups[{group_index}].selector.first_data_source_pin",
+                ),
+                through_data_pins=_string_sequence(
+                    selector.get("through_data_pins"),
+                    f"candidate_groups[{group_index}].selector.through_data_pins",
+                ),
+                timing_endpoint_pins=_string_sequence(
+                    selector.get("timing_endpoint_pins"),
+                    f"candidate_groups[{group_index}].selector.timing_endpoint_pins",
+                ),
+                selector_policy=_non_empty_string(
+                    selector.get("selector_policy"),
+                    f"candidate_groups[{group_index}].selector.selector_policy",
+                ),
+                selector_schema_version=_non_empty_string(
+                    selector.get("selector_schema_version"),
+                    f"candidate_groups[{group_index}].selector.selector_schema_version",
+                ),
+            )
+            if candidate_group_id_for_selector(canonical_selector) != candidate_group_id:
+                raise RapidWrightMappingError(
+                    "candidate_group_id does not match canonical selector for "
+                    f"{candidate_group_id}"
+                )
+            records_by_group_id[candidate_group_id] = [
+                path
+                for path in raw_paths
+                if _path_matches_selector(path, canonical_selector)
+            ]
+        return records_by_group_id
+
     for index, path in enumerate(raw_paths):
         if not isinstance(path, Mapping):
             raise RapidWrightMappingError(f"vivado_path_export.paths[{index}] must be an object")
@@ -1239,6 +1312,27 @@ def _path_records_by_candidate_group_id(
         )
         records_by_group_id.setdefault(candidate_group_id_for_selector(selector), []).append(path)
     return records_by_group_id
+
+
+def _path_matches_selector(
+    path: Mapping[str, Any],
+    selector: CandidatePathSelector,
+) -> bool:
+    if path.get("timing_startpoint_pin") != selector.timing_startpoint_pin:
+        return False
+    if path.get("first_data_source_pin") != selector.first_data_source_pin:
+        return False
+    if path.get("timing_endpoint_pin") not in set(selector.timing_endpoint_pins):
+        return False
+    if not selector.through_data_pins:
+        return True
+    path_pins = set(_string_sequence(path.get("ordered_pins"), "ordered_pins"))
+    path_pins.update(_string_sequence(path.get("net_source_pins"), "net_source_pins"))
+    path_pins.update(_string_sequence(path.get("net_sink_pins"), "net_sink_pins"))
+    capture_data_pin = path.get("capture_data_pin")
+    if isinstance(capture_data_pin, str) and capture_data_pin.strip():
+        path_pins.add(capture_data_pin.strip())
+    return all(pin in path_pins for pin in selector.through_data_pins)
 
 
 def _checkpoint_payload(
