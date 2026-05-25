@@ -163,7 +163,7 @@ P6_REPLICATION_HARD_CAPS_BY_ACTION = {
         timeout_sec=420,
         clustered_sandbox_worker_count=8,
         clustered_sandbox_global_candidate_cap=5,
-        clustered_sandbox_probe_budget=512,
+        clustered_sandbox_probe_budget=1024,
     ),
 }
 

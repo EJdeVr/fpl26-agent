@@ -1230,25 +1230,25 @@ class ClusteredReplicationPlanningTests(unittest.TestCase):
         self.assertEqual(small.clustered_sandbox_global_candidate_cap, 5)
         self.assertEqual(medium.clustered_sandbox_global_candidate_cap, 5)
         self.assertEqual(small.clustered_sandbox_probe_budget, 512)
-        self.assertEqual(medium.clustered_sandbox_probe_budget, 512)
+        self.assertEqual(medium.clustered_sandbox_probe_budget, 1024)
 
     def test_param_normalization_clamps_profile_hard_caps(self) -> None:
         params = {
             **_base_params(),
-            "max_candidate_objects": 999,
-            "max_paths_scanned": 999,
-            "max_candidate_sinks": 999,
-            "max_sink_groups": 999,
-            "max_replicas": 999,
-            "max_cone_cells": 999,
-            "max_cone_depth": 999,
-            "max_changed_cells": 999,
-            "max_changed_nets": 999,
-            "placement_search_radius_tiles": 999,
-            "timeout_sec": 999,
-            "clustered_sandbox_worker_count": 999,
-            "clustered_sandbox_global_candidate_cap": 999,
-            "clustered_sandbox_probe_budget": 999,
+            "max_candidate_objects": 4096,
+            "max_paths_scanned": 4096,
+            "max_candidate_sinks": 4096,
+            "max_sink_groups": 4096,
+            "max_replicas": 4096,
+            "max_cone_cells": 4096,
+            "max_cone_depth": 4096,
+            "max_changed_cells": 4096,
+            "max_changed_nets": 4096,
+            "placement_search_radius_tiles": 4096,
+            "timeout_sec": 4096,
+            "clustered_sandbox_worker_count": 4096,
+            "clustered_sandbox_global_candidate_cap": 4096,
+            "clustered_sandbox_probe_budget": 4096,
         }
 
         small = normalize_clustered_replication_params(
@@ -1271,7 +1271,7 @@ class ClusteredReplicationPlanningTests(unittest.TestCase):
         self.assertEqual(medium.timeout_sec, 420)
         self.assertEqual(medium.clustered_sandbox_worker_count, 8)
         self.assertEqual(medium.clustered_sandbox_global_candidate_cap, 5)
-        self.assertEqual(medium.clustered_sandbox_probe_budget, 512)
+        self.assertEqual(medium.clustered_sandbox_probe_budget, 1024)
         self.assertIn("max_replicas_capped", small.cap_reason_tags())
         self.assertIn("timeout_sec_capped", medium.cap_reason_tags())
         self.assertIn("clustered_sandbox_worker_count_capped", small.cap_reason_tags())
@@ -2403,6 +2403,8 @@ def _medium_params() -> dict:
         "max_changed_nets": 24,
         "placement_search_radius_tiles": 30,
         "timeout_sec": 300,
+        "clustered_sandbox_worker_count": 6,
+        "clustered_sandbox_probe_budget": 1024,
     }
 
 
