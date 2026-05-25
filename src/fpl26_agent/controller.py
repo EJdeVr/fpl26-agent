@@ -1431,7 +1431,8 @@ def _cleanup_failed_recipe_attempt(
         except Exception as discard_error:
             if restore_error is not None:
                 restore_error.add_note(
-                    f"Scratch discard also failed during P5 lifecycle cleanup: {discard_error}"
+                    "Scratch discard also failed during tool-state rejection cleanup: "
+                    f"{discard_error}"
                 )
                 raise restore_error
             raise
@@ -1451,7 +1452,8 @@ def _cleanup_failed_recipe_attempt(
     except Exception as discard_error:
         if rollback_error is not None:
             rollback_error.add_note(
-                f"Scratch discard also failed during P5 pre-gate cleanup: {discard_error}"
+                "Scratch discard also failed during pre-gate rollback cleanup: "
+                f"{discard_error}"
             )
             raise rollback_error
         raise

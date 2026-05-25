@@ -419,7 +419,7 @@ class CheckpointLifecycleTests(unittest.TestCase):
             lifecycle.assert_ready_for_action(contract)
 
     def test_rapidwright_current_candidate_helper_is_unsupported(self) -> None:
-        with self.assertRaisesRegex(CheckpointLifecycleError, "RapidWright-current"):
+        with self.assertRaisesRegex(CheckpointLifecycleError, "not supported"):
             RecipeEngineContract.rapidwright_current_candidate()
 
     def test_mark_rapidwright_dirty_is_unsupported_and_preserves_clean_state(self) -> None:

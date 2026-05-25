@@ -2305,6 +2305,7 @@ def run_one_scenario(
             rw_counter,
             failure_dcp_preserver=failure_dcp_preserver,
         )
+        tool_state = tool_state_evidence(event_counts, result=result)
         classification = classify_control_loop_safety(
             scenario=scenario,
             action_id=compatibility_action_id,
@@ -2332,6 +2333,7 @@ def run_one_scenario(
                 "rejected_count": len([c for c in candidate_records if c.get("outcome") == CandidateOutcome.REJECTED.value]),
                 "artifact_counts": {key: len(value) if isinstance(value, list) else value for key, value in artifacts.items()},
                 "event_counts": event_counts,
+                "tool_state_evidence": tool_state,
                 "classification": {
                     "status": classification.status,
                     "failures": list(classification.failures),
@@ -2409,6 +2411,14 @@ def run_one_scenario(
             rw_counter,
             failure_dcp_preserver=failure_dcp_preserver,
         ),
+        "tool_state_evidence": tool_state_evidence(
+            event_count_summary(
+                vivado_counter,
+                rw_counter,
+                failure_dcp_preserver=failure_dcp_preserver,
+            ),
+            result=result,
+        ),
         "resources": resource_plan_record(resource_plan, vivado_counter),
         "surviving_scratch_paths": [str(path) for path in surviving_scratch_dcps(paths.scratch_root)],
         "preserved_candidate_paths": [
@@ -2468,6 +2478,7 @@ def run_dry_scenario(
     )
     elapsed = time.perf_counter() - started
     event_counts = empty_tool_call_summary()
+    tool_state = tool_state_evidence(event_counts, result=None)
     record = {
         "record_type": "dcp_scenario",
         "run_id": run_id,
@@ -2504,6 +2515,7 @@ def run_dry_scenario(
         "promoted_count": 0,
         "stop_reason": stop_reason,
         "event_counts": event_counts,
+        "tool_state_evidence": tool_state,
         "resources": None,
         "surviving_scratch_paths": [],
         "preserved_candidate_paths": [],
@@ -2524,6 +2536,7 @@ def run_dry_scenario(
                 "warnings": list(classification.warnings),
             },
             "dry_run": True,
+            "tool_state_evidence": tool_state,
         },
     )
     timeline.event(
@@ -2895,6 +2908,44 @@ def empty_tool_call_summary() -> dict[str, Any]:
         "rw_detour_move_apply_call_count": 0,
         "rw_detour_move_apply_calls": [],
         "candidate_scratch_open_paths": [],
+    }
+
+
+def tool_state_evidence(
+    event_counts: Mapping[str, Any],
+    *,
+    result: RunSummary | None,
+) -> dict[str, Any]:
+    reload_counts = {
+        "available": True,
+        "vivado": int(event_counts.get("vivado_open_checkpoint_count") or 0),
+        "rapidwright": int(event_counts.get("rw_reload_count") or 0),
+        "source": "benchmark_tool_call_counters",
+    }
+    promoted_count = 0 if result is None else result.promoted_count
+    return {
+        "before_action_state": {
+            "available": False,
+            "reason": "current_controller_adapter_does_not_emit_tool_state_snapshots",
+        },
+        "after_action_state": {
+            "available": False,
+            "reason": "current_controller_adapter_does_not_emit_tool_state_snapshots",
+        },
+        "final_state": {
+            "available": False,
+            "reason": "current_controller_adapter_does_not_emit_tool_state_snapshots",
+        },
+        "reload_counts": reload_counts,
+        "restore_count": {
+            "available": False,
+            "reason": "current_controller_adapter_does_not_emit_restore_counter",
+        },
+        "promote_count": {
+            "available": result is not None,
+            "value": promoted_count,
+            "source": "normalized_runtime_result",
+        },
     }
 
 
@@ -3361,6 +3412,18 @@ def write_scenario_summary(path: Path, events: list[dict[str, Any]], record: dic
             handle.write(f"- Failures: `{'; '.join(record['failures'])}`\n")
         if record["warnings"]:
             handle.write(f"- Warnings: `{'; '.join(record['warnings'])}`\n")
+        tool_state = record.get("tool_state_evidence") or {}
+        if tool_state:
+            handle.write("\n## Tool State Evidence\n\n")
+            for key in (
+                "before_action_state",
+                "after_action_state",
+                "final_state",
+                "reload_counts",
+                "restore_count",
+                "promote_count",
+            ):
+                handle.write(f"- `{key}`: `{json.dumps(json_ready(tool_state.get(key)), sort_keys=True)}`\n")
         handle.write("\n## Timing Buckets\n\n")
         handle.write("| Bucket | Duration(s) |\n")
         handle.write("|---|---:|\n")

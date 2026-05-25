@@ -70,27 +70,30 @@ class RecipeEngineContract:
     @classmethod
     def rapidwright_current_candidate(cls) -> RecipeEngineContract:
         raise CheckpointLifecycleError(
-            "RapidWright-current candidates are reserved for later phases and "
-            "are unsupported in P5.5"
+            "contracts with RapidWright current-candidate output are not "
+            "supported by this tool-state implementation"
         )
 
-    def unsupported_p55_reason(self) -> str | None:
+    def unsupported_contract_reason(self) -> str | None:
         if self.requires_clean_reload_before_execution:
             return (
-                "requires_clean_reload_before_execution is reserved for later "
-                "lifecycle policies and is unsupported in P5.5"
+                "requires_clean_reload_before_execution is not supported by "
+                "this tool-state implementation"
             )
         if not self.requires_vivado_signoff_on_current_candidate:
             return (
                 "contracts that skip Vivado current-candidate signoff are "
-                "unsupported in P5.5"
+                "not supported by this tool-state implementation"
             )
         if self.output_source == CandidateOutputSource.RAPIDWRIGHT_CURRENT:
             return (
-                "RapidWright-current lifecycle recipes are "
-                "reserved for later phases and unsupported in P5.5"
+                "contracts with RapidWright current-candidate output are not "
+                "supported by this tool-state implementation"
             )
         return None
+
+    def unsupported_p55_reason(self) -> str | None:
+        return self.unsupported_contract_reason()
 
     @property
     def read_engines(self) -> tuple[EngineName, ...]:
@@ -400,8 +403,8 @@ class CheckpointLifecycle:
 
     def mark_rapidwright_dirty(self, *, candidate_id: str, reason: str) -> EngineState:
         raise CheckpointLifecycleError(
-            "RapidWright dirty/current-candidate lifecycle support is reserved "
-            "for later phases and unsupported in P5.5"
+            "RapidWright dirty/current-candidate lifecycle support is not "
+            "supported by this tool-state implementation"
         )
 
     def record_saved_candidate(
@@ -417,12 +420,12 @@ class CheckpointLifecycle:
             or output_source == CandidateOutputSource.RAPIDWRIGHT_CURRENT
         ):
             raise CheckpointLifecycleError(
-                "RapidWright-current saved candidates are reserved for later "
-                "phases and unsupported in P5.5"
+                "RapidWright-current saved candidates are not supported by "
+                "this tool-state implementation"
             )
         if source_engine != EngineName.VIVADO or output_source != CandidateOutputSource.VIVADO_CURRENT:
             raise CheckpointLifecycleError(
-                "P5.5 saved candidates must be sourced from the current Vivado design"
+                "saved candidates must be sourced from the current Vivado design"
             )
         generation_id = self._require_generation()
         state = self._state_for(source_engine)

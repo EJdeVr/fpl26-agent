@@ -34,10 +34,31 @@ class ActionToolContract:
                 "vivado, rapidwright, none, unknown"
             )
 
+    @property
+    def reads_vivado_clean_best(self) -> bool:
+        return self.requires_vivado
+
+    @property
+    def reads_rapidwright_clean_best(self) -> bool:
+        return self.requires_rapidwright
+
+    def to_runtime_contract(self):
+        from fpl26_agent.runtime.tool_state import ActionToolContract as RuntimeContract
+
+        return RuntimeContract(
+            reads_vivado_clean_best=self.reads_vivado_clean_best,
+            reads_rapidwright_clean_best=self.reads_rapidwright_clean_best,
+            mutates_vivado=self.mutates_vivado,
+            mutates_rapidwright=self.mutates_rapidwright,
+            candidate_source=self.candidate_source,
+        )
+
     def to_dict(self) -> dict[str, Any]:
         return {
             "requires_vivado": self.requires_vivado,
             "requires_rapidwright": self.requires_rapidwright,
+            "reads_vivado_clean_best": self.reads_vivado_clean_best,
+            "reads_rapidwright_clean_best": self.reads_rapidwright_clean_best,
             "mutates_vivado": self.mutates_vivado,
             "mutates_rapidwright": self.mutates_rapidwright,
             "candidate_source": self.candidate_source,

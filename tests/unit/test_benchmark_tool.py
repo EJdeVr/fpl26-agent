@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import importlib.util
+import json
 import sys
 import tempfile
 import unittest
@@ -138,7 +139,11 @@ class ControlLoopBenchmarkToolTests(unittest.TestCase):
                 self.assertTrue((scenario_dir / "artifacts").is_dir())
                 summary_text = (scenario_dir / "summary.md").read_text(encoding="utf-8")
                 self.assertIn("Control Loop Scenario Summary", summary_text)
+                self.assertIn("Tool State Evidence", summary_text)
                 self.assertNotIn("Phase 7", summary_text)
+                summary = json.loads((scenario_dir / "summary.json").read_text(encoding="utf-8"))
+                self.assertIn("tool_state_evidence", summary)
+                self.assertIn("reload_counts", summary["tool_state_evidence"])
             trace = (
                 list(output_dir.glob("*/vexriscv_re-place_2025.1/physopt_runtime_smoke"))[0]
                 / "planner_trace.jsonl"
