@@ -3,6 +3,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 from fpl26_agent.config import AgentConfig
 from fpl26_agent.metrics.contest_clock import ContestClockMetrics
@@ -11,7 +12,7 @@ from fpl26_agent.resources import ResourcePlan, resolve_resource_plan
 from fpl26_agent.runtime.measurement import measure_current_best
 from fpl26_agent.sessions.rw_worker_client import RwWorkerClient
 from fpl26_agent.sessions.vivado_session import VivadoSession
-from fpl26_agent.types import CandidateResult, FeatureSnapshot
+from fpl26_agent.types import CandidateResult
 from fpl26_agent.validation.checkpoint_manager import (
     CheckpointManager,
     CheckpointProvenance,
@@ -27,7 +28,7 @@ class BaselineRunResult:
     initialization: CheckpointProvenance
     contest_metrics: ContestClockMetrics
     fast_gate: FastGateResult
-    feature_snapshot: FeatureSnapshot
+    feature_snapshot: Any
     contest_critical_paths: tuple[object, ...] = ()
 
     def to_candidate_result(self) -> CandidateResult:

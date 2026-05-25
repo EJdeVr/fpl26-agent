@@ -26,6 +26,12 @@ from fpl26_agent.features.contracts import (
     canonical_selector_sha256_prefix,
     generated_vivado_path_group_name_for_selector,
 )
+from fpl26_agent.features.extraction import (
+    EvidenceFeatureSnapshot,
+    FeatureEvidenceExtractionConfig,
+    FeatureEvidenceExtractionResult,
+    extract_feature_evidence,
+)
 
 __all__ = [
     "CANDIDATE_GROUP_ID_PREFIX",
@@ -48,8 +54,12 @@ __all__ = [
     "VIVADO_PATH_GROUP_VALIDATION_ARTIFACT",
     "CandidatePathSelector",
     "ContractValidationError",
+    "EvidenceFeatureSnapshot",
+    "FeatureEvidenceExtractionConfig",
+    "FeatureEvidenceExtractionResult",
     "candidate_group_id_for_selector",
     "canonical_selector_json",
     "canonical_selector_sha256_prefix",
+    "extract_feature_evidence",
     "generated_vivado_path_group_name_for_selector",
 ]

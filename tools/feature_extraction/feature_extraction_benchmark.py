@@ -49,6 +49,11 @@ from fpl26_agent.features.evidence_flags import (
     EvidenceFlagConfig,
     add_derived_evidence_flags,
 )
+from fpl26_agent.features.extraction import (
+    FEATURE_EVIDENCE_PRODUCER,
+    FeatureEvidenceExtractionConfig,
+    extract_feature_evidence,
+)
 from fpl26_agent.features.global_context import build_global_context
 from fpl26_agent.features.rapidwright_mapping import (
     RAPIDWRIGHT_ENRICHMENT_SCHEMA,
@@ -77,6 +82,7 @@ from fpl26_agent.features.vivado_path_groups import (
     validate_vivado_path_groups,
 )
 from fpl26_agent.resources import resolve_resource_plan
+from fpl26_agent.runtime.measurement import measure_current_best
 from fpl26_agent.sessions.rw_worker_client import RwWorkerClient
 from fpl26_agent.sessions.vivado_session import VivadoSession
 from fpl26_agent.utils.json_io import write_json_atomic
@@ -93,6 +99,10 @@ SUMMARY_FILENAME = "feature_extraction_benchmark_summary.json"
 
 
 class FeatureExtractionBenchmarkError(RuntimeError):
+    pass
+
+
+class _FeatureExtractionFlowComplete(Exception):
     pass
 
 
@@ -196,6 +206,14 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help="Retain the case-local official_output.dcp for debugging.",
     )
     parser.add_argument(
+        "--exercise-runtime-measurement",
+        action="store_true",
+        help=(
+            "After writing feature-extraction artifacts, run a narrow runtime "
+            "measurement smoke using the same live sessions."
+        ),
+    )
+    parser.add_argument(
         "--summary",
         type=Path,
         default=None,
@@ -256,6 +274,7 @@ def run_benchmark(args: argparse.Namespace) -> int:
         "skipped_generated_dcps": [str(path) for path in skipped_dcps],
         "compile_worker": args.compile_worker,
         "save_output_dcp": bool(args.save_output_dcp),
+        "exercise_runtime_measurement": bool(args.exercise_runtime_measurement),
         "timing_export": {
             "max_paths": args.max_paths,
             "nworst": args.nworst,
@@ -364,6 +383,10 @@ def run_one_case(
     extra_artifact_paths = {
         "vivado_congestion_report.txt": artifacts_dir / "vivado_congestion_report.txt",
     }
+    if args.exercise_runtime_measurement:
+        extra_artifact_paths["runtime_measurement_summary.json"] = (
+            artifacts_dir / "runtime_measurement_summary.json"
+        )
     producer_statuses = _producer_statuses()
     _write_initial_artifacts(artifact_paths, producer_statuses)
 
@@ -469,6 +492,88 @@ def run_one_case(
         _verify_identity_consistency(reload_provenance)
         tools["vivado"]["status"] = "opened_checkpoint"
         tools["rapidwright"]["status"] = "reloaded_checkpoint"
+
+        operation = "extract_feature_evidence"
+        extraction_config = _feature_evidence_config_from_args(args, config)
+        runtime_measurement = None
+        if args.exercise_runtime_measurement:
+            operation = "exercise_runtime_measurement"
+            runtime_measurement = measure_current_best(
+                vivado_session=vivado,
+                rw_worker=rw_worker,
+                checkpoint_identity=reload_provenance.checkpoint,
+                benchmark_id=dcp_path.stem,
+                contest_clock=config.contest_clock,
+                feature_extraction=config.feature_extraction,
+                thresholds=config.policy,
+                critical_path_count=args.max_paths,
+                vivado_congestion_report_path=extra_artifact_paths[
+                    "vivado_congestion_report.txt"
+                ],
+                feature_evidence_config=extraction_config,
+            )
+            if runtime_measurement.feature_extraction_result is None:
+                raise FeatureExtractionBenchmarkError(
+                    "Runtime measurement did not expose feature extraction artifacts"
+                )
+            extraction_result = runtime_measurement.feature_extraction_result
+            write_json_atomic(
+                extra_artifact_paths["runtime_measurement_summary.json"],
+                _runtime_measurement_smoke_payload(runtime_measurement),
+            )
+        else:
+            extraction_result = extract_feature_evidence(
+                benchmark_id=dcp_path.stem,
+                iteration=0,
+                target_clock=config.contest_clock,
+                checkpoint_identity=reload_provenance.checkpoint,
+                vivado_session=vivado,
+                rw_worker=rw_worker,
+                config=extraction_config,
+                vivado_congestion_report_path=extra_artifact_paths[
+                    "vivado_congestion_report.txt"
+                ],
+            )
+        for artifact_name, artifact_payload in extraction_result.artifacts.items():
+            write_json_atomic(artifact_paths[artifact_name], artifact_payload)
+
+        critical_path_export = extraction_result.vivado_critical_path_export
+        selector_validation_export = extraction_result.selector_validation_export
+        path_group_validation_export = extraction_result.path_group_validation_export
+        global_context_payload = dict(extraction_result.feature_snapshot.global_context)
+        candidate_snapshot = dict(
+            extraction_result.feature_snapshot.candidate_path_group_snapshot
+        )
+        rapidwright_mapping_report = dict(
+            extraction_result.rapidwright_mapping_report
+        )
+        rapidwright_enrichment_report = dict(
+            extraction_result.rapidwright_enrichment_report
+        )
+        vivado_blocker_report = dict(extraction_result.vivado_blocker_report)
+        branch_splitting_report = dict(extraction_result.branch_splitting_report)
+        cross_group_context_diagnostics = dict(
+            extraction_result.cross_group_context_diagnostics
+        )
+        derived_evidence_flags_diagnostics = dict(
+            extraction_result.derived_evidence_flags_diagnostics
+        )
+        _update_producer_statuses_from_extraction(
+            producer_statuses=producer_statuses,
+            candidate_snapshot=candidate_snapshot,
+            critical_path_export=critical_path_export,
+            selector_validation_export=selector_validation_export,
+            path_group_validation_export=path_group_validation_export,
+            global_context_payload=global_context_payload,
+            rapidwright_mapping_report=rapidwright_mapping_report,
+            rapidwright_enrichment_report=rapidwright_enrichment_report,
+            branch_splitting_report=branch_splitting_report,
+            cross_group_context_diagnostics=cross_group_context_diagnostics,
+            derived_evidence_flags_diagnostics=derived_evidence_flags_diagnostics,
+            top_k=args.top_k_candidate_groups,
+        )
+        status = "succeeded"
+        raise _FeatureExtractionFlowComplete()
 
         operation = "export_vivado_critical_paths"
         critical_path_export = export_vivado_critical_paths(
@@ -979,6 +1084,8 @@ def run_one_case(
             )
         )
         status = "succeeded"
+    except _FeatureExtractionFlowComplete:
+        pass
     except Exception as exc:
         failure = {
             "operation": operation,
@@ -1405,6 +1512,115 @@ def _load_case_config(
             ),
         )
     return config
+
+
+def _feature_evidence_config_from_args(
+    args: argparse.Namespace,
+    config: AgentConfig,
+) -> FeatureEvidenceExtractionConfig:
+    return FeatureEvidenceExtractionConfig(
+        max_paths=args.max_paths,
+        nworst=args.nworst,
+        top_k_candidate_groups=args.top_k_candidate_groups,
+        selector_validation_max_paths=args.selector_validation_max_paths,
+        selector_validation_nworst=args.selector_validation_nworst,
+        path_group_validation_max_paths=args.path_group_validation_max_paths,
+        path_group_validation_nworst=args.path_group_validation_nworst,
+        high_fanout_min=config.feature_extraction.high_fanout_min,
+        branch_splitting=BranchSplittingConfig(
+            parent_inspection_limit=args.top_k_candidate_groups,
+        ),
+        evidence_flags=EvidenceFlagConfig(
+            net_delay_percent_min=(
+                config.policy.routing_dominated_net_delay_fraction_min * 100.0
+            ),
+            detour_ratio_min=config.policy.detour_ratio_min,
+            high_fanout_min=config.feature_extraction.high_fanout_min,
+            hold_slack_min_ns=config.policy.strong_hold_margin_ns_min,
+        ),
+    )
+
+
+def _update_producer_statuses_from_extraction(
+    *,
+    producer_statuses: dict[str, dict[str, Any]],
+    candidate_snapshot: dict[str, Any],
+    critical_path_export: VivadoCriticalPathExport,
+    selector_validation_export: SelectorValidationExport,
+    path_group_validation_export: VivadoPathGroupValidationExport,
+    global_context_payload: dict[str, Any],
+    rapidwright_mapping_report: dict[str, Any],
+    rapidwright_enrichment_report: dict[str, Any],
+    branch_splitting_report: dict[str, Any],
+    cross_group_context_diagnostics: dict[str, Any],
+    derived_evidence_flags_diagnostics: dict[str, Any],
+    top_k: int,
+) -> None:
+    producer_statuses[contracts.VIVADO_CRITICAL_PATHS_ARTIFACT] = (
+        _vivado_critical_paths_status(critical_path_export)
+    )
+    producer_statuses[contracts.CANDIDATE_PATH_GROUP_SNAPSHOT_ARTIFACT] = (
+        _candidate_path_group_snapshot_status(candidate_snapshot, top_k=top_k)
+    )
+    producer_statuses[contracts.SELECTOR_VALIDATION_ARTIFACT] = (
+        _selector_validation_status(selector_validation_export)
+    )
+    producer_statuses[contracts.VIVADO_PATH_GROUP_VALIDATION_ARTIFACT] = (
+        _vivado_path_group_validation_status(path_group_validation_export)
+    )
+    producer_statuses[contracts.GLOBAL_CONTEXT_ARTIFACT] = (
+        _global_context_status(global_context_payload)
+    )
+    producer_statuses[contracts.RAPIDWRIGHT_MAPPING_REPORT_ARTIFACT] = (
+        _rapidwright_mapping_report_status(rapidwright_mapping_report)
+    )
+    producer_statuses[contracts.RAPIDWRIGHT_ENRICHMENT_ARTIFACT] = (
+        _rapidwright_enrichment_status(rapidwright_enrichment_report)
+    )
+    producer_statuses[contracts.BRANCH_SPLITTING_REPORT_ARTIFACT] = (
+        _branch_splitting_status(branch_splitting_report)
+    )
+    producer_statuses[contracts.CROSS_GROUP_CONTEXT_DIAGNOSTICS_ARTIFACT] = (
+        _cross_group_context_diagnostics_status(cross_group_context_diagnostics)
+    )
+    producer_statuses[contracts.DERIVED_EVIDENCE_FLAGS_DIAGNOSTICS_ARTIFACT] = (
+        _derived_evidence_flags_diagnostics_status(
+            derived_evidence_flags_diagnostics
+        )
+    )
+
+
+def _runtime_measurement_smoke_payload(measurement: Any) -> dict[str, Any]:
+    metrics = measurement.metrics
+    fast_gate = measurement.fast_gate
+    feature_snapshot = measurement.feature_snapshot.to_dict()
+    return {
+        "schema_version": "runtime_measurement_smoke_v1",
+        "producer": "tools.feature_extraction.feature_extraction_benchmark",
+        "feature_extraction_producer": FEATURE_EVIDENCE_PRODUCER,
+        "uses_production_extractor": True,
+        "measurement": {
+            "benchmark_id": measurement.benchmark_id,
+            "contest_clock": measurement.contest_clock,
+            "checkpoint_identity": measurement.checkpoint_identity.to_dict(),
+            "metrics": {
+                "clock_name": metrics.clock_name,
+                "period_ns": metrics.period_ns,
+                "wns_ns": metrics.wns_ns,
+                "fmax_mhz": metrics.fmax_mhz,
+                "path_group": metrics.path_group,
+            },
+            "fast_gate": {
+                "ok": fast_gate.ok,
+                "route_ok": fast_gate.route_ok,
+                "hold_ok": fast_gate.hold_ok,
+                "pulse_width_ok": fast_gate.pulse_width_ok,
+            },
+            "critical_path_count": len(measurement.critical_paths),
+            "worker_features": dict(measurement.worker_features),
+            "feature_snapshot": feature_snapshot,
+        },
+    }
 
 
 def _write_initial_artifacts(

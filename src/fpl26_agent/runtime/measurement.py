@@ -2,13 +2,20 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 from fpl26_agent.config import FeatureExtractionConfig, PolicyThresholds
-from fpl26_agent.features.snapshot import build_feature_snapshot
+from fpl26_agent.features.extraction import (
+    FEATURE_EVIDENCE_PRODUCER,
+    EvidenceFeatureSnapshot,
+    FeatureEvidenceExtractionConfig,
+    FeatureEvidenceExtractionResult,
+    extract_feature_evidence,
+)
 from fpl26_agent.metrics.contest_clock import ContestClockMetrics
 from fpl26_agent.metrics.route_status import FastGateResult
-from fpl26_agent.types import CheckpointIdentity, FeatureSnapshot
+from fpl26_agent.types import CheckpointIdentity
 
 
 @dataclass(frozen=True)
@@ -19,8 +26,9 @@ class CurrentMeasurement:
     metrics: ContestClockMetrics
     critical_paths: tuple[object, ...]
     fast_gate: FastGateResult
-    feature_snapshot: FeatureSnapshot
+    feature_snapshot: EvidenceFeatureSnapshot
     worker_features: Mapping[str, Any]
+    feature_extraction_result: FeatureEvidenceExtractionResult | None = None
 
 
 def measure_current_best(
@@ -33,6 +41,8 @@ def measure_current_best(
     feature_extraction: FeatureExtractionConfig,
     thresholds: PolicyThresholds,
     critical_path_count: int | None = None,
+    vivado_congestion_report_path: Path | None = None,
+    feature_evidence_config: FeatureEvidenceExtractionConfig | None = None,
 ) -> CurrentMeasurement:
     path_count = (
         feature_extraction.critical_path_count
@@ -52,19 +62,32 @@ def measure_current_best(
         )
     critical_paths = tuple(critical_paths)
     fast_gate = vivado_session.run_fast_gate()
-    worker_features = rw_worker.get_feature_snapshot(
-        checkpoint_identity,
-        feature_extraction,
-        critical_paths,
-    ).result
-    feature_snapshot = build_feature_snapshot(
-        benchmark_id=benchmark_id,
-        contest=metrics,
-        fast_gate=fast_gate,
-        worker_features=worker_features,
-        feature_extraction=feature_extraction,
-        thresholds=thresholds,
+    extraction_config = (
+        feature_evidence_config
+        if feature_evidence_config is not None
+        else FeatureEvidenceExtractionConfig.from_runtime_config(
+            feature_extraction=feature_extraction,
+            thresholds=thresholds,
+            critical_path_count=path_count,
+        )
     )
+    feature_result = extract_feature_evidence(
+        benchmark_id=benchmark_id,
+        iteration=0,
+        target_clock=contest_clock,
+        checkpoint_identity=checkpoint_identity,
+        vivado_session=vivado_session,
+        rw_worker=rw_worker,
+        config=extraction_config,
+        vivado_congestion_report_path=vivado_congestion_report_path,
+    )
+    worker_features = {
+        "producer": FEATURE_EVIDENCE_PRODUCER,
+        "source_of_truth": "evidence_first_feature_extraction",
+        "legacy_flat_feature_source": False,
+        "artifact_names": sorted(feature_result.artifacts.keys()),
+        "operation_log": [dict(entry) for entry in feature_result.operation_log],
+    }
     return CurrentMeasurement(
         checkpoint_identity=checkpoint_identity,
         benchmark_id=benchmark_id,
@@ -72,6 +95,7 @@ def measure_current_best(
         metrics=metrics,
         critical_paths=critical_paths,
         fast_gate=fast_gate,
-        feature_snapshot=feature_snapshot,
+        feature_snapshot=feature_result.feature_snapshot,
         worker_features=worker_features,
+        feature_extraction_result=feature_result,
     )

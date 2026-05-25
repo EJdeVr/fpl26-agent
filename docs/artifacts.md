@@ -57,6 +57,10 @@ Per-scenario files:
 
 Each per-scenario output also records DCP cleanup evidence and checkpoint identity information when available.
 
+## Feature Extraction Artifacts
+
+The focused feature extraction benchmark writes one case directory with Prompt 0 contract files under `artifacts/`, including `global_context.json`, `candidate_path_group_snapshot.json`, diagnostics, and `final_feature_extraction.json`. With `--exercise-runtime-measurement`, it also writes `runtime_measurement_summary.json` as an extra artifact showing runtime `feature_snapshot.to_dict()` with the evidence-first `global_context` and `candidate_path_group_snapshot` shape.
+
 ## DCP Cleanup
 
 Benchmark DCP retention is opt-in.

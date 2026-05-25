@@ -42,7 +42,9 @@ If no planner is supplied, the loop uses `NullPlanner`.
 
 ## Measurement
 
-`runtime.measurement.measure_current_best(...)` asks Vivado for contest-clock metrics and critical paths, runs the fast gate, asks RapidWright for worker feature data using the checkpoint identity and Vivado path context, then builds the Python `FeatureSnapshot`.
+`runtime.measurement.measure_current_best(...)` asks Vivado for contest-clock metrics and critical paths, runs the fast gate, then calls the production evidence extractor in `fpl26_agent.features.extraction`. The external attribute is still named `feature_snapshot`, but `feature_snapshot.to_dict()` now returns the evidence-first bundle with `global_context` and `candidate_path_group_snapshot`.
+
+The evidence extractor uses Vivado for timing export, selector validation, generated path-group validation, hold evidence, and congestion reporting. It uses RapidWright for bounded physical/routing enrichment on the same checkpoint identity. Runtime measurement no longer uses the old flat RapidWright `get_feature_snapshot` response as its feature source of truth.
 
 Measurement is deliberately independent of planners, actions, recipes, benchmarks, and controller compatibility.
 

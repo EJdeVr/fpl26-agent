@@ -16,6 +16,8 @@
   Persistent Tcl process wrapper and the signoff oracle for contest-clock timing, route completeness, hold, pulse width, repair, checkpoint open/save, and physical optimization.
 - RapidWright worker: `src/fpl26_agent/sessions/rw_worker_client.py` and `java/rw_worker/`
   Persistent Java worker over line-delimited JSON for checkpoint loading, feature extraction support, physical analysis, and local edit helpers.
+- Feature extraction: `src/fpl26_agent/features/`
+  Owns the evidence-first extraction flow shared by runtime measurement and the focused feature extraction benchmark. Vivado provides timing truth and validation; RapidWright provides bounded physical, routing, fanout, blocker, pressure, cross-group, and derived evidence hints.
 - Validation: `src/fpl26_agent/validation/`
   Owns checkpoint lifecycle, fast gate, promotion gate, logical equivalence, recipe certificates, and rollback behavior.
 - History and artifacts: `src/fpl26_agent/history/`

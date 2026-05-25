@@ -1,0 +1,712 @@
+from __future__ import annotations
+
+from collections.abc import Mapping, Sequence
+from copy import deepcopy
+from dataclasses import dataclass, field
+import math
+from pathlib import Path
+from typing import Any
+
+from fpl26_agent.config import FeatureExtractionConfig, PolicyThresholds
+from fpl26_agent.features import contracts
+from fpl26_agent.features.candidate_groups import (
+    BranchSplittingConfig,
+    apply_branch_splitting_results,
+    apply_selector_validation_to_snapshot,
+    build_candidate_path_group_snapshot,
+    build_selector_valid_branch_split_snapshot,
+    plan_branch_splitting,
+)
+from fpl26_agent.features.cross_group import build_cross_group_context
+from fpl26_agent.features.evidence_flags import (
+    EvidenceFlagConfig,
+    add_derived_evidence_flags,
+)
+from fpl26_agent.features.global_context import build_global_context
+from fpl26_agent.features.rapidwright_mapping import (
+    apply_rapidwright_enrichment_to_snapshot,
+)
+from fpl26_agent.features.vivado_blockers import (
+    apply_vivado_blockers_to_snapshot,
+    attach_vivado_blockers_to_enrichment,
+    collect_candidate_group_blockers,
+)
+from fpl26_agent.features.vivado_congestion import collect_vivado_congestion
+from fpl26_agent.features.vivado_path_groups import (
+    VivadoPathGroupValidationExport,
+    apply_path_group_validation_to_snapshot,
+    validate_vivado_path_groups,
+)
+from fpl26_agent.features.vivado_timing import (
+    SelectorValidationExport,
+    VivadoCriticalPathExport,
+    export_vivado_critical_paths,
+    validate_candidate_selectors,
+)
+from fpl26_agent.types import CheckpointIdentity
+
+
+FEATURE_EVIDENCE_SNAPSHOT_SCHEMA_VERSION = "llm_physopt_feature_snapshot_v2"
+FEATURE_EVIDENCE_PRODUCER = "fpl26_agent.features.extraction"
+
+
+class FeatureEvidenceExtractionError(RuntimeError):
+    """Raised when the production evidence extractor violates its contracts."""
+
+
+@dataclass(frozen=True)
+class FeatureEvidenceExtractionConfig:
+    max_paths: int = 200
+    nworst: int = 10
+    top_k_candidate_groups: int = 5
+    selector_validation_max_paths: int = 30
+    selector_validation_nworst: int = 30
+    path_group_validation_max_paths: int = 20
+    path_group_validation_nworst: int = 20
+    high_fanout_min: int = 64
+    branch_splitting: BranchSplittingConfig = field(default_factory=BranchSplittingConfig)
+    evidence_flags: EvidenceFlagConfig = field(default_factory=EvidenceFlagConfig)
+
+    def __post_init__(self) -> None:
+        _positive_int(self.max_paths, "max_paths")
+        _positive_int(self.nworst, "nworst")
+        _positive_int(self.top_k_candidate_groups, "top_k_candidate_groups")
+        _positive_int(self.selector_validation_max_paths, "selector_validation_max_paths")
+        _positive_int(self.selector_validation_nworst, "selector_validation_nworst")
+        _positive_int(
+            self.path_group_validation_max_paths,
+            "path_group_validation_max_paths",
+        )
+        _positive_int(self.path_group_validation_nworst, "path_group_validation_nworst")
+        _non_negative_int(self.high_fanout_min, "high_fanout_min")
+
+    @classmethod
+    def from_runtime_config(
+        cls,
+        *,
+        feature_extraction: FeatureExtractionConfig,
+        thresholds: PolicyThresholds,
+        critical_path_count: int | None = None,
+    ) -> FeatureEvidenceExtractionConfig:
+        max_paths = (
+            feature_extraction.critical_path_count
+            if critical_path_count is None
+            else critical_path_count
+        )
+        return cls(
+            max_paths=max_paths,
+            nworst=min(10, max(1, max_paths)),
+            top_k_candidate_groups=min(5, max(1, max_paths)),
+            selector_validation_max_paths=30,
+            selector_validation_nworst=30,
+            path_group_validation_max_paths=20,
+            path_group_validation_nworst=20,
+            high_fanout_min=feature_extraction.high_fanout_min,
+            branch_splitting=BranchSplittingConfig(
+                parent_inspection_limit=min(5, max(1, max_paths)),
+            ),
+            evidence_flags=EvidenceFlagConfig(
+                net_delay_percent_min=(
+                    thresholds.routing_dominated_net_delay_fraction_min * 100.0
+                ),
+                detour_ratio_min=thresholds.detour_ratio_min,
+                high_fanout_min=feature_extraction.high_fanout_min,
+                hold_slack_min_ns=thresholds.strong_hold_margin_ns_min,
+            ),
+        )
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "max_paths": int(self.max_paths),
+            "nworst": int(self.nworst),
+            "top_k_candidate_groups": int(self.top_k_candidate_groups),
+            "selector_validation": {
+                "max_paths": int(self.selector_validation_max_paths),
+                "nworst": int(self.selector_validation_nworst),
+            },
+            "path_group_validation": {
+                "max_paths": int(self.path_group_validation_max_paths),
+                "nworst": int(self.path_group_validation_nworst),
+            },
+            "high_fanout_min": int(self.high_fanout_min),
+            "branch_splitting": self.branch_splitting.to_dict(),
+            "derived_evidence_flags": self.evidence_flags.to_dict(),
+        }
+
+
+@dataclass(frozen=True)
+class EvidenceFeatureSnapshot:
+    benchmark_id: str
+    global_context: Mapping[str, Any]
+    candidate_path_group_snapshot: Mapping[str, Any]
+    schema_version: str = FEATURE_EVIDENCE_SNAPSHOT_SCHEMA_VERSION
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "schema_version": self.schema_version,
+            "benchmark_id": self.benchmark_id,
+            "global_context": _copy_json_like(self.global_context),
+            "candidate_path_group_snapshot": _copy_json_like(
+                self.candidate_path_group_snapshot
+            ),
+        }
+
+
+@dataclass(frozen=True)
+class FeatureEvidenceExtractionResult:
+    feature_snapshot: EvidenceFeatureSnapshot
+    artifacts: Mapping[str, Any]
+    vivado_critical_path_export: VivadoCriticalPathExport
+    selector_validation_export: SelectorValidationExport
+    path_group_validation_export: VivadoPathGroupValidationExport
+    rapidwright_mapping_report: Mapping[str, Any]
+    rapidwright_enrichment_report: Mapping[str, Any]
+    vivado_blocker_report: Mapping[str, Any]
+    branch_splitting_report: Mapping[str, Any]
+    cross_group_context_diagnostics: Mapping[str, Any]
+    derived_evidence_flags_diagnostics: Mapping[str, Any]
+    operation_log: tuple[Mapping[str, Any], ...]
+
+
+def extract_feature_evidence(
+    *,
+    benchmark_id: str,
+    iteration: int,
+    target_clock: str,
+    checkpoint_identity: CheckpointIdentity | Mapping[str, Any],
+    vivado_session: Any,
+    rw_worker: Any,
+    config: FeatureEvidenceExtractionConfig | Mapping[str, Any] | None = None,
+    previous_attempts: Sequence[Mapping[str, Any]] = (),
+    vivado_congestion_report_path: Path | None = None,
+) -> FeatureEvidenceExtractionResult:
+    """Build the production evidence-first feature snapshot from live sessions."""
+
+    extraction_config = _coerce_config(config)
+    benchmark_id = _non_empty_string(benchmark_id, "benchmark_id")
+    target_clock = _non_empty_string(target_clock, "target_clock")
+    if not isinstance(iteration, int) or isinstance(iteration, bool) or iteration < 0:
+        raise FeatureEvidenceExtractionError("iteration must be a non-negative integer")
+    checkpoint = _checkpoint_payload(checkpoint_identity)
+    checkpoint_id = _checkpoint_id(checkpoint, iteration=iteration)
+    operations: list[dict[str, Any]] = []
+
+    critical_path_export = export_vivado_critical_paths(
+        vivado_session,
+        target_clock,
+        max_paths=extraction_config.max_paths,
+        nworst=extraction_config.nworst,
+    )
+    _record_operation(operations, "export_vivado_critical_paths")
+
+    candidate_snapshot = build_candidate_path_group_snapshot(
+        critical_path_export,
+        iteration=iteration,
+        top_k=extraction_config.top_k_candidate_groups,
+    )
+    _record_operation(operations, "build_candidate_path_group_snapshot")
+
+    selector_validation_export = validate_candidate_selectors(
+        vivado_session,
+        candidate_snapshot,
+        max_paths=extraction_config.selector_validation_max_paths,
+        nworst=extraction_config.selector_validation_nworst,
+    )
+    candidate_snapshot = apply_selector_validation_to_snapshot(
+        candidate_snapshot,
+        selector_validation_export,
+    )
+    _record_operation(operations, "validate_candidate_selectors")
+
+    path_group_validation_export = validate_vivado_path_groups(
+        vivado_session,
+        candidate_snapshot,
+        max_paths=extraction_config.path_group_validation_max_paths,
+        nworst=extraction_config.path_group_validation_nworst,
+    )
+    candidate_snapshot = apply_path_group_validation_to_snapshot(
+        candidate_snapshot,
+        path_group_validation_export,
+    )
+    _record_operation(operations, "validate_vivado_path_groups")
+
+    global_context_payload = build_global_context(
+        vivado_session,
+        target_clock=target_clock,
+        checkpoint_id=checkpoint_id,
+        vivado_path_export=critical_path_export,
+        previous_attempts=previous_attempts,
+    )
+    global_context_payload["vivado_congestion_summary"] = collect_vivado_congestion(
+        vivado_session,
+        raw_report_path=vivado_congestion_report_path,
+    )
+    _record_operation(operations, "build_global_context")
+
+    candidate_snapshot, rapidwright_mapping_report, rapidwright_enrichment_report = (
+        _enrich_and_apply(
+            rw_worker=rw_worker,
+            checkpoint_identity=checkpoint_identity,
+            candidate_snapshot=candidate_snapshot,
+            critical_path_export=critical_path_export,
+            high_fanout_min=extraction_config.high_fanout_min,
+            global_context_payload=global_context_payload,
+        )
+    )
+    vivado_blocker_report = _collect_and_apply_blockers(
+        vivado_session=vivado_session,
+        checkpoint_identity=checkpoint_identity,
+        candidate_snapshot=candidate_snapshot,
+        critical_path_export=critical_path_export,
+    )
+    rapidwright_enrichment_report = attach_vivado_blockers_to_enrichment(
+        rapidwright_enrichment_report,
+        vivado_blocker_report,
+    )
+    candidate_snapshot = apply_vivado_blockers_to_snapshot(
+        candidate_snapshot,
+        vivado_blocker_report,
+    )
+    _record_operation(operations, "enrich_candidate_path_groups")
+
+    branch_splitting_report: dict[str, Any]
+    branch_plan = plan_branch_splitting(
+        candidate_snapshot,
+        vivado_path_export=critical_path_export,
+        rapidwright_enrichment_report=rapidwright_enrichment_report,
+        top_k=extraction_config.top_k_candidate_groups,
+        selector_validation_max_paths=extraction_config.selector_validation_max_paths,
+        selector_validation_nworst=extraction_config.selector_validation_nworst,
+        config=extraction_config.branch_splitting,
+    )
+    branch_splitting_report = branch_plan.report
+    _record_operation(operations, "plan_branch_splitting")
+
+    split_groups = branch_plan.split_candidate_snapshot.get("candidate_path_groups", [])
+    if isinstance(split_groups, list) and split_groups:
+        split_selector_validation_export = validate_candidate_selectors(
+            vivado_session,
+            branch_plan.split_candidate_snapshot,
+            max_paths=extraction_config.selector_validation_max_paths,
+            nworst=extraction_config.selector_validation_nworst,
+        )
+        selector_valid_split_snapshot = build_selector_valid_branch_split_snapshot(
+            branch_plan.split_candidate_snapshot,
+            split_selector_validation_export,
+        )
+        selector_valid_groups = selector_valid_split_snapshot.get(
+            "candidate_path_groups",
+            [],
+        )
+        if isinstance(selector_valid_groups, list) and selector_valid_groups:
+            split_path_group_validation_export = validate_vivado_path_groups(
+                vivado_session,
+                selector_valid_split_snapshot,
+                max_paths=extraction_config.path_group_validation_max_paths,
+                nworst=extraction_config.path_group_validation_nworst,
+            )
+            selector_valid_split_snapshot = apply_path_group_validation_to_snapshot(
+                selector_valid_split_snapshot,
+                split_path_group_validation_export,
+            )
+        else:
+            split_path_group_validation_export = VivadoPathGroupValidationExport(
+                target_clock=branch_plan.split_candidate_snapshot["target_clock"],
+                max_paths_requested=extraction_config.path_group_validation_max_paths,
+                nworst_requested=extraction_config.path_group_validation_nworst,
+                results=(),
+            )
+
+        previous_candidate_ids = _candidate_group_ids(candidate_snapshot)
+        branch_result = apply_branch_splitting_results(
+            candidate_snapshot,
+            branch_splitting_report=branch_splitting_report,
+            selector_valid_split_snapshot=selector_valid_split_snapshot,
+            split_selector_validation_export=split_selector_validation_export,
+            split_path_group_validation_export=split_path_group_validation_export.to_dict(),
+            top_k=extraction_config.top_k_candidate_groups,
+        )
+        branch_splitting_report = branch_result.report
+        candidate_snapshot = branch_result.candidate_path_group_snapshot
+        replacement_applied = _candidate_group_ids(candidate_snapshot) != previous_candidate_ids
+        _record_operation(operations, "apply_branch_splitting_results")
+
+        if replacement_applied:
+            selector_validation_export = validate_candidate_selectors(
+                vivado_session,
+                candidate_snapshot,
+                max_paths=extraction_config.selector_validation_max_paths,
+                nworst=extraction_config.selector_validation_nworst,
+            )
+            candidate_snapshot = apply_selector_validation_to_snapshot(
+                candidate_snapshot,
+                selector_validation_export,
+            )
+            path_group_validation_export = validate_vivado_path_groups(
+                vivado_session,
+                candidate_snapshot,
+                max_paths=extraction_config.path_group_validation_max_paths,
+                nworst=extraction_config.path_group_validation_nworst,
+            )
+            candidate_snapshot = apply_path_group_validation_to_snapshot(
+                candidate_snapshot,
+                path_group_validation_export,
+            )
+            candidate_snapshot, rapidwright_mapping_report, rapidwright_enrichment_report = (
+                _enrich_and_apply(
+                    rw_worker=rw_worker,
+                    checkpoint_identity=checkpoint_identity,
+                    candidate_snapshot=candidate_snapshot,
+                    critical_path_export=critical_path_export,
+                    high_fanout_min=extraction_config.high_fanout_min,
+                    global_context_payload=global_context_payload,
+                )
+            )
+            vivado_blocker_report = _collect_and_apply_blockers(
+                vivado_session=vivado_session,
+                checkpoint_identity=checkpoint_identity,
+                candidate_snapshot=candidate_snapshot,
+                critical_path_export=critical_path_export,
+            )
+            rapidwright_enrichment_report = attach_vivado_blockers_to_enrichment(
+                rapidwright_enrichment_report,
+                vivado_blocker_report,
+            )
+            candidate_snapshot = apply_vivado_blockers_to_snapshot(
+                candidate_snapshot,
+                vivado_blocker_report,
+            )
+            _record_operation(operations, "enrich_final_candidate_path_groups")
+
+    cross_group_result = build_cross_group_context(
+        snapshot=candidate_snapshot,
+        rapidwright_enrichment=rapidwright_enrichment_report,
+        global_context=global_context_payload,
+    )
+    candidate_snapshot = cross_group_result.candidate_path_group_snapshot
+    cross_group_context_diagnostics = cross_group_result.diagnostics
+    _record_operation(operations, "build_cross_group_context")
+
+    evidence_flag_result = add_derived_evidence_flags(
+        snapshot=candidate_snapshot,
+        global_context=global_context_payload,
+        config=extraction_config.evidence_flags,
+    )
+    candidate_snapshot = evidence_flag_result.candidate_path_group_snapshot
+    derived_evidence_flags_diagnostics = evidence_flag_result.diagnostics
+    _record_operation(operations, "add_derived_evidence_flags")
+
+    _validate_evidence_bundle(global_context_payload, candidate_snapshot)
+    feature_snapshot = EvidenceFeatureSnapshot(
+        benchmark_id=benchmark_id,
+        global_context=global_context_payload,
+        candidate_path_group_snapshot=candidate_snapshot,
+    )
+    artifacts = {
+        contracts.VIVADO_CRITICAL_PATHS_ARTIFACT: critical_path_export.to_dict(),
+        contracts.CANDIDATE_PATH_GROUP_SNAPSHOT_ARTIFACT: _copy_json_like(candidate_snapshot),
+        contracts.SELECTOR_VALIDATION_ARTIFACT: selector_validation_export.to_dict(),
+        contracts.VIVADO_PATH_GROUP_VALIDATION_ARTIFACT: path_group_validation_export.to_dict(),
+        contracts.GLOBAL_CONTEXT_ARTIFACT: _copy_json_like(global_context_payload),
+        contracts.RAPIDWRIGHT_MAPPING_REPORT_ARTIFACT: _copy_json_like(
+            rapidwright_mapping_report
+        ),
+        contracts.RAPIDWRIGHT_ENRICHMENT_ARTIFACT: _copy_json_like(
+            rapidwright_enrichment_report
+        ),
+        contracts.BRANCH_SPLITTING_REPORT_ARTIFACT: _copy_json_like(
+            branch_splitting_report
+        ),
+        contracts.CROSS_GROUP_CONTEXT_DIAGNOSTICS_ARTIFACT: _copy_json_like(
+            cross_group_context_diagnostics
+        ),
+        contracts.DERIVED_EVIDENCE_FLAGS_DIAGNOSTICS_ARTIFACT: _copy_json_like(
+            derived_evidence_flags_diagnostics
+        ),
+    }
+    return FeatureEvidenceExtractionResult(
+        feature_snapshot=feature_snapshot,
+        artifacts=artifacts,
+        vivado_critical_path_export=critical_path_export,
+        selector_validation_export=selector_validation_export,
+        path_group_validation_export=path_group_validation_export,
+        rapidwright_mapping_report=rapidwright_mapping_report,
+        rapidwright_enrichment_report=rapidwright_enrichment_report,
+        vivado_blocker_report=vivado_blocker_report,
+        branch_splitting_report=branch_splitting_report,
+        cross_group_context_diagnostics=cross_group_context_diagnostics,
+        derived_evidence_flags_diagnostics=derived_evidence_flags_diagnostics,
+        operation_log=tuple(operations),
+    )
+
+
+def _enrich_and_apply(
+    *,
+    rw_worker: Any,
+    checkpoint_identity: CheckpointIdentity | Mapping[str, Any],
+    candidate_snapshot: Mapping[str, Any],
+    critical_path_export: VivadoCriticalPathExport,
+    high_fanout_min: int,
+    global_context_payload: dict[str, Any],
+) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
+    response = rw_worker.enrich_candidate_path_groups(
+        checkpoint=checkpoint_identity,
+        candidate_path_group_snapshot=candidate_snapshot,
+        vivado_path_export=critical_path_export,
+        mapping_only=False,
+        high_fanout_min=high_fanout_min,
+        vivado_congestion_summary=global_context_payload.get(
+            "vivado_congestion_summary"
+        ),
+    )
+    enrichment_report = dict(response.result)
+    route_pressure_summary = enrichment_report.get(
+        "rapidwright_routing_pressure_summary"
+    )
+    if isinstance(route_pressure_summary, dict):
+        global_context_payload["rapidwright_routing_pressure_summary"] = (
+            route_pressure_summary
+        )
+    mapping_report = enrichment_report.get("mapping_report")
+    if not isinstance(mapping_report, dict):
+        raise FeatureEvidenceExtractionError(
+            "RapidWright enrichment response did not include mapping_report"
+        )
+    return (
+        apply_rapidwright_enrichment_to_snapshot(
+            candidate_snapshot,
+            enrichment_report,
+        ),
+        dict(mapping_report),
+        enrichment_report,
+    )
+
+
+def _collect_and_apply_blockers(
+    *,
+    vivado_session: Any,
+    checkpoint_identity: CheckpointIdentity | Mapping[str, Any],
+    candidate_snapshot: Mapping[str, Any],
+    critical_path_export: VivadoCriticalPathExport,
+) -> dict[str, Any]:
+    return collect_candidate_group_blockers(
+        vivado_session,
+        checkpoint=checkpoint_identity,
+        candidate_path_group_snapshot=candidate_snapshot,
+        vivado_path_export=critical_path_export,
+    )
+
+
+def _coerce_config(
+    config: FeatureEvidenceExtractionConfig | Mapping[str, Any] | None,
+) -> FeatureEvidenceExtractionConfig:
+    if config is None:
+        return FeatureEvidenceExtractionConfig()
+    if isinstance(config, FeatureEvidenceExtractionConfig):
+        return config
+    if not isinstance(config, Mapping):
+        raise FeatureEvidenceExtractionError("config must be a mapping or config object")
+    branch_raw = config.get("branch_splitting")
+    branch_config = (
+        branch_raw
+        if isinstance(branch_raw, BranchSplittingConfig)
+        else BranchSplittingConfig(
+            parent_inspection_limit=_optional_positive_int(
+                _mapping_value(branch_raw, "parent_inspection_limit"),
+                "branch_splitting.parent_inspection_limit",
+            )
+        )
+    )
+    flags_raw = config.get("derived_evidence_flags") or config.get("evidence_flags")
+    evidence_config = (
+        flags_raw
+        if isinstance(flags_raw, EvidenceFlagConfig)
+        else EvidenceFlagConfig(
+            **{
+                key: value
+                for key, value in dict(flags_raw or {}).items()
+                if key in EvidenceFlagConfig().to_dict()
+            }
+        )
+    )
+    return FeatureEvidenceExtractionConfig(
+        max_paths=int(config.get("max_paths", 200)),
+        nworst=int(config.get("nworst", 10)),
+        top_k_candidate_groups=int(config.get("top_k_candidate_groups", 5)),
+        selector_validation_max_paths=int(
+            _nested_config_value(config, "selector_validation", "max_paths", 30)
+        ),
+        selector_validation_nworst=int(
+            _nested_config_value(config, "selector_validation", "nworst", 30)
+        ),
+        path_group_validation_max_paths=int(
+            _nested_config_value(config, "path_group_validation", "max_paths", 20)
+        ),
+        path_group_validation_nworst=int(
+            _nested_config_value(config, "path_group_validation", "nworst", 20)
+        ),
+        high_fanout_min=int(config.get("high_fanout_min", evidence_config.high_fanout_min)),
+        branch_splitting=branch_config,
+        evidence_flags=evidence_config,
+    )
+
+
+def _nested_config_value(
+    config: Mapping[str, Any],
+    section: str,
+    key: str,
+    default: Any,
+) -> Any:
+    payload = config.get(section)
+    if not isinstance(payload, Mapping):
+        return default
+    return payload.get(key, default)
+
+
+def _mapping_value(payload: Any, key: str) -> Any:
+    return payload.get(key) if isinstance(payload, Mapping) else None
+
+
+def _optional_positive_int(value: Any, field_name: str) -> int | None:
+    if value is None:
+        return None
+    parsed = int(value)
+    _positive_int(parsed, field_name)
+    return parsed
+
+
+def _checkpoint_payload(
+    checkpoint_identity: CheckpointIdentity | Mapping[str, Any],
+) -> dict[str, Any]:
+    if hasattr(checkpoint_identity, "to_dict"):
+        payload = checkpoint_identity.to_dict()
+    elif isinstance(checkpoint_identity, Mapping):
+        payload = dict(checkpoint_identity)
+    else:
+        raise FeatureEvidenceExtractionError("checkpoint_identity must be structured")
+    _non_empty_string(payload.get("sha256"), "checkpoint_identity.sha256")
+    return payload
+
+
+def _checkpoint_id(checkpoint: Mapping[str, Any], *, iteration: int) -> str:
+    sha256 = _non_empty_string(checkpoint.get("sha256"), "checkpoint_identity.sha256")
+    return f"iter_{iteration:02d}_start_{sha256[:16]}"
+
+
+def _record_operation(operations: list[dict[str, Any]], operation: str) -> None:
+    operations.append(
+        {
+            "producer": FEATURE_EVIDENCE_PRODUCER,
+            "operation": operation,
+            "status": "ok",
+        }
+    )
+
+
+def _candidate_group_ids(snapshot: Mapping[str, Any]) -> list[str]:
+    groups = snapshot.get("candidate_path_groups", [])
+    if not isinstance(groups, list):
+        return []
+    result: list[str] = []
+    for group in groups:
+        if isinstance(group, Mapping) and isinstance(group.get("candidate_group_id"), str):
+            result.append(group["candidate_group_id"])
+    return result
+
+
+def _validate_evidence_bundle(
+    global_context_payload: Mapping[str, Any],
+    candidate_snapshot: Mapping[str, Any],
+) -> None:
+    if global_context_payload.get("schema_version") != contracts.GLOBAL_CONTEXT_SCHEMA_VERSION:
+        raise FeatureEvidenceExtractionError("global_context schema_version mismatch")
+    if (
+        candidate_snapshot.get("schema_version")
+        != contracts.CANDIDATE_PATH_GROUP_SNAPSHOT_SCHEMA_VERSION
+    ):
+        raise FeatureEvidenceExtractionError(
+            "candidate_path_group_snapshot schema_version mismatch"
+        )
+    groups = candidate_snapshot.get("candidate_path_groups")
+    if not isinstance(groups, list):
+        raise FeatureEvidenceExtractionError("candidate_path_groups must be a list")
+    current_group_id = candidate_snapshot.get("current_most_critical_group_id")
+    if groups:
+        group_ids = _candidate_group_ids(candidate_snapshot)
+        if not isinstance(current_group_id, str) or current_group_id not in group_ids:
+            raise FeatureEvidenceExtractionError(
+                "current_most_critical_group_id does not name an emitted group"
+            )
+    cross_group_context = candidate_snapshot.get("cross_group_context")
+    if not isinstance(cross_group_context, Mapping):
+        raise FeatureEvidenceExtractionError("cross_group_context must be present")
+    if groups and cross_group_context.get("reference_group_id") != current_group_id:
+        raise FeatureEvidenceExtractionError(
+            "cross_group_context.reference_group_id mismatch"
+        )
+    for index, group in enumerate(groups):
+        if not isinstance(group, Mapping):
+            raise FeatureEvidenceExtractionError(
+                f"candidate_path_groups[{index}] must be an object"
+            )
+        flags = group.get("derived_evidence_flags")
+        if not isinstance(flags, Mapping):
+            raise FeatureEvidenceExtractionError(
+                f"candidate_path_groups[{index}].derived_evidence_flags missing"
+            )
+        for flag_name in (
+            "route_dominated_by_delay_split",
+            "detour_supported_by_branch_geometry",
+            "congestion_overlap_present",
+            "high_fanout_branch_present",
+            "logic_depth_extreme_relative_to_sample",
+            "hold_margin_available_for_selector",
+        ):
+            if not isinstance(flags.get(flag_name), bool):
+                raise FeatureEvidenceExtractionError(
+                    f"{group.get('candidate_group_id', index)}.{flag_name} "
+                    "must be boolean"
+                )
+    _validate_finite_json(global_context_payload)
+    _validate_finite_json(candidate_snapshot)
+
+
+def _copy_json_like(value: Any) -> Any:
+    return deepcopy(value)
+
+
+def _non_empty_string(value: Any, field_name: str) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise FeatureEvidenceExtractionError(f"{field_name} must be a non-empty string")
+    return value.strip()
+
+
+def _positive_int(value: Any, field_name: str) -> int:
+    if not isinstance(value, int) or isinstance(value, bool) or value < 1:
+        raise FeatureEvidenceExtractionError(f"{field_name} must be a positive integer")
+    return value
+
+
+def _non_negative_int(value: Any, field_name: str) -> int:
+    if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+        raise FeatureEvidenceExtractionError(
+            f"{field_name} must be a non-negative integer"
+        )
+    return value
+
+
+def _validate_finite_json(value: Any) -> None:
+    if isinstance(value, float):
+        if not math.isfinite(value):
+            raise FeatureEvidenceExtractionError("feature evidence contains non-finite number")
+        return
+    if isinstance(value, Mapping):
+        for child in value.values():
+            _validate_finite_json(child)
+        return
+    if isinstance(value, Sequence) and not isinstance(
+        value,
+        (str, bytes, bytearray),
+    ):
+        for child in value:
+            _validate_finite_json(child)
