@@ -31,6 +31,7 @@ class ControlLoopBenchmarkToolTests(unittest.TestCase):
             "scenarios": [
                 {
                     "id": "physopt_runtime_smoke",
+                    "runtime": "loop",
                     "planner": "scripted",
                     "action_id": "physopt.runtime",
                     "actions": [
@@ -52,6 +53,7 @@ class ControlLoopBenchmarkToolTests(unittest.TestCase):
         self.assertEqual(benchmarks[0].id, "vexriscv_re-place_2025.1")
         self.assertEqual(benchmarks[0].path_filter, "vexriscv")
         self.assertEqual(scenarios[0].id, "physopt_runtime_smoke")
+        self.assertEqual(scenarios[0].runtime, "loop")
         self.assertEqual(scenarios[0].planner, "scripted")
         self.assertEqual(scenarios[0].action_id, "physopt.runtime")
         self.assertEqual(scenarios[0].actions[0]["action_id"], "physopt.runtime")
@@ -71,6 +73,74 @@ class ControlLoopBenchmarkToolTests(unittest.TestCase):
 
         with self.assertRaisesRegex(ValueError, "requires action_id"):
             tool.scenario_specs_from_inputs(tool.parse_args_for_test([]), manifest)
+
+    def test_default_dcp_retention_deletes_output_and_scratch_bundles(self) -> None:
+        tool = _load_tool_module()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            paths = tool.scenario_paths(
+                root / "outputs",
+                root / "work",
+                run_id="run",
+                benchmark_id="bench",
+                scenario="scenario",
+            )
+            paths.official_output.parent.mkdir(parents=True)
+            paths.official_output.write_text("official", encoding="utf-8")
+            paths.official_output.with_suffix(".edf").write_text("edf", encoding="utf-8")
+            scratch = paths.scratch_root / "scratch_1.dcp"
+            scratch.parent.mkdir(parents=True)
+            scratch.write_text("scratch", encoding="utf-8")
+            scratch.with_suffix(".edf").write_text("scratch-edf", encoding="utf-8")
+            preserved = paths.preserved_candidate_root / "failed.dcp"
+            preserved.parent.mkdir(parents=True)
+            preserved.write_text("preserved", encoding="utf-8")
+
+            cleanup = tool.apply_dcp_retention(
+                paths,
+                tool.DcpRetentionOptions(),
+            )
+
+            self.assertFalse(paths.official_output.exists())
+            self.assertFalse(paths.official_output.with_suffix(".edf").exists())
+            self.assertFalse(paths.scratch_root.exists())
+            self.assertFalse(paths.preserved_candidate_root.exists())
+            self.assertEqual(cleanup.errors, ())
+            self.assertIn(paths.official_output, cleanup.removed_paths)
+            self.assertIn(scratch, cleanup.removed_paths)
+            self.assertIn(preserved, cleanup.removed_paths)
+
+    def test_dcp_retention_flags_keep_output_and_scratch_bundles(self) -> None:
+        tool = _load_tool_module()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            paths = tool.scenario_paths(
+                root / "outputs",
+                root / "work",
+                run_id="run",
+                benchmark_id="bench",
+                scenario="scenario",
+            )
+            paths.official_output.parent.mkdir(parents=True)
+            paths.official_output.write_text("official", encoding="utf-8")
+            scratch = paths.scratch_root / "scratch_1.dcp"
+            scratch.parent.mkdir(parents=True)
+            scratch.write_text("scratch", encoding="utf-8")
+
+            cleanup = tool.apply_dcp_retention(
+                paths,
+                tool.DcpRetentionOptions(
+                    save_output_dcp=True,
+                    save_scratch_dcps=True,
+                ),
+            )
+
+            self.assertTrue(paths.official_output.exists())
+            self.assertTrue(scratch.exists())
+            self.assertEqual(cleanup.errors, ())
+            self.assertEqual(cleanup.removed_paths, ())
+            self.assertIn(paths.official_output, cleanup.retained_paths)
+            self.assertIn(scratch, cleanup.retained_paths)
 
     def test_dry_run_writes_phase_free_artifact_contract(self) -> None:
         tool = _load_tool_module()
@@ -102,6 +172,10 @@ class ControlLoopBenchmarkToolTests(unittest.TestCase):
                         "  - id: no_action",
                         "    planner: null",
                         "    max_iterations: 1",
+                        "  - id: runtime_loop_no_action",
+                        "    runtime: loop",
+                        "    planner: null",
+                        "    max_iterations: 1",
                         "",
                     ]
                 ),
@@ -121,7 +195,7 @@ class ControlLoopBenchmarkToolTests(unittest.TestCase):
                 exit_code = tool.main()
 
             self.assertEqual(exit_code, 0)
-            for scenario in ("physopt_runtime_smoke", "no_action"):
+            for scenario in ("physopt_runtime_smoke", "no_action", "runtime_loop_no_action"):
                 scenario_dirs = list(output_dir.glob(f"*/vexriscv_re-place_2025.1/{scenario}"))
                 self.assertEqual(len(scenario_dirs), 1)
                 scenario_dir = scenario_dirs[0]
@@ -144,6 +218,10 @@ class ControlLoopBenchmarkToolTests(unittest.TestCase):
                 summary = json.loads((scenario_dir / "summary.json").read_text(encoding="utf-8"))
                 self.assertIn("tool_state_evidence", summary)
                 self.assertIn("reload_counts", summary["tool_state_evidence"])
+                self.assertEqual(
+                    summary["dcp_retention"],
+                    {"save_output_dcp": False, "save_scratch_dcps": False},
+                )
             trace = (
                 list(output_dir.glob("*/vexriscv_re-place_2025.1/physopt_runtime_smoke"))[0]
                 / "planner_trace.jsonl"

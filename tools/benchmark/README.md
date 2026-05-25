@@ -2,7 +2,12 @@
 
 This directory contains the general benchmark harness used during Python control-loop restructuring. It is intentionally phase-neutral: new cleanup seams should keep this tool working while the production runtime moves away from phase-specific wrappers.
 
-The current implementation still delegates real optimizer execution to the existing controller. Later seams will move that call behind runtime adapters and then into the final runtime loop. The output contract should remain stable throughout that migration.
+The current implementation supports two runtime engines:
+
+- `runtime: compat` delegates real optimizer execution to the existing controller through `fpl26_agent.runtime.compat`.
+- `runtime: loop` runs the new `fpl26_agent.runtime.loop.run_optimizer_loop(...)` skeleton for null-planner and scripted `physopt.runtime` smoke scenarios.
+
+The output contract should remain stable throughout the migration.
 
 ## Quick dry run
 
@@ -22,11 +27,13 @@ python tools/benchmark/run_recipe_portfolio_benchmark.py --manifest tools/benchm
 
 The manifest targets `vexriscv_re-place_2025.1` and `amd_mini-isp_2025.1` with a scripted `physopt.runtime` action plus a no-tool null-planner scenario for artifact-shape checks.
 
+By default, real benchmark runs delete bulky DCP bundles after recording checkpoint identities and JSON/Markdown evidence. Use `--save-output-dcp` to keep per-scenario `official_output.dcp`; use `--save-scratch-dcps` to keep scratch, lifecycle working-best, and preserved forensic candidate DCPs. The manifest equivalents are `run.save_output_dcp` and `run.save_scratch_dcps`.
+
 ## Planner Modes
 
 The benchmark accepts `planner: scripted`, `planner: null`, and `planner: current-policy`.
 
-- `scripted` records a final-shaped planner decision and uses the selected action as a compatibility filter for the legacy controller.
+- `scripted` records a final-shaped planner decision. In `runtime: compat`, the selected action is used as a compatibility filter for the legacy controller. In `runtime: loop`, supported actions are selected by the new runtime loop.
 - `null` records a stop decision and writes the artifact contract without running FPGA tools.
 - `current-policy` delegates selection to the legacy deterministic controller path and records that delegation in `planner_trace.jsonl`.
 

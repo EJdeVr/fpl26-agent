@@ -3,6 +3,8 @@ run:
   output_dir: tools/benchmark/outputs
   work_dir: tools/benchmark/_work
   compile_worker: auto
+  save_output_dcp: false
+  save_scratch_dcps: false
 
 benchmarks:
   - id: vexriscv_re-place_2025.1
@@ -12,6 +14,7 @@ benchmarks:
 
 scenarios:
   - id: physopt_runtime_smoke
+    runtime: compat
     planner: scripted
     action_id: physopt.runtime
     actions:
@@ -20,5 +23,19 @@ scenarios:
         rationale: smoke physopt run
     max_iterations: 1
   - id: no_action
+    runtime: compat
+    planner: null
+    max_iterations: 1
+  - id: runtime_loop_physopt_smoke
+    runtime: loop
+    planner: scripted
+    action_id: physopt.runtime
+    actions:
+      - action_id: physopt.runtime
+        params: {}
+        rationale: runtime loop smoke physopt run
+    max_iterations: 1
+  - id: runtime_loop_no_action
+    runtime: loop
     planner: null
     max_iterations: 1

@@ -33,6 +33,7 @@ from fpl26_agent.planning import (
     PlanningRequest,
     ScriptedPlanner,
 )
+from fpl26_agent.runtime.context import RunContext, RunIdentity
 from fpl26_agent.runtime.compat import (
     BenchmarkRunRequest,
     NO_EXECUTABLE_ACTION,
@@ -40,12 +41,16 @@ from fpl26_agent.runtime.compat import (
     catalog_mode_for_action,
     run_compatible_control_loop,
 )
+from fpl26_agent.runtime.loop import run_optimizer_loop
 from fpl26_agent.resources import ResourcePlan, resolve_resource_plan
 from fpl26_agent.sessions.rw_worker_client import RwWorkerClient
 from fpl26_agent.sessions.vivado_session import VivadoSession
 from fpl26_agent.types import ActionId, CandidateOutcome, EquivalenceMode
 from fpl26_agent.utils.json_io import read_json, write_json_atomic
-from fpl26_agent.validation.checkpoint_manager import fingerprint_checkpoint
+from fpl26_agent.validation.checkpoint_manager import (
+    discard_checkpoint_bundle,
+    fingerprint_checkpoint,
+)
 
 
 DEFAULT_OUTPUT_DIR = TOOL_DIR / "outputs"
@@ -127,6 +132,7 @@ class BenchmarkSpec:
 class ScenarioSpec:
     id: str
     planner: str = "current-policy"
+    runtime: str = "compat"
     action_id: str | None = None
     max_iterations: int | None = None
     actions: tuple[Mapping[str, Any], ...] = ()
@@ -134,6 +140,32 @@ class ScenarioSpec:
     @property
     def controller_scenario(self) -> str:
         return self.action_id or POLICY_SCENARIO
+
+
+@dataclass(frozen=True)
+class DcpRetentionOptions:
+    save_output_dcp: bool = False
+    save_scratch_dcps: bool = False
+
+    def to_json_dict(self) -> dict[str, bool]:
+        return {
+            "save_output_dcp": self.save_output_dcp,
+            "save_scratch_dcps": self.save_scratch_dcps,
+        }
+
+
+@dataclass(frozen=True)
+class DcpCleanupResult:
+    removed_paths: tuple[Path, ...] = ()
+    retained_paths: tuple[Path, ...] = ()
+    errors: tuple[dict[str, str], ...] = ()
+
+    def to_json_dict(self) -> dict[str, Any]:
+        return {
+            "removed_paths": [str(path) for path in self.removed_paths],
+            "retained_paths": [str(path) for path in self.retained_paths],
+            "errors": list(self.errors),
+        }
 
 
 class TimelineLogger:
@@ -1661,6 +1693,16 @@ def main() -> int:
     output_dir = manifest_path(run_options.get("output_dir"), default=args.output_dir).resolve()
     work_dir = manifest_path(run_options.get("work_dir"), default=args.work_dir).resolve()
     compile_worker_mode = str(run_options.get("compile_worker") or args.compile_worker)
+    dcp_retention = DcpRetentionOptions(
+        save_output_dcp=manifest_bool(
+            run_options.get("save_output_dcp"),
+            default=args.save_output_dcp,
+        ),
+        save_scratch_dcps=manifest_bool(
+            run_options.get("save_scratch_dcps"),
+            default=args.save_scratch_dcps,
+        ),
+    )
     if compile_worker_mode not in {"auto", "always", "never"}:
         raise ValueError("compile_worker must be one of: auto, always, never")
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -1684,6 +1726,11 @@ def main() -> int:
     print(f"DCP count: {len(dcp_cases)}")
     print(f"Scenarios: {', '.join(spec.id for spec in scenario_specs)}")
     print(f"Mode: {'dry-run' if args.dry_run else 'real tools'}")
+    print(
+        "DCP retention: "
+        f"output={'keep' if dcp_retention.save_output_dcp else 'delete'}, "
+        f"scratch={'keep' if dcp_retention.save_scratch_dcps else 'delete'}"
+    )
     if skipped_dcp_paths:
         print(
             "Skipped generated Output/Scratch DCPs: "
@@ -1719,6 +1766,7 @@ def main() -> int:
                 benchmark_spec=benchmark_spec,
                 dry_run=args.dry_run,
                 action_registry=action_registry,
+                dcp_retention=dcp_retention,
             )
             records.append(record)
             rows.append(summary_row(record))
@@ -1785,6 +1833,12 @@ def build_arg_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
+        "--runtime",
+        choices=("compat", "loop"),
+        default="compat",
+        help="Runtime engine for CLI scenarios: compat uses the old controller adapter; loop uses runtime.loop.",
+    )
+    parser.add_argument(
         "--max-iterations",
         type=int,
         default=None,
@@ -1819,6 +1873,22 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help=(
             "Compile Java worker classes into tools/benchmark/_work before starting RW. "
             "'auto' compiles when javac is available; 'never' uses config classpath."
+        ),
+    )
+    parser.add_argument(
+        "--save-output-dcp",
+        action="store_true",
+        help=(
+            "Keep each scenario's final official_output.dcp. By default the benchmark "
+            "records the final checkpoint identity and deletes the DCP bundle to save disk."
+        ),
+    )
+    parser.add_argument(
+        "--save-scratch-dcps",
+        action="store_true",
+        help=(
+            "Keep scratch, lifecycle working-best, and preserved forensic candidate DCPs. "
+            "By default the benchmark deletes these DCP bundles after recording JSON/MD evidence."
         ),
     )
     return parser
@@ -1859,6 +1929,14 @@ def manifest_int(value: object, *, default: int | None) -> int | None:
     return value
 
 
+def manifest_bool(value: object, *, default: bool) -> bool:
+    if value is None:
+        return default
+    if isinstance(value, bool):
+        return value
+    raise ValueError(f"Expected boolean manifest value, got {value!r}")
+
+
 def benchmark_specs_from_inputs(
     args: argparse.Namespace,
     manifest: Mapping[str, Any],
@@ -1892,6 +1970,7 @@ def scenario_specs_from_inputs(
             ScenarioSpec(
                 id=scenario,
                 planner="current-policy",
+                runtime=args.runtime,
                 action_id=None if scenario == POLICY_SCENARIO else scenario,
             )
             for scenario in parse_scenarios(args.scenarios)
@@ -1910,6 +1989,11 @@ def scenario_specs_from_inputs(
             planner = "null"
         if not isinstance(planner, str) or not planner:
             raise ValueError(f"Scenario {scenario_id!r} planner must be a string")
+        runtime = item.get("runtime", "compat")
+        if runtime not in {"compat", "loop"}:
+            raise ValueError(
+                f"Scenario {scenario_id!r} runtime must be one of: compat, loop"
+            )
         action_id = item.get("action_id")
         if action_id is not None and not isinstance(action_id, str):
             raise ValueError(f"Scenario {scenario_id!r} action_id must be a string")
@@ -1926,6 +2010,7 @@ def scenario_specs_from_inputs(
             ScenarioSpec(
                 id=scenario_id,
                 planner=planner,
+                runtime=str(runtime),
                 action_id=action_id,
                 max_iterations=max_iterations,
                 actions=action_records,
@@ -2007,6 +2092,7 @@ def run_one_scenario(
     benchmark_spec: BenchmarkSpec,
     dry_run: bool,
     action_registry: ActionRegistry,
+    dcp_retention: DcpRetentionOptions,
 ) -> dict[str, Any]:
     scenario = scenario_spec.id
     print(f"\n[{dcp_index}/{dcp_total} scenario {scenario_index}/{scenario_total}] {dcp_path} :: {scenario}")
@@ -2030,7 +2116,7 @@ def run_one_scenario(
         timeline_md=paths.timeline_md,
     )
     failure_dcp_preserver = FailureDcpPreserver(
-        root=paths.preserved_candidate_root,
+        root=paths.preserved_candidate_root if dcp_retention.save_scratch_dcps else None,
         timeline=timeline,
     )
     result: RunSummary | None = None
@@ -2048,6 +2134,7 @@ def run_one_scenario(
     compatibility_action_id = scenario_spec.action_id
     planner_decision: PlannerDecision | None = None
     planner_traces: tuple[dict[str, Any], ...] = ()
+    dcp_cleanup = DcpCleanupResult()
 
     try:
         validate_artifact_id(benchmark_id)
@@ -2065,8 +2152,10 @@ def run_one_scenario(
                 "artifact_root": str(paths.artifact_root),
                 "log_root": str(paths.log_root),
                 "planner": scenario_spec.planner,
+                "runtime": scenario_spec.runtime,
                 "action_id": scenario_spec.action_id,
                 "dry_run": dry_run,
+                "dcp_retention": dcp_retention.to_json_dict(),
             },
         )
         failure_stage = "action_registry_validation"
@@ -2087,6 +2176,7 @@ def run_one_scenario(
             details={
                 "planner": scenario_spec.planner,
                 "decision": None if planner_decision is None else planner_decision.to_json_dict(),
+                "runtime": scenario_spec.runtime,
                 "compatibility_action_filter": compatibility_action_id,
                 "selected_action_spec": selected_action_spec_summary(
                     action_registry,
@@ -2098,7 +2188,11 @@ def run_one_scenario(
         )
         if planner_decision is not None and planner_decision.kind == "invalid":
             raise ValueError(f"Planner returned invalid decision: {planner_decision.reason}")
-        if planner_decision is not None and planner_decision.kind == "stop":
+        if (
+            planner_decision is not None
+            and planner_decision.kind == "stop"
+            and scenario_spec.runtime == "compat"
+        ):
             return run_dry_scenario(
                 dcp_path=dcp_path,
                 benchmark_id=benchmark_id,
@@ -2113,6 +2207,7 @@ def run_one_scenario(
                     action_registry,
                     compatibility_action_id,
                 ),
+                dcp_retention=dcp_retention,
                 stop_reason=planner_decision.reason,
                 warnings=("planner_stopped_before_tool_execution",),
                 event_type="planner.stop",
@@ -2132,6 +2227,7 @@ def run_one_scenario(
                     action_registry,
                     compatibility_action_id,
                 ),
+                dcp_retention=dcp_retention,
             )
         failure_stage = "input_identity_before"
         input_before = timeline.timed("input.identity.before", lambda: fingerprint_checkpoint(dcp_path))
@@ -2185,8 +2281,13 @@ def run_one_scenario(
                 "controller_scenario": compatibility_action_id or POLICY_SCENARIO,
                 "planner": scenario_spec.planner,
                 "action_id": compatibility_action_id,
+                "runtime": scenario_spec.runtime,
                 "catalog_mode": catalog_mode_for_action(compatibility_action_id),
-                "action_catalog": "resolved_by_runtime_compat",
+                "action_catalog": (
+                    "resolved_by_runtime_loop"
+                    if scenario_spec.runtime == "loop"
+                    else "resolved_by_runtime_compat"
+                ),
             },
         )
         failure_stage = "run_control_loop"
@@ -2235,26 +2336,58 @@ def run_one_scenario(
                 **kwargs,
             )
 
-        timeline.event("controller.run.start")
-        controller_started = time.perf_counter()
-        request = BenchmarkRunRequest(
-            input_dcp=dcp_path,
-            output_dcp=paths.official_output,
-            config=active_config,
-            run_id=f"{run_id}_{safe_scenario}",
-            benchmark_id=benchmark_id,
-            scenario_id=scenario,
-            action_id=compatibility_action_id,
-            max_iterations=max_iterations,
-            vivado_session_factory=vivado_factory,
-            rw_worker_factory=rw_factory,
-            candidate_store_factory=store_factory,
-        )
-        result = run_compatible_control_loop(request)
+        loop_started = time.perf_counter()
+        if scenario_spec.runtime == "loop":
+            timeline.event("runtime.loop.start")
+            context = RunContext.from_config(
+                identity=RunIdentity(
+                    run_id=f"{run_id}_{safe_scenario}",
+                    benchmark_id=benchmark_id,
+                    scenario_id=scenario,
+                ),
+                config=active_config,
+                input_dcp=dcp_path,
+                official_output=paths.official_output,
+                max_iterations=max_iterations,
+                resource_plan=resource_plan,
+                vivado_session=vivado_factory(),
+                rw_worker=rw_factory(),
+                action_registry=action_registry,
+                planner=runtime_planner_for_scenario(scenario_spec),
+                worker_home=paths.worker_home,
+                preserved_candidate_root=(
+                    paths.preserved_candidate_root
+                    if dcp_retention.save_scratch_dcps
+                    else None
+                ),
+            )
+            result = run_optimizer_loop(
+                context,
+                candidate_store_factory=store_factory,
+            )
+            runtime_end_event = "runtime.loop.end"
+        else:
+            timeline.event("controller.run.start")
+            request = BenchmarkRunRequest(
+                input_dcp=dcp_path,
+                output_dcp=paths.official_output,
+                config=active_config,
+                run_id=f"{run_id}_{safe_scenario}",
+                benchmark_id=benchmark_id,
+                scenario_id=scenario,
+                action_id=compatibility_action_id,
+                max_iterations=max_iterations,
+                vivado_session_factory=vivado_factory,
+                rw_worker_factory=rw_factory,
+                candidate_store_factory=store_factory,
+            )
+            result = run_compatible_control_loop(request)
+            runtime_end_event = "controller.run.end"
         timeline.event(
-            "controller.run.end",
-            duration_sec=time.perf_counter() - controller_started,
+            runtime_end_event,
+            duration_sec=time.perf_counter() - loop_started,
             details={
+                "runtime": scenario_spec.runtime,
                 "stop_reason": result.stop_reason,
                 "candidate_count": result.candidate_count,
                 "promoted_count": result.promoted_count,
@@ -2356,6 +2489,7 @@ def run_one_scenario(
             traceback_text=error_traceback,
         )
 
+    dcp_cleanup = apply_dcp_retention(paths, dcp_retention, timeline)
     elapsed = time.perf_counter() - started
     timeline.event(
         "dcp.end",
@@ -2372,6 +2506,7 @@ def run_one_scenario(
         "benchmark_id": benchmark_id,
         "scenario": scenario,
         "planner": scenario_spec.planner,
+        "runtime": scenario_spec.runtime,
         "action_id": compatibility_action_id,
         "requested_action_id": scenario_spec.action_id,
         "selected_action_spec": selected_action_spec_summary(
@@ -2380,6 +2515,8 @@ def run_one_scenario(
         ),
         "planner_decisions": list(planner_traces),
         "dry_run": dry_run,
+        "dcp_retention": dcp_retention.to_json_dict(),
+        "dcp_cleanup": dcp_cleanup.to_json_dict(),
         "input_dcp": str(dcp_path.resolve()),
         "status": classification.status,
         "failures": list(classification.failures),
@@ -2443,6 +2580,126 @@ def run_one_scenario(
     return record
 
 
+def apply_dcp_retention(
+    paths: ScenarioRunPaths,
+    retention: DcpRetentionOptions,
+    timeline: TimelineLogger | None = None,
+) -> DcpCleanupResult:
+    removed: list[Path] = []
+    retained: list[Path] = []
+    errors: list[dict[str, str]] = []
+
+    if retention.save_output_dcp:
+        retained.extend(existing_checkpoint_bundle_paths(paths.official_output))
+    else:
+        removed.extend(
+            discard_checkpoint_bundle_safely(
+                paths.official_output,
+                label="official_output",
+                errors=errors,
+            )
+        )
+
+    if retention.save_scratch_dcps:
+        retained.extend(existing_dcp_bundle_paths(paths.scratch_root))
+        retained.extend(existing_dcp_bundle_paths(paths.preserved_candidate_root))
+    else:
+        removed.extend(
+            discard_directory_safely(
+                paths.scratch_root,
+                label="scratch_root",
+                errors=errors,
+            )
+        )
+        removed.extend(
+            discard_directory_safely(
+                paths.preserved_candidate_root,
+                label="preserved_candidate_root",
+                errors=errors,
+            )
+        )
+
+    result = DcpCleanupResult(
+        removed_paths=tuple(sorted(set(removed))),
+        retained_paths=tuple(sorted(set(retained))),
+        errors=tuple(errors),
+    )
+    if timeline is not None:
+        timeline.event(
+            "dcp.retention",
+            status="failed" if errors else "succeeded",
+            details={
+                "retention": retention.to_json_dict(),
+                "cleanup": result.to_json_dict(),
+            },
+        )
+    return result
+
+
+def existing_checkpoint_bundle_paths(checkpoint: Path) -> list[Path]:
+    paths: list[Path] = []
+    for path in (checkpoint, checkpoint.with_suffix(".edf")):
+        if path.exists():
+            paths.append(path.resolve())
+    return paths
+
+
+def existing_dcp_bundle_paths(root: Path | None) -> list[Path]:
+    if root is None or not root.exists():
+        return []
+    paths: list[Path] = []
+    for dcp in root.rglob("*.dcp"):
+        if dcp.is_file():
+            paths.extend(existing_checkpoint_bundle_paths(dcp.resolve()))
+    return paths
+
+
+def discard_checkpoint_bundle_safely(
+    checkpoint: Path,
+    *,
+    label: str,
+    errors: list[dict[str, str]],
+) -> list[Path]:
+    existing = existing_checkpoint_bundle_paths(checkpoint)
+    if not existing:
+        return []
+    try:
+        discard_checkpoint_bundle(checkpoint)
+        return existing
+    except Exception as exc:
+        errors.append(
+            {
+                "label": label,
+                "path": str(checkpoint),
+                "error": exception_summary(exc),
+            }
+        )
+        return []
+
+
+def discard_directory_safely(
+    root: Path | None,
+    *,
+    label: str,
+    errors: list[dict[str, str]],
+) -> list[Path]:
+    if root is None or not root.exists():
+        return []
+    existing = existing_dcp_bundle_paths(root)
+    try:
+        shutil.rmtree(root)
+        return existing
+    except Exception as exc:
+        errors.append(
+            {
+                "label": label,
+                "path": str(root),
+                "error": exception_summary(exc),
+            }
+        )
+        return []
+
+
 def run_dry_scenario(
     *,
     dcp_path: Path,
@@ -2455,6 +2712,7 @@ def run_dry_scenario(
     dry_run: bool = True,
     planner_traces: tuple[dict[str, Any], ...] = (),
     selected_action_spec: Mapping[str, Any] | None = None,
+    dcp_retention: DcpRetentionOptions = DcpRetentionOptions(),
     stop_reason: str = "dry_run",
     warnings: tuple[str, ...] = ("dry_run_no_fpga_tools_executed",),
     event_type: str = "dry_run.scenario",
@@ -2465,10 +2723,12 @@ def run_dry_scenario(
         event_type,
         details={
             "planner": scenario_spec.planner,
+            "runtime": scenario_spec.runtime,
             "action_id": scenario_spec.action_id,
             "selected_action_spec": None if selected_action_spec is None else dict(selected_action_spec),
             "message": "no_vivado_or_rapidwright_executed",
             "planner_trace": list(planner_traces),
+            "dcp_retention": dcp_retention.to_json_dict(),
         },
     )
     classification = SafetyClassification(
@@ -2485,9 +2745,12 @@ def run_dry_scenario(
         "benchmark_id": benchmark_id,
         "scenario": scenario_spec.id,
         "planner": scenario_spec.planner,
+        "runtime": scenario_spec.runtime,
         "action_id": scenario_spec.action_id,
         "selected_action_spec": None if selected_action_spec is None else dict(selected_action_spec),
         "dry_run": dry_run,
+        "dcp_retention": dcp_retention.to_json_dict(),
+        "dcp_cleanup": DcpCleanupResult().to_json_dict(),
         "input_dcp": str(dcp_path),
         "status": classification.status,
         "failures": list(classification.failures),
@@ -2916,6 +3179,11 @@ def tool_state_evidence(
     *,
     result: RunSummary | None,
 ) -> dict[str, Any]:
+    snapshots = []
+    if result is not None:
+        raw_snapshots = result.artifacts.get("tool_state_snapshots", ())
+        if isinstance(raw_snapshots, (list, tuple)):
+            snapshots = [dict(item) for item in raw_snapshots if isinstance(item, Mapping)]
     reload_counts = {
         "available": True,
         "vivado": int(event_counts.get("vivado_open_checkpoint_count") or 0),
@@ -2923,23 +3191,16 @@ def tool_state_evidence(
         "source": "benchmark_tool_call_counters",
     }
     promoted_count = 0 if result is None else result.promoted_count
+    restore_count = _tool_state_counter(snapshots, "restore_count")
     return {
-        "before_action_state": {
-            "available": False,
-            "reason": "current_controller_adapter_does_not_emit_tool_state_snapshots",
-        },
-        "after_action_state": {
-            "available": False,
-            "reason": "current_controller_adapter_does_not_emit_tool_state_snapshots",
-        },
-        "final_state": {
-            "available": False,
-            "reason": "current_controller_adapter_does_not_emit_tool_state_snapshots",
-        },
+        "before_action_state": _tool_state_snapshot(snapshots, "before_action"),
+        "after_action_state": _tool_state_snapshot(snapshots, "after_action"),
+        "final_state": _tool_state_snapshot(snapshots, "final"),
         "reload_counts": reload_counts,
         "restore_count": {
-            "available": False,
-            "reason": "current_controller_adapter_does_not_emit_restore_counter",
+            "available": restore_count is not None,
+            "value": restore_count,
+            "reason": None if restore_count is not None else "runtime_did_not_emit_restore_counter",
         },
         "promote_count": {
             "available": result is not None,
@@ -2947,6 +3208,32 @@ def tool_state_evidence(
             "source": "normalized_runtime_result",
         },
     }
+
+
+def _tool_state_snapshot(
+    snapshots: list[dict[str, Any]],
+    label: str,
+) -> dict[str, Any]:
+    for snapshot in reversed(snapshots):
+        if snapshot.get("label") == label:
+            return {"available": True, "snapshot": snapshot}
+    return {
+        "available": False,
+        "reason": "runtime_did_not_emit_tool_state_snapshot",
+    }
+
+
+def _tool_state_counter(
+    snapshots: list[dict[str, Any]],
+    key: str,
+) -> int | None:
+    for snapshot in reversed(snapshots):
+        state = snapshot.get("state")
+        if isinstance(state, Mapping):
+            value = state.get(key)
+            if isinstance(value, int) and not isinstance(value, bool):
+                return value
+    return None
 
 
 def write_scenario_contract_files(
@@ -3008,6 +3295,7 @@ def planner_trace_records(
         {
             "trace_type": "scenario_selection",
             "planner": record.get("planner"),
+            "runtime": record.get("runtime"),
             "scenario": record.get("scenario"),
             "action_id": record.get("action_id"),
             "selected_action_spec": record.get("selected_action_spec"),
@@ -3027,16 +3315,36 @@ def planner_trace_records(
         return trace
     trace.append(
         {
-            "trace_type": "legacy_policy_admission",
+            "trace_type": (
+                "runtime_loop_policy_admission"
+                if record.get("runtime") == "loop"
+                else "legacy_policy_admission"
+            ),
             "admissions": list(result.admissions),
         }
     )
     trace.append(
         {
-            "trace_type": "legacy_policy_ranking",
+            "trace_type": (
+                "runtime_loop_iterations"
+                if record.get("runtime") == "loop"
+                else "legacy_policy_ranking"
+            ),
             "ranked_actions": list(result.ranked_actions),
+            "iterations": [
+                iteration.to_json_dict() if hasattr(iteration, "to_json_dict") else dict(iteration)
+                for iteration in result.iterations
+            ],
         }
     )
+    planner_records = (
+        result.artifacts.get("planner_records", ())
+        if isinstance(result.artifacts, Mapping)
+        else ()
+    )
+    for item in planner_records:
+        if isinstance(item, Mapping):
+            trace.append(dict(item))
     return trace
 
 
@@ -3154,6 +3462,38 @@ def scenario_iterations(value: int | None, scenario: ScenarioSpec) -> int:
             raise ValueError("--max-iterations must be positive when provided")
         return selected
     return 4 if scenario.action_id is None else 1
+
+
+def runtime_planner_for_scenario(scenario_spec: ScenarioSpec):
+    if scenario_spec.planner == "null":
+        return NullPlanner()
+    if scenario_spec.planner == "scripted":
+        actions = scenario_spec.actions
+        if not actions and scenario_spec.action_id is not None:
+            actions = (
+                {
+                    "action_id": scenario_spec.action_id,
+                    "params": {},
+                    "rationale": "runtime loop scripted action",
+                    "source": "scripted",
+                },
+            )
+        return ScriptedPlanner.from_manifest_actions(list(actions))
+    if scenario_spec.planner == "current-policy" and scenario_spec.action_id is not None:
+        return ScriptedPlanner(
+            [
+                PlannedAction(
+                    action_id=scenario_spec.action_id,
+                    params={},
+                    rationale="current-policy forced scenario compatibility action",
+                    source="current-policy-compat",
+                )
+            ]
+        )
+    raise ValueError(
+        f"runtime=loop supports planner null, scripted, or forced current-policy; "
+        f"got {scenario_spec.planner!r}"
+    )
 
 
 def choose_compatibility_planner_decision(
@@ -3403,6 +3743,8 @@ def write_scenario_summary(path: Path, events: list[dict[str, Any]], record: dic
         handle.write(f"- Status: `{record['status']}`\n")
         handle.write(f"- Input DCP: `{record['input_dcp']}`\n")
         handle.write(f"- Official output: `{record['official_output']}`\n")
+        handle.write(f"- DCP retention: `{json.dumps(json_ready(record.get('dcp_retention')), sort_keys=True)}`\n")
+        handle.write(f"- DCP cleanup: `{json.dumps(json_ready(record.get('dcp_cleanup')), sort_keys=True)}`\n")
         handle.write(f"- Timeline: `{record['timeline_md']}`\n")
         handle.write(f"- Candidates: `{record['candidate_count']}`\n")
         handle.write(f"- Promoted: `{record['promoted_count'] if record['promoted_count'] is not None else ''}`\n")
