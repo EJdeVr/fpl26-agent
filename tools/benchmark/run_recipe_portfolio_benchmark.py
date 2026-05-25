@@ -24,15 +24,14 @@ if str(SRC_ROOT) not in sys.path:
     sys.path.insert(0, str(SRC_ROOT))
 
 from fpl26_agent.config import AgentConfig, PolicyThresholds, discover_rapidwright_jar, load_config
-from fpl26_agent.controller import NO_EXECUTABLE_ACTION, Phase4LoopResult, run_phase7_control_loop
 from fpl26_agent.history.candidate_store import CandidateStore
-from fpl26_agent.policy.action_catalog import (
-    ActionCatalogEntry,
-    P4_VALIDATION_NOOP,
-    build_action_catalog,
-    entry_by_id,
+from fpl26_agent.runtime.compat import (
+    BenchmarkRunRequest,
+    NO_EXECUTABLE_ACTION,
+    RunSummary,
+    catalog_mode_for_action,
+    run_compatible_control_loop,
 )
-from fpl26_agent.recipes.detour_local_move import is_detour_move_action
 from fpl26_agent.resources import ResourcePlan, resolve_resource_plan
 from fpl26_agent.sessions.rw_worker_client import RwWorkerClient
 from fpl26_agent.sessions.vivado_session import VivadoSession
@@ -1964,7 +1963,7 @@ def run_one_scenario(
         root=paths.preserved_candidate_root,
         timeline=timeline,
     )
-    result: Phase4LoopResult | None = None
+    result: RunSummary | None = None
     input_before = None
     input_after = None
     final_identity = None
@@ -1975,7 +1974,6 @@ def run_one_scenario(
     vivado_counter: CountingVivadoSession | None = None
     rw_counter: CountingRwWorker | None = None
     active_config = None
-    action_catalog = None
     resource_plan: ResourcePlan | None = None
 
     try:
@@ -2052,10 +2050,7 @@ def run_one_scenario(
                 },
             },
         )
-        failure_stage = "build_action_catalog"
-        action_catalog = scenario_catalog(
-            controller_scenario,
-        )
+        failure_stage = "prepare_compatible_request"
         timeline.event(
             "scenario.catalog",
             details={
@@ -2063,11 +2058,8 @@ def run_one_scenario(
                 "controller_scenario": controller_scenario,
                 "planner": scenario_spec.planner,
                 "action_id": scenario_spec.action_id,
-                "catalog_mode": catalog_mode_for_scenario(
-                    controller_scenario,
-                    action_catalog=action_catalog,
-                ),
-                "action_catalog": None if action_catalog is None else [entry.to_dict() for entry in action_catalog],
+                "catalog_mode": catalog_mode_for_action(scenario_spec.action_id),
+                "action_catalog": "resolved_by_runtime_compat",
             },
         )
         failure_stage = "run_control_loop"
@@ -2118,29 +2110,30 @@ def run_one_scenario(
 
         timeline.event("controller.run.start")
         controller_started = time.perf_counter()
-        result = run_phase7_control_loop(
+        request = BenchmarkRunRequest(
             input_dcp=dcp_path,
             output_dcp=paths.official_output,
-            contest_clock=active_config.contest_clock,
             config=active_config,
             run_id=f"{run_id}_{safe_scenario}",
+            benchmark_id=benchmark_id,
+            scenario_id=scenario,
+            action_id=scenario_spec.action_id,
             max_iterations=max_iterations,
             vivado_session_factory=vivado_factory,
             rw_worker_factory=rw_factory,
             candidate_store_factory=store_factory,
-            action_catalog=action_catalog,
         )
+        result = run_compatible_control_loop(request)
         timeline.event(
             "controller.run.end",
             duration_sec=time.perf_counter() - controller_started,
             details={
                 "stop_reason": result.stop_reason,
-                "candidate_count": len(result.candidate_results),
+                "candidate_count": result.candidate_count,
                 "promoted_count": result.promoted_count,
-                "recipe_provenance_count": len(result.recipe_provenance_artifact_paths),
-                "movement_proof_count": len(
-                    result.movement_proof_artifact_paths
-                ),
+                "recipe_provenance_count": len(result.artifacts["recipe_provenance_artifact_paths"]),
+                "movement_proof_count": len(result.artifacts["movement_proof_artifact_paths"]),
+                "catalog_mode": result.catalog_mode,
             },
         )
         failure_stage = "collect_post_loop_artifacts"
@@ -2152,22 +2145,22 @@ def run_one_scenario(
             artifacts["movement_proof_artifact_paths"]
         )
         equivalence_records = load_json_records(artifacts["equivalence_artifact_paths"])
-        candidate_records = [candidate.to_dict() for candidate in result.candidate_results]
+        candidate_records = [dict(candidate) for candidate in result.candidate_records]
         timeline.event(
             "baseline.summary",
-            details={"baseline": result.baseline.to_candidate_result().to_dict()},
+            details={"baseline": result.baseline_candidate},
         )
         timeline.event(
             "feature_snapshot.summary",
-            details={"feature_snapshot": result.baseline.feature_snapshot.to_dict()},
+            details={"feature_snapshot": result.feature_snapshot},
         )
         timeline.event(
             "policy.admission",
-            details={"admissions": [admission.to_dict() for admission in result.admissions]},
+            details={"admissions": list(result.admissions)},
         )
         timeline.event(
             "policy.ranking",
-            details={"ranked_actions": [ranked.to_dict() for ranked in result.ranked_actions]},
+            details={"ranked_actions": list(result.ranked_actions)},
         )
         for provenance in provenance_records:
             timeline.event("recipe.provenance.summary", details={"recipe_provenance": provenance})
@@ -2185,7 +2178,7 @@ def run_one_scenario(
             rw_counter,
             failure_dcp_preserver=failure_dcp_preserver,
         )
-        classification = classify_phase7_safety(
+        classification = classify_control_loop_safety(
             scenario=scenario,
             action_id=scenario_spec.action_id,
             result=result,
@@ -2275,7 +2268,7 @@ def run_one_scenario(
         "input_before": None if input_before is None else input_before.to_dict(),
         "input_after": None if input_after is None else input_after.to_dict(),
         "final_official": None if final_identity is None else final_identity.to_dict(),
-        "candidate_count": 0 if result is None else len(result.candidate_results),
+        "candidate_count": 0 if result is None else result.candidate_count,
         "promoted_count": None if result is None else result.promoted_count,
         "stop_reason": None if result is None else result.stop_reason,
         "event_counts": event_count_summary(
@@ -2291,14 +2284,14 @@ def run_one_scenario(
         "lifecycle_working_best_paths": [
             str(path) for path in lifecycle_working_best_dcps(paths.scratch_root)
         ],
-        "candidate_results": [] if result is None else [candidate.to_dict() for candidate in result.candidate_results],
+        "candidate_results": [] if result is None else list(result.candidate_records),
         "recipe_provenance_artifact_paths": (
-            [] if result is None else [str(path) for path in result.recipe_provenance_artifact_paths]
+            [] if result is None else [str(path) for path in result.artifacts["recipe_provenance_artifact_paths"]]
         ),
         "movement_proof_artifact_paths": (
             []
             if result is None
-            else [str(path) for path in result.movement_proof_artifact_paths]
+            else [str(path) for path in result.artifacts["movement_proof_artifact_paths"]]
         ),
         "timestamp_utc": now_utc(),
     }
@@ -2464,71 +2457,22 @@ def relax_policy_for_forced_scenario(config: AgentConfig) -> AgentConfig:
     return replace(config, policy=relaxed)
 
 
-def scenario_catalog(
-    scenario: str,
-) -> tuple[ActionCatalogEntry, ...] | None:
-    if scenario == POLICY_SCENARIO:
-        return control_loop_policy_catalog()
-    catalog = build_action_catalog()
-    entry = entry_by_id(catalog, scenario)
-    return (entry,)
-
-
-def catalog_mode_for_scenario(
-    scenario: str,
-    *,
-    action_catalog: tuple[ActionCatalogEntry, ...] | None,
-) -> str:
-    if scenario == POLICY_SCENARIO:
-        return "current_policy_catalog"
-    return "forced_single_action"
-
-
-def control_loop_policy_catalog() -> tuple[ActionCatalogEntry, ...]:
-    return tuple(
-        entry
-        for entry in build_action_catalog()
-        if entry.action_id != P4_VALIDATION_NOOP
-    )
-
-
-def phase7_policy_catalog() -> tuple[ActionCatalogEntry, ...]:
-    return tuple(
-        entry
-        for entry in control_loop_policy_catalog()
-        if is_detour_move_action(entry.action_id)
-    )
-
-
-def collect_artifacts(result: Phase4LoopResult, paths: ScenarioRunPaths) -> dict[str, Any]:
-    candidate_artifacts = sorted(result.run_artifact_dir.glob("*.candidate.json"))
-    recipe_artifacts = sorted(result.run_artifact_dir.glob("*.recipe_provenance*.json"))
-    movement_proof_artifacts = sorted(
-        result.run_artifact_dir.glob("*.movement_proof*.json")
-    )
-    equivalence_artifacts = sorted(result.equivalence_artifact_dir.glob("*.equivalence.json"))
-    regression_log_path = result.run_artifact_dir / "regressions.jsonl"
+def collect_artifacts(result: RunSummary, paths: ScenarioRunPaths) -> dict[str, Any]:
+    artifacts = dict(result.artifacts)
     scratch_paths = surviving_scratch_dcps(paths.scratch_root)
     lifecycle_paths = lifecycle_working_best_dcps(paths.scratch_root)
     preserved_candidate_paths = sorted(paths.preserved_candidate_root.rglob("*.dcp"))
-    return {
-        "candidate_artifact_paths": candidate_artifacts,
-        "recipe_provenance_artifact_paths": recipe_artifacts,
-        "movement_proof_artifact_paths": movement_proof_artifacts,
-        "equivalence_artifact_paths": equivalence_artifacts,
-        "regression_log_path": regression_log_path,
-        "regression_log_exists": regression_log_path.is_file(),
-        "surviving_scratch_paths": scratch_paths,
-        "lifecycle_working_best_paths": lifecycle_paths,
-        "preserved_candidate_paths": preserved_candidate_paths,
-    }
+    artifacts["surviving_scratch_paths"] = scratch_paths
+    artifacts["lifecycle_working_best_paths"] = lifecycle_paths
+    artifacts["preserved_candidate_paths"] = preserved_candidate_paths
+    return artifacts
 
 
-def classify_phase7_safety(
+def classify_control_loop_safety(
     *,
     scenario: str,
     action_id: str | None = None,
-    result: Phase4LoopResult,
+    result: RunSummary,
     input_before_sha256: str | None,
     input_after_sha256: str | None,
     final_official_sha256: str | None,
@@ -2816,7 +2760,7 @@ def write_scenario_contract_files(
     events: list[dict[str, Any]],
     record: dict[str, Any],
     *,
-    result: Phase4LoopResult | None,
+    result: RunSummary | None,
 ) -> None:
     paths.output_root.mkdir(parents=True, exist_ok=True)
     paths.artifact_root.mkdir(parents=True, exist_ok=True)
@@ -2837,29 +2781,34 @@ def write_jsonl(path: Path, records: Iterable[Mapping[str, Any]]) -> None:
             handle.write("\n")
 
 
-def metrics_before_record(result: Phase4LoopResult | None) -> dict[str, Any]:
+def metrics_before_record(result: RunSummary | None) -> dict[str, Any]:
     if result is None:
         return {"available": False, "reason": "dry_run_or_controller_not_completed"}
+    if result.baseline_metrics is None:
+        return {"available": False, "reason": "baseline_metrics_unavailable"}
     return {
         "available": True,
         "source": "baseline.contest_metrics",
-        "metrics": contest_to_dict(result.baseline.contest_metrics),
+        "metrics": result.baseline_metrics,
     }
 
 
-def metrics_after_record(result: Phase4LoopResult | None) -> dict[str, Any]:
+def metrics_after_record(result: RunSummary | None) -> dict[str, Any]:
     if result is None:
         return {"available": False, "reason": "dry_run_or_controller_not_completed"}
+    metrics = result.current_metrics or result.final_metrics
+    if metrics is None:
+        return {"available": False, "reason": "current_best_metrics_unavailable"}
     return {
         "available": True,
         "source": "current_best_metrics",
-        "metrics": contest_to_dict(result.current_best_metrics),
+        "metrics": metrics,
     }
 
 
 def planner_trace_records(
     record: Mapping[str, Any],
-    result: Phase4LoopResult | None,
+    result: RunSummary | None,
 ) -> list[dict[str, Any]]:
     trace = [
         {
@@ -2882,13 +2831,13 @@ def planner_trace_records(
     trace.append(
         {
             "trace_type": "legacy_policy_admission",
-            "admissions": [admission.to_dict() for admission in result.admissions],
+            "admissions": list(result.admissions),
         }
     )
     trace.append(
         {
             "trace_type": "legacy_policy_ranking",
-            "ranked_actions": [ranked.to_dict() for ranked in result.ranked_actions],
+            "ranked_actions": list(result.ranked_actions),
         }
     )
     return trace
