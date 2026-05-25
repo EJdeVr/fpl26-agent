@@ -12,7 +12,7 @@ Vivado timing export -> candidate groups -> validation -> RapidWright enrichment
 
 Keep the external name `feature_snapshot` where that avoids churn in runtime/planning serialization, but the object behind that name must now be the new evidence-first snapshot, not the old flat feature vector.
 
-This prompt depends on Prompts 1 through 14. If the production contracts, feature extraction benchmark, Vivado critical-path export, candidate group builder, selector validation, group-path validation, global context, RapidWright mapping/enrichment, branch splitting, cross-group context, or derived evidence flags are missing, stop and report the prerequisite gap. Do not create a parallel extractor or benchmark-only workaround.
+This prompt depends on Prompts 0 through 14. If the production contracts, feature extraction benchmark, Vivado critical-path export, candidate group builder, selector validation, group-path validation, global context, RapidWright mapping/enrichment, branch splitting, cross-group context, or derived evidence flags are missing, stop and report the prerequisite gap. Do not create a parallel extractor or benchmark-only workaround.
 
 Do not run the full recipe portfolio benchmark. Do not run the full unit-test suite. Do not inspect broad test suites. Use focused compile checks and the feature extraction benchmark, extended with a runtime-measurement smoke mode if needed, as proof.
 
@@ -27,7 +27,7 @@ The current runtime path in `src/fpl26_agent/runtime/measurement.py` still follo
 
 After this prompt:
 
-- `measure_current_best(...)` uses the production feature extraction modules from Prompts 1-14.
+- `measure_current_best(...)` uses the production feature extraction modules from Prompts 0-14.
 - The runtime and the feature extraction benchmark share the same extraction implementation.
 - `CurrentMeasurement.feature_snapshot.to_dict()` returns the evidence-first output with `global_context` and `candidate_path_group_snapshot`.
 - Existing runtime code that only needs `feature_snapshot.to_dict()` and `feature_snapshot.benchmark_id` keeps working.
@@ -168,7 +168,7 @@ Read only the relevant parts:
 - `src/fpl26_agent/runtime/loop.py`: how `measurement.feature_snapshot.to_dict()` is used to build planner requests and final run results.
 - `src/fpl26_agent/runtime/results.py`: `_measurement_summary(...)` and final result serialization.
 - `src/fpl26_agent/planning/base.py`: `PlanningRequest.feature_snapshot` type and serialization.
-- The production feature extraction modules created by Prompts 1-14 under `src/fpl26_agent/features/`: inspect the public orchestrator, contracts, result objects, and diagnostics only.
+- The production feature extraction modules created by Prompts 0-14 under `src/fpl26_agent/features/`: inspect the public orchestrator, contracts, result objects, and diagnostics only.
 - `tools/feature_extraction/feature_extraction_benchmark.py`: benchmark entry point and artifact writing, so runtime and benchmark can exercise the same production implementation.
 
 Useful only if you are blocked:
@@ -204,7 +204,7 @@ The important facts for this prompt are: Vivado remains timing authority; RapidW
 
 ### 1. Expose a production extraction entry point
 
-If Prompts 1-14 already created a production orchestrator, use it. If extraction logic still lives only inside `tools/feature_extraction/feature_extraction_benchmark.py`, refactor the reusable part into a production module under `src/fpl26_agent/features/` and make both runtime and benchmark call it.
+If Prompts 0-14 already created a production orchestrator, use it. If extraction logic still lives only inside `tools/feature_extraction/feature_extraction_benchmark.py`, refactor the reusable part into a production module under `src/fpl26_agent/features/` and make both runtime and benchmark call it.
 
 The public entry point should accept the already-open runtime sessions and current checkpoint identity rather than launching duplicate tool processes. A reasonable shape is:
 
@@ -276,7 +276,7 @@ Runtime integration must not change group construction semantics:
 
 Fail loudly for prompt-related contract errors:
 
-- Missing production extractor from Prompts 1-14.
+- Missing production extractor from Prompts 0-14.
 - Extractor returns old flat fields instead of evidence objects.
 - Missing `global_context`.
 - Missing `candidate_path_group_snapshot`.

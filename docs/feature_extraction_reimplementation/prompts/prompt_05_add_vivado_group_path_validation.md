@@ -6,7 +6,7 @@ First, read agents.md. Then rebuild the project context needed for this prompt, 
 
 Implement Prompt 5 from `docs/feature_extraction_reimplementation/implementation_plan.md`: add production support for generating temporary Vivado path groups from candidate selectors and validating that Vivado accepts and reports timing for those groups.
 
-This seam depends on Prompts 1 through 4. If `src/fpl26_agent/features/contracts.py`, `src/fpl26_agent/features/vivado_timing.py`, `src/fpl26_agent/features/candidate_groups.py`, `tcl/feature_extraction.tcl`, or `tools/feature_extraction/feature_extraction_benchmark.py` is missing, stop and report that prerequisite prompts are incomplete instead of creating a parallel path.
+This seam depends on Prompts 0 through 4. If `src/fpl26_agent/features/contracts.py`, `src/fpl26_agent/features/vivado_timing.py`, `src/fpl26_agent/features/candidate_groups.py`, `tcl/feature_extraction.tcl`, or `tools/feature_extraction/feature_extraction_benchmark.py` is missing, stop and report that prerequisite prompts are incomplete instead of creating a parallel path.
 
 Do not run the full recipe portfolio benchmark. Do not run the full unit test suite. Do not inspect existing test suites. Use compile checks and the feature extraction benchmark artifact as proof.
 
@@ -240,7 +240,7 @@ Inspect `vivado_path_group_validation.json` and `candidate_path_group_snapshot.j
 - `selector.generated_group_path_tcl` appears in the snapshot.
 - No `phys_opt_design`, RapidWright enrichment, branch splitting, cross-group relationships, root-cause labels, action recommendations, or old flat feature fields appear as real data.
 
-A regression is any breakage in Prompt 1-4 artifact contracts, selector hash stability, direct benchmark invocation, or old runtime importability caused by this prompt and not explained.
+A regression is any breakage in Prompt 0-4 artifact contracts, selector hash stability, direct benchmark invocation, or old runtime importability caused by this prompt and not explained.
 
 ## Failure Rules
 

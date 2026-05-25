@@ -6,7 +6,7 @@ First, read agents.md. Then rebuild the project context needed for this prompt, 
 
 Implement Prompt 10 from `docs/feature_extraction_reimplementation/implementation_plan.md`: add candidate-group fanout/load evidence and blocker/property evidence to the production feature extraction path.
 
-This prompt depends on Prompts 1 through 9. If the production contracts, feature extraction benchmark, Vivado critical-path export, candidate group builder, Vivado selector validation, Vivado path-group validation, minimal global context, RapidWright mapping bridge, RapidWright placement geometry, or RapidWright route branches are missing, stop and report that the prerequisite prompt work is incomplete. Do not create a parallel feature extraction path, benchmark-only collector, or new schema family.
+This prompt depends on Prompts 0 through 9. If the production contracts, feature extraction benchmark, Vivado critical-path export, candidate group builder, Vivado selector validation, Vivado path-group validation, minimal global context, RapidWright mapping bridge, RapidWright placement geometry, or RapidWright route branches are missing, stop and report that the prerequisite prompt work is incomplete. Do not create a parallel feature extraction path, benchmark-only collector, or new schema family.
 
 Do not run the full recipe portfolio benchmark. Do not run the full unit-test suite. Do not inspect broad test suites. Use focused compile checks and the feature extraction benchmark artifact as proof.
 
@@ -220,7 +220,7 @@ Also add logic/pin context if it is not already present and the source is reliab
 - `LOCK_PINS` count.
 - `DONT_TOUCH` and `MARK_DEBUG` counts.
 
-If the schema from Prompt 1 does not yet have a place for LUT count, LUT input histogram, or late-arriving LUT input examples, add a small explicit subobject under `blockers` or a clearly named `logic_pin_context` only if that fits the established contract without broad schema churn. Do not invent a root-cause section.
+If the schema from Prompt 0 does not yet have a place for LUT count, LUT input histogram, or late-arriving LUT input examples, add a small explicit subobject under `blockers` or a clearly named `logic_pin_context` only if that fits the established contract without broad schema churn. Do not invent a root-cause section.
 
 ## Required Reading
 
@@ -240,7 +240,7 @@ Useful only if blocked:
 
 - `src/fpl26_agent/features/global_context.py` if Prompt 6 created it.
 - `src/fpl26_agent/features/rapidwright_mapping.py` or the RapidWright enrichment module created by earlier prompts.
-- Schema files from Prompt 1 if `fanout` or `blockers` fields are too narrow.
+- Schema files from Prompt 0 if `fanout` or `blockers` fields are too narrow.
 
 Keep changes limited to the files required for this prompt. If you need to touch an additional file, make the reason clear in the final summary.
 
@@ -316,7 +316,7 @@ Likely Python files:
 
 Likely schema files:
 
-- `schemas/candidate_path_group_snapshot.schema.json` only if it does not already allow the fanout/blocker fields from Prompt 1.
+- `schemas/candidate_path_group_snapshot.schema.json` only if it does not already allow the fanout/blocker fields from Prompt 0.
 - `schemas/global_context.schema.json` only if updating global fanout/blockers requires a narrow schema adjustment.
 
 ### RapidWright Fanout Enrichment

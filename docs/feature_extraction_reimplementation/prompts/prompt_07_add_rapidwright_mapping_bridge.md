@@ -6,7 +6,7 @@ First, read agents.md. Then rebuild the project context needed for this prompt, 
 
 Implement Prompt 7 from `docs/feature_extraction_reimplementation/implementation_plan.md`: add the RapidWright name/object lookup bridge for candidate path groups.
 
-This seam depends on Prompts 1 through 6. If the production feature extraction contracts, benchmark shell, Vivado critical-path export, candidate group builder, Vivado selector validation, Vivado path-group validation, or minimal global context are missing, stop and report that the prerequisite prompts are incomplete. Do not create a parallel benchmark, schema family, or feature extraction path.
+This seam depends on Prompts 0 through 6. If the production feature extraction contracts, benchmark shell, Vivado critical-path export, candidate group builder, Vivado selector validation, Vivado path-group validation, or minimal global context are missing, stop and report that the prerequisite prompts are incomplete. Do not create a parallel benchmark, schema family, or feature extraction path.
 
 Do not run the full recipe portfolio benchmark. Do not run the full unit-test suite. Do not inspect broad test suites. Use focused compile checks and the feature extraction benchmark artifact as proof.
 
@@ -156,7 +156,7 @@ For this prompt, extend that basic shape enough to satisfy the implementation pl
 }
 ```
 
-The exact schema can differ if the existing Prompt 1 contracts already define it, but it must preserve this information level:
+The exact schema can differ if the existing Prompt 0 contracts already define it, but it must preserve this information level:
 
 - per candidate group,
 - resolved and unresolved counts,
@@ -229,7 +229,7 @@ Create or edit:
 - `java/rw_worker/src/main/java/com/fpl26/rw/JsonSupport.java` only if a small helper is needed to parse the new request payload safely
 - `tools/feature_extraction/feature_extraction_benchmark.py`
 - `src/fpl26_agent/features/rapidwright_mapping.py` if you want Python-side payload normalization or report validation
-- schema files from Prompt 1 only if the existing contracts are too narrow for `rapidwright_mapping_report.json`
+- schema files from Prompt 0 only if the existing contracts are too narrow for `rapidwright_mapping_report.json`
 
 ### Worker Client API
 
@@ -314,7 +314,7 @@ Update `tools/feature_extraction/feature_extraction_benchmark.py` so that after 
 
 - `rapidwright_mapping_report.json`
 
-Also include the mapping report or a reference to it in `final_feature_extraction.json`, consistent with the artifact conventions from Prompt 1.
+Also include the mapping report or a reference to it in `final_feature_extraction.json`, consistent with the artifact conventions from Prompt 0 and benchmark conventions from Prompt 1.
 
 The benchmark should continue to launch and reload Vivado/RapidWright through repository session methods. It must not start a one-off Java process outside `RwWorkerClient`.
 

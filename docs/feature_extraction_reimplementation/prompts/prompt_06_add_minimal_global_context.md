@@ -289,7 +289,7 @@ Keep context gathering focused. Inspect these files for the specific reasons lis
 
 - `docs/feature_extraction_reimplementation/implementation_plan.md`: read Prompt 6 only and keep the implementation boundary there.
 - `docs/feature_extraction_reimplementation/context.md`: read the global context sections and the do/do-not constraints relevant to global evidence.
-- `src/fpl26_agent/features/contracts.py`: understand existing schema constants, JSON helpers, and artifact naming from Prompt 1.
+- `src/fpl26_agent/features/contracts.py`: understand existing schema constants, JSON helpers, and artifact naming from Prompt 0.
 - `src/fpl26_agent/features/vivado_timing.py`: understand the critical path export dataclasses and JSON shape from Prompt 2.
 - `src/fpl26_agent/features/candidate_groups.py`: understand how the snapshot currently consumes timing export data.
 - `tools/feature_extraction/feature_extraction_benchmark.py`: integrate `global_context.json` into the benchmark artifacts and summary.

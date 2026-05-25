@@ -15,7 +15,7 @@ The implementation plan defines this boundary:
 - report global timing
 - record previous attempts by stable candidate group ID
 
-This prompt depends on Prompts 1 through 16 being complete. If the runtime still produces the old flat feature snapshot, if candidate groups do not contain validated Vivado path-group selectors, or if the feature extraction benchmark cannot produce `current_most_critical_group_id` plus `candidate_path_groups`, stop and report the prerequisite gap instead of reintroducing old fallback behavior.
+This prompt depends on Prompts 0 through 16 being complete. If the runtime still produces the old flat feature snapshot, if candidate groups do not contain validated Vivado path-group selectors, or if the feature extraction benchmark cannot produce `current_most_critical_group_id` plus `candidate_path_groups`, stop and report the prerequisite gap instead of reintroducing old fallback behavior.
 
 Do not run the full recipe portfolio benchmark. Do not run the full unit-test suite. Do not inspect broad test suites just to understand this prompt. Use focused source checks and the lightweight feature extraction benchmark path described below.
 

@@ -6,7 +6,7 @@ First, read agents.md. Then rebuild the project context needed for this prompt, 
 
 Implement Prompt 9 from `docs/feature_extraction_reimplementation/implementation_plan.md`: extend the production RapidWright candidate-group enrichment path with route-branch evidence.
 
-This prompt depends on Prompts 1 through 8. If the production contracts, feature extraction benchmark, Vivado critical-path export, candidate group builder, Vivado selector validation, Vivado path-group validation, minimal global context, RapidWright mapping bridge, or RapidWright placement geometry are missing, stop and report that the prerequisite prompt work is incomplete. Do not create a parallel feature extraction path, a benchmark-only route extractor, or a new schema family.
+This prompt depends on Prompts 0 through 8. If the production contracts, feature extraction benchmark, Vivado critical-path export, candidate group builder, Vivado selector validation, Vivado path-group validation, minimal global context, RapidWright mapping bridge, or RapidWright placement geometry are missing, stop and report that the prerequisite prompt work is incomplete. Do not create a parallel feature extraction path, a benchmark-only route extractor, or a new schema family.
 
 Do not run the full recipe portfolio benchmark. Do not run the full unit-test suite. Do not inspect broad test suites. Use focused compile checks and the feature extraction benchmark artifact as proof.
 
@@ -159,7 +159,7 @@ Useful only if blocked:
 
 - `java/rw_worker/src/main/java/com/fpl26/rw/RwWorkerServer.java`: worker protocol registration if the candidate-group enrichment method needs a protocol extension.
 - `src/fpl26_agent/features/rapidwright_mapping.py` or the RapidWright enrichment module created by Prompt 7/8.
-- Schema files from Prompt 1 if the route branch contract is too narrow.
+- Schema files from Prompt 0 if the route branch contract is too narrow.
 
 Keep changes limited to the files required for this prompt. If you need to touch an additional file, make the reason clear in the final summary.
 
@@ -225,7 +225,7 @@ Likely Python files:
 
 Likely schema files:
 
-- `schemas/candidate_path_group_snapshot.schema.json` only if it does not already allow the route branch fields from Prompt 1
+- `schemas/candidate_path_group_snapshot.schema.json` only if it does not already allow the route branch fields from Prompt 0
 
 ### Candidate Branch Selection
 

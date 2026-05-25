@@ -6,7 +6,7 @@ First, read agents.md. Then rebuild the project context needed for this prompt, 
 
 Implement Prompt 11 from `docs/feature_extraction_reimplementation/implementation_plan.md`: add Vivado congestion, RapidWright route-pressure, and per-candidate-group overlap evidence as separate evidence objects in the production feature extraction path.
 
-This prompt depends on Prompts 1 through 10. If the production contracts, feature extraction benchmark, Vivado critical-path export, candidate group builder, Vivado selector/path-group validation, minimal global context, RapidWright mapping bridge, placement geometry, route branches, fanout, or blockers are missing, stop and report the prerequisite gap. Do not create a parallel extractor, benchmark-only collector, or new schema family.
+This prompt depends on Prompts 0 through 10. If the production contracts, feature extraction benchmark, Vivado critical-path export, candidate group builder, Vivado selector/path-group validation, minimal global context, RapidWright mapping bridge, placement geometry, route branches, fanout, or blockers are missing, stop and report the prerequisite gap. Do not create a parallel extractor, benchmark-only collector, or new schema family.
 
 Do not run the full recipe portfolio benchmark. Do not run the full unit-test suite. Do not inspect broad test suites. Use focused compile checks and the feature extraction benchmark artifact as proof.
 
@@ -295,7 +295,7 @@ Likely files to edit or create:
 - `java/rw_worker/src/main/java/com/fpl26/rw/CandidateGroupFeatureService.java` or the existing candidate-group enrichment owner for pressure windows and overlap.
 - `java/rw_worker/src/main/java/com/fpl26/rw/RwWorkerServer.java` only if worker dispatch/protocol must be extended.
 - `tools/feature_extraction/feature_extraction_benchmark.py` to run the new collectors and write artifacts.
-- Schema files from Prompt 1 only if they do not already allow the global summary and overlap fields from `context.md`.
+- Schema files from Prompt 0 only if they do not already allow the global summary and overlap fields from `context.md`.
 
 Keep changes narrowly scoped to Prompt 11. If you touch additional files, explain why in your final summary.
 

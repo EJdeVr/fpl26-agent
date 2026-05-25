@@ -6,7 +6,7 @@ First, read agents.md. Then rebuild the project context needed for this prompt, 
 
 Implement Prompt 4 from `docs/feature_extraction_reimplementation/implementation_plan.md`: add real Vivado selector validation for the candidate path groups produced by Prompt 3.
 
-This seam depends on Prompts 1, 2, and 3. If `src/fpl26_agent/features/contracts.py`, `src/fpl26_agent/features/vivado_timing.py`, `src/fpl26_agent/features/candidate_groups.py`, `tcl/feature_extraction.tcl`, or `tools/feature_extraction/feature_extraction_benchmark.py` is missing, stop and report that prerequisite prompts are incomplete instead of creating a parallel path.
+This seam depends on Prompts 0, 1, 2, and 3. If `src/fpl26_agent/features/contracts.py`, `src/fpl26_agent/features/vivado_timing.py`, `src/fpl26_agent/features/candidate_groups.py`, `tcl/feature_extraction.tcl`, or `tools/feature_extraction/feature_extraction_benchmark.py` is missing, stop and report that prerequisite prompts are incomplete instead of creating a parallel path.
 
 Do not run the full recipe portfolio benchmark. Do not run the full unit test suite. Do not inspect existing test suites. Use compile checks and the feature extraction benchmark artifact as proof.
 

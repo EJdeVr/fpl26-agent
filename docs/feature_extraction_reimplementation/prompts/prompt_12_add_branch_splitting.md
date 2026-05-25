@@ -6,7 +6,7 @@ First, read agents.md. Then rebuild the project context needed for this prompt, 
 
 Implement Prompt 12 from `docs/feature_extraction_reimplementation/implementation_plan.md`: add deterministic `through_branch_split` candidate selectors for source-to-endpoint candidate groups that are too broad or mixed.
 
-This prompt depends on Prompts 1 through 11. If the production contracts, feature extraction benchmark, Vivado critical-path export, candidate group builder, Vivado selector validation, Vivado path-group validation, minimal global context, RapidWright mapping, placement geometry, route branches, fanout/blockers, or congestion/pressure overlap are missing, stop and report the prerequisite gap. Do not create a parallel extractor, benchmark-only splitter, or new schema family.
+This prompt depends on Prompts 0 through 11. If the production contracts, feature extraction benchmark, Vivado critical-path export, candidate group builder, Vivado selector validation, Vivado path-group validation, minimal global context, RapidWright mapping, placement geometry, route branches, fanout/blockers, or congestion/pressure overlap are missing, stop and report the prerequisite gap. Do not create a parallel extractor, benchmark-only splitter, or new schema family.
 
 Do not run the full recipe portfolio benchmark. Do not run the full unit-test suite. Do not inspect broad test suites. Use focused compile checks and the feature extraction benchmark artifact as proof.
 

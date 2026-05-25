@@ -6,7 +6,7 @@ First, read agents.md. Then rebuild the project context needed for this prompt, 
 
 Implement Prompt 13 from `docs/feature_extraction_reimplementation/implementation_plan.md`: add `features/cross_group.py` and populate `candidate_path_group_snapshot.cross_group_context`.
 
-This prompt depends on Prompts 1 through 12. If the production contracts, feature extraction benchmark, Vivado critical-path export, candidate group builder, Vivado selector validation, Vivado path-group validation, minimal global context, RapidWright mapping, placement geometry, route branches, fanout/blockers, congestion/route-pressure overlap, or branch splitting are missing, stop and report the prerequisite gap. Do not create a parallel extractor, benchmark-only context builder, or new schema family.
+This prompt depends on Prompts 0 through 12. If the production contracts, feature extraction benchmark, Vivado critical-path export, candidate group builder, Vivado selector validation, Vivado path-group validation, minimal global context, RapidWright mapping, placement geometry, route branches, fanout/blockers, congestion/route-pressure overlap, or branch splitting are missing, stop and report the prerequisite gap. Do not create a parallel extractor, benchmark-only context builder, or new schema family.
 
 Do not run the full recipe portfolio benchmark. Do not run the full unit-test suite. Do not inspect broad test suites. Use focused compile checks and the feature extraction benchmark artifact as proof.
 
@@ -521,7 +521,7 @@ Do not add any of these to the LLM-facing snapshot:
 - full netlists
 - full sibling group summaries duplicated inside relationships
 
-If schema validation exists from Prompt 1, update only the narrow cross-group context portion needed for this prompt. Do not revive or adapt the old flat `feature_snapshot.schema.json` as the new LLM-facing contract.
+If schema validation exists from Prompt 0, update only the narrow cross-group context portion needed for this prompt. Do not revive or adapt the old flat `feature_snapshot.schema.json` as the new LLM-facing contract.
 
 ## Testing And Benchmark Requirements
 

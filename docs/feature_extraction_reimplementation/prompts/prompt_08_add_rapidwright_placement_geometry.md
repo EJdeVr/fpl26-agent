@@ -6,7 +6,7 @@ First, read agents.md. Then rebuild the project context needed for this prompt, 
 
 Implement Prompt 8 from `docs/feature_extraction_reimplementation/implementation_plan.md`: extend the production RapidWright candidate-group enrichment path with placement geometry fields.
 
-This seam depends on Prompts 1 through 7. If the production contracts, benchmark shell, Vivado critical-path export, candidate group builder, Vivado selector validation, Vivado path-group validation, minimal global context, or RapidWright mapping bridge are missing, stop and report that the prerequisite prompts are incomplete. Do not create a parallel feature extraction path or a benchmark-only geometry extractor.
+This seam depends on Prompts 0 through 7. If the production contracts, benchmark shell, Vivado critical-path export, candidate group builder, Vivado selector validation, Vivado path-group validation, minimal global context, or RapidWright mapping bridge are missing, stop and report that the prerequisite prompts are incomplete. Do not create a parallel feature extraction path or a benchmark-only geometry extractor.
 
 Do not run the full recipe portfolio benchmark. Do not run the full unit-test suite. Do not inspect broad test suites. Use focused compile checks and the feature extraction benchmark artifact as proof.
 
@@ -226,7 +226,7 @@ Create or edit:
 - `src/fpl26_agent/sessions/rw_worker_client.py`
 - `src/fpl26_agent/features/rapidwright_mapping.py` or a renamed RapidWright enrichment module if Prompt 7 introduced one
 - `tools/feature_extraction/feature_extraction_benchmark.py`
-- schema files from Prompt 1 only if the existing contracts are too narrow for `geometry`
+- schema files from Prompt 0 only if the existing contracts are too narrow for `geometry`
 
 ### RapidWright Enrichment Flow
 

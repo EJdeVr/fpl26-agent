@@ -1,9 +1,9 @@
 Revised Plan
 
-1. Create Production Contracts + Benchmark Shell
-Add the real schema/contracts first, plus tools/feature_extraction/feature_extraction_benchmark.py.
+0. Create Production Contracts
+Add the real schema/contracts first.
 
-The benchmark should launch Vivado/RapidWright using repo session methods and write artifacts named after production concepts, not phases:
+Production contract names and artifact names are locked here so every later prompt writes production concepts, not phase/stage/slice concepts:
 
 schema_contracts.json
 vivado_critical_paths.json
@@ -14,7 +14,14 @@ global_context.json
 rapidwright_mapping_report.json
 rapidwright_enrichment.json
 final_feature_extraction.json
-The benchmark starts minimal and grows with the implementation. No synthetic tests, no fake path scaffold.
+No synthetic timing paths, fake candidate groups, fake RapidWright data, or mock feature values.
+
+1. Create Feature Extraction Benchmark Shell
+Add tools/feature_extraction/feature_extraction_benchmark.py.
+
+The benchmark should launch Vivado/RapidWright using repo session methods, use the production contracts from Prompt 0, and write the artifact names above. It starts minimal and grows with the implementation.
+
+By default, benchmark-created DCPs such as official_output.dcp and scratch/temp DCPs are deleted after evidence is recorded. Add an optional flag to retain the output DCP for debugging. No synthetic tests, no fake path scaffold.
 
 2. Replace Vivado Critical-Path Export
 Add tcl/feature_extraction.tcl with production Tcl procs, not benchmark-specific procs.

@@ -4,7 +4,7 @@ First, read agents.md. Then rebuild the project context needed for this prompt, 
 
 ## Replace Vivado Critical-Path Export
 
-Implement Prompt 2 from `docs/feature_extraction_reimplementation/implementation_plan.md`: replace/add the real Vivado critical-path export. This seam depends on Prompt 1. If `tools/feature_extraction/feature_extraction_benchmark.py` or `src/fpl26_agent/features/contracts.py` is missing, stop and report that Prompt 1 is not complete instead of creating a parallel path.
+Implement Prompt 2 from `docs/feature_extraction_reimplementation/implementation_plan.md`: replace/add the real Vivado critical-path export. This seam depends on Prompt 0 and Prompt 1. If `src/fpl26_agent/features/contracts.py` or `tools/feature_extraction/feature_extraction_benchmark.py` is missing, stop and report that prerequisite prompt work is incomplete instead of creating a parallel path.
 
 Do not run the full recipe portfolio benchmark. Do not run the full unit test suite. Do not inspect existing test suites. Use compile checks and the feature extraction benchmark artifact as proof.
 
@@ -38,12 +38,13 @@ Read only the relevant parts:
 - `AGENTS.md`: working rules and Vivado/RapidWright authority split.
 - `docs/feature_extraction_reimplementation/context.md`: "Authority split", "Candidate group construction algorithm / Step 1", timing field definitions, and do/do-not list.
 - `docs/feature_extraction_reimplementation/implementation_plan.md`: item 2 only.
-- `docs/feature_extraction_reimplementation/prompts/prompt_01_production_contracts_and_feature_extraction_benchmark_shell.md`: artifact contract and benchmark assumptions.
+- `docs/feature_extraction_reimplementation/prompts/prompt_00_production_contracts.md`: artifact contract and schema assumptions.
+- `docs/feature_extraction_reimplementation/prompts/prompt_01_feature_extraction_benchmark_shell.md`: benchmark assumptions.
 - `tcl/contest_clock.tcl`: only helper procs for escaping/object-name joins/branch records and the existing timing-path emit pattern. Do not reuse its diverse-path selection flow.
 - `src/fpl26_agent/metrics/contest_clock.py`: only parser helpers and branch-array validation patterns.
 - `src/fpl26_agent/sessions/vivado_session.py`: `run_tcl`, `tcl_word`, and existing query wrapper style.
 - `tools/feature_extraction/feature_extraction_benchmark.py`: where to call the new exporter.
-- `src/fpl26_agent/features/contracts.py`: artifact constants and finite JSON helpers from Prompt 1.
+- `src/fpl26_agent/features/contracts.py`: artifact constants and finite JSON helpers from Prompt 0.
 
 Useful only if blocked:
 

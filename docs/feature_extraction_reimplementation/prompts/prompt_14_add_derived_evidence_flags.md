@@ -6,7 +6,7 @@ First, read agents.md. Then rebuild the project context needed for this prompt, 
 
 Implement Prompt 14 from `docs/feature_extraction_reimplementation/implementation_plan.md`: add `features/evidence_flags.py` and populate each emitted candidate path group's `derived_evidence_flags`.
 
-This prompt depends on Prompts 1 through 13. If the production contracts, feature extraction benchmark, Vivado critical-path export, candidate group builder, Vivado selector validation, Vivado path-group validation, minimal global context, RapidWright mapping, placement geometry, route branches, fanout/blockers, congestion/route-pressure overlap, branch splitting, or cross-group context are missing, stop and report the prerequisite gap. Do not create a parallel extractor, benchmark-only flagger, or new schema family.
+This prompt depends on Prompts 0 through 13. If the production contracts, feature extraction benchmark, Vivado critical-path export, candidate group builder, Vivado selector validation, Vivado path-group validation, minimal global context, RapidWright mapping, placement geometry, route branches, fanout/blockers, congestion/route-pressure overlap, branch splitting, or cross-group context are missing, stop and report the prerequisite gap. Do not create a parallel extractor, benchmark-only flagger, or new schema family.
 
 Do not run the full recipe portfolio benchmark. Do not run the full unit-test suite. Do not inspect broad test suites. Use focused compile checks and the feature extraction benchmark artifact as proof.
 
@@ -708,7 +708,7 @@ No LLM-facing artifact may include:
 - all design nets
 - all high-fanout nets
 
-If schema validation exists from Prompt 1, update only the narrow `derived_evidence_flags` portion needed for this prompt. Do not revive or adapt the old flat `feature_snapshot.schema.json` as the new LLM-facing contract.
+If schema validation exists from Prompt 0, update only the narrow `derived_evidence_flags` portion needed for this prompt. Do not revive or adapt the old flat `feature_snapshot.schema.json` as the new LLM-facing contract.
 
 ## Testing And Benchmark Requirements
 

@@ -1,51 +1,37 @@
-Prompt 1
+Prompt 0
 
 First, read agents.md. Then rebuild the project context needed for this prompt, assuming prior conversation context has been compacted or lost.
 
-## Production Contracts and Feature Extraction Benchmark Shell
+## Production Feature Extraction Contracts
 
-Implement Prompt 1 from `docs/feature_extraction_reimplementation/implementation_plan.md`: create the production feature-extraction contracts and the real `tools/feature_extraction/feature_extraction_benchmark.py` shell. Keep this seam narrow. Do not implement Vivado timing export, candidate grouping, selector validation, group_path validation, RapidWright enrichment, global context extraction, or physopt integration.
+Implement Prompt 0 from `docs/feature_extraction_reimplementation/implementation_plan.md`: create the production feature-extraction contracts and schema files. This prompt owns naming, schema versions, stable selector identity, artifact filename constants, and deterministic JSON helpers. It does not create the feature extraction benchmark; Prompt 1 owns the benchmark shell.
 
-## What This Seam Is For
+Keep this prompt narrow. Do not implement Vivado timing export, candidate grouping, selector validation, `group_path` validation, RapidWright enrichment, global context extraction, runtime integration, legacy cleanup, or physopt integration.
 
-The current feature extractor is a legacy flat feature vector. The new architecture is evidence-first:
+## What This Prompt Is For
+
+The current feature extractor is a legacy flat feature vector. The new architecture is evidence-first and must expose these production concepts:
 
 - `global_context`
 - `candidate_path_group_snapshot`
 - `candidate_path_selector`
 - `previous_attempt_record`
 
-This seam freezes those production contract names and creates a benchmark that launches real Vivado and RapidWright sessions using repo methods. Later seams will fill the benchmark artifacts with real extraction outputs.
+This prompt freezes those contract names before any extraction code is added. Later prompts will populate the fields with real Vivado and RapidWright evidence.
 
-Relevant context rules from `context.md`:
+Preserve these rules from `context.md`:
 
-- Vivado is the timing authority; RapidWright is physical/routing evidence only.
+- Vivado is timing truth. RapidWright provides physical, topology, and route-pressure evidence only.
 - The LLM receives evidence, not root-cause labels, action scores, or recommended actions.
-- Candidate path group IDs must be stable and rank-independent.
+- Candidate path group IDs are stable and rank-independent.
 - Use `net_delay_percent`, not `route_delay_percent`.
-- Keep Vivado congestion and RapidWright route-pressure separate in later prompts.
+- Keep Vivado congestion separate from RapidWright route-pressure.
 - Do not use `anchor_candidate_group`, `related_candidate_groups`, `congestion_available`, `root_cause`, or `recommended_action` in the new contracts.
-- Prompt 1 should create contracts and the benchmark shell only; later prompt outputs remain explicit non-synthetic placeholders.
-
-Required artifact names from the plan:
-
-- `schema_contracts.json`
-- `vivado_critical_paths.json`
-- `candidate_path_group_snapshot.json`
-- `selector_validation.json`
-- `vivado_path_group_validation.json`
-- `global_context.json`
-- `rapidwright_mapping_report.json`
-- `rapidwright_enrichment.json`
-- `final_feature_extraction.json`
-
-For this seam, only `schema_contracts.json` and `final_feature_extraction.json` contain real new data. The other artifact files must exist but must clearly say the producer is not implemented yet and must not contain synthetic timing paths, fake candidate groups, fake RapidWright data, or mock feature values.
+- Do not send full netlists, full PIP dumps, all constraints, all paths, or all high-fanout nets.
 
 ## Contract Detail To Preserve
 
-Because this seam owns the production contracts, preserve the field vocabulary from `context.md` even where later prompts will fill the values. Do not collapse these schemas into a generic blob.
-
-`global_context` must be shaped around:
+`global_context` is small, source-backed, and non-prescriptive. It is shaped around:
 
 - `schema_version: "llm_physopt_global_context_v2"`
 - `analysis_scope`
@@ -64,12 +50,12 @@ The expected `global_context` subfields are:
 - `baseline_timing`: `source`, `setup.wns_ns`, `setup.tns_ns`, `setup.num_failing_endpoints`, `hold.whs_ns`, `hold.ths_ns`, `hold.num_failing_endpoints`, `clock_period_ns`
 - `critical_sample_distribution`: `source`, `sample_definition`, `setup_slack_ns.min/p10/median/p90`, `logic_levels.min/median/max`, `net_delay_percent.median/p90`, `logic_delay_percent.median/p90`, `clock_skew_ns.min/median/max`
 - `physical_pressure`: `source`, `utilization.lut_percent/ff_percent/bram_percent/dsp_percent/uram_percent`, `placement.target_clock_logic_bbox_tiles`, `placement.num_loc_fixed_cells_in_target_clock`, `placement.num_bel_fixed_cells_in_target_clock`
-- `vivado_congestion_summary`: `source`, `collected`, and either `reason` or `stage`, `definition`, `num_reported_congestion_areas`, `max_congestion_level`, `areas`
+- `vivado_congestion_summary`: `source`, `collected`, and either `reason` when unavailable or `stage`, `definition`, `num_reported_congestion_areas`, `max_congestion_level`, `areas`
 - `rapidwright_routing_pressure_summary`: `source`, `computed`, `definition`, `window_size_tiles`, `top_pressure_regions`
 - `global_fanout_context`: `source`, `num_nets_fanout_gt_100`, `num_nets_fanout_gt_500`, `top_high_fanout_nets`
 - `optimization_blockers`: `source`, `dont_touch_objects_in_target_clock`, `mark_debug_objects_in_target_clock`, `lock_pins_luts_in_target_clock`, `loc_fixed_cells_in_target_clock`, `bel_fixed_cells_in_target_clock`, `num_pblocks_touching_target_clock_logic`
 
-`candidate_path_group_snapshot` must be shaped around:
+`candidate_path_group_snapshot` is emitted every decision cycle and must be shaped around:
 
 - `schema_version: "llm_physopt_candidate_path_group_snapshot_v2"`
 - `iteration`
@@ -77,6 +63,8 @@ The expected `global_context` subfields are:
 - `current_most_critical_group_id`
 - `candidate_path_groups`
 - `cross_group_context`
+
+All emitted groups are first-class candidate groups ordered from most to least critical. The only special field is `current_most_critical_group_id`, which identifies the group containing the current absolute worst setup path.
 
 Each candidate group must preserve these production field names:
 
@@ -107,6 +95,32 @@ The selector contract must include:
 - `canonical_selector_json_sha256_prefix`
 - later-populated `generated_group_path_tcl`
 - later-populated `validation`
+
+Keep `timing_startpoint_pin` distinct from `first_data_source_pin`. The timing startpoint is the Vivado timing identity; the first data source is the physical/data branch launch pin used for route geometry, often a register Q pin.
+
+The canonical selector hash input is exactly the canonical selector identity, not changing evidence:
+
+```json
+{
+  "selector_schema_version": "candidate_path_selector_v1",
+  "target_clock": "clk_fpl26contest",
+  "group_kind": "exact_source_to_endpoint",
+  "timing_startpoint_pin": "u_top/u0/src_reg/C",
+  "first_data_source_pin": "u_top/u0/src_reg/Q",
+  "through_data_pins": [],
+  "timing_endpoint_pins": ["u_top/u1/dst_reg/D"],
+  "selector_policy": "setup_same_clock_exact_pins"
+}
+```
+
+Use deterministic IDs:
+
+```text
+candidate_group_id = "pg_" + sha256(canonical_selector_json)[0:10]
+generated_vivado_path_group_name = candidate_group_id
+```
+
+Do not hash rank, slack, generated Tcl, validation data, benchmark metadata, or any later evidence field. `current_rank` may change between iterations; `candidate_group_id` must not.
 
 The timing contract must use the field names from `context.md`, including:
 
@@ -148,40 +162,40 @@ The future physical evidence fields must be allowed without inventing values now
 - `per_group_result[].worst_slack_before_ns`
 - `per_group_result[].worst_slack_after_ns`
 
-Do not require later-prompt fields to be populated by Prompt 1. The schema and contracts should define their names and allow explicit unavailable statuses until the owning prompt implements real extraction.
+Artifact filename constants to freeze here:
+
+- `schema_contracts.json`
+- `vivado_critical_paths.json`
+- `candidate_path_group_snapshot.json`
+- `selector_validation.json`
+- `vivado_path_group_validation.json`
+- `global_context.json`
+- `rapidwright_mapping_report.json`
+- `rapidwright_enrichment.json`
+- `final_feature_extraction.json`
+
+Do not require later-prompt fields to contain extracted values in this prompt. Schemas should define names and allow explicit unavailable or not-implemented status objects until the owning prompt implements real extraction.
 
 ## Required Reading
 
 Read only the relevant parts:
 
-- `AGENTS.md`: project objective, persistent sessions, checkpoint ownership, working rules.
-- `docs/feature_extraction_reimplementation/context.md`: authority split, top-level data model, selector identity/hash rule, do/do-not list.
-- `docs/feature_extraction_reimplementation/implementation_plan.md`: item 1 only.
-- `src/fpl26_agent/sessions/vivado_session.py`: `VivadoSession.start`, `open_checkpoint`, `run_tcl`, `tcl_word`.
-- `src/fpl26_agent/sessions/rw_worker_client.py`: `RwWorkerClient.start`, `reload_from`, `command`.
-- `src/fpl26_agent/validation/checkpoint_manager.py`: `initialize_official`, `reload_engines`, `fingerprint_checkpoint`.
-- `tools/benchmark/runner.py`: `prepare_worker_classpath` only.
-- `tools/benchmark/discovery.py`: DCP discovery/filtering only.
-- `src/fpl26_agent/utils/json_io.py`: `write_json_atomic`.
+- `AGENTS.md`: project objective, schema/config discipline, and Vivado/RapidWright authority split.
+- `docs/feature_extraction_reimplementation/implementation_plan.md`: Prompt 0 and Prompt 1 only, to understand the contract/benchmark split.
+- `docs/feature_extraction_reimplementation/context.md`: top-level data model, selector identity/hash rule, field vocabulary, and do/do-not list.
+- `src/fpl26_agent/features/__init__.py`: current package shape.
+- `src/fpl26_agent/utils/json_io.py`: existing deterministic JSON helper style.
+- `schemas/feature_snapshot.schema.json`: old schema name only, so you avoid accidentally modifying or reusing it as the new contract.
 
-Useful only if you are blocked:
+Keep changes narrowly scoped to the contract module and schema files unless a tiny package/export edit is required.
 
-- `src/fpl26_agent/config.py` for config field names.
+## Documentation And API Access
 
-Do not inspect the existing test suites for this prompt. Do not run pytest for this prompt. Limit code/doc edits to the files named in the implementation section unless a blocker forces a small supporting edit.
+This prompt defines local JSON contracts and does not need Vivado or RapidWright API calls. External browsing is normally unnecessary.
 
-## API Checks
+If you use JSON Schema features you are unsure about, verify them against authoritative JSON Schema documentation. If you unexpectedly touch any Vivado, RapidWright, DCP, or command-line behavior, verify that behavior through local `docs/api_refs/` first and official vendor/upstream docs when useful. Do not rely on memory for external API behavior.
 
-Before coding, verify the small set of external behaviors this seam actually uses. Use local docs first, and use the internet when useful to confirm tool behavior. Do not rely on memory for Vivado/RapidWright command or checkpoint behavior.
-
-Suggested targets:
-
-- Local: `docs/api_refs/vivado/session_and_checkpointing.md` for `open_checkpoint`, `close_design`, persistent Tcl caveats.
-- Local: `docs/api_refs/rapidwright/checkpoint_io.md` for `Design.readCheckpoint` and EDIF sidecar caveats.
-- Official AMD `open_checkpoint` docs if local docs are insufficient.
-- Official RapidWright Design Checkpoints docs if local docs are insufficient.
-
-## Implementation
+## Implementation Guidance
 
 Create or edit:
 
@@ -190,118 +204,84 @@ Create or edit:
 - `schemas/candidate_path_group_snapshot.schema.json`
 - `schemas/global_context.schema.json`
 - `schemas/previous_attempt_record.schema.json`
-- `tools/feature_extraction/feature_extraction_benchmark.py`
-- `tools/feature_extraction/README.md` only if a short usage note is helpful
-- `docs/benchmarking.md`, `docs/testing.md`, or `docs/artifacts.md` only if they need a concise mention of the new benchmark/artifacts
+- `src/fpl26_agent/features/__init__.py` only if needed to expose the new contracts
+
+Do not edit benchmark code in this prompt. Prompt 1 owns `tools/feature_extraction/feature_extraction_benchmark.py`.
 
 Contract module requirements:
 
-- Define schema constants:
-  - `llm_physopt_global_context_v2`
-  - `llm_physopt_candidate_path_group_snapshot_v2`
-  - `candidate_path_selector_v1`
-  - `previous_attempt_record_v1`
-- Define the exact artifact filename constants listed above.
-- Provide deterministic JSON serialization: sorted keys, compact separators, finite values only.
-- Provide a `CandidatePathSelector` value object with canonical fields:
-  - `selector_schema_version`
-  - `target_clock`
-  - `group_kind`
-  - `timing_startpoint_pin`
-  - `first_data_source_pin`
-  - `through_data_pins`
-  - `timing_endpoint_pins`
-  - `selector_policy`
-- Implement stable IDs:
-  - `candidate_group_id = "pg_" + sha256(canonical_selector_json)[0:10]`
-  - `generated_vivado_path_group_name = candidate_group_id`
-- Hash only canonical selector fields. Do not hash rank, slack, generated Tcl, validation data, or benchmark metadata.
+- Define schema version constants:
+  - `GLOBAL_CONTEXT_SCHEMA_VERSION = "llm_physopt_global_context_v2"`
+  - `CANDIDATE_PATH_GROUP_SNAPSHOT_SCHEMA_VERSION = "llm_physopt_candidate_path_group_snapshot_v2"`
+  - `CANDIDATE_PATH_SELECTOR_SCHEMA_VERSION = "candidate_path_selector_v1"`
+  - `PREVIOUS_ATTEMPT_RECORD_SCHEMA_VERSION = "previous_attempt_record_v1"`
+- Define artifact filename constants for the artifact names listed above.
+- Provide deterministic JSON serialization for canonical selector JSON: sorted keys, compact separators, UTF-8, finite values only.
+- Provide a `CandidatePathSelector` value object or equivalent typed helper with the canonical fields listed above.
+- Provide `canonical_selector_json(...)`, `canonical_selector_sha256_prefix(...)`, `candidate_group_id_for_selector(...)`, and `generated_vivado_path_group_name_for_selector(...)` or equivalent names consistent with the repo style.
+- Use a single documented hash prefix length, preferably 10 hex characters unless existing local code has already chosen 12.
+- Reject or fail clearly on non-string pins, duplicate endpoint pins, non-list `through_data_pins`, non-list `timing_endpoint_pins`, missing target clock, missing selector policy, or malformed selector schema version.
+- Keep generated Tcl, validation, timing, rank, and benchmark metadata outside the canonical hash.
 
 Schema requirements:
 
 - Add the four new schema files.
-- Keep them strict enough to require the intended top-level names, but not so narrow that later seams cannot add detail.
+- Require the intended top-level names and schema version fields.
+- Keep the schemas strict enough to catch misspelled primary fields.
+- Keep later evidence sections extensible enough that later prompts can add detailed fields without rewriting the base contract.
 - Do not remove or modify the old `schemas/feature_snapshot.schema.json` in this prompt.
+- Do not name schemas, artifacts, or implementation-status fields with implementation-slice words such as `phase`, `stage`, or `slice`; preserve the domain field `vivado_congestion_summary.stage` only because `context.md` explicitly uses it for congestion-report provenance.
 
-Benchmark requirements:
+## Focused Verification
 
-- Add a direct Windows-friendly script entry point: `python tools\feature_extraction\feature_extraction_benchmark.py ...`.
-- No dry-run mode. This benchmark is for real Vivado/RapidWright smoke proof.
-- Support at least:
-  - `--dcp`
-  - `--benchmarks-root`
-  - `--filter`
-  - `--max-dcps`
-  - `--config`
-  - `--output-dir`
-  - `--work-dir`
-  - `--compile-worker auto|always|never`
-  - `--vivado-command-timeout-sec`
-- Discover or accept DCPs.
-- Compile the Java worker when requested using the same approach as `tools/benchmark/runner.py`.
-- Create a case-local `official_output.dcp` via `CheckpointManager.initialize_official()`.
-- Start Vivado and RapidWright.
-- Open/reload the official checkpoint into both tools and verify identity consistency.
-- Write all required artifact files.
-- Exit nonzero on failed tool startup, checkpoint open, RapidWright reload, or identity mismatch.
-- Keep JSON sorted and finite.
+Do not run the full benchmark portfolio. Do not run the full unit-test suite. Do not inspect broad test suites. Do not run pytest for this prompt.
 
-No production code, schema, or artifact name should use implementation-slice words such as `phase`, `stage`, or `slice`.
-
-## Validation
-
-Do not run full unit tests. Do not run the recipe portfolio benchmark.
-
-Run:
+Run focused checks:
 
 ```powershell
-python -m compileall -q src\fpl26_agent tools\feature_extraction
+python -m compileall -q src\fpl26_agent
 ```
 
-Then run the feature extraction benchmark on one or both small DCPs when tools and DCPs are available:
+Add or run a narrow contract self-check if useful. It may use a tiny hand-built selector object solely to prove deterministic serialization, stable hash ID generation, and schema validation. It must not pretend to be extracted Vivado or RapidWright evidence.
 
-```powershell
-python tools\feature_extraction\feature_extraction_benchmark.py --filter vexriscv_re-place_2025.1 --max-dcps 1 --compile-worker auto
-python tools\feature_extraction\feature_extraction_benchmark.py --filter amd_mini-isp_2025.1 --max-dcps 1 --compile-worker auto
-```
+Passing behavior requires:
 
-If the default benchmark root is wrong, add `--benchmarks-root <path>`.
+- the four schema files exist
+- the contract module imports cleanly
+- schema version constants match the required strings
+- artifact filename constants match the required filenames
+- canonical selector serialization is deterministic
+- the same selector produces the same `pg_...` ID across repeated calls
+- changing rank, slack, validation, or generated Tcl does not change the ID
+- changing canonical selector identity does change the ID
+- `generated_vivado_path_group_name` equals `candidate_group_id`
+- schemas reject obvious misspellings of top-level contract fields
+- no benchmark code was added here
+- no old flat feature fields are promoted into the new contract
 
-Passing behavior:
+A regression includes rank-based group IDs, broad clock-group-only identity, old flat feature fields as primary fields, fake evidence values, or schema names that conflict with the old `feature_snapshot.schema.json`.
 
-- Vivado starts.
-- RapidWright starts.
-- `official_output.dcp` is created from the input DCP.
-- Vivado opens that checkpoint.
-- RapidWright reloads that checkpoint.
-- Checkpoint identity agrees.
-- All required artifact files exist.
-- `schema_contracts.json` contains real contract information.
-- `final_feature_extraction.json` contains real run/session/checkpoint evidence.
-- Not-yet-implemented artifacts explicitly say they are unavailable and contain no synthetic data.
+## Handling Failing Checks
 
-## Failure Rules
+Do not delete failing checks merely to make the run pass. Preserve and fix checks that still express intended behavior.
 
-Do not hide failures by adding fake data or broad skips. If the benchmark cannot run because Vivado, Java/RapidWright, or DCPs are unavailable, report that as an environment blocker. If implementation fails because a repo API differs from the prompt, inspect the narrow owning file and adapt cleanly.
+A check may be rewritten only when it asserts behavior that intentionally changed, the new intended behavior is documented, the rewritten check provides equivalent or better coverage, and the reason is explained.
 
-Do not delete or weaken checks just to pass. Rewrite a check only when it asserts behavior that intentionally changed, the new behavior is documented, and equivalent or better coverage remains. Remove a check only when it is obsolete and the final summary explains why replacement coverage is sufficient or unnecessary.
+A check may be removed only when it is obsolete, no longer corresponds to a valid requirement, replacement coverage exists where appropriate, and the final summary explains why removal was correct.
 
 ## Completion Criteria
 
-You are done only when:
+You may finish only after:
 
-- contracts and schemas are implemented,
-- the real benchmark shell is implemented,
-- changes are limited to the files needed for this prompt or extra edits are justified,
-- compile check passes,
-- the feature extraction benchmark has been run or a real environment blocker is documented,
-- artifacts are inspected,
-- relevant context from `context.md` has been respected,
-- any external API/tool behavior used is verified,
-- no synthetic feature outputs are present,
-- no prompt-related regression remains unexplained,
-- no stale TODOs are left in implemented paths,
-- final summary explains changed files, API docs checked, benchmark result, intentionally deferred behavior, and any blocker.
+- production contracts and schemas are implemented
+- changes are limited to the necessary files
+- all relevant `context.md` contract requirements above are respected
+- any external API behavior unexpectedly used has been verified
+- focused compile/schema checks pass
+- no fake extraction evidence is introduced
+- no known prompt-related regression remains unexplained
+- no stale TODOs remain in implemented code paths
+- final response summarizes what changed, how it was verified, what docs or sources were used, and what remains intentionally deferred to Prompt 1 and later prompts
 
 ## Implementation guidance
 Important implementation guidance:

@@ -4,7 +4,7 @@ First, read agents.md. Then rebuild the project context needed for this prompt, 
 
 ## Remove Legacy Feature Code
 
-Implement Prompt 16 from `docs/feature_extraction_reimplementation/implementation_plan.md`: remove or replace the old flat feature extraction contract now that runtime measurement uses the new evidence-first feature extraction path from Prompts 1-15.
+Implement Prompt 16 from `docs/feature_extraction_reimplementation/implementation_plan.md`: remove or replace the old flat feature extraction contract now that runtime measurement uses the new evidence-first feature extraction path from Prompts 0-15.
 
 The implementation plan names this cleanup boundary explicitly:
 
@@ -16,7 +16,7 @@ The implementation plan names this cleanup boundary explicitly:
 - remove old Java `FeatureService.getFeatureSnapshot`
 - remove old flat fields such as `congestion_score`, `route_fragility_score`, and `pathology_guess`
 
-This prompt depends on Prompts 1 through 15. If runtime measurement still depends on the old flat snapshot, stop and report the prerequisite gap instead of preserving legacy fallbacks. Do not implement Prompt 17's physopt `-path_groups` execution here.
+This prompt depends on Prompts 0 through 15. If runtime measurement still depends on the old flat snapshot, stop and report the prerequisite gap instead of preserving legacy fallbacks. Do not implement Prompt 17's physopt `-path_groups` execution here.
 
 Do not run the full recipe portfolio benchmark. Do not run the full unit-test suite. Do not inspect broad test suites. Use focused compile checks, source absence checks, and the feature extraction benchmark as proof.
 
@@ -36,9 +36,9 @@ The new architecture must not keep that legacy contract alive as a fallback. Aft
 
 - There is no production code path that builds, validates, transports, or requests the old flat feature snapshot.
 - No LLM-facing or runtime feature object exposes `congestion_score`, `route_fragility_score`, `pathology_guess`, `pathology_confidence`, or old `*_fraction_top20_mean` flat summary fields as a primary contract.
-- Python code uses the evidence-first snapshot object established by Prompts 1-15.
+- Python code uses the evidence-first snapshot object established by Prompts 0-15.
 - Java worker code no longer exposes the `get_feature_snapshot` RPC method or `FeatureResponse` DTO.
-- The old schema file is removed or replaced by the new schema names from Prompt 1; do not leave `schemas/feature_snapshot.schema.json` as a stale contract.
+- The old schema file is removed or replaced by the new schema names from Prompt 0; do not leave `schemas/feature_snapshot.schema.json` as a stale contract.
 - Any code that still needs feature evidence consumes `global_context` and `candidate_path_group_snapshot`, not the old flat vector.
 
 This is a cleanup/removal seam. Do not add root-cause labels, heuristic action scores, or recommended actions while removing the old code.
@@ -178,7 +178,7 @@ In `src/fpl26_agent/types.py`, remove or replace:
 
 Keep unrelated types such as `CheckpointIdentity`, `FeatureRequest` if still used for other non-legacy protocol purposes, action IDs, candidate results, equivalence types, and runtime/result types.
 
-Where type annotations currently require the old flat `FeatureSnapshot`, update them to the new evidence-first result type from Prompts 1-15 or to a narrow protocol/mapping that requires only the fields actually used:
+Where type annotations currently require the old flat `FeatureSnapshot`, update them to the new evidence-first result type from Prompts 0-15 or to a narrow protocol/mapping that requires only the fields actually used:
 
 - `benchmark_id`
 - `to_dict()`
@@ -201,14 +201,14 @@ Update code that reads this schema. Known legacy references include:
 - `RwWorkerClient._feature_snapshot_schema_validator()`
 - detour-move request validation if it still validates old flat snapshots
 
-If current code still needs to validate the evidence-first object, point it at the new schema files from Prompt 1, such as:
+If current code still needs to validate the evidence-first object, point it at the new schema files from Prompt 0, such as:
 
 - `schemas/global_context.schema.json`
 - `schemas/candidate_path_group_snapshot.schema.json`
 - `schemas/candidate_path_selector.schema.json`
 - `schemas/previous_attempt_record.schema.json`
 
-Do not create a new `feature_snapshot.schema.json` wrapper unless Prompts 1-15 already established a versioned evidence wrapper schema and runtime depends on that exact file. If a wrapper is required, give it an evidence-first name and shape; do not reuse the old flat schema name.
+Do not create a new `feature_snapshot.schema.json` wrapper unless Prompts 0-15 already established a versioned evidence wrapper schema and runtime depends on that exact file. If a wrapper is required, give it an evidence-first name and shape; do not reuse the old flat schema name.
 
 ### 4. Remove old RapidWright feature RPC
 
@@ -225,7 +225,7 @@ In Java:
 - Remove `FeatureService.getFeatureSnapshot(...)`.
 - Remove `get_feature_snapshot` dispatch from `RwWorkerServer`.
 - Remove the `FeatureService` field and constructor wiring if no other current code uses it.
-- Delete `FeatureService.java` entirely if its only public purpose is old flat feature extraction and Prompts 1-14 already moved reusable RapidWright enrichment into production feature modules/services.
+- Delete `FeatureService.java` entirely if its only public purpose is old flat feature extraction and Prompts 0-14 already moved reusable RapidWright enrichment into production feature modules/services.
 
 Do not remove RapidWright worker services used by new enrichment, checkpoint reload, or current action execution. If a Java class contains both old flat feature extraction and new reusable object lookup/geometry support, extract or keep only the new support code under a non-legacy name.
 

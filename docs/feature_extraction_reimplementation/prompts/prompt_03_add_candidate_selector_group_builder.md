@@ -6,7 +6,7 @@ First, read agents.md. Then rebuild the project context needed for this prompt, 
 
 Implement Prompt 3 from `docs/feature_extraction_reimplementation/implementation_plan.md`: add deterministic candidate selectors and a timing-only candidate path group builder.
 
-This seam depends on Prompt 1 and Prompt 2. If `src/fpl26_agent/features/contracts.py`, `src/fpl26_agent/features/vivado_timing.py`, or `tools/feature_extraction/feature_extraction_benchmark.py` is missing, stop and report that the prerequisite prompts are incomplete instead of creating a parallel contract, parser, or benchmark path.
+This seam depends on Prompt 0, Prompt 1, and Prompt 2. If `src/fpl26_agent/features/contracts.py`, `src/fpl26_agent/features/vivado_timing.py`, or `tools/feature_extraction/feature_extraction_benchmark.py` is missing, stop and report that the prerequisite prompts are incomplete instead of creating a parallel contract, parser, or benchmark path.
 
 Do not run the full recipe portfolio benchmark. Do not run the full unit test suite. Do not inspect existing test suites. Use compile checks and the feature extraction benchmark artifact as proof.
 
@@ -62,7 +62,8 @@ Read only the relevant parts:
 - `AGENTS.md`: working rules and scoped edits.
 - `docs/feature_extraction_reimplementation/context.md`: candidate path group definition, candidate construction steps 2/5/6, snapshot structure, selector/timing field definitions, do/do-not list.
 - `docs/feature_extraction_reimplementation/implementation_plan.md`: item 3 only.
-- `docs/feature_extraction_reimplementation/prompts/prompt_01_production_contracts_and_feature_extraction_benchmark_shell.md`: selector contract and artifact names.
+- `docs/feature_extraction_reimplementation/prompts/prompt_00_production_contracts.md`: selector contract and artifact names.
+- `docs/feature_extraction_reimplementation/prompts/prompt_01_feature_extraction_benchmark_shell.md`: benchmark artifact writing assumptions.
 - `docs/feature_extraction_reimplementation/prompts/prompt_02_replace_vivado_critical_path_export.md`: `vivado_critical_paths.json` contract.
 - `src/fpl26_agent/features/contracts.py`: canonical selector JSON and stable ID helpers.
 - `src/fpl26_agent/features/vivado_timing.py`: Vivado export dataclasses and JSON shape.
@@ -82,7 +83,7 @@ This prompt mostly uses Python data modeling and deterministic JSON. There is no
 
 Before coding, verify:
 
-- the current local schema files from Prompt 1 allow a timing-only candidate snapshot,
+- the current local schema files from Prompt 0 allow a timing-only candidate snapshot,
 - `features/contracts.py` canonicalizes selector JSON deterministically and uses finite JSON,
 - `features/vivado_timing.py` provides enough fields for grouping.
 
