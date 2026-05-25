@@ -8,7 +8,6 @@ from pathlib import Path
 from typing import Any, Iterable, Mapping
 
 from fpl26_agent.config import AgentConfig
-from fpl26_agent.features.snapshot import build_feature_snapshot
 from fpl26_agent.history.candidate_store import CandidateStore
 from fpl26_agent.history.regression_log import RegressionLog
 from fpl26_agent.metrics.contest_clock import ContestClockMetrics
@@ -47,6 +46,7 @@ from fpl26_agent.recipes.selective_reroute import (
     selective_reroute_attempt_scope_digest,
 )
 from fpl26_agent.resources import ResourcePlan, resolve_resource_plan
+from fpl26_agent.runtime.measurement import measure_current_best
 from fpl26_agent.sessions.rw_worker_client import RwWorkerClient
 from fpl26_agent.sessions.vivado_session import VivadoSession
 from fpl26_agent.types import (
@@ -931,38 +931,23 @@ def _measure_loaded_best(
     rw_worker,
     checkpoint_identity,
 ) -> BaselineRunResult:
-    if hasattr(session, "query_contest_clock_and_critical_paths"):
-        contest_metrics, contest_paths = session.query_contest_clock_and_critical_paths(
-            contest_clock,
-            config.feature_extraction.critical_path_count,
-        )
-    else:
-        contest_metrics = session.query_contest_clock(contest_clock)
-        contest_paths = session.query_contest_critical_paths(
-            contest_clock,
-            config.feature_extraction.critical_path_count,
-        )
-    fast_gate = session.run_fast_gate()
-    worker_features = rw_worker.get_feature_snapshot(
-        checkpoint_identity,
-        config.feature_extraction,
-        contest_paths,
-    ).result
-    feature_snapshot = build_feature_snapshot(
+    measurement = measure_current_best(
+        vivado_session=session,
+        rw_worker=rw_worker,
+        checkpoint_identity=checkpoint_identity,
         benchmark_id=Path(input_dcp).stem,
-        contest=contest_metrics,
-        fast_gate=fast_gate,
-        worker_features=worker_features,
         feature_extraction=config.feature_extraction,
         thresholds=config.policy,
+        contest_clock=contest_clock,
+        critical_path_count=config.feature_extraction.critical_path_count,
     )
     return BaselineRunResult(
         official_output=manager.official_output,
         initialization=initialization,
-        contest_metrics=contest_metrics,
-        fast_gate=fast_gate,
-        feature_snapshot=feature_snapshot,
-        contest_critical_paths=tuple(contest_paths),
+        contest_metrics=measurement.metrics,
+        fast_gate=measurement.fast_gate,
+        feature_snapshot=measurement.feature_snapshot,
+        contest_critical_paths=measurement.critical_paths,
     )
 
 
