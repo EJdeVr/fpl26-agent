@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 
 from fpl26_agent.recipes.base import (
-    P5_PHYSICAL_ONLY_EQUIVALENCE,
+    PHYSICAL_ONLY_RECIPE_EQUIVALENCE,
     RecipeExecutionResult,
     RecipeMutationStatus,
     RecipeProvenance,
@@ -28,7 +28,7 @@ class RecipeBaseTests(unittest.TestCase):
             scratch_checkpoint_path=Path("scratch_1.dcp"),
             mutation_status=RecipeMutationStatus.MUTATED_SCRATCH,
             recipe_name="physopt_portfolio",
-            recipe_version="p5-seam1",
+            recipe_version="unit",
             scope_kind=RecipeScopeKind.PHYSOPT_DESIGN,
             scope_data={
                 "physopt_mode": "scoped_routing_opt",
@@ -62,7 +62,7 @@ class RecipeBaseTests(unittest.TestCase):
 
         self.assertEqual(first, second)
 
-    def test_p5_provenance_rejects_non_physical_equivalence_mode(self) -> None:
+    def test_physical_only_provenance_rejects_non_certificate_equivalence_mode(self) -> None:
         with self.assertRaisesRegex(ValueError, "RECIPE_CERTIFICATE"):
             RecipeProvenance(
                 candidate_id="cand-001",
@@ -96,7 +96,7 @@ class RecipeBaseTests(unittest.TestCase):
 
         self.assertTrue(result.mutated)
         self.assertIsNone(result.failure_reason_code)
-        self.assertEqual(result.equivalence_mode, P5_PHYSICAL_ONLY_EQUIVALENCE)
+        self.assertEqual(result.equivalence_mode, PHYSICAL_ONLY_RECIPE_EQUIVALENCE)
 
     def test_failed_result_requires_failure_reason_in_provenance(self) -> None:
         provenance = RecipeProvenance(

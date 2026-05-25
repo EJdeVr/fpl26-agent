@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from enum import Enum
 from pathlib import Path
 from typing import Any, Mapping
 
@@ -11,15 +10,6 @@ from fpl26_agent.config import repo_root
 from fpl26_agent.types import ActionId, EquivalenceMode
 
 
-P4_VALIDATION_NOOP = "p4.validation_noop"
-
-
-class ImplementationStatus(str, Enum):
-    P4_SCAFFOLD = "P4_SCAFFOLD"
-    IMPLEMENTED = "IMPLEMENTED"
-    NOT_IMPLEMENTED = "NOT_IMPLEMENTED"
-
-
 @dataclass(frozen=True)
 class ActionCatalogEntry:
     action_id: str
@@ -27,10 +17,7 @@ class ActionCatalogEntry:
     estimated_runtime_sec: int
     estimated_risk: str
     required_equivalence_mode: EquivalenceMode
-    implementation_phase: int
-    implementation_status: ImplementationStatus
     preset_ref: str | None = None
-    scaffold_only: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -39,10 +26,7 @@ class ActionCatalogEntry:
             "estimated_runtime_sec": self.estimated_runtime_sec,
             "estimated_risk": self.estimated_risk,
             "required_equivalence_mode": self.required_equivalence_mode.value,
-            "implementation_phase": self.implementation_phase,
-            "implementation_status": self.implementation_status.value,
             "preset_ref": self.preset_ref,
-            "scaffold_only": self.scaffold_only,
         }
 
 
@@ -50,7 +34,7 @@ def build_action_catalog(
     action_presets_path: str | Path | None = None,
 ) -> tuple[ActionCatalogEntry, ...]:
     presets = _load_action_presets(action_presets_path)
-    entries: list[ActionCatalogEntry] = [p4_validation_noop_entry()]
+    entries: list[ActionCatalogEntry] = []
     for action in ActionId:
         metadata = _metadata_for(action)
         preset = presets.get(action.value)
@@ -69,27 +53,10 @@ def build_action_catalog(
                     else str(preset["estimated_risk"])
                 ),
                 required_equivalence_mode=metadata["required_equivalence_mode"],
-                implementation_phase=metadata["implementation_phase"],
-                implementation_status=metadata["implementation_status"],
                 preset_ref=None if preset is None else action.value,
-                scaffold_only=False,
             )
         )
     return tuple(entries)
-
-
-def p4_validation_noop_entry() -> ActionCatalogEntry:
-    return ActionCatalogEntry(
-        action_id=P4_VALIDATION_NOOP,
-        params={"kind": "validation_only_noop"},
-        estimated_runtime_sec=1,
-        estimated_risk="low",
-        required_equivalence_mode=EquivalenceMode.EXACT_LOGICAL_HASH,
-        implementation_phase=4,
-        implementation_status=ImplementationStatus.P4_SCAFFOLD,
-        preset_ref=None,
-        scaffold_only=True,
-    )
 
 
 def entry_by_id(
@@ -151,61 +118,32 @@ def _load_action_presets(
 
 
 def _metadata_for(action: ActionId) -> dict[str, Any]:
-    if action in {ActionId.PHYSOPT_RUNTIME, ActionId.PHYSOPT_EXPLORE}:
-        return _metadata(
-            phase=5,
-            mode=EquivalenceMode.RECIPE_CERTIFICATE,
-            status=ImplementationStatus.IMPLEMENTED,
-        )
-    if action in {ActionId.REROUTE_HOT_BRANCH, ActionId.REROUTE_SHARED_SUBPATH}:
-        return _metadata(
-            phase=5,
-            mode=EquivalenceMode.RECIPE_CERTIFICATE,
-            status=ImplementationStatus.IMPLEMENTED,
-        )
     if action in {
+        ActionId.PHYSOPT_RUNTIME,
+        ActionId.PHYSOPT_EXPLORE,
+        ActionId.REROUTE_HOT_BRANCH,
+        ActionId.REROUTE_SHARED_SUBPATH,
         ActionId.REPLICATE_CLUSTERED_SMALL,
         ActionId.REPLICATE_CLUSTERED_MEDIUM,
-    }:
-        return _metadata(
-            phase=6,
-            mode=EquivalenceMode.RECIPE_CERTIFICATE,
-            status=ImplementationStatus.IMPLEMENTED,
-        )
-    if action in {
         ActionId.BLOCKREG_DSP,
         ActionId.BLOCKREG_BRAM,
         ActionId.BLOCKREG_URAM,
+        ActionId.CLOCKOPT_ONCE,
     }:
-        return _metadata(phase=10, mode=EquivalenceMode.RECIPE_CERTIFICATE)
+        return _metadata(mode=EquivalenceMode.RECIPE_CERTIFICATE)
     if action in {
         ActionId.MOVE_DETOUR_GUIDED,
         ActionId.MOVE_DETOUR_GUIDED_FENCE_AWARE,
-    }:
-        return _metadata(
-            phase=7,
-            mode=EquivalenceMode.EXACT_LOGICAL_HASH,
-            status=ImplementationStatus.IMPLEMENTED,
-        )
-    if action in {
         ActionId.PBLOCK_LOCAL_REPACK,
-        ActionId.CLOCKOPT_ONCE,
         ActionId.TIGHTEN_CLOCK_BOOTSTRAP,
     }:
-        return _metadata(phase=10, mode=EquivalenceMode.EXACT_LOGICAL_HASH)
+        return _metadata(mode=EquivalenceMode.EXACT_LOGICAL_HASH)
     raise ValueError(f"Unhandled ActionId metadata: {action}")
 
 
-def _metadata(
-    *,
-    phase: int,
-    mode: EquivalenceMode,
-    status: ImplementationStatus = ImplementationStatus.NOT_IMPLEMENTED,
-) -> dict[str, Any]:
+def _metadata(*, mode: EquivalenceMode) -> dict[str, Any]:
     return {
-        "implementation_phase": phase,
         "required_equivalence_mode": mode,
-        "implementation_status": status,
         "estimated_runtime_sec": 600,
         "estimated_risk": "high",
     }

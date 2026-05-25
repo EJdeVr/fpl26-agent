@@ -7,7 +7,7 @@ import uuid
 from pathlib import Path
 
 from fpl26_agent.config import repo_root
-from fpl26_agent.policy.action_catalog import ActionCatalogEntry, ImplementationStatus
+from fpl26_agent.policy.action_catalog import ActionCatalogEntry
 from fpl26_agent.recipes.base import RecipeExecutionRequest
 from fpl26_agent.recipes.selective_reroute import (
     AMBIGUOUS_REROUTE_SCOPE,
@@ -234,8 +234,6 @@ def _reroute_entry(*, timeout_sec: int) -> ActionCatalogEntry:
         estimated_runtime_sec=timeout_sec,
         estimated_risk="medium",
         required_equivalence_mode=EquivalenceMode.EXACT_LOGICAL_HASH,
-        implementation_phase=5,
-        implementation_status=ImplementationStatus.IMPLEMENTED,
         preset_ref=ActionId.REROUTE_HOT_BRANCH.value,
     )
 

@@ -5,7 +5,7 @@ from pathlib import Path
 from typing import Any, Mapping
 
 from fpl26_agent.recipes.base import (
-    P5_PHYSICAL_ONLY_EQUIVALENCE,
+    PHYSICAL_ONLY_RECIPE_EQUIVALENCE,
     RecipeExecutionRequest,
     RecipeExecutionResult,
     RecipeMutationStatus,
@@ -73,7 +73,7 @@ class PhysoptNormalizedParams:
 class PhysoptPortfolioRecipe:
     name = PHYSOPT_RECIPE_NAME
     version = PHYSOPT_RECIPE_VERSION
-    equivalence_mode = P5_PHYSICAL_ONLY_EQUIVALENCE
+    equivalence_mode = PHYSICAL_ONLY_RECIPE_EQUIVALENCE
 
     def execute(self, request: RecipeExecutionRequest) -> RecipeExecutionResult:
         try:
@@ -323,7 +323,7 @@ def _provenance(
         scope_data=scope_data,
         scope_digest=scope_digest,
         failure_reason_code=failure_reason_code,
-        equivalence_mode=P5_PHYSICAL_ONLY_EQUIVALENCE,
+        equivalence_mode=PHYSICAL_ONLY_RECIPE_EQUIVALENCE,
     )
 
 

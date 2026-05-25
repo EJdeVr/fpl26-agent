@@ -8,7 +8,7 @@ from typing import Any, Mapping
 
 from fpl26_agent.history.candidate_store import CandidateStore
 from fpl26_agent.metrics.contest_clock import ContestCriticalPath
-from fpl26_agent.policy.action_catalog import ActionCatalogEntry, ImplementationStatus
+from fpl26_agent.policy.action_catalog import ActionCatalogEntry
 from fpl26_agent.recipes.base import RecipeExecutionRequest
 from fpl26_agent.recipes.detour_local_move import (
     DETOUR_MOVE_PLAN_KIND,
@@ -696,8 +696,6 @@ def _recipe_request(
             estimated_runtime_sec=180,
             estimated_risk="medium",
             required_equivalence_mode=EquivalenceMode.EXACT_LOGICAL_HASH,
-            implementation_phase=7,
-            implementation_status=ImplementationStatus.IMPLEMENTED,
             preset_ref=ActionId.MOVE_DETOUR_GUIDED.value,
         ),
         snapshot=_DetourSnapshot(),

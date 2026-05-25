@@ -1,22 +1,15 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 import time
 from typing import Any
 
-from fpl26_agent.controller import (
-    NO_EXECUTABLE_ACTION,
-    run_phase7_control_loop,
-)
-from fpl26_agent.policy.action_catalog import (
-    P4_VALIDATION_NOOP,
-    ActionCatalogEntry,
-    build_action_catalog,
-    entry_by_id,
-)
+from fpl26_agent.actions import build_default_action_registry
+from fpl26_agent.planning import NullPlanner, PlannedAction, ScriptedPlanner
 from fpl26_agent.runtime.context import RunContext, RunIdentity
+from fpl26_agent.runtime.loop import PLANNER_NO_ACTION, run_optimizer_loop
 from fpl26_agent.runtime.results import (
     ActionAttemptRecord,
     PromotionSummary,
@@ -27,6 +20,7 @@ from fpl26_agent.runtime.results import (
 )
 
 
+NO_EXECUTABLE_ACTION = PLANNER_NO_ACTION
 SessionFactory = Callable[[], object]
 CandidateStoreFactory = Callable[..., object]
 
@@ -47,6 +41,21 @@ class BenchmarkRunRequest:
     max_seconds: float | None = None
 
     def to_run_context(self) -> RunContext:
+        registry = build_default_action_registry()
+        planner = (
+            NullPlanner()
+            if self.action_id is None
+            else ScriptedPlanner(
+                [
+                    PlannedAction(
+                        action_id=self.action_id,
+                        params={},
+                        rationale="benchmark compatibility action",
+                        source="runtime-compat",
+                    )
+                ]
+            )
+        )
         return RunContext.from_config(
             identity=RunIdentity(
                 run_id=self.run_id,
@@ -57,31 +66,24 @@ class BenchmarkRunRequest:
             input_dcp=self.input_dcp,
             official_output=self.output_dcp,
             max_iterations=self.max_iterations,
+            vivado_session=self.vivado_session_factory(),
+            rw_worker=self.rw_worker_factory(),
+            action_registry=registry,
+            planner=planner,
         )
 
 
 def run_compatible_control_loop(request: BenchmarkRunRequest) -> RunSummary:
-    action_catalog = compatible_action_catalog(request.action_id)
-    runtime_context = _runtime_context_for_request(request)
     started = time.perf_counter()
-    legacy_result = run_phase7_control_loop(
-        input_dcp=request.input_dcp,
-        output_dcp=request.output_dcp,
-        contest_clock=request.config.contest_clock,
-        config=request.config,
-        run_id=request.run_id,
-        max_iterations=request.max_iterations,
-        vivado_session_factory=request.vivado_session_factory,
-        rw_worker_factory=request.rw_worker_factory,
+    runtime_context = request.to_run_context()
+    result = run_optimizer_loop(
+        runtime_context,
         candidate_store_factory=request.candidate_store_factory,
-        action_catalog=action_catalog,
     )
-    return normalize_legacy_result(
-        legacy_result,
-        request=request,
-        action_catalog=action_catalog,
+    return replace(
+        result,
         duration_sec=time.perf_counter() - started,
-        runtime_context=runtime_context,
+        compatibility_notes=("runtime_loop_compatibility_adapter",),
     )
 
 
@@ -159,25 +161,21 @@ def _runtime_context_for_request(request: BenchmarkRunRequest) -> RunContext | N
 
 def _compatibility_notes(runtime_context: RunContext | None) -> tuple[str, ...]:
     if runtime_context is None:
-        return ("legacy_phase7_controller_adapter",)
-    return ("legacy_phase7_controller_adapter", "runtime_context_available")
+        return ("normalized_external_result",)
+    return ("normalized_external_result", "runtime_context_available")
 
 
-def compatible_action_catalog(action_id: str | None) -> tuple[ActionCatalogEntry, ...] | None:
+def compatible_action_catalog(action_id: str | None) -> tuple[dict[str, Any], ...] | None:
+    registry = build_default_action_registry()
     if action_id is None:
-        return tuple(
-            entry
-            for entry in build_action_catalog()
-            if entry.action_id != P4_VALIDATION_NOOP
-        )
-    catalog = build_action_catalog()
-    return (entry_by_id(catalog, action_id),)
+        return tuple(spec.compact_dict() for spec in registry.all_specs())
+    return (registry.get_spec(action_id).compact_dict(),)
 
 
 def catalog_mode_for_action(action_id: str | None) -> str:
     if action_id is None:
-        return "current_policy_catalog"
-    return "forced_single_action"
+        return "planner_selected"
+    return "scripted_single_action"
 
 
 def _legacy_artifacts(legacy_result: Any) -> dict[str, Any]:
@@ -277,8 +275,4 @@ def _normalize_policy_record(value: Any) -> dict[str, Any]:
         record["equivalence_mode"] = record.pop("required_equivalence_mode")
     else:
         record.pop("required_equivalence_mode", None)
-    record.pop("implementation_phase", None)
-    record.pop("implementation_status", None)
-    record.pop("scaffold_only", None)
     return record
-

@@ -5,7 +5,6 @@ import unittest
 from fpl26_agent.actions import ActionRegistry, ActionSpec, ActionToolContract
 from fpl26_agent.actions.registry import build_default_action_registry
 from fpl26_agent.planning import PlanningRequest
-from fpl26_agent.policy.action_catalog import P4_VALIDATION_NOOP
 from fpl26_agent.types import ActionId, EquivalenceMode
 
 
@@ -44,9 +43,8 @@ class ActionRegistryTests(unittest.TestCase):
         registry = build_default_action_registry()
         forbidden = {
             "phase",
-            "implementation_phase",
             "implementation_status",
-            "scaffold_only",
+            "scaffold",
         }
 
         for spec in registry.all_specs():
@@ -78,10 +76,9 @@ class ActionRegistryTests(unittest.TestCase):
                 {"physopt_mode": "scoped_placement_routing_opt"},
             )
 
-    def test_unknown_action_fails_cleanly_and_no_noop_is_registered(self) -> None:
+    def test_unknown_action_fails_cleanly(self) -> None:
         registry = build_default_action_registry()
 
-        self.assertIsNone(registry.maybe_get(P4_VALIDATION_NOOP))
         with self.assertRaisesRegex(ValueError, "Unknown action_id"):
             registry.validate_action_id("missing.action")
         with self.assertRaises(KeyError):

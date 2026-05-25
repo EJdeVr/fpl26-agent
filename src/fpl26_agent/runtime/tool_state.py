@@ -170,7 +170,7 @@ class ToolStateSnapshot:
 
 
 class ToolStateTracker:
-    """Phase-free facade over the checkpoint/tool-state lifecycle."""
+    """Final runtime facade over the checkpoint/tool-state lifecycle."""
 
     def __init__(
         self,

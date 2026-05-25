@@ -2027,7 +2027,7 @@ def _validate_detour_move_action_params(
     for field_name, cap in hard_caps.items():
         if float(values[field_name]) > float(cap):
             raise RwWorkerClientError(
-                f"{context}.{field_name} exceeds P7 hard cap {cap}"
+                f"{context}.{field_name} exceeds action hard cap {cap}"
             )
     if values["allow_occupied_site_free_bel"]:
         raise RwWorkerClientError(f"{context}.allow_occupied_site_free_bel is blocked")

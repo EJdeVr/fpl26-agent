@@ -92,9 +92,6 @@ class RecipeEngineContract:
             )
         return None
 
-    def unsupported_p55_reason(self) -> str | None:
-        return self.unsupported_contract_reason()
-
     @property
     def read_engines(self) -> tuple[EngineName, ...]:
         engines: list[EngineName] = []
@@ -188,7 +185,7 @@ class LifecycleSnapshot:
     def ready_for_action(self, contract: RecipeEngineContract) -> bool:
         if self.generation_id is None:
             return False
-        if contract.unsupported_p55_reason() is not None:
+        if contract.unsupported_contract_reason() is not None:
             return False
         for engine in contract.read_engines:
             state = self.vivado if engine == EngineName.VIVADO else self.rapidwright
@@ -351,7 +348,7 @@ class CheckpointLifecycle:
         ).resolve()
 
     def assert_ready_for_action(self, contract: RecipeEngineContract) -> None:
-        unsupported_reason = contract.unsupported_p55_reason()
+        unsupported_reason = contract.unsupported_contract_reason()
         if unsupported_reason is not None:
             raise CheckpointLifecycleError(unsupported_reason)
         if not self.snapshot().ready_for_action(contract):

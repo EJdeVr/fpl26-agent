@@ -6,12 +6,15 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from fpl26_agent.config import load_config
 from fpl26_agent.metrics.contest_clock import ContestClockMetrics
 from fpl26_agent.runtime.compat import (
     BenchmarkRunRequest,
     normalize_legacy_result,
     run_compatible_control_loop,
 )
+from fpl26_agent.runtime.context import RunIdentity
+from fpl26_agent.runtime.results import PromotionSummary, RuntimeRunResult
 from fpl26_agent.types import ActionId, CandidateOutcome
 
 
@@ -113,45 +116,45 @@ class RuntimeCompatTests(unittest.TestCase):
             )
             self.assertEqual(payload["action_catalog"][0]["action_id"], ActionId.PHYSOPT_RUNTIME.value)
 
-    def test_run_compatible_control_loop_delegates_to_legacy_controller(self) -> None:
+    def test_run_compatible_control_loop_routes_to_runtime_loop(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             request = _request(root)
-            legacy = SimpleNamespace(
-                official_output=root / "official_output.dcp",
-                baseline=SimpleNamespace(
-                    contest_metrics=None,
-                    feature_snapshot={},
-                    to_candidate_result=lambda: _dict_like({"candidate_id": "baseline"}),
+            runtime_result = RuntimeRunResult(
+                identity=RunIdentity(
+                    run_id=request.run_id,
+                    benchmark_id=request.benchmark_id,
+                    scenario_id=request.scenario_id,
                 ),
-                current_best_metrics=None,
-                admissions=(),
-                ranked_actions=(),
-                candidate_results=(),
-                promoted_count=0,
-                stop_reason="no_executable_action",
-                run_artifact_dir=root / "run_artifacts",
-                equivalence_artifact_dir=root / "equivalence",
+                input_dcp=request.input_dcp,
+                official_output=request.output_dcp,
+                status="completed",
+                stop_reason="planner_no_action",
+                iterations=(),
+                promotion=PromotionSummary(promoted_count=0, rejected_count=0),
+                artifacts={},
+                catalog_mode="runtime_loop",
             )
 
-            with patch("fpl26_agent.runtime.compat.run_phase7_control_loop", return_value=legacy) as run_loop:
+            with patch("fpl26_agent.runtime.compat.run_optimizer_loop", return_value=runtime_result) as run_loop:
                 summary = run_compatible_control_loop(request)
 
-            self.assertEqual(summary.stop_reason, "no_executable_action")
-            self.assertEqual(summary.catalog_mode, "forced_single_action")
-            kwargs = run_loop.call_args.kwargs
-            self.assertEqual(kwargs["input_dcp"], request.input_dcp)
-            self.assertEqual(kwargs["output_dcp"], request.output_dcp)
-            self.assertEqual(kwargs["max_iterations"], request.max_iterations)
-            self.assertEqual(len(kwargs["action_catalog"]), 1)
-            self.assertEqual(kwargs["action_catalog"][0].action_id, ActionId.PHYSOPT_RUNTIME.value)
+            self.assertEqual(summary.stop_reason, "planner_no_action")
+            self.assertEqual(summary.catalog_mode, "runtime_loop")
+            self.assertEqual(summary.compatibility_notes, ("runtime_loop_compatibility_adapter",))
+            context = run_loop.call_args.args[0]
+            self.assertEqual(context.paths.input_dcp, request.input_dcp.resolve())
+            self.assertEqual(context.paths.official_output, request.output_dcp.resolve())
+            self.assertEqual(context.budget.max_iterations, request.max_iterations)
+            self.assertIsNotNone(context.action_registry)
+            self.assertIsNotNone(context.planner)
 
 
 def _request(root: Path) -> BenchmarkRunRequest:
     return BenchmarkRunRequest(
         input_dcp=root / "input.dcp",
         output_dcp=root / "official_output.dcp",
-        config=SimpleNamespace(contest_clock="clk_fpl26contest"),
+        config=load_config(),
         run_id="test_run",
         benchmark_id="test_benchmark",
         scenario_id="physopt_runtime_smoke",

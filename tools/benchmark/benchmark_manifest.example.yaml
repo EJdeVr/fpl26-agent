@@ -14,7 +14,7 @@ benchmarks:
 
 scenarios:
   - id: physopt_runtime_smoke
-    runtime: compat
+    runtime: loop
     planner: scripted
     action_id: physopt.runtime
     actions:
@@ -23,7 +23,7 @@ scenarios:
         rationale: smoke physopt run
     max_iterations: 1
   - id: no_action
-    runtime: compat
+    runtime: loop
     planner: null
     max_iterations: 1
   - id: runtime_loop_physopt_smoke

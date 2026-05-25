@@ -16,15 +16,15 @@ from fpl26_agent.utils.json_io import read_json
 from fpl26_agent.validation.checkpoint_manager import fingerprint_checkpoint
 
 
-P5_CERTIFICATE_VALID = "p5_physical_only_valid"
-P5_CERTIFICATE_INVALID = "p5_physical_only_invalid"
-P5_CERTIFICATE_METHOD = "recipe_certificate_p5_physical_only_v1"
+PHYSICAL_ONLY_CERTIFICATE_VALID = "physical_only_recipe_valid"
+PHYSICAL_ONLY_CERTIFICATE_INVALID = "physical_only_recipe_invalid"
+PHYSICAL_ONLY_CERTIFICATE_METHOD = "recipe_certificate_physical_only_v1"
 
-P6_CERTIFICATE_VALID = "p6_clustered_replication_valid"
-P6_CERTIFICATE_INVALID = "p6_clustered_replication_invalid"
-P6_CERTIFICATE_UNSUPPORTED = "unsupported_p6_replication_certificate"
-P6_CERTIFICATE_METHOD = "replication_certificate_clustered_v1"
-P6_CERTIFICATE_DIGEST_PREFIX = "replication-certificate-sha256:"
+REPLICATION_CERTIFICATE_VALID = "clustered_replication_valid"
+REPLICATION_CERTIFICATE_INVALID = "clustered_replication_invalid"
+REPLICATION_CERTIFICATE_UNSUPPORTED = "unsupported_replication_certificate"
+REPLICATION_CERTIFICATE_METHOD = "replication_certificate_clustered_v1"
+REPLICATION_CERTIFICATE_DIGEST_PREFIX = "replication-certificate-sha256:"
 EQUIVALENT_STRUCTURAL_DIGEST_PREFIX = "structural-sha256:"
 
 _REROUTE_ACTIONS = {
@@ -35,8 +35,8 @@ _PHYSOPT_ACTIONS = {
     ActionId.PHYSOPT_RUNTIME.value,
     ActionId.PHYSOPT_EXPLORE.value,
 }
-_P5_ACTIONS = _REROUTE_ACTIONS | _PHYSOPT_ACTIONS
-_P6_REPLICATION_ACTIONS = {
+_PHYSICAL_ONLY_ACTIONS = _REROUTE_ACTIONS | _PHYSOPT_ACTIONS
+_REPLICATION_ACTIONS = {
     ActionId.REPLICATE_CLUSTERED_SMALL.value,
     ActionId.REPLICATE_CLUSTERED_MEDIUM.value,
 }
@@ -47,19 +47,19 @@ _EQUIVALENT_STRUCTURAL_DIGEST_FIELDS = (
     "init",
     "input_net_by_pin",
 )
-_P6_REPLICATION_TYPES = {
+_REPLICATION_TYPES = {
     "ff_driver_fanout_replication_v1",
     "lut_cell_replication_v1",
     "equivalent_driver_rewire_v1",
     "short_cone_replication_v1",
 }
-_P6_SUPPORTED_SOURCE_KINDS = {
+_REPLICATION_SUPPORTED_SOURCE_KINDS = {
     "ff",
     "lut",
     "equivalent_driver",
     "short_cone",
 }
-_P6_METHOD_BY_REPLICATION_TYPE = {
+_METHOD_BY_REPLICATION_TYPE = {
     "ff_driver_fanout_replication_v1": {
         "controlled_ff_clone_v1",
         "fanout_optimization_cut_fanout_v1",
@@ -68,13 +68,13 @@ _P6_METHOD_BY_REPLICATION_TYPE = {
     "equivalent_driver_rewire_v1": "equivalent_driver_rewire_v1",
     "short_cone_replication_v1": "short_cone_clone_v1",
 }
-_P6_SOURCE_KIND_BY_REPLICATION_TYPE = {
+_SOURCE_KIND_BY_REPLICATION_TYPE = {
     "ff_driver_fanout_replication_v1": "ff",
     "lut_cell_replication_v1": "lut",
     "equivalent_driver_rewire_v1": "equivalent_driver",
     "short_cone_replication_v1": "short_cone",
 }
-_P6_PROOF_KEY_BY_REPLICATION_TYPE = {
+_PROOF_KEY_BY_REPLICATION_TYPE = {
     "ff_driver_fanout_replication_v1": "ff_driver_fanout",
     "lut_cell_replication_v1": "lut_cell_clone",
     "equivalent_driver_rewire_v1": "equivalent_driver_rewire",
@@ -112,12 +112,12 @@ class RecipeCertificateValidation:
     certificate_payload: Mapping[str, Any] | None = None
 
 
-def supports_p5_recipe_certificate(action_id: str) -> bool:
-    return action_id in _P5_ACTIONS
+def supports_physical_only_recipe_certificate(action_id: str) -> bool:
+    return action_id in _PHYSICAL_ONLY_ACTIONS
 
 
-def supports_p6_replication_certificate(action_id: str) -> bool:
-    return action_id in _P6_REPLICATION_ACTIONS
+def supports_replication_certificate(action_id: str) -> bool:
+    return action_id in _REPLICATION_ACTIONS
 
 
 def validate_replication_certificate_schema(payload: Mapping[str, Any]) -> None:
@@ -140,7 +140,7 @@ def replication_certificate_digest(payload: Mapping[str, Any]) -> str:
         separators=(",", ":"),
         allow_nan=False,
     ).encode("utf-8")
-    return P6_CERTIFICATE_DIGEST_PREFIX + hashlib.sha256(encoded).hexdigest()
+    return REPLICATION_CERTIFICATE_DIGEST_PREFIX + hashlib.sha256(encoded).hexdigest()
 
 
 def equivalent_structural_proof_digest(payload: Mapping[str, Any]) -> str:
@@ -157,7 +157,7 @@ def equivalent_structural_proof_digest(payload: Mapping[str, Any]) -> str:
     return EQUIVALENT_STRUCTURAL_DIGEST_PREFIX + hashlib.sha256(encoded).hexdigest()
 
 
-def validate_p5_recipe_certificate(
+def validate_physical_only_recipe_certificate(
     *,
     certificate_path: str | Path,
     candidate_id: str,
@@ -192,20 +192,20 @@ def validate_p5_recipe_certificate(
         return RecipeCertificateValidation(
             ok=False,
             reason=EquivalenceReasonCode.RECIPE_CERTIFICATE_INVALID,
-            status=P5_CERTIFICATE_INVALID,
+            status=PHYSICAL_ONLY_CERTIFICATE_INVALID,
             detail="; ".join(errors),
             certificate_payload=payload if isinstance(payload, Mapping) else None,
         )
     return RecipeCertificateValidation(
         ok=True,
         reason=EquivalenceReasonCode.RECIPE_CERTIFICATE_MATCH,
-        status=P5_CERTIFICATE_VALID,
-        detail="P5 physical-only recipe certificate validated",
+        status=PHYSICAL_ONLY_CERTIFICATE_VALID,
+        detail="Physical-only recipe certificate validated",
         certificate_payload=payload,
     )
 
 
-def validate_p6_replication_certificate(
+def validate_replication_certificate(
     *,
     certificate_path: str | Path,
     candidate_id: str,
@@ -228,7 +228,7 @@ def validate_p6_replication_certificate(
         return RecipeCertificateValidation(
             ok=False,
             reason=EquivalenceReasonCode.RECIPE_CERTIFICATE_INVALID,
-            status=P6_CERTIFICATE_INVALID,
+            status=REPLICATION_CERTIFICATE_INVALID,
             detail="certificate root must be a JSON object",
         )
 
@@ -237,7 +237,7 @@ def validate_p6_replication_certificate(
         return RecipeCertificateValidation(
             ok=False,
             reason=EquivalenceReasonCode.UNSUPPORTED_CERTIFICATE_MODE,
-            status=P6_CERTIFICATE_UNSUPPORTED,
+            status=REPLICATION_CERTIFICATE_UNSUPPORTED,
             detail=unsupported,
             certificate_payload=payload,
         )
@@ -260,15 +260,15 @@ def validate_p6_replication_certificate(
         return RecipeCertificateValidation(
             ok=False,
             reason=EquivalenceReasonCode.RECIPE_CERTIFICATE_INVALID,
-            status=P6_CERTIFICATE_INVALID,
+            status=REPLICATION_CERTIFICATE_INVALID,
             detail="; ".join(errors),
             certificate_payload=payload,
         )
     return RecipeCertificateValidation(
         ok=True,
         reason=EquivalenceReasonCode.RECIPE_CERTIFICATE_MATCH,
-        status=P6_CERTIFICATE_VALID,
-        detail="P6 clustered-replication certificate validated",
+        status=REPLICATION_CERTIFICATE_VALID,
+        detail="Clustered-replication certificate validated",
         certificate_payload=payload,
     )
 
@@ -278,12 +278,12 @@ def _unsupported_p6_certificate_reason(
     *,
     action_id: str,
 ) -> str | None:
-    if action_id not in _P6_REPLICATION_ACTIONS:
-        return "unsupported P6 replication action"
+    if action_id not in _REPLICATION_ACTIONS:
+        return "unsupported replication action"
     if payload.get("certificate_kind") != "clustered_replication_v1":
         return "unsupported replication certificate kind"
     replication_type = payload.get("replication_type")
-    if replication_type not in _P6_REPLICATION_TYPES:
+    if replication_type not in _REPLICATION_TYPES:
         return "unsupported replication_type"
     return None
 
@@ -355,12 +355,12 @@ def _validate_common_p6_certificate(
     if isinstance(source, Mapping):
         source_kind = source.get("source_object_kind")
         _expect(
-            source_kind in _P6_SUPPORTED_SOURCE_KINDS,
+            source_kind in _REPLICATION_SUPPORTED_SOURCE_KINDS,
             errors,
             "unsupported source object kind",
         )
         _expect(
-            source_kind == _P6_SOURCE_KIND_BY_REPLICATION_TYPE.get(str(replication_type)),
+            source_kind == _SOURCE_KIND_BY_REPLICATION_TYPE.get(str(replication_type)),
             errors,
             "source object kind does not match replication_type",
         )
@@ -536,7 +536,7 @@ def _validate_common_p6_certificate(
                 )
 
     if isinstance(worker_evidence, Mapping):
-        expected_method = _P6_METHOD_BY_REPLICATION_TYPE.get(str(replication_type))
+        expected_method = _METHOD_BY_REPLICATION_TYPE.get(str(replication_type))
         actual_method = worker_evidence.get("method")
         if isinstance(expected_method, set):
             method_ok = actual_method in expected_method
@@ -626,7 +626,7 @@ def _validate_replication_proof_stages(worker_evidence: Mapping[str, Any]) -> li
 def _validate_replication_variant_proof(payload: Mapping[str, Any]) -> list[str]:
     errors: list[str] = []
     replication_type = str(payload.get("replication_type"))
-    proof_key = _P6_PROOF_KEY_BY_REPLICATION_TYPE.get(replication_type)
+    proof_key = _PROOF_KEY_BY_REPLICATION_TYPE.get(replication_type)
     proof_container = payload.get("variant_proof")
     proof = (
         proof_container.get(proof_key)
@@ -1487,7 +1487,7 @@ def _validate_common_p5_certificate(
     _expect(payload.get("candidate_id") == candidate_id, errors, "candidate_id mismatch")
     _expect(payload.get("iteration") == iteration, errors, "iteration mismatch")
     _expect(payload.get("action_id") == action_id, errors, "action_id mismatch")
-    _expect(action_id in _P5_ACTIONS, errors, "unsupported P5 certificate action")
+    _expect(action_id in _PHYSICAL_ONLY_ACTIONS, errors, "unsupported physical-only certificate action")
     _expect(
         payload.get("equivalence_mode") == "RECIPE_CERTIFICATE",
         errors,

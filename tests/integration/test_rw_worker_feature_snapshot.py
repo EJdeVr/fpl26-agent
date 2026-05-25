@@ -212,7 +212,7 @@ class RwWorkerFeatureSnapshotIntegrationTests(unittest.TestCase):
             client.start()
             try:
                 client.read_checkpoint(REAL_DCP)
-                with self.assertRaisesRegex(RwWorkerClientError, "contest_critical_paths"):
+                with self.assertRaisesRegex(RwWorkerClientError, "critical_paths"):
                     client.get_feature_snapshot(
                         checkpoint,
                         load_config().feature_extraction,

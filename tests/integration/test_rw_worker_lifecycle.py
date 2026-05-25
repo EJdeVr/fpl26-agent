@@ -648,7 +648,7 @@ class RwWorkerLifecycleIntegrationTests(unittest.TestCase):
             self.assertEqual(valid_feature_response["result"]["status"], "error")
             self.assertEqual(
                 valid_feature_response["result"]["rejection_reason"],
-                "rapidwright_checkpoint_identity_mismatch",
+                "detour_move_planning_no_timing_evidence",
             )
             self.assertTrue(unsafe_apply_response["ok"])
             self.assertEqual(unsafe_apply_response["result"]["status"], "error")

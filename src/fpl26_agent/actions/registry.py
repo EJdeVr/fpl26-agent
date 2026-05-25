@@ -12,11 +12,7 @@ from fpl26_agent.actions.physopt import (
     build_physopt_action_specs,
     build_physopt_actions,
 )
-from fpl26_agent.policy.action_catalog import (
-    P4_VALIDATION_NOOP,
-    ActionCatalogEntry,
-    build_action_catalog,
-)
+from fpl26_agent.policy.action_catalog import ActionCatalogEntry, build_action_catalog
 from fpl26_agent.types import ActionId, EquivalenceMode
 
 
@@ -97,11 +93,7 @@ def build_default_action_registry(
     include_legacy_metadata: bool = True,
 ) -> ActionRegistry:
     legacy_catalog = build_action_catalog(action_presets_path)
-    legacy_by_id = {
-        entry.action_id: entry
-        for entry in legacy_catalog
-        if entry.action_id != P4_VALIDATION_NOOP
-    }
+    legacy_by_id = {entry.action_id: entry for entry in legacy_catalog}
     physopt_specs = build_physopt_action_specs(legacy_by_id)
     specs = list(physopt_specs)
     actions = list(build_physopt_actions(physopt_specs, legacy_by_id))
@@ -110,7 +102,7 @@ def build_default_action_registry(
         specs.extend(
             _legacy_metadata_spec(entry)
             for entry in legacy_catalog
-            if entry.action_id != P4_VALIDATION_NOOP and entry.action_id not in first_class_ids
+            if entry.action_id not in first_class_ids
         )
     return ActionRegistry(specs, actions=actions)
 

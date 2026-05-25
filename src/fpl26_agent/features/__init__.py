@@ -1,1 +1,1 @@
-"""Deterministic feature extraction helpers for Phase 3."""
+"""Deterministic feature extraction helpers."""

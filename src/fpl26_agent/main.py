@@ -17,7 +17,7 @@ LOGGER = logging.getLogger(__name__)
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="fpl26-agent",
-        description="Baseline harness skeleton for the FPL 2026 optimizer.",
+        description="FPL 2026 optimizer control-plane entry point.",
     )
     parser.add_argument("--input-dcp", required=True, help="Implemented input DCP to read.")
     parser.add_argument(

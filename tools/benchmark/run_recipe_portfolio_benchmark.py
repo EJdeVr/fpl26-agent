@@ -132,7 +132,7 @@ class BenchmarkSpec:
 class ScenarioSpec:
     id: str
     planner: str = "current-policy"
-    runtime: str = "compat"
+    runtime: str = "loop"
     action_id: str | None = None
     max_iterations: int | None = None
     actions: tuple[Mapping[str, Any], ...] = ()
@@ -1797,8 +1797,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description=(
             "Run the control-loop recipe portfolio benchmark over DCPs. "
-            "This general harness records phase-free scenario artifacts while "
-            "delegating the current optimizer behavior to the existing controller."
+            "This general harness records final-shaped scenario artifacts while "
+            "exercising the selected runtime engine."
         )
     )
     parser.add_argument(
@@ -1837,8 +1837,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--runtime",
         choices=("compat", "loop"),
-        default="compat",
-        help="Runtime engine for CLI scenarios: compat uses the old controller adapter; loop uses runtime.loop.",
+        default="loop",
+        help="Runtime engine for CLI scenarios. loop uses runtime.loop; compat preserves older benchmark manifests through the runtime adapter.",
     )
     parser.add_argument(
         "--planner",
@@ -1997,7 +1997,7 @@ def scenario_specs_from_inputs(
             planner = "null"
         if not isinstance(planner, str) or not planner:
             raise ValueError(f"Scenario {scenario_id!r} planner must be a string")
-        runtime = item.get("runtime", "compat")
+        runtime = item.get("runtime", "loop")
         if runtime not in {"compat", "loop"}:
             raise ValueError(
                 f"Scenario {scenario_id!r} runtime must be one of: compat, loop"
@@ -2375,7 +2375,7 @@ def run_one_scenario(
             )
             runtime_end_event = "runtime.loop.end"
         else:
-            timeline.event("controller.run.start")
+            timeline.event("runtime.compat.start")
             request = BenchmarkRunRequest(
                 input_dcp=dcp_path,
                 output_dcp=paths.official_output,
@@ -2390,7 +2390,7 @@ def run_one_scenario(
                 candidate_store_factory=store_factory,
             )
             result = run_compatible_control_loop(request)
-            runtime_end_event = "controller.run.end"
+            runtime_end_event = "runtime.compat.end"
         timeline.event(
             runtime_end_event,
             duration_sec=time.perf_counter() - loop_started,
@@ -3561,7 +3561,7 @@ def choose_compatibility_planner_decision(
                         "scenario": scenario_spec.id,
                         "decision_available": False,
                         "compatibility_action_filter": None,
-                        "reason": "legacy_controller_policy_selection",
+                        "reason": "runtime_adapter_policy_selection",
                         "available_action_count": len(action_specs),
                         "available_action_ids": [
                             str(spec.get("action_id"))
@@ -3577,7 +3577,7 @@ def choose_compatibility_planner_decision(
                 rationale="current-policy forced scenario compatibility filter",
                 source="current-policy-compat",
             ),
-            reason="forced_action_filter_for_legacy_controller",
+            reason="forced_action_filter_for_runtime_adapter",
         )
         return decision, scenario_spec.action_id, (
             _planner_decision_trace(
@@ -3606,13 +3606,13 @@ def _planner_decision_trace(
         "scenario": scenario_spec.id,
         "decision": decision.to_json_dict(),
         "compatibility_action_filter": compatibility_action_filter,
-        "compatibility_mode": "legacy_controller_action_filter",
+        "compatibility_mode": "runtime_adapter_action_filter",
         "selected_action_spec": action_spec,
         "available_action_count": len(action_registry.all_specs()),
     }
     if decision.kind == "action" and decision.action is not None and decision.action.params:
         record["compatibility_note"] = (
-            "scripted params are recorded but legacy controller still uses the old catalog preset"
+            "scripted params are recorded by the benchmark runtime adapter"
         )
     return record
 
@@ -3834,7 +3834,7 @@ def duration_totals(events: list[dict[str, Any]]) -> dict[str, float]:
             "movement.proof.written",
             lambda event: True,
         ),
-        "controller_total": ("controller.run.end", lambda event: True),
+        "runtime_compat_total": ("runtime.compat.end", lambda event: True),
     }
     totals: dict[str, float] = {}
     for bucket, (event_type, predicate) in buckets.items():

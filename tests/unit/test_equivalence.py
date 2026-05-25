@@ -780,7 +780,7 @@ class LogicalFingerprintTests(unittest.TestCase):
             )
             self.assertEqual(result.certificate_validation_status, "unsupported_certificate_mode")
 
-    def test_p6_replication_recipe_certificate_passes(self) -> None:
+    def test_replication_recipe_certificate_passes(self) -> None:
         with repo_temp_dir() as tmp:
             root = Path(tmp)
             before, after = write_checkpoint_pair(root)
@@ -806,12 +806,12 @@ class LogicalFingerprintTests(unittest.TestCase):
             )
             self.assertEqual(
                 result.certificate_validation_status,
-                "p6_clustered_replication_valid",
+                "clustered_replication_valid",
             )
             artifact = json.loads(result.artifact_path.read_text(encoding="utf-8"))
             self.assertEqual(artifact["method"], "replication_certificate_clustered_v1")
 
-    def test_p6_replication_recipe_certificate_rejects_invalid_proof(self) -> None:
+    def test_replication_recipe_certificate_rejects_invalid_proof(self) -> None:
         with repo_temp_dir() as tmp:
             root = Path(tmp)
             before, after = write_checkpoint_pair(root)
@@ -839,10 +839,10 @@ class LogicalFingerprintTests(unittest.TestCase):
             )
             self.assertEqual(
                 result.certificate_validation_status,
-                "p6_clustered_replication_invalid",
+                "clustered_replication_invalid",
             )
 
-    def test_p5_physopt_recipe_certificate_passes(self) -> None:
+    def test_physopt_recipe_certificate_passes(self) -> None:
         with repo_temp_dir() as tmp:
             root = Path(tmp)
             before = root / "official_output.dcp"
@@ -884,9 +884,9 @@ class LogicalFingerprintTests(unittest.TestCase):
                 result.failure_reason_code,
                 EquivalenceReasonCode.RECIPE_CERTIFICATE_MATCH,
             )
-            self.assertEqual(result.certificate_validation_status, "p5_physical_only_valid")
+            self.assertEqual(result.certificate_validation_status, "physical_only_recipe_valid")
 
-    def test_p5_reroute_recipe_certificate_rejects_pin_repair(self) -> None:
+    def test_reroute_recipe_certificate_rejects_pin_repair(self) -> None:
         with repo_temp_dir() as tmp:
             root = Path(tmp)
             before = root / "official_output.dcp"
@@ -922,7 +922,7 @@ class LogicalFingerprintTests(unittest.TestCase):
                 result.failure_reason_code,
                 EquivalenceReasonCode.RECIPE_CERTIFICATE_INVALID,
             )
-            self.assertEqual(result.certificate_validation_status, "p5_physical_only_invalid")
+            self.assertEqual(result.certificate_validation_status, "physical_only_recipe_invalid")
 
 
 def _write_certificate(

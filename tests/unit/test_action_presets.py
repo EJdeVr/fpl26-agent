@@ -139,7 +139,7 @@ class ActionPresetConfigTests(unittest.TestCase):
         self.assertEqual(small.clustered_sandbox_global_candidate_cap, 5)
         self.assertEqual(medium.clustered_sandbox_global_candidate_cap, 5)
         self.assertEqual(small.clustered_sandbox_probe_budget, 512)
-        self.assertEqual(medium.clustered_sandbox_probe_budget, 512)
+        self.assertEqual(medium.clustered_sandbox_probe_budget, 1024)
 
     def test_p7_detour_move_presets_are_complete_exact_hash_contracts(self) -> None:
         path = repo_root() / "configs" / "action_presets.yaml"

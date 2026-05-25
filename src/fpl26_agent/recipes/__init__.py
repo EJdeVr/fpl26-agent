@@ -3,7 +3,7 @@
 from importlib import import_module
 
 from fpl26_agent.recipes.base import (
-    P5_RECIPE_SCHEMA_VERSION,
+    RECIPE_PROVENANCE_SCHEMA_VERSION,
     Recipe,
     RecipeExecutionRequest,
     RecipeExecutionResult,
@@ -35,7 +35,7 @@ from fpl26_agent.recipes.selective_reroute import (
 )
 
 __all__ = [
-    "P5_RECIPE_SCHEMA_VERSION",
+    "RECIPE_PROVENANCE_SCHEMA_VERSION",
     "PhysoptPortfolioRecipe",
     "Recipe",
     "RecipeExecutionRequest",

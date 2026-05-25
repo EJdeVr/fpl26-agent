@@ -17,9 +17,6 @@ class ControlLoopBenchmarkToolTests(unittest.TestCase):
 
         self.assertTrue(hasattr(tool, "BenchmarkRunRequest"))
         self.assertTrue(hasattr(tool, "run_compatible_control_loop"))
-        self.assertFalse(hasattr(tool, "Phase4LoopResult"))
-        self.assertFalse(hasattr(tool, "run_phase7_control_loop"))
-        self.assertFalse(hasattr(tool, "P4_VALIDATION_NOOP"))
         self.assertFalse(hasattr(tool, "scenario_catalog"))
 
     def test_manifest_expands_benchmarks_and_scenarios(self) -> None:
@@ -253,7 +250,7 @@ class ControlLoopBenchmarkToolTests(unittest.TestCase):
                 / "planner_trace.jsonl"
             ).read_text(encoding="utf-8")
             self.assertIn("planner_decision", trace)
-            self.assertIn("legacy_controller_action_filter", trace)
+            self.assertIn("runtime_adapter_action_filter", trace)
             self.assertIn("selected_action_spec", trace)
             self.assertIn("physopt.runtime", trace)
 

@@ -8,7 +8,7 @@ from typing import Any, Iterable, Mapping
 
 from fpl26_agent.metrics.contest_clock import ContestCriticalPath
 from fpl26_agent.recipes.base import (
-    P5_PHYSICAL_ONLY_EQUIVALENCE,
+    PHYSICAL_ONLY_RECIPE_EQUIVALENCE,
     RecipeExecutionRequest,
     RecipeExecutionResult,
     RecipeMutationStatus,
@@ -57,7 +57,7 @@ HOLD_RISK_REROUTE_SCOPE = "hold_risk_reroute_scope"
 CONTROL_FANOUT_REROUTE_SCOPE = "control_fanout_reroute_scope"
 NO_SHARED_REROUTE_SCOPE = "no_shared_reroute_scope"
 NO_SHARED_PHYSICAL_REROUTE_SCOPE = "no_shared_physical_reroute_scope"
-P6_REPLICATION_CANDIDATE = "p6_replication_candidate"
+STRUCTURAL_REPLICATION_CANDIDATE = "structural_replication_candidate"
 RW_ROUTE_LOCALIZATION_FAILED = "rw_route_localization_failed"
 RW_UNROUTE_FAILED = "rw_unroute_failed"
 RAPIDWRIGHT_CHECKPOINT_IDENTITY_MISMATCH = "rapidwright_checkpoint_identity_mismatch"
@@ -67,7 +67,7 @@ VIVADO_REPAIR_FAILED = "vivado_repair_failed"
 
 # Production guardrails for the first serious reroute attempt. These keep
 # caller-provided experimental values from turning a local recipe into a broad
-# route search while preserving the current P5 preset values.
+# route search while preserving the current preset values.
 MAX_BRANCHES_CAP = 2
 MAX_SUBPATHS_CAP = 16
 MAX_HOT_PATHS_SCANNED = 20
@@ -258,7 +258,7 @@ class SelectiveReroutePlan:
 class SelectiveRerouteRecipe:
     name = SELECTIVE_REROUTE_RECIPE_NAME
     version = SELECTIVE_REROUTE_RECIPE_VERSION
-    equivalence_mode = P5_PHYSICAL_ONLY_EQUIVALENCE
+    equivalence_mode = PHYSICAL_ONLY_RECIPE_EQUIVALENCE
 
     def execute(self, request: RecipeExecutionRequest) -> RecipeExecutionResult:
         try:
@@ -480,7 +480,7 @@ def plan_selective_reroute_scope(
                     snapshot=snapshot,
                     policy_thresholds=policy_thresholds,
                 ):
-                    raise ValueError(P6_REPLICATION_CANDIDATE)
+                    raise ValueError(STRUCTURAL_REPLICATION_CANDIDATE)
                 raise ValueError(NO_SHARED_PHYSICAL_REROUTE_SCOPE)
             raise ValueError(NO_SHARED_REROUTE_SCOPE)
         return _make_plan(
@@ -696,7 +696,7 @@ def _provenance(
             scope_data=scope_data,
         ),
         failure_reason_code=failure_reason_code,
-        equivalence_mode=P5_PHYSICAL_ONLY_EQUIVALENCE,
+        equivalence_mode=PHYSICAL_ONLY_RECIPE_EQUIVALENCE,
     )
 
 
@@ -752,9 +752,9 @@ def _failed_scope_data(
         "source_checkpoint_identity": source_checkpoint_identity,
         "reason_tags": [failure_reason_code or "reroute_planning_failed"],
         "rw_localization": None,
-        "later_phase_candidate": (
+        "structural_replication_candidate": (
             "p6_clustered_replication"
-            if failure_reason_code == P6_REPLICATION_CANDIDATE
+            if failure_reason_code == STRUCTURAL_REPLICATION_CANDIDATE
             else None
         ),
     }

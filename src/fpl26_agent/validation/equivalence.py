@@ -20,12 +20,12 @@ from fpl26_agent.validation.edif_semantics import (
     canonicalize_edif_semantics,
 )
 from fpl26_agent.validation.recipe_certificates import (
-    P5_CERTIFICATE_METHOD,
-    P6_CERTIFICATE_METHOD,
-    supports_p6_replication_certificate,
-    supports_p5_recipe_certificate,
-    validate_p6_replication_certificate,
-    validate_p5_recipe_certificate,
+    PHYSICAL_ONLY_CERTIFICATE_METHOD,
+    REPLICATION_CERTIFICATE_METHOD,
+    supports_physical_only_recipe_certificate,
+    supports_replication_certificate,
+    validate_physical_only_recipe_certificate,
+    validate_replication_certificate,
 )
 
 
@@ -653,8 +653,8 @@ def validate_recipe_certificate_fail_closed(
             status = "malformed"
             detail = "Recipe-certificate JSON could not be parsed"
         else:
-            if supports_p5_recipe_certificate(action_id):
-                validation = validate_p5_recipe_certificate(
+            if supports_physical_only_recipe_certificate(action_id):
+                validation = validate_physical_only_recipe_certificate(
                     certificate_path=path,
                     candidate_id=candidate_id,
                     iteration=iteration,
@@ -672,7 +672,7 @@ def validate_recipe_certificate_fail_closed(
                     detail=validation.detail,
                     certificate_path=path,
                     certificate_validation_status=validation.status,
-                    method=P5_CERTIFICATE_METHOD,
+                    method=PHYSICAL_ONLY_CERTIFICATE_METHOD,
                 )
                 return EquivalenceResult(
                     candidate_id=candidate_id,
@@ -687,8 +687,8 @@ def validate_recipe_certificate_fail_closed(
                     certificate_path=path,
                     certificate_validation_status=validation.status,
                 )
-            if supports_p6_replication_certificate(action_id):
-                validation = validate_p6_replication_certificate(
+            if supports_replication_certificate(action_id):
+                validation = validate_replication_certificate(
                     certificate_path=path,
                     candidate_id=candidate_id,
                     iteration=iteration,
@@ -706,7 +706,7 @@ def validate_recipe_certificate_fail_closed(
                     detail=validation.detail,
                     certificate_path=path,
                     certificate_validation_status=validation.status,
-                    method=P6_CERTIFICATE_METHOD,
+                    method=REPLICATION_CERTIFICATE_METHOD,
                 )
                 return EquivalenceResult(
                     candidate_id=candidate_id,
@@ -724,8 +724,8 @@ def validate_recipe_certificate_fail_closed(
             reason = EquivalenceReasonCode.UNSUPPORTED_CERTIFICATE_MODE
             status = "unsupported_certificate_mode"
             detail = (
-                "Recipe-certificate equivalence is implemented only for Phase 5 "
-                "physical-only actions and Phase 6 clustered-replication actions"
+                "Recipe-certificate equivalence is implemented only for "
+                "physical-only actions and clustered-replication actions"
             )
 
     artifact_path = _write_failure_artifact(

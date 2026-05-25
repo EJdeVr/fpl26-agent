@@ -7,7 +7,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from fpl26_agent.metrics.contest_clock import ContestCriticalPath
-from fpl26_agent.policy.action_catalog import ActionCatalogEntry, ImplementationStatus
+from fpl26_agent.policy.action_catalog import ActionCatalogEntry
 from fpl26_agent.recipes.base import (
     RecipeExecutionRequest,
     RecipeMutationStatus,
@@ -517,8 +517,6 @@ def _entry(action_id: str, params: dict, estimated_runtime_sec: int) -> ActionCa
         estimated_runtime_sec=estimated_runtime_sec,
         estimated_risk="medium",
         required_equivalence_mode=EquivalenceMode.EXACT_LOGICAL_HASH,
-        implementation_phase=5,
-        implementation_status=ImplementationStatus.IMPLEMENTED,
         preset_ref=action_id,
     )
 

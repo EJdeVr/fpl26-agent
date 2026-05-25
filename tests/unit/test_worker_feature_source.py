@@ -1340,16 +1340,6 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertNotIn("timingEstimateService", apply_source)
         self.assertNotIn("estimateDriverSplit", apply_source)
 
-    def test_controller_passes_failed_replication_scopes_back_to_planner(self) -> None:
-        controller_source = (
-            REPO_ROOT / "src" / "fpl26_agent" / "controller.py"
-        ).read_text(encoding="utf-8")
-
-        self.assertIn("failed_replication_scope_digests_by_action", controller_source)
-        self.assertIn("suppressed_scope_digests=tuple", controller_source)
-        self.assertIn("_record_failed_replication_scope", controller_source)
-        self.assertIn('replication_plan.get("scope_digest")', controller_source)
-
     def test_ff_driver_planner_searches_candidate_topologies_before_apply(self) -> None:
         edit_source = java_worker_sources()
 

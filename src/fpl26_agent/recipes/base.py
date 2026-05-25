@@ -15,8 +15,8 @@ from fpl26_agent.types import EquivalenceMode, FeatureSnapshot
 from fpl26_agent.utils.json_io import read_json
 
 
-P5_RECIPE_SCHEMA_VERSION = 1
-P5_PHYSICAL_ONLY_EQUIVALENCE = EquivalenceMode.RECIPE_CERTIFICATE
+RECIPE_PROVENANCE_SCHEMA_VERSION = 1
+PHYSICAL_ONLY_RECIPE_EQUIVALENCE = EquivalenceMode.RECIPE_CERTIFICATE
 
 
 class RecipeMutationStatus(str, Enum):
@@ -69,13 +69,13 @@ class RecipeProvenance:
     scope_data: Mapping[str, Any] = field(default_factory=dict)
     scope_digest: str | None = None
     failure_reason_code: str | None = None
-    equivalence_mode: EquivalenceMode = P5_PHYSICAL_ONLY_EQUIVALENCE
+    equivalence_mode: EquivalenceMode = PHYSICAL_ONLY_RECIPE_EQUIVALENCE
     recipe_version: str | None = None
-    schema_version: int = P5_RECIPE_SCHEMA_VERSION
+    schema_version: int = RECIPE_PROVENANCE_SCHEMA_VERSION
 
     def __post_init__(self) -> None:
-        if self.equivalence_mode != P5_PHYSICAL_ONLY_EQUIVALENCE:
-            raise ValueError("P5 recipe provenance must use RECIPE_CERTIFICATE")
+        if self.equivalence_mode != PHYSICAL_ONLY_RECIPE_EQUIVALENCE:
+            raise ValueError("Physical-only recipe provenance must use RECIPE_CERTIFICATE")
         if self.mutation_status == RecipeMutationStatus.FAILED and not self.failure_reason_code:
             raise ValueError("Failed recipe provenance requires a failure reason code")
         if (
@@ -115,13 +115,13 @@ class RecipeExecutionResult:
     provenance: RecipeProvenance
     mutated: bool
     failure_reason_code: str | None = None
-    equivalence_mode: EquivalenceMode = P5_PHYSICAL_ONLY_EQUIVALENCE
+    equivalence_mode: EquivalenceMode = PHYSICAL_ONLY_RECIPE_EQUIVALENCE
     fast_gate_evidence: object | None = None
     provenance_artifact_path: Path | None = None
 
     def __post_init__(self) -> None:
-        if self.equivalence_mode != P5_PHYSICAL_ONLY_EQUIVALENCE:
-            raise ValueError("P5 recipe results must use RECIPE_CERTIFICATE")
+        if self.equivalence_mode != PHYSICAL_ONLY_RECIPE_EQUIVALENCE:
+            raise ValueError("Physical-only recipe results must use RECIPE_CERTIFICATE")
         if self.mutated and self.failure_reason_code is not None:
             raise ValueError("Mutated recipe result cannot carry a failure reason code")
         if not self.mutated and self.failure_reason_code is None:

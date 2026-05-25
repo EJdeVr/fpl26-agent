@@ -7,11 +7,11 @@ from pathlib import Path
 
 from fpl26_agent.types import EquivalenceReasonCode
 from fpl26_agent.validation.recipe_certificates import (
-    P6_CERTIFICATE_INVALID,
-    P6_CERTIFICATE_UNSUPPORTED,
-    P6_CERTIFICATE_VALID,
+    REPLICATION_CERTIFICATE_INVALID,
+    REPLICATION_CERTIFICATE_UNSUPPORTED,
+    REPLICATION_CERTIFICATE_VALID,
     replication_certificate_digest,
-    validate_p6_replication_certificate,
+    validate_replication_certificate,
 )
 from tests.p6_replication_fixtures import (
     clone_certificate,
@@ -46,7 +46,7 @@ class ReplicationCertificateValidationTests(unittest.TestCase):
                 )
                 path = self._write(certificate)
 
-                result = validate_p6_replication_certificate(
+                result = validate_replication_certificate(
                     certificate_path=path,
                     candidate_id=certificate["candidate_id"],
                     iteration=certificate["iteration"],
@@ -57,7 +57,7 @@ class ReplicationCertificateValidationTests(unittest.TestCase):
 
                 self.assertTrue(result.ok, result.detail)
                 self.assertEqual(result.reason, EquivalenceReasonCode.RECIPE_CERTIFICATE_MATCH)
-                self.assertEqual(result.status, P6_CERTIFICATE_VALID)
+                self.assertEqual(result.status, REPLICATION_CERTIFICATE_VALID)
 
     def test_synthetic_rich_short_cone_one_and_two_copy_proofs_pass(self) -> None:
         for replica_count in (1, 2):
@@ -72,7 +72,7 @@ class ReplicationCertificateValidationTests(unittest.TestCase):
                 result = self._validate(certificate)
 
                 self.assertTrue(result.ok, result.detail)
-                self.assertEqual(result.status, P6_CERTIFICATE_VALID)
+                self.assertEqual(result.status, REPLICATION_CERTIFICATE_VALID)
 
     def test_weak_short_cone_proof_is_rejected(self) -> None:
         certificate = replication_certificate(
@@ -110,7 +110,7 @@ class ReplicationCertificateValidationTests(unittest.TestCase):
         result = self._validate(certificate)
 
         self.assertTrue(result.ok, result.detail)
-        self.assertEqual(result.status, P6_CERTIFICATE_VALID)
+        self.assertEqual(result.status, REPLICATION_CERTIFICATE_VALID)
 
     def test_certificate_requires_post_apply_topology_proof(self) -> None:
         certificate = replication_certificate(self.before, self.after)
@@ -157,7 +157,7 @@ class ReplicationCertificateValidationTests(unittest.TestCase):
 
         self.assertFalse(result.ok)
         self.assertEqual(result.reason, EquivalenceReasonCode.RECIPE_CERTIFICATE_INVALID)
-        self.assertEqual(result.status, P6_CERTIFICATE_INVALID)
+        self.assertEqual(result.status, REPLICATION_CERTIFICATE_INVALID)
         self.assertIn("source checkpoint identity mismatch", result.detail)
 
     def test_unsupported_replication_type_is_unsupported_certificate_mode(self) -> None:
@@ -169,7 +169,7 @@ class ReplicationCertificateValidationTests(unittest.TestCase):
 
         self.assertFalse(result.ok)
         self.assertEqual(result.reason, EquivalenceReasonCode.UNSUPPORTED_CERTIFICATE_MODE)
-        self.assertEqual(result.status, P6_CERTIFICATE_UNSUPPORTED)
+        self.assertEqual(result.status, REPLICATION_CERTIFICATE_UNSUPPORTED)
 
     def test_duplicate_sink_partition_fails_closed(self) -> None:
         certificate = replication_certificate(self.before, self.after)
@@ -1555,7 +1555,7 @@ class ReplicationCertificateValidationTests(unittest.TestCase):
 
     def _validate(self, certificate: dict) -> object:
         path = self._write(certificate)
-        return validate_p6_replication_certificate(
+        return validate_replication_certificate(
             certificate_path=path,
             candidate_id=certificate["candidate_id"],
             iteration=certificate["iteration"],
