@@ -43,6 +43,12 @@ from fpl26_agent.features.cross_group import (
     CROSS_GROUP_CONTEXT_DIAGNOSTICS_SCHEMA_VERSION,
     build_cross_group_context,
 )
+from fpl26_agent.features.evidence_flags import (
+    DERIVED_EVIDENCE_FLAGS_DIAGNOSTICS_SCHEMA_VERSION,
+    EVIDENCE_FLAG_NAMES,
+    EvidenceFlagConfig,
+    add_derived_evidence_flags,
+)
 from fpl26_agent.features.global_context import build_global_context
 from fpl26_agent.features.rapidwright_mapping import (
     RAPIDWRIGHT_ENRICHMENT_SCHEMA,
@@ -268,6 +274,17 @@ def run_benchmark(args: argparse.Namespace) -> int:
         "branch_splitting": BranchSplittingConfig(
             parent_inspection_limit=args.top_k_candidate_groups,
         ).to_dict(),
+        "derived_evidence_flags": {
+            "diagnostics_artifact": contracts.DERIVED_EVIDENCE_FLAGS_DIAGNOSTICS_ARTIFACT,
+            "threshold_sources": {
+                "high_fanout_min": "feature_extraction.high_fanout_min",
+                "detour_ratio_min": "policy.detour_ratio_min",
+                "net_delay_percent_min": (
+                    "policy.routing_dominated_net_delay_fraction_min * 100"
+                ),
+                "hold_slack_min_ns": "policy.strong_hold_margin_ns_min",
+            },
+        },
         "rapidwright_mapping": {
             "mapping_only": False,
             "high_fanout_min_source": "feature_extraction.high_fanout_min",
@@ -394,6 +411,7 @@ def run_one_case(
     vivado_blocker_report: dict[str, Any] | None = None
     branch_splitting_report: dict[str, Any] | None = None
     cross_group_context_diagnostics: dict[str, Any] | None = None
+    derived_evidence_flags_diagnostics: dict[str, Any] | None = None
     candidate_snapshot: dict[str, Any] | None = None
 
     try:
@@ -925,6 +943,41 @@ def run_one_case(
                 top_k=args.top_k_candidate_groups,
             )
         )
+        operation = "add_derived_evidence_flags"
+        evidence_flag_config = EvidenceFlagConfig(
+            net_delay_percent_min=(
+                config.policy.routing_dominated_net_delay_fraction_min * 100.0
+            ),
+            detour_ratio_min=config.policy.detour_ratio_min,
+            high_fanout_min=config.feature_extraction.high_fanout_min,
+            hold_slack_min_ns=config.policy.strong_hold_margin_ns_min,
+        )
+        evidence_flag_result = add_derived_evidence_flags(
+            snapshot=candidate_snapshot,
+            global_context=global_context_payload,
+            config=evidence_flag_config,
+        )
+        candidate_snapshot = evidence_flag_result.candidate_path_group_snapshot
+        derived_evidence_flags_diagnostics = evidence_flag_result.diagnostics
+        write_json_atomic(
+            artifact_paths[contracts.DERIVED_EVIDENCE_FLAGS_DIAGNOSTICS_ARTIFACT],
+            derived_evidence_flags_diagnostics,
+        )
+        producer_statuses[
+            contracts.DERIVED_EVIDENCE_FLAGS_DIAGNOSTICS_ARTIFACT
+        ] = _derived_evidence_flags_diagnostics_status(
+            derived_evidence_flags_diagnostics
+        )
+        write_json_atomic(
+            artifact_paths[contracts.CANDIDATE_PATH_GROUP_SNAPSHOT_ARTIFACT],
+            candidate_snapshot,
+        )
+        producer_statuses[contracts.CANDIDATE_PATH_GROUP_SNAPSHOT_ARTIFACT] = (
+            _candidate_path_group_snapshot_status(
+                candidate_snapshot,
+                top_k=args.top_k_candidate_groups,
+            )
+        )
         status = "succeeded"
     except Exception as exc:
         failure = {
@@ -1210,6 +1263,31 @@ def run_one_case(
                 )
             except Exception as artifact_exc:
                 failure["artifact_write_error"] = _exception_summary(artifact_exc)
+        if operation == "add_derived_evidence_flags":
+            failed_artifact = _failed_artifact(
+                artifact_name=contracts.DERIVED_EVIDENCE_FLAGS_DIAGNOSTICS_ARTIFACT,
+                schema_or_contract_version=(
+                    DERIVED_EVIDENCE_FLAGS_DIAGNOSTICS_SCHEMA_VERSION
+                ),
+                producer="fpl26_agent.features.evidence_flags",
+                reason=(
+                    "Derived evidence flag construction failed; no synthetic "
+                    "evidence hints emitted."
+                ),
+                error=_exception_summary(exc),
+            )
+            producer_statuses[
+                contracts.DERIVED_EVIDENCE_FLAGS_DIAGNOSTICS_ARTIFACT
+            ] = failed_artifact
+            try:
+                write_json_atomic(
+                    artifact_paths[
+                        contracts.DERIVED_EVIDENCE_FLAGS_DIAGNOSTICS_ARTIFACT
+                    ],
+                    failed_artifact,
+                )
+            except Exception as artifact_exc:
+                failure["artifact_write_error"] = _exception_summary(artifact_exc)
     finally:
         close_results = _close_tools(vivado=vivado, rw_worker=rw_worker)
         tools["close_results"] = close_results
@@ -1282,6 +1360,10 @@ def run_one_case(
         record["branch_splitting_report"] = branch_splitting_report
     if cross_group_context_diagnostics is not None:
         record["cross_group_context_diagnostics"] = cross_group_context_diagnostics
+    if derived_evidence_flags_diagnostics is not None:
+        record["derived_evidence_flags_diagnostics"] = (
+            derived_evidence_flags_diagnostics
+        )
     write_json_atomic(artifact_paths[contracts.FINAL_FEATURE_EXTRACTION_ARTIFACT], record)
     return record
 
@@ -1378,6 +1460,7 @@ def _verify_prompt0_contracts() -> None:
         contracts.RAPIDWRIGHT_ENRICHMENT_ARTIFACT,
         contracts.BRANCH_SPLITTING_REPORT_ARTIFACT,
         contracts.CROSS_GROUP_CONTEXT_DIAGNOSTICS_ARTIFACT,
+        contracts.DERIVED_EVIDENCE_FLAGS_DIAGNOSTICS_ARTIFACT,
         contracts.FINAL_FEATURE_EXTRACTION_ARTIFACT,
     }
     if set(contracts.FEATURE_EXTRACTION_ARTIFACT_FILENAMES) != required_artifacts:
@@ -1428,6 +1511,14 @@ def _producer_statuses() -> dict[str, dict[str, Any]]:
             producer="fpl26_agent.features.cross_group",
             reason="Cross-group context diagnostics have not run yet for this case.",
         ),
+        contracts.DERIVED_EVIDENCE_FLAGS_DIAGNOSTICS_ARTIFACT: _pending_artifact(
+            artifact_name=contracts.DERIVED_EVIDENCE_FLAGS_DIAGNOSTICS_ARTIFACT,
+            schema_or_contract_version=(
+                DERIVED_EVIDENCE_FLAGS_DIAGNOSTICS_SCHEMA_VERSION
+            ),
+            producer="fpl26_agent.features.evidence_flags",
+            reason="Derived evidence flag diagnostics have not run yet for this case.",
+        ),
     }
 
 
@@ -1454,6 +1545,10 @@ def _candidate_path_group_snapshot_status(
     pressure_overlap_group_count = 0
     through_branch_split_group_count = 0
     hot_net_count = 0
+    derived_evidence_flags_group_count = 0
+    derived_evidence_flag_true_counts = {
+        flag_name: 0 for flag_name in EVIDENCE_FLAG_NAMES
+    }
     cross_group_relationship_count = 0
     cross_group_reference_group_id = None
     cross_group_definition = None
@@ -1512,6 +1607,16 @@ def _candidate_path_group_snapshot_status(
                     regions = pressure_overlap.get("regions")
                     if isinstance(regions, list) and regions:
                         pressure_overlap_group_count += 1
+            flags = group.get("derived_evidence_flags")
+            if isinstance(flags, dict):
+                if all(
+                    isinstance(flags.get(flag_name), bool)
+                    for flag_name in EVIDENCE_FLAG_NAMES
+                ):
+                    derived_evidence_flags_group_count += 1
+                for flag_name in EVIDENCE_FLAG_NAMES:
+                    if flags.get(flag_name) is True:
+                        derived_evidence_flag_true_counts[flag_name] += 1
     return {
         "artifact_name": contracts.CANDIDATE_PATH_GROUP_SNAPSHOT_ARTIFACT,
         "schema_or_contract_version": (
@@ -1533,6 +1638,8 @@ def _candidate_path_group_snapshot_status(
         "blocker_group_count": blocker_group_count,
         "congestion_pressure_overlap_group_count": overlap_group_count,
         "rapidwright_pressure_overlap_group_count": pressure_overlap_group_count,
+        "derived_evidence_flags_group_count": derived_evidence_flags_group_count,
+        "derived_evidence_flag_true_counts": derived_evidence_flag_true_counts,
         "current_most_critical_group_id": snapshot.get(
             "current_most_critical_group_id"
         ),
@@ -1649,6 +1756,50 @@ def _cross_group_context_diagnostics_status(report: dict[str, Any]) -> dict[str,
         "relationship_count": len(relationships),
         "route_pip_key_total": route_pip_key_total,
         "route_tile_key_total": route_tile_key_total,
+    }
+
+
+def _derived_evidence_flags_diagnostics_status(report: dict[str, Any]) -> dict[str, Any]:
+    groups = report.get("candidate_groups", [])
+    if not isinstance(groups, list):
+        groups = []
+    computed_count = 0
+    source_unavailable_count = 0
+    not_computed_count = 0
+    true_counts = {flag_name: 0 for flag_name in EVIDENCE_FLAG_NAMES}
+    for group in groups:
+        if not isinstance(group, dict):
+            continue
+        flags = group.get("flags")
+        if not isinstance(flags, dict):
+            continue
+        for flag_name in EVIDENCE_FLAG_NAMES:
+            diagnostic = flags.get(flag_name)
+            if not isinstance(diagnostic, dict):
+                continue
+            if diagnostic.get("value") is True:
+                true_counts[flag_name] += 1
+            status = diagnostic.get("status")
+            if status == "computed":
+                computed_count += 1
+            elif status == "source_unavailable":
+                source_unavailable_count += 1
+            elif status == "not_computed":
+                not_computed_count += 1
+    return {
+        "artifact_name": contracts.DERIVED_EVIDENCE_FLAGS_DIAGNOSTICS_ARTIFACT,
+        "schema_or_contract_version": (
+            DERIVED_EVIDENCE_FLAGS_DIAGNOSTICS_SCHEMA_VERSION
+        ),
+        "producer": "fpl26_agent.features.evidence_flags",
+        "status": "ok",
+        "source": "candidate snapshot + global context raw evidence",
+        "candidate_group_count": len(groups),
+        "flag_count": len(groups) * len(EVIDENCE_FLAG_NAMES),
+        "computed_flag_count": computed_count,
+        "source_unavailable_flag_count": source_unavailable_count,
+        "not_computed_flag_count": not_computed_count,
+        "true_counts": true_counts,
     }
 
 
