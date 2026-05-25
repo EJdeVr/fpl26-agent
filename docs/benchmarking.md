@@ -4,6 +4,8 @@ The general benchmark harness is `tools/benchmark/run_recipe_portfolio_benchmark
 
 It is the restructuring safety harness and the primary proof path for the current runtime loop. Keep it working after every cleanup seam.
 
+The focused feature extraction smoke harness is `tools/feature_extraction/feature_extraction_benchmark.py`. It is separate from the recipe portfolio benchmark and exists to grow the new evidence-first feature extraction artifacts one producer at a time. It has no dry-run mode; it starts real Vivado and RapidWright sessions, writes the Prompt 0 feature extraction artifact filenames, and records explicit `not_implemented` producer statuses until later prompts add each extractor.
+
 ## Module Ownership
 
 The CLI file should stay thin: parse flags, load the normalized manifest, call the runner, and return an exit code. Put new benchmark behavior in the owning module:
@@ -112,6 +114,8 @@ Use `--save-output-dcp` to retain each scenario's final `official_output.dcp`.
 Use `--save-scratch-dcps` to retain scratch checkpoints, lifecycle working-best files, and preserved forensic candidate DCPs.
 
 The manifest equivalents are `run.save_output_dcp` and `run.save_scratch_dcps`.
+
+The feature extraction benchmark follows the same default cleanup policy for its case-local `official_output.dcp`. Use its `--save-output-dcp` flag to retain that checkpoint for debugging; it never deletes the original input DCP.
 
 ## What A Real Smoke Proves
 

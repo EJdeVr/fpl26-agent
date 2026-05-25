@@ -1,0 +1,679 @@
+from __future__ import annotations
+
+import argparse
+import hashlib
+import sys
+import time
+from dataclasses import replace
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+
+TOOL_DIR = Path(__file__).resolve().parent
+REPO_ROOT = TOOL_DIR.parents[1]
+SRC_ROOT = REPO_ROOT / "src"
+BENCHMARK_TOOL_DIR = REPO_ROOT / "tools" / "benchmark"
+for import_path in (SRC_ROOT, BENCHMARK_TOOL_DIR):
+    if str(import_path) not in sys.path:
+        sys.path.insert(0, str(import_path))
+
+from dcp_retention import (  # type: ignore[import-not-found]
+    DcpCleanupResult,
+    discard_checkpoint_bundle_safely,
+    discard_directory_safely,
+    existing_checkpoint_bundle_paths,
+)
+from discovery import discover_dcps  # type: ignore[import-not-found]
+from paths import filesystem_safe_id  # type: ignore[import-not-found]
+from runner import prepare_worker_classpath  # type: ignore[import-not-found]
+
+from fpl26_agent.config import AgentConfig, load_config
+from fpl26_agent.features import contracts
+from fpl26_agent.resources import resolve_resource_plan
+from fpl26_agent.sessions.rw_worker_client import RwWorkerClient
+from fpl26_agent.sessions.vivado_session import VivadoSession
+from fpl26_agent.utils.json_io import write_json_atomic
+from fpl26_agent.validation.checkpoint_manager import (
+    CheckpointManager,
+    EngineReloadProvenance,
+    fingerprint_checkpoint,
+)
+
+
+DEFAULT_OUTPUT_ROOT = TOOL_DIR / "outputs"
+DEFAULT_WORK_ROOT = TOOL_DIR / "_work"
+SUMMARY_FILENAME = "feature_extraction_benchmark_summary.json"
+
+
+class FeatureExtractionBenchmarkError(RuntimeError):
+    pass
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_arg_parser().parse_args(argv)
+    return run_benchmark(args)
+
+
+def build_arg_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        description=(
+            "Run a real Vivado/RapidWright smoke benchmark for the feature "
+            "extraction reimplementation artifact contracts."
+        )
+    )
+    parser.add_argument("--dcp", type=Path, default=None, help="Explicit routed DCP to benchmark.")
+    parser.add_argument(
+        "--benchmarks-root",
+        type=Path,
+        default=REPO_ROOT.parent / "fpl26-benchmarks",
+        help="Root to search recursively for .dcp files when --dcp is not supplied.",
+    )
+    parser.add_argument("--filter", default=None, help="Substring filter applied to DCP paths.")
+    parser.add_argument("--max-dcps", type=int, default=None, help="Process at most N DCPs.")
+    parser.add_argument("--config", type=Path, default=None, help="Optional config YAML path.")
+    parser.add_argument(
+        "--output-dir",
+        type=Path,
+        default=None,
+        help=(
+            "Directory for this run's feature extraction artifacts. When omitted, "
+            "a timestamped directory is created under tools/feature_extraction/outputs."
+        ),
+    )
+    parser.add_argument(
+        "--work-dir",
+        type=Path,
+        default=None,
+        help=(
+            "Directory for temporary benchmark work. When omitted, a timestamped "
+            "directory is created under tools/feature_extraction/_work."
+        ),
+    )
+    parser.add_argument(
+        "--compile-worker",
+        choices=("auto", "always", "never"),
+        default="auto",
+        help="Compile the Java RapidWright worker before launching it.",
+    )
+    parser.add_argument(
+        "--vivado-command-timeout-sec",
+        type=int,
+        default=None,
+        help="Override Vivado command timeout for this smoke run.",
+    )
+    parser.add_argument(
+        "--save-output-dcp",
+        action="store_true",
+        help="Retain the case-local official_output.dcp for debugging.",
+    )
+    parser.add_argument(
+        "--summary",
+        type=Path,
+        default=None,
+        help="Optional aggregate JSON summary path.",
+    )
+    return parser
+
+
+def run_benchmark(args: argparse.Namespace) -> int:
+    _verify_prompt0_contracts()
+    if args.max_dcps is not None and args.max_dcps <= 0:
+        raise ValueError("--max-dcps must be positive when provided")
+    run_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+    output_dir = (
+        args.output_dir.expanduser().resolve()
+        if args.output_dir is not None
+        else (DEFAULT_OUTPUT_ROOT / run_id).resolve()
+    )
+    work_dir = (
+        args.work_dir.expanduser().resolve()
+        if args.work_dir is not None
+        else (DEFAULT_WORK_ROOT / run_id).resolve()
+    )
+    output_dir.mkdir(parents=True, exist_ok=True)
+    work_dir.mkdir(parents=True, exist_ok=True)
+    summary_path = (
+        args.summary.expanduser().resolve()
+        if args.summary is not None
+        else output_dir / SUMMARY_FILENAME
+    )
+
+    selected_dcps, skipped_dcps = _select_dcp_paths(args)
+    records: list[dict[str, Any]] = []
+    summary: dict[str, Any] = {
+        "schema_version": "feature_extraction_benchmark_summary_v1",
+        "status": "running",
+        "run_id": run_id,
+        "repo_root": str(REPO_ROOT),
+        "output_dir": str(output_dir),
+        "work_dir": str(work_dir),
+        "benchmarks_root": str(args.benchmarks_root.expanduser().resolve()),
+        "selected_dcp_count": len(selected_dcps),
+        "skipped_generated_dcp_count": len(skipped_dcps),
+        "skipped_generated_dcps": [str(path) for path in skipped_dcps],
+        "compile_worker": args.compile_worker,
+        "save_output_dcp": bool(args.save_output_dcp),
+        "cases": records,
+    }
+    write_json_atomic(summary_path, summary)
+
+    print(f"Repo root: {REPO_ROOT}")
+    print(f"Output directory: {output_dir}")
+    print(f"Work directory: {work_dir}")
+    print(f"DCP count: {len(selected_dcps)}")
+    print(f"Output DCP retention: {'keep' if args.save_output_dcp else 'delete'}")
+    if skipped_dcps:
+        print(f"Skipped generated Output/Scratch DCPs: {len(skipped_dcps)}")
+    if not selected_dcps:
+        summary["status"] = "failed"
+        summary["failure"] = {
+            "operation": "select_dcp_paths",
+            "error": "No DCP files matched the requested selection.",
+        }
+        write_json_atomic(summary_path, summary)
+        print(f"Wrote summary: {summary_path}")
+        return 1
+
+    worker_classpath = prepare_worker_classpath(work_dir, args.compile_worker)
+    exit_code = 0
+    for case_index, dcp_path in enumerate(selected_dcps, start=1):
+        record = run_one_case(
+            args=args,
+            dcp_path=dcp_path,
+            case_index=case_index,
+            case_total=len(selected_dcps),
+            run_id=run_id,
+            output_dir=output_dir,
+            work_dir=work_dir,
+            worker_classpath=worker_classpath,
+        )
+        records.append(record)
+        write_json_atomic(summary_path, summary)
+        _print_case_record(record)
+        if record["status"] != "succeeded":
+            exit_code = 2
+
+    summary["status"] = "succeeded" if exit_code == 0 else "failed"
+    write_json_atomic(summary_path, summary)
+    print(f"Wrote summary: {summary_path}")
+    return exit_code
+
+
+def run_one_case(
+    *,
+    args: argparse.Namespace,
+    dcp_path: Path,
+    case_index: int,
+    case_total: int,
+    run_id: str,
+    output_dir: Path,
+    work_dir: Path,
+    worker_classpath: list[Path] | None,
+) -> dict[str, Any]:
+    started = time.perf_counter()
+    case_name = f"{case_index:02d}_{filesystem_safe_id(dcp_path.stem)}"
+    case_output_dir = (output_dir / case_name).resolve()
+    case_work_dir = (work_dir / case_name).resolve()
+    artifacts_dir = case_output_dir / "artifacts"
+    scratch_root = case_work_dir / "scratch"
+    official_output = case_output_dir / "official_output.dcp"
+    case_output_dir.mkdir(parents=True, exist_ok=True)
+    case_work_dir.mkdir(parents=True, exist_ok=True)
+    artifacts_dir.mkdir(parents=True, exist_ok=True)
+
+    artifact_paths = {
+        artifact_name: artifacts_dir / artifact_name
+        for artifact_name in contracts.FEATURE_EXTRACTION_ARTIFACT_FILENAMES
+    }
+    producer_statuses = _producer_statuses()
+    _write_initial_artifacts(artifact_paths, producer_statuses)
+
+    config = _load_case_config(
+        config_path=args.config,
+        benchmark_id=dcp_path.stem,
+        vivado_command_timeout_sec=args.vivado_command_timeout_sec,
+    )
+    resource_plan = resolve_resource_plan(config)
+    manager = CheckpointManager(
+        input_dcp=dcp_path,
+        official_output=official_output,
+        scratch_root=scratch_root,
+        scratch_prefix=config.paths.scratch_prefix,
+    )
+
+    operation = "prepare"
+    status = "failed"
+    failure: dict[str, Any] | None = None
+    initialization: dict[str, Any] | None = None
+    reload_provenance: EngineReloadProvenance | None = None
+    input_identity = fingerprint_checkpoint(dcp_path).to_dict()
+    tools: dict[str, Any] = {
+        "vivado": {
+            "status": "not_started",
+            "executable": config.vivado.executable,
+            "startup_timeout_sec": config.vivado.startup_timeout_sec,
+            "command_timeout_sec": config.vivado.command_timeout_sec,
+        },
+        "rapidwright": {
+            "status": "not_started",
+            "java_executable": config.rw_worker.java_executable,
+            "main_class": config.rw_worker.main_class,
+            "startup_timeout_sec": config.rw_worker.startup_timeout_sec,
+            "request_timeout_sec": config.rw_worker.request_timeout_sec,
+            "checkpoint_timeout_sec": config.rw_worker.checkpoint_timeout_sec,
+        },
+    }
+    vivado: VivadoSession | None = None
+    rw_worker: RwWorkerClient | None = None
+    cleanup = DcpCleanupResult()
+
+    try:
+        operation = "initialize_official_checkpoint"
+        initialization_result = manager.initialize_official()
+        initialization = {
+            "action": initialization_result.action,
+            "official_output": str(initialization_result.official_output),
+            "source": str(initialization_result.source),
+            "identity": (
+                None
+                if initialization_result.identity is None
+                else initialization_result.identity.to_dict()
+            ),
+        }
+
+        operation = "start_vivado"
+        vivado = VivadoSession(
+            executable=config.vivado.executable,
+            startup_timeout_sec=config.vivado.startup_timeout_sec,
+            command_timeout_sec=config.vivado.command_timeout_sec,
+            max_threads=resource_plan.vivado_max_threads_effective,
+            project_root=config.repo_root,
+        )
+        vivado.start()
+        tools["vivado"]["status"] = "started"
+        if vivado.thread_budget is not None:
+            tools["vivado"]["thread_budget"] = vivado.thread_budget.to_dict()
+
+        operation = "start_rapidwright"
+        rw_worker = RwWorkerClient(
+            java_executable=config.rw_worker.java_executable,
+            classpath=(
+                tuple(worker_classpath)
+                if worker_classpath is not None
+                else config.rw_worker.classpath
+            ),
+            jvm_args=config.rw_worker.jvm_args,
+            main_class=config.rw_worker.main_class,
+            startup_timeout_sec=config.rw_worker.startup_timeout_sec,
+            request_timeout_sec=config.rw_worker.request_timeout_sec,
+            checkpoint_timeout_sec=config.rw_worker.checkpoint_timeout_sec,
+            feature_timeout_sec=config.rw_worker.feature_timeout_sec,
+            project_root=config.repo_root,
+        )
+        rw_worker.start()
+        tools["rapidwright"]["status"] = "started"
+
+        operation = "reload_engines"
+        reload_provenance = manager.reload_engines(
+            vivado,
+            rw_worker,
+            action="feature_extraction_benchmark",
+        )
+        _verify_identity_consistency(reload_provenance)
+        tools["vivado"]["status"] = "opened_checkpoint"
+        tools["rapidwright"]["status"] = "reloaded_checkpoint"
+        status = "succeeded"
+    except Exception as exc:
+        failure = {
+            "operation": operation,
+            "error": _exception_summary(exc),
+        }
+    finally:
+        close_results = _close_tools(vivado=vivado, rw_worker=rw_worker)
+        tools["close_results"] = close_results
+        cleanup = _apply_generated_dcp_cleanup(
+            official_output=official_output,
+            scratch_root=scratch_root,
+            case_output_dir=case_output_dir,
+            case_work_dir=case_work_dir,
+            save_output_dcp=args.save_output_dcp,
+        )
+
+    elapsed_sec = round(time.perf_counter() - started, 6)
+    record = {
+        "schema_version": "feature_extraction_benchmark_case_v1",
+        "status": status,
+        "run_id": run_id,
+        "case_index": case_index,
+        "case_total": case_total,
+        "case_name": case_name,
+        "elapsed_sec": elapsed_sec,
+        "input_dcp": str(dcp_path.resolve()),
+        "input_checkpoint_identity": input_identity,
+        "output_dir": str(case_output_dir),
+        "work_dir": str(case_work_dir),
+        "artifact_dir": str(artifacts_dir),
+        "config": {
+            "path": str(config.config_path),
+            "benchmark_override_applied": config.benchmark_override_applied,
+            "contest_clock": config.contest_clock,
+        },
+        "resource_plan": resource_plan.to_dict(),
+        "tools": tools,
+        "checkpoint": {
+            "initialization": initialization,
+            "reload": _reload_provenance_dict(reload_provenance),
+            "identity_consistent": reload_provenance is not None,
+        },
+        "artifacts": {
+            name: {
+                "path": str(path),
+                "exists": path.exists()
+                or name == contracts.FINAL_FEATURE_EXTRACTION_ARTIFACT,
+            }
+            for name, path in artifact_paths.items()
+        },
+        "producer_statuses": producer_statuses,
+        "dcp_cleanup": cleanup.to_json_dict(),
+        "save_output_dcp": bool(args.save_output_dcp),
+    }
+    if failure is not None:
+        record["failure"] = failure
+    write_json_atomic(artifact_paths[contracts.FINAL_FEATURE_EXTRACTION_ARTIFACT], record)
+    return record
+
+
+def _select_dcp_paths(args: argparse.Namespace) -> tuple[list[Path], list[Path]]:
+    if args.dcp is not None:
+        explicit = args.dcp.expanduser().resolve()
+        if not explicit.is_file():
+            raise FileNotFoundError(f"Input DCP not found: {explicit}")
+        paths = [explicit]
+        if args.filter and args.filter.lower() not in str(explicit).lower():
+            paths = []
+        if args.max_dcps is not None:
+            paths = paths[: args.max_dcps]
+        return paths, []
+    return discover_dcps(
+        args.benchmarks_root.expanduser().resolve(),
+        args.filter,
+        args.max_dcps,
+        include_output_dcps=False,
+    )
+
+
+def _load_case_config(
+    *,
+    config_path: Path | None,
+    benchmark_id: str,
+    vivado_command_timeout_sec: int | None,
+) -> AgentConfig:
+    config = load_config(config_path, benchmark_id=benchmark_id)
+    if vivado_command_timeout_sec is not None:
+        if vivado_command_timeout_sec <= 0:
+            raise ValueError("--vivado-command-timeout-sec must be positive")
+        config = replace(
+            config,
+            vivado=replace(
+                config.vivado,
+                command_timeout_sec=vivado_command_timeout_sec,
+            ),
+        )
+    return config
+
+
+def _write_initial_artifacts(
+    artifact_paths: dict[str, Path],
+    producer_statuses: dict[str, dict[str, Any]],
+) -> None:
+    write_json_atomic(
+        artifact_paths[contracts.SCHEMA_CONTRACTS_ARTIFACT],
+        _schema_contracts_payload(),
+    )
+    for artifact_name, status_payload in producer_statuses.items():
+        write_json_atomic(artifact_paths[artifact_name], status_payload)
+
+
+def _schema_contracts_payload() -> dict[str, Any]:
+    return {
+        "schema_version": "feature_extraction_schema_contracts_v1",
+        "producer": "tools.feature_extraction.feature_extraction_benchmark",
+        "contracts": contracts.schema_contracts_summary(),
+        "schema_files": _schema_file_info(),
+    }
+
+
+def _schema_file_info() -> dict[str, dict[str, Any]]:
+    schema_names = {
+        "candidate_path_selector": "candidate_path_selector.schema.json",
+        "candidate_path_group_snapshot": "candidate_path_group_snapshot.schema.json",
+        "global_context": "global_context.schema.json",
+        "previous_attempt_record": "previous_attempt_record.schema.json",
+    }
+    result: dict[str, dict[str, Any]] = {}
+    for contract_name, filename in schema_names.items():
+        path = REPO_ROOT / "schemas" / filename
+        if not path.is_file():
+            raise FileNotFoundError(f"Prompt 0 schema file is missing: {path}")
+        result[contract_name] = {
+            "path": str(path),
+            "sha256": _file_sha256(path),
+            "byte_count": path.stat().st_size,
+        }
+    return result
+
+
+def _verify_prompt0_contracts() -> None:
+    required_artifacts = {
+        contracts.SCHEMA_CONTRACTS_ARTIFACT,
+        contracts.VIVADO_CRITICAL_PATHS_ARTIFACT,
+        contracts.CANDIDATE_PATH_GROUP_SNAPSHOT_ARTIFACT,
+        contracts.SELECTOR_VALIDATION_ARTIFACT,
+        contracts.VIVADO_PATH_GROUP_VALIDATION_ARTIFACT,
+        contracts.GLOBAL_CONTEXT_ARTIFACT,
+        contracts.RAPIDWRIGHT_MAPPING_REPORT_ARTIFACT,
+        contracts.RAPIDWRIGHT_ENRICHMENT_ARTIFACT,
+        contracts.FINAL_FEATURE_EXTRACTION_ARTIFACT,
+    }
+    if set(contracts.FEATURE_EXTRACTION_ARTIFACT_FILENAMES) != required_artifacts:
+        raise FeatureExtractionBenchmarkError(
+            "Prompt 0 artifact filename constants are incomplete or inconsistent"
+        )
+    _schema_file_info()
+
+
+def _producer_statuses() -> dict[str, dict[str, Any]]:
+    return {
+        contracts.VIVADO_CRITICAL_PATHS_ARTIFACT: _not_implemented_artifact(
+            artifact_name=contracts.VIVADO_CRITICAL_PATHS_ARTIFACT,
+            schema_or_contract_version="not_defined_until_prompt_2",
+            producer="fpl26_agent.features.vivado_timing",
+            implemented_by_prompt=2,
+            reason="Vivado critical path export is added by Prompt 2.",
+        ),
+        contracts.CANDIDATE_PATH_GROUP_SNAPSHOT_ARTIFACT: _not_implemented_artifact(
+            artifact_name=contracts.CANDIDATE_PATH_GROUP_SNAPSHOT_ARTIFACT,
+            schema_or_contract_version=(
+                contracts.CANDIDATE_PATH_GROUP_SNAPSHOT_SCHEMA_VERSION
+            ),
+            producer="fpl26_agent.features.candidate_groups",
+            implemented_by_prompt=3,
+            reason="Candidate path group construction is added by Prompt 3.",
+        ),
+        contracts.SELECTOR_VALIDATION_ARTIFACT: _not_implemented_artifact(
+            artifact_name=contracts.SELECTOR_VALIDATION_ARTIFACT,
+            schema_or_contract_version="not_defined_until_prompt_4",
+            producer="fpl26_agent.features.vivado_timing.selector_validation",
+            implemented_by_prompt=4,
+            reason="Vivado selector validation is added by Prompt 4.",
+        ),
+        contracts.VIVADO_PATH_GROUP_VALIDATION_ARTIFACT: _not_implemented_artifact(
+            artifact_name=contracts.VIVADO_PATH_GROUP_VALIDATION_ARTIFACT,
+            schema_or_contract_version="not_defined_until_prompt_5",
+            producer="fpl26_agent.features.vivado_path_groups",
+            implemented_by_prompt=5,
+            reason="Vivado group_path validation is added by Prompt 5.",
+        ),
+        contracts.GLOBAL_CONTEXT_ARTIFACT: _not_implemented_artifact(
+            artifact_name=contracts.GLOBAL_CONTEXT_ARTIFACT,
+            schema_or_contract_version=contracts.GLOBAL_CONTEXT_SCHEMA_VERSION,
+            producer="fpl26_agent.features.global_context",
+            implemented_by_prompt=6,
+            reason="Minimal global context extraction is added by Prompt 6.",
+        ),
+        contracts.RAPIDWRIGHT_MAPPING_REPORT_ARTIFACT: _not_implemented_artifact(
+            artifact_name=contracts.RAPIDWRIGHT_MAPPING_REPORT_ARTIFACT,
+            schema_or_contract_version="not_defined_until_prompt_7",
+            producer="RapidWright CandidateGroupFeatureService mapping",
+            implemented_by_prompt=7,
+            reason="RapidWright name/object mapping is added by Prompt 7.",
+        ),
+        contracts.RAPIDWRIGHT_ENRICHMENT_ARTIFACT: _not_implemented_artifact(
+            artifact_name=contracts.RAPIDWRIGHT_ENRICHMENT_ARTIFACT,
+            schema_or_contract_version="not_defined_until_prompts_8_to_14",
+            producer="RapidWright CandidateGroupFeatureService enrichment",
+            implemented_by_prompt=8,
+            reason="RapidWright geometry, route, fanout, blockers, pressure, and evidence flags are added by later prompts.",
+        ),
+    }
+
+
+def _not_implemented_artifact(
+    *,
+    artifact_name: str,
+    schema_or_contract_version: str,
+    producer: str,
+    implemented_by_prompt: int,
+    reason: str,
+) -> dict[str, Any]:
+    return {
+        "artifact_name": artifact_name,
+        "schema_or_contract_version": schema_or_contract_version,
+        "producer": producer,
+        "status": "not_implemented",
+        "implemented_by_prompt": implemented_by_prompt,
+        "reason": reason,
+    }
+
+
+def _verify_identity_consistency(reload_provenance: EngineReloadProvenance) -> None:
+    expected = reload_provenance.checkpoint
+    if reload_provenance.vivado_checkpoint != expected:
+        raise FeatureExtractionBenchmarkError(
+            "Vivado checkpoint identity mismatch after reload"
+        )
+    if reload_provenance.rw_checkpoint != expected:
+        raise FeatureExtractionBenchmarkError(
+            "RapidWright checkpoint identity mismatch after reload"
+        )
+
+
+def _reload_provenance_dict(
+    reload_provenance: EngineReloadProvenance | None,
+) -> dict[str, Any] | None:
+    if reload_provenance is None:
+        return None
+    return {
+        "action": reload_provenance.action,
+        "checkpoint": reload_provenance.checkpoint.to_dict(),
+        "vivado_checkpoint": reload_provenance.vivado_checkpoint.to_dict(),
+        "rapidwright_checkpoint": reload_provenance.rw_checkpoint.to_dict(),
+    }
+
+
+def _close_tools(
+    *,
+    vivado: VivadoSession | None,
+    rw_worker: RwWorkerClient | None,
+) -> dict[str, dict[str, str]]:
+    results: dict[str, dict[str, str]] = {}
+    if rw_worker is not None:
+        try:
+            rw_worker.close()
+            results["rapidwright"] = {"status": "closed"}
+        except Exception as exc:
+            results["rapidwright"] = {
+                "status": "close_failed",
+                "error": _exception_summary(exc),
+            }
+    if vivado is not None:
+        try:
+            vivado.close()
+            results["vivado"] = {"status": "closed"}
+        except Exception as exc:
+            results["vivado"] = {
+                "status": "close_failed",
+                "error": _exception_summary(exc),
+            }
+    return results
+
+
+def _apply_generated_dcp_cleanup(
+    *,
+    official_output: Path,
+    scratch_root: Path,
+    case_output_dir: Path,
+    case_work_dir: Path,
+    save_output_dcp: bool,
+) -> DcpCleanupResult:
+    removed: list[Path] = []
+    retained: list[Path] = []
+    errors: list[dict[str, str]] = []
+    allowed_roots = (case_output_dir, case_work_dir)
+    if save_output_dcp:
+        retained.extend(existing_checkpoint_bundle_paths(official_output))
+    else:
+        removed.extend(
+            discard_checkpoint_bundle_safely(
+                official_output,
+                label="official_output",
+                allowed_roots=allowed_roots,
+                errors=errors,
+            )
+        )
+    removed.extend(
+        discard_directory_safely(
+            scratch_root,
+            label="scratch_root",
+            allowed_roots=(case_work_dir,),
+            errors=errors,
+        )
+    )
+    return DcpCleanupResult(
+        removed_paths=tuple(sorted(set(removed))),
+        retained_paths=tuple(sorted(set(retained))),
+        errors=tuple(errors),
+    )
+
+
+def _file_sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _exception_summary(exc: BaseException) -> str:
+    return f"{exc.__class__.__name__}: {exc}"
+
+
+def _print_case_record(record: dict[str, Any]) -> None:
+    print(f"Case {record['case_index']}/{record['case_total']}: {record['case_name']}")
+    print(f"Status: {record['status']}")
+    print(f"Elapsed: {record['elapsed_sec']:.3f}s")
+    print(f"Artifacts: {record['artifact_dir']}")
+    cleanup = record["dcp_cleanup"]
+    print(
+        "DCP cleanup: "
+        f"removed={len(cleanup['removed_paths'])}, "
+        f"retained={len(cleanup['retained_paths'])}, "
+        f"errors={len(cleanup['errors'])}"
+    )
+    if "failure" in record:
+        print(f"Failure: {record['failure']['operation']}: {record['failure']['error']}")
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
