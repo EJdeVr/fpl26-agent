@@ -43,6 +43,216 @@ proc fpl26_feature_selector_error {candidate_group_id step reason message} {
         message $message]
 }
 
+proc fpl26_feature_global_error {step reason message} {
+    fpl26_feature_put_record FPL26_FEATURE_GLOBAL_ERROR [list \
+        schema_version 1 \
+        status error \
+        step $step \
+        reason $reason \
+        message $message]
+}
+
+proc fpl26_feature_table_cells {line} {
+    set cells {}
+    foreach cell [split $line "|"] {
+        set trimmed [string trim $cell]
+        if {$trimmed ne ""} {
+            lappend cells $trimmed
+        }
+    }
+    return $cells
+}
+
+proc fpl26_feature_summary_key {value} {
+    set lowered [string tolower $value]
+    regsub -all {[^a-z0-9]} $lowered "" normalized
+    return $normalized
+}
+
+proc fpl26_feature_parse_timing_summary_values {report_text} {
+    set in_design_summary false
+    foreach line [split $report_text "\n"] {
+        if {[string first "| Design Timing Summary" $line] >= 0} {
+            set in_design_summary true
+            continue
+        }
+        if {$in_design_summary && [string first "| Clock Summary" $line] >= 0} {
+            break
+        }
+        if {!$in_design_summary} {
+            continue
+        }
+        set numbers [regexp -all -inline {[-+]?[0-9]+(?:\.[0-9]+)?} $line]
+        if {[llength $numbers] >= 12} {
+            return [dict create \
+                wnsns [lindex $numbers 0] \
+                tnsns [lindex $numbers 1] \
+                tnsfailingendpoints [lindex $numbers 2] \
+                tnstotalendpoints [lindex $numbers 3] \
+                whsns [lindex $numbers 4] \
+                thsns [lindex $numbers 5] \
+                thsfailingendpoints [lindex $numbers 6] \
+                thstotalendpoints [lindex $numbers 7] \
+                wpwsns [lindex $numbers 8] \
+                tpwsns [lindex $numbers 9] \
+                tpwsfailingendpoints [lindex $numbers 10] \
+                tpwstotalendpoints [lindex $numbers 11]]
+        }
+    }
+
+    set header_keys {}
+    foreach line [split $report_text "\n"] {
+        set cells [fpl26_feature_table_cells $line]
+        if {[llength $cells] < 2} {
+            continue
+        }
+        set normalized_cells {}
+        foreach cell $cells {
+            lappend normalized_cells [fpl26_feature_summary_key $cell]
+        }
+        if {
+            [lsearch -exact $normalized_cells "wnsns"] >= 0
+            && [lsearch -exact $normalized_cells "tnsns"] >= 0
+        } {
+            set header_keys $normalized_cells
+            continue
+        }
+        if {[llength $header_keys] < 1} {
+            continue
+        }
+        set first_value [string map {"," ""} [lindex $cells 0]]
+        if {![string is double -strict $first_value]} {
+            continue
+        }
+        set result [dict create]
+        set count [expr {min([llength $header_keys], [llength $cells])}]
+        for {set index 0} {$index < $count} {incr index} {
+            set key [lindex $header_keys $index]
+            set value [string map {"," ""} [lindex $cells $index]]
+            dict set result $key $value
+        }
+        return $result
+    }
+    error "could not parse Design Timing Summary table from report_timing_summary output"
+}
+
+proc fpl26_feature_summary_value {summary_values keys field_name} {
+    foreach key $keys {
+        if {[dict exists $summary_values $key]} {
+            set value [dict get $summary_values $key]
+            if {[string is double -strict $value]} {
+                return $value
+            }
+        }
+    }
+    error "could not parse $field_name from report_timing_summary output"
+}
+
+proc fpl26_feature_summary_int_value {summary_values keys field_name} {
+    set value [fpl26_feature_summary_value $summary_values $keys $field_name]
+    if {![string is integer -strict $value]} {
+        error "could not parse integer $field_name from report_timing_summary output"
+    }
+    return $value
+}
+
+proc fpl26_collect_global_context_timing {target_clock} {
+    set step validate_inputs
+    if {[catch {
+        if {$target_clock eq ""} {
+            error "target_clock must be non-empty"
+        }
+        set step resolve_clock
+        set clocks [get_clocks -quiet $target_clock]
+        if {[llength $clocks] != 1} {
+            error [format "target_clock '%s' resolves to %d clocks" $target_clock [llength $clocks]]
+        }
+        set clock [lindex $clocks 0]
+        set period_ns [get_property PERIOD $clock]
+        if {![string is double -strict $period_ns] || double($period_ns) <= 0.0} {
+            error "target clock PERIOD property is missing or non-positive"
+        }
+
+        set step report_timing_summary
+        set summary_text [report_timing_summary -return_string -no_detailed_paths]
+        set summary_values [fpl26_feature_parse_timing_summary_values $summary_text]
+        set setup_wns_ns [fpl26_feature_summary_value $summary_values {wnsns} setup_wns_ns]
+        set setup_tns_ns [fpl26_feature_summary_value $summary_values {tnsns} setup_tns_ns]
+        set setup_num_failing_endpoints [fpl26_feature_summary_int_value $summary_values {tnsfailingendpoints} setup_num_failing_endpoints]
+        set hold_whs_ns [fpl26_feature_summary_value $summary_values {whsns} hold_whs_ns]
+        set hold_ths_ns [fpl26_feature_summary_value $summary_values {thsns} hold_ths_ns]
+        set hold_num_failing_endpoints [fpl26_feature_summary_int_value $summary_values {thsfailingendpoints} hold_num_failing_endpoints]
+
+        fpl26_feature_put_record FPL26_FEATURE_GLOBAL_TIMING [list \
+            schema_version 1 \
+            status ok \
+            source {Vivado report_timing_summary} \
+            target_clock $target_clock \
+            clock_period_ns [format %.6f $period_ns] \
+            setup_wns_ns [format %.6f $setup_wns_ns] \
+            setup_tns_ns [format %.6f $setup_tns_ns] \
+            setup_num_failing_endpoints $setup_num_failing_endpoints \
+            hold_whs_ns [format %.6f $hold_whs_ns] \
+            hold_ths_ns [format %.6f $hold_ths_ns] \
+            hold_num_failing_endpoints $hold_num_failing_endpoints]
+    } message]} {
+        fpl26_feature_global_error $step global_timing_collection_failed $message
+        error $message
+    }
+}
+
+proc fpl26_feature_utilization_percent {report_text aliases} {
+    foreach line [split $report_text "\n"] {
+        set cells [fpl26_feature_table_cells $line]
+        if {[llength $cells] < 2} {
+            continue
+        }
+        set row_name [string tolower [lindex $cells 0]]
+        set matched false
+        foreach alias $aliases {
+            set alias_lower [string tolower $alias]
+            if {$row_name eq $alias_lower || [string first $alias_lower $row_name] >= 0} {
+                set matched true
+                break
+            }
+        }
+        if {$matched ne "true"} {
+            continue
+        }
+        for {set index [expr {[llength $cells] - 1}]} {$index >= 1} {incr index -1} {
+            set value [string map {"," "" "%" ""} [lindex $cells $index]]
+            if {[string is double -strict $value]} {
+                return $value
+            }
+        }
+    }
+    return {}
+}
+
+proc fpl26_collect_global_context_utilization {} {
+    set step report_utilization
+    if {[catch {
+        set utilization_text [report_utilization -return_string]
+        set lut_percent [fpl26_feature_utilization_percent $utilization_text {{CLB LUTs} {Slice LUTs}}]
+        set ff_percent [fpl26_feature_utilization_percent $utilization_text {{CLB Registers} {Slice Registers}}]
+        set bram_percent [fpl26_feature_utilization_percent $utilization_text {{Block RAM Tile} {Block RAM}}]
+        set dsp_percent [fpl26_feature_utilization_percent $utilization_text {{DSPs} {DSP}}]
+        set uram_percent [fpl26_feature_utilization_percent $utilization_text {{URAM}}]
+        fpl26_feature_put_record FPL26_FEATURE_GLOBAL_UTILIZATION [list \
+            schema_version 1 \
+            status ok \
+            source {Vivado report_utilization} \
+            lut_percent $lut_percent \
+            ff_percent $ff_percent \
+            bram_percent $bram_percent \
+            dsp_percent $dsp_percent \
+            uram_percent $uram_percent]
+    } message]} {
+        fpl26_feature_global_error $step global_utilization_collection_failed $message
+        error $message
+    }
+}
+
 proc fpl26_feature_glob_escape {value} {
     return [string map {\\ \\\\ * \\* ? \\? [ \\[ ] \\]} [format "%s" $value]]
 }

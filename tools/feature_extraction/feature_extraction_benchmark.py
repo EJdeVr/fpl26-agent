@@ -34,6 +34,7 @@ from fpl26_agent.features.candidate_groups import (
     apply_selector_validation_to_snapshot,
     build_candidate_path_group_snapshot,
 )
+from fpl26_agent.features.global_context import build_global_context
 from fpl26_agent.features.vivado_timing import (
     VIVADO_CRITICAL_PATH_EXPORT_SCHEMA,
     VIVADO_SELECTOR_VALIDATION_SCHEMA,
@@ -356,6 +357,7 @@ def run_one_case(
     vivado: VivadoSession | None = None
     rw_worker: RwWorkerClient | None = None
     cleanup = DcpCleanupResult()
+    global_context_payload: dict[str, Any] | None = None
 
     try:
         operation = "initialize_official_checkpoint"
@@ -506,6 +508,21 @@ def run_one_case(
                 top_k=args.top_k_candidate_groups,
             )
         )
+
+        operation = "build_global_context"
+        global_context_payload = build_global_context(
+            vivado,
+            target_clock=config.contest_clock,
+            checkpoint_id=_checkpoint_id(input_identity),
+            vivado_path_export=critical_path_export,
+        )
+        write_json_atomic(
+            artifact_paths[contracts.GLOBAL_CONTEXT_ARTIFACT],
+            global_context_payload,
+        )
+        producer_statuses[contracts.GLOBAL_CONTEXT_ARTIFACT] = (
+            _global_context_status(global_context_payload)
+        )
         status = "succeeded"
     except Exception as exc:
         failure = {
@@ -622,6 +639,22 @@ def run_one_case(
                 )
             except Exception as artifact_exc:
                 failure["artifact_write_error"] = _exception_summary(artifact_exc)
+        if operation == "build_global_context":
+            failed_artifact = _failed_artifact(
+                artifact_name=contracts.GLOBAL_CONTEXT_ARTIFACT,
+                schema_or_contract_version=contracts.GLOBAL_CONTEXT_SCHEMA_VERSION,
+                producer="fpl26_agent.features.global_context",
+                reason="Minimal global context extraction failed; no synthetic global context emitted.",
+                error=_exception_summary(exc),
+            )
+            producer_statuses[contracts.GLOBAL_CONTEXT_ARTIFACT] = failed_artifact
+            try:
+                write_json_atomic(
+                    artifact_paths[contracts.GLOBAL_CONTEXT_ARTIFACT],
+                    failed_artifact,
+                )
+            except Exception as artifact_exc:
+                failure["artifact_write_error"] = _exception_summary(artifact_exc)
     finally:
         close_results = _close_tools(vivado=vivado, rw_worker=rw_worker)
         tools["close_results"] = close_results
@@ -673,6 +706,8 @@ def run_one_case(
     }
     if failure is not None:
         record["failure"] = failure
+    if global_context_payload is not None:
+        record["global_context"] = global_context_payload
     write_json_atomic(artifact_paths[contracts.FINAL_FEATURE_EXTRACTION_ARTIFACT], record)
     return record
 
@@ -784,12 +819,11 @@ def _producer_statuses() -> dict[str, dict[str, Any]]:
             producer="fpl26_agent.features.vivado_path_groups",
             reason="Vivado generated path-group validation has not run yet for this case.",
         ),
-        contracts.GLOBAL_CONTEXT_ARTIFACT: _not_implemented_artifact(
+        contracts.GLOBAL_CONTEXT_ARTIFACT: _pending_artifact(
             artifact_name=contracts.GLOBAL_CONTEXT_ARTIFACT,
             schema_or_contract_version=contracts.GLOBAL_CONTEXT_SCHEMA_VERSION,
             producer="fpl26_agent.features.global_context",
-            implemented_by_prompt=6,
-            reason="Minimal global context extraction is added by Prompt 6.",
+            reason="Minimal global context extraction has not run yet for this case.",
         ),
         contracts.RAPIDWRIGHT_MAPPING_REPORT_ARTIFACT: _not_implemented_artifact(
             artifact_name=contracts.RAPIDWRIGHT_MAPPING_REPORT_ARTIFACT,
@@ -961,6 +995,52 @@ def _vivado_critical_paths_status(
     }
 
 
+def _global_context_status(global_context: dict[str, Any]) -> dict[str, Any]:
+    analysis_scope = global_context.get("analysis_scope", {})
+    baseline_timing = global_context.get("baseline_timing", {})
+    physical_pressure = global_context.get("physical_pressure", {})
+    utilization = (
+        physical_pressure.get("utilization", {})
+        if isinstance(physical_pressure, dict)
+        else {}
+    )
+    unavailable_utilization_fields = [
+        field
+        for field in (
+            "lut_percent",
+            "ff_percent",
+            "bram_percent",
+            "dsp_percent",
+            "uram_percent",
+        )
+        if isinstance(utilization, dict) and isinstance(utilization.get(field), dict)
+    ]
+    setup = baseline_timing.get("setup", {}) if isinstance(baseline_timing, dict) else {}
+    hold = baseline_timing.get("hold", {}) if isinstance(baseline_timing, dict) else {}
+    return {
+        "artifact_name": contracts.GLOBAL_CONTEXT_ARTIFACT,
+        "schema_or_contract_version": contracts.GLOBAL_CONTEXT_SCHEMA_VERSION,
+        "producer": "fpl26_agent.features.global_context",
+        "status": "ok",
+        "source": baseline_timing.get("source")
+        if isinstance(baseline_timing, dict)
+        else None,
+        "target_clock": analysis_scope.get("target_clock")
+        if isinstance(analysis_scope, dict)
+        else None,
+        "checkpoint_id": analysis_scope.get("checkpoint_id")
+        if isinstance(analysis_scope, dict)
+        else None,
+        "setup_wns_ns": setup.get("wns_ns") if isinstance(setup, dict) else None,
+        "hold_whs_ns": hold.get("whs_ns") if isinstance(hold, dict) else None,
+        "clock_period_ns": baseline_timing.get("clock_period_ns")
+        if isinstance(baseline_timing, dict)
+        else None,
+        "unavailable_utilization_fields": unavailable_utilization_fields,
+        "previous_attempt_count": len(global_context.get("previous_attempts", [])),
+    }
+
+
 def _failed_artifact(
     *,
     artifact_name: str,
@@ -1036,6 +1116,13 @@ def _reload_provenance_dict(
         "vivado_checkpoint": reload_provenance.vivado_checkpoint.to_dict(),
         "rapidwright_checkpoint": reload_provenance.rw_checkpoint.to_dict(),
     }
+
+
+def _checkpoint_id(input_identity: dict[str, Any]) -> str:
+    sha256 = input_identity.get("sha256")
+    if isinstance(sha256, str) and sha256:
+        return f"iter_00_start_{sha256[:16]}"
+    return "iter_00_start"
 
 
 def _close_tools(
