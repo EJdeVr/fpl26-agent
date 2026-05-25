@@ -30,6 +30,11 @@ from runner import prepare_worker_classpath  # type: ignore[import-not-found]
 
 from fpl26_agent.config import AgentConfig, load_config
 from fpl26_agent.features import contracts
+from fpl26_agent.features.vivado_timing import (
+    VIVADO_CRITICAL_PATH_EXPORT_SCHEMA,
+    VivadoCriticalPathExport,
+    export_vivado_critical_paths,
+)
 from fpl26_agent.resources import resolve_resource_plan
 from fpl26_agent.sessions.rw_worker_client import RwWorkerClient
 from fpl26_agent.sessions.vivado_session import VivadoSession
@@ -103,6 +108,18 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help="Override Vivado command timeout for this smoke run.",
     )
     parser.add_argument(
+        "--max-paths",
+        type=int,
+        default=200,
+        help="Maximum setup timing paths to export with Vivado get_timing_paths.",
+    )
+    parser.add_argument(
+        "--nworst",
+        type=int,
+        default=10,
+        help="Number of worst paths per endpoint requested from Vivado get_timing_paths.",
+    )
+    parser.add_argument(
         "--save-output-dcp",
         action="store_true",
         help="Retain the case-local official_output.dcp for debugging.",
@@ -120,6 +137,10 @@ def run_benchmark(args: argparse.Namespace) -> int:
     _verify_prompt0_contracts()
     if args.max_dcps is not None and args.max_dcps <= 0:
         raise ValueError("--max-dcps must be positive when provided")
+    if args.max_paths <= 0:
+        raise ValueError("--max-paths must be positive")
+    if args.nworst <= 0:
+        raise ValueError("--nworst must be positive")
     run_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
     output_dir = (
         args.output_dir.expanduser().resolve()
@@ -154,6 +175,10 @@ def run_benchmark(args: argparse.Namespace) -> int:
         "skipped_generated_dcps": [str(path) for path in skipped_dcps],
         "compile_worker": args.compile_worker,
         "save_output_dcp": bool(args.save_output_dcp),
+        "timing_export": {
+            "max_paths": args.max_paths,
+            "nworst": args.nworst,
+        },
         "cases": records,
     }
     write_json_atomic(summary_path, summary)
@@ -323,12 +348,43 @@ def run_one_case(
         _verify_identity_consistency(reload_provenance)
         tools["vivado"]["status"] = "opened_checkpoint"
         tools["rapidwright"]["status"] = "reloaded_checkpoint"
+
+        operation = "export_vivado_critical_paths"
+        critical_path_export = export_vivado_critical_paths(
+            vivado,
+            config.contest_clock,
+            max_paths=args.max_paths,
+            nworst=args.nworst,
+        )
+        write_json_atomic(
+            artifact_paths[contracts.VIVADO_CRITICAL_PATHS_ARTIFACT],
+            critical_path_export.to_dict(),
+        )
+        producer_statuses[contracts.VIVADO_CRITICAL_PATHS_ARTIFACT] = (
+            _vivado_critical_paths_status(critical_path_export)
+        )
         status = "succeeded"
     except Exception as exc:
         failure = {
             "operation": operation,
             "error": _exception_summary(exc),
         }
+        if operation == "export_vivado_critical_paths":
+            failed_artifact = _failed_artifact(
+                artifact_name=contracts.VIVADO_CRITICAL_PATHS_ARTIFACT,
+                schema_or_contract_version=VIVADO_CRITICAL_PATH_EXPORT_SCHEMA,
+                producer="fpl26_agent.features.vivado_timing",
+                reason="Vivado critical path export failed; no synthetic paths emitted.",
+                error=_exception_summary(exc),
+            )
+            producer_statuses[contracts.VIVADO_CRITICAL_PATHS_ARTIFACT] = failed_artifact
+            try:
+                write_json_atomic(
+                    artifact_paths[contracts.VIVADO_CRITICAL_PATHS_ARTIFACT],
+                    failed_artifact,
+                )
+            except Exception as artifact_exc:
+                failure["artifact_write_error"] = _exception_summary(artifact_exc)
     finally:
         close_results = _close_tools(vivado=vivado, rw_worker=rw_worker)
         tools["close_results"] = close_results
@@ -485,13 +541,6 @@ def _verify_prompt0_contracts() -> None:
 
 def _producer_statuses() -> dict[str, dict[str, Any]]:
     return {
-        contracts.VIVADO_CRITICAL_PATHS_ARTIFACT: _not_implemented_artifact(
-            artifact_name=contracts.VIVADO_CRITICAL_PATHS_ARTIFACT,
-            schema_or_contract_version="not_defined_until_prompt_2",
-            producer="fpl26_agent.features.vivado_timing",
-            implemented_by_prompt=2,
-            reason="Vivado critical path export is added by Prompt 2.",
-        ),
         contracts.CANDIDATE_PATH_GROUP_SNAPSHOT_ARTIFACT: _not_implemented_artifact(
             artifact_name=contracts.CANDIDATE_PATH_GROUP_SNAPSHOT_ARTIFACT,
             schema_or_contract_version=(
@@ -536,6 +585,48 @@ def _producer_statuses() -> dict[str, dict[str, Any]]:
             implemented_by_prompt=8,
             reason="RapidWright geometry, route, fanout, blockers, pressure, and evidence flags are added by later prompts.",
         ),
+    }
+
+
+def _vivado_critical_paths_status(
+    critical_path_export: VivadoCriticalPathExport,
+) -> dict[str, Any]:
+    worst_slack_ns = (
+        critical_path_export.paths[0].slack_ns if critical_path_export.paths else None
+    )
+    return {
+        "artifact_name": contracts.VIVADO_CRITICAL_PATHS_ARTIFACT,
+        "schema_or_contract_version": VIVADO_CRITICAL_PATH_EXPORT_SCHEMA,
+        "producer": "fpl26_agent.features.vivado_timing",
+        "status": "ok",
+        "source": "Vivado get_timing_paths",
+        "target_clock": critical_path_export.target_clock,
+        "query": {
+            "mode": critical_path_export.query_mode,
+            "setup": critical_path_export.setup,
+            "max_paths_requested": critical_path_export.max_paths_requested,
+            "nworst_requested": critical_path_export.nworst_requested,
+        },
+        "path_count": len(critical_path_export.paths),
+        "worst_slack_ns": worst_slack_ns,
+    }
+
+
+def _failed_artifact(
+    *,
+    artifact_name: str,
+    schema_or_contract_version: str,
+    producer: str,
+    reason: str,
+    error: str,
+) -> dict[str, Any]:
+    return {
+        "artifact_name": artifact_name,
+        "schema_or_contract_version": schema_or_contract_version,
+        "producer": producer,
+        "status": "failed",
+        "reason": reason,
+        "error": error,
     }
 
 
