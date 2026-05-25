@@ -41,6 +41,11 @@ from fpl26_agent.features.rapidwright_mapping import (
     RAPIDWRIGHT_MAPPING_REPORT_SOURCE,
     apply_rapidwright_enrichment_to_snapshot,
 )
+from fpl26_agent.features.vivado_blockers import (
+    apply_vivado_blockers_to_snapshot,
+    attach_vivado_blockers_to_enrichment,
+    collect_candidate_group_blockers,
+)
 from fpl26_agent.features.vivado_timing import (
     VIVADO_CRITICAL_PATH_EXPORT_SCHEMA,
     VIVADO_SELECTOR_VALIDATION_SCHEMA,
@@ -252,6 +257,7 @@ def run_benchmark(args: argparse.Namespace) -> int:
         },
         "rapidwright_mapping": {
             "mapping_only": False,
+            "high_fanout_min_source": "feature_extraction.high_fanout_min",
         },
         "cases": records,
     }
@@ -369,6 +375,7 @@ def run_one_case(
     global_context_payload: dict[str, Any] | None = None
     rapidwright_mapping_report: dict[str, Any] | None = None
     rapidwright_enrichment_report: dict[str, Any] | None = None
+    vivado_blocker_report: dict[str, Any] | None = None
     candidate_snapshot: dict[str, Any] | None = None
 
     try:
@@ -542,6 +549,7 @@ def run_one_case(
             candidate_path_group_snapshot=candidate_snapshot,
             vivado_path_export=critical_path_export,
             mapping_only=False,
+            high_fanout_min=config.feature_extraction.high_fanout_min,
         )
         rapidwright_enrichment_report = dict(enrichment_response.result)
         embedded_mapping_report = rapidwright_enrichment_report.get("mapping_report")
@@ -570,6 +578,28 @@ def run_one_case(
         candidate_snapshot = apply_rapidwright_enrichment_to_snapshot(
             candidate_snapshot,
             rapidwright_enrichment_report,
+        )
+        operation = "collect_vivado_candidate_group_blockers"
+        vivado_blocker_report = collect_candidate_group_blockers(
+            vivado,
+            checkpoint=reload_provenance.checkpoint,
+            candidate_path_group_snapshot=candidate_snapshot,
+            vivado_path_export=critical_path_export,
+        )
+        rapidwright_enrichment_report = attach_vivado_blockers_to_enrichment(
+            rapidwright_enrichment_report,
+            vivado_blocker_report,
+        )
+        candidate_snapshot = apply_vivado_blockers_to_snapshot(
+            candidate_snapshot,
+            vivado_blocker_report,
+        )
+        write_json_atomic(
+            artifact_paths[contracts.RAPIDWRIGHT_ENRICHMENT_ARTIFACT],
+            rapidwright_enrichment_report,
+        )
+        producer_statuses[contracts.RAPIDWRIGHT_ENRICHMENT_ARTIFACT] = (
+            _rapidwright_enrichment_status(rapidwright_enrichment_report)
         )
         write_json_atomic(
             artifact_paths[contracts.CANDIDATE_PATH_GROUP_SNAPSHOT_ARTIFACT],
@@ -737,7 +767,7 @@ def run_one_case(
                 producer="RapidWright CandidateGroupFeatureService enrichment",
                 reason=(
                     "RapidWright candidate group enrichment failed; no synthetic "
-                    "geometry or route branch evidence emitted."
+                    "geometry, route branch, or fanout evidence emitted."
                 ),
                 error=_exception_summary(exc),
             )
@@ -759,8 +789,31 @@ def run_one_case(
                 ),
                 producer="fpl26_agent.features.rapidwright_mapping",
                 reason=(
-                    "RapidWright placement geometry and route branch evidence could "
-                    "not be applied to the snapshot."
+                    "RapidWright placement geometry, route branch, and fanout evidence "
+                    "could not be applied to the snapshot."
+                ),
+                error=_exception_summary(exc),
+            )
+            producer_statuses[contracts.CANDIDATE_PATH_GROUP_SNAPSHOT_ARTIFACT] = (
+                failed_artifact
+            )
+            try:
+                write_json_atomic(
+                    artifact_paths[contracts.CANDIDATE_PATH_GROUP_SNAPSHOT_ARTIFACT],
+                    failed_artifact,
+                )
+            except Exception as artifact_exc:
+                failure["artifact_write_error"] = _exception_summary(artifact_exc)
+        if operation == "collect_vivado_candidate_group_blockers":
+            failed_artifact = _failed_artifact(
+                artifact_name=contracts.CANDIDATE_PATH_GROUP_SNAPSHOT_ARTIFACT,
+                schema_or_contract_version=(
+                    contracts.CANDIDATE_PATH_GROUP_SNAPSHOT_SCHEMA_VERSION
+                ),
+                producer="fpl26_agent.features.vivado_blockers",
+                reason=(
+                    "Vivado candidate-group blocker properties could not be "
+                    "collected or applied to the snapshot."
                 ),
                 error=_exception_summary(exc),
             )
@@ -833,6 +886,8 @@ def run_one_case(
         record["rapidwright_mapping_report"] = rapidwright_mapping_report
     if rapidwright_enrichment_report is not None:
         record["rapidwright_enrichment"] = rapidwright_enrichment_report
+    if vivado_blocker_report is not None:
+        record["vivado_blocker_report"] = vivado_blocker_report
     write_json_atomic(artifact_paths[contracts.FINAL_FEATURE_EXTRACTION_ARTIFACT], record)
     return record
 
@@ -961,8 +1016,8 @@ def _producer_statuses() -> dict[str, dict[str, Any]]:
             schema_or_contract_version=RAPIDWRIGHT_ENRICHMENT_SCHEMA,
             producer="RapidWright CandidateGroupFeatureService enrichment",
             reason=(
-                "RapidWright placement geometry and route branch enrichment has not "
-                "run yet for this case."
+                "RapidWright placement geometry, route branch, and fanout enrichment "
+                "has not run yet for this case."
             ),
         ),
     }
@@ -985,6 +1040,9 @@ def _candidate_path_group_snapshot_status(
     geometry_group_count = 0
     route_branch_group_count = 0
     route_branch_count = 0
+    fanout_group_count = 0
+    blocker_group_count = 0
+    hot_net_count = 0
     if isinstance(candidate_path_groups, list):
         for group in candidate_path_groups:
             if not isinstance(group, dict):
@@ -1006,6 +1064,19 @@ def _candidate_path_group_snapshot_status(
             if isinstance(route_branches, list):
                 route_branch_group_count += 1
                 route_branch_count += len(route_branches)
+            fanout = group.get("fanout")
+            if isinstance(fanout, dict) and fanout.get("source") == (
+                "RapidWright netlist/connectivity"
+            ):
+                fanout_group_count += 1
+                value = fanout.get("hot_net_count")
+                if isinstance(value, int) and not isinstance(value, bool):
+                    hot_net_count += value
+            blockers = group.get("blockers")
+            if isinstance(blockers, dict) and blockers.get("source") == (
+                "Vivado properties + RapidWright object metadata"
+            ):
+                blocker_group_count += 1
     return {
         "artifact_name": contracts.CANDIDATE_PATH_GROUP_SNAPSHOT_ARTIFACT,
         "schema_or_contract_version": (
@@ -1021,6 +1092,9 @@ def _candidate_path_group_snapshot_status(
         "geometry_group_count": geometry_group_count,
         "route_branch_group_count": route_branch_group_count,
         "route_branch_count": route_branch_count,
+        "fanout_group_count": fanout_group_count,
+        "hot_net_count": hot_net_count,
+        "blocker_group_count": blocker_group_count,
         "current_most_critical_group_id": snapshot.get(
             "current_most_critical_group_id"
         ),
@@ -1241,6 +1315,11 @@ def _rapidwright_enrichment_status(report: dict[str, Any]) -> dict[str, Any]:
     route_branch_group_count = 0
     route_branch_count = 0
     route_branch_diagnostic_count = 0
+    fanout_group_count = 0
+    hot_net_count = 0
+    fanout_diagnostic_count = 0
+    blocker_group_count = 0
+    blocker_diagnostic_count = 0
     if isinstance(candidate_groups, list):
         for group in candidate_groups:
             if not isinstance(group, dict):
@@ -1264,6 +1343,25 @@ def _rapidwright_enrichment_status(report: dict[str, Any]) -> dict[str, Any]:
             route_diagnostics = group.get("route_branch_diagnostics")
             if isinstance(route_diagnostics, list):
                 route_branch_diagnostic_count += len(route_diagnostics)
+            fanout = group.get("fanout")
+            if isinstance(fanout, dict) and fanout.get("source") == (
+                "RapidWright netlist/connectivity"
+            ):
+                fanout_group_count += 1
+                value = fanout.get("hot_net_count")
+                if isinstance(value, int) and not isinstance(value, bool):
+                    hot_net_count += value
+            fanout_diagnostics = group.get("fanout_diagnostics")
+            if isinstance(fanout_diagnostics, list):
+                fanout_diagnostic_count += len(fanout_diagnostics)
+            blockers = group.get("blockers")
+            if isinstance(blockers, dict) and blockers.get("source") == (
+                "Vivado properties + RapidWright object metadata"
+            ):
+                blocker_group_count += 1
+            blocker_diagnostics = group.get("blocker_diagnostics")
+            if isinstance(blocker_diagnostics, list):
+                blocker_diagnostic_count += len(blocker_diagnostics)
     summary = report.get("summary", {})
     return {
         "artifact_name": contracts.RAPIDWRIGHT_ENRICHMENT_ARTIFACT,
@@ -1279,6 +1377,11 @@ def _rapidwright_enrichment_status(report: dict[str, Any]) -> dict[str, Any]:
         "route_branch_group_count": route_branch_group_count,
         "route_branch_count": route_branch_count,
         "route_branch_diagnostic_count": route_branch_diagnostic_count,
+        "fanout_group_count": fanout_group_count,
+        "hot_net_count": hot_net_count,
+        "fanout_diagnostic_count": fanout_diagnostic_count,
+        "blocker_group_count": blocker_group_count,
+        "blocker_diagnostic_count": blocker_diagnostic_count,
         "groups_with_geometry_diagnostics": (
             summary.get("groups_with_geometry_diagnostics")
             if isinstance(summary, dict)
@@ -1291,6 +1394,16 @@ def _rapidwright_enrichment_status(report: dict[str, Any]) -> dict[str, Any]:
         ),
         "total_route_branch_candidates": (
             summary.get("total_route_branch_candidates")
+            if isinstance(summary, dict)
+            else None
+        ),
+        "groups_with_hot_fanout_nets": (
+            summary.get("groups_with_hot_fanout_nets")
+            if isinstance(summary, dict)
+            else None
+        ),
+        "total_hot_fanout_nets": (
+            summary.get("total_hot_fanout_nets")
             if isinstance(summary, dict)
             else None
         ),

@@ -66,6 +66,7 @@ def build_candidate_group_mapping_payload(
     candidate_path_group_snapshot: Mapping[str, Any],
     vivado_path_export: VivadoCriticalPathExport | Mapping[str, Any],
     mapping_only: bool = True,
+    high_fanout_min: int | None = None,
 ) -> dict[str, Any]:
     snapshot = _validate_snapshot(candidate_path_group_snapshot)
     target_clock = _non_empty_string(snapshot.get("target_clock"), "snapshot.target_clock")
@@ -216,7 +217,7 @@ def build_candidate_group_mapping_payload(
             }
         )
 
-    return {
+    payload: dict[str, Any] = {
         "checkpoint": checkpoint_payload,
         "mapping_only": bool(mapping_only),
         "candidate_path_group_snapshot_schema": snapshot["schema_version"],
@@ -224,6 +225,12 @@ def build_candidate_group_mapping_payload(
         "candidate_group_count": len(groups_payload),
         "candidate_groups": groups_payload,
     }
+    if high_fanout_min is not None:
+        payload["high_fanout_min"] = _non_negative_int(
+            high_fanout_min,
+            "high_fanout_min",
+        )
+    return payload
 
 
 def validate_rapidwright_mapping_report(
@@ -492,6 +499,12 @@ def validate_rapidwright_enrichment_report(
                 diagnostic,
                 f"candidate_groups[{index}].route_branch_diagnostics[{diagnostic_index}]",
             )
+        fanout = report_group.get("fanout")
+        if not isinstance(fanout, Mapping):
+            raise RapidWrightMappingError(
+                f"enrichment candidate_groups[{index}].fanout must be an object"
+            )
+        _validate_fanout_block(fanout, f"candidate_groups[{index}].fanout")
     _ensure_no_enrichment_forbidden_fields(report)
     _validate_finite_json(report)
 
@@ -516,6 +529,11 @@ def apply_rapidwright_enrichment_to_snapshot(
         for group in enrichment_groups
         if isinstance(group, Mapping)
     }
+    fanout_by_group_id = {
+        group["candidate_group_id"]: group.get("fanout", {})
+        for group in enrichment_groups
+        if isinstance(group, Mapping)
+    }
     result = {str(key): _copy_json_like(value) for key, value in snapshot.items()}
     result_groups: list[dict[str, Any]] = []
     for group in _candidate_groups(snapshot):
@@ -527,6 +545,10 @@ def apply_rapidwright_enrichment_to_snapshot(
             raise RapidWrightMappingError(
                 f"Missing RapidWright geometry for {candidate_group_id}"
             )
+        if candidate_group_id not in fanout_by_group_id:
+            raise RapidWrightMappingError(
+                f"Missing RapidWright fanout evidence for {candidate_group_id}"
+            )
         group_payload = {
             str(key): _copy_json_like(value)
             for key, value in dict(group).items()
@@ -535,6 +557,7 @@ def apply_rapidwright_enrichment_to_snapshot(
         group_payload["route_branches"] = _copy_json_like(
             route_branches_by_group_id[candidate_group_id]
         )
+        group_payload["fanout"] = _copy_json_like(fanout_by_group_id[candidate_group_id])
         result_groups.append(group_payload)
     result["candidate_path_groups"] = result_groups
     return result
@@ -731,6 +754,60 @@ def _validate_route_branch_diagnostic(
     )
     if not isinstance(diagnostic.get("omitted_from_snapshot"), bool):
         raise RapidWrightMappingError(f"{field}.omitted_from_snapshot must be boolean")
+
+
+def _validate_fanout_block(fanout: Mapping[str, Any], field: str) -> None:
+    if fanout.get("source") != "RapidWright netlist/connectivity":
+        raise RapidWrightMappingError(f"{field}.source mismatch")
+    _non_negative_int(fanout.get("hot_net_count"), f"{field}.hot_net_count")
+    _non_negative_int(fanout.get("max_fanout"), f"{field}.max_fanout")
+    score = _finite_number(fanout.get("sink_cluster_score_max"), f"{field}.sink_cluster_score_max")
+    if score < 0.0 or score > 1.0:
+        raise RapidWrightMappingError(f"{field}.sink_cluster_score_max must be in [0, 1]")
+    hot_nets = fanout.get("top_hot_nets")
+    if not isinstance(hot_nets, Sequence) or isinstance(
+        hot_nets,
+        (str, bytes, bytearray),
+    ):
+        raise RapidWrightMappingError(f"{field}.top_hot_nets must be a list")
+    previous_sort_key: tuple[int, int, int, str] | None = None
+    for index, hot_net in enumerate(hot_nets):
+        if not isinstance(hot_net, Mapping):
+            raise RapidWrightMappingError(f"{field}.top_hot_nets[{index}] must be an object")
+        net_name = _non_empty_string(hot_net.get("net"), f"{field}.top_hot_nets[{index}].net")
+        fanout_value = _non_negative_int(
+            hot_net.get("fanout"),
+            f"{field}.top_hot_nets[{index}].fanout",
+        )
+        coverage = _non_negative_int(
+            hot_net.get("critical_group_coverage"),
+            f"{field}.top_hot_nets[{index}].critical_group_coverage",
+        )
+        if coverage <= 0:
+            raise RapidWrightMappingError(
+                f"{field}.top_hot_nets[{index}].critical_group_coverage must be positive"
+            )
+        load_area_value = hot_net.get("load_bbox_area_tiles2")
+        sort_area = -1
+        if isinstance(load_area_value, Mapping):
+            _validate_unavailable_object(
+                load_area_value,
+                f"{field}.top_hot_nets[{index}].load_bbox_area_tiles2",
+            )
+        else:
+            sort_area = _non_negative_int(
+                load_area_value,
+                f"{field}.top_hot_nets[{index}].load_bbox_area_tiles2",
+            )
+        _validate_number_or_unavailable(
+            hot_net.get("driver_to_load_centroid_distance_tiles"),
+            f"{field}.top_hot_nets[{index}].driver_to_load_centroid_distance_tiles",
+            minimum=0.0,
+        )
+        sort_key = (-coverage, -fanout_value, -sort_area, net_name)
+        if previous_sort_key is not None and sort_key < previous_sort_key:
+            raise RapidWrightMappingError(f"{field}.top_hot_nets must be sorted deterministically")
+        previous_sort_key = sort_key
 
 
 def _validate_coordinate_or_unavailable(value: Any, field: str) -> None:

@@ -1035,3 +1035,265 @@ proc fpl26_validate_generated_path_group {
         reason $reason \
         message $message]
 }
+
+proc fpl26_feature_unique_list {values} {
+    set result {}
+    foreach value $values {
+        if {$value eq ""} {
+            continue
+        }
+        if {[lsearch -exact $result $value] < 0} {
+            lappend result $value
+        }
+    }
+    return $result
+}
+
+proc fpl26_feature_blocker_exact_filter {requested_name} {
+    set escaped [string map [list "\\" "\\\\" "\"" "\\\""] $requested_name]
+    return [format {NAME == "%s"} $escaped]
+}
+
+proc fpl26_feature_blocker_add_diagnostic {
+    diagnostics_var
+    candidate_group_id
+    object_type
+    name
+    property
+    reason
+    message
+} {
+    upvar 1 $diagnostics_var diagnostics
+    lappend diagnostics [list \
+        $candidate_group_id \
+        $object_type \
+        $name \
+        $property \
+        $reason \
+        $message]
+}
+
+proc fpl26_feature_blocker_resolve_cells {candidate_group_id cell_names diagnostics_var} {
+    upvar 1 $diagnostics_var diagnostics
+    set resolved {}
+    foreach cell_name [fpl26_feature_unique_list $cell_names] {
+        set filter [fpl26_feature_blocker_exact_filter $cell_name]
+        if {[catch {set matches [get_cells -quiet -hierarchical -filter $filter]} message]} {
+            fpl26_feature_blocker_add_diagnostic diagnostics \
+                $candidate_group_id cell $cell_name {} cell_query_failed $message
+            continue
+        }
+        set count [llength $matches]
+        if {$count == 1} {
+            lappend resolved [lindex $matches 0]
+        } elseif {$count == 0} {
+            fpl26_feature_blocker_add_diagnostic diagnostics \
+                $candidate_group_id cell $cell_name {} cell_not_found {}
+        } else {
+            fpl26_feature_blocker_add_diagnostic diagnostics \
+                $candidate_group_id cell $cell_name {} ambiguous_cell_name $count
+        }
+    }
+    return $resolved
+}
+
+proc fpl26_feature_blocker_resolve_nets {candidate_group_id net_names diagnostics_var} {
+    upvar 1 $diagnostics_var diagnostics
+    set resolved {}
+    foreach net_name [fpl26_feature_unique_list $net_names] {
+        set filter [fpl26_feature_blocker_exact_filter $net_name]
+        if {[catch {set matches [get_nets -quiet -hierarchical -filter $filter]} message]} {
+            fpl26_feature_blocker_add_diagnostic diagnostics \
+                $candidate_group_id net $net_name {} net_query_failed $message
+            continue
+        }
+        set count [llength $matches]
+        if {$count == 1} {
+            lappend resolved [lindex $matches 0]
+        } elseif {$count == 0} {
+            fpl26_feature_blocker_add_diagnostic diagnostics \
+                $candidate_group_id net $net_name {} net_not_found {}
+        } else {
+            fpl26_feature_blocker_add_diagnostic diagnostics \
+                $candidate_group_id net $net_name {} ambiguous_net_name $count
+        }
+    }
+    return $resolved
+}
+
+proc fpl26_feature_blocker_object_name {object fallback_name} {
+    if {[catch {set name [get_property NAME $object]}]} {
+        return $fallback_name
+    }
+    if {$name eq ""} {
+        return $fallback_name
+    }
+    return $name
+}
+
+proc fpl26_feature_blocker_property {
+    candidate_group_id
+    object_type
+    object_name
+    object
+    property
+    diagnostics_var
+} {
+    upvar 1 $diagnostics_var diagnostics
+    if {[catch {set value [get_property $property $object]} message]} {
+        fpl26_feature_blocker_add_diagnostic diagnostics \
+            $candidate_group_id $object_type $object_name $property property_query_failed $message
+        return {}
+    }
+    return $value
+}
+
+proc fpl26_feature_blocker_bool_true {value} {
+    set normalized [string tolower [string trim $value]]
+    return [expr {$normalized eq "1" || $normalized eq "true" || $normalized eq "yes"}]
+}
+
+proc fpl26_feature_blocker_lut_size {ref_name primitive_type} {
+    set combined [string toupper [format "%s %s" $ref_name $primitive_type]]
+    if {[regexp {LUT([1-6])} $combined -> lut_size]} {
+        return $lut_size
+    }
+    return 0
+}
+
+proc fpl26_feature_blocker_join_list {values} {
+    set separator [format %c 31]
+    return [join [lsort -unique $values] $separator]
+}
+
+proc fpl26_feature_blocker_emit_diagnostics {diagnostics} {
+    foreach diagnostic $diagnostics {
+        lassign $diagnostic candidate_group_id object_type name property reason message
+        fpl26_feature_put_record FPL26_FEATURE_BLOCKER_DIAGNOSTIC [list \
+            schema_version 1 \
+            candidate_group_id $candidate_group_id \
+            object_type $object_type \
+            name $name \
+            property $property \
+            reason $reason \
+            message $message]
+    }
+}
+
+proc fpl26_collect_candidate_group_blockers {group_specs} {
+    set step validate_inputs
+    if {[catch {
+        if {[llength $group_specs] < 1} {
+            error "group_specs must contain at least one candidate group"
+        }
+        foreach group_spec $group_specs {
+            set step parse_group_spec
+            if {[llength $group_spec] != 3} {
+                error "each group spec must be {candidate_group_id cells nets}"
+            }
+            lassign $group_spec candidate_group_id cell_names net_names
+            if {$candidate_group_id eq ""} {
+                error "candidate_group_id must be non-empty"
+            }
+            set diagnostics {}
+            set unique_cells [fpl26_feature_unique_list $cell_names]
+            set unique_nets [fpl26_feature_unique_list $net_names]
+            set step resolve_group_objects
+            set cells [fpl26_feature_blocker_resolve_cells $candidate_group_id $unique_cells diagnostics]
+            set nets [fpl26_feature_blocker_resolve_nets $candidate_group_id $unique_nets diagnostics]
+
+            set dont_touch_cells 0
+            set lock_pins_luts 0
+            set loc_fixed_cells 0
+            set bel_fixed_cells 0
+            set lut_cells 0
+            array set lut_hist {lut1 0 lut2 0 lut3 0 lut4 0 lut5 0 lut6 0}
+            set step collect_cell_properties
+            foreach cell $cells {
+                set cell_name [fpl26_feature_blocker_object_name $cell {}]
+                set dont_touch [fpl26_feature_blocker_property \
+                    $candidate_group_id cell $cell_name $cell DONT_TOUCH diagnostics]
+                if {[fpl26_feature_blocker_bool_true $dont_touch]} {
+                    incr dont_touch_cells
+                }
+                set is_loc_fixed [fpl26_feature_blocker_property \
+                    $candidate_group_id cell $cell_name $cell IS_LOC_FIXED diagnostics]
+                if {[fpl26_feature_blocker_bool_true $is_loc_fixed]} {
+                    incr loc_fixed_cells
+                }
+                set is_bel_fixed [fpl26_feature_blocker_property \
+                    $candidate_group_id cell $cell_name $cell IS_BEL_FIXED diagnostics]
+                if {[fpl26_feature_blocker_bool_true $is_bel_fixed]} {
+                    incr bel_fixed_cells
+                }
+                set ref_name [fpl26_feature_blocker_property \
+                    $candidate_group_id cell $cell_name $cell REF_NAME diagnostics]
+                set primitive_type [fpl26_feature_blocker_property \
+                    $candidate_group_id cell $cell_name $cell PRIMITIVE_TYPE diagnostics]
+                set lut_size [fpl26_feature_blocker_lut_size $ref_name $primitive_type]
+                if {$lut_size >= 1 && $lut_size <= 6} {
+                    incr lut_cells
+                    incr lut_hist(lut$lut_size)
+                    set lock_pins [fpl26_feature_blocker_property \
+                        $candidate_group_id cell $cell_name $cell LOCK_PINS diagnostics]
+                    if {[string trim $lock_pins] ne ""} {
+                        incr lock_pins_luts
+                    }
+                }
+            }
+
+            set mark_debug_nets 0
+            set step collect_net_properties
+            foreach net $nets {
+                set net_name [fpl26_feature_blocker_object_name $net {}]
+                set mark_debug [fpl26_feature_blocker_property \
+                    $candidate_group_id net $net_name $net MARK_DEBUG diagnostics]
+                if {[fpl26_feature_blocker_bool_true $mark_debug]} {
+                    incr mark_debug_nets
+                }
+            }
+
+            set lut_histogram [join [list \
+                lut1:$lut_hist(lut1) \
+                lut2:$lut_hist(lut2) \
+                lut3:$lut_hist(lut3) \
+                lut4:$lut_hist(lut4) \
+                lut5:$lut_hist(lut5) \
+                lut6:$lut_hist(lut6)] ","]
+            set pblocks_collected false
+            set pblocks_overlapped {}
+            set pblock_overlap_reason pblock_overlap_query_not_collected
+
+            fpl26_feature_put_record FPL26_FEATURE_BLOCKERS [list \
+                schema_version 1 \
+                status ok \
+                candidate_group_id $candidate_group_id \
+                source {Vivado properties + RapidWright object metadata} \
+                input_cell_count [llength $unique_cells] \
+                resolved_cell_count [llength $cells] \
+                unresolved_cell_count [expr {[llength $unique_cells] - [llength $cells]}] \
+                input_net_count [llength $unique_nets] \
+                resolved_net_count [llength $nets] \
+                unresolved_net_count [expr {[llength $unique_nets] - [llength $nets]}] \
+                dont_touch_cells $dont_touch_cells \
+                mark_debug_nets $mark_debug_nets \
+                lock_pins_luts $lock_pins_luts \
+                loc_fixed_cells $loc_fixed_cells \
+                bel_fixed_cells $bel_fixed_cells \
+                lut_cells $lut_cells \
+                lut_input_size_histogram $lut_histogram \
+                pblocks_collected $pblocks_collected \
+                pblocks_overlapped [fpl26_feature_blocker_join_list $pblocks_overlapped] \
+                pblock_overlap_reason $pblock_overlap_reason]
+            fpl26_feature_blocker_emit_diagnostics $diagnostics
+        }
+    } message]} {
+        fpl26_feature_put_record FPL26_FEATURE_BLOCKER_ERROR [list \
+            schema_version 1 \
+            status error \
+            step $step \
+            reason blocker_collection_failed \
+            message $message]
+        error $message
+    }
+}
