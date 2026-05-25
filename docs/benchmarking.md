@@ -4,7 +4,7 @@ The general benchmark harness is `tools/benchmark/run_recipe_portfolio_benchmark
 
 It is the restructuring safety harness and the primary proof path for the current runtime loop. Keep it working after every cleanup seam.
 
-The focused feature extraction smoke harness is `tools/feature_extraction/feature_extraction_benchmark.py`. It is separate from the recipe portfolio benchmark and exists to grow the new evidence-first feature extraction artifacts one producer at a time. It has no dry-run mode; it starts real Vivado and RapidWright sessions, writes the Prompt 0 feature extraction artifact filenames, emits real `vivado_critical_paths.json` timing evidence, and records explicit `not_implemented` producer statuses for the later extractor artifacts.
+The focused feature extraction smoke harness is `tools/feature_extraction/feature_extraction_benchmark.py`. It is separate from the recipe portfolio benchmark and exists to grow the new evidence-first feature extraction artifacts one producer at a time. It has no dry-run mode; it starts real Vivado and RapidWright sessions, writes the Prompt 0 feature extraction artifact filenames, emits real `vivado_critical_paths.json` timing evidence, builds the timing-only `candidate_path_group_snapshot.json`, and records explicit `not_implemented` producer statuses for the later extractor artifacts.
 
 ## Module Ownership
 

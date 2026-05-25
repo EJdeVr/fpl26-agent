@@ -88,13 +88,7 @@
         "current_rank",
         "contains_current_absolute_worst_path",
         "selector",
-        "timing",
-        "geometry",
-        "route_branches",
-        "fanout",
-        "congestion_and_pressure_overlap",
-        "blockers",
-        "derived_evidence_flags"
+        "timing"
       ],
       "properties": {
         "candidate_group_id": { "$ref": "#/$defs/candidate_group_id" },

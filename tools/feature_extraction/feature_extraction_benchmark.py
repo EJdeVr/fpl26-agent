@@ -30,6 +30,9 @@ from runner import prepare_worker_classpath  # type: ignore[import-not-found]
 
 from fpl26_agent.config import AgentConfig, load_config
 from fpl26_agent.features import contracts
+from fpl26_agent.features.candidate_groups import (
+    build_candidate_path_group_snapshot,
+)
 from fpl26_agent.features.vivado_timing import (
     VIVADO_CRITICAL_PATH_EXPORT_SCHEMA,
     VivadoCriticalPathExport,
@@ -120,6 +123,12 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help="Number of worst paths per endpoint requested from Vivado get_timing_paths.",
     )
     parser.add_argument(
+        "--top-k-candidate-groups",
+        type=int,
+        default=5,
+        help="Number of timing-only candidate path groups to emit in the snapshot.",
+    )
+    parser.add_argument(
         "--save-output-dcp",
         action="store_true",
         help="Retain the case-local official_output.dcp for debugging.",
@@ -141,6 +150,8 @@ def run_benchmark(args: argparse.Namespace) -> int:
         raise ValueError("--max-paths must be positive")
     if args.nworst <= 0:
         raise ValueError("--nworst must be positive")
+    if args.top_k_candidate_groups <= 0:
+        raise ValueError("--top-k-candidate-groups must be positive")
     run_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
     output_dir = (
         args.output_dir.expanduser().resolve()
@@ -178,6 +189,9 @@ def run_benchmark(args: argparse.Namespace) -> int:
         "timing_export": {
             "max_paths": args.max_paths,
             "nworst": args.nworst,
+        },
+        "candidate_groups": {
+            "top_k": args.top_k_candidate_groups,
         },
         "cases": records,
     }
@@ -363,6 +377,23 @@ def run_one_case(
         producer_statuses[contracts.VIVADO_CRITICAL_PATHS_ARTIFACT] = (
             _vivado_critical_paths_status(critical_path_export)
         )
+
+        operation = "build_candidate_path_group_snapshot"
+        candidate_snapshot = build_candidate_path_group_snapshot(
+            critical_path_export,
+            iteration=0,
+            top_k=args.top_k_candidate_groups,
+        )
+        write_json_atomic(
+            artifact_paths[contracts.CANDIDATE_PATH_GROUP_SNAPSHOT_ARTIFACT],
+            candidate_snapshot,
+        )
+        producer_statuses[contracts.CANDIDATE_PATH_GROUP_SNAPSHOT_ARTIFACT] = (
+            _candidate_path_group_snapshot_status(
+                candidate_snapshot,
+                top_k=args.top_k_candidate_groups,
+            )
+        )
         status = "succeeded"
     except Exception as exc:
         failure = {
@@ -381,6 +412,26 @@ def run_one_case(
             try:
                 write_json_atomic(
                     artifact_paths[contracts.VIVADO_CRITICAL_PATHS_ARTIFACT],
+                    failed_artifact,
+                )
+            except Exception as artifact_exc:
+                failure["artifact_write_error"] = _exception_summary(artifact_exc)
+        if operation == "build_candidate_path_group_snapshot":
+            failed_artifact = _failed_artifact(
+                artifact_name=contracts.CANDIDATE_PATH_GROUP_SNAPSHOT_ARTIFACT,
+                schema_or_contract_version=(
+                    contracts.CANDIDATE_PATH_GROUP_SNAPSHOT_SCHEMA_VERSION
+                ),
+                producer="fpl26_agent.features.candidate_groups",
+                reason="Candidate group snapshot build failed; no synthetic groups emitted.",
+                error=_exception_summary(exc),
+            )
+            producer_statuses[contracts.CANDIDATE_PATH_GROUP_SNAPSHOT_ARTIFACT] = (
+                failed_artifact
+            )
+            try:
+                write_json_atomic(
+                    artifact_paths[contracts.CANDIDATE_PATH_GROUP_SNAPSHOT_ARTIFACT],
                     failed_artifact,
                 )
             except Exception as artifact_exc:
@@ -541,15 +592,6 @@ def _verify_prompt0_contracts() -> None:
 
 def _producer_statuses() -> dict[str, dict[str, Any]]:
     return {
-        contracts.CANDIDATE_PATH_GROUP_SNAPSHOT_ARTIFACT: _not_implemented_artifact(
-            artifact_name=contracts.CANDIDATE_PATH_GROUP_SNAPSHOT_ARTIFACT,
-            schema_or_contract_version=(
-                contracts.CANDIDATE_PATH_GROUP_SNAPSHOT_SCHEMA_VERSION
-            ),
-            producer="fpl26_agent.features.candidate_groups",
-            implemented_by_prompt=3,
-            reason="Candidate path group construction is added by Prompt 3.",
-        ),
         contracts.SELECTOR_VALIDATION_ARTIFACT: _not_implemented_artifact(
             artifact_name=contracts.SELECTOR_VALIDATION_ARTIFACT,
             schema_or_contract_version="not_defined_until_prompt_4",
@@ -584,6 +626,33 @@ def _producer_statuses() -> dict[str, dict[str, Any]]:
             producer="RapidWright CandidateGroupFeatureService enrichment",
             implemented_by_prompt=8,
             reason="RapidWright geometry, route, fanout, blockers, pressure, and evidence flags are added by later prompts.",
+        ),
+    }
+
+
+def _candidate_path_group_snapshot_status(
+    snapshot: dict[str, Any],
+    *,
+    top_k: int,
+) -> dict[str, Any]:
+    candidate_path_groups = snapshot.get("candidate_path_groups", [])
+    group_count = (
+        len(candidate_path_groups)
+        if isinstance(candidate_path_groups, list)
+        else 0
+    )
+    return {
+        "artifact_name": contracts.CANDIDATE_PATH_GROUP_SNAPSHOT_ARTIFACT,
+        "schema_or_contract_version": (
+            contracts.CANDIDATE_PATH_GROUP_SNAPSHOT_SCHEMA_VERSION
+        ),
+        "producer": "fpl26_agent.features.candidate_groups",
+        "status": "ok",
+        "source": "Vivado critical path export",
+        "top_k": top_k,
+        "emitted_group_count": group_count,
+        "current_most_critical_group_id": snapshot.get(
+            "current_most_critical_group_id"
         ),
     }
 
