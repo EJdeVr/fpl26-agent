@@ -140,6 +140,20 @@ class RuntimeLoopFakeTests(unittest.TestCase):
         self.assertEqual(result.promoted_count, 1)
         self.assertEqual(result.action_attempts[0].action_id, "physopt.runtime")
         self.assertEqual(result.stop_reason, "iteration_bound")
+        planner_records = result.artifacts["planner_records"]
+        self.assertTrue(
+            any(record.get("trace_type") == "action_prepared" for record in planner_records)
+        )
+        self.assertTrue(
+            any(record.get("trace_type") == "action_execution" for record in planner_records)
+        )
+        prepared = next(
+            record["prepared_action"]
+            for record in planner_records
+            if record.get("trace_type") == "action_prepared"
+        )
+        self.assertEqual(prepared["params"]["physopt_mode"], "scoped_routing_opt")
+        self.assertIn("attempt_key", prepared)
 
     def test_rejected_candidate_restores_clean_best_state(self) -> None:
         rw_worker = FakeRwWorker()

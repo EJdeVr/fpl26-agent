@@ -1,18 +1,21 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
-from dataclasses import replace
 from pathlib import Path
 import time
 from typing import Any
 
-from fpl26_agent.actions import ActionRegistry, build_default_action_registry
+from fpl26_agent.actions import (
+    Action,
+    ActionExecutionRequest,
+    ActionExecutionResult,
+    ActionRegistry,
+    PreparedAction,
+    build_default_action_registry,
+)
 from fpl26_agent.history.candidate_store import CandidateStore
 from fpl26_agent.history.regression_log import RegressionLog
 from fpl26_agent.planning import NullPlanner, PlannerDecision, PlanningRequest
-from fpl26_agent.policy.action_catalog import build_action_catalog, entry_by_id
-from fpl26_agent.recipes.base import RecipeExecutionRequest
-from fpl26_agent.recipes.physopt_portfolio import PhysoptPortfolioRecipe, is_physopt_action
 from fpl26_agent.runtime.context import RunContext
 from fpl26_agent.runtime.measurement import CurrentMeasurement, measure_current_best
 from fpl26_agent.runtime.results import (
@@ -23,7 +26,7 @@ from fpl26_agent.runtime.results import (
     ToolCallSummary,
     json_ready,
 )
-from fpl26_agent.runtime.tool_state import ActionToolContract, ToolStateTracker
+from fpl26_agent.runtime.tool_state import ToolStateTracker
 from fpl26_agent.types import (
     CandidateOutcome,
     CandidateResult,
@@ -57,7 +60,6 @@ def run_optimizer_loop(
     promotion_gate_fn: PromotionGateFn = run_promotion_gate,
     candidate_store_factory: CandidateStoreFactory = CandidateStore,
     regression_log_factory: RegressionLogFactory = RegressionLog,
-    physopt_recipe: PhysoptPortfolioRecipe | None = None,
 ) -> RuntimeRunResult:
     """Run the final-shaped optimizer loop for the first supported action path."""
 
@@ -158,7 +160,10 @@ def run_optimizer_loop(
                     break
 
                 action = decision.action
-                validation_error = _validate_runtime_action(registry, action)
+                prepared_action, executable_action, validation_error = _prepare_runtime_action(
+                    registry,
+                    action,
+                )
                 if validation_error is not None:
                     status = "failed"
                     stop_reason = validation_error
@@ -172,26 +177,53 @@ def run_optimizer_loop(
                         )
                     )
                     break
+                assert prepared_action is not None
+                assert executable_action is not None
 
                 candidate_id = _candidate_id(iteration, action.action_id)
+                prepared_action = _with_candidate_metadata(
+                    prepared_action,
+                    candidate_id=candidate_id,
+                )
+                runtime_contract = executable_action.tool_contract.to_runtime_contract()
+                try:
+                    tool_state.assert_ready_for_action(runtime_contract)
+                except Exception as exc:
+                    status = "failed"
+                    stop_reason = f"{ACTION_VALIDATION_FAILED}: {exc}"
+                    iterations.append(
+                        RuntimeIteration(
+                            iteration_index=iteration,
+                            action_id=action.action_id,
+                            measurement_before=current_measurement,
+                            planned_action=decision.to_json_dict(),
+                            stop_reason=stop_reason,
+                        )
+                    )
+                    break
+                planner_records.append(
+                    _action_prepared_record(iteration, prepared_action)
+                )
                 tool_state_snapshots.append(
                     _tool_state_record("before_action", tool_state, iteration=iteration)
                 )
-                result = _execute_physopt_attempt(
+                result = _execute_action_attempt(
                     context=context,
                     active_vivado=active_vivado,
                     active_rw=active_rw,
-                    registry=registry,
+                    executable_action=executable_action,
+                    prepared_action=prepared_action,
+                    runtime_contract=runtime_contract,
                     tool_state=tool_state,
                     store=store,
                     regression_log=regression_log,
                     current_measurement=current_measurement,
                     candidate_id=candidate_id,
                     iteration=iteration,
-                    decision=decision,
                     promotion_gate_fn=promotion_gate_fn,
-                    physopt_recipe=physopt_recipe or PhysoptPortfolioRecipe(),
+                    official_fingerprint_cache=official_fingerprint_cache,
                     recipe_provenance_paths=recipe_provenance_paths,
+                    planner_records=planner_records,
                 )
                 candidate_records.append(result.to_dict())
                 action_attempts.append(_attempt_from_candidate(result))
@@ -294,51 +326,49 @@ def run_optimizer_loop(
     )
 
 
-def _execute_physopt_attempt(
+def _execute_action_attempt(
     *,
     context: RunContext,
     active_vivado: Any,
     active_rw: Any,
-    registry: ActionRegistry,
+    executable_action: Action,
+    prepared_action: PreparedAction,
+    runtime_contract: Any,
     tool_state: ToolStateTracker,
     store: CandidateStore,
     regression_log: RegressionLog,
     current_measurement: CurrentMeasurement,
     candidate_id: str,
     iteration: int,
-    decision: PlannerDecision,
     promotion_gate_fn: PromotionGateFn,
-    physopt_recipe: PhysoptPortfolioRecipe,
+    official_fingerprint_cache: OfficialLogicalFingerprintCache,
     recipe_provenance_paths: list[Path],
+    planner_records: list[Mapping[str, Any]],
 ) -> CandidateResult:
-    assert decision.action is not None
-    catalog_entry = _catalog_entry_for_action(decision.action.action_id, decision.action.params)
     scratch_path = context.checkpoint_manager.scratch_path(iteration).resolve()
     scratch_path.parent.mkdir(parents=True, exist_ok=True)
-    contract = ActionToolContract.vivado_current_candidate()
     source_checkpoint_identity = tool_state.lifecycle.feature_checkpoint_identity()
     tool_state.mark_action_started(
         candidate_id=candidate_id,
-        contract=contract,
-        reason=decision.action.action_id,
+        contract=runtime_contract,
+        reason=prepared_action.action_id,
     )
-    recipe_result = physopt_recipe.execute(
-        RecipeExecutionRequest(
-            candidate_id=candidate_id,
-            iteration=iteration,
-            catalog_entry=catalog_entry,
-            snapshot=current_measurement.feature_snapshot,
-            scratch_checkpoint_path=scratch_path,
-            contest_clock=context.contest_clock,
+    execution = executable_action.execute(
+        ActionExecutionRequest(
+            context=context,
+            prepared=prepared_action,
+            iteration_index=iteration,
+            measurement_before=current_measurement,
+            candidate_path=scratch_path,
             vivado_session=active_vivado,
             rw_worker=active_rw,
             critical_paths=current_measurement.critical_paths,
-            open_checkpoint_before_execution=False,
             policy_thresholds=context.policy_thresholds,
             source_checkpoint_identity=source_checkpoint_identity,
         )
     )
-    if not recipe_result.mutated:
+    planner_records.append(_action_execution_record(iteration, execution))
+    if not execution.mutated:
         rollback_source = _restore_failed_recipe(
             context=context,
             active_vivado=active_vivado,
@@ -352,10 +382,10 @@ def _execute_physopt_attempt(
             measurement=current_measurement,
             candidate_id=candidate_id,
             iteration=iteration,
-            action_id=decision.action.action_id,
-            action_params=recipe_result.action_params,
+            action_id=execution.action_id,
+            action_params=execution.action_params,
             checkpoint_path=scratch_path,
-            rejection_reason=recipe_result.failure_reason_code or "physopt_execution_failed",
+            rejection_reason=execution.failure_reason or "action_execution_failed",
             rollback_source=rollback_source,
         )
         store.write_candidate(result)
@@ -364,24 +394,24 @@ def _execute_physopt_attempt(
 
     tool_state.record_saved_candidate(
         candidate_id=candidate_id,
-        candidate_path=recipe_result.scratch_checkpoint_path,
-        contract=contract,
+        candidate_path=execution.candidate_path or scratch_path,
+        contract=runtime_contract,
     )
-    provenance_path = store.write_recipe_provenance(recipe_result.provenance)
+    provenance_path = store.write_recipe_provenance(execution.provenance)
     recipe_provenance_paths.append(provenance_path)
     gate_result = promotion_gate_fn(
         request=PromotionGateRequest(
             candidate_id=candidate_id,
             iteration=iteration,
-            action_id=decision.action.action_id,
-            action_params=recipe_result.action_params,
+            action_id=execution.action_id,
+            action_params=execution.action_params,
             equivalence_mode=EquivalenceMode.RECIPE_CERTIFICATE,
             contest_clock=context.contest_clock,
             current_best_checkpoint=context.checkpoint_manager.official_output,
             current_best_metrics=current_measurement.metrics,
-            scratch_checkpoint=recipe_result.scratch_checkpoint_path,
+            scratch_checkpoint=execution.candidate_path or scratch_path,
             equivalence_artifact_dir=store.equivalence_dir,
-            fast_gate_evidence=recipe_result.fast_gate_evidence,
+            fast_gate_evidence=execution.evidence.get("fast_gate_evidence"),
             certificate_path=provenance_path,
         ),
         vivado_session=active_vivado,
@@ -389,7 +419,7 @@ def _execute_physopt_attempt(
         rw_worker=active_rw,
         candidate_store=store,
         regression_log=regression_log,
-        official_fingerprint_cache=OfficialLogicalFingerprintCache(),
+        official_fingerprint_cache=official_fingerprint_cache,
         checkpoint_lifecycle=tool_state.lifecycle,
     )
     return gate_result.candidate_result
@@ -435,22 +465,40 @@ def _planning_request(
     )
 
 
-def _validate_runtime_action(registry: ActionRegistry, action) -> str | None:
+def _prepare_runtime_action(
+    registry: ActionRegistry,
+    action: Any,
+) -> tuple[PreparedAction | None, Action | None, str | None]:
     try:
         registry.validate_action_id(action.action_id)
         registry.validate_params(action.action_id, action.params)
+        executable_action = registry.get_action(action.action_id)
+        prepared = executable_action.prepare(
+            params=action.params,
+            rationale=action.rationale,
+            source=action.source,
+        )
     except Exception as exc:
-        return f"{ACTION_VALIDATION_FAILED}: {exc}"
-    if not is_physopt_action(action.action_id):
-        return f"{UNSUPPORTED_RUNTIME_ACTION}: {action.action_id}"
-    return None
+        message = str(exc)
+        if "metadata-only or unsupported" in message:
+            return None, None, f"{UNSUPPORTED_RUNTIME_ACTION}: {action.action_id}"
+        return None, None, f"{ACTION_VALIDATION_FAILED}: {exc}"
+    return prepared, executable_action, None
 
 
-def _catalog_entry_for_action(action_id: str, params: Mapping[str, Any]):
-    entry = entry_by_id(build_action_catalog(), action_id)
-    if not params:
-        return entry
-    return replace(entry, params={**dict(entry.params), **dict(params)})
+def _with_candidate_metadata(
+    prepared: PreparedAction,
+    *,
+    candidate_id: str,
+) -> PreparedAction:
+    return PreparedAction(
+        spec=prepared.spec,
+        action_id=prepared.action_id,
+        params=prepared.params,
+        attempt_key=prepared.attempt_key,
+        rationale=prepared.rationale,
+        metadata={**dict(prepared.metadata), "candidate_id": candidate_id},
+    )
 
 
 def _restore_failed_recipe(
@@ -574,6 +622,30 @@ def _planner_record(iteration: int, decision: PlannerDecision) -> Mapping[str, A
         "runtime": "loop",
         "iteration": iteration,
         "decision": decision.to_json_dict(),
+    }
+
+
+def _action_prepared_record(
+    iteration: int,
+    prepared: PreparedAction,
+) -> Mapping[str, Any]:
+    return {
+        "trace_type": "action_prepared",
+        "runtime": "loop",
+        "iteration": iteration,
+        "prepared_action": prepared.to_json_dict(),
+    }
+
+
+def _action_execution_record(
+    iteration: int,
+    execution: ActionExecutionResult,
+) -> Mapping[str, Any]:
+    return {
+        "trace_type": "action_execution",
+        "runtime": "loop",
+        "iteration": iteration,
+        "execution": execution.to_json_dict(),
     }
 
 

@@ -7,8 +7,11 @@ from typing import Any
 from jsonschema import Draft202012Validator
 from jsonschema.exceptions import ValidationError
 
-from fpl26_agent.actions.base import ActionSpec, ActionToolContract
-from fpl26_agent.actions.physopt import build_physopt_action_specs
+from fpl26_agent.actions.base import Action, ActionSpec, ActionToolContract
+from fpl26_agent.actions.physopt import (
+    build_physopt_action_specs,
+    build_physopt_actions,
+)
 from fpl26_agent.policy.action_catalog import (
     P4_VALIDATION_NOOP,
     ActionCatalogEntry,
@@ -18,17 +21,34 @@ from fpl26_agent.types import ActionId, EquivalenceMode
 
 
 class ActionRegistry:
-    def __init__(self, specs: Iterable[ActionSpec]) -> None:
+    def __init__(
+        self,
+        specs: Iterable[ActionSpec],
+        *,
+        actions: Iterable[Action] = (),
+    ) -> None:
         ordered = tuple(specs)
         by_id: dict[str, ActionSpec] = {}
         for spec in ordered:
             if spec.action_id in by_id:
                 raise ValueError(f"Duplicate action spec: {spec.action_id}")
             by_id[spec.action_id] = spec
+        action_by_id: dict[str, Action] = {}
+        for action in actions:
+            action_id = action.spec.action_id
+            if action_id not in by_id:
+                raise ValueError(f"Executable action has no registered spec: {action_id}")
+            if action_id in action_by_id:
+                raise ValueError(f"Duplicate executable action: {action_id}")
+            action_by_id[action_id] = action
         self._specs = ordered
         self._by_id = by_id
+        self._actions_by_id = action_by_id
 
     def get(self, action_id: str) -> ActionSpec:
+        return self.get_spec(action_id)
+
+    def get_spec(self, action_id: str) -> ActionSpec:
         spec = self.maybe_get(action_id)
         if spec is None:
             raise KeyError(f"Unknown action_id: {action_id}")
@@ -40,6 +60,16 @@ class ActionRegistry:
     def all_specs(self) -> tuple[ActionSpec, ...]:
         return self._specs
 
+    def get_action(self, action_id: str) -> Action:
+        self.validate_action_id(action_id)
+        action = self._actions_by_id.get(action_id)
+        if action is None:
+            raise KeyError(f"Action is metadata-only or unsupported by runtime loop: {action_id}")
+        return action
+
+    def maybe_get_action(self, action_id: str) -> Action | None:
+        return self._actions_by_id.get(action_id)
+
     def validate_action_id(self, action_id: str) -> None:
         if not isinstance(action_id, str) or not action_id:
             raise ValueError("action_id must be a non-empty string")
@@ -49,7 +79,7 @@ class ActionRegistry:
     def validate_params(self, action_id: str, params: Mapping[str, Any]) -> None:
         if not isinstance(params, Mapping):
             raise ValueError(f"Action params must be a mapping: {action_id}")
-        spec = self.get(action_id)
+        spec = self.get_spec(action_id)
         try:
             Draft202012Validator(dict(spec.params_schema)).validate(dict(params))
         except ValidationError as exc:
@@ -72,7 +102,9 @@ def build_default_action_registry(
         for entry in legacy_catalog
         if entry.action_id != P4_VALIDATION_NOOP
     }
-    specs = list(build_physopt_action_specs(legacy_by_id))
+    physopt_specs = build_physopt_action_specs(legacy_by_id)
+    specs = list(physopt_specs)
+    actions = list(build_physopt_actions(physopt_specs, legacy_by_id))
     first_class_ids = {spec.action_id for spec in specs}
     if include_legacy_metadata:
         specs.extend(
@@ -80,7 +112,7 @@ def build_default_action_registry(
             for entry in legacy_catalog
             if entry.action_id != P4_VALIDATION_NOOP and entry.action_id not in first_class_ids
         )
-    return ActionRegistry(specs)
+    return ActionRegistry(specs, actions=actions)
 
 
 def _legacy_metadata_spec(entry: ActionCatalogEntry) -> ActionSpec:

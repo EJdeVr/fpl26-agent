@@ -32,6 +32,7 @@ By default, real benchmark runs delete bulky DCP bundles after recording checkpo
 ## Planner Modes
 
 The benchmark accepts `planner: scripted`, `planner: null`, and `planner: current-policy`.
+For ad hoc non-manifest runs, use `--planner scripted`, `--planner null`, or `--planner current-policy`.
 
 - `scripted` records a final-shaped planner decision. In `runtime: compat`, the selected action is used as a compatibility filter for the legacy controller. In `runtime: loop`, supported actions are selected by the new runtime loop.
 - `null` records a stop decision and writes the artifact contract without running FPGA tools.

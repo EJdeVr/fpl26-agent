@@ -74,6 +74,25 @@ class ControlLoopBenchmarkToolTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "requires action_id"):
             tool.scenario_specs_from_inputs(tool.parse_args_for_test([]), manifest)
 
+    def test_cli_scenarios_accept_runtime_loop_scripted_planner(self) -> None:
+        tool = _load_tool_module()
+        args = tool.parse_args_for_test(
+            [
+                "--runtime",
+                "loop",
+                "--planner",
+                "scripted",
+                "--scenarios",
+                "physopt.runtime",
+            ]
+        )
+
+        scenarios = tool.scenario_specs_from_inputs(args, {})
+
+        self.assertEqual(scenarios[0].runtime, "loop")
+        self.assertEqual(scenarios[0].planner, "scripted")
+        self.assertEqual(scenarios[0].action_id, "physopt.runtime")
+
     def test_default_dcp_retention_deletes_output_and_scratch_bundles(self) -> None:
         tool = _load_tool_module()
         with tempfile.TemporaryDirectory() as tmp:

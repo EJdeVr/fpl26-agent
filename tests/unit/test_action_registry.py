@@ -13,8 +13,8 @@ class ActionRegistryTests(unittest.TestCase):
     def test_default_registry_exposes_first_class_physopt_specs(self) -> None:
         registry = build_default_action_registry()
 
-        runtime = registry.get(ActionId.PHYSOPT_RUNTIME.value)
-        explore = registry.get(ActionId.PHYSOPT_EXPLORE.value)
+        runtime = registry.get_spec(ActionId.PHYSOPT_RUNTIME.value)
+        explore = registry.get_spec(ActionId.PHYSOPT_EXPLORE.value)
 
         self.assertEqual(runtime.action_id, "physopt.runtime")
         self.assertEqual(explore.action_id, "physopt.explore")
@@ -23,6 +23,22 @@ class ActionRegistryTests(unittest.TestCase):
         self.assertEqual(runtime.tool_contract.candidate_source, "vivado")
         self.assertEqual(runtime.equivalence_mode_value, EquivalenceMode.RECIPE_CERTIFICATE.value)
         self.assertEqual(runtime.estimated_runtime_sec, 180)
+
+    def test_default_registry_returns_executable_physopt_actions(self) -> None:
+        registry = build_default_action_registry()
+
+        action = registry.get_action(ActionId.PHYSOPT_RUNTIME.value)
+        prepared = action.prepare(params={}, rationale="registry smoke")
+
+        self.assertEqual(action.spec.action_id, ActionId.PHYSOPT_RUNTIME.value)
+        self.assertEqual(prepared.params["physopt_mode"], "scoped_routing_opt")
+        self.assertTrue(action.tool_contract.mutates_vivado)
+
+    def test_metadata_only_actions_are_not_executable_in_runtime_loop(self) -> None:
+        registry = build_default_action_registry()
+
+        with self.assertRaisesRegex(KeyError, "metadata-only or unsupported"):
+            registry.get_action(ActionId.MOVE_DETOUR_GUIDED.value)
 
     def test_specs_are_phase_free(self) -> None:
         registry = build_default_action_registry()

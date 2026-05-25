@@ -1839,6 +1839,12 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help="Runtime engine for CLI scenarios: compat uses the old controller adapter; loop uses runtime.loop.",
     )
     parser.add_argument(
+        "--planner",
+        choices=("current-policy", "scripted", "null"),
+        default="current-policy",
+        help="Planner mode for CLI scenarios when no manifest scenarios are supplied.",
+    )
+    parser.add_argument(
         "--max-iterations",
         type=int,
         default=None,
@@ -1969,7 +1975,7 @@ def scenario_specs_from_inputs(
         return tuple(
             ScenarioSpec(
                 id=scenario,
-                planner="current-policy",
+                planner=args.planner,
                 runtime=args.runtime,
                 action_id=None if scenario == POLICY_SCENARIO else scenario,
             )
