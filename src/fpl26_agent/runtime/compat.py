@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 import time
 from typing import Any
@@ -15,6 +15,15 @@ from fpl26_agent.policy.action_catalog import (
     ActionCatalogEntry,
     build_action_catalog,
     entry_by_id,
+)
+from fpl26_agent.runtime.context import RunContext, RunIdentity
+from fpl26_agent.runtime.results import (
+    ActionAttemptRecord,
+    PromotionSummary,
+    RuntimeIteration as IterationRecord,
+    RuntimeRunResult as RunSummary,
+    ToolCallSummary,
+    json_ready,
 )
 
 
@@ -35,148 +44,25 @@ class BenchmarkRunRequest:
     vivado_session_factory: SessionFactory
     rw_worker_factory: SessionFactory
     candidate_store_factory: CandidateStoreFactory
+    max_seconds: float | None = None
 
-
-@dataclass(frozen=True)
-class IterationRecord:
-    iteration: int
-    action_id: str
-    outcome: str | None
-    promoted: bool
-    rejection_reason: str | None = None
-
-    def to_json_dict(self) -> dict[str, Any]:
-        return json_ready(
-            {
-                "iteration": self.iteration,
-                "action_id": self.action_id,
-                "outcome": self.outcome,
-                "promoted": self.promoted,
-                "rejection_reason": self.rejection_reason,
-            }
-        )
-
-
-@dataclass(frozen=True)
-class ActionAttemptRecord:
-    candidate_id: str
-    iteration: int
-    action_id: str
-    action_params: Mapping[str, Any]
-    outcome: str | None
-    promoted: bool
-    rejection_reason: str | None = None
-
-    def to_json_dict(self) -> dict[str, Any]:
-        return json_ready(
-            {
-                "candidate_id": self.candidate_id,
-                "iteration": self.iteration,
-                "action_id": self.action_id,
-                "action_params": dict(self.action_params),
-                "outcome": self.outcome,
-                "promoted": self.promoted,
-                "rejection_reason": self.rejection_reason,
-            }
-        )
-
-
-@dataclass(frozen=True)
-class PromotionSummary:
-    promoted_count: int
-    rejected_count: int
-    promoted_candidate_ids: tuple[str, ...] = ()
-
-    def to_json_dict(self) -> dict[str, Any]:
-        return {
-            "promoted_count": self.promoted_count,
-            "rejected_count": self.rejected_count,
-            "promoted_candidate_ids": list(self.promoted_candidate_ids),
-        }
-
-
-@dataclass(frozen=True)
-class ToolCallSummary:
-    counts: Mapping[str, Any] = field(default_factory=dict)
-
-    def to_json_dict(self) -> dict[str, Any]:
-        return json_ready(dict(self.counts))
-
-
-@dataclass(frozen=True)
-class RunSummary:
-    run_id: str
-    benchmark_id: str
-    scenario_id: str
-    action_id: str | None
-    input_dcp: Path
-    official_output: Path
-    status: str
-    stop_reason: str | None
-    duration_sec: float | None
-    baseline_metrics: Mapping[str, Any] | None
-    current_metrics: Mapping[str, Any] | None
-    final_metrics: Mapping[str, Any] | None
-    baseline_candidate: Mapping[str, Any] | None
-    feature_snapshot: Mapping[str, Any] | None
-    admissions: tuple[Mapping[str, Any], ...]
-    ranked_actions: tuple[Mapping[str, Any], ...]
-    candidate_records: tuple[Mapping[str, Any], ...]
-    iterations: tuple[IterationRecord, ...]
-    action_attempts: tuple[ActionAttemptRecord, ...]
-    promotion: PromotionSummary
-    tool_calls: ToolCallSummary
-    artifacts: Mapping[str, Any]
-    action_catalog: tuple[Mapping[str, Any], ...]
-    catalog_mode: str
-    compatibility_notes: tuple[str, ...] = ()
-
-    @property
-    def promoted_count(self) -> int:
-        return self.promotion.promoted_count
-
-    @property
-    def rejected_count(self) -> int:
-        return self.promotion.rejected_count
-
-    @property
-    def candidate_count(self) -> int:
-        return len(self.candidate_records)
-
-    def to_json_dict(self) -> dict[str, Any]:
-        return json_ready(
-            {
-                "run_id": self.run_id,
-                "benchmark_id": self.benchmark_id,
-                "scenario_id": self.scenario_id,
-                "action_id": self.action_id,
-                "input_dcp": self.input_dcp,
-                "official_output": self.official_output,
-                "status": self.status,
-                "stop_reason": self.stop_reason,
-                "duration_sec": self.duration_sec,
-                "baseline_metrics": self.baseline_metrics,
-                "current_metrics": self.current_metrics,
-                "final_metrics": self.final_metrics,
-                "baseline_candidate": self.baseline_candidate,
-                "feature_snapshot": self.feature_snapshot,
-                "admissions": list(self.admissions),
-                "ranked_actions": list(self.ranked_actions),
-                "candidate_records": list(self.candidate_records),
-                "iterations": [iteration.to_json_dict() for iteration in self.iterations],
-                "action_attempts": [attempt.to_json_dict() for attempt in self.action_attempts],
-                "promotion": self.promotion.to_json_dict(),
-                "tool_calls": self.tool_calls.to_json_dict(),
-                "artifacts": dict(self.artifacts),
-                "action_catalog": list(self.action_catalog),
-                "catalog_mode": self.catalog_mode,
-                "compatibility_notes": list(self.compatibility_notes),
-            }
+    def to_run_context(self) -> RunContext:
+        return RunContext.from_config(
+            identity=RunIdentity(
+                run_id=self.run_id,
+                benchmark_id=self.benchmark_id,
+                scenario_id=self.scenario_id,
+            ),
+            config=self.config,
+            input_dcp=self.input_dcp,
+            official_output=self.output_dcp,
+            max_iterations=self.max_iterations,
         )
 
 
 def run_compatible_control_loop(request: BenchmarkRunRequest) -> RunSummary:
     action_catalog = compatible_action_catalog(request.action_id)
+    runtime_context = _runtime_context_for_request(request)
     started = time.perf_counter()
     legacy_result = run_phase7_control_loop(
         input_dcp=request.input_dcp,
@@ -195,6 +81,7 @@ def run_compatible_control_loop(request: BenchmarkRunRequest) -> RunSummary:
         request=request,
         action_catalog=action_catalog,
         duration_sec=time.perf_counter() - started,
+        runtime_context=runtime_context,
     )
 
 
@@ -204,6 +91,7 @@ def normalize_legacy_result(
     request: BenchmarkRunRequest,
     action_catalog: Iterable[Any] | None = None,
     duration_sec: float | None = None,
+    runtime_context: RunContext | None = None,
 ) -> RunSummary:
     candidate_records = tuple(_to_dict(candidate) for candidate in getattr(legacy_result, "candidate_results", ()))
     action_attempts = tuple(_action_attempt_from_candidate(record) for record in candidate_records)
@@ -221,10 +109,17 @@ def normalize_legacy_result(
         ]
     )
     baseline = getattr(legacy_result, "baseline", None)
+    identity = (
+        runtime_context.identity
+        if runtime_context is not None
+        else RunIdentity(
+            run_id=request.run_id,
+            benchmark_id=request.benchmark_id,
+            scenario_id=request.scenario_id,
+        )
+    )
     return RunSummary(
-        run_id=request.run_id,
-        benchmark_id=request.benchmark_id,
-        scenario_id=request.scenario_id,
+        identity=identity,
         action_id=request.action_id,
         input_dcp=request.input_dcp,
         official_output=Path(getattr(legacy_result, "official_output", request.output_dcp)),
@@ -250,8 +145,22 @@ def normalize_legacy_result(
         artifacts=_legacy_artifacts(legacy_result),
         action_catalog=tuple(_normalize_policy_record(entry) for entry in tuple(action_catalog or ())),
         catalog_mode=catalog_mode_for_action(request.action_id),
-        compatibility_notes=("legacy_phase7_controller_adapter",),
+        compatibility_notes=_compatibility_notes(runtime_context),
+        raw_legacy_result=legacy_result,
     )
+
+
+def _runtime_context_for_request(request: BenchmarkRunRequest) -> RunContext | None:
+    try:
+        return request.to_run_context()
+    except AttributeError:
+        return None
+
+
+def _compatibility_notes(runtime_context: RunContext | None) -> tuple[str, ...]:
+    if runtime_context is None:
+        return ("legacy_phase7_controller_adapter",)
+    return ("legacy_phase7_controller_adapter", "runtime_context_available")
 
 
 def compatible_action_catalog(action_id: str | None) -> tuple[ActionCatalogEntry, ...] | None:
@@ -315,11 +224,12 @@ def _action_attempt_from_candidate(record: Mapping[str, Any]) -> ActionAttemptRe
 
 def _iteration_from_candidate(record: Mapping[str, Any]) -> IterationRecord:
     return IterationRecord(
-        iteration=int(record.get("iteration") or 0),
+        iteration_index=int(record.get("iteration") or 0),
         action_id=str(record.get("action_id") or ""),
         outcome=None if record.get("outcome") is None else str(record.get("outcome")),
         promoted=bool(record.get("promoted")),
         rejection_reason=None if record.get("rejection_reason") is None else str(record.get("rejection_reason")),
+        candidate_result=dict(record),
     )
 
 
@@ -372,16 +282,3 @@ def _normalize_policy_record(value: Any) -> dict[str, Any]:
     record.pop("scaffold_only", None)
     return record
 
-
-def json_ready(value: Any) -> Any:
-    if isinstance(value, Path):
-        return str(value)
-    if isinstance(value, Mapping):
-        return {str(key): json_ready(item) for key, item in value.items()}
-    if isinstance(value, (list, tuple)):
-        return [json_ready(item) for item in value]
-    if hasattr(value, "to_json_dict"):
-        return value.to_json_dict()
-    if hasattr(value, "to_dict"):
-        return value.to_dict()
-    return value
