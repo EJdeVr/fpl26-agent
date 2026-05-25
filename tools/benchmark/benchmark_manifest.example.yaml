@@ -12,6 +12,13 @@ benchmarks:
 
 scenarios:
   - id: physopt_runtime_smoke
-    planner: current-policy
+    planner: scripted
     action_id: physopt.runtime
+    actions:
+      - action_id: physopt.runtime
+        params: {}
+        rationale: smoke physopt run
+    max_iterations: 1
+  - id: no_action
+    planner: null
     max_iterations: 1

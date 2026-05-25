@@ -30,8 +30,15 @@ class ControlLoopBenchmarkToolTests(unittest.TestCase):
             "scenarios": [
                 {
                     "id": "physopt_runtime_smoke",
-                    "planner": "current-policy",
+                    "planner": "scripted",
                     "action_id": "physopt.runtime",
+                    "actions": [
+                        {
+                            "action_id": "physopt.runtime",
+                            "params": {},
+                            "rationale": "smoke physopt run",
+                        }
+                    ],
                     "max_iterations": 1,
                 }
             ],
@@ -44,8 +51,25 @@ class ControlLoopBenchmarkToolTests(unittest.TestCase):
         self.assertEqual(benchmarks[0].id, "vexriscv_re-place_2025.1")
         self.assertEqual(benchmarks[0].path_filter, "vexriscv")
         self.assertEqual(scenarios[0].id, "physopt_runtime_smoke")
+        self.assertEqual(scenarios[0].planner, "scripted")
         self.assertEqual(scenarios[0].action_id, "physopt.runtime")
+        self.assertEqual(scenarios[0].actions[0]["action_id"], "physopt.runtime")
         self.assertEqual(scenarios[0].controller_scenario, "physopt.runtime")
+
+    def test_manifest_rejects_invalid_scripted_action_shape(self) -> None:
+        tool = _load_tool_module()
+        manifest = {
+            "scenarios": [
+                {
+                    "id": "bad_script",
+                    "planner": "scripted",
+                    "actions": [{"params": {}}],
+                }
+            ],
+        }
+
+        with self.assertRaisesRegex(ValueError, "requires action_id"):
+            tool.scenario_specs_from_inputs(tool.parse_args_for_test([]), manifest)
 
     def test_dry_run_writes_phase_free_artifact_contract(self) -> None:
         tool = _load_tool_module()
@@ -67,8 +91,15 @@ class ControlLoopBenchmarkToolTests(unittest.TestCase):
                         "    filter: vexriscv_re-place_2025.1",
                         "scenarios:",
                         "  - id: physopt_runtime_smoke",
-                        "    planner: current-policy",
+                        "    planner: scripted",
                         "    action_id: physopt.runtime",
+                        "    actions:",
+                        "      - action_id: physopt.runtime",
+                        "        params: {}",
+                        "        rationale: smoke physopt run",
+                        "    max_iterations: 1",
+                        "  - id: no_action",
+                        "    planner: null",
                         "    max_iterations: 1",
                         "",
                     ]
@@ -89,24 +120,31 @@ class ControlLoopBenchmarkToolTests(unittest.TestCase):
                 exit_code = tool.main()
 
             self.assertEqual(exit_code, 0)
-            scenario_dirs = list(output_dir.glob("*/vexriscv_re-place_2025.1/physopt_runtime_smoke"))
-            self.assertEqual(len(scenario_dirs), 1)
-            scenario_dir = scenario_dirs[0]
-            for name in (
-                "summary.json",
-                "summary.md",
-                "timeline.jsonl",
-                "candidates.jsonl",
-                "metrics_before.json",
-                "metrics_after.json",
-                "planner_trace.jsonl",
-                "tool_calls.json",
-            ):
-                self.assertTrue((scenario_dir / name).exists(), name)
-            self.assertTrue((scenario_dir / "artifacts").is_dir())
-            summary_text = (scenario_dir / "summary.md").read_text(encoding="utf-8")
-            self.assertIn("Control Loop Scenario Summary", summary_text)
-            self.assertNotIn("Phase 7", summary_text)
+            for scenario in ("physopt_runtime_smoke", "no_action"):
+                scenario_dirs = list(output_dir.glob(f"*/vexriscv_re-place_2025.1/{scenario}"))
+                self.assertEqual(len(scenario_dirs), 1)
+                scenario_dir = scenario_dirs[0]
+                for name in (
+                    "summary.json",
+                    "summary.md",
+                    "timeline.jsonl",
+                    "candidates.jsonl",
+                    "metrics_before.json",
+                    "metrics_after.json",
+                    "planner_trace.jsonl",
+                    "tool_calls.json",
+                ):
+                    self.assertTrue((scenario_dir / name).exists(), name)
+                self.assertTrue((scenario_dir / "artifacts").is_dir())
+                summary_text = (scenario_dir / "summary.md").read_text(encoding="utf-8")
+                self.assertIn("Control Loop Scenario Summary", summary_text)
+                self.assertNotIn("Phase 7", summary_text)
+            trace = (
+                list(output_dir.glob("*/vexriscv_re-place_2025.1/physopt_runtime_smoke"))[0]
+                / "planner_trace.jsonl"
+            ).read_text(encoding="utf-8")
+            self.assertIn("planner_decision", trace)
+            self.assertIn("legacy_controller_action_filter", trace)
 
 
 def _load_tool_module():

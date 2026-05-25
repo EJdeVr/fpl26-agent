@@ -20,7 +20,17 @@ Use a one-iteration smoke on small DCPs when Vivado, RapidWright, and the benchm
 python tools/benchmark/run_recipe_portfolio_benchmark.py --manifest tools/benchmark/benchmark_manifest.example.yaml --max-dcps 1
 ```
 
-The manifest targets `vexriscv_re-place_2025.1` and `amd_mini-isp_2025.1` with the small `physopt.runtime` action.
+The manifest targets `vexriscv_re-place_2025.1` and `amd_mini-isp_2025.1` with a scripted `physopt.runtime` action plus a no-tool null-planner scenario for artifact-shape checks.
+
+## Planner Modes
+
+The benchmark accepts `planner: scripted`, `planner: null`, and `planner: current-policy`.
+
+- `scripted` records a final-shaped planner decision and uses the selected action as a compatibility filter for the legacy controller.
+- `null` records a stop decision and writes the artifact contract without running FPGA tools.
+- `current-policy` delegates selection to the legacy deterministic controller path and records that delegation in `planner_trace.jsonl`.
+
+Scripted action `params` are preserved in planner traces. Until the final runtime loop owns execution, the legacy controller still executes the action through its current catalog preset.
 
 ## Per-scenario artifact contract
 

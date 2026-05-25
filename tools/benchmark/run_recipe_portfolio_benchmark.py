@@ -25,6 +25,13 @@ if str(SRC_ROOT) not in sys.path:
 
 from fpl26_agent.config import AgentConfig, PolicyThresholds, discover_rapidwright_jar, load_config
 from fpl26_agent.history.candidate_store import CandidateStore
+from fpl26_agent.planning import (
+    NullPlanner,
+    PlannedAction,
+    PlannerDecision,
+    PlanningRequest,
+    ScriptedPlanner,
+)
 from fpl26_agent.runtime.compat import (
     BenchmarkRunRequest,
     NO_EXECUTABLE_ACTION,
@@ -121,6 +128,7 @@ class ScenarioSpec:
     planner: str = "current-policy"
     action_id: str | None = None
     max_iterations: int | None = None
+    actions: tuple[Mapping[str, Any], ...] = ()
 
     @property
     def controller_scenario(self) -> str:
@@ -1895,11 +1903,15 @@ def scenario_specs_from_inputs(
         if not isinstance(scenario_id, str) or not scenario_id:
             raise ValueError("Each manifest scenario requires a non-empty string 'id'")
         planner = item.get("planner", "current-policy")
+        if planner is None:
+            planner = "null"
         if not isinstance(planner, str) or not planner:
             raise ValueError(f"Scenario {scenario_id!r} planner must be a string")
         action_id = item.get("action_id")
         if action_id is not None and not isinstance(action_id, str):
             raise ValueError(f"Scenario {scenario_id!r} action_id must be a string")
+        actions = item.get("actions", ())
+        action_records = normalize_manifest_actions(actions, scenario_id=scenario_id)
         max_iterations = item.get("max_iterations")
         if max_iterations is not None and (
             not isinstance(max_iterations, int) or max_iterations <= 0
@@ -1913,9 +1925,46 @@ def scenario_specs_from_inputs(
                 planner=planner,
                 action_id=action_id,
                 max_iterations=max_iterations,
+                actions=action_records,
             )
         )
     return tuple(specs)
+
+
+def normalize_manifest_actions(
+    actions: object,
+    *,
+    scenario_id: str,
+) -> tuple[Mapping[str, Any], ...]:
+    if actions in (None, ()):
+        return ()
+    if not isinstance(actions, list):
+        raise ValueError(f"Scenario {scenario_id!r} actions must be a list")
+    normalized: list[Mapping[str, Any]] = []
+    for index, action in enumerate(actions):
+        if not isinstance(action, Mapping):
+            raise ValueError(f"Scenario {scenario_id!r} action {index} must be a mapping")
+        action_id = action.get("action_id")
+        if not isinstance(action_id, str) or not action_id:
+            raise ValueError(f"Scenario {scenario_id!r} action {index} requires action_id")
+        params = action.get("params", {})
+        if not isinstance(params, Mapping):
+            raise ValueError(f"Scenario {scenario_id!r} action {index} params must be a mapping")
+        rationale = action.get("rationale", "")
+        if not isinstance(rationale, str):
+            raise ValueError(f"Scenario {scenario_id!r} action {index} rationale must be a string")
+        source = action.get("source", "scripted")
+        if not isinstance(source, str) or not source:
+            raise ValueError(f"Scenario {scenario_id!r} action {index} source must be a non-empty string")
+        normalized.append(
+            {
+                "action_id": action_id,
+                "params": dict(params),
+                "rationale": rationale,
+                "source": source,
+            }
+        )
+    return tuple(normalized)
 
 
 def run_one_scenario(
@@ -1938,7 +1987,6 @@ def run_one_scenario(
     dry_run: bool,
 ) -> dict[str, Any]:
     scenario = scenario_spec.id
-    controller_scenario = scenario_spec.controller_scenario
     print(f"\n[{dcp_index}/{dcp_total} scenario {scenario_index}/{scenario_total}] {dcp_path} :: {scenario}")
     started = time.perf_counter()
     benchmark_id = benchmark_spec.id or dcp_path.stem
@@ -1975,6 +2023,9 @@ def run_one_scenario(
     rw_counter: CountingRwWorker | None = None
     active_config = None
     resource_plan: ResourcePlan | None = None
+    compatibility_action_id = scenario_spec.action_id
+    planner_decision: PlannerDecision | None = None
+    planner_traces: tuple[dict[str, Any], ...] = ()
 
     try:
         validate_artifact_id(benchmark_id)
@@ -1996,6 +2047,37 @@ def run_one_scenario(
                 "dry_run": dry_run,
             },
         )
+        failure_stage = "planner_decision"
+        planner_decision, compatibility_action_id, planner_traces = choose_compatibility_planner_decision(
+            scenario_spec,
+            benchmark_id=benchmark_id,
+        )
+        timeline.event(
+            "planner.decision",
+            details={
+                "planner": scenario_spec.planner,
+                "decision": None if planner_decision is None else planner_decision.to_json_dict(),
+                "compatibility_action_filter": compatibility_action_id,
+                "planner_trace": list(planner_traces),
+            },
+        )
+        if planner_decision is not None and planner_decision.kind == "invalid":
+            raise ValueError(f"Planner returned invalid decision: {planner_decision.reason}")
+        if planner_decision is not None and planner_decision.kind == "stop":
+            return run_dry_scenario(
+                dcp_path=dcp_path,
+                benchmark_id=benchmark_id,
+                scenario_spec=scenario_spec,
+                started=started,
+                run_id=run_id,
+                paths=paths,
+                timeline=timeline,
+                dry_run=dry_run,
+                planner_traces=planner_traces,
+                stop_reason=planner_decision.reason,
+                warnings=("planner_stopped_before_tool_execution",),
+                event_type="planner.stop",
+            )
         if dry_run:
             return run_dry_scenario(
                 dcp_path=dcp_path,
@@ -2005,6 +2087,8 @@ def run_one_scenario(
                 run_id=run_id,
                 paths=paths,
                 timeline=timeline,
+                dry_run=True,
+                planner_traces=planner_traces,
             )
         failure_stage = "input_identity_before"
         input_before = timeline.timed("input.identity.before", lambda: fingerprint_checkpoint(dcp_path))
@@ -2020,7 +2104,7 @@ def run_one_scenario(
                 active_config,
                 vivado=replace(active_config.vivado, command_timeout_sec=command_timeout_sec),
             )
-        if scenario_spec.action_id is not None and not strict_policy:
+        if compatibility_action_id is not None and not strict_policy:
             active_config = relax_policy_for_forced_scenario(active_config)
         resource_plan = resolve_resource_plan(active_config)
         timeline.event(
@@ -2032,7 +2116,7 @@ def run_one_scenario(
                 "resources": resource_plan.to_dict(),
                 "feature_extraction": active_config.feature_extraction.to_dict(),
                 "policy": active_config.policy.to_dict(),
-                "policy_relaxed_for_forced_scenario": scenario != POLICY_SCENARIO and not strict_policy,
+                "policy_relaxed_for_forced_scenario": compatibility_action_id is not None and not strict_policy,
                 "vivado": {
                     "executable": active_config.vivado.executable,
                     "startup_timeout_sec": active_config.vivado.startup_timeout_sec,
@@ -2055,10 +2139,10 @@ def run_one_scenario(
             "scenario.catalog",
             details={
                 "scenario": scenario,
-                "controller_scenario": controller_scenario,
+                "controller_scenario": compatibility_action_id or POLICY_SCENARIO,
                 "planner": scenario_spec.planner,
-                "action_id": scenario_spec.action_id,
-                "catalog_mode": catalog_mode_for_action(scenario_spec.action_id),
+                "action_id": compatibility_action_id,
+                "catalog_mode": catalog_mode_for_action(compatibility_action_id),
                 "action_catalog": "resolved_by_runtime_compat",
             },
         )
@@ -2117,7 +2201,7 @@ def run_one_scenario(
             run_id=f"{run_id}_{safe_scenario}",
             benchmark_id=benchmark_id,
             scenario_id=scenario,
-            action_id=scenario_spec.action_id,
+            action_id=compatibility_action_id,
             max_iterations=max_iterations,
             vivado_session_factory=vivado_factory,
             rw_worker_factory=rw_factory,
@@ -2180,7 +2264,7 @@ def run_one_scenario(
         )
         classification = classify_control_loop_safety(
             scenario=scenario,
-            action_id=scenario_spec.action_id,
+            action_id=compatibility_action_id,
             result=result,
             input_before_sha256=input_before.sha256,
             input_after_sha256=input_after.sha256,
@@ -2243,7 +2327,9 @@ def run_one_scenario(
         "benchmark_id": benchmark_id,
         "scenario": scenario,
         "planner": scenario_spec.planner,
-        "action_id": scenario_spec.action_id,
+        "action_id": compatibility_action_id,
+        "requested_action_id": scenario_spec.action_id,
+        "planner_decisions": list(planner_traces),
         "dry_run": dry_run,
         "input_dcp": str(dcp_path.resolve()),
         "status": classification.status,
@@ -2309,21 +2395,27 @@ def run_dry_scenario(
     run_id: str,
     paths: ScenarioRunPaths,
     timeline: TimelineLogger,
+    dry_run: bool = True,
+    planner_traces: tuple[dict[str, Any], ...] = (),
+    stop_reason: str = "dry_run",
+    warnings: tuple[str, ...] = ("dry_run_no_fpga_tools_executed",),
+    event_type: str = "dry_run.scenario",
 ) -> dict[str, Any]:
     paths.output_root.mkdir(parents=True, exist_ok=True)
     paths.artifact_root.mkdir(parents=True, exist_ok=True)
     timeline.event(
-        "dry_run.scenario",
+        event_type,
         details={
             "planner": scenario_spec.planner,
             "action_id": scenario_spec.action_id,
-            "message": "shape_validation_only_no_vivado_or_rapidwright",
+            "message": "no_vivado_or_rapidwright_executed",
+            "planner_trace": list(planner_traces),
         },
     )
     classification = SafetyClassification(
         status="succeeded",
         failures=(),
-        warnings=("dry_run_no_fpga_tools_executed",),
+        warnings=warnings,
     )
     elapsed = time.perf_counter() - started
     event_counts = empty_tool_call_summary()
@@ -2334,7 +2426,7 @@ def run_dry_scenario(
         "scenario": scenario_spec.id,
         "planner": scenario_spec.planner,
         "action_id": scenario_spec.action_id,
-        "dry_run": True,
+        "dry_run": dry_run,
         "input_dcp": str(dcp_path),
         "status": classification.status,
         "failures": list(classification.failures),
@@ -2360,7 +2452,7 @@ def run_dry_scenario(
         "final_official": None,
         "candidate_count": 0,
         "promoted_count": 0,
-        "stop_reason": "dry_run",
+        "stop_reason": stop_reason,
         "event_counts": event_counts,
         "resources": None,
         "surviving_scratch_paths": [],
@@ -2369,6 +2461,7 @@ def run_dry_scenario(
         "candidate_results": [],
         "recipe_provenance_artifact_paths": [],
         "movement_proof_artifact_paths": [],
+        "planner_decisions": list(planner_traces),
         "timestamp_utc": now_utc(),
     }
     timeline.event(
@@ -2819,12 +2912,14 @@ def planner_trace_records(
             "dry_run": record.get("dry_run", False),
         }
     ]
+    trace.extend(dict(decision) for decision in record.get("planner_decisions") or [])
     if result is None:
+        reason = "planner_stopped_before_controller" if record.get("stop_reason") == "planner_no_action" else "dry_run_or_controller_not_completed"
         trace.append(
             {
                 "trace_type": "planner_result",
                 "available": False,
-                "reason": "dry_run_or_controller_not_completed",
+                "reason": reason,
             }
         )
         return trace
@@ -2957,6 +3052,86 @@ def scenario_iterations(value: int | None, scenario: ScenarioSpec) -> int:
             raise ValueError("--max-iterations must be positive when provided")
         return selected
     return 4 if scenario.action_id is None else 1
+
+
+def choose_compatibility_planner_decision(
+    scenario_spec: ScenarioSpec,
+    *,
+    benchmark_id: str,
+) -> tuple[PlannerDecision | None, str | None, tuple[dict[str, Any], ...]]:
+    request = PlanningRequest(
+        iteration_index=0,
+        benchmark_id=benchmark_id,
+        scenario_id=scenario_spec.id,
+        action_specs=(),
+        previous_attempts=(),
+    )
+    if scenario_spec.planner == "null":
+        decision = NullPlanner().choose(request)
+        return decision, None, (_planner_decision_trace(scenario_spec, decision, None),)
+    if scenario_spec.planner == "scripted":
+        actions = scenario_spec.actions
+        if not actions and scenario_spec.action_id is not None:
+            actions = (
+                {
+                    "action_id": scenario_spec.action_id,
+                    "params": {},
+                    "rationale": "compatibility scripted action filter",
+                    "source": "scripted",
+                },
+            )
+        decision = ScriptedPlanner.from_manifest_actions(list(actions)).choose(request)
+        action_filter = None if decision.action is None else decision.action.action_id
+        return decision, action_filter, (_planner_decision_trace(scenario_spec, decision, action_filter),)
+    if scenario_spec.planner == "current-policy":
+        if scenario_spec.action_id is None:
+            return (
+                None,
+                None,
+                (
+                    {
+                        "trace_type": "planner_compatibility_delegate",
+                        "planner": "current-policy",
+                        "scenario": scenario_spec.id,
+                        "decision_available": False,
+                        "compatibility_action_filter": None,
+                        "reason": "legacy_controller_policy_selection",
+                    },
+                ),
+            )
+        decision = PlannerDecision.choose_action(
+            PlannedAction(
+                action_id=scenario_spec.action_id,
+                params={},
+                rationale="current-policy forced scenario compatibility filter",
+                source="current-policy-compat",
+            ),
+            reason="forced_action_filter_for_legacy_controller",
+        )
+        return decision, scenario_spec.action_id, (_planner_decision_trace(scenario_spec, decision, scenario_spec.action_id),)
+    raise ValueError(
+        f"Scenario {scenario_spec.id!r} planner must be one of: scripted, null, current-policy"
+    )
+
+
+def _planner_decision_trace(
+    scenario_spec: ScenarioSpec,
+    decision: PlannerDecision,
+    compatibility_action_filter: str | None,
+) -> dict[str, Any]:
+    record = {
+        "trace_type": "planner_decision",
+        "planner": scenario_spec.planner,
+        "scenario": scenario_spec.id,
+        "decision": decision.to_json_dict(),
+        "compatibility_action_filter": compatibility_action_filter,
+        "compatibility_mode": "legacy_controller_action_filter",
+    }
+    if decision.kind == "action" and decision.action is not None and decision.action.params:
+        record["compatibility_note"] = (
+            "scripted params are recorded but legacy controller still uses the old catalog preset"
+        )
+    return record
 
 
 def load_recipe_provenance_records(paths: list[Path]) -> list[dict[str, Any]]:

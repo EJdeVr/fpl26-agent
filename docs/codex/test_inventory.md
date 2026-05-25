@@ -213,6 +213,7 @@ At the pre-implementation baseline:
 ## Restructuring migration notes
 - Prompt 01 introduced `tests/unit/test_benchmark_tool.py` for the new general benchmark spine under `tools/benchmark/`. It verifies manifest scenario expansion and the required phase-free per-scenario artifact contract in dry-run mode.
 - Prompt 02 introduced `tests/unit/test_runtime_compat.py` for the temporary `fpl26_agent.runtime.compat` adapter. It verifies legacy controller results normalize into phase-free summary/action/promotion/artifact records and that the benchmark delegates controller execution through the adapter instead of importing phase wrappers directly. Focused proof also keeps the copied phase benchmark tests runnable and runs the real `physopt.runtime` smoke on `vexriscv_re-place_2025.1` and `amd_mini-isp_2025.1`.
+- Prompt 03 introduced `tests/unit/test_planning.py` for pure planner interfaces, `NullPlanner`, and `ScriptedPlanner`, including sequencing, manifest action conversion, JSON-friendly decision traces, and invalid scripted action shapes. Benchmark coverage now exercises both scripted and null planners in dry-run mode, while the real smoke uses scripted `physopt.runtime` as a compatibility action filter and still proves the legacy controller path promotes on `vexriscv_re-place_2025.1` and `amd_mini-isp_2025.1`.
 
 ## Update rules
 Update this file when:
