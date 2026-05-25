@@ -1,11 +1,11 @@
 # Feature Extraction Benchmark
 
-`feature_extraction_benchmark.py` is the focused real-tool smoke harness for the feature extraction reimplementation. It launches Vivado and RapidWright through the repository session wrappers, initializes a case-local `official_output.dcp`, verifies both tools load the same checkpoint identity, writes the Prompt 0 artifact filenames, emits real Vivado setup critical paths in `vivado_critical_paths.json`, builds candidate groups in `candidate_path_group_snapshot.json`, runs capped Vivado setup/hold selector validation in `selector_validation.json`, and rewrites the snapshot with validated selector timing.
+`feature_extraction_benchmark.py` is the focused real-tool smoke harness for the feature extraction reimplementation. It launches Vivado and RapidWright through the repository session wrappers, initializes a case-local `official_output.dcp`, verifies both tools load the same checkpoint identity, writes the Prompt 0 artifact filenames, emits real Vivado setup critical paths in `vivado_critical_paths.json`, builds candidate groups in `candidate_path_group_snapshot.json`, runs capped Vivado setup/hold selector validation in `selector_validation.json`, validates generated Vivado `group_path` groups in `vivado_path_group_validation.json`, and rewrites the snapshot with validated selector timing plus generated group-path Tcl evidence.
 
 Run a small smoke:
 
 ```powershell
-python tools\feature_extraction\feature_extraction_benchmark.py --filter vexriscv_re-place_2025.1 --max-dcps 1 --compile-worker auto --max-paths 200 --nworst 10 --top-k-candidate-groups 5 --selector-validation-max-paths 30 --selector-validation-nworst 30
+python tools\feature_extraction\feature_extraction_benchmark.py --filter vexriscv_re-place_2025.1 --max-dcps 1 --compile-worker auto --max-paths 200 --nworst 10 --top-k-candidate-groups 5 --selector-validation-max-paths 30 --selector-validation-nworst 30 --path-group-validation-max-paths 20 --path-group-validation-nworst 20
 ```
 
 Generated DCPs are deleted by default after artifact evidence is recorded. Use `--save-output-dcp` only when you need to inspect the case-local `official_output.dcp`.

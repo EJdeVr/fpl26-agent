@@ -42,6 +42,12 @@ from fpl26_agent.features.vivado_timing import (
     export_vivado_critical_paths,
     validate_candidate_selectors,
 )
+from fpl26_agent.features.vivado_path_groups import (
+    VIVADO_PATH_GROUP_VALIDATION_SCHEMA,
+    VivadoPathGroupValidationExport,
+    apply_path_group_validation_to_snapshot,
+    validate_vivado_path_groups,
+)
 from fpl26_agent.resources import resolve_resource_plan
 from fpl26_agent.sessions.rw_worker_client import RwWorkerClient
 from fpl26_agent.sessions.vivado_session import VivadoSession
@@ -145,6 +151,18 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help="Number of worst paths per endpoint for selector validation queries.",
     )
     parser.add_argument(
+        "--path-group-validation-max-paths",
+        type=int,
+        default=20,
+        help="Maximum report_timing paths to request for each generated Vivado path group.",
+    )
+    parser.add_argument(
+        "--path-group-validation-nworst",
+        type=int,
+        default=20,
+        help="Number of worst paths per endpoint for generated Vivado path-group validation.",
+    )
+    parser.add_argument(
         "--save-output-dcp",
         action="store_true",
         help="Retain the case-local official_output.dcp for debugging.",
@@ -172,6 +190,10 @@ def run_benchmark(args: argparse.Namespace) -> int:
         raise ValueError("--selector-validation-max-paths must be positive")
     if args.selector_validation_nworst <= 0:
         raise ValueError("--selector-validation-nworst must be positive")
+    if args.path_group_validation_max_paths <= 0:
+        raise ValueError("--path-group-validation-max-paths must be positive")
+    if args.path_group_validation_nworst <= 0:
+        raise ValueError("--path-group-validation-nworst must be positive")
     run_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
     output_dir = (
         args.output_dir.expanduser().resolve()
@@ -216,6 +238,10 @@ def run_benchmark(args: argparse.Namespace) -> int:
         "selector_validation": {
             "max_paths": args.selector_validation_max_paths,
             "nworst": args.selector_validation_nworst,
+        },
+        "path_group_validation": {
+            "max_paths": args.path_group_validation_max_paths,
+            "nworst": args.path_group_validation_nworst,
         },
         "cases": records,
     }
@@ -449,6 +475,37 @@ def run_one_case(
                 top_k=args.top_k_candidate_groups,
             )
         )
+
+        operation = "validate_vivado_path_groups"
+        path_group_validation_export = validate_vivado_path_groups(
+            vivado,
+            candidate_snapshot,
+            max_paths=args.path_group_validation_max_paths,
+            nworst=args.path_group_validation_nworst,
+        )
+        write_json_atomic(
+            artifact_paths[contracts.VIVADO_PATH_GROUP_VALIDATION_ARTIFACT],
+            path_group_validation_export.to_dict(),
+        )
+        producer_statuses[contracts.VIVADO_PATH_GROUP_VALIDATION_ARTIFACT] = (
+            _vivado_path_group_validation_status(path_group_validation_export)
+        )
+
+        operation = "apply_path_group_validation_to_snapshot"
+        candidate_snapshot = apply_path_group_validation_to_snapshot(
+            candidate_snapshot,
+            path_group_validation_export,
+        )
+        write_json_atomic(
+            artifact_paths[contracts.CANDIDATE_PATH_GROUP_SNAPSHOT_ARTIFACT],
+            candidate_snapshot,
+        )
+        producer_statuses[contracts.CANDIDATE_PATH_GROUP_SNAPSHOT_ARTIFACT] = (
+            _candidate_path_group_snapshot_status(
+                candidate_snapshot,
+                top_k=args.top_k_candidate_groups,
+            )
+        )
         status = "succeeded"
     except Exception as exc:
         failure = {
@@ -515,6 +572,44 @@ def run_one_case(
                 ),
                 producer="fpl26_agent.features.candidate_groups",
                 reason="Selector validation could not be applied to the snapshot.",
+                error=_exception_summary(exc),
+            )
+            producer_statuses[contracts.CANDIDATE_PATH_GROUP_SNAPSHOT_ARTIFACT] = (
+                failed_artifact
+            )
+            try:
+                write_json_atomic(
+                    artifact_paths[contracts.CANDIDATE_PATH_GROUP_SNAPSHOT_ARTIFACT],
+                    failed_artifact,
+                )
+            except Exception as artifact_exc:
+                failure["artifact_write_error"] = _exception_summary(artifact_exc)
+        if operation == "validate_vivado_path_groups":
+            failed_artifact = _failed_artifact(
+                artifact_name=contracts.VIVADO_PATH_GROUP_VALIDATION_ARTIFACT,
+                schema_or_contract_version=VIVADO_PATH_GROUP_VALIDATION_SCHEMA,
+                producer="fpl26_agent.features.vivado_path_groups",
+                reason="Vivado generated path-group validation failed; no synthetic validation emitted.",
+                error=_exception_summary(exc),
+            )
+            producer_statuses[contracts.VIVADO_PATH_GROUP_VALIDATION_ARTIFACT] = (
+                failed_artifact
+            )
+            try:
+                write_json_atomic(
+                    artifact_paths[contracts.VIVADO_PATH_GROUP_VALIDATION_ARTIFACT],
+                    failed_artifact,
+                )
+            except Exception as artifact_exc:
+                failure["artifact_write_error"] = _exception_summary(artifact_exc)
+        if operation == "apply_path_group_validation_to_snapshot":
+            failed_artifact = _failed_artifact(
+                artifact_name=contracts.CANDIDATE_PATH_GROUP_SNAPSHOT_ARTIFACT,
+                schema_or_contract_version=(
+                    contracts.CANDIDATE_PATH_GROUP_SNAPSHOT_SCHEMA_VERSION
+                ),
+                producer="fpl26_agent.features.vivado_path_groups",
+                reason="Vivado path-group validation could not be applied to the snapshot.",
                 error=_exception_summary(exc),
             )
             producer_statuses[contracts.CANDIDATE_PATH_GROUP_SNAPSHOT_ARTIFACT] = (
@@ -683,12 +778,11 @@ def _verify_prompt0_contracts() -> None:
 
 def _producer_statuses() -> dict[str, dict[str, Any]]:
     return {
-        contracts.VIVADO_PATH_GROUP_VALIDATION_ARTIFACT: _not_implemented_artifact(
+        contracts.VIVADO_PATH_GROUP_VALIDATION_ARTIFACT: _pending_artifact(
             artifact_name=contracts.VIVADO_PATH_GROUP_VALIDATION_ARTIFACT,
-            schema_or_contract_version="not_defined_until_prompt_5",
+            schema_or_contract_version=VIVADO_PATH_GROUP_VALIDATION_SCHEMA,
             producer="fpl26_agent.features.vivado_path_groups",
-            implemented_by_prompt=5,
-            reason="Vivado group_path validation is added by Prompt 5.",
+            reason="Vivado generated path-group validation has not run yet for this case.",
         ),
         contracts.GLOBAL_CONTEXT_ARTIFACT: _not_implemented_artifact(
             artifact_name=contracts.GLOBAL_CONTEXT_ARTIFACT,
@@ -727,6 +821,7 @@ def _candidate_path_group_snapshot_status(
     )
     first_timing_source = None
     validated_group_count = 0
+    generated_group_path_tcl_count = 0
     if isinstance(candidate_path_groups, list):
         for group in candidate_path_groups:
             if not isinstance(group, dict):
@@ -736,6 +831,9 @@ def _candidate_path_group_snapshot_status(
                 first_timing_source = first_timing_source or timing.get("source")
                 if timing.get("source") == "Vivado get_timing_paths":
                     validated_group_count += 1
+            selector = group.get("selector")
+            if isinstance(selector, dict) and selector.get("generated_group_path_tcl"):
+                generated_group_path_tcl_count += 1
     return {
         "artifact_name": contracts.CANDIDATE_PATH_GROUP_SNAPSHOT_ARTIFACT,
         "schema_or_contract_version": (
@@ -747,9 +845,62 @@ def _candidate_path_group_snapshot_status(
         "top_k": top_k,
         "emitted_group_count": group_count,
         "validated_group_count": validated_group_count,
+        "generated_group_path_tcl_count": generated_group_path_tcl_count,
         "current_most_critical_group_id": snapshot.get(
             "current_most_critical_group_id"
         ),
+    }
+
+
+def _vivado_path_group_validation_status(
+    path_group_validation_export: VivadoPathGroupValidationExport,
+) -> dict[str, Any]:
+    results = path_group_validation_export.results
+    failed_groups = [
+        result.candidate_group_id for result in results if result.status != "ok"
+    ]
+    cleanup_failures = [
+        result.candidate_group_id for result in results if not result.cleanup_succeeded
+    ]
+    report_failures = [
+        result.candidate_group_id
+        for result in results
+        if not result.report_timing_group_succeeded
+    ]
+    timing_startpoint_fallbacks = [
+        result.candidate_group_id
+        for result in results
+        if result.used_timing_startpoint_fallback
+    ]
+    return {
+        "artifact_name": contracts.VIVADO_PATH_GROUP_VALIDATION_ARTIFACT,
+        "schema_or_contract_version": VIVADO_PATH_GROUP_VALIDATION_SCHEMA,
+        "producer": "fpl26_agent.features.vivado_path_groups",
+        "status": (
+            "ok"
+            if not failed_groups and not cleanup_failures and not report_failures
+            else "diagnostic"
+        ),
+        "source": "Vivado group_path + report_timing -group",
+        "target_clock": path_group_validation_export.target_clock,
+        "report_timing_query": {
+            "max_paths_requested": path_group_validation_export.max_paths_requested,
+            "nworst_requested": path_group_validation_export.nworst_requested,
+        },
+        "cleanup_strategy": "group_path_default",
+        "validated_group_count": len(results),
+        "created_group_count": sum(1 for result in results if result.created),
+        "report_timing_success_count": sum(
+            1 for result in results if result.report_timing_group_succeeded
+        ),
+        "timing_startpoint_fallback_count": len(timing_startpoint_fallbacks),
+        "timing_startpoint_fallback_candidate_group_ids": timing_startpoint_fallbacks,
+        "cleanup_success_count": sum(
+            1 for result in results if result.cleanup_succeeded
+        ),
+        "failed_candidate_group_ids": failed_groups,
+        "report_timing_failed_candidate_group_ids": report_failures,
+        "cleanup_failed_candidate_group_ids": cleanup_failures,
     }
 
 
@@ -842,6 +993,22 @@ def _not_implemented_artifact(
         "producer": producer,
         "status": "not_implemented",
         "implemented_by_prompt": implemented_by_prompt,
+        "reason": reason,
+    }
+
+
+def _pending_artifact(
+    *,
+    artifact_name: str,
+    schema_or_contract_version: str,
+    producer: str,
+    reason: str,
+) -> dict[str, Any]:
+    return {
+        "artifact_name": artifact_name,
+        "schema_or_contract_version": schema_or_contract_version,
+        "producer": producer,
+        "status": "pending",
         "reason": reason,
     }
 
