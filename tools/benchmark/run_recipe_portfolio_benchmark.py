@@ -1706,9 +1706,11 @@ def main() -> int:
     if compile_worker_mode not in {"auto", "always", "never"}:
         raise ValueError("compile_worker must be one of: auto, always, never")
     output_dir.mkdir(parents=True, exist_ok=True)
+    run_output_dir = output_dir / run_id
+    run_output_dir.mkdir(parents=True, exist_ok=True)
     work_dir.mkdir(parents=True, exist_ok=True)
-    records_json = args.records.resolve() if args.records else output_dir / f"control_loop_benchmark_{run_id}.json"
-    summary_path = args.summary.resolve() if args.summary else output_dir / f"control_loop_benchmark_{run_id}.md"
+    records_json = args.records.resolve() if args.records else run_output_dir / "control_loop_benchmark.json"
+    summary_path = args.summary.resolve() if args.summary else run_output_dir / "control_loop_benchmark.md"
     benchmark_specs = benchmark_specs_from_inputs(args, manifest)
     scenario_specs = scenario_specs_from_inputs(args, manifest)
     action_registry = build_default_action_registry()

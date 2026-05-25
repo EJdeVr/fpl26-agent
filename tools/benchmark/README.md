@@ -9,6 +9,12 @@ The current implementation supports two runtime engines:
 
 The output contract should remain stable throughout the migration.
 
+Each benchmark invocation creates one timestamped run directory under the configured
+output root, for example `tools/benchmark/outputs/20260525T132421941918Z/`.
+The aggregate records and summary live in that same directory as
+`control_loop_benchmark.json` and `control_loop_benchmark.md`; per-scenario
+artifact directories are nested below it by benchmark ID and scenario ID.
+
 ## Quick dry run
 
 Dry run mode validates manifest parsing and writes the benchmark artifact shape without launching Vivado or RapidWright:

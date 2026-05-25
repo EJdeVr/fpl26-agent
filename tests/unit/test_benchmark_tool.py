@@ -214,6 +214,13 @@ class ControlLoopBenchmarkToolTests(unittest.TestCase):
                 exit_code = tool.main()
 
             self.assertEqual(exit_code, 0)
+            run_dirs = [path for path in output_dir.iterdir() if path.is_dir()]
+            self.assertEqual(len(run_dirs), 1)
+            run_dir = run_dirs[0]
+            self.assertTrue((run_dir / "control_loop_benchmark.json").exists())
+            self.assertTrue((run_dir / "control_loop_benchmark.md").exists())
+            self.assertFalse(list(output_dir.glob("control_loop_benchmark_*.json")))
+            self.assertFalse(list(output_dir.glob("control_loop_benchmark_*.md")))
             for scenario in ("physopt_runtime_smoke", "no_action", "runtime_loop_no_action"):
                 scenario_dirs = list(output_dir.glob(f"*/vexriscv_re-place_2025.1/{scenario}"))
                 self.assertEqual(len(scenario_dirs), 1)

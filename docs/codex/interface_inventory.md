@@ -825,7 +825,7 @@ Phase 0 reserves these repo-local generated-evidence roots:
 
 Generated contents under these directories are ignored by git except `.gitkeep` placeholders.
 
-Large mutable checkpoint outputs do not belong under `artifacts/`; they belong under the sibling benchmark `Output` and `Scratch` roots. The general `tools/benchmark/run_recipe_portfolio_benchmark.py` harness records final checkpoint identities before deleting DCP bundles by default. `--save-output-dcp` keeps per-scenario `official_output.dcp`; `--save-scratch-dcps` keeps scratch, lifecycle working-best, and preserved forensic candidate DCPs. Equivalent manifest booleans are `run.save_output_dcp` and `run.save_scratch_dcps`.
+Large mutable checkpoint outputs do not belong under `artifacts/`; they belong under the sibling benchmark `Output` and `Scratch` roots. The general `tools/benchmark/run_recipe_portfolio_benchmark.py` harness records final checkpoint identities before deleting DCP bundles by default. `--save-output-dcp` keeps per-scenario `official_output.dcp`; `--save-scratch-dcps` keeps scratch, lifecycle working-best, and preserved forensic candidate DCPs. Equivalent manifest booleans are `run.save_output_dcp` and `run.save_scratch_dcps`. Each benchmark invocation creates one timestamped directory under the configured output root; aggregate `control_loop_benchmark.json` / `control_loop_benchmark.md` and per-scenario artifact directories all live inside that run directory by default.
 
 JSON artifact writes use a temp-file replace helper that retries transient Windows `PermissionError` during the final replace. This retry does not change artifact contents or promote/reject semantics; it prevents late log/timeline flush races from marking an already completed run failed.
 
