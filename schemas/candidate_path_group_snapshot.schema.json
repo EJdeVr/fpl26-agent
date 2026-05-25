@@ -1,0 +1,167 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://fpl26-agent.local/schemas/candidate_path_group_snapshot.schema.json",
+  "title": "FPL26 Candidate Path Group Snapshot",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "iteration",
+    "target_clock",
+    "current_most_critical_group_id",
+    "candidate_path_groups",
+    "cross_group_context"
+  ],
+  "properties": {
+    "schema_version": { "const": "llm_physopt_candidate_path_group_snapshot_v2" },
+    "iteration": { "type": "integer", "minimum": 0 },
+    "target_clock": { "type": "string", "minLength": 1 },
+    "current_most_critical_group_id": {
+      "type": ["string", "null"],
+      "pattern": "^pg_[0-9a-f]{10}$"
+    },
+    "candidate_path_groups": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/candidate_path_group" }
+    },
+    "cross_group_context": {
+      "type": "object",
+      "additionalProperties": true
+    }
+  },
+  "$defs": {
+    "candidate_group_id": {
+      "type": "string",
+      "pattern": "^pg_[0-9a-f]{10}$"
+    },
+    "selector": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": [
+        "selector_schema_version",
+        "target_clock",
+        "group_kind",
+        "selector_policy",
+        "timing_startpoint_pin",
+        "first_data_source_pin",
+        "through_data_pins",
+        "timing_endpoint_pins",
+        "canonical_selector_json_sha256_prefix"
+      ],
+      "properties": {
+        "selector_schema_version": { "const": "candidate_path_selector_v1" },
+        "target_clock": { "type": "string", "minLength": 1 },
+        "group_kind": { "type": "string", "minLength": 1 },
+        "selector_policy": { "type": "string", "minLength": 1 },
+        "timing_startpoint_pin": { "type": "string", "minLength": 1 },
+        "first_data_source_pin": { "type": "string", "minLength": 1 },
+        "through_data_pins": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "timing_endpoint_pins": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "canonical_selector_json_sha256_prefix": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{10}$"
+        },
+        "generated_group_path_tcl": {
+          "type": ["string", "null"]
+        },
+        "validation": {
+          "type": "object",
+          "additionalProperties": true
+        }
+      }
+    },
+    "candidate_path_group": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": [
+        "candidate_group_id",
+        "generated_vivado_path_group_name",
+        "original_vivado_clock_group",
+        "current_rank",
+        "contains_current_absolute_worst_path",
+        "selector",
+        "timing",
+        "geometry",
+        "route_branches",
+        "fanout",
+        "congestion_and_pressure_overlap",
+        "blockers",
+        "derived_evidence_flags"
+      ],
+      "properties": {
+        "candidate_group_id": { "$ref": "#/$defs/candidate_group_id" },
+        "generated_vivado_path_group_name": { "$ref": "#/$defs/candidate_group_id" },
+        "original_vivado_clock_group": { "type": "string", "minLength": 1 },
+        "current_rank": { "type": "integer", "minimum": 1 },
+        "contains_current_absolute_worst_path": { "type": "boolean" },
+        "selector": { "$ref": "#/$defs/selector" },
+        "timing": {
+          "type": "object",
+          "additionalProperties": true,
+          "required": ["source"],
+          "properties": {
+            "source": { "type": "string", "minLength": 1 },
+            "path_count": { "type": "integer", "minimum": 0 },
+            "worst_slack_ns": { "type": "number" },
+            "median_slack_ns": { "type": "number" },
+            "tns_ns": { "type": "number" },
+            "requirement_ns": { "type": "number" },
+            "datapath_delay_ns": { "type": "object", "additionalProperties": true },
+            "net_delay_ns": { "type": "object", "additionalProperties": true },
+            "logic_delay_ns": { "type": "object", "additionalProperties": true },
+            "net_delay_percent": { "type": "object", "additionalProperties": true },
+            "logic_delay_percent": { "type": "object", "additionalProperties": true },
+            "logic_levels": { "type": "object", "additionalProperties": true },
+            "setup_clock_skew_ns": { "type": "object", "additionalProperties": true },
+            "hold_slack_ns_for_selector": {
+              "type": "object",
+              "additionalProperties": true
+            }
+          }
+        },
+        "geometry": {
+          "type": "object",
+          "additionalProperties": true
+        },
+        "route_branches": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": true
+          }
+        },
+        "fanout": {
+          "type": "object",
+          "additionalProperties": true
+        },
+        "congestion_and_pressure_overlap": {
+          "type": "object",
+          "additionalProperties": true,
+          "properties": {
+            "vivado": { "type": "object", "additionalProperties": true },
+            "rapidwright_pressure": {
+              "type": "object",
+              "additionalProperties": true
+            }
+          }
+        },
+        "blockers": {
+          "type": "object",
+          "additionalProperties": true
+        },
+        "derived_evidence_flags": {
+          "type": "object",
+          "additionalProperties": { "type": "boolean" }
+        }
+      }
+    }
+  }
+}

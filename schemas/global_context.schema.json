@@ -1,0 +1,201 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://fpl26-agent.local/schemas/global_context.schema.json",
+  "title": "FPL26 Global Context",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "analysis_scope",
+    "baseline_timing",
+    "critical_sample_distribution",
+    "physical_pressure",
+    "vivado_congestion_summary",
+    "rapidwright_routing_pressure_summary",
+    "global_fanout_context",
+    "optimization_blockers",
+    "previous_attempts"
+  ],
+  "properties": {
+    "schema_version": { "const": "llm_physopt_global_context_v2" },
+    "analysis_scope": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": [
+        "implementation_state",
+        "target_clock",
+        "single_clock_domain_only",
+        "checkpoint_id"
+      ],
+      "properties": {
+        "implementation_state": { "type": "string", "minLength": 1 },
+        "target_clock": { "type": "string", "minLength": 1 },
+        "single_clock_domain_only": { "type": "boolean" },
+        "checkpoint_id": { "type": "string", "minLength": 1 }
+      }
+    },
+    "baseline_timing": {
+      "type": "object",
+      "additionalProperties": true,
+      "properties": {
+        "source": { "type": "string", "minLength": 1 },
+        "setup": { "type": "object", "additionalProperties": true },
+        "hold": { "type": "object", "additionalProperties": true },
+        "clock_period_ns": { "type": "number", "exclusiveMinimum": 0 }
+      }
+    },
+    "critical_sample_distribution": {
+      "type": "object",
+      "additionalProperties": true,
+      "properties": {
+        "source": { "type": "string", "minLength": 1 },
+        "sample_definition": { "type": "string", "minLength": 1 },
+        "setup_slack_ns": { "type": "object", "additionalProperties": true },
+        "logic_levels": { "type": "object", "additionalProperties": true },
+        "net_delay_percent": { "type": "object", "additionalProperties": true },
+        "logic_delay_percent": { "type": "object", "additionalProperties": true },
+        "clock_skew_ns": { "type": "object", "additionalProperties": true }
+      },
+      "not": {
+        "required": ["route_delay_percent"]
+      }
+    },
+    "physical_pressure": {
+      "type": "object",
+      "additionalProperties": true,
+      "properties": {
+        "source": { "type": "string", "minLength": 1 },
+        "utilization": { "type": "object", "additionalProperties": true },
+        "placement": { "type": "object", "additionalProperties": true }
+      }
+    },
+    "vivado_congestion_summary": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": ["source", "collected"],
+      "properties": {
+        "source": { "type": "string", "minLength": 1 },
+        "collected": { "type": "boolean" },
+        "reason": { "type": "string", "minLength": 1 },
+        "stage": { "type": "string", "minLength": 1 },
+        "definition": { "type": "string", "minLength": 1 },
+        "num_reported_congestion_areas": { "type": "integer", "minimum": 0 },
+        "max_congestion_level": { "type": "integer", "minimum": 0 },
+        "areas": {
+          "type": "array",
+          "items": { "type": "object", "additionalProperties": true }
+        }
+      },
+      "not": {
+        "required": ["congestion_available"]
+      }
+    },
+    "rapidwright_routing_pressure_summary": {
+      "type": "object",
+      "additionalProperties": true,
+      "properties": {
+        "source": { "type": "string", "minLength": 1 },
+        "computed": { "type": "boolean" },
+        "definition": { "type": "string", "minLength": 1 },
+        "window_size_tiles": {
+          "type": "array",
+          "prefixItems": [
+            { "type": "integer", "minimum": 1 },
+            { "type": "integer", "minimum": 1 }
+          ],
+          "minItems": 2,
+          "maxItems": 2
+        },
+        "top_pressure_regions": {
+          "type": "array",
+          "items": { "type": "object", "additionalProperties": true }
+        }
+      }
+    },
+    "global_fanout_context": {
+      "type": "object",
+      "additionalProperties": true,
+      "properties": {
+        "source": { "type": "string", "minLength": 1 },
+        "num_nets_fanout_gt_100": { "type": "integer", "minimum": 0 },
+        "num_nets_fanout_gt_500": { "type": "integer", "minimum": 0 },
+        "top_high_fanout_nets": {
+          "type": "array",
+          "items": { "type": "object", "additionalProperties": true }
+        }
+      }
+    },
+    "optimization_blockers": {
+      "type": "object",
+      "additionalProperties": true,
+      "properties": {
+        "source": { "type": "string", "minLength": 1 },
+        "dont_touch_objects_in_target_clock": { "type": "integer", "minimum": 0 },
+        "mark_debug_objects_in_target_clock": { "type": "integer", "minimum": 0 },
+        "lock_pins_luts_in_target_clock": { "type": "integer", "minimum": 0 },
+        "loc_fixed_cells_in_target_clock": { "type": "integer", "minimum": 0 },
+        "bel_fixed_cells_in_target_clock": { "type": "integer", "minimum": 0 },
+        "num_pblocks_touching_target_clock_logic": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "previous_attempts": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/previous_attempt_record" }
+    }
+  },
+  "$defs": {
+    "candidate_group_id": {
+      "type": "string",
+      "pattern": "^pg_[0-9a-f]{10}$"
+    },
+    "previous_attempt_record": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": [
+        "iteration",
+        "target_candidate_group_ids",
+        "action",
+        "accepted",
+        "global_wns_before_ns",
+        "global_wns_after_ns",
+        "global_tns_before_ns",
+        "global_tns_after_ns",
+        "per_group_result"
+      ],
+      "properties": {
+        "schema_version": { "const": "previous_attempt_record_v1" },
+        "iteration": { "type": "integer", "minimum": 0 },
+        "target_candidate_group_ids": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/candidate_group_id" }
+        },
+        "action": { "type": "string", "minLength": 1 },
+        "accepted": { "type": "boolean" },
+        "global_wns_before_ns": { "type": "number" },
+        "global_wns_after_ns": { "type": "number" },
+        "global_tns_before_ns": { "type": "number" },
+        "global_tns_after_ns": { "type": "number" },
+        "per_group_result": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": true,
+            "required": [
+              "candidate_group_id",
+              "worst_slack_before_ns",
+              "worst_slack_after_ns"
+            ],
+            "properties": {
+              "candidate_group_id": { "$ref": "#/$defs/candidate_group_id" },
+              "worst_slack_before_ns": { "type": "number" },
+              "worst_slack_after_ns": { "type": "number" }
+            }
+          }
+        }
+      }
+    }
+  }
+}

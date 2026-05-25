@@ -1,0 +1,55 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://fpl26-agent.local/schemas/previous_attempt_record.schema.json",
+  "title": "FPL26 Previous Attempt Record",
+  "type": "object",
+  "additionalProperties": true,
+  "required": [
+    "iteration",
+    "target_candidate_group_ids",
+    "action",
+    "accepted",
+    "global_wns_before_ns",
+    "global_wns_after_ns",
+    "global_tns_before_ns",
+    "global_tns_after_ns",
+    "per_group_result"
+  ],
+  "properties": {
+    "schema_version": { "const": "previous_attempt_record_v1" },
+    "iteration": { "type": "integer", "minimum": 0 },
+    "target_candidate_group_ids": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/candidate_group_id" }
+    },
+    "action": { "type": "string", "minLength": 1 },
+    "accepted": { "type": "boolean" },
+    "global_wns_before_ns": { "type": "number" },
+    "global_wns_after_ns": { "type": "number" },
+    "global_tns_before_ns": { "type": "number" },
+    "global_tns_after_ns": { "type": "number" },
+    "per_group_result": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": [
+          "candidate_group_id",
+          "worst_slack_before_ns",
+          "worst_slack_after_ns"
+        ],
+        "properties": {
+          "candidate_group_id": { "$ref": "#/$defs/candidate_group_id" },
+          "worst_slack_before_ns": { "type": "number" },
+          "worst_slack_after_ns": { "type": "number" }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "candidate_group_id": {
+      "type": "string",
+      "pattern": "^pg_[0-9a-f]{10}$"
+    }
+  }
+}
