@@ -1,0 +1,17 @@
+run:
+  max_iterations: 1
+  output_dir: tools/benchmark/outputs
+  work_dir: tools/benchmark/_work
+  compile_worker: auto
+
+benchmarks:
+  - id: vexriscv_re-place_2025.1
+    filter: vexriscv_re-place_2025.1
+  - id: amd_mini-isp_2025.1
+    filter: amd_mini-isp_2025.1
+
+scenarios:
+  - id: physopt_runtime_smoke
+    planner: current-policy
+    action_id: physopt.runtime
+    max_iterations: 1

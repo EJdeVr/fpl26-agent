@@ -13,6 +13,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable, Mapping
 
+import yaml
 from jsonschema import Draft202012Validator
 
 
@@ -46,12 +47,16 @@ JAVA_SOURCE_ROOT = REPO_ROOT / "java" / "rw_worker" / "src" / "main" / "java"
 SAFE_ARTIFACT_ID_PATTERN = re.compile(r"^[A-Za-z0-9_.-]+$")
 
 POLICY_SCENARIO = "policy"
-P7_MOVEMENT_SCENARIOS = (
+MOVEMENT_SCENARIOS = (
     ActionId.MOVE_DETOUR_GUIDED.value,
     ActionId.MOVE_DETOUR_GUIDED_FENCE_AWARE.value,
 )
-DEFAULT_SCENARIOS = (*P7_MOVEMENT_SCENARIOS, POLICY_SCENARIO)
-P7_ACTION_IDS = set(P7_MOVEMENT_SCENARIOS)
+SMOKE_ACTION_SCENARIOS = (
+    ActionId.PHYSOPT_RUNTIME.value,
+    ActionId.PHYSOPT_EXPLORE.value,
+)
+DEFAULT_SCENARIOS = (ActionId.PHYSOPT_RUNTIME.value,)
+MOVEMENT_ACTION_IDS = set(MOVEMENT_SCENARIOS)
 DETOUR_MOVE_NO_SCOPE_REASONS = {
     "detour_move_no_candidate",
     "detour_move_planning_unavailable",
@@ -88,6 +93,13 @@ class ScenarioRunPaths:
     worker_home: Path
     timeline_json: Path
     timeline_md: Path
+    timeline_jsonl: Path
+    candidates_jsonl: Path
+    metrics_before_json: Path
+    metrics_after_json: Path
+    planner_trace_jsonl: Path
+    tool_calls_json: Path
+    scenario_summary_json: Path
     scenario_summary_md: Path
 
 
@@ -96,6 +108,24 @@ class SafetyClassification:
     status: str
     failures: tuple[str, ...]
     warnings: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class BenchmarkSpec:
+    id: str
+    path_filter: str | None = None
+
+
+@dataclass(frozen=True)
+class ScenarioSpec:
+    id: str
+    planner: str = "current-policy"
+    action_id: str | None = None
+    max_iterations: int | None = None
+
+    @property
+    def controller_scenario(self) -> str:
+        return self.action_id or POLICY_SCENARIO
 
 
 class TimelineLogger:
@@ -179,7 +209,7 @@ class TimelineLogger:
     def _write_markdown(self) -> None:
         self.timeline_md.parent.mkdir(parents=True, exist_ok=True)
         with self.timeline_md.open("w", encoding="utf-8", newline="\n") as handle:
-            handle.write(f"# Phase 7 Timeline: `{self.benchmark_id}` / `{self.scenario}`\n\n")
+            handle.write(f"# Control Loop Timeline: `{self.benchmark_id}` / `{self.scenario}`\n\n")
             handle.write(f"- Run ID: `{self.run_id}`\n")
             handle.write(f"- Input DCP: `{self.input_dcp}`\n\n")
             handle.write("| # | Time(s) | Duration(s) | Event | Status | Key Details |\n")
@@ -1617,25 +1647,34 @@ class TracedCandidateStore(CandidateStore):
 
 def main() -> int:
     args = parse_args()
+    manifest = load_manifest(args.manifest) if args.manifest else {}
+    run_options = manifest_run_options(manifest)
     run_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
-    output_dir = args.output_dir.resolve()
-    work_dir = args.work_dir.resolve()
+    output_dir = manifest_path(run_options.get("output_dir"), default=args.output_dir).resolve()
+    work_dir = manifest_path(run_options.get("work_dir"), default=args.work_dir).resolve()
+    compile_worker_mode = str(run_options.get("compile_worker") or args.compile_worker)
+    if compile_worker_mode not in {"auto", "always", "never"}:
+        raise ValueError("compile_worker must be one of: auto, always, never")
     output_dir.mkdir(parents=True, exist_ok=True)
     work_dir.mkdir(parents=True, exist_ok=True)
-    records_json = args.records.resolve() if args.records else output_dir / f"phase7_recipe_benchmark_{run_id}.json"
-    summary_path = args.summary.resolve() if args.summary else output_dir / f"phase7_recipe_benchmark_{run_id}.md"
-    scenarios = parse_scenarios(args.scenarios)
+    records_json = args.records.resolve() if args.records else output_dir / f"control_loop_benchmark_{run_id}.json"
+    summary_path = args.summary.resolve() if args.summary else output_dir / f"control_loop_benchmark_{run_id}.md"
+    benchmark_specs = benchmark_specs_from_inputs(args, manifest)
+    scenario_specs = scenario_specs_from_inputs(args, manifest)
+    default_max_iterations = manifest_int(run_options.get("max_iterations"), default=args.max_iterations)
 
-    dcp_paths, skipped_dcp_paths = discover_dcps(
-        args.benchmarks_root.resolve(),
-        args.filter,
-        args.max_dcps,
+    dcp_cases, skipped_dcp_paths = discover_benchmark_cases(
+        benchmark_specs,
+        benchmarks_root=args.benchmarks_root.resolve(),
+        max_dcps=args.max_dcps,
         include_output_dcps=args.include_output_dcps,
+        dry_run=args.dry_run,
     )
     print(f"Repo root: {REPO_ROOT}")
     print(f"Benchmark root: {args.benchmarks_root.resolve()}")
-    print(f"DCP count: {len(dcp_paths)}")
-    print(f"Scenarios: {', '.join(scenarios)}")
+    print(f"DCP count: {len(dcp_cases)}")
+    print(f"Scenarios: {', '.join(spec.id for spec in scenario_specs)}")
+    print(f"Mode: {'dry-run' if args.dry_run else 'real tools'}")
     if skipped_dcp_paths:
         print(
             "Skipped generated Output/Scratch DCPs: "
@@ -1643,31 +1682,33 @@ def main() -> int:
         )
     print(f"Records output: {records_json}")
     print(f"Summary output: {summary_path}")
-    if not dcp_paths:
+    if not dcp_cases:
         print("No DCP files found.")
         return 1
 
-    worker_classpath = prepare_worker_classpath(args, work_dir)
+    worker_classpath = None if args.dry_run else prepare_worker_classpath(args, work_dir, compile_worker_mode)
     records: list[dict[str, Any]] = []
     rows: list[dict[str, Any]] = []
     exit_code = 0
-    for dcp_index, dcp_path in enumerate(dcp_paths, start=1):
-        for scenario_index, scenario in enumerate(scenarios, start=1):
+    for dcp_index, (benchmark_spec, dcp_path) in enumerate(dcp_cases, start=1):
+        for scenario_index, scenario_spec in enumerate(scenario_specs, start=1):
             record = run_one_scenario(
                 dcp_path=dcp_path,
                 dcp_index=dcp_index,
-                dcp_total=len(dcp_paths),
-                scenario=scenario,
+                dcp_total=len(dcp_cases),
+                scenario_spec=scenario_spec,
                 scenario_index=scenario_index,
-                scenario_total=len(scenarios),
+                scenario_total=len(scenario_specs),
                 config_path=args.config,
                 run_id=run_id,
                 output_dir=output_dir,
                 work_dir=work_dir,
-                max_iterations=scenario_iterations(args.max_iterations, scenario),
+                max_iterations=scenario_iterations(default_max_iterations, scenario_spec),
                 worker_classpath=worker_classpath,
                 strict_policy=args.strict_policy,
                 command_timeout_sec=args.vivado_command_timeout_sec,
+                benchmark_spec=benchmark_spec,
+                dry_run=args.dry_run,
             )
             records.append(record)
             rows.append(summary_row(record))
@@ -1685,13 +1726,31 @@ def main() -> int:
 
 
 def parse_args() -> argparse.Namespace:
+    return build_arg_parser().parse_args()
+
+
+def parse_args_for_test(argv: list[str]) -> argparse.Namespace:
+    return build_arg_parser().parse_args(argv)
+
+
+def build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description=(
-            "Run the Phase 7 detour movement benchmark over real DCPs. "
-            "The tool delegates optimizer behavior to run_phase7_control_loop, "
-            "wraps Vivado/RapidWright for chronological timing logs, and writes "
-            "human-readable per-DCP scenario timelines."
+            "Run the control-loop recipe portfolio benchmark over DCPs. "
+            "This general harness records phase-free scenario artifacts while "
+            "delegating the current optimizer behavior to the existing controller."
         )
+    )
+    parser.add_argument(
+        "--manifest",
+        type=Path,
+        default=None,
+        help="Optional benchmark manifest YAML. CLI flags remain available for ad hoc runs.",
+    )
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Validate manifest/scenario expansion and write benchmark artifacts without launching Vivado or RapidWright.",
     )
     parser.add_argument(
         "--benchmarks-root",
@@ -1711,7 +1770,8 @@ def parse_args() -> argparse.Namespace:
         default=",".join(DEFAULT_SCENARIOS),
         help=(
             "Comma-separated scenario list. Valid values: "
-            "move.detour_guided, move.detour_guided_fence_aware, policy."
+            "physopt.runtime, physopt.explore, move.detour_guided, "
+            "move.detour_guided_fence_aware, policy."
         ),
     )
     parser.add_argument(
@@ -1725,7 +1785,7 @@ def parse_args() -> argparse.Namespace:
         action="store_true",
         help=(
             "Do not relax policy thresholds for forced one-recipe scenarios. "
-            "Without this flag, forced scenarios lower feature gates so each P7 movement recipe is attempted when tool evidence allows it."
+            "Without this flag, forced scenarios lower feature gates so the selected recipe is attempted when tool evidence allows it."
         ),
     )
     parser.add_argument(
@@ -1747,11 +1807,116 @@ def parse_args() -> argparse.Namespace:
         choices=("auto", "always", "never"),
         default="auto",
         help=(
-            "Compile Java worker classes into tools/phase7/_work before starting RW. "
+            "Compile Java worker classes into tools/benchmark/_work before starting RW. "
             "'auto' compiles when javac is available; 'never' uses config classpath."
         ),
     )
-    return parser.parse_args()
+    return parser
+
+
+def load_manifest(path: Path | None) -> dict[str, Any]:
+    if path is None:
+        return {}
+    with path.open("r", encoding="utf-8") as handle:
+        loaded = yaml.safe_load(handle)
+    if loaded is None:
+        return {}
+    if not isinstance(loaded, Mapping):
+        raise ValueError(f"Benchmark manifest must be a mapping: {path}")
+    return dict(loaded)
+
+
+def manifest_run_options(manifest: Mapping[str, Any]) -> Mapping[str, Any]:
+    run = manifest.get("run", {})
+    if run is None:
+        return {}
+    if not isinstance(run, Mapping):
+        raise ValueError("Manifest 'run' must be a mapping")
+    return run
+
+
+def manifest_path(value: object, *, default: Path) -> Path:
+    if value is None:
+        return default
+    return Path(str(value))
+
+
+def manifest_int(value: object, *, default: int | None) -> int | None:
+    if value is None:
+        return default
+    if not isinstance(value, int):
+        raise ValueError(f"Expected integer manifest value, got {value!r}")
+    return value
+
+
+def benchmark_specs_from_inputs(
+    args: argparse.Namespace,
+    manifest: Mapping[str, Any],
+) -> tuple[BenchmarkSpec, ...]:
+    raw_benchmarks = manifest.get("benchmarks")
+    if raw_benchmarks is None:
+        return (BenchmarkSpec(id=args.filter or "cli", path_filter=args.filter),)
+    if not isinstance(raw_benchmarks, list) or not raw_benchmarks:
+        raise ValueError("Manifest 'benchmarks' must be a non-empty list")
+    specs: list[BenchmarkSpec] = []
+    for item in raw_benchmarks:
+        if not isinstance(item, Mapping):
+            raise ValueError("Each manifest benchmark must be a mapping")
+        benchmark_id = item.get("id")
+        if not isinstance(benchmark_id, str) or not benchmark_id:
+            raise ValueError("Each manifest benchmark requires a non-empty string 'id'")
+        path_filter = item.get("filter", benchmark_id)
+        if path_filter is not None and not isinstance(path_filter, str):
+            raise ValueError(f"Benchmark {benchmark_id!r} filter must be a string")
+        specs.append(BenchmarkSpec(id=benchmark_id, path_filter=path_filter))
+    return tuple(specs)
+
+
+def scenario_specs_from_inputs(
+    args: argparse.Namespace,
+    manifest: Mapping[str, Any],
+) -> tuple[ScenarioSpec, ...]:
+    raw_scenarios = manifest.get("scenarios")
+    if raw_scenarios is None:
+        return tuple(
+            ScenarioSpec(
+                id=scenario,
+                planner="current-policy",
+                action_id=None if scenario == POLICY_SCENARIO else scenario,
+            )
+            for scenario in parse_scenarios(args.scenarios)
+        )
+    if not isinstance(raw_scenarios, list) or not raw_scenarios:
+        raise ValueError("Manifest 'scenarios' must be a non-empty list")
+    specs: list[ScenarioSpec] = []
+    for item in raw_scenarios:
+        if not isinstance(item, Mapping):
+            raise ValueError("Each manifest scenario must be a mapping")
+        scenario_id = item.get("id")
+        if not isinstance(scenario_id, str) or not scenario_id:
+            raise ValueError("Each manifest scenario requires a non-empty string 'id'")
+        planner = item.get("planner", "current-policy")
+        if not isinstance(planner, str) or not planner:
+            raise ValueError(f"Scenario {scenario_id!r} planner must be a string")
+        action_id = item.get("action_id")
+        if action_id is not None and not isinstance(action_id, str):
+            raise ValueError(f"Scenario {scenario_id!r} action_id must be a string")
+        max_iterations = item.get("max_iterations")
+        if max_iterations is not None and (
+            not isinstance(max_iterations, int) or max_iterations <= 0
+        ):
+            raise ValueError(
+                f"Scenario {scenario_id!r} max_iterations must be a positive integer"
+            )
+        specs.append(
+            ScenarioSpec(
+                id=scenario_id,
+                planner=planner,
+                action_id=action_id,
+                max_iterations=max_iterations,
+            )
+        )
+    return tuple(specs)
 
 
 def run_one_scenario(
@@ -1759,7 +1924,7 @@ def run_one_scenario(
     dcp_path: Path,
     dcp_index: int,
     dcp_total: int,
-    scenario: str,
+    scenario_spec: ScenarioSpec,
     scenario_index: int,
     scenario_total: int,
     config_path: Path | None,
@@ -1770,10 +1935,14 @@ def run_one_scenario(
     worker_classpath: list[Path] | None,
     strict_policy: bool,
     command_timeout_sec: int | None,
+    benchmark_spec: BenchmarkSpec,
+    dry_run: bool,
 ) -> dict[str, Any]:
+    scenario = scenario_spec.id
+    controller_scenario = scenario_spec.controller_scenario
     print(f"\n[{dcp_index}/{dcp_total} scenario {scenario_index}/{scenario_total}] {dcp_path} :: {scenario}")
     started = time.perf_counter()
-    benchmark_id = dcp_path.stem
+    benchmark_id = benchmark_spec.id or dcp_path.stem
     safe_benchmark = filesystem_safe_id(benchmark_id)
     safe_scenario = filesystem_safe_id(scenario)
     paths = scenario_paths(
@@ -1824,8 +1993,21 @@ def run_one_scenario(
                 "scratch_root": str(paths.scratch_root),
                 "artifact_root": str(paths.artifact_root),
                 "log_root": str(paths.log_root),
+                "planner": scenario_spec.planner,
+                "action_id": scenario_spec.action_id,
+                "dry_run": dry_run,
             },
         )
+        if dry_run:
+            return run_dry_scenario(
+                dcp_path=dcp_path,
+                benchmark_id=benchmark_id,
+                scenario_spec=scenario_spec,
+                started=started,
+                run_id=run_id,
+                paths=paths,
+                timeline=timeline,
+            )
         failure_stage = "input_identity_before"
         input_before = timeline.timed("input.identity.before", lambda: fingerprint_checkpoint(dcp_path))
         failure_stage = "load_config"
@@ -1840,7 +2022,7 @@ def run_one_scenario(
                 active_config,
                 vivado=replace(active_config.vivado, command_timeout_sec=command_timeout_sec),
             )
-        if scenario != POLICY_SCENARIO and not strict_policy:
+        if scenario_spec.action_id is not None and not strict_policy:
             active_config = relax_policy_for_forced_scenario(active_config)
         resource_plan = resolve_resource_plan(active_config)
         timeline.event(
@@ -1872,20 +2054,23 @@ def run_one_scenario(
         )
         failure_stage = "build_action_catalog"
         action_catalog = scenario_catalog(
-            scenario,
+            controller_scenario,
         )
         timeline.event(
             "scenario.catalog",
             details={
                 "scenario": scenario,
+                "controller_scenario": controller_scenario,
+                "planner": scenario_spec.planner,
+                "action_id": scenario_spec.action_id,
                 "catalog_mode": catalog_mode_for_scenario(
-                    scenario,
+                    controller_scenario,
                     action_catalog=action_catalog,
                 ),
                 "action_catalog": None if action_catalog is None else [entry.to_dict() for entry in action_catalog],
             },
         )
-        failure_stage = "run_phase7_control_loop"
+        failure_stage = "run_control_loop"
 
         def vivado_factory():
             nonlocal vivado_counter
@@ -1931,7 +2116,7 @@ def run_one_scenario(
                 **kwargs,
             )
 
-        timeline.event("controller.phase7.start")
+        timeline.event("controller.run.start")
         controller_started = time.perf_counter()
         result = run_phase7_control_loop(
             input_dcp=dcp_path,
@@ -1946,7 +2131,7 @@ def run_one_scenario(
             action_catalog=action_catalog,
         )
         timeline.event(
-            "controller.phase7.end",
+            "controller.run.end",
             duration_sec=time.perf_counter() - controller_started,
             details={
                 "stop_reason": result.stop_reason,
@@ -2002,6 +2187,7 @@ def run_one_scenario(
         )
         classification = classify_phase7_safety(
             scenario=scenario,
+            action_id=scenario_spec.action_id,
             result=result,
             input_before_sha256=input_before.sha256,
             input_after_sha256=input_after.sha256,
@@ -2063,6 +2249,9 @@ def run_one_scenario(
         "run_id": run_id,
         "benchmark_id": benchmark_id,
         "scenario": scenario,
+        "planner": scenario_spec.planner,
+        "action_id": scenario_spec.action_id,
+        "dry_run": dry_run,
         "input_dcp": str(dcp_path.resolve()),
         "status": classification.status,
         "failures": list(classification.failures),
@@ -2075,6 +2264,13 @@ def run_one_scenario(
         "official_output": str(paths.official_output),
         "timeline_json": str(paths.timeline_json),
         "timeline_md": str(paths.timeline_md),
+        "timeline_jsonl": str(paths.timeline_jsonl),
+        "candidates_jsonl": str(paths.candidates_jsonl),
+        "metrics_before_json": str(paths.metrics_before_json),
+        "metrics_after_json": str(paths.metrics_after_json),
+        "planner_trace_jsonl": str(paths.planner_trace_jsonl),
+        "tool_calls_json": str(paths.tool_calls_json),
+        "scenario_summary_json": str(paths.scenario_summary_json),
         "scenario_summary_md": str(paths.scenario_summary_md),
         "input_before": None if input_before is None else input_before.to_dict(),
         "input_after": None if input_after is None else input_after.to_dict(),
@@ -2106,6 +2302,101 @@ def run_one_scenario(
         ),
         "timestamp_utc": now_utc(),
     }
+    write_scenario_contract_files(paths, timeline.events, record, result=result)
+    write_scenario_summary(paths.scenario_summary_md, timeline.events, record)
+    return record
+
+
+def run_dry_scenario(
+    *,
+    dcp_path: Path,
+    benchmark_id: str,
+    scenario_spec: ScenarioSpec,
+    started: float,
+    run_id: str,
+    paths: ScenarioRunPaths,
+    timeline: TimelineLogger,
+) -> dict[str, Any]:
+    paths.output_root.mkdir(parents=True, exist_ok=True)
+    paths.artifact_root.mkdir(parents=True, exist_ok=True)
+    timeline.event(
+        "dry_run.scenario",
+        details={
+            "planner": scenario_spec.planner,
+            "action_id": scenario_spec.action_id,
+            "message": "shape_validation_only_no_vivado_or_rapidwright",
+        },
+    )
+    classification = SafetyClassification(
+        status="succeeded",
+        failures=(),
+        warnings=("dry_run_no_fpga_tools_executed",),
+    )
+    elapsed = time.perf_counter() - started
+    event_counts = empty_tool_call_summary()
+    record = {
+        "record_type": "dcp_scenario",
+        "run_id": run_id,
+        "benchmark_id": benchmark_id,
+        "scenario": scenario_spec.id,
+        "planner": scenario_spec.planner,
+        "action_id": scenario_spec.action_id,
+        "dry_run": True,
+        "input_dcp": str(dcp_path),
+        "status": classification.status,
+        "failures": list(classification.failures),
+        "warnings": list(classification.warnings),
+        "elapsed_sec": elapsed,
+        "failure_stage": None,
+        "error": None,
+        "traceback": None,
+        "output_root": str(paths.output_root),
+        "official_output": str(paths.official_output),
+        "timeline_json": str(paths.timeline_json),
+        "timeline_md": str(paths.timeline_md),
+        "timeline_jsonl": str(paths.timeline_jsonl),
+        "candidates_jsonl": str(paths.candidates_jsonl),
+        "metrics_before_json": str(paths.metrics_before_json),
+        "metrics_after_json": str(paths.metrics_after_json),
+        "planner_trace_jsonl": str(paths.planner_trace_jsonl),
+        "tool_calls_json": str(paths.tool_calls_json),
+        "scenario_summary_json": str(paths.scenario_summary_json),
+        "scenario_summary_md": str(paths.scenario_summary_md),
+        "input_before": None,
+        "input_after": None,
+        "final_official": None,
+        "candidate_count": 0,
+        "promoted_count": 0,
+        "stop_reason": "dry_run",
+        "event_counts": event_counts,
+        "resources": None,
+        "surviving_scratch_paths": [],
+        "preserved_candidate_paths": [],
+        "lifecycle_working_best_paths": [],
+        "candidate_results": [],
+        "recipe_provenance_artifact_paths": [],
+        "movement_proof_artifact_paths": [],
+        "timestamp_utc": now_utc(),
+    }
+    timeline.event(
+        "dcp.final_verification",
+        status=classification.status,
+        details={
+            "classification": {
+                "status": classification.status,
+                "failures": [],
+                "warnings": list(classification.warnings),
+            },
+            "dry_run": True,
+        },
+    )
+    timeline.event(
+        "dcp.end",
+        status=classification.status,
+        duration_sec=elapsed,
+        details={"total_elapsed_sec": elapsed, "conclusion": conclusion_for(classification)},
+    )
+    write_scenario_contract_files(paths, timeline.events, record, result=None)
     write_scenario_summary(paths.scenario_summary_md, timeline.events, record)
     return record
 
@@ -2132,6 +2423,13 @@ def scenario_paths(
         worker_home=(work_dir / run_id / benchmark_id / scenario / "rw_worker_home").resolve(),
         timeline_json=(log_root / "timeline.json").resolve(),
         timeline_md=(log_root / "timeline.md").resolve(),
+        timeline_jsonl=(output_root / "timeline.jsonl").resolve(),
+        candidates_jsonl=(output_root / "candidates.jsonl").resolve(),
+        metrics_before_json=(output_root / "metrics_before.json").resolve(),
+        metrics_after_json=(output_root / "metrics_after.json").resolve(),
+        planner_trace_jsonl=(output_root / "planner_trace.jsonl").resolve(),
+        tool_calls_json=(output_root / "tool_calls.json").resolve(),
+        scenario_summary_json=(output_root / "summary.json").resolve(),
         scenario_summary_md=(output_root / "summary.md").resolve(),
     )
 
@@ -2170,7 +2468,7 @@ def scenario_catalog(
     scenario: str,
 ) -> tuple[ActionCatalogEntry, ...] | None:
     if scenario == POLICY_SCENARIO:
-        return phase7_policy_catalog()
+        return control_loop_policy_catalog()
     catalog = build_action_catalog()
     entry = entry_by_id(catalog, scenario)
     return (entry,)
@@ -2182,16 +2480,23 @@ def catalog_mode_for_scenario(
     action_catalog: tuple[ActionCatalogEntry, ...] | None,
 ) -> str:
     if scenario == POLICY_SCENARIO:
-        return "phase7_movement_policy_catalog"
+        return "current_policy_catalog"
     return "forced_single_action"
+
+
+def control_loop_policy_catalog() -> tuple[ActionCatalogEntry, ...]:
+    return tuple(
+        entry
+        for entry in build_action_catalog()
+        if entry.action_id != P4_VALIDATION_NOOP
+    )
 
 
 def phase7_policy_catalog() -> tuple[ActionCatalogEntry, ...]:
     return tuple(
         entry
-        for entry in build_action_catalog()
-        if entry.action_id != P4_VALIDATION_NOOP
-        and is_detour_move_action(entry.action_id)
+        for entry in control_loop_policy_catalog()
+        if is_detour_move_action(entry.action_id)
     )
 
 
@@ -2222,6 +2527,7 @@ def collect_artifacts(result: Phase4LoopResult, paths: ScenarioRunPaths) -> dict
 def classify_phase7_safety(
     *,
     scenario: str,
+    action_id: str | None = None,
     result: Phase4LoopResult,
     input_before_sha256: str | None,
     input_after_sha256: str | None,
@@ -2241,13 +2547,11 @@ def classify_phase7_safety(
         failures.append("input_dcp_mutated")
     if final_official_sha256 is None:
         failures.append("missing_final_official_hash")
-    if scenario not in DEFAULT_SCENARIOS:
-        failures.append("unknown_scenario")
 
     movement_candidate_records = [
         candidate
         for candidate in candidate_records
-        if candidate.get("action_id") in P7_ACTION_IDS
+        if candidate.get("action_id") in MOVEMENT_ACTION_IDS
     ]
     applied_movement_count = len(
         [
@@ -2257,15 +2561,11 @@ def classify_phase7_safety(
         ]
     )
     for candidate in candidate_records:
-        action_id = candidate.get("action_id")
-        if action_id not in P7_ACTION_IDS:
-            failures.append(f"non_p7_movement_action_executed:{action_id}")
-        if scenario in P7_ACTION_IDS and action_id != scenario:
+        candidate_action_id = candidate.get("action_id")
+        if action_id is not None and candidate_action_id != action_id:
             failures.append(
                 f"forced_scenario_executed_wrong_action:{candidate.get('candidate_id')}"
             )
-        if candidate.get("equivalence_mode") != EquivalenceMode.EXACT_LOGICAL_HASH.value:
-            failures.append(f"candidate_not_exact_logical_hash:{candidate.get('candidate_id')}")
         if candidate.get("promoted") is True:
             if float(candidate.get("delta_fmax_mhz") or 0.0) <= 0.0:
                 failures.append(f"promoted_without_positive_fmax_delta:{candidate.get('candidate_id')}")
@@ -2278,7 +2578,7 @@ def classify_phase7_safety(
             if not candidate.get("rejection_reason"):
                 failures.append(f"rejected_without_reason:{candidate.get('candidate_id')}")
             if (
-                candidate.get("action_id") in P7_ACTION_IDS
+                candidate.get("action_id") in MOVEMENT_ACTION_IDS
                 and candidate.get("rejection_reason")
                 == "detour_move_planning_no_supported_candidate"
                 and not _has_planner_rejection_evidence(
@@ -2311,23 +2611,22 @@ def classify_phase7_safety(
     if artifacts["surviving_scratch_paths"]:
         failures.append("surviving_scratch")
     for record in provenance_records:
-        if record.get("equivalence_mode") != EquivalenceMode.EXACT_LOGICAL_HASH.value:
-            failures.append(f"provenance_not_exact_logical_hash:{record.get('candidate_id')}")
-        if record.get("action_id") not in P7_ACTION_IDS:
-            failures.append(f"non_p7_recipe_provenance:{record.get('action_id')}")
+        if action_id is not None and record.get("action_id") != action_id:
+            failures.append(f"unexpected_recipe_provenance:{record.get('action_id')}")
     for record in movement_proof_records:
         if record.get("proof_kind") != "detour_physical_move_v1":
             failures.append(f"unexpected_movement_proof_kind:{record.get('candidate_id')}")
-        if record.get("action_id") not in P7_ACTION_IDS:
-            failures.append(f"non_p7_movement_proof:{record.get('action_id')}")
+        if record.get("action_id") not in MOVEMENT_ACTION_IDS:
+            failures.append(f"non_movement_proof:{record.get('action_id')}")
         if record.get("movement_type") != "existing_cell_physical_move":
             failures.append(f"unexpected_movement_type:{record.get('candidate_id')}")
         authority = record.get("final_signoff_authority") or {}
         if authority.get("equivalence_mode") != EquivalenceMode.EXACT_LOGICAL_HASH.value:
             failures.append(f"movement_proof_not_exact_hash_audit:{record.get('candidate_id')}")
     for record in equivalence_records:
-        if record.get("mode") != EquivalenceMode.EXACT_LOGICAL_HASH.value:
-            failures.append(f"equivalence_not_exact_logical_hash:{record.get('candidate_id')}")
+        outcome = record.get("outcome") or record.get("equivalence_outcome")
+        if outcome not in {None, "PASS"}:
+            failures.append(f"equivalence_artifact_not_passing:{record.get('candidate_id')}")
     route_repair_count = event_counts.get("vivado_route_repair_call_count", 0)
     for candidate_path in event_counts.get("candidate_scratch_open_paths", []):
         if route_repair_count <= 0:
@@ -2336,7 +2635,7 @@ def classify_phase7_safety(
     failed_movement_mutations = [
         p for p in provenance_records
         if p.get("mutation_status") == "FAILED"
-        and p.get("action_id") in P7_ACTION_IDS
+        and p.get("action_id") in MOVEMENT_ACTION_IDS
         and p.get("failure_reason_code") not in DETOUR_MOVE_NO_SCOPE_REASONS
     ]
     failed_recipe_count = len([p for p in provenance_records if p.get("mutation_status") == "FAILED"])
@@ -2345,7 +2644,7 @@ def classify_phase7_safety(
             c for c in candidate_records
             if c.get("outcome") == CandidateOutcome.REJECTED.value
             and c.get("rejection_reason") == "promotion_failed"
-            and c.get("action_id") in P7_ACTION_IDS
+            and c.get("action_id") in MOVEMENT_ACTION_IDS
         ]
     )
     expected_max_vivado_opens = 1 + rejected_count + failed_recipe_count + route_repair_count
@@ -2375,7 +2674,7 @@ def classify_phase7_safety(
             for call in event_counts.get("rw_detour_move_plan_calls", [])
             if call.get("status") != "ok"
         ]
-        if (no_scope or plan_rejections) and scenario in P7_ACTION_IDS:
+        if (no_scope or plan_rejections) and action_id in MOVEMENT_ACTION_IDS:
             reason = (
                 no_scope[0].get("failure_reason_code")
                 if no_scope
@@ -2485,6 +2784,116 @@ def event_count_summary(
     }
 
 
+def empty_tool_call_summary() -> dict[str, Any]:
+    return {
+        "vivado_open_checkpoint_count": 0,
+        "vivado_open_checkpoint_paths": [],
+        "vivado_save_checkpoint_count": 0,
+        "vivado_save_checkpoint_paths": [],
+        "preserved_candidate_count": 0,
+        "preserved_candidate_paths": [],
+        "vivado_physopt_call_count": 0,
+        "vivado_physopt_calls": [],
+        "vivado_route_repair_call_count": 0,
+        "vivado_route_repair_calls": [],
+        "vivado_current_edif_export_count": 0,
+        "vivado_path_edif_export_count": 0,
+        "rw_reload_count": 0,
+        "rw_reload_paths": [],
+        "rw_feature_request_count": 0,
+        "rw_selective_reroute_call_count": 0,
+        "rw_selective_reroute_calls": [],
+        "rw_detour_move_plan_call_count": 0,
+        "rw_detour_move_plan_calls": [],
+        "rw_detour_move_apply_call_count": 0,
+        "rw_detour_move_apply_calls": [],
+        "candidate_scratch_open_paths": [],
+    }
+
+
+def write_scenario_contract_files(
+    paths: ScenarioRunPaths,
+    events: list[dict[str, Any]],
+    record: dict[str, Any],
+    *,
+    result: Phase4LoopResult | None,
+) -> None:
+    paths.output_root.mkdir(parents=True, exist_ok=True)
+    paths.artifact_root.mkdir(parents=True, exist_ok=True)
+    write_json_atomic(paths.scenario_summary_json, record)
+    write_jsonl(paths.timeline_jsonl, events)
+    write_jsonl(paths.candidates_jsonl, record.get("candidate_results") or [])
+    write_json_atomic(paths.metrics_before_json, metrics_before_record(result))
+    write_json_atomic(paths.metrics_after_json, metrics_after_record(result))
+    write_jsonl(paths.planner_trace_jsonl, planner_trace_records(record, result))
+    write_json_atomic(paths.tool_calls_json, record.get("event_counts") or empty_tool_call_summary())
+
+
+def write_jsonl(path: Path, records: Iterable[Mapping[str, Any]]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("w", encoding="utf-8", newline="\n") as handle:
+        for record in records:
+            handle.write(json.dumps(json_ready(dict(record)), sort_keys=True))
+            handle.write("\n")
+
+
+def metrics_before_record(result: Phase4LoopResult | None) -> dict[str, Any]:
+    if result is None:
+        return {"available": False, "reason": "dry_run_or_controller_not_completed"}
+    return {
+        "available": True,
+        "source": "baseline.contest_metrics",
+        "metrics": contest_to_dict(result.baseline.contest_metrics),
+    }
+
+
+def metrics_after_record(result: Phase4LoopResult | None) -> dict[str, Any]:
+    if result is None:
+        return {"available": False, "reason": "dry_run_or_controller_not_completed"}
+    return {
+        "available": True,
+        "source": "current_best_metrics",
+        "metrics": contest_to_dict(result.current_best_metrics),
+    }
+
+
+def planner_trace_records(
+    record: Mapping[str, Any],
+    result: Phase4LoopResult | None,
+) -> list[dict[str, Any]]:
+    trace = [
+        {
+            "trace_type": "scenario_selection",
+            "planner": record.get("planner"),
+            "scenario": record.get("scenario"),
+            "action_id": record.get("action_id"),
+            "dry_run": record.get("dry_run", False),
+        }
+    ]
+    if result is None:
+        trace.append(
+            {
+                "trace_type": "planner_result",
+                "available": False,
+                "reason": "dry_run_or_controller_not_completed",
+            }
+        )
+        return trace
+    trace.append(
+        {
+            "trace_type": "legacy_policy_admission",
+            "admissions": [admission.to_dict() for admission in result.admissions],
+        }
+    )
+    trace.append(
+        {
+            "trace_type": "legacy_policy_ranking",
+            "ranked_actions": [ranked.to_dict() for ranked in result.ranked_actions],
+        }
+    )
+    return trace
+
+
 def discover_dcps(
     root: Path,
     path_filter: str | None,
@@ -2525,11 +2934,41 @@ def is_generated_benchmark_dcp(path: Path, root: Path) -> bool:
     return any(part.lower() in generated_roots for part in relative_parts)
 
 
-def prepare_worker_classpath(args: argparse.Namespace, work_dir: Path) -> list[Path] | None:
-    if args.compile_worker == "never":
+def discover_benchmark_cases(
+    benchmark_specs: tuple[BenchmarkSpec, ...],
+    *,
+    benchmarks_root: Path,
+    max_dcps: int | None,
+    include_output_dcps: bool,
+    dry_run: bool,
+) -> tuple[list[tuple[BenchmarkSpec, Path]], list[Path]]:
+    cases: list[tuple[BenchmarkSpec, Path]] = []
+    skipped: list[Path] = []
+    if dry_run:
+        for spec in benchmark_specs:
+            cases.append((spec, Path(f"{spec.id}.dcp")))
+        return cases, skipped
+    for spec in benchmark_specs:
+        dcp_paths, skipped_paths = discover_dcps(
+            benchmarks_root,
+            spec.path_filter,
+            max_dcps,
+            include_output_dcps=include_output_dcps,
+        )
+        skipped.extend(skipped_paths)
+        cases.extend((spec, path) for path in dcp_paths)
+    return cases, skipped
+
+
+def prepare_worker_classpath(
+    args: argparse.Namespace,
+    work_dir: Path,
+    compile_worker_mode: str,
+) -> list[Path] | None:
+    if compile_worker_mode == "never":
         return None
     if shutil.which("javac") is None:
-        if args.compile_worker == "always":
+        if compile_worker_mode == "always":
             raise RuntimeError("javac is required by --compile-worker always but was not found")
         print("javac not found; using configured RapidWright worker classpath.")
         return None
@@ -2555,19 +2994,20 @@ def parse_scenarios(value: str) -> tuple[str, ...]:
     scenarios = tuple(item.strip() for item in value.split(",") if item.strip())
     if not scenarios:
         raise ValueError("At least one scenario must be provided")
-    allowed = set(DEFAULT_SCENARIOS)
+    allowed = set(DEFAULT_SCENARIOS) | set(SMOKE_ACTION_SCENARIOS) | set(MOVEMENT_SCENARIOS) | {POLICY_SCENARIO}
     invalid = sorted(set(scenarios) - allowed)
     if invalid:
         raise ValueError(f"Unknown scenario(s): {', '.join(invalid)}")
     return scenarios
 
 
-def scenario_iterations(value: int | None, scenario: str) -> int:
-    if value is not None:
-        if value <= 0:
+def scenario_iterations(value: int | None, scenario: ScenarioSpec) -> int:
+    selected = scenario.max_iterations if scenario.max_iterations is not None else value
+    if selected is not None:
+        if selected <= 0:
             raise ValueError("--max-iterations must be positive when provided")
-        return value
-    return 4 if scenario == POLICY_SCENARIO else 1
+        return selected
+    return 4 if scenario.action_id is None else 1
 
 
 def load_recipe_provenance_records(paths: list[Path]) -> list[dict[str, Any]]:
@@ -2636,11 +3076,11 @@ def filesystem_safe_id(value: str) -> str:
 def write_summary(path: Path, records: list[dict[str, Any]], rows: list[dict[str, Any]], *, skipped_dcp_paths: list[Path]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("w", encoding="utf-8", newline="\n") as handle:
-        handle.write("# Phase 7 Detour Movement Benchmark\n\n")
+        handle.write("# Control Loop Recipe Portfolio Benchmark\n\n")
         handle.write(f"- Generated UTC: {now_utc()}\n")
         handle.write(f"- Repo root: `{REPO_ROOT}`\n")
         handle.write("- Public input DCPs are copied into isolated official outputs; original inputs must not mutate.\n")
-        handle.write("- P7 movement lifecycle regressions are classified from real Vivado/RapidWright call counts, exact-hash equivalence, and movement proof artifacts.\n")
+        handle.write("- This benchmark records control-loop behavior, tool calls, candidate artifacts, and promotion safety evidence.\n")
         handle.write(f"- Skipped generated Output/Scratch DCPs: `{len(skipped_dcp_paths)}`\n\n")
         handle.write("## Scenario Summary\n\n")
         handle.write(
@@ -2688,7 +3128,7 @@ def write_scenario_summary(path: Path, events: list[dict[str, Any]], record: dic
     path.parent.mkdir(parents=True, exist_ok=True)
     durations = duration_totals(events)
     with path.open("w", encoding="utf-8", newline="\n") as handle:
-        handle.write(f"# Phase 7 Scenario Summary: `{record['benchmark_id']}` / `{record['scenario']}`\n\n")
+        handle.write(f"# Control Loop Scenario Summary: `{record['benchmark_id']}` / `{record['scenario']}`\n\n")
         handle.write(f"- Status: `{record['status']}`\n")
         handle.write(f"- Input DCP: `{record['input_dcp']}`\n")
         handle.write(f"- Official output: `{record['official_output']}`\n")
@@ -2722,7 +3162,7 @@ def write_scenario_summary(path: Path, events: list[dict[str, Any]], record: dic
         plan_calls = record["event_counts"]["rw_detour_move_plan_calls"]
         apply_calls = record["event_counts"]["rw_detour_move_apply_calls"]
         if not plan_calls and not apply_calls:
-            handle.write("No P7 detour movement worker calls were issued.\n")
+            handle.write("No detour movement worker calls were issued.\n")
         else:
             handle.write("| Kind | Status | Plan Digest | Scope Digest | Moved | Impacted Nets | Repair Nets | Target | Reason | Evidence | Artifact |\n")
             handle.write("|---|---|---|---|---:|---:|---:|---|---|---|---|\n")
@@ -2761,7 +3201,7 @@ def duration_totals(events: list[dict[str, Any]]) -> dict[str, float]:
             "movement.proof.written",
             lambda event: True,
         ),
-        "controller_total": ("controller.phase7.end", lambda event: True),
+        "controller_total": ("controller.run.end", lambda event: True),
     }
     totals: dict[str, float] = {}
     for bucket, (event_type, predicate) in buckets.items():
@@ -3091,10 +3531,10 @@ def exception_diagnostics(exc: BaseException) -> Any:
 
 def conclusion_for(classification: SafetyClassification) -> str:
     if classification.status == "succeeded":
-        return "Phase 7 movement scenario completed with exact-hash and lifecycle evidence intact."
+        return "Control-loop scenario completed with benchmark evidence intact."
     if classification.status == "skipped_no_scope":
         return "Detour movement did not find a bounded safe scope on this DCP; no unsafe mutation was accepted."
-    return "Phase 7 movement scenario failed one or more safety, artifact, equivalence, or lifecycle checks."
+    return "Control-loop scenario failed one or more safety, artifact, equivalence, or lifecycle checks."
 
 
 def now_utc() -> str:

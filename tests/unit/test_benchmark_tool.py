@@ -1,0 +1,114 @@
+from __future__ import annotations
+
+import importlib.util
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from fpl26_agent.config import repo_root
+
+
+class ControlLoopBenchmarkToolTests(unittest.TestCase):
+    def test_manifest_expands_benchmarks_and_scenarios(self) -> None:
+        tool = _load_tool_module()
+        manifest = {
+            "benchmarks": [
+                {"id": "vexriscv_re-place_2025.1", "filter": "vexriscv"},
+            ],
+            "scenarios": [
+                {
+                    "id": "physopt_runtime_smoke",
+                    "planner": "current-policy",
+                    "action_id": "physopt.runtime",
+                    "max_iterations": 1,
+                }
+            ],
+        }
+        args = tool.parse_args_for_test([])
+
+        benchmarks = tool.benchmark_specs_from_inputs(args, manifest)
+        scenarios = tool.scenario_specs_from_inputs(args, manifest)
+
+        self.assertEqual(benchmarks[0].id, "vexriscv_re-place_2025.1")
+        self.assertEqual(benchmarks[0].path_filter, "vexriscv")
+        self.assertEqual(scenarios[0].id, "physopt_runtime_smoke")
+        self.assertEqual(scenarios[0].action_id, "physopt.runtime")
+        self.assertEqual(scenarios[0].controller_scenario, "physopt.runtime")
+
+    def test_dry_run_writes_phase_free_artifact_contract(self) -> None:
+        tool = _load_tool_module()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            manifest_path = root / "manifest.yaml"
+            output_dir = root / "outputs"
+            work_dir = root / "work"
+            manifest_path.write_text(
+                "\n".join(
+                    [
+                        "run:",
+                        "  max_iterations: 1",
+                        f"  output_dir: {output_dir.as_posix()}",
+                        f"  work_dir: {work_dir.as_posix()}",
+                        "  compile_worker: never",
+                        "benchmarks:",
+                        "  - id: vexriscv_re-place_2025.1",
+                        "    filter: vexriscv_re-place_2025.1",
+                        "scenarios:",
+                        "  - id: physopt_runtime_smoke",
+                        "    planner: current-policy",
+                        "    action_id: physopt.runtime",
+                        "    max_iterations: 1",
+                        "",
+                    ]
+                ),
+                encoding="utf-8",
+            )
+
+            with patch.object(
+                sys,
+                "argv",
+                [
+                    "run_recipe_portfolio_benchmark.py",
+                    "--manifest",
+                    str(manifest_path),
+                    "--dry-run",
+                ],
+            ):
+                exit_code = tool.main()
+
+            self.assertEqual(exit_code, 0)
+            scenario_dirs = list(output_dir.glob("*/vexriscv_re-place_2025.1/physopt_runtime_smoke"))
+            self.assertEqual(len(scenario_dirs), 1)
+            scenario_dir = scenario_dirs[0]
+            for name in (
+                "summary.json",
+                "summary.md",
+                "timeline.jsonl",
+                "candidates.jsonl",
+                "metrics_before.json",
+                "metrics_after.json",
+                "planner_trace.jsonl",
+                "tool_calls.json",
+            ):
+                self.assertTrue((scenario_dir / name).exists(), name)
+            self.assertTrue((scenario_dir / "artifacts").is_dir())
+            summary_text = (scenario_dir / "summary.md").read_text(encoding="utf-8")
+            self.assertIn("Control Loop Scenario Summary", summary_text)
+            self.assertNotIn("Phase 7", summary_text)
+
+
+def _load_tool_module():
+    path = repo_root() / "tools" / "benchmark" / "run_recipe_portfolio_benchmark.py"
+    spec = importlib.util.spec_from_file_location("control_loop_benchmark_tool_for_tests", path)
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f"Could not load benchmark tool module from {path}")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+if __name__ == "__main__":
+    unittest.main()
