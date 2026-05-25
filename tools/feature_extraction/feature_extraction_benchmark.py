@@ -39,6 +39,10 @@ from fpl26_agent.features.candidate_groups import (
     build_selector_valid_branch_split_snapshot,
     plan_branch_splitting,
 )
+from fpl26_agent.features.cross_group import (
+    CROSS_GROUP_CONTEXT_DIAGNOSTICS_SCHEMA_VERSION,
+    build_cross_group_context,
+)
 from fpl26_agent.features.global_context import build_global_context
 from fpl26_agent.features.rapidwright_mapping import (
     RAPIDWRIGHT_ENRICHMENT_SCHEMA,
@@ -389,6 +393,7 @@ def run_one_case(
     rapidwright_enrichment_report: dict[str, Any] | None = None
     vivado_blocker_report: dict[str, Any] | None = None
     branch_splitting_report: dict[str, Any] | None = None
+    cross_group_context_diagnostics: dict[str, Any] | None = None
     candidate_snapshot: dict[str, Any] | None = None
 
     try:
@@ -895,6 +900,31 @@ def run_one_case(
                         top_k=args.top_k_candidate_groups,
                     )
                 )
+        operation = "build_cross_group_context"
+        cross_group_result = build_cross_group_context(
+            snapshot=candidate_snapshot,
+            rapidwright_enrichment=rapidwright_enrichment_report,
+            global_context=global_context_payload,
+        )
+        candidate_snapshot = cross_group_result.candidate_path_group_snapshot
+        cross_group_context_diagnostics = cross_group_result.diagnostics
+        write_json_atomic(
+            artifact_paths[contracts.CROSS_GROUP_CONTEXT_DIAGNOSTICS_ARTIFACT],
+            cross_group_context_diagnostics,
+        )
+        producer_statuses[contracts.CROSS_GROUP_CONTEXT_DIAGNOSTICS_ARTIFACT] = (
+            _cross_group_context_diagnostics_status(cross_group_context_diagnostics)
+        )
+        write_json_atomic(
+            artifact_paths[contracts.CANDIDATE_PATH_GROUP_SNAPSHOT_ARTIFACT],
+            candidate_snapshot,
+        )
+        producer_statuses[contracts.CANDIDATE_PATH_GROUP_SNAPSHOT_ARTIFACT] = (
+            _candidate_path_group_snapshot_status(
+                candidate_snapshot,
+                top_k=args.top_k_candidate_groups,
+            )
+        )
         status = "succeeded"
     except Exception as exc:
         failure = {
@@ -1157,6 +1187,29 @@ def run_one_case(
                 )
             except Exception as artifact_exc:
                 failure["artifact_write_error"] = _exception_summary(artifact_exc)
+        if operation == "build_cross_group_context":
+            failed_artifact = _failed_artifact(
+                artifact_name=contracts.CROSS_GROUP_CONTEXT_DIAGNOSTICS_ARTIFACT,
+                schema_or_contract_version=CROSS_GROUP_CONTEXT_DIAGNOSTICS_SCHEMA_VERSION,
+                producer="fpl26_agent.features.cross_group",
+                reason=(
+                    "Cross-group context construction failed; no synthetic "
+                    "reference-to-other relationships emitted."
+                ),
+                error=_exception_summary(exc),
+            )
+            producer_statuses[contracts.CROSS_GROUP_CONTEXT_DIAGNOSTICS_ARTIFACT] = (
+                failed_artifact
+            )
+            try:
+                write_json_atomic(
+                    artifact_paths[
+                        contracts.CROSS_GROUP_CONTEXT_DIAGNOSTICS_ARTIFACT
+                    ],
+                    failed_artifact,
+                )
+            except Exception as artifact_exc:
+                failure["artifact_write_error"] = _exception_summary(artifact_exc)
     finally:
         close_results = _close_tools(vivado=vivado, rw_worker=rw_worker)
         tools["close_results"] = close_results
@@ -1227,6 +1280,8 @@ def run_one_case(
         record["vivado_blocker_report"] = vivado_blocker_report
     if branch_splitting_report is not None:
         record["branch_splitting_report"] = branch_splitting_report
+    if cross_group_context_diagnostics is not None:
+        record["cross_group_context_diagnostics"] = cross_group_context_diagnostics
     write_json_atomic(artifact_paths[contracts.FINAL_FEATURE_EXTRACTION_ARTIFACT], record)
     return record
 
@@ -1322,6 +1377,7 @@ def _verify_prompt0_contracts() -> None:
         contracts.RAPIDWRIGHT_MAPPING_REPORT_ARTIFACT,
         contracts.RAPIDWRIGHT_ENRICHMENT_ARTIFACT,
         contracts.BRANCH_SPLITTING_REPORT_ARTIFACT,
+        contracts.CROSS_GROUP_CONTEXT_DIAGNOSTICS_ARTIFACT,
         contracts.FINAL_FEATURE_EXTRACTION_ARTIFACT,
     }
     if set(contracts.FEATURE_EXTRACTION_ARTIFACT_FILENAMES) != required_artifacts:
@@ -1366,6 +1422,12 @@ def _producer_statuses() -> dict[str, dict[str, Any]]:
             producer="fpl26_agent.features.candidate_groups.branch_splitting",
             reason="Branch splitting has not run yet for this case.",
         ),
+        contracts.CROSS_GROUP_CONTEXT_DIAGNOSTICS_ARTIFACT: _pending_artifact(
+            artifact_name=contracts.CROSS_GROUP_CONTEXT_DIAGNOSTICS_ARTIFACT,
+            schema_or_contract_version=CROSS_GROUP_CONTEXT_DIAGNOSTICS_SCHEMA_VERSION,
+            producer="fpl26_agent.features.cross_group",
+            reason="Cross-group context diagnostics have not run yet for this case.",
+        ),
     }
 
 
@@ -1392,6 +1454,16 @@ def _candidate_path_group_snapshot_status(
     pressure_overlap_group_count = 0
     through_branch_split_group_count = 0
     hot_net_count = 0
+    cross_group_relationship_count = 0
+    cross_group_reference_group_id = None
+    cross_group_definition = None
+    cross_group_context = snapshot.get("cross_group_context")
+    if isinstance(cross_group_context, dict):
+        cross_group_reference_group_id = cross_group_context.get("reference_group_id")
+        cross_group_definition = cross_group_context.get("definition")
+        relationships = cross_group_context.get("relationships")
+        if isinstance(relationships, list):
+            cross_group_relationship_count = len(relationships)
     if isinstance(candidate_path_groups, list):
         for group in candidate_path_groups:
             if not isinstance(group, dict):
@@ -1464,6 +1536,9 @@ def _candidate_path_group_snapshot_status(
         "current_most_critical_group_id": snapshot.get(
             "current_most_critical_group_id"
         ),
+        "cross_group_reference_group_id": cross_group_reference_group_id,
+        "cross_group_definition": cross_group_definition,
+        "cross_group_relationship_count": cross_group_relationship_count,
     }
 
 
@@ -1542,6 +1617,38 @@ def _branch_splitting_status(report: dict[str, Any]) -> dict[str, Any]:
         "accepted_child_count": accepted_count,
         "replacement_count": replacement_count,
         "final_emitted_group_ids": report.get("final_emitted_group_ids", []),
+    }
+
+
+def _cross_group_context_diagnostics_status(report: dict[str, Any]) -> dict[str, Any]:
+    groups = report.get("groups", [])
+    relationships = report.get("relationships", [])
+    if not isinstance(groups, list):
+        groups = []
+    if not isinstance(relationships, list):
+        relationships = []
+    route_pip_key_total = 0
+    route_tile_key_total = 0
+    for group in groups:
+        if not isinstance(group, dict):
+            continue
+        pip_count = group.get("route_pip_key_count")
+        if isinstance(pip_count, int) and not isinstance(pip_count, bool):
+            route_pip_key_total += pip_count
+        tile_count = group.get("route_tile_key_count")
+        if isinstance(tile_count, int) and not isinstance(tile_count, bool):
+            route_tile_key_total += tile_count
+    return {
+        "artifact_name": contracts.CROSS_GROUP_CONTEXT_DIAGNOSTICS_ARTIFACT,
+        "schema_or_contract_version": CROSS_GROUP_CONTEXT_DIAGNOSTICS_SCHEMA_VERSION,
+        "producer": "fpl26_agent.features.cross_group",
+        "status": "ok",
+        "source": "candidate snapshot + RapidWright private route keys",
+        "reference_group_id": report.get("reference_group_id"),
+        "group_count": len(groups),
+        "relationship_count": len(relationships),
+        "route_pip_key_total": route_pip_key_total,
+        "route_tile_key_total": route_tile_key_total,
     }
 
 
