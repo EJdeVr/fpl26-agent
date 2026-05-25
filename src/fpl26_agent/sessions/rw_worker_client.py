@@ -400,6 +400,7 @@ class RwWorkerClient:
         vivado_path_export: object,
         mapping_only: bool = True,
         high_fanout_min: int | None = None,
+        vivado_congestion_summary: Mapping[str, Any] | None = None,
     ) -> RwWorkerResponse:
         request_payload = build_candidate_group_mapping_payload(
             checkpoint=checkpoint,
@@ -407,6 +408,7 @@ class RwWorkerClient:
             vivado_path_export=vivado_path_export,
             mapping_only=mapping_only,
             high_fanout_min=high_fanout_min,
+            vivado_congestion_summary=vivado_congestion_summary,
         )
         response = self._request(
             "enrich_candidate_path_groups",

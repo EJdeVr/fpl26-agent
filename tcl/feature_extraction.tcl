@@ -1180,6 +1180,24 @@ proc fpl26_feature_blocker_emit_diagnostics {diagnostics} {
     }
 }
 
+proc fpl26_collect_vivado_congestion_report {} {
+    if {[catch {set report_text [report_design_analysis -congestion -return_string]} message]} {
+        fpl26_feature_put_record FPL26_FEATURE_CONGESTION_REPORT_ERROR [list \
+            schema_version 1 \
+            status error \
+            reason report_failed \
+            message $message]
+        return
+    }
+    fpl26_feature_put_record FPL26_FEATURE_CONGESTION_REPORT [list \
+        schema_version 1 \
+        status ok \
+        source {report_design_analysis -congestion}]
+    puts FPL26_FEATURE_CONGESTION_REPORT_BEGIN
+    puts $report_text
+    puts FPL26_FEATURE_CONGESTION_REPORT_END
+}
+
 proc fpl26_collect_candidate_group_blockers {group_specs} {
     set step validate_inputs
     if {[catch {

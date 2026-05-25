@@ -24,6 +24,17 @@ from fpl26_agent.types import CheckpointIdentity
 RAPIDWRIGHT_MAPPING_REPORT_SCHEMA = "rapidwright_mapping_report_v1"
 RAPIDWRIGHT_ENRICHMENT_SCHEMA = "rapidwright_enrichment_v1"
 RAPIDWRIGHT_MAPPING_REPORT_SOURCE = "RapidWright routed DCP"
+VIVADO_CONGESTION_SOURCE = "report_design_analysis -congestion"
+VIVADO_CONGESTION_DEFINITION = (
+    "Vivado-reported congestion area; level is tool-reported square side length, "
+    "not low/medium/high."
+)
+RAPIDWRIGHT_PRESSURE_SOURCE = "routed_dcp"
+RAPIDWRIGHT_PRESSURE_DEFINITION = (
+    "Post-route routed-resource usage proxy; not Vivado congestion."
+)
+VIVADO_OVERLAP_SOURCE = "overlap with vivado_congestion_summary areas"
+RAPIDWRIGHT_PRESSURE_OVERLAP_SOURCE = "overlap with RapidWright pressure windows"
 
 _FORBIDDEN_REPORT_FIELDS = {
     "geometry",
@@ -43,6 +54,8 @@ _FORBIDDEN_REPORT_FIELDS = {
     "route_pressure",
     "route_pressure_windows",
     "fanout_hot_nets",
+    "route_fragility_score",
+    "congestion_available",
     "congestion_score",
     "cross_group_context",
     "root_cause",
@@ -67,6 +80,7 @@ def build_candidate_group_mapping_payload(
     vivado_path_export: VivadoCriticalPathExport | Mapping[str, Any],
     mapping_only: bool = True,
     high_fanout_min: int | None = None,
+    vivado_congestion_summary: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     snapshot = _validate_snapshot(candidate_path_group_snapshot)
     target_clock = _non_empty_string(snapshot.get("target_clock"), "snapshot.target_clock")
@@ -230,6 +244,12 @@ def build_candidate_group_mapping_payload(
             high_fanout_min,
             "high_fanout_min",
         )
+    if vivado_congestion_summary is not None:
+        _validate_vivado_congestion_summary(
+            vivado_congestion_summary,
+            "vivado_congestion_summary",
+        )
+        payload["vivado_congestion_summary"] = _copy_json_like(vivado_congestion_summary)
     return payload
 
 
@@ -405,6 +425,24 @@ def validate_rapidwright_enrichment_report(
         checkpoint=checkpoint,
         candidate_path_group_snapshot=candidate_path_group_snapshot,
     )
+    vivado_congestion_summary = report.get("vivado_congestion_summary")
+    if not isinstance(vivado_congestion_summary, Mapping):
+        raise RapidWrightMappingError(
+            "RapidWright enrichment report requires vivado_congestion_summary"
+        )
+    vivado_area_ids = _validate_vivado_congestion_summary(
+        vivado_congestion_summary,
+        "vivado_congestion_summary",
+    )
+    route_pressure_summary = report.get("rapidwright_routing_pressure_summary")
+    if not isinstance(route_pressure_summary, Mapping):
+        raise RapidWrightMappingError(
+            "RapidWright enrichment report requires rapidwright_routing_pressure_summary"
+        )
+    route_pressure_region_ids = _validate_route_pressure_summary(
+        route_pressure_summary,
+        "rapidwright_routing_pressure_summary",
+    )
 
     snapshot_groups = _candidate_groups(snapshot)
     report_groups = report.get("candidate_groups")
@@ -505,6 +543,19 @@ def validate_rapidwright_enrichment_report(
                 f"enrichment candidate_groups[{index}].fanout must be an object"
             )
         _validate_fanout_block(fanout, f"candidate_groups[{index}].fanout")
+        overlap = report_group.get("congestion_and_pressure_overlap")
+        if not isinstance(overlap, Mapping):
+            raise RapidWrightMappingError(
+                "enrichment "
+                f"candidate_groups[{index}].congestion_and_pressure_overlap "
+                "must be an object"
+            )
+        _validate_congestion_and_pressure_overlap(
+            overlap,
+            f"candidate_groups[{index}].congestion_and_pressure_overlap",
+            vivado_area_ids=vivado_area_ids,
+            route_pressure_region_ids=route_pressure_region_ids,
+        )
     _ensure_no_enrichment_forbidden_fields(report)
     _validate_finite_json(report)
 
@@ -534,6 +585,11 @@ def apply_rapidwright_enrichment_to_snapshot(
         for group in enrichment_groups
         if isinstance(group, Mapping)
     }
+    overlap_by_group_id = {
+        group["candidate_group_id"]: group.get("congestion_and_pressure_overlap", {})
+        for group in enrichment_groups
+        if isinstance(group, Mapping)
+    }
     result = {str(key): _copy_json_like(value) for key, value in snapshot.items()}
     result_groups: list[dict[str, Any]] = []
     for group in _candidate_groups(snapshot):
@@ -549,6 +605,11 @@ def apply_rapidwright_enrichment_to_snapshot(
             raise RapidWrightMappingError(
                 f"Missing RapidWright fanout evidence for {candidate_group_id}"
             )
+        if candidate_group_id not in overlap_by_group_id:
+            raise RapidWrightMappingError(
+                "Missing RapidWright congestion/pressure overlap evidence for "
+                f"{candidate_group_id}"
+            )
         group_payload = {
             str(key): _copy_json_like(value)
             for key, value in dict(group).items()
@@ -558,9 +619,250 @@ def apply_rapidwright_enrichment_to_snapshot(
             route_branches_by_group_id[candidate_group_id]
         )
         group_payload["fanout"] = _copy_json_like(fanout_by_group_id[candidate_group_id])
+        group_payload["congestion_and_pressure_overlap"] = _copy_json_like(
+            overlap_by_group_id[candidate_group_id]
+        )
         result_groups.append(group_payload)
     result["candidate_path_groups"] = result_groups
     return result
+
+
+def _validate_vivado_congestion_summary(
+    summary: Mapping[str, Any],
+    field: str,
+) -> set[str]:
+    if summary.get("source") != VIVADO_CONGESTION_SOURCE:
+        raise RapidWrightMappingError(f"{field}.source mismatch")
+    collected = summary.get("collected")
+    if not isinstance(collected, bool):
+        raise RapidWrightMappingError(f"{field}.collected must be boolean")
+    if collected is False:
+        _non_empty_string(summary.get("reason"), f"{field}.reason")
+        return set()
+    definition = _non_empty_string(summary.get("definition"), f"{field}.definition")
+    if definition != VIVADO_CONGESTION_DEFINITION:
+        raise RapidWrightMappingError(f"{field}.definition mismatch")
+    area_count = _non_negative_int(
+        summary.get("num_reported_congestion_areas"),
+        f"{field}.num_reported_congestion_areas",
+    )
+    max_level = _non_negative_int(
+        summary.get("max_congestion_level"),
+        f"{field}.max_congestion_level",
+    )
+    areas = summary.get("areas")
+    if not isinstance(areas, Sequence) or isinstance(areas, (str, bytes, bytearray)):
+        raise RapidWrightMappingError(f"{field}.areas must be a list")
+    if len(areas) != area_count:
+        raise RapidWrightMappingError(f"{field}.num_reported_congestion_areas mismatch")
+    seen_area_ids: set[str] = set()
+    observed_max_level = 0
+    for index, area in enumerate(areas):
+        if not isinstance(area, Mapping):
+            raise RapidWrightMappingError(f"{field}.areas[{index}] must be an object")
+        area_id = _non_empty_string(area.get("area_id"), f"{field}.areas[{index}].area_id")
+        if area_id in seen_area_ids:
+            raise RapidWrightMappingError(f"{field}.areas[{index}].area_id duplicate")
+        seen_area_ids.add(area_id)
+        level = _non_negative_int(area.get("level"), f"{field}.areas[{index}].level")
+        if level <= 0:
+            raise RapidWrightMappingError(f"{field}.areas[{index}].level must be positive")
+        observed_max_level = max(observed_max_level, level)
+        _non_empty_string(area.get("direction"), f"{field}.areas[{index}].direction")
+        bbox = area.get("bbox_tiles")
+        _validate_bbox(bbox, f"{field}.areas[{index}].bbox_tiles")
+        if "routing_utilization_percent" in area:
+            utilization = _finite_number(
+                area.get("routing_utilization_percent"),
+                f"{field}.areas[{index}].routing_utilization_percent",
+            )
+            if utilization < 0.0:
+                raise RapidWrightMappingError(
+                    f"{field}.areas[{index}].routing_utilization_percent must be non-negative"
+                )
+    if observed_max_level != max_level:
+        raise RapidWrightMappingError(f"{field}.max_congestion_level mismatch")
+    return seen_area_ids
+
+
+def _validate_route_pressure_summary(
+    summary: Mapping[str, Any],
+    field: str,
+) -> set[str]:
+    if summary.get("source") != RAPIDWRIGHT_PRESSURE_SOURCE:
+        raise RapidWrightMappingError(f"{field}.source mismatch")
+    computed = summary.get("computed")
+    if not isinstance(computed, bool):
+        raise RapidWrightMappingError(f"{field}.computed must be boolean")
+    definition = _non_empty_string(summary.get("definition"), f"{field}.definition")
+    if definition != RAPIDWRIGHT_PRESSURE_DEFINITION:
+        raise RapidWrightMappingError(f"{field}.definition mismatch")
+    if computed is False:
+        _non_empty_string(summary.get("reason"), f"{field}.reason")
+        return set()
+    window_size = summary.get("window_size_tiles")
+    if not isinstance(window_size, Sequence) or isinstance(
+        window_size,
+        (str, bytes, bytearray),
+    ):
+        raise RapidWrightMappingError(f"{field}.window_size_tiles must be a list")
+    if len(window_size) != 2:
+        raise RapidWrightMappingError(f"{field}.window_size_tiles must have two values")
+    for index, value in enumerate(window_size):
+        size = _non_negative_int(value, f"{field}.window_size_tiles[{index}]")
+        if size <= 0:
+            raise RapidWrightMappingError(f"{field}.window_size_tiles[{index}] must be positive")
+    regions = summary.get("top_pressure_regions")
+    if not isinstance(regions, Sequence) or isinstance(regions, (str, bytes, bytearray)):
+        raise RapidWrightMappingError(f"{field}.top_pressure_regions must be a list")
+    seen_region_ids: set[str] = set()
+    previous_sort_key: tuple[int, int, int, int] | None = None
+    for index, region in enumerate(regions):
+        if not isinstance(region, Mapping):
+            raise RapidWrightMappingError(
+                f"{field}.top_pressure_regions[{index}] must be an object"
+            )
+        region_id = _non_empty_string(
+            region.get("region_id"),
+            f"{field}.top_pressure_regions[{index}].region_id",
+        )
+        if region_id in seen_region_ids:
+            raise RapidWrightMappingError(
+                f"{field}.top_pressure_regions[{index}].region_id duplicate"
+            )
+        seen_region_ids.add(region_id)
+        bbox = region.get("bbox_tiles")
+        _validate_bbox(bbox, f"{field}.top_pressure_regions[{index}].bbox_tiles")
+        used_pips = _non_negative_int(
+            region.get("used_pips_in_window"),
+            f"{field}.top_pressure_regions[{index}].used_pips_in_window",
+        )
+        unique_nets = _non_negative_int(
+            region.get("unique_nets_crossing_window"),
+            f"{field}.top_pressure_regions[{index}].unique_nets_crossing_window",
+        )
+        assert isinstance(bbox, Mapping)
+        sort_key = (
+            -used_pips,
+            -unique_nets,
+            _non_negative_int(
+                bbox.get("xmin"),
+                f"{field}.top_pressure_regions[{index}].bbox_tiles.xmin",
+            ),
+            _non_negative_int(
+                bbox.get("ymin"),
+                f"{field}.top_pressure_regions[{index}].bbox_tiles.ymin",
+            ),
+        )
+        if previous_sort_key is not None and sort_key < previous_sort_key:
+            raise RapidWrightMappingError(
+                f"{field}.top_pressure_regions must be sorted deterministically"
+            )
+        previous_sort_key = sort_key
+    return seen_region_ids
+
+
+def _validate_congestion_and_pressure_overlap(
+    overlap: Mapping[str, Any],
+    field: str,
+    *,
+    vivado_area_ids: set[str],
+    route_pressure_region_ids: set[str],
+) -> None:
+    vivado = overlap.get("vivado")
+    if not isinstance(vivado, Mapping):
+        raise RapidWrightMappingError(f"{field}.vivado must be an object")
+    if vivado.get("source") != VIVADO_OVERLAP_SOURCE:
+        raise RapidWrightMappingError(f"{field}.vivado.source mismatch")
+    collected = vivado.get("collected")
+    if not isinstance(collected, bool):
+        raise RapidWrightMappingError(f"{field}.vivado.collected must be boolean")
+    if collected is False:
+        _non_empty_string(vivado.get("reason"), f"{field}.vivado.reason")
+    areas = vivado.get("areas")
+    if not isinstance(areas, Sequence) or isinstance(areas, (str, bytes, bytearray)):
+        raise RapidWrightMappingError(f"{field}.vivado.areas must be a list")
+    for index, area in enumerate(areas):
+        if not isinstance(area, Mapping):
+            raise RapidWrightMappingError(f"{field}.vivado.areas[{index}] must be an object")
+        area_id = _non_empty_string(area.get("area_id"), f"{field}.vivado.areas[{index}].area_id")
+        if area_id not in vivado_area_ids:
+            raise RapidWrightMappingError(
+                f"{field}.vivado.areas[{index}].area_id does not reference global summary"
+            )
+        _non_negative_int(area.get("level"), f"{field}.vivado.areas[{index}].level")
+        _non_empty_string(area.get("direction"), f"{field}.vivado.areas[{index}].direction")
+        fraction = _finite_number(
+            area.get("fraction_route_pips_inside"),
+            f"{field}.vivado.areas[{index}].fraction_route_pips_inside",
+        )
+        if fraction < 0.0 or fraction > 1.0:
+            raise RapidWrightMappingError(
+                f"{field}.vivado.areas[{index}].fraction_route_pips_inside must be in [0, 1]"
+            )
+        _non_negative_int(
+            area.get("num_path_cells_inside"),
+            f"{field}.vivado.areas[{index}].num_path_cells_inside",
+        )
+        _non_negative_int(
+            area.get("num_path_route_pips_inside"),
+            f"{field}.vivado.areas[{index}].num_path_route_pips_inside",
+        )
+
+    rapidwright_pressure = overlap.get("rapidwright_pressure")
+    if not isinstance(rapidwright_pressure, Mapping):
+        raise RapidWrightMappingError(f"{field}.rapidwright_pressure must be an object")
+    if rapidwright_pressure.get("source") != RAPIDWRIGHT_PRESSURE_OVERLAP_SOURCE:
+        raise RapidWrightMappingError(f"{field}.rapidwright_pressure.source mismatch")
+    computed = rapidwright_pressure.get("computed")
+    if not isinstance(computed, bool):
+        raise RapidWrightMappingError(f"{field}.rapidwright_pressure.computed must be boolean")
+    if computed is False:
+        _non_empty_string(
+            rapidwright_pressure.get("reason"),
+            f"{field}.rapidwright_pressure.reason",
+        )
+    regions = rapidwright_pressure.get("regions")
+    if not isinstance(regions, Sequence) or isinstance(regions, (str, bytes, bytearray)):
+        raise RapidWrightMappingError(f"{field}.rapidwright_pressure.regions must be a list")
+    for index, region in enumerate(regions):
+        if not isinstance(region, Mapping):
+            raise RapidWrightMappingError(
+                f"{field}.rapidwright_pressure.regions[{index}] must be an object"
+            )
+        region_id = _non_empty_string(
+            region.get("region_id"),
+            f"{field}.rapidwright_pressure.regions[{index}].region_id",
+        )
+        if region_id not in route_pressure_region_ids:
+            raise RapidWrightMappingError(
+                f"{field}.rapidwright_pressure.regions[{index}].region_id "
+                "does not reference global summary"
+            )
+        _non_negative_int(
+            region.get("path_group_pips_inside_region"),
+            f"{field}.rapidwright_pressure.regions[{index}].path_group_pips_inside_region",
+        )
+        fraction = _finite_number(
+            region.get("fraction_worst_path_pips_inside"),
+            f"{field}.rapidwright_pressure.regions[{index}].fraction_worst_path_pips_inside",
+        )
+        if fraction < 0.0 or fraction > 1.0:
+            raise RapidWrightMappingError(
+                f"{field}.rapidwright_pressure.regions[{index}].fraction_worst_path_pips_inside "
+                "must be in [0, 1]"
+            )
+
+
+def _validate_bbox(value: Any, field: str) -> None:
+    if not isinstance(value, Mapping):
+        raise RapidWrightMappingError(f"{field} must be an object")
+    xmin = _non_negative_int(value.get("xmin"), f"{field}.xmin")
+    xmax = _non_negative_int(value.get("xmax"), f"{field}.xmax")
+    ymin = _non_negative_int(value.get("ymin"), f"{field}.ymin")
+    ymax = _non_negative_int(value.get("ymax"), f"{field}.ymax")
+    if xmax < xmin or ymax < ymin:
+        raise RapidWrightMappingError(f"{field} bounds are inverted")
 
 
 def _validate_geometry_block(geometry: Mapping[str, Any], field: str) -> None:
@@ -1087,6 +1389,8 @@ def _ensure_no_enrichment_forbidden_fields(value: Any) -> None:
         "route_pressure",
         "route_pressure_windows",
         "fanout_hot_nets",
+        "route_fragility_score",
+        "congestion_available",
         "congestion_score",
         "root_cause",
         "root_cause_label",

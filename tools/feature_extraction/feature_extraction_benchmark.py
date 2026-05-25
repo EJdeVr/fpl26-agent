@@ -41,6 +41,7 @@ from fpl26_agent.features.rapidwright_mapping import (
     RAPIDWRIGHT_MAPPING_REPORT_SOURCE,
     apply_rapidwright_enrichment_to_snapshot,
 )
+from fpl26_agent.features.vivado_congestion import collect_vivado_congestion
 from fpl26_agent.features.vivado_blockers import (
     apply_vivado_blockers_to_snapshot,
     attach_vivado_blockers_to_enrichment,
@@ -331,6 +332,9 @@ def run_one_case(
         artifact_name: artifacts_dir / artifact_name
         for artifact_name in contracts.FEATURE_EXTRACTION_ARTIFACT_FILENAMES
     }
+    extra_artifact_paths = {
+        "vivado_congestion_report.txt": artifacts_dir / "vivado_congestion_report.txt",
+    }
     producer_statuses = _producer_statuses()
     _write_initial_artifacts(artifact_paths, producer_statuses)
 
@@ -535,6 +539,11 @@ def run_one_case(
             checkpoint_id=_checkpoint_id(input_identity),
             vivado_path_export=critical_path_export,
         )
+        operation = "collect_vivado_congestion"
+        global_context_payload["vivado_congestion_summary"] = collect_vivado_congestion(
+            vivado,
+            raw_report_path=extra_artifact_paths["vivado_congestion_report.txt"],
+        )
         write_json_atomic(
             artifact_paths[contracts.GLOBAL_CONTEXT_ARTIFACT],
             global_context_payload,
@@ -550,8 +559,25 @@ def run_one_case(
             vivado_path_export=critical_path_export,
             mapping_only=False,
             high_fanout_min=config.feature_extraction.high_fanout_min,
+            vivado_congestion_summary=global_context_payload.get(
+                "vivado_congestion_summary"
+            ),
         )
         rapidwright_enrichment_report = dict(enrichment_response.result)
+        route_pressure_summary = rapidwright_enrichment_report.get(
+            "rapidwright_routing_pressure_summary"
+        )
+        if isinstance(route_pressure_summary, dict):
+            global_context_payload["rapidwright_routing_pressure_summary"] = (
+                route_pressure_summary
+            )
+            write_json_atomic(
+                artifact_paths[contracts.GLOBAL_CONTEXT_ARTIFACT],
+                global_context_payload,
+            )
+            producer_statuses[contracts.GLOBAL_CONTEXT_ARTIFACT] = (
+                _global_context_status(global_context_payload)
+            )
         embedded_mapping_report = rapidwright_enrichment_report.get("mapping_report")
         if not isinstance(embedded_mapping_report, dict):
             raise FeatureExtractionBenchmarkError(
@@ -872,6 +898,13 @@ def run_one_case(
             }
             for name, path in artifact_paths.items()
         },
+        "extra_artifacts": {
+            name: {
+                "path": str(path),
+                "exists": path.exists(),
+            }
+            for name, path in extra_artifact_paths.items()
+        },
         "producer_statuses": producer_statuses,
         "dcp_cleanup": cleanup.to_json_dict(),
         "save_output_dcp": bool(args.save_output_dcp),
@@ -1042,6 +1075,8 @@ def _candidate_path_group_snapshot_status(
     route_branch_count = 0
     fanout_group_count = 0
     blocker_group_count = 0
+    overlap_group_count = 0
+    pressure_overlap_group_count = 0
     hot_net_count = 0
     if isinstance(candidate_path_groups, list):
         for group in candidate_path_groups:
@@ -1077,6 +1112,15 @@ def _candidate_path_group_snapshot_status(
                 "Vivado properties + RapidWright object metadata"
             ):
                 blocker_group_count += 1
+            overlap = group.get("congestion_and_pressure_overlap")
+            if isinstance(overlap, dict):
+                vivado_overlap = overlap.get("vivado")
+                pressure_overlap = overlap.get("rapidwright_pressure")
+                if isinstance(vivado_overlap, dict) and isinstance(pressure_overlap, dict):
+                    overlap_group_count += 1
+                    regions = pressure_overlap.get("regions")
+                    if isinstance(regions, list) and regions:
+                        pressure_overlap_group_count += 1
     return {
         "artifact_name": contracts.CANDIDATE_PATH_GROUP_SNAPSHOT_ARTIFACT,
         "schema_or_contract_version": (
@@ -1095,6 +1139,8 @@ def _candidate_path_group_snapshot_status(
         "fanout_group_count": fanout_group_count,
         "hot_net_count": hot_net_count,
         "blocker_group_count": blocker_group_count,
+        "congestion_pressure_overlap_group_count": overlap_group_count,
+        "rapidwright_pressure_overlap_group_count": pressure_overlap_group_count,
         "current_most_critical_group_id": snapshot.get(
             "current_most_critical_group_id"
         ),
@@ -1232,6 +1278,13 @@ def _global_context_status(global_context: dict[str, Any]) -> dict[str, Any]:
     ]
     setup = baseline_timing.get("setup", {}) if isinstance(baseline_timing, dict) else {}
     hold = baseline_timing.get("hold", {}) if isinstance(baseline_timing, dict) else {}
+    vivado_congestion = global_context.get("vivado_congestion_summary", {})
+    rapidwright_pressure = global_context.get("rapidwright_routing_pressure_summary", {})
+    pressure_regions = (
+        rapidwright_pressure.get("top_pressure_regions", [])
+        if isinstance(rapidwright_pressure, dict)
+        else []
+    )
     return {
         "artifact_name": contracts.GLOBAL_CONTEXT_ARTIFACT,
         "schema_or_contract_version": contracts.GLOBAL_CONTEXT_SCHEMA_VERSION,
@@ -1252,6 +1305,24 @@ def _global_context_status(global_context: dict[str, Any]) -> dict[str, Any]:
         if isinstance(baseline_timing, dict)
         else None,
         "unavailable_utilization_fields": unavailable_utilization_fields,
+        "vivado_congestion_collected": (
+            vivado_congestion.get("collected")
+            if isinstance(vivado_congestion, dict)
+            else None
+        ),
+        "vivado_congestion_area_count": (
+            vivado_congestion.get("num_reported_congestion_areas")
+            if isinstance(vivado_congestion, dict)
+            else None
+        ),
+        "rapidwright_route_pressure_computed": (
+            rapidwright_pressure.get("computed")
+            if isinstance(rapidwright_pressure, dict)
+            else None
+        ),
+        "rapidwright_pressure_region_count": (
+            len(pressure_regions) if isinstance(pressure_regions, list) else None
+        ),
         "previous_attempt_count": len(global_context.get("previous_attempts", [])),
     }
 
@@ -1320,6 +1391,9 @@ def _rapidwright_enrichment_status(report: dict[str, Any]) -> dict[str, Any]:
     fanout_diagnostic_count = 0
     blocker_group_count = 0
     blocker_diagnostic_count = 0
+    overlap_group_count = 0
+    pressure_overlap_region_count = 0
+    vivado_overlap_area_count = 0
     if isinstance(candidate_groups, list):
         for group in candidate_groups:
             if not isinstance(group, dict):
@@ -1362,7 +1436,25 @@ def _rapidwright_enrichment_status(report: dict[str, Any]) -> dict[str, Any]:
             blocker_diagnostics = group.get("blocker_diagnostics")
             if isinstance(blocker_diagnostics, list):
                 blocker_diagnostic_count += len(blocker_diagnostics)
+            overlap = group.get("congestion_and_pressure_overlap")
+            if isinstance(overlap, dict):
+                vivado_overlap = overlap.get("vivado")
+                pressure_overlap = overlap.get("rapidwright_pressure")
+                if isinstance(vivado_overlap, dict) and isinstance(pressure_overlap, dict):
+                    overlap_group_count += 1
+                    vivado_areas = vivado_overlap.get("areas")
+                    if isinstance(vivado_areas, list):
+                        vivado_overlap_area_count += len(vivado_areas)
+                    pressure_regions = pressure_overlap.get("regions")
+                    if isinstance(pressure_regions, list):
+                        pressure_overlap_region_count += len(pressure_regions)
     summary = report.get("summary", {})
+    route_pressure_summary = report.get("rapidwright_routing_pressure_summary", {})
+    pressure_regions = (
+        route_pressure_summary.get("top_pressure_regions", [])
+        if isinstance(route_pressure_summary, dict)
+        else []
+    )
     return {
         "artifact_name": contracts.RAPIDWRIGHT_ENRICHMENT_ARTIFACT,
         "schema_or_contract_version": RAPIDWRIGHT_ENRICHMENT_SCHEMA,
@@ -1382,6 +1474,17 @@ def _rapidwright_enrichment_status(report: dict[str, Any]) -> dict[str, Any]:
         "fanout_diagnostic_count": fanout_diagnostic_count,
         "blocker_group_count": blocker_group_count,
         "blocker_diagnostic_count": blocker_diagnostic_count,
+        "congestion_pressure_overlap_group_count": overlap_group_count,
+        "vivado_overlap_area_count": vivado_overlap_area_count,
+        "rapidwright_pressure_overlap_region_count": pressure_overlap_region_count,
+        "rapidwright_route_pressure_computed": (
+            route_pressure_summary.get("computed")
+            if isinstance(route_pressure_summary, dict)
+            else None
+        ),
+        "rapidwright_pressure_region_count": (
+            len(pressure_regions) if isinstance(pressure_regions, list) else None
+        ),
         "groups_with_geometry_diagnostics": (
             summary.get("groups_with_geometry_diagnostics")
             if isinstance(summary, dict)

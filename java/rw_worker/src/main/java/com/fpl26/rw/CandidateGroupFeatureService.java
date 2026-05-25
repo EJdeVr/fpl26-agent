@@ -28,6 +28,17 @@ public final class CandidateGroupFeatureService {
     private static final String ENRICHMENT_SCHEMA_VERSION = "rapidwright_enrichment_v1";
     private static final String SOURCE = "RapidWright routed DCP";
     private static final String FANOUT_SOURCE = "RapidWright netlist/connectivity";
+    private static final String VIVADO_CONGESTION_SOURCE =
+        "report_design_analysis -congestion";
+    private static final String VIVADO_CONGESTION_DEFINITION =
+        "Vivado-reported congestion area; level is tool-reported square side length, not low/medium/high.";
+    private static final String ROUTE_PRESSURE_SOURCE = "routed_dcp";
+    private static final String ROUTE_PRESSURE_DEFINITION =
+        "Post-route routed-resource usage proxy; not Vivado congestion.";
+    private static final String VIVADO_OVERLAP_SOURCE =
+        "overlap with vivado_congestion_summary areas";
+    private static final String ROUTE_PRESSURE_OVERLAP_SOURCE =
+        "overlap with RapidWright pressure windows";
     private static final String BALANCE_DEFINITION =
         "Interior logic cells only; excludes launch/capture endpoints.";
     private static final String CLOCK_REGION_SPAN_DEFINITION =
@@ -35,6 +46,10 @@ public final class CandidateGroupFeatureService {
     private static final int CLB_HEADROOM_EXPANSION_TILES = 5;
     private static final int MAX_ROUTE_BRANCHES_PER_GROUP = 12;
     private static final int MAX_HOT_NETS_PER_GROUP = 5;
+    private static final int ROUTE_PRESSURE_WINDOW_WIDTH = 5;
+    private static final int ROUTE_PRESSURE_WINDOW_HEIGHT = 5;
+    private static final int MAX_ROUTE_PRESSURE_REGIONS = 10;
+    private static final int MAX_OVERLAP_REGIONS_PER_GROUP = 10;
     private static final int DEFAULT_HIGH_FANOUT_MIN = 100;
 
     private final DcpStore store;
@@ -60,6 +75,9 @@ public final class CandidateGroupFeatureService {
         if (highFanoutMin < 0) {
             throw new IllegalArgumentException("high_fanout_min must be non-negative");
         }
+        VivadoCongestionSummary vivadoCongestionSummary = parseVivadoCongestionSummary(
+            JsonSupport.optionalObjectField(paramsJson, "vivado_congestion_summary")
+        );
         int expectedGroupCount = JsonSupport.requiredStrictIntField(paramsJson, "candidate_group_count");
         String groupsArrayJson = JsonSupport.requiredArrayField(paramsJson, "candidate_groups");
         List<String> groupJsons = JsonSupport.objectArrayItems(groupsArrayJson);
@@ -116,7 +134,8 @@ public final class CandidateGroupFeatureService {
             groups,
             summary,
             mappingReportFields,
-            highFanoutMin
+            highFanoutMin,
+            vivadoCongestionSummary
         );
     }
 
@@ -153,6 +172,63 @@ public final class CandidateGroupFeatureService {
             );
         }
         return observations;
+    }
+
+    private static VivadoCongestionSummary parseVivadoCongestionSummary(String summaryJson) {
+        if (summaryJson == null || summaryJson.isEmpty()) {
+            return VivadoCongestionSummary.notCollected("not_provided");
+        }
+        String source = JsonSupport.optionalStringField(summaryJson, "source");
+        if (!source.isEmpty() && !VIVADO_CONGESTION_SOURCE.equals(source)) {
+            throw new IllegalArgumentException("vivado_congestion_summary.source mismatch");
+        }
+        boolean collected = JsonSupport.requiredBooleanField(summaryJson, "collected");
+        String stage = JsonSupport.optionalStringField(summaryJson, "stage");
+        if (!collected) {
+            String reason = JsonSupport.optionalStringField(summaryJson, "reason");
+            return VivadoCongestionSummary.notCollected(
+                reason.isEmpty() ? "not_collected" : reason
+            );
+        }
+        String areasArray = JsonSupport.requiredArrayField(summaryJson, "areas");
+        List<VivadoCongestionArea> areas = new ArrayList<>();
+        for (String areaJson : JsonSupport.objectArrayItems(areasArray)) {
+            String bboxJson = JsonSupport.requiredObjectField(areaJson, "bbox_tiles");
+            BBox bbox = new BBox();
+            int xmin = JsonSupport.requiredStrictIntField(bboxJson, "xmin");
+            int xmax = JsonSupport.requiredStrictIntField(bboxJson, "xmax");
+            int ymin = JsonSupport.requiredStrictIntField(bboxJson, "ymin");
+            int ymax = JsonSupport.requiredStrictIntField(bboxJson, "ymax");
+            if (xmax < xmin || ymax < ymin) {
+                throw new IllegalArgumentException(
+                    "vivado_congestion_summary area bbox bounds are inverted"
+                );
+            }
+            bbox.include(xmin, ymin);
+            bbox.include(xmax, ymax);
+            Double utilizationPercent = null;
+            if (areaJson.contains("\"routing_utilization_percent\"")) {
+                utilizationPercent = JsonSupport.requiredDoubleField(
+                    areaJson,
+                    "routing_utilization_percent"
+                );
+            }
+            areas.add(
+                new VivadoCongestionArea(
+                    JsonSupport.requiredStringField(areaJson, "area_id"),
+                    JsonSupport.requiredStrictIntField(areaJson, "level"),
+                    JsonSupport.requiredStringField(areaJson, "direction"),
+                    bbox,
+                    utilizationPercent
+                )
+            );
+        }
+        areas.sort(
+            Comparator.comparing((VivadoCongestionArea area) -> area.areaId)
+                .thenComparingInt(area -> area.level)
+                .thenComparing(area -> area.direction)
+        );
+        return new VivadoCongestionSummary(true, "", stage, areas);
     }
 
     private static GroupMapping mapGroup(Design design, GroupInput input) {
@@ -863,6 +939,7 @@ public final class CandidateGroupFeatureService {
                     1.0,
                     sortedList(routeTileKeys),
                     Collections.emptyList(),
+                    Collections.emptyMap(),
                     clockLike,
                     sourcePin.mode,
                     sinkPin.mode
@@ -899,6 +976,7 @@ public final class CandidateGroupFeatureService {
         routeTileKeys.add(tileKey(sourceTile));
         routeTileKeys.add(tileKey(sinkTile));
         Set<String> routePipKeys = new LinkedHashSet<>();
+        Map<String, Coordinate> routePipCoordinatesByKey = new LinkedHashMap<>();
         for (Node node : walk.nodes) {
             Tile tile = node == null ? null : node.getTile();
             if (tile != null) {
@@ -906,10 +984,12 @@ public final class CandidateGroupFeatureService {
             }
         }
         for (PIP pip : walk.pips) {
-            routePipKeys.add(pipKey(pip));
+            String pipKey = pipKey(pip);
+            routePipKeys.add(pipKey);
             Tile tile = pip.getTile();
             if (tile != null) {
                 routeTileKeys.add(tileKey(tile));
+                routePipCoordinatesByKey.put(pipKey, coordinateFromTile(tile));
             }
         }
         int directDistance = sourceTile.getManhattanDistance(sinkTile);
@@ -931,10 +1011,279 @@ public final class CandidateGroupFeatureService {
                 detourRatio,
                 sortedList(routeTileKeys),
                 sortedList(routePipKeys),
+                sortedCoordinateMap(routePipCoordinatesByKey),
                 clockLike,
                 sourcePin.mode,
                 sinkPin.mode
             )
+        );
+    }
+
+    private static RoutePressureSummary computeRoutePressure(Design design) {
+        RoutePressureSummary summary = new RoutePressureSummary();
+        Map<WindowKey, PressureWindowAccumulator> windows = new HashMap<>();
+        for (Net net : design.getNets()) {
+            if (net == null) {
+                continue;
+            }
+            summary.totalNetsVisited++;
+            String netName = net.getName();
+            if (netName == null || netName.isBlank()) {
+                netName = "<unnamed_net_" + summary.totalNetsVisited + ">";
+            }
+            List<PIP> pips = net.getPIPs();
+            if (pips == null || pips.isEmpty()) {
+                continue;
+            }
+            summary.routedNetsWithPips++;
+            for (PIP pip : pips) {
+                if (pip == null) {
+                    continue;
+                }
+                Tile tile = pip.getTile();
+                if (tile == null) {
+                    summary.skippedPipsWithoutTile++;
+                    continue;
+                }
+                summary.routedPipsConsidered++;
+                int x = tile.getColumn();
+                int y = tile.getRow();
+                int minWindowX = Math.max(0, x - ROUTE_PRESSURE_WINDOW_WIDTH + 1);
+                int minWindowY = Math.max(0, y - ROUTE_PRESSURE_WINDOW_HEIGHT + 1);
+                for (int xmin = minWindowX; xmin <= x; xmin++) {
+                    for (int ymin = minWindowY; ymin <= y; ymin++) {
+                        WindowKey key = new WindowKey(xmin, ymin);
+                        PressureWindowAccumulator accumulator = windows.get(key);
+                        if (accumulator == null) {
+                            accumulator = new PressureWindowAccumulator(key);
+                            windows.put(key, accumulator);
+                        }
+                        accumulator.usedPips++;
+                        accumulator.netNames.add(netName);
+                    }
+                }
+            }
+        }
+        summary.candidateWindowCount = windows.size();
+        if (summary.routedPipsConsidered <= 0) {
+            summary.computed = false;
+            summary.reason =
+                summary.skippedPipsWithoutTile > 0
+                    ? "tile_coordinates_unavailable"
+                    : "no_routed_pips";
+            return summary;
+        }
+        summary.computed = true;
+        List<PressureWindowAccumulator> accumulators = new ArrayList<>(windows.values());
+        accumulators.sort(
+            Comparator.comparingInt((PressureWindowAccumulator accumulator) -> accumulator.usedPips)
+                .reversed()
+                .thenComparing(
+                    Comparator.comparingInt(
+                        (PressureWindowAccumulator accumulator) -> accumulator.netNames.size()
+                    ).reversed()
+                )
+                .thenComparingInt(accumulator -> accumulator.key.xmin)
+                .thenComparingInt(accumulator -> accumulator.key.ymin)
+        );
+        int limit = Math.min(MAX_ROUTE_PRESSURE_REGIONS, accumulators.size());
+        for (int index = 0; index < limit; index++) {
+            PressureWindowAccumulator accumulator = accumulators.get(index);
+            BBox bbox = new BBox();
+            bbox.include(accumulator.key.xmin, accumulator.key.ymin);
+            bbox.include(
+                accumulator.key.xmin + ROUTE_PRESSURE_WINDOW_WIDTH - 1,
+                accumulator.key.ymin + ROUTE_PRESSURE_WINDOW_HEIGHT - 1
+            );
+            summary.topRegions.add(
+                new PressureRegion(
+                    "rw_pressure_" + index,
+                    bbox,
+                    accumulator.usedPips,
+                    accumulator.netNames.size()
+                )
+            );
+        }
+        return summary;
+    }
+
+    private static OverlapResult computeCongestionAndPressureOverlap(
+        GroupMapping group,
+        RouteBranchResult routeBranches,
+        VivadoCongestionSummary vivadoCongestion,
+        RoutePressureSummary routePressure
+    ) {
+        OverlapResult result = new OverlapResult();
+        Map<String, Coordinate> groupPips = new LinkedHashMap<>();
+        Map<String, Coordinate> worstPathPips = new LinkedHashMap<>();
+        int bestRepresentativeRank = Integer.MAX_VALUE;
+        for (RouteBranchEvidence branch : routeBranches.branches) {
+            for (Map.Entry<String, Coordinate> entry : branch.routePipCoordinatesByKey.entrySet()) {
+                groupPips.putIfAbsent(entry.getKey(), entry.getValue());
+            }
+            bestRepresentativeRank = Math.min(bestRepresentativeRank, branch.representativePathRank);
+        }
+        if (bestRepresentativeRank < Integer.MAX_VALUE) {
+            for (RouteBranchEvidence branch : routeBranches.branches) {
+                if (branch.representativePathRank == bestRepresentativeRank) {
+                    for (
+                        Map.Entry<String, Coordinate> entry :
+                        branch.routePipCoordinatesByKey.entrySet()
+                    ) {
+                        worstPathPips.putIfAbsent(entry.getKey(), entry.getValue());
+                    }
+                }
+            }
+        }
+        result.totalGroupRoutePipsConsidered = groupPips.size();
+        result.totalWorstPathRoutePipsConsidered = worstPathPips.size();
+        result.worstPathRoutePipSetSource =
+            worstPathPips.isEmpty()
+                ? "unavailable"
+                : "emitted_route_branches_with_lowest_representative_path_rank";
+        if (groupPips.isEmpty()) {
+            result.diagnostics.add(
+                new OverlapDiagnostic(
+                    group.input.candidateGroupId,
+                    "route_pips",
+                    "group_route_pips_unavailable"
+                )
+            );
+        }
+        if (worstPathPips.isEmpty()) {
+            result.diagnostics.add(
+                new OverlapDiagnostic(
+                    group.input.candidateGroupId,
+                    "worst_path_route_pips",
+                    "representative_worst_path_route_pips_unavailable"
+                )
+            );
+        }
+
+        List<Coordinate> cellCoordinates = new ArrayList<>();
+        for (Cell cell : group.resolvedCellsByName.values()) {
+            Tile tile = cell.getTile();
+            if (tile != null) {
+                cellCoordinates.add(coordinateFromTile(tile));
+            }
+        }
+        result.resolvedCellCoordinateCount = cellCoordinates.size();
+        if (cellCoordinates.isEmpty()) {
+            result.diagnostics.add(
+                new OverlapDiagnostic(
+                    group.input.candidateGroupId,
+                    "cell_tiles",
+                    "group_cell_coordinates_unavailable"
+                )
+            );
+        }
+
+        result.vivadoCollected = vivadoCongestion.collected;
+        result.vivadoReason = vivadoCongestion.reason;
+        if (vivadoCongestion.collected) {
+            for (VivadoCongestionArea area : vivadoCongestion.areas) {
+                int pipsInside = countCoordinatesInside(groupPips, area.bbox);
+                int cellsInside = countCoordinatesInside(cellCoordinates, area.bbox);
+                if (pipsInside <= 0 && cellsInside <= 0) {
+                    continue;
+                }
+                double fraction =
+                    groupPips.isEmpty()
+                        ? 0.0
+                        : (double) pipsInside / (double) groupPips.size();
+                result.vivadoAreas.add(
+                    new VivadoOverlapArea(
+                        area.areaId,
+                        area.level,
+                        area.direction,
+                        clamp01(fraction),
+                        cellsInside,
+                        pipsInside
+                    )
+                );
+            }
+        }
+
+        result.routePressureComputed = routePressure.computed;
+        result.routePressureReason = routePressure.reason;
+        if (routePressure.computed) {
+            for (PressureRegion region : routePressure.topRegions) {
+                int groupPipsInside = countCoordinatesInside(groupPips, region.bbox);
+                if (groupPipsInside <= 0) {
+                    continue;
+                }
+                int worstPipsInside = countCoordinatesInside(worstPathPips, region.bbox);
+                double fraction =
+                    worstPathPips.isEmpty()
+                        ? 0.0
+                        : (double) worstPipsInside / (double) worstPathPips.size();
+                result.pressureRegions.add(
+                    new PressureOverlapRegion(
+                        region.regionId,
+                        groupPipsInside,
+                        clamp01(fraction)
+                    )
+                );
+            }
+        }
+        sortAndCapOverlap(result);
+        return result;
+    }
+
+    private static int countCoordinatesInside(Map<String, Coordinate> coordinates, BBox bbox) {
+        int count = 0;
+        for (Coordinate coordinate : coordinates.values()) {
+            if (bbox.contains(coordinate)) {
+                count++;
+            }
+        }
+        return count;
+    }
+
+    private static int countCoordinatesInside(List<Coordinate> coordinates, BBox bbox) {
+        int count = 0;
+        for (Coordinate coordinate : coordinates) {
+            if (bbox.contains(coordinate)) {
+                count++;
+            }
+        }
+        return count;
+    }
+
+    private static void sortAndCapOverlap(OverlapResult result) {
+        result.vivadoAreas.sort(
+            Comparator.comparingInt((VivadoOverlapArea area) -> area.numPathRoutePipsInside)
+                .reversed()
+                .thenComparing(
+                    Comparator.comparingInt(
+                        (VivadoOverlapArea area) -> area.numPathCellsInside
+                    ).reversed()
+                )
+                .thenComparing(area -> area.areaId)
+        );
+        if (result.vivadoAreas.size() > MAX_OVERLAP_REGIONS_PER_GROUP) {
+            result.vivadoAreas.subList(
+                MAX_OVERLAP_REGIONS_PER_GROUP,
+                result.vivadoAreas.size()
+            ).clear();
+        }
+        result.pressureRegions.sort(
+            Comparator.comparingInt(
+                (PressureOverlapRegion region) -> region.pathGroupPipsInsideRegion
+            )
+                .reversed()
+                .thenComparing(region -> region.regionId)
+        );
+        if (result.pressureRegions.size() > MAX_OVERLAP_REGIONS_PER_GROUP) {
+            result.pressureRegions.subList(
+                MAX_OVERLAP_REGIONS_PER_GROUP,
+                result.pressureRegions.size()
+            ).clear();
+        }
+        result.diagnostics.sort(
+            Comparator.comparing((OverlapDiagnostic diagnostic) -> diagnostic.candidateGroupId)
+                .thenComparing(diagnostic -> diagnostic.field)
+                .thenComparing(diagnostic -> diagnostic.reason)
         );
     }
 
@@ -1471,6 +1820,18 @@ public final class CandidateGroupFeatureService {
         return result;
     }
 
+    private static Map<String, Coordinate> sortedCoordinateMap(
+        Map<String, Coordinate> coordinatesByKey
+    ) {
+        List<String> keys = new ArrayList<>(coordinatesByKey.keySet());
+        Collections.sort(keys);
+        Map<String, Coordinate> result = new LinkedHashMap<>();
+        for (String key : keys) {
+            result.put(key, coordinatesByKey.get(key));
+        }
+        return result;
+    }
+
     private static String buildMappingReportFields(
         String targetClock,
         Path checkpointPath,
@@ -1507,16 +1868,20 @@ public final class CandidateGroupFeatureService {
         List<GroupMapping> groups,
         Summary summary,
         String mappingReportFields,
-        int highFanoutMin
+        int highFanoutMin,
+        VivadoCongestionSummary vivadoCongestionSummary
     ) {
         List<GeometryResult> geometries = new ArrayList<>();
         List<RouteBranchResult> routeBranchResults = new ArrayList<>();
         List<FanoutResult> fanoutResults = new ArrayList<>();
+        List<OverlapResult> overlapResults = new ArrayList<>();
         Map<Net, RoutedNetGraph> routedNetGraphs = new HashMap<>();
         int groupsWithCompleteEndpointGeometry = 0;
         int groupsWithGeometryDiagnostics = 0;
         int groupsWithRouteBranches = 0;
         int groupsWithHotNets = 0;
+        int groupsWithVivadoOverlap = 0;
+        int groupsWithRapidWrightPressureOverlap = 0;
         int totalRouteBranches = 0;
         int totalRouteBranchDiagnostics = 0;
         int totalRouteBranchCandidates = 0;
@@ -1547,6 +1912,22 @@ public final class CandidateGroupFeatureService {
             totalHotNets += fanout.hotNetCount;
             totalFanoutDiagnostics += fanout.diagnostics.size();
         }
+        RoutePressureSummary routePressure = computeRoutePressure(design);
+        for (int index = 0; index < groups.size(); index++) {
+            OverlapResult overlap = computeCongestionAndPressureOverlap(
+                groups.get(index),
+                routeBranchResults.get(index),
+                vivadoCongestionSummary,
+                routePressure
+            );
+            overlapResults.add(overlap);
+            if (!overlap.vivadoAreas.isEmpty()) {
+                groupsWithVivadoOverlap++;
+            }
+            if (!overlap.pressureRegions.isEmpty()) {
+                groupsWithRapidWrightPressureOverlap++;
+            }
+        }
 
         StringBuilder builder = new StringBuilder();
         appendStringField(builder, "schema_version", ENRICHMENT_SCHEMA_VERSION);
@@ -1555,6 +1936,12 @@ public final class CandidateGroupFeatureService {
         appendCheckpointIdentity(builder, checkpointPath, expectedByteCount, expectedSha256);
         appendFieldName(builder, "mapping_report");
         builder.append("{").append(mappingReportFields).append("}");
+        appendFieldName(builder, "vivado_congestion_summary");
+        appendVivadoCongestionSummary(builder, vivadoCongestionSummary);
+        appendFieldName(builder, "rapidwright_routing_pressure_summary");
+        appendRoutePressureSummary(builder, routePressure);
+        appendFieldName(builder, "route_pressure_diagnostics");
+        appendRoutePressureDiagnostics(builder, routePressure);
         appendIntField(builder, "candidate_group_count", groups.size());
         appendFieldName(builder, "candidate_groups");
         builder.append("[");
@@ -1567,7 +1954,8 @@ public final class CandidateGroupFeatureService {
                 groups.get(index),
                 geometries.get(index),
                 routeBranchResults.get(index),
-                fanoutResults.get(index)
+                fanoutResults.get(index),
+                overlapResults.get(index)
             );
         }
         builder.append("]");
@@ -1590,6 +1978,18 @@ public final class CandidateGroupFeatureService {
         appendIntField(builder, "groups_with_hot_fanout_nets", groupsWithHotNets);
         appendIntField(builder, "total_hot_fanout_nets", totalHotNets);
         appendIntField(builder, "total_fanout_diagnostics", totalFanoutDiagnostics);
+        appendBooleanField(builder, "rapidwright_route_pressure_computed", routePressure.computed);
+        appendIntField(
+            builder,
+            "rapidwright_pressure_region_count",
+            routePressure.topRegions.size()
+        );
+        appendIntField(builder, "groups_with_vivado_congestion_overlap", groupsWithVivadoOverlap);
+        appendIntField(
+            builder,
+            "groups_with_rapidwright_pressure_overlap",
+            groupsWithRapidWrightPressureOverlap
+        );
         builder.append("}");
         return builder.toString();
     }
@@ -1629,7 +2029,8 @@ public final class CandidateGroupFeatureService {
         GroupMapping group,
         GeometryResult geometry,
         RouteBranchResult routeBranches,
-        FanoutResult fanout
+        FanoutResult fanout,
+        OverlapResult overlap
     ) {
         builder.append("{");
         appendStringField(builder, "candidate_group_id", group.input.candidateGroupId);
@@ -1681,6 +2082,12 @@ public final class CandidateGroupFeatureService {
         appendFanoutDetails(builder, fanout);
         appendFieldName(builder, "fanout_diagnostics");
         appendFanoutDiagnostics(builder, fanout.diagnostics);
+        appendFieldName(builder, "congestion_and_pressure_overlap");
+        appendCongestionAndPressureOverlap(builder, overlap);
+        appendFieldName(builder, "congestion_and_pressure_overlap_details");
+        appendCongestionAndPressureOverlapDetails(builder, overlap);
+        appendFieldName(builder, "congestion_and_pressure_overlap_diagnostics");
+        appendOverlapDiagnostics(builder, overlap.diagnostics);
         builder.append("}");
     }
 
@@ -2012,6 +2419,265 @@ public final class CandidateGroupFeatureService {
         builder.append("]");
     }
 
+    private static void appendVivadoCongestionSummary(
+        StringBuilder builder,
+        VivadoCongestionSummary summary
+    ) {
+        builder.append("{");
+        appendStringField(builder, "source", VIVADO_CONGESTION_SOURCE);
+        appendBooleanField(builder, "collected", summary.collected);
+        if (!summary.collected) {
+            appendStringField(builder, "reason", summary.reason);
+            builder.append("}");
+            return;
+        }
+        if (summary.stage != null && !summary.stage.isBlank()) {
+            appendStringField(builder, "stage", summary.stage);
+        }
+        appendStringField(builder, "definition", VIVADO_CONGESTION_DEFINITION);
+        appendIntField(builder, "num_reported_congestion_areas", summary.areas.size());
+        int maxLevel = 0;
+        for (VivadoCongestionArea area : summary.areas) {
+            maxLevel = Math.max(maxLevel, area.level);
+        }
+        appendIntField(builder, "max_congestion_level", maxLevel);
+        appendFieldName(builder, "areas");
+        builder.append("[");
+        for (int index = 0; index < summary.areas.size(); index++) {
+            if (index > 0) {
+                builder.append(",");
+            }
+            VivadoCongestionArea area = summary.areas.get(index);
+            builder.append("{");
+            appendStringField(builder, "area_id", area.areaId);
+            appendIntField(builder, "level", area.level);
+            appendStringField(builder, "direction", area.direction);
+            appendFieldName(builder, "bbox_tiles");
+            appendBboxCoordinates(builder, area.bbox);
+            if (area.routingUtilizationPercent != null) {
+                appendDoubleField(
+                    builder,
+                    "routing_utilization_percent",
+                    area.routingUtilizationPercent
+                );
+            }
+            builder.append("}");
+        }
+        builder.append("]");
+        builder.append("}");
+    }
+
+    private static void appendRoutePressureSummary(
+        StringBuilder builder,
+        RoutePressureSummary summary
+    ) {
+        builder.append("{");
+        appendStringField(builder, "source", ROUTE_PRESSURE_SOURCE);
+        appendBooleanField(builder, "computed", summary.computed);
+        appendStringField(builder, "definition", ROUTE_PRESSURE_DEFINITION);
+        if (!summary.computed) {
+            appendStringField(
+                builder,
+                "reason",
+                summary.reason == null ? "not_computed" : summary.reason
+            );
+            builder.append("}");
+            return;
+        }
+        appendFieldName(builder, "window_size_tiles");
+        builder.append("[")
+            .append(ROUTE_PRESSURE_WINDOW_WIDTH)
+            .append(",")
+            .append(ROUTE_PRESSURE_WINDOW_HEIGHT)
+            .append("]");
+        appendFieldName(builder, "top_pressure_regions");
+        builder.append("[");
+        for (int index = 0; index < summary.topRegions.size(); index++) {
+            if (index > 0) {
+                builder.append(",");
+            }
+            PressureRegion region = summary.topRegions.get(index);
+            builder.append("{");
+            appendStringField(builder, "region_id", region.regionId);
+            appendFieldName(builder, "bbox_tiles");
+            appendBboxCoordinates(builder, region.bbox);
+            appendIntField(builder, "used_pips_in_window", region.usedPipsInWindow);
+            appendIntField(
+                builder,
+                "unique_nets_crossing_window",
+                region.uniqueNetsCrossingWindow
+            );
+            builder.append("}");
+        }
+        builder.append("]");
+        builder.append("}");
+    }
+
+    private static void appendRoutePressureDiagnostics(
+        StringBuilder builder,
+        RoutePressureSummary summary
+    ) {
+        builder.append("{");
+        appendStringField(builder, "source", ROUTE_PRESSURE_SOURCE);
+        appendStringField(
+            builder,
+            "net_policy",
+            "all routed nets with PIPs from loaded DCP; clock and static nets included"
+        );
+        appendFieldName(builder, "window_size_tiles");
+        builder.append("[")
+            .append(ROUTE_PRESSURE_WINDOW_WIDTH)
+            .append(",")
+            .append(ROUTE_PRESSURE_WINDOW_HEIGHT)
+            .append("]");
+        appendIntField(builder, "total_nets_visited", summary.totalNetsVisited);
+        appendIntField(builder, "routed_nets_with_pips", summary.routedNetsWithPips);
+        appendIntField(builder, "routed_pips_considered", summary.routedPipsConsidered);
+        appendIntField(builder, "skipped_pips_without_tile", summary.skippedPipsWithoutTile);
+        appendIntField(builder, "candidate_window_count", summary.candidateWindowCount);
+        appendIntField(builder, "emitted_region_count", summary.topRegions.size());
+        if (!summary.computed) {
+            appendStringField(
+                builder,
+                "reason",
+                summary.reason == null ? "not_computed" : summary.reason
+            );
+        }
+        builder.append("}");
+    }
+
+    private static void appendCongestionAndPressureOverlap(
+        StringBuilder builder,
+        OverlapResult overlap
+    ) {
+        builder.append("{");
+        appendFieldName(builder, "vivado");
+        builder.append("{");
+        appendStringField(builder, "source", VIVADO_OVERLAP_SOURCE);
+        appendBooleanField(builder, "collected", overlap.vivadoCollected);
+        if (!overlap.vivadoCollected) {
+            appendStringField(
+                builder,
+                "reason",
+                overlap.vivadoReason == null ? "not_collected" : overlap.vivadoReason
+            );
+        }
+        appendFieldName(builder, "areas");
+        builder.append("[");
+        for (int index = 0; index < overlap.vivadoAreas.size(); index++) {
+            if (index > 0) {
+                builder.append(",");
+            }
+            VivadoOverlapArea area = overlap.vivadoAreas.get(index);
+            builder.append("{");
+            appendStringField(builder, "area_id", area.areaId);
+            appendIntField(builder, "level", area.level);
+            appendStringField(builder, "direction", area.direction);
+            appendDoubleField(
+                builder,
+                "fraction_route_pips_inside",
+                area.fractionRoutePipsInside
+            );
+            appendIntField(builder, "num_path_cells_inside", area.numPathCellsInside);
+            appendIntField(
+                builder,
+                "num_path_route_pips_inside",
+                area.numPathRoutePipsInside
+            );
+            builder.append("}");
+        }
+        builder.append("]");
+        builder.append("}");
+        appendFieldName(builder, "rapidwright_pressure");
+        builder.append("{");
+        appendStringField(builder, "source", ROUTE_PRESSURE_OVERLAP_SOURCE);
+        appendBooleanField(builder, "computed", overlap.routePressureComputed);
+        if (!overlap.routePressureComputed) {
+            appendStringField(
+                builder,
+                "reason",
+                overlap.routePressureReason == null ? "not_computed" : overlap.routePressureReason
+            );
+        }
+        appendFieldName(builder, "regions");
+        builder.append("[");
+        for (int index = 0; index < overlap.pressureRegions.size(); index++) {
+            if (index > 0) {
+                builder.append(",");
+            }
+            PressureOverlapRegion region = overlap.pressureRegions.get(index);
+            builder.append("{");
+            appendStringField(builder, "region_id", region.regionId);
+            appendIntField(
+                builder,
+                "path_group_pips_inside_region",
+                region.pathGroupPipsInsideRegion
+            );
+            appendDoubleField(
+                builder,
+                "fraction_worst_path_pips_inside",
+                region.fractionWorstPathPipsInside
+            );
+            builder.append("}");
+        }
+        builder.append("]");
+        builder.append("}");
+        builder.append("}");
+    }
+
+    private static void appendCongestionAndPressureOverlapDetails(
+        StringBuilder builder,
+        OverlapResult overlap
+    ) {
+        builder.append("{");
+        appendStringField(
+            builder,
+            "route_pip_source",
+            "emitted Prompt 9 route-branch PIPs for the candidate group"
+        );
+        appendStringField(
+            builder,
+            "worst_path_route_pip_set_source",
+            overlap.worstPathRoutePipSetSource
+        );
+        appendIntField(
+            builder,
+            "total_group_route_pips_considered",
+            overlap.totalGroupRoutePipsConsidered
+        );
+        appendIntField(
+            builder,
+            "total_worst_path_route_pips_considered",
+            overlap.totalWorstPathRoutePipsConsidered
+        );
+        appendIntField(
+            builder,
+            "resolved_cell_coordinate_count",
+            overlap.resolvedCellCoordinateCount
+        );
+        appendIntField(builder, "max_overlap_regions_per_group", MAX_OVERLAP_REGIONS_PER_GROUP);
+        builder.append("}");
+    }
+
+    private static void appendOverlapDiagnostics(
+        StringBuilder builder,
+        List<OverlapDiagnostic> diagnostics
+    ) {
+        builder.append("[");
+        for (int index = 0; index < diagnostics.size(); index++) {
+            if (index > 0) {
+                builder.append(",");
+            }
+            OverlapDiagnostic diagnostic = diagnostics.get(index);
+            builder.append("{");
+            appendStringField(builder, "candidate_group_id", diagnostic.candidateGroupId);
+            appendStringField(builder, "field", diagnostic.field);
+            appendStringField(builder, "reason", diagnostic.reason);
+            builder.append("}");
+        }
+        builder.append("]");
+    }
+
     private static void appendCoordinateOrUnavailable(
         StringBuilder builder,
         String fieldName,
@@ -2159,6 +2825,15 @@ public final class CandidateGroupFeatureService {
         appendIntField(builder, "ymin", bbox.ymin);
         appendIntField(builder, "ymax", bbox.ymax);
         appendIntField(builder, "area_tiles2", bbox.areaTiles2());
+        builder.append("}");
+    }
+
+    private static void appendBboxCoordinates(StringBuilder builder, BBox bbox) {
+        builder.append("{");
+        appendIntField(builder, "xmin", bbox.xmin);
+        appendIntField(builder, "xmax", bbox.xmax);
+        appendIntField(builder, "ymin", bbox.ymin);
+        appendIntField(builder, "ymax", bbox.ymax);
         builder.append("}");
     }
 
@@ -2406,6 +3081,16 @@ public final class CandidateGroupFeatureService {
             return x >= xmin && x <= xmax && y >= ymin && y <= ymax;
         }
 
+        private boolean contains(Coordinate coordinate) {
+            if (!hasAny()) {
+                return false;
+            }
+            return coordinate.x >= xmin
+                && coordinate.x <= xmax
+                && coordinate.y >= ymin
+                && coordinate.y <= ymax;
+        }
+
         private BBox expanded(int margin) {
             BBox expanded = new BBox();
             expanded.include(xmin - margin, ymin - margin);
@@ -2569,6 +3254,187 @@ public final class CandidateGroupFeatureService {
         }
     }
 
+    private static final class VivadoCongestionSummary {
+        private final boolean collected;
+        private final String reason;
+        private final String stage;
+        private final List<VivadoCongestionArea> areas;
+
+        private VivadoCongestionSummary(
+            boolean collected,
+            String reason,
+            String stage,
+            List<VivadoCongestionArea> areas
+        ) {
+            this.collected = collected;
+            this.reason = reason;
+            this.stage = stage;
+            this.areas = areas;
+        }
+
+        private static VivadoCongestionSummary notCollected(String reason) {
+            return new VivadoCongestionSummary(
+                false,
+                reason == null || reason.isBlank() ? "not_collected" : reason,
+                "",
+                Collections.emptyList()
+            );
+        }
+    }
+
+    private static final class VivadoCongestionArea {
+        private final String areaId;
+        private final int level;
+        private final String direction;
+        private final BBox bbox;
+        private final Double routingUtilizationPercent;
+
+        private VivadoCongestionArea(
+            String areaId,
+            int level,
+            String direction,
+            BBox bbox,
+            Double routingUtilizationPercent
+        ) {
+            this.areaId = areaId;
+            this.level = level;
+            this.direction = direction;
+            this.bbox = bbox;
+            this.routingUtilizationPercent = routingUtilizationPercent;
+        }
+    }
+
+    private static final class RoutePressureSummary {
+        private boolean computed;
+        private String reason;
+        private int totalNetsVisited;
+        private int routedNetsWithPips;
+        private int routedPipsConsidered;
+        private int skippedPipsWithoutTile;
+        private int candidateWindowCount;
+        private final List<PressureRegion> topRegions = new ArrayList<>();
+    }
+
+    private static final class WindowKey {
+        private final int xmin;
+        private final int ymin;
+
+        private WindowKey(int xmin, int ymin) {
+            this.xmin = xmin;
+            this.ymin = ymin;
+        }
+
+        @Override
+        public boolean equals(Object obj) {
+            if (!(obj instanceof WindowKey)) {
+                return false;
+            }
+            WindowKey other = (WindowKey) obj;
+            return xmin == other.xmin && ymin == other.ymin;
+        }
+
+        @Override
+        public int hashCode() {
+            return 31 * xmin + ymin;
+        }
+    }
+
+    private static final class PressureWindowAccumulator {
+        private final WindowKey key;
+        private int usedPips;
+        private final Set<String> netNames = new HashSet<>();
+
+        private PressureWindowAccumulator(WindowKey key) {
+            this.key = key;
+        }
+    }
+
+    private static final class PressureRegion {
+        private final String regionId;
+        private final BBox bbox;
+        private final int usedPipsInWindow;
+        private final int uniqueNetsCrossingWindow;
+
+        private PressureRegion(
+            String regionId,
+            BBox bbox,
+            int usedPipsInWindow,
+            int uniqueNetsCrossingWindow
+        ) {
+            this.regionId = regionId;
+            this.bbox = bbox;
+            this.usedPipsInWindow = usedPipsInWindow;
+            this.uniqueNetsCrossingWindow = uniqueNetsCrossingWindow;
+        }
+    }
+
+    private static final class OverlapResult {
+        private boolean vivadoCollected;
+        private String vivadoReason;
+        private boolean routePressureComputed;
+        private String routePressureReason;
+        private int totalGroupRoutePipsConsidered;
+        private int totalWorstPathRoutePipsConsidered;
+        private int resolvedCellCoordinateCount;
+        private String worstPathRoutePipSetSource = "unavailable";
+        private final List<VivadoOverlapArea> vivadoAreas = new ArrayList<>();
+        private final List<PressureOverlapRegion> pressureRegions = new ArrayList<>();
+        private final List<OverlapDiagnostic> diagnostics = new ArrayList<>();
+    }
+
+    private static final class VivadoOverlapArea {
+        private final String areaId;
+        private final int level;
+        private final String direction;
+        private final double fractionRoutePipsInside;
+        private final int numPathCellsInside;
+        private final int numPathRoutePipsInside;
+
+        private VivadoOverlapArea(
+            String areaId,
+            int level,
+            String direction,
+            double fractionRoutePipsInside,
+            int numPathCellsInside,
+            int numPathRoutePipsInside
+        ) {
+            this.areaId = areaId;
+            this.level = level;
+            this.direction = direction;
+            this.fractionRoutePipsInside = fractionRoutePipsInside;
+            this.numPathCellsInside = numPathCellsInside;
+            this.numPathRoutePipsInside = numPathRoutePipsInside;
+        }
+    }
+
+    private static final class PressureOverlapRegion {
+        private final String regionId;
+        private final int pathGroupPipsInsideRegion;
+        private final double fractionWorstPathPipsInside;
+
+        private PressureOverlapRegion(
+            String regionId,
+            int pathGroupPipsInsideRegion,
+            double fractionWorstPathPipsInside
+        ) {
+            this.regionId = regionId;
+            this.pathGroupPipsInsideRegion = pathGroupPipsInsideRegion;
+            this.fractionWorstPathPipsInside = fractionWorstPathPipsInside;
+        }
+    }
+
+    private static final class OverlapDiagnostic {
+        private final String candidateGroupId;
+        private final String field;
+        private final String reason;
+
+        private OverlapDiagnostic(String candidateGroupId, String field, String reason) {
+            this.candidateGroupId = candidateGroupId;
+            this.field = field;
+            this.reason = reason;
+        }
+    }
+
     private static final class RouteAvailability {
         private int netsWithPhysicalNet;
         private int netsMissingPhysicalNet;
@@ -2667,6 +3533,7 @@ public final class CandidateGroupFeatureService {
         private final double detourRatio;
         private final List<String> routeTileKeys;
         private final List<String> routePipKeys;
+        private final Map<String, Coordinate> routePipCoordinatesByKey;
         private final boolean clockLike;
         private final String sourcePinResolutionMode;
         private final String sinkPinResolutionMode;
@@ -2683,6 +3550,7 @@ public final class CandidateGroupFeatureService {
             double detourRatio,
             List<String> routeTileKeys,
             List<String> routePipKeys,
+            Map<String, Coordinate> routePipCoordinatesByKey,
             boolean clockLike,
             String sourcePinResolutionMode,
             String sinkPinResolutionMode
@@ -2698,6 +3566,7 @@ public final class CandidateGroupFeatureService {
             this.detourRatio = detourRatio;
             this.routeTileKeys = routeTileKeys;
             this.routePipKeys = routePipKeys;
+            this.routePipCoordinatesByKey = routePipCoordinatesByKey;
             this.clockLike = clockLike;
             this.sourcePinResolutionMode = sourcePinResolutionMode;
             this.sinkPinResolutionMode = sinkPinResolutionMode;
