@@ -21,6 +21,10 @@ from jsonschema import ValidationError
 
 from fpl26_agent.config import FeatureExtractionConfig
 from fpl26_agent.config import repo_root
+from fpl26_agent.features.rapidwright_mapping import (
+    build_candidate_group_mapping_payload,
+    validate_rapidwright_mapping_report,
+)
 from fpl26_agent.metrics.contest_clock import ContestCriticalPath
 from fpl26_agent.types import CheckpointIdentity
 from fpl26_agent.utils.json_io import read_json
@@ -385,6 +389,32 @@ class RwWorkerClient:
             timeout_sec=self.feature_timeout_sec,
         )
         validate_feature_response(response.result, checkpoint)
+        return response
+
+    def enrich_candidate_path_groups(
+        self,
+        *,
+        checkpoint: CheckpointIdentity,
+        candidate_path_group_snapshot: Mapping[str, Any],
+        vivado_path_export: object,
+        mapping_only: bool = True,
+    ) -> RwWorkerResponse:
+        request_payload = build_candidate_group_mapping_payload(
+            checkpoint=checkpoint,
+            candidate_path_group_snapshot=candidate_path_group_snapshot,
+            vivado_path_export=vivado_path_export,
+            mapping_only=mapping_only,
+        )
+        response = self._request(
+            "enrich_candidate_path_groups",
+            params=request_payload,
+            timeout_sec=self.feature_timeout_sec,
+        )
+        validate_rapidwright_mapping_report(
+            response.result,
+            checkpoint=checkpoint,
+            candidate_path_group_snapshot=candidate_path_group_snapshot,
+        )
         return response
 
     def localize_and_unroute_selective_reroute(

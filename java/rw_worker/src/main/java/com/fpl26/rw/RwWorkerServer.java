@@ -33,6 +33,8 @@ public final class RwWorkerServer {
             new TimingGraphService(),
             new GeometryService()
         );
+        CandidateGroupFeatureService candidateGroupFeatureService =
+            new CandidateGroupFeatureService(dcpStore);
         EditService editService = new EditService(dcpStore);
 
         String line;
@@ -40,7 +42,14 @@ public final class RwWorkerServer {
             boolean shouldExit = false;
             try {
                 WorkerRequest request = parseRequest(line);
-                shouldExit = handleRequest(request, checkpointService, featureService, editService, writer);
+                shouldExit = handleRequest(
+                    request,
+                    checkpointService,
+                    featureService,
+                    candidateGroupFeatureService,
+                    editService,
+                    writer
+                );
             } catch (RuntimeException exc) {
                 writeError(writer, JsonSupport.optionalStringField(line, "id"), exc.getMessage());
             }
@@ -55,6 +64,7 @@ public final class RwWorkerServer {
         WorkerRequest request,
         CheckpointService checkpointService,
         FeatureService featureService,
+        CandidateGroupFeatureService candidateGroupFeatureService,
         EditService editService,
         BufferedWriter writer
     ) throws IOException {
@@ -99,6 +109,13 @@ public final class RwWorkerServer {
                         writer,
                         request.id,
                         featureService.getFeatureSnapshot(request.paramsJson, timingContext)
+                    );
+                    return false;
+                case "enrich_candidate_path_groups":
+                    writeOk(
+                        writer,
+                        request.id,
+                        candidateGroupFeatureService.enrichCandidatePathGroups(request.paramsJson)
                     );
                     return false;
                 case "selective_reroute_localize_unroute":

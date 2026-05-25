@@ -35,6 +35,10 @@ from fpl26_agent.features.candidate_groups import (
     build_candidate_path_group_snapshot,
 )
 from fpl26_agent.features.global_context import build_global_context
+from fpl26_agent.features.rapidwright_mapping import (
+    RAPIDWRIGHT_MAPPING_REPORT_SCHEMA,
+    RAPIDWRIGHT_MAPPING_REPORT_SOURCE,
+)
 from fpl26_agent.features.vivado_timing import (
     VIVADO_CRITICAL_PATH_EXPORT_SCHEMA,
     VIVADO_SELECTOR_VALIDATION_SCHEMA,
@@ -244,6 +248,9 @@ def run_benchmark(args: argparse.Namespace) -> int:
             "max_paths": args.path_group_validation_max_paths,
             "nworst": args.path_group_validation_nworst,
         },
+        "rapidwright_mapping": {
+            "mapping_only": True,
+        },
         "cases": records,
     }
     write_json_atomic(summary_path, summary)
@@ -358,6 +365,7 @@ def run_one_case(
     rw_worker: RwWorkerClient | None = None
     cleanup = DcpCleanupResult()
     global_context_payload: dict[str, Any] | None = None
+    rapidwright_mapping_report: dict[str, Any] | None = None
 
     try:
         operation = "initialize_official_checkpoint"
@@ -523,6 +531,22 @@ def run_one_case(
         producer_statuses[contracts.GLOBAL_CONTEXT_ARTIFACT] = (
             _global_context_status(global_context_payload)
         )
+
+        operation = "enrich_candidate_path_groups"
+        mapping_response = rw_worker.enrich_candidate_path_groups(
+            checkpoint=reload_provenance.checkpoint,
+            candidate_path_group_snapshot=candidate_snapshot,
+            vivado_path_export=critical_path_export,
+            mapping_only=True,
+        )
+        rapidwright_mapping_report = dict(mapping_response.result)
+        write_json_atomic(
+            artifact_paths[contracts.RAPIDWRIGHT_MAPPING_REPORT_ARTIFACT],
+            rapidwright_mapping_report,
+        )
+        producer_statuses[contracts.RAPIDWRIGHT_MAPPING_REPORT_ARTIFACT] = (
+            _rapidwright_mapping_report_status(rapidwright_mapping_report)
+        )
         status = "succeeded"
     except Exception as exc:
         failure = {
@@ -655,6 +679,24 @@ def run_one_case(
                 )
             except Exception as artifact_exc:
                 failure["artifact_write_error"] = _exception_summary(artifact_exc)
+        if operation == "enrich_candidate_path_groups":
+            failed_artifact = _failed_artifact(
+                artifact_name=contracts.RAPIDWRIGHT_MAPPING_REPORT_ARTIFACT,
+                schema_or_contract_version=RAPIDWRIGHT_MAPPING_REPORT_SCHEMA,
+                producer="RapidWright CandidateGroupFeatureService mapping",
+                reason="RapidWright candidate group mapping failed; no synthetic mapping emitted.",
+                error=_exception_summary(exc),
+            )
+            producer_statuses[contracts.RAPIDWRIGHT_MAPPING_REPORT_ARTIFACT] = (
+                failed_artifact
+            )
+            try:
+                write_json_atomic(
+                    artifact_paths[contracts.RAPIDWRIGHT_MAPPING_REPORT_ARTIFACT],
+                    failed_artifact,
+                )
+            except Exception as artifact_exc:
+                failure["artifact_write_error"] = _exception_summary(artifact_exc)
     finally:
         close_results = _close_tools(vivado=vivado, rw_worker=rw_worker)
         tools["close_results"] = close_results
@@ -708,6 +750,8 @@ def run_one_case(
         record["failure"] = failure
     if global_context_payload is not None:
         record["global_context"] = global_context_payload
+    if rapidwright_mapping_report is not None:
+        record["rapidwright_mapping_report"] = rapidwright_mapping_report
     write_json_atomic(artifact_paths[contracts.FINAL_FEATURE_EXTRACTION_ARTIFACT], record)
     return record
 
@@ -825,12 +869,11 @@ def _producer_statuses() -> dict[str, dict[str, Any]]:
             producer="fpl26_agent.features.global_context",
             reason="Minimal global context extraction has not run yet for this case.",
         ),
-        contracts.RAPIDWRIGHT_MAPPING_REPORT_ARTIFACT: _not_implemented_artifact(
+        contracts.RAPIDWRIGHT_MAPPING_REPORT_ARTIFACT: _pending_artifact(
             artifact_name=contracts.RAPIDWRIGHT_MAPPING_REPORT_ARTIFACT,
-            schema_or_contract_version="not_defined_until_prompt_7",
+            schema_or_contract_version=RAPIDWRIGHT_MAPPING_REPORT_SCHEMA,
             producer="RapidWright CandidateGroupFeatureService mapping",
-            implemented_by_prompt=7,
-            reason="RapidWright name/object mapping is added by Prompt 7.",
+            reason="RapidWright name/object mapping has not run yet for this case.",
         ),
         contracts.RAPIDWRIGHT_ENRICHMENT_ARTIFACT: _not_implemented_artifact(
             artifact_name=contracts.RAPIDWRIGHT_ENRICHMENT_ARTIFACT,
@@ -1038,6 +1081,56 @@ def _global_context_status(global_context: dict[str, Any]) -> dict[str, Any]:
         else None,
         "unavailable_utilization_fields": unavailable_utilization_fields,
         "previous_attempt_count": len(global_context.get("previous_attempts", [])),
+    }
+
+
+def _rapidwright_mapping_report_status(report: dict[str, Any]) -> dict[str, Any]:
+    candidate_groups = report.get("candidate_groups", [])
+    group_count = len(candidate_groups) if isinstance(candidate_groups, list) else 0
+    summary = report.get("summary", {})
+    resolved_totals = {
+        "pins": 0,
+        "cells": 0,
+        "nets": 0,
+        "sites": 0,
+        "tiles": 0,
+        "routed_nets": 0,
+        "pips": 0,
+    }
+    if isinstance(candidate_groups, list):
+        for group in candidate_groups:
+            if not isinstance(group, dict):
+                continue
+            resolved = group.get("resolved", {})
+            if not isinstance(resolved, dict):
+                continue
+            for field_name in resolved_totals:
+                value = resolved.get(field_name)
+                if isinstance(value, int) and not isinstance(value, bool):
+                    resolved_totals[field_name] += value
+    return {
+        "artifact_name": contracts.RAPIDWRIGHT_MAPPING_REPORT_ARTIFACT,
+        "schema_or_contract_version": RAPIDWRIGHT_MAPPING_REPORT_SCHEMA,
+        "producer": "RapidWright CandidateGroupFeatureService mapping",
+        "status": "ok",
+        "source": report.get("source", RAPIDWRIGHT_MAPPING_REPORT_SOURCE),
+        "target_clock": report.get("target_clock"),
+        "candidate_group_count": group_count,
+        "groups_with_unresolved_objects": (
+            summary.get("groups_with_unresolved_objects")
+            if isinstance(summary, dict)
+            else None
+        ),
+        "total_unresolved_pins": (
+            summary.get("total_unresolved_pins") if isinstance(summary, dict) else None
+        ),
+        "total_unresolved_cells": (
+            summary.get("total_unresolved_cells") if isinstance(summary, dict) else None
+        ),
+        "total_unresolved_nets": (
+            summary.get("total_unresolved_nets") if isinstance(summary, dict) else None
+        ),
+        "resolved_totals": resolved_totals,
     }
 
 

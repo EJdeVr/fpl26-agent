@@ -1,0 +1,524 @@
+from __future__ import annotations
+
+import math
+from collections.abc import Mapping, Sequence
+from pathlib import Path
+from typing import Any
+
+from fpl26_agent.features.candidate_groups import (
+    GROUP_KIND_EXACT_SOURCE_TO_ENDPOINT,
+    SELECTOR_POLICY_SETUP_SAME_CLOCK_EXACT_PINS,
+)
+from fpl26_agent.features.contracts import (
+    CANDIDATE_PATH_GROUP_SNAPSHOT_SCHEMA_VERSION,
+    CandidatePathSelector,
+    candidate_group_id_for_selector,
+)
+from fpl26_agent.features.vivado_timing import (
+    VIVADO_CRITICAL_PATH_EXPORT_SCHEMA,
+    VivadoCriticalPathExport,
+)
+from fpl26_agent.types import CheckpointIdentity
+
+
+RAPIDWRIGHT_MAPPING_REPORT_SCHEMA = "rapidwright_mapping_report_v1"
+RAPIDWRIGHT_MAPPING_REPORT_SOURCE = "RapidWright routed DCP"
+
+_FORBIDDEN_REPORT_FIELDS = {
+    "launch_data_pin_xy",
+    "capture_data_pin_centroid_xy",
+    "capture_data_pin_spread_tiles",
+    "source_to_capture_centroid_distance_tiles",
+    "endpoint_midpoint_xy",
+    "cell_bbox_tiles",
+    "interior_logic_centroid_xy",
+    "logic_placement_balance",
+    "clock_region_span",
+    "detour_ratio",
+    "direct_distance",
+    "routed_length",
+    "route_bbox",
+    "route_pressure",
+    "route_pressure_windows",
+    "fanout_hot_nets",
+    "congestion_score",
+    "cross_group_context",
+    "root_cause",
+    "root_cause_label",
+    "recommended_action",
+    "recommended_actions",
+    "action_score",
+    "action_scores",
+    "pathology_guess",
+}
+
+
+class RapidWrightMappingError(ValueError):
+    """Raised when candidate-group mapping payloads or reports are malformed."""
+
+
+def build_candidate_group_mapping_payload(
+    *,
+    checkpoint: CheckpointIdentity | Mapping[str, Any],
+    candidate_path_group_snapshot: Mapping[str, Any],
+    vivado_path_export: VivadoCriticalPathExport | Mapping[str, Any],
+    mapping_only: bool = True,
+) -> dict[str, Any]:
+    snapshot = _validate_snapshot(candidate_path_group_snapshot)
+    target_clock = _non_empty_string(snapshot.get("target_clock"), "snapshot.target_clock")
+    checkpoint_payload = _checkpoint_payload(checkpoint)
+    path_records = _path_records_by_candidate_group_id(vivado_path_export, target_clock)
+
+    groups_payload: list[dict[str, Any]] = []
+    seen_group_ids: set[str] = set()
+    for index, group in enumerate(_candidate_groups(snapshot)):
+        candidate_group_id = _non_empty_string(
+            group.get("candidate_group_id"),
+            f"candidate_path_groups[{index}].candidate_group_id",
+        )
+        if candidate_group_id in seen_group_ids:
+            raise RapidWrightMappingError(
+                f"Duplicate candidate group id in snapshot: {candidate_group_id}"
+            )
+        seen_group_ids.add(candidate_group_id)
+        generated_name = _non_empty_string(
+            group.get("generated_vivado_path_group_name"),
+            f"candidate_path_groups[{index}].generated_vivado_path_group_name",
+        )
+        if generated_name != candidate_group_id:
+            raise RapidWrightMappingError(
+                f"generated_vivado_path_group_name drift for {candidate_group_id}"
+            )
+        selector = group.get("selector")
+        if not isinstance(selector, Mapping):
+            raise RapidWrightMappingError(
+                f"candidate_path_groups[{index}].selector must be an object"
+            )
+        canonical_selector = CandidatePathSelector(
+            target_clock=_non_empty_string(selector.get("target_clock"), "selector.target_clock"),
+            group_kind=_non_empty_string(selector.get("group_kind"), "selector.group_kind"),
+            timing_startpoint_pin=_non_empty_string(
+                selector.get("timing_startpoint_pin"),
+                "selector.timing_startpoint_pin",
+            ),
+            first_data_source_pin=_non_empty_string(
+                selector.get("first_data_source_pin"),
+                "selector.first_data_source_pin",
+            ),
+            through_data_pins=_string_sequence(
+                selector.get("through_data_pins"),
+                "selector.through_data_pins",
+            ),
+            timing_endpoint_pins=_string_sequence(
+                selector.get("timing_endpoint_pins"),
+                "selector.timing_endpoint_pins",
+            ),
+            selector_policy=_non_empty_string(
+                selector.get("selector_policy"),
+                "selector.selector_policy",
+            ),
+            selector_schema_version=_non_empty_string(
+                selector.get("selector_schema_version"),
+                "selector.selector_schema_version",
+            ),
+        )
+        if candidate_group_id_for_selector(canonical_selector) != candidate_group_id:
+            raise RapidWrightMappingError(
+                f"candidate_group_id does not match canonical selector for {candidate_group_id}"
+            )
+
+        matching_paths = path_records.get(candidate_group_id, [])
+        if not matching_paths:
+            raise RapidWrightMappingError(
+                "No representative Vivado path records matched emitted candidate group "
+                f"{candidate_group_id}"
+            )
+
+        ordered_pins = _unique_ordered(
+            [
+                canonical_selector.timing_startpoint_pin,
+                canonical_selector.first_data_source_pin,
+                *canonical_selector.through_data_pins,
+                *canonical_selector.timing_endpoint_pins,
+                *(
+                    pin
+                    for path in matching_paths
+                    for pin in _string_sequence(path.get("ordered_pins"), "ordered_pins")
+                ),
+                *(
+                    pin
+                    for path in matching_paths
+                    for pin in _optional_pin(path.get("capture_data_pin"))
+                ),
+                *(
+                    pin
+                    for path in matching_paths
+                    for pin in _string_sequence(path.get("net_source_pins"), "net_source_pins")
+                ),
+                *(
+                    pin
+                    for path in matching_paths
+                    for pin in _string_sequence(path.get("net_sink_pins"), "net_sink_pins")
+                ),
+            ]
+        )
+        ordered_cells = _unique_ordered(
+            [
+                *(
+                    cell
+                    for path in matching_paths
+                    for cell in _string_sequence(path.get("ordered_cells"), "ordered_cells")
+                ),
+                *(_cell_name_from_pin(pin) for pin in ordered_pins),
+            ]
+        )
+        ordered_nets = _unique_ordered(
+            net
+            for path in matching_paths
+            for net in _string_sequence(path.get("ordered_nets"), "ordered_nets")
+        )
+        net_source_pins = _unique_ordered(
+            pin
+            for path in matching_paths
+            for pin in _string_sequence(path.get("net_source_pins"), "net_source_pins")
+        )
+        net_sink_pins = _unique_ordered(
+            pin
+            for path in matching_paths
+            for pin in _string_sequence(path.get("net_sink_pins"), "net_sink_pins")
+        )
+        groups_payload.append(
+            {
+                "candidate_group_id": candidate_group_id,
+                "generated_vivado_path_group_name": generated_name,
+                "selector": canonical_selector.to_canonical_dict(),
+                "timing_startpoint_pin": canonical_selector.timing_startpoint_pin,
+                "first_data_source_pin": canonical_selector.first_data_source_pin,
+                "through_data_pins": list(canonical_selector.through_data_pins),
+                "timing_endpoint_pins": list(canonical_selector.timing_endpoint_pins),
+                "ordered_pins": ordered_pins,
+                "ordered_cells": ordered_cells,
+                "ordered_nets": ordered_nets,
+                "net_source_pins": net_source_pins,
+                "net_sink_pins": net_sink_pins,
+                "representative_path_count": len(matching_paths),
+            }
+        )
+
+    return {
+        "checkpoint": checkpoint_payload,
+        "mapping_only": bool(mapping_only),
+        "candidate_path_group_snapshot_schema": snapshot["schema_version"],
+        "target_clock": target_clock,
+        "candidate_group_count": len(groups_payload),
+        "candidate_groups": groups_payload,
+    }
+
+
+def validate_rapidwright_mapping_report(
+    report: Mapping[str, Any],
+    *,
+    checkpoint: CheckpointIdentity | Mapping[str, Any],
+    candidate_path_group_snapshot: Mapping[str, Any],
+) -> None:
+    if not isinstance(report, Mapping):
+        raise RapidWrightMappingError("RapidWright mapping report must be an object")
+    _ensure_no_forbidden_fields(report)
+    if report.get("schema_version") != RAPIDWRIGHT_MAPPING_REPORT_SCHEMA:
+        raise RapidWrightMappingError(
+            "RapidWright mapping report schema_version must be "
+            f"{RAPIDWRIGHT_MAPPING_REPORT_SCHEMA!r}"
+        )
+    if report.get("source") != RAPIDWRIGHT_MAPPING_REPORT_SOURCE:
+        raise RapidWrightMappingError(
+            "RapidWright mapping report source must be "
+            f"{RAPIDWRIGHT_MAPPING_REPORT_SOURCE!r}"
+        )
+
+    snapshot = _validate_snapshot(candidate_path_group_snapshot)
+    target_clock = _non_empty_string(snapshot.get("target_clock"), "snapshot.target_clock")
+    if report.get("target_clock") != target_clock:
+        raise RapidWrightMappingError("RapidWright mapping report target_clock mismatch")
+
+    expected_identity = _checkpoint_payload(checkpoint)
+    actual_identity = report.get("checkpoint_identity")
+    if not isinstance(actual_identity, Mapping):
+        raise RapidWrightMappingError("checkpoint_identity must be an object")
+    if not _same_path(actual_identity.get("path"), expected_identity["path"]):
+        raise RapidWrightMappingError("checkpoint_identity.path mismatch")
+    if actual_identity.get("sha256") != expected_identity["sha256"]:
+        raise RapidWrightMappingError("checkpoint_identity.sha256 mismatch")
+    if actual_identity.get("byte_count") != expected_identity["byte_count"]:
+        raise RapidWrightMappingError("checkpoint_identity.byte_count mismatch")
+
+    snapshot_groups = _candidate_groups(snapshot)
+    report_groups = report.get("candidate_groups")
+    if not isinstance(report_groups, Sequence) or isinstance(
+        report_groups,
+        (str, bytes, bytearray),
+    ):
+        raise RapidWrightMappingError("candidate_groups must be a list")
+    if report.get("candidate_group_count") != len(snapshot_groups):
+        raise RapidWrightMappingError("candidate_group_count mismatch")
+    if len(report_groups) != len(snapshot_groups):
+        raise RapidWrightMappingError("candidate_groups length mismatch")
+
+    for index, (snapshot_group, report_group) in enumerate(
+        zip(snapshot_groups, report_groups, strict=True)
+    ):
+        if not isinstance(report_group, Mapping):
+            raise RapidWrightMappingError(
+                f"candidate_groups[{index}] must be an object"
+            )
+        expected_group_id = _non_empty_string(
+            snapshot_group.get("candidate_group_id"),
+            f"snapshot.candidate_path_groups[{index}].candidate_group_id",
+        )
+        if report_group.get("candidate_group_id") != expected_group_id:
+            raise RapidWrightMappingError(
+                f"candidate_groups[{index}].candidate_group_id mismatch"
+            )
+        if report_group.get("generated_vivado_path_group_name") != expected_group_id:
+            raise RapidWrightMappingError(
+                f"candidate_groups[{index}].generated_vivado_path_group_name mismatch"
+            )
+        for block_name in ("input_object_counts", "resolved", "route_object_availability"):
+            block = report_group.get(block_name)
+            if not isinstance(block, Mapping):
+                raise RapidWrightMappingError(
+                    f"candidate_groups[{index}].{block_name} must be an object"
+                )
+            for key, value in block.items():
+                if not isinstance(key, str) or not key:
+                    raise RapidWrightMappingError(
+                        f"candidate_groups[{index}].{block_name} keys must be strings"
+                    )
+                _non_negative_int(
+                    value,
+                    f"candidate_groups[{index}].{block_name}.{key}",
+                )
+        unresolved = report_group.get("unresolved")
+        if not isinstance(unresolved, Mapping):
+            raise RapidWrightMappingError(
+                f"candidate_groups[{index}].unresolved must be an object"
+            )
+        for field_name in ("pins", "cells", "nets"):
+            items = unresolved.get(field_name)
+            if not isinstance(items, Sequence) or isinstance(
+                items,
+                (str, bytes, bytearray),
+            ):
+                raise RapidWrightMappingError(
+                    f"candidate_groups[{index}].unresolved.{field_name} must be a list"
+                )
+            for item_index, item in enumerate(items):
+                if not isinstance(item, Mapping):
+                    raise RapidWrightMappingError(
+                        f"candidate_groups[{index}].unresolved.{field_name}[{item_index}] "
+                        "must be an object"
+                    )
+                _non_empty_string(
+                    item.get("name"),
+                    (
+                        f"candidate_groups[{index}].unresolved."
+                        f"{field_name}[{item_index}].name"
+                    ),
+                )
+                _non_empty_string(
+                    item.get("reason"),
+                    (
+                        f"candidate_groups[{index}].unresolved."
+                        f"{field_name}[{item_index}].reason"
+                    ),
+                )
+
+    summary = report.get("summary")
+    if not isinstance(summary, Mapping):
+        raise RapidWrightMappingError("summary must be an object")
+    for field_name in (
+        "groups_with_unresolved_objects",
+        "total_unresolved_pins",
+        "total_unresolved_cells",
+        "total_unresolved_nets",
+    ):
+        _non_negative_int(summary.get(field_name), f"summary.{field_name}")
+    _validate_finite_json(report)
+
+
+def _validate_snapshot(snapshot: Mapping[str, Any]) -> Mapping[str, Any]:
+    if not isinstance(snapshot, Mapping):
+        raise RapidWrightMappingError("candidate_path_group_snapshot must be an object")
+    if snapshot.get("schema_version") != CANDIDATE_PATH_GROUP_SNAPSHOT_SCHEMA_VERSION:
+        raise RapidWrightMappingError(
+            "candidate_path_group_snapshot schema_version must be "
+            f"{CANDIDATE_PATH_GROUP_SNAPSHOT_SCHEMA_VERSION!r}"
+        )
+    return snapshot
+
+
+def _candidate_groups(snapshot: Mapping[str, Any]) -> list[Mapping[str, Any]]:
+    raw_groups = snapshot.get("candidate_path_groups")
+    if not isinstance(raw_groups, Sequence) or isinstance(
+        raw_groups,
+        (str, bytes, bytearray),
+    ):
+        raise RapidWrightMappingError("candidate_path_groups must be a list")
+    groups: list[Mapping[str, Any]] = []
+    for index, group in enumerate(raw_groups):
+        if not isinstance(group, Mapping):
+            raise RapidWrightMappingError(
+                f"candidate_path_groups[{index}] must be an object"
+            )
+        groups.append(group)
+    return groups
+
+
+def _path_records_by_candidate_group_id(
+    vivado_path_export: VivadoCriticalPathExport | Mapping[str, Any],
+    expected_target_clock: str,
+) -> dict[str, list[Mapping[str, Any]]]:
+    export = (
+        vivado_path_export.to_dict()
+        if isinstance(vivado_path_export, VivadoCriticalPathExport)
+        else vivado_path_export
+    )
+    if not isinstance(export, Mapping):
+        raise RapidWrightMappingError("vivado_path_export must be an object")
+    if export.get("vivado_path_export_schema") != VIVADO_CRITICAL_PATH_EXPORT_SCHEMA:
+        raise RapidWrightMappingError(
+            "vivado_path_export_schema must be "
+            f"{VIVADO_CRITICAL_PATH_EXPORT_SCHEMA!r}"
+        )
+    if export.get("target_clock") != expected_target_clock:
+        raise RapidWrightMappingError("vivado_path_export target_clock mismatch")
+    raw_paths = export.get("paths")
+    if not isinstance(raw_paths, Sequence) or isinstance(
+        raw_paths,
+        (str, bytes, bytearray),
+    ):
+        raise RapidWrightMappingError("vivado_path_export.paths must be a list")
+    records_by_group_id: dict[str, list[Mapping[str, Any]]] = {}
+    for index, path in enumerate(raw_paths):
+        if not isinstance(path, Mapping):
+            raise RapidWrightMappingError(f"vivado_path_export.paths[{index}] must be an object")
+        first_data_source_pin = path.get("first_data_source_pin")
+        if not isinstance(first_data_source_pin, str) or not first_data_source_pin.strip():
+            continue
+        selector = CandidatePathSelector(
+            target_clock=expected_target_clock,
+            group_kind=GROUP_KIND_EXACT_SOURCE_TO_ENDPOINT,
+            timing_startpoint_pin=_non_empty_string(
+                path.get("timing_startpoint_pin"),
+                f"paths[{index}].timing_startpoint_pin",
+            ),
+            first_data_source_pin=first_data_source_pin,
+            through_data_pins=[],
+            timing_endpoint_pins=[
+                _non_empty_string(
+                    path.get("timing_endpoint_pin"),
+                    f"paths[{index}].timing_endpoint_pin",
+                )
+            ],
+            selector_policy=SELECTOR_POLICY_SETUP_SAME_CLOCK_EXACT_PINS,
+        )
+        records_by_group_id.setdefault(candidate_group_id_for_selector(selector), []).append(path)
+    return records_by_group_id
+
+
+def _checkpoint_payload(
+    checkpoint: CheckpointIdentity | Mapping[str, Any],
+) -> dict[str, Any]:
+    payload = checkpoint.to_dict() if isinstance(checkpoint, CheckpointIdentity) else checkpoint
+    if not isinstance(payload, Mapping):
+        raise RapidWrightMappingError("checkpoint must be an object")
+    path = _non_empty_string(payload.get("path"), "checkpoint.path")
+    byte_count = _non_negative_int(payload.get("byte_count"), "checkpoint.byte_count")
+    sha256 = _non_empty_string(payload.get("sha256"), "checkpoint.sha256")
+    return {"path": path, "byte_count": byte_count, "sha256": sha256}
+
+
+def _string_sequence(value: Any, field: str) -> list[str]:
+    if not isinstance(value, Sequence) or isinstance(value, (str, bytes, bytearray)):
+        raise RapidWrightMappingError(f"{field} must be a list of strings")
+    return [_non_empty_string(item, f"{field}[{index}]") for index, item in enumerate(value)]
+
+
+def _optional_pin(value: Any) -> list[str]:
+    if isinstance(value, str) and value.strip():
+        return [value.strip()]
+    return []
+
+
+def _unique_ordered(values: Sequence[str] | Any) -> list[str]:
+    result: list[str] = []
+    seen: set[str] = set()
+    for value in values:
+        if value is None:
+            continue
+        text = str(value).strip()
+        if not text or text in seen:
+            continue
+        seen.add(text)
+        result.append(text)
+    return result
+
+
+def _cell_name_from_pin(pin_name: str) -> str | None:
+    slash_index = pin_name.rfind("/")
+    if slash_index <= 0:
+        return None
+    cell_name = pin_name[:slash_index].strip()
+    return cell_name or None
+
+
+def _non_empty_string(value: Any, field: str) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise RapidWrightMappingError(f"{field} must be a non-empty string")
+    return value.strip()
+
+
+def _non_negative_int(value: Any, field: str) -> int:
+    if isinstance(value, bool) or value is None:
+        raise RapidWrightMappingError(f"{field} must be a non-negative integer")
+    try:
+        result = int(value)
+    except (TypeError, ValueError) as exc:
+        raise RapidWrightMappingError(f"{field} must be a non-negative integer") from exc
+    if result < 0 or float(result) != float(value):
+        raise RapidWrightMappingError(f"{field} must be a non-negative integer")
+    return result
+
+
+def _validate_finite_json(value: Any) -> None:
+    if isinstance(value, Mapping):
+        for key, item in value.items():
+            if not isinstance(key, str) or not key:
+                raise RapidWrightMappingError("JSON object keys must be non-empty strings")
+            _validate_finite_json(item)
+        return
+    if isinstance(value, Sequence) and not isinstance(value, (str, bytes, bytearray)):
+        for item in value:
+            _validate_finite_json(item)
+        return
+    if isinstance(value, float) and not math.isfinite(value):
+        raise RapidWrightMappingError("RapidWright mapping report contains a non-finite number")
+
+
+def _ensure_no_forbidden_fields(value: Any) -> None:
+    if isinstance(value, Mapping):
+        for key, item in value.items():
+            if key in _FORBIDDEN_REPORT_FIELDS:
+                raise RapidWrightMappingError(
+                    f"RapidWright mapping report includes out-of-scope field {key!r}"
+                )
+            _ensure_no_forbidden_fields(item)
+        return
+    if isinstance(value, Sequence) and not isinstance(value, (str, bytes, bytearray)):
+        for item in value:
+            _ensure_no_forbidden_fields(item)
+
+
+def _same_path(left: Any, right: Any) -> bool:
+    if not isinstance(left, str) or not isinstance(right, str):
+        return False
+    return Path(left).expanduser().resolve() == Path(right).expanduser().resolve()
