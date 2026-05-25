@@ -5,6 +5,7 @@ import com.xilinx.rapidwright.design.Design;
 import com.xilinx.rapidwright.design.Net;
 import com.xilinx.rapidwright.design.SiteInst;
 import com.xilinx.rapidwright.design.SitePinInst;
+import com.xilinx.rapidwright.device.Node;
 import com.xilinx.rapidwright.device.PIP;
 import com.xilinx.rapidwright.device.Site;
 import com.xilinx.rapidwright.device.Tile;
@@ -12,6 +13,8 @@ import com.xilinx.rapidwright.device.Tile;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Comparator;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -29,6 +32,7 @@ public final class CandidateGroupFeatureService {
     private static final String CLOCK_REGION_SPAN_DEFINITION =
         "Distinct RapidWright clock regions touched by resolved candidate-group cells.";
     private static final int CLB_HEADROOM_EXPANSION_TILES = 5;
+    private static final int MAX_ROUTE_BRANCHES_PER_GROUP = 12;
 
     private final DcpStore store;
 
@@ -114,8 +118,29 @@ public final class CandidateGroupFeatureService {
             JsonSupport.stringArrayField(groupJson, "ordered_pins"),
             JsonSupport.stringArrayField(groupJson, "ordered_cells"),
             JsonSupport.stringArrayField(groupJson, "ordered_nets"),
+            parseRouteBranchObservations(groupJson),
             JsonSupport.optionalIntField(groupJson, "representative_path_count", 0)
         );
+    }
+
+    private static List<RouteBranchObservation> parseRouteBranchObservations(String groupJson) {
+        String observationsArray = JsonSupport.requiredArrayField(
+            groupJson,
+            "route_branch_observations"
+        );
+        List<RouteBranchObservation> observations = new ArrayList<>();
+        for (String observationJson : JsonSupport.objectArrayItems(observationsArray)) {
+            observations.add(
+                new RouteBranchObservation(
+                    JsonSupport.requiredStringField(observationJson, "net"),
+                    JsonSupport.requiredStringField(observationJson, "source_pin"),
+                    JsonSupport.requiredStringField(observationJson, "sink_pin"),
+                    JsonSupport.requiredStrictIntField(observationJson, "path_rank"),
+                    JsonSupport.requiredStrictIntField(observationJson, "net_index")
+                )
+            );
+        }
+        return observations;
     }
 
     private static GroupMapping mapGroup(Design design, GroupInput input) {
@@ -381,6 +406,421 @@ public final class CandidateGroupFeatureService {
         return mix;
     }
 
+    private static RouteBranchResult computeRouteBranches(
+        Design design,
+        GroupMapping group,
+        Map<Net, RoutedNetGraph> routedNetGraphs
+    ) {
+        RouteBranchResult result = new RouteBranchResult();
+        Map<BranchKey, BranchAccumulator> branchesByKey = new LinkedHashMap<>();
+        for (RouteBranchObservation observation : group.input.routeBranchObservations) {
+            BranchKey key = new BranchKey(
+                observation.netName,
+                observation.sourcePinName,
+                observation.sinkPinName
+            );
+            BranchAccumulator accumulator = branchesByKey.get(key);
+            if (accumulator == null) {
+                accumulator = new BranchAccumulator(key);
+                branchesByKey.put(key, accumulator);
+            }
+            accumulator.appearsInPathCount++;
+            accumulator.representativePathRank = Math.min(
+                accumulator.representativePathRank,
+                observation.pathRank
+            );
+            accumulator.representativeNetIndex = Math.min(
+                accumulator.representativeNetIndex,
+                observation.netIndex
+            );
+        }
+        result.branchCandidateCount = branchesByKey.size();
+        List<RouteBranchEvidence> computedBranches = new ArrayList<>();
+        for (BranchAccumulator branch : branchesByKey.values()) {
+            RouteBranchComputation computation = computeRouteBranchEvidence(
+                design,
+                group,
+                branch,
+                routedNetGraphs
+            );
+            if (computation.evidence == null) {
+                result.diagnostics.add(computation.diagnostic);
+            } else {
+                computedBranches.add(computation.evidence);
+            }
+        }
+        computedBranches.sort(
+            Comparator.comparingInt((RouteBranchEvidence branch) -> branch.appearsInPathCount)
+                .reversed()
+                .thenComparingInt(branch -> branch.representativePathRank)
+                .thenComparing(
+                    Comparator.comparingDouble((RouteBranchEvidence branch) -> branch.detourRatio)
+                        .reversed()
+                )
+                .thenComparing(branch -> branch.netName)
+                .thenComparing(branch -> branch.sourcePinName)
+                .thenComparing(branch -> branch.sinkPinName)
+        );
+        int limit = Math.min(MAX_ROUTE_BRANCHES_PER_GROUP, computedBranches.size());
+        for (int index = 0; index < limit; index++) {
+            RouteBranchEvidence branch = computedBranches.get(index);
+            branch.branchIndex = index + 1;
+            result.branches.add(branch);
+        }
+        for (int index = limit; index < computedBranches.size(); index++) {
+            RouteBranchEvidence branch = computedBranches.get(index);
+            result.diagnostics.add(
+                new RouteBranchDiagnostic(
+                    group.input.candidateGroupId,
+                    branch.netName,
+                    branch.sourcePinName,
+                    branch.sinkPinName,
+                    "route_branch_cap_omitted",
+                    true,
+                    branch.appearsInPathCount,
+                    branch.representativePathRank
+                )
+            );
+        }
+        result.diagnostics.sort(
+            Comparator.comparing((RouteBranchDiagnostic diagnostic) -> diagnostic.candidateGroupId)
+                .thenComparing(diagnostic -> diagnostic.netName)
+                .thenComparing(diagnostic -> diagnostic.sourcePinName)
+                .thenComparing(diagnostic -> diagnostic.sinkPinName)
+                .thenComparing(diagnostic -> diagnostic.reason)
+        );
+        return result;
+    }
+
+    private static RouteBranchComputation computeRouteBranchEvidence(
+        Design design,
+        GroupMapping group,
+        BranchAccumulator branch,
+        Map<Net, RoutedNetGraph> routedNetGraphs
+    ) {
+        BranchKey key = branch.key;
+        Net net = group.resolvedNetsByName.get(key.netName);
+        if (net == null) {
+            return RouteBranchComputation.diagnostic(
+                routeDiagnostic(group, branch, "net_not_resolved")
+            );
+        }
+        RoutePinResolution sourcePin = resolveBranchPin(
+            design,
+            net,
+            group,
+            key.sourcePinName,
+            true
+        );
+        if (sourcePin.sitePin == null) {
+            return RouteBranchComputation.diagnostic(
+                routeDiagnostic(group, branch, "source_" + sourcePin.reason)
+            );
+        }
+        RoutePinResolution sinkPin = resolveBranchPin(
+            design,
+            net,
+            group,
+            key.sinkPinName,
+            false
+        );
+        if (sinkPin.sitePin == null) {
+            return RouteBranchComputation.diagnostic(
+                routeDiagnostic(group, branch, "sink_" + sinkPin.reason)
+            );
+        }
+        Tile sourceTile = sourcePin.sitePin.getTile();
+        if (sourceTile == null) {
+            return RouteBranchComputation.diagnostic(
+                routeDiagnostic(group, branch, "source_pin_tile_unavailable")
+            );
+        }
+        Tile sinkTile = sinkPin.sitePin.getTile();
+        if (sinkTile == null) {
+            return RouteBranchComputation.diagnostic(
+                routeDiagnostic(group, branch, "sink_pin_tile_unavailable")
+            );
+        }
+
+        int fanout = Math.max(0, net.getFanOut());
+        boolean clockLike = net.isClockNet();
+        List<PIP> pips = net.getPIPs();
+        if (pips == null || pips.isEmpty()) {
+            Set<String> routeTileKeys = new LinkedHashSet<>();
+            routeTileKeys.add(tileKey(sourceTile));
+            routeTileKeys.add(tileKey(sinkTile));
+            int directDistance = sourceTile.getManhattanDistance(sinkTile);
+            return RouteBranchComputation.evidence(
+                new RouteBranchEvidence(
+                    key.netName,
+                    key.sourcePinName,
+                    key.sinkPinName,
+                    fanout,
+                    branch.appearsInPathCount,
+                    branch.representativePathRank,
+                    0,
+                    directDistance,
+                    1.0,
+                    sortedList(routeTileKeys),
+                    Collections.emptyList(),
+                    clockLike,
+                    sourcePin.mode,
+                    sinkPin.mode
+                )
+            );
+        }
+
+        RoutedNetGraph graph = routedNetGraphs.computeIfAbsent(net, RoutedNetGraph::new);
+        if (graph.ambiguous) {
+            return RouteBranchComputation.diagnostic(
+                routeDiagnostic(group, branch, "ambiguous_routed_graph")
+            );
+        }
+        Node sourceNode = sourcePin.sitePin.getConnectedNode();
+        if (sourceNode == null) {
+            return RouteBranchComputation.diagnostic(
+                routeDiagnostic(group, branch, "source_connected_node_unavailable")
+            );
+        }
+        Node sinkNode = sinkPin.sitePin.getConnectedNode();
+        if (sinkNode == null) {
+            return RouteBranchComputation.diagnostic(
+                routeDiagnostic(group, branch, "sink_connected_node_unavailable")
+            );
+        }
+        BranchWalk walk = routedBranchWalk(graph, sourceNode, sinkNode);
+        if (walk == null) {
+            return RouteBranchComputation.diagnostic(
+                routeDiagnostic(group, branch, "branch_walk_unavailable")
+            );
+        }
+
+        Set<String> routeTileKeys = new LinkedHashSet<>();
+        routeTileKeys.add(tileKey(sourceTile));
+        routeTileKeys.add(tileKey(sinkTile));
+        Set<String> routePipKeys = new LinkedHashSet<>();
+        for (Node node : walk.nodes) {
+            Tile tile = node == null ? null : node.getTile();
+            if (tile != null) {
+                routeTileKeys.add(tileKey(tile));
+            }
+        }
+        for (PIP pip : walk.pips) {
+            routePipKeys.add(pipKey(pip));
+            Tile tile = pip.getTile();
+            if (tile != null) {
+                routeTileKeys.add(tileKey(tile));
+            }
+        }
+        int directDistance = sourceTile.getManhattanDistance(sinkTile);
+        int routedLength = walk.routedPathLength;
+        double detourRatio =
+            routedLength == 0
+                ? 1.0
+                : Math.max(1.0, (double) routedLength / (double) Math.max(1, directDistance));
+        return RouteBranchComputation.evidence(
+            new RouteBranchEvidence(
+                key.netName,
+                key.sourcePinName,
+                key.sinkPinName,
+                fanout,
+                branch.appearsInPathCount,
+                branch.representativePathRank,
+                routedLength,
+                directDistance,
+                detourRatio,
+                sortedList(routeTileKeys),
+                sortedList(routePipKeys),
+                clockLike,
+                sourcePin.mode,
+                sinkPin.mode
+            )
+        );
+    }
+
+    private static RouteBranchDiagnostic routeDiagnostic(
+        GroupMapping group,
+        BranchAccumulator branch,
+        String reason
+    ) {
+        return new RouteBranchDiagnostic(
+            group.input.candidateGroupId,
+            branch.key.netName,
+            branch.key.sourcePinName,
+            branch.key.sinkPinName,
+            reason,
+            true,
+            branch.appearsInPathCount,
+            branch.representativePathRank == Integer.MAX_VALUE
+                ? 0
+                : branch.representativePathRank
+        );
+    }
+
+    private static RoutePinResolution resolveBranchPin(
+        Design design,
+        Net net,
+        GroupMapping group,
+        String pinName,
+        boolean wantOutPin
+    ) {
+        if (pinName == null || pinName.isBlank()) {
+            return new RoutePinResolution(null, "pin_not_resolved", "empty_pin_name");
+        }
+        SitePinInst mapped = group.resolvedPinsByName.get(pinName);
+        if (mapped != null && isNetPin(net, mapped) && mapped.isOutPin() == wantOutPin) {
+            return new RoutePinResolution(mapped, "", "mapping_bridge_exact_pin");
+        }
+        SitePinInst fromVivado = sitePinFromVivadoPinOnNet(design, net, pinName, wantOutPin);
+        if (fromVivado != null) {
+            return new RoutePinResolution(fromVivado, "", "net_specific_logical_pin");
+        }
+        UniquePinResolution uniqueCellPin = uniqueSitePinForCellOnNet(
+            design,
+            net,
+            pinName,
+            wantOutPin
+        );
+        if (uniqueCellPin.sitePin != null) {
+            return new RoutePinResolution(uniqueCellPin.sitePin, "", "unique_cell_net_pin");
+        }
+        if (uniqueCellPin.reason != null) {
+            return new RoutePinResolution(null, uniqueCellPin.reason, "unresolved");
+        }
+        if (mapped == null) {
+            return new RoutePinResolution(null, "pin_not_resolved", "unresolved");
+        }
+        if (mapped.isOutPin() != wantOutPin) {
+            return new RoutePinResolution(null, "pin_direction_mismatch", "unresolved");
+        }
+        return new RoutePinResolution(null, "pin_not_on_branch_net", "unresolved");
+    }
+
+    private static SitePinInst sitePinFromVivadoPinOnNet(
+        Design design,
+        Net net,
+        String pinName,
+        boolean wantOutPin
+    ) {
+        String cellName = cellNameFromPin(pinName);
+        String logicalPinName = logicalPinNameFromPin(pinName);
+        Cell cell = cellName == null ? null : design.getCell(cellName);
+        if (cell != null && logicalPinName != null) {
+            SitePinInst fromCell = safeSitePinFromLogicalPin(cell, logicalPinName);
+            if (isUsableNetPin(net, fromCell, wantOutPin)) {
+                return fromCell;
+            }
+            SitePinInst fromPhysical = sitePinFromPhysicalMapping(cell, logicalPinName);
+            if (isUsableNetPin(net, fromPhysical, wantOutPin)) {
+                return fromPhysical;
+            }
+        }
+        Tile tile = cell == null ? null : cell.getTile();
+        for (SitePinInst candidate : net.getPins()) {
+            if (!isUsableNetPin(net, candidate, wantOutPin)) {
+                continue;
+            }
+            if (tile != null && tile.equals(candidate.getTile())) {
+                if (
+                    logicalPinName == null
+                        || logicalPinName.equals(candidate.getName())
+                        || logicalPinName.equals(candidate.getSitePinName())
+                ) {
+                    return candidate;
+                }
+            }
+        }
+        return null;
+    }
+
+    private static UniquePinResolution uniqueSitePinForCellOnNet(
+        Design design,
+        Net net,
+        String vivadoPinName,
+        boolean wantOutPin
+    ) {
+        String cellName = cellNameFromPin(vivadoPinName);
+        Cell cell = cellName == null ? null : design.getCell(cellName);
+        if (cell == null || cell.getSiteInst() == null) {
+            return new UniquePinResolution(null, null);
+        }
+        SitePinInst match = null;
+        for (SitePinInst candidate : net.getPins()) {
+            if (
+                cell.getSiteInst().equals(candidate.getSiteInst())
+                    && candidate.isOutPin() == wantOutPin
+            ) {
+                if (match != null && !match.equals(candidate)) {
+                    return new UniquePinResolution(null, "ambiguous_cell_net_pin");
+                }
+                match = candidate;
+            }
+        }
+        return new UniquePinResolution(match, null);
+    }
+
+    private static boolean isUsableNetPin(Net net, SitePinInst pin, boolean wantOutPin) {
+        return isNetPin(net, pin) && pin.isOutPin() == wantOutPin;
+    }
+
+    private static boolean isNetPin(Net net, SitePinInst pin) {
+        return net != null && pin != null && net.equals(pin.getNet());
+    }
+
+    private static String logicalPinNameFromPin(String pinName) {
+        if (pinName == null) {
+            return null;
+        }
+        int slashIndex = pinName.lastIndexOf('/');
+        if (slashIndex <= 0 || slashIndex == pinName.length() - 1) {
+            return null;
+        }
+        return pinName.substring(slashIndex + 1);
+    }
+
+    private static BranchWalk routedBranchWalk(
+        RoutedNetGraph graph,
+        Node sourceNode,
+        Node sinkNode
+    ) {
+        if (sourceNode == null || sinkNode == null || graph.ambiguous) {
+            return null;
+        }
+        if (sourceNode.equals(sinkNode)) {
+            List<Node> nodes = new ArrayList<>();
+            nodes.add(sourceNode);
+            return new BranchWalk(Collections.emptyList(), nodes, 0);
+        }
+        int routedPathLength = 0;
+        Node currentNode = sinkNode;
+        Set<Node> visited = new HashSet<>();
+        List<PIP> pips = new ArrayList<>();
+        List<Node> nodes = new ArrayList<>();
+        nodes.add(currentNode);
+        while (!currentNode.equals(sourceNode)) {
+            if (!visited.add(currentNode)) {
+                return null;
+            }
+            BranchStep step = graph.upstreamByDownstream.get(currentNode);
+            if (step == null) {
+                return null;
+            }
+            Node upstreamNode = step.upstreamNode;
+            if (
+                upstreamNode == null
+                    || currentNode.getTile() == null
+                    || upstreamNode.getTile() == null
+            ) {
+                return null;
+            }
+            routedPathLength += currentNode.getTile().getManhattanDistance(upstreamNode.getTile());
+            pips.add(step.pip);
+            currentNode = upstreamNode;
+            nodes.add(currentNode);
+        }
+        return new BranchWalk(pips, nodes, routedPathLength);
+    }
+
     private static PinResolution resolvePin(Design design, String pinName) {
         if (pinName == null || pinName.isBlank()) {
             return new PinResolution(null, "pin_name_empty");
@@ -543,6 +983,10 @@ public final class CandidateGroupFeatureService {
                 result.tileNames.add(tile.getName());
             }
         }
+    }
+
+    private static String tileKey(Tile tile) {
+        return tile.getName() == null ? "<no-tile>" : tile.getName();
     }
 
     private static String pipKey(PIP pip) {
@@ -721,6 +1165,12 @@ public final class CandidateGroupFeatureService {
         return new ArrayList<>(unique);
     }
 
+    private static List<String> sortedList(Set<String> values) {
+        List<String> result = new ArrayList<>(values);
+        Collections.sort(result);
+        return result;
+    }
+
     private static String buildMappingReportFields(
         String targetClock,
         Path checkpointPath,
@@ -759,17 +1209,31 @@ public final class CandidateGroupFeatureService {
         String mappingReportFields
     ) {
         List<GeometryResult> geometries = new ArrayList<>();
+        List<RouteBranchResult> routeBranchResults = new ArrayList<>();
+        Map<Net, RoutedNetGraph> routedNetGraphs = new HashMap<>();
         int groupsWithCompleteEndpointGeometry = 0;
         int groupsWithGeometryDiagnostics = 0;
+        int groupsWithRouteBranches = 0;
+        int totalRouteBranches = 0;
+        int totalRouteBranchDiagnostics = 0;
+        int totalRouteBranchCandidates = 0;
         for (GroupMapping group : groups) {
             GeometryResult geometry = computePlacementGeometry(design, group);
             geometries.add(geometry);
+            RouteBranchResult routeBranches = computeRouteBranches(design, group, routedNetGraphs);
+            routeBranchResults.add(routeBranches);
             if (geometry.launch != null && geometry.captureCentroid != null) {
                 groupsWithCompleteEndpointGeometry++;
             }
             if (!geometry.diagnostics.isEmpty()) {
                 groupsWithGeometryDiagnostics++;
             }
+            if (!routeBranches.branches.isEmpty()) {
+                groupsWithRouteBranches++;
+            }
+            totalRouteBranches += routeBranches.branches.size();
+            totalRouteBranchDiagnostics += routeBranches.diagnostics.size();
+            totalRouteBranchCandidates += routeBranches.branchCandidateCount;
         }
 
         StringBuilder builder = new StringBuilder();
@@ -786,7 +1250,12 @@ public final class CandidateGroupFeatureService {
             if (index > 0) {
                 builder.append(",");
             }
-            appendEnrichmentGroup(builder, groups.get(index), geometries.get(index));
+            appendEnrichmentGroup(
+                builder,
+                groups.get(index),
+                geometries.get(index),
+                routeBranchResults.get(index)
+            );
         }
         builder.append("]");
         appendFieldName(builder, "summary");
@@ -801,6 +1270,10 @@ public final class CandidateGroupFeatureService {
             groupsWithCompleteEndpointGeometry
         );
         appendIntField(builder, "groups_with_geometry_diagnostics", groupsWithGeometryDiagnostics);
+        appendIntField(builder, "groups_with_route_branches", groupsWithRouteBranches);
+        appendIntField(builder, "total_route_branches", totalRouteBranches);
+        appendIntField(builder, "total_route_branch_candidates", totalRouteBranchCandidates);
+        appendIntField(builder, "total_route_branch_diagnostics", totalRouteBranchDiagnostics);
         builder.append("}");
         return builder.toString();
     }
@@ -838,7 +1311,8 @@ public final class CandidateGroupFeatureService {
     private static void appendEnrichmentGroup(
         StringBuilder builder,
         GroupMapping group,
-        GeometryResult geometry
+        GeometryResult geometry,
+        RouteBranchResult routeBranches
     ) {
         builder.append("{");
         appendStringField(builder, "candidate_group_id", group.input.candidateGroupId);
@@ -853,6 +1327,37 @@ public final class CandidateGroupFeatureService {
         builder.append("}");
         appendFieldName(builder, "geometry");
         appendGeometry(builder, geometry);
+        appendFieldName(builder, "route_branches");
+        appendRouteBranches(builder, routeBranches.branches, false);
+        appendFieldName(builder, "route_branch_details");
+        appendRouteBranches(builder, routeBranches.branches, true);
+        appendFieldName(builder, "route_branch_diagnostics");
+        appendRouteBranchDiagnostics(builder, routeBranches.diagnostics);
+        appendFieldName(builder, "route_branch_summary");
+        builder.append("{");
+        appendStringField(
+            builder,
+            "definition",
+            "Unique candidate timing branches keyed by net, source pin, and sink pin."
+        );
+        appendIntField(
+            builder,
+            "candidate_branch_count",
+            routeBranches.branchCandidateCount
+        );
+        appendIntField(builder, "emitted_branch_count", routeBranches.branches.size());
+        appendIntField(builder, "diagnostic_count", routeBranches.diagnostics.size());
+        appendIntField(builder, "max_emitted_branches", MAX_ROUTE_BRANCHES_PER_GROUP);
+        appendFieldName(builder, "alternate_routing_richness");
+        builder.append("{");
+        appendBooleanField(builder, "computed", false);
+        appendStringField(
+            builder,
+            "reason",
+            "local_alternative_routing_availability_not_implemented_yet"
+        );
+        builder.append("}");
+        builder.append("}");
         builder.append("}");
     }
 
@@ -974,6 +1479,93 @@ public final class CandidateGroupFeatureService {
         appendEndpointMix(builder, geometry.endpointMix);
         appendDiagnostics(builder, geometry.diagnostics);
         builder.append("}");
+    }
+
+    private static void appendRouteBranches(
+        StringBuilder builder,
+        List<RouteBranchEvidence> branches,
+        boolean includePrivateKeys
+    ) {
+        builder.append("[");
+        for (int index = 0; index < branches.size(); index++) {
+            if (index > 0) {
+                builder.append(",");
+            }
+            RouteBranchEvidence branch = branches.get(index);
+            builder.append("{");
+            if (includePrivateKeys) {
+                appendIntField(builder, "branch_index", branch.branchIndex);
+            }
+            appendStringField(builder, "source", "RapidWright routed net/PIP traversal");
+            appendStringField(builder, "net", branch.netName);
+            appendStringField(builder, "source_pin", branch.sourcePinName);
+            appendStringField(builder, "sink_pin", branch.sinkPinName);
+            appendIntField(builder, "fanout", branch.fanout);
+            appendIntField(builder, "appears_in_path_count", branch.appearsInPathCount);
+            appendIntField(builder, "routed_length_tiles", branch.routedLengthTiles);
+            appendIntField(builder, "direct_distance_tiles", branch.directDistanceTiles);
+            appendDoubleField(builder, "detour_ratio", branch.detourRatio);
+            appendIntField(builder, "route_tile_count", branch.routeTileKeys.size());
+            appendIntField(builder, "route_pip_count", branch.routePipKeys.size());
+            appendBooleanField(builder, "clock_like", branch.clockLike);
+            if (includePrivateKeys) {
+                appendIntField(
+                    builder,
+                    "representative_path_rank",
+                    branch.representativePathRank
+                );
+                appendStringField(
+                    builder,
+                    "source_pin_resolution_mode",
+                    branch.sourcePinResolutionMode
+                );
+                appendStringField(
+                    builder,
+                    "sink_pin_resolution_mode",
+                    branch.sinkPinResolutionMode
+                );
+                appendStringArrayField(builder, "route_tile_keys", branch.routeTileKeys);
+                appendStringArrayField(builder, "route_pip_keys", branch.routePipKeys);
+            }
+            builder.append("}");
+        }
+        builder.append("]");
+    }
+
+    private static void appendRouteBranchDiagnostics(
+        StringBuilder builder,
+        List<RouteBranchDiagnostic> diagnostics
+    ) {
+        builder.append("[");
+        for (int index = 0; index < diagnostics.size(); index++) {
+            if (index > 0) {
+                builder.append(",");
+            }
+            RouteBranchDiagnostic diagnostic = diagnostics.get(index);
+            builder.append("{");
+            appendStringField(builder, "candidate_group_id", diagnostic.candidateGroupId);
+            appendStringField(builder, "net", diagnostic.netName);
+            appendStringField(builder, "source_pin", diagnostic.sourcePinName);
+            appendStringField(builder, "sink_pin", diagnostic.sinkPinName);
+            appendStringField(builder, "reason", diagnostic.reason);
+            appendBooleanField(
+                builder,
+                "omitted_from_snapshot",
+                diagnostic.omittedFromSnapshot
+            );
+            appendIntField(
+                builder,
+                "appears_in_path_count",
+                diagnostic.appearsInPathCount
+            );
+            appendIntField(
+                builder,
+                "representative_path_rank",
+                diagnostic.representativePathRank
+            );
+            builder.append("}");
+        }
+        builder.append("]");
     }
 
     private static void appendCoordinateOrUnavailable(
@@ -1154,6 +1746,22 @@ public final class CandidateGroupFeatureService {
         builder.append("]");
     }
 
+    private static void appendStringArrayField(
+        StringBuilder builder,
+        String fieldName,
+        List<String> values
+    ) {
+        appendFieldName(builder, fieldName);
+        builder.append("[");
+        for (int index = 0; index < values.size(); index++) {
+            if (index > 0) {
+                builder.append(",");
+            }
+            builder.append("\"").append(JsonSupport.escape(values.get(index))).append("\"");
+        }
+        builder.append("]");
+    }
+
     private static void appendFieldName(StringBuilder builder, String name) {
         if (builder.length() > 0) {
             char previous = builder.charAt(builder.length() - 1);
@@ -1219,6 +1827,7 @@ public final class CandidateGroupFeatureService {
         private final List<String> orderedPins;
         private final List<String> orderedCells;
         private final List<String> orderedNets;
+        private final List<RouteBranchObservation> routeBranchObservations;
         private final int representativePathCount;
 
         private GroupInput(
@@ -1230,6 +1839,7 @@ public final class CandidateGroupFeatureService {
             List<String> orderedPins,
             List<String> orderedCells,
             List<String> orderedNets,
+            List<RouteBranchObservation> routeBranchObservations,
             int representativePathCount
         ) {
             this.candidateGroupId = candidateGroupId;
@@ -1240,6 +1850,7 @@ public final class CandidateGroupFeatureService {
             this.orderedPins = orderedPins;
             this.orderedCells = orderedCells;
             this.orderedNets = orderedNets;
+            this.routeBranchObservations = routeBranchObservations;
             this.representativePathCount = representativePathCount;
         }
     }
@@ -1398,6 +2009,254 @@ public final class CandidateGroupFeatureService {
         private int netsWithoutPips;
         private int uniqueRouteTileCount;
         private int uniqueRoutePipCount;
+    }
+
+    private static final class RouteBranchObservation {
+        private final String netName;
+        private final String sourcePinName;
+        private final String sinkPinName;
+        private final int pathRank;
+        private final int netIndex;
+
+        private RouteBranchObservation(
+            String netName,
+            String sourcePinName,
+            String sinkPinName,
+            int pathRank,
+            int netIndex
+        ) {
+            if (pathRank < 1) {
+                throw new IllegalArgumentException("route branch path_rank must be positive");
+            }
+            if (netIndex < 0) {
+                throw new IllegalArgumentException("route branch net_index must be non-negative");
+            }
+            this.netName = netName;
+            this.sourcePinName = sourcePinName;
+            this.sinkPinName = sinkPinName;
+            this.pathRank = pathRank;
+            this.netIndex = netIndex;
+        }
+    }
+
+    private static final class BranchKey {
+        private final String netName;
+        private final String sourcePinName;
+        private final String sinkPinName;
+
+        private BranchKey(String netName, String sourcePinName, String sinkPinName) {
+            this.netName = netName;
+            this.sourcePinName = sourcePinName;
+            this.sinkPinName = sinkPinName;
+        }
+
+        @Override
+        public boolean equals(Object obj) {
+            if (!(obj instanceof BranchKey)) {
+                return false;
+            }
+            BranchKey other = (BranchKey) obj;
+            return netName.equals(other.netName)
+                && sourcePinName.equals(other.sourcePinName)
+                && sinkPinName.equals(other.sinkPinName);
+        }
+
+        @Override
+        public int hashCode() {
+            int result = netName.hashCode();
+            result = 31 * result + sourcePinName.hashCode();
+            result = 31 * result + sinkPinName.hashCode();
+            return result;
+        }
+    }
+
+    private static final class BranchAccumulator {
+        private final BranchKey key;
+        private int appearsInPathCount;
+        private int representativePathRank = Integer.MAX_VALUE;
+        private int representativeNetIndex = Integer.MAX_VALUE;
+
+        private BranchAccumulator(BranchKey key) {
+            this.key = key;
+        }
+    }
+
+    private static final class RouteBranchResult {
+        private int branchCandidateCount;
+        private final List<RouteBranchEvidence> branches = new ArrayList<>();
+        private final List<RouteBranchDiagnostic> diagnostics = new ArrayList<>();
+    }
+
+    private static final class RouteBranchEvidence {
+        private int branchIndex;
+        private final String netName;
+        private final String sourcePinName;
+        private final String sinkPinName;
+        private final int fanout;
+        private final int appearsInPathCount;
+        private final int representativePathRank;
+        private final int routedLengthTiles;
+        private final int directDistanceTiles;
+        private final double detourRatio;
+        private final List<String> routeTileKeys;
+        private final List<String> routePipKeys;
+        private final boolean clockLike;
+        private final String sourcePinResolutionMode;
+        private final String sinkPinResolutionMode;
+
+        private RouteBranchEvidence(
+            String netName,
+            String sourcePinName,
+            String sinkPinName,
+            int fanout,
+            int appearsInPathCount,
+            int representativePathRank,
+            int routedLengthTiles,
+            int directDistanceTiles,
+            double detourRatio,
+            List<String> routeTileKeys,
+            List<String> routePipKeys,
+            boolean clockLike,
+            String sourcePinResolutionMode,
+            String sinkPinResolutionMode
+        ) {
+            this.netName = netName;
+            this.sourcePinName = sourcePinName;
+            this.sinkPinName = sinkPinName;
+            this.fanout = fanout;
+            this.appearsInPathCount = appearsInPathCount;
+            this.representativePathRank = representativePathRank;
+            this.routedLengthTiles = routedLengthTiles;
+            this.directDistanceTiles = directDistanceTiles;
+            this.detourRatio = detourRatio;
+            this.routeTileKeys = routeTileKeys;
+            this.routePipKeys = routePipKeys;
+            this.clockLike = clockLike;
+            this.sourcePinResolutionMode = sourcePinResolutionMode;
+            this.sinkPinResolutionMode = sinkPinResolutionMode;
+        }
+    }
+
+    private static final class RouteBranchDiagnostic {
+        private final String candidateGroupId;
+        private final String netName;
+        private final String sourcePinName;
+        private final String sinkPinName;
+        private final String reason;
+        private final boolean omittedFromSnapshot;
+        private final int appearsInPathCount;
+        private final int representativePathRank;
+
+        private RouteBranchDiagnostic(
+            String candidateGroupId,
+            String netName,
+            String sourcePinName,
+            String sinkPinName,
+            String reason,
+            boolean omittedFromSnapshot,
+            int appearsInPathCount,
+            int representativePathRank
+        ) {
+            this.candidateGroupId = candidateGroupId;
+            this.netName = netName;
+            this.sourcePinName = sourcePinName;
+            this.sinkPinName = sinkPinName;
+            this.reason = reason;
+            this.omittedFromSnapshot = omittedFromSnapshot;
+            this.appearsInPathCount = appearsInPathCount;
+            this.representativePathRank = representativePathRank;
+        }
+    }
+
+    private static final class RouteBranchComputation {
+        private final RouteBranchEvidence evidence;
+        private final RouteBranchDiagnostic diagnostic;
+
+        private RouteBranchComputation(
+            RouteBranchEvidence evidence,
+            RouteBranchDiagnostic diagnostic
+        ) {
+            this.evidence = evidence;
+            this.diagnostic = diagnostic;
+        }
+
+        private static RouteBranchComputation evidence(RouteBranchEvidence evidence) {
+            return new RouteBranchComputation(evidence, null);
+        }
+
+        private static RouteBranchComputation diagnostic(RouteBranchDiagnostic diagnostic) {
+            return new RouteBranchComputation(null, diagnostic);
+        }
+    }
+
+    private static final class RoutePinResolution {
+        private final SitePinInst sitePin;
+        private final String reason;
+        private final String mode;
+
+        private RoutePinResolution(SitePinInst sitePin, String reason, String mode) {
+            this.sitePin = sitePin;
+            this.reason = reason;
+            this.mode = mode;
+        }
+    }
+
+    private static final class UniquePinResolution {
+        private final SitePinInst sitePin;
+        private final String reason;
+
+        private UniquePinResolution(SitePinInst sitePin, String reason) {
+            this.sitePin = sitePin;
+            this.reason = reason;
+        }
+    }
+
+    private static final class BranchStep {
+        private final Node upstreamNode;
+        private final PIP pip;
+
+        private BranchStep(Node upstreamNode, PIP pip) {
+            this.upstreamNode = upstreamNode;
+            this.pip = pip;
+        }
+    }
+
+    private static final class RoutedNetGraph {
+        private final Map<Node, BranchStep> upstreamByDownstream;
+        private final boolean ambiguous;
+
+        private RoutedNetGraph(Net net) {
+            Map<Node, BranchStep> steps = new HashMap<>();
+            boolean hasAmbiguousStep = false;
+            for (PIP pip : net.getPIPs()) {
+                Node upstreamNode = pip.isReversed() ? pip.getEndNode() : pip.getStartNode();
+                Node downstreamNode = pip.isReversed() ? pip.getStartNode() : pip.getEndNode();
+                if (upstreamNode == null || downstreamNode == null) {
+                    continue;
+                }
+                BranchStep previous = steps.put(
+                    downstreamNode,
+                    new BranchStep(upstreamNode, pip)
+                );
+                if (previous != null && !previous.upstreamNode.equals(upstreamNode)) {
+                    hasAmbiguousStep = true;
+                }
+            }
+            this.upstreamByDownstream = Collections.unmodifiableMap(steps);
+            this.ambiguous = hasAmbiguousStep;
+        }
+    }
+
+    private static final class BranchWalk {
+        private final List<PIP> pips;
+        private final List<Node> nodes;
+        private final int routedPathLength;
+
+        private BranchWalk(List<PIP> pips, List<Node> nodes, int routedPathLength) {
+            this.pips = pips;
+            this.nodes = nodes;
+            this.routedPathLength = routedPathLength;
+        }
     }
 
     private static final class Unresolved {

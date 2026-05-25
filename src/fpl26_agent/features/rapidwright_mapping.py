@@ -195,6 +195,7 @@ def build_candidate_group_mapping_payload(
             for path in matching_paths
             for pin in _optional_pin(path.get("capture_data_pin"))
         )
+        route_branch_observations = _route_branch_observations(matching_paths)
         groups_payload.append(
             {
                 "candidate_group_id": candidate_group_id,
@@ -210,6 +211,7 @@ def build_candidate_group_mapping_payload(
                 "ordered_nets": ordered_nets,
                 "net_source_pins": net_source_pins,
                 "net_sink_pins": net_sink_pins,
+                "route_branch_observations": route_branch_observations,
                 "representative_path_count": len(matching_paths),
             }
         )
@@ -433,6 +435,63 @@ def validate_rapidwright_enrichment_report(
                 f"enrichment candidate_groups[{index}].geometry must be an object"
             )
         _validate_geometry_block(geometry, f"candidate_groups[{index}].geometry")
+        route_branches = report_group.get("route_branches")
+        if not isinstance(route_branches, Sequence) or isinstance(
+            route_branches,
+            (str, bytes, bytearray),
+        ):
+            raise RapidWrightMappingError(
+                f"enrichment candidate_groups[{index}].route_branches must be a list"
+            )
+        for branch_index, branch in enumerate(route_branches):
+            if not isinstance(branch, Mapping):
+                raise RapidWrightMappingError(
+                    "enrichment "
+                    f"candidate_groups[{index}].route_branches[{branch_index}] "
+                    "must be an object"
+                )
+            _validate_route_branch(
+                branch,
+                f"candidate_groups[{index}].route_branches[{branch_index}]",
+            )
+        route_branch_details = report_group.get("route_branch_details")
+        if not isinstance(route_branch_details, Sequence) or isinstance(
+            route_branch_details,
+            (str, bytes, bytearray),
+        ):
+            raise RapidWrightMappingError(
+                f"enrichment candidate_groups[{index}].route_branch_details must be a list"
+            )
+        for detail_index, detail in enumerate(route_branch_details):
+            if not isinstance(detail, Mapping):
+                raise RapidWrightMappingError(
+                    "enrichment "
+                    f"candidate_groups[{index}].route_branch_details[{detail_index}] "
+                    "must be an object"
+                )
+            _validate_route_branch_detail(
+                detail,
+                f"candidate_groups[{index}].route_branch_details[{detail_index}]",
+            )
+        diagnostics = report_group.get("route_branch_diagnostics")
+        if not isinstance(diagnostics, Sequence) or isinstance(
+            diagnostics,
+            (str, bytes, bytearray),
+        ):
+            raise RapidWrightMappingError(
+                f"enrichment candidate_groups[{index}].route_branch_diagnostics must be a list"
+            )
+        for diagnostic_index, diagnostic in enumerate(diagnostics):
+            if not isinstance(diagnostic, Mapping):
+                raise RapidWrightMappingError(
+                    "enrichment "
+                    f"candidate_groups[{index}].route_branch_diagnostics[{diagnostic_index}] "
+                    "must be an object"
+                )
+            _validate_route_branch_diagnostic(
+                diagnostic,
+                f"candidate_groups[{index}].route_branch_diagnostics[{diagnostic_index}]",
+            )
     _ensure_no_enrichment_forbidden_fields(report)
     _validate_finite_json(report)
 
@@ -452,6 +511,11 @@ def apply_rapidwright_enrichment_to_snapshot(
         for group in enrichment_groups
         if isinstance(group, Mapping)
     }
+    route_branches_by_group_id = {
+        group["candidate_group_id"]: group.get("route_branches", [])
+        for group in enrichment_groups
+        if isinstance(group, Mapping)
+    }
     result = {str(key): _copy_json_like(value) for key, value in snapshot.items()}
     result_groups: list[dict[str, Any]] = []
     for group in _candidate_groups(snapshot):
@@ -468,6 +532,9 @@ def apply_rapidwright_enrichment_to_snapshot(
             for key, value in dict(group).items()
         }
         group_payload["geometry"] = _copy_json_like(geometry_by_group_id[candidate_group_id])
+        group_payload["route_branches"] = _copy_json_like(
+            route_branches_by_group_id[candidate_group_id]
+        )
         result_groups.append(group_payload)
     result["candidate_path_groups"] = result_groups
     return result
@@ -560,6 +627,110 @@ def _validate_geometry_block(geometry: Mapping[str, Any], field: str) -> None:
             raise RapidWrightMappingError(
                 f"{field}.hard_block_endpoint_mix fractions must sum to 1.0"
             )
+
+
+def _validate_route_branch(
+    branch: Mapping[str, Any],
+    field: str,
+    *,
+    allow_private_keys: bool = False,
+) -> None:
+    if branch.get("source") != "RapidWright routed net/PIP traversal":
+        raise RapidWrightMappingError(f"{field}.source mismatch")
+    for key in ("net", "source_pin", "sink_pin"):
+        _non_empty_string(branch.get(key), f"{field}.{key}")
+    fanout = _non_negative_int(branch.get("fanout"), f"{field}.fanout")
+    appears = _non_negative_int(
+        branch.get("appears_in_path_count"),
+        f"{field}.appears_in_path_count",
+    )
+    if appears <= 0:
+        raise RapidWrightMappingError(f"{field}.appears_in_path_count must be positive")
+    routed_length = _non_negative_int(
+        branch.get("routed_length_tiles"),
+        f"{field}.routed_length_tiles",
+    )
+    direct_distance = _non_negative_int(
+        branch.get("direct_distance_tiles"),
+        f"{field}.direct_distance_tiles",
+    )
+    _non_negative_int(branch.get("route_tile_count"), f"{field}.route_tile_count")
+    _non_negative_int(branch.get("route_pip_count"), f"{field}.route_pip_count")
+    detour_ratio = _finite_number(branch.get("detour_ratio"), f"{field}.detour_ratio")
+    expected_ratio = (
+        1.0
+        if routed_length == 0
+        else max(1.0, routed_length / max(1, direct_distance))
+    )
+    if detour_ratio < 1.0:
+        raise RapidWrightMappingError(f"{field}.detour_ratio must be >= 1.0")
+    if abs(detour_ratio - round(expected_ratio, 6)) > 0.000001:
+        raise RapidWrightMappingError(
+            f"{field}.detour_ratio does not match routed/direct distance"
+        )
+    if not isinstance(branch.get("clock_like"), bool):
+        raise RapidWrightMappingError(f"{field}.clock_like must be boolean")
+    if fanout < 0:
+        raise RapidWrightMappingError(f"{field}.fanout must be non-negative")
+    for forbidden_key in (
+        "route_tile_keys",
+        "route_pip_keys",
+        "route_nodes",
+        "pip_names",
+        "root_cause",
+        "recommended_action",
+        "route_score",
+    ):
+        if allow_private_keys and forbidden_key in ("route_tile_keys", "route_pip_keys"):
+            continue
+        if forbidden_key in branch:
+            raise RapidWrightMappingError(
+                f"{field} includes LLM-out-of-scope field {forbidden_key!r}"
+            )
+
+
+def _validate_route_branch_detail(detail: Mapping[str, Any], field: str) -> None:
+    _validate_route_branch(detail, field, allow_private_keys=True)
+    for key in ("route_tile_keys", "route_pip_keys"):
+        items = detail.get(key)
+        if not isinstance(items, Sequence) or isinstance(
+            items,
+            (str, bytes, bytearray),
+        ):
+            raise RapidWrightMappingError(f"{field}.{key} must be a list")
+        for index, item in enumerate(items):
+            _non_empty_string(item, f"{field}.{key}[{index}]")
+    if len(detail["route_tile_keys"]) != detail["route_tile_count"]:
+        raise RapidWrightMappingError(f"{field}.route_tile_count does not match keys")
+    if len(detail["route_pip_keys"]) != detail["route_pip_count"]:
+        raise RapidWrightMappingError(f"{field}.route_pip_count does not match keys")
+    _non_negative_int(detail.get("branch_index"), f"{field}.branch_index")
+    _non_empty_string(
+        detail.get("source_pin_resolution_mode"),
+        f"{field}.source_pin_resolution_mode",
+    )
+    _non_empty_string(
+        detail.get("sink_pin_resolution_mode"),
+        f"{field}.sink_pin_resolution_mode",
+    )
+
+
+def _validate_route_branch_diagnostic(
+    diagnostic: Mapping[str, Any],
+    field: str,
+) -> None:
+    for key in ("candidate_group_id", "net", "source_pin", "sink_pin", "reason"):
+        _non_empty_string(diagnostic.get(key), f"{field}.{key}")
+    _non_negative_int(
+        diagnostic.get("appears_in_path_count"),
+        f"{field}.appears_in_path_count",
+    )
+    _non_negative_int(
+        diagnostic.get("representative_path_rank"),
+        f"{field}.representative_path_rank",
+    )
+    if not isinstance(diagnostic.get("omitted_from_snapshot"), bool):
+        raise RapidWrightMappingError(f"{field}.omitted_from_snapshot must be boolean")
 
 
 def _validate_coordinate_or_unavailable(value: Any, field: str) -> None:
@@ -715,6 +886,38 @@ def _optional_pin(value: Any) -> list[str]:
     return []
 
 
+def _route_branch_observations(
+    matching_paths: Sequence[Mapping[str, Any]],
+) -> list[dict[str, Any]]:
+    observations: list[dict[str, Any]] = []
+    for path_index, path in enumerate(matching_paths):
+        path_rank = _strict_int(path.get("path_rank"), f"paths[{path_index}].path_rank")
+        ordered_nets = _string_sequence(path.get("ordered_nets"), "ordered_nets")
+        net_source_pins = _string_sequence(path.get("net_source_pins"), "net_source_pins")
+        net_sink_pins = _string_sequence(path.get("net_sink_pins"), "net_sink_pins")
+        if (
+            len(ordered_nets) != len(net_source_pins)
+            or len(ordered_nets) != len(net_sink_pins)
+        ):
+            raise RapidWrightMappingError(
+                "ordered_nets, net_source_pins, and net_sink_pins must align "
+                f"for path_rank {path_rank}"
+            )
+        for net_index, (net, source_pin, sink_pin) in enumerate(
+            zip(ordered_nets, net_source_pins, net_sink_pins, strict=True)
+        ):
+            observations.append(
+                {
+                    "path_rank": path_rank,
+                    "net_index": net_index,
+                    "net": net,
+                    "source_pin": source_pin,
+                    "sink_pin": sink_pin,
+                }
+            )
+    return observations
+
+
 def _unique_ordered(values: Sequence[str] | Any) -> list[str]:
     result: list[str] = []
     seen: set[str] = set()
@@ -741,6 +944,18 @@ def _non_empty_string(value: Any, field: str) -> str:
     if not isinstance(value, str) or not value.strip():
         raise RapidWrightMappingError(f"{field} must be a non-empty string")
     return value.strip()
+
+
+def _strict_int(value: Any, field: str) -> int:
+    if isinstance(value, bool) or value is None:
+        raise RapidWrightMappingError(f"{field} must be an integer")
+    try:
+        result = int(value)
+    except (TypeError, ValueError) as exc:
+        raise RapidWrightMappingError(f"{field} must be an integer") from exc
+    if float(result) != float(value):
+        raise RapidWrightMappingError(f"{field} must be an integer")
+    return result
 
 
 def _non_negative_int(value: Any, field: str) -> int:
@@ -790,7 +1005,6 @@ def _ensure_no_enrichment_forbidden_fields(value: Any) -> None:
         "route_centroid_xy",
         "route_detour_shape",
         "hard_block_route_crossing_score",
-        "detour_ratio",
         "direct_distance",
         "routed_length",
         "route_pressure",

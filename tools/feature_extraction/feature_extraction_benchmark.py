@@ -737,7 +737,7 @@ def run_one_case(
                 producer="RapidWright CandidateGroupFeatureService enrichment",
                 reason=(
                     "RapidWright candidate group enrichment failed; no synthetic "
-                    "geometry emitted."
+                    "geometry or route branch evidence emitted."
                 ),
                 error=_exception_summary(exc),
             )
@@ -758,7 +758,10 @@ def run_one_case(
                     contracts.CANDIDATE_PATH_GROUP_SNAPSHOT_SCHEMA_VERSION
                 ),
                 producer="fpl26_agent.features.rapidwright_mapping",
-                reason="RapidWright placement geometry could not be applied to the snapshot.",
+                reason=(
+                    "RapidWright placement geometry and route branch evidence could "
+                    "not be applied to the snapshot."
+                ),
                 error=_exception_summary(exc),
             )
             producer_statuses[contracts.CANDIDATE_PATH_GROUP_SNAPSHOT_ARTIFACT] = (
@@ -957,7 +960,10 @@ def _producer_statuses() -> dict[str, dict[str, Any]]:
             artifact_name=contracts.RAPIDWRIGHT_ENRICHMENT_ARTIFACT,
             schema_or_contract_version=RAPIDWRIGHT_ENRICHMENT_SCHEMA,
             producer="RapidWright CandidateGroupFeatureService enrichment",
-            reason="RapidWright placement geometry enrichment has not run yet for this case.",
+            reason=(
+                "RapidWright placement geometry and route branch enrichment has not "
+                "run yet for this case."
+            ),
         ),
     }
 
@@ -977,6 +983,8 @@ def _candidate_path_group_snapshot_status(
     validated_group_count = 0
     generated_group_path_tcl_count = 0
     geometry_group_count = 0
+    route_branch_group_count = 0
+    route_branch_count = 0
     if isinstance(candidate_path_groups, list):
         for group in candidate_path_groups:
             if not isinstance(group, dict):
@@ -994,6 +1002,10 @@ def _candidate_path_group_snapshot_status(
                 RAPIDWRIGHT_MAPPING_REPORT_SOURCE
             ):
                 geometry_group_count += 1
+            route_branches = group.get("route_branches")
+            if isinstance(route_branches, list):
+                route_branch_group_count += 1
+                route_branch_count += len(route_branches)
     return {
         "artifact_name": contracts.CANDIDATE_PATH_GROUP_SNAPSHOT_ARTIFACT,
         "schema_or_contract_version": (
@@ -1007,6 +1019,8 @@ def _candidate_path_group_snapshot_status(
         "validated_group_count": validated_group_count,
         "generated_group_path_tcl_count": generated_group_path_tcl_count,
         "geometry_group_count": geometry_group_count,
+        "route_branch_group_count": route_branch_group_count,
+        "route_branch_count": route_branch_count,
         "current_most_critical_group_id": snapshot.get(
             "current_most_critical_group_id"
         ),
@@ -1224,23 +1238,32 @@ def _rapidwright_enrichment_status(report: dict[str, Any]) -> dict[str, Any]:
     geometry_group_count = 0
     complete_endpoint_geometry_count = 0
     unavailable_geometry_fields = 0
+    route_branch_group_count = 0
+    route_branch_count = 0
+    route_branch_diagnostic_count = 0
     if isinstance(candidate_groups, list):
         for group in candidate_groups:
             if not isinstance(group, dict):
                 continue
             geometry = group.get("geometry")
-            if not isinstance(geometry, dict):
-                continue
-            if geometry.get("source") == RAPIDWRIGHT_MAPPING_REPORT_SOURCE:
-                geometry_group_count += 1
-            if (
-                isinstance(geometry.get("launch_data_pin_xy"), list)
-                and isinstance(geometry.get("capture_data_pin_centroid_xy"), list)
-            ):
-                complete_endpoint_geometry_count += 1
-            for value in geometry.values():
-                if isinstance(value, dict) and value.get("available") is False:
-                    unavailable_geometry_fields += 1
+            if isinstance(geometry, dict):
+                if geometry.get("source") == RAPIDWRIGHT_MAPPING_REPORT_SOURCE:
+                    geometry_group_count += 1
+                if (
+                    isinstance(geometry.get("launch_data_pin_xy"), list)
+                    and isinstance(geometry.get("capture_data_pin_centroid_xy"), list)
+                ):
+                    complete_endpoint_geometry_count += 1
+                for value in geometry.values():
+                    if isinstance(value, dict) and value.get("available") is False:
+                        unavailable_geometry_fields += 1
+            route_branches = group.get("route_branches")
+            if isinstance(route_branches, list):
+                route_branch_group_count += 1
+                route_branch_count += len(route_branches)
+            route_diagnostics = group.get("route_branch_diagnostics")
+            if isinstance(route_diagnostics, list):
+                route_branch_diagnostic_count += len(route_diagnostics)
     summary = report.get("summary", {})
     return {
         "artifact_name": contracts.RAPIDWRIGHT_ENRICHMENT_ARTIFACT,
@@ -1253,8 +1276,21 @@ def _rapidwright_enrichment_status(report: dict[str, Any]) -> dict[str, Any]:
         "geometry_group_count": geometry_group_count,
         "complete_endpoint_geometry_count": complete_endpoint_geometry_count,
         "unavailable_geometry_field_count": unavailable_geometry_fields,
+        "route_branch_group_count": route_branch_group_count,
+        "route_branch_count": route_branch_count,
+        "route_branch_diagnostic_count": route_branch_diagnostic_count,
         "groups_with_geometry_diagnostics": (
             summary.get("groups_with_geometry_diagnostics")
+            if isinstance(summary, dict)
+            else None
+        ),
+        "groups_with_route_branches": (
+            summary.get("groups_with_route_branches")
+            if isinstance(summary, dict)
+            else None
+        ),
+        "total_route_branch_candidates": (
+            summary.get("total_route_branch_candidates")
             if isinstance(summary, dict)
             else None
         ),
