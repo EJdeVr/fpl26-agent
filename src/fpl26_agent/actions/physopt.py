@@ -16,7 +16,7 @@ from fpl26_agent.actions.base import (
     ActionToolContract,
     PreparedAction,
 )
-from fpl26_agent.policy.action_catalog import ActionCatalogEntry
+from fpl26_agent.actions.presets import ActionPreset
 from fpl26_agent.recipes.base import RecipeExecutionRequest, RecipeExecutionResult
 from fpl26_agent.recipes.physopt_portfolio import PhysoptPortfolioRecipe
 from fpl26_agent.types import ActionId, EquivalenceMode
@@ -35,9 +35,9 @@ _PHYSOPT_CONTRACT = ActionToolContract(
 
 
 def build_physopt_action_specs(
-    legacy_entries: Mapping[str, Any] | None = None,
+    presets: Mapping[str, Any] | None = None,
 ) -> tuple[ActionSpec, ...]:
-    legacy_entries = legacy_entries or {}
+    presets = presets or {}
     return (
         _physopt_spec(
             action_id=ActionId.PHYSOPT_RUNTIME.value,
@@ -47,7 +47,7 @@ def build_physopt_action_specs(
                 "small timing repair attempt."
             ),
             expected_mode=PHYSOPT_RUNTIME_MODE,
-            legacy_entries=legacy_entries,
+            presets=presets,
         ),
         _physopt_spec(
             action_id=ActionId.PHYSOPT_EXPLORE.value,
@@ -57,7 +57,7 @@ def build_physopt_action_specs(
                 "a more expensive placement and routing cleanup attempt."
             ),
             expected_mode=PHYSOPT_EXPLORE_MODE,
-            legacy_entries=legacy_entries,
+            presets=presets,
         ),
     )
 
@@ -67,13 +67,13 @@ class PhysOptAction:
         self,
         *,
         spec: ActionSpec,
-        legacy_catalog_entry: ActionCatalogEntry,
+        action_preset: ActionPreset,
         recipe: PhysoptPortfolioRecipe | None = None,
     ) -> None:
-        if spec.action_id != legacy_catalog_entry.action_id:
-            raise ValueError("PhysOptAction spec and legacy catalog entry must match")
+        if spec.action_id != action_preset.action_id:
+            raise ValueError("PhysOptAction spec and action preset must match")
         self._spec = spec
-        self._legacy_catalog_entry = legacy_catalog_entry
+        self._action_preset = action_preset
         self._recipe = recipe or PhysoptPortfolioRecipe()
 
     @property
@@ -94,7 +94,7 @@ class PhysOptAction:
         planner_params = dict(params or {})
         _validate_params(self._spec, planner_params)
         effective_params = {
-            **dict(self._legacy_catalog_entry.params),
+            **dict(self._action_preset.params),
             **planner_params,
         }
         attempt_key = _attempt_key(
@@ -110,15 +110,14 @@ class PhysOptAction:
             metadata={
                 "source": source,
                 "planner_params": planner_params,
-                "legacy_catalog_id": self._legacy_catalog_entry.action_id,
-                "preset_ref": self._legacy_catalog_entry.preset_ref,
-                "estimated_runtime_sec": self._legacy_catalog_entry.estimated_runtime_sec,
+                "preset_ref": self._action_preset.preset_ref,
+                "estimated_runtime_sec": self._action_preset.estimated_runtime_sec,
             },
         )
 
     def execute(self, request: ActionExecutionRequest) -> ActionExecutionResult:
         entry = replace(
-            self._legacy_catalog_entry,
+            self._action_preset,
             params=dict(request.prepared.params),
         )
         recipe_result = self._recipe.execute(
@@ -146,17 +145,17 @@ class PhysOptAction:
 
 def build_physopt_actions(
     specs: tuple[ActionSpec, ...],
-    legacy_entries: Mapping[str, ActionCatalogEntry],
+    presets: Mapping[str, ActionPreset],
 ) -> tuple[PhysOptAction, ...]:
     actions: list[PhysOptAction] = []
     for spec in specs:
-        legacy = legacy_entries.get(spec.action_id)
-        if legacy is None:
+        preset = presets.get(spec.action_id)
+        if preset is None:
             continue
         actions.append(
             PhysOptAction(
                 spec=spec,
-                legacy_catalog_entry=legacy,
+                action_preset=preset,
             )
         )
     return tuple(actions)
@@ -168,9 +167,9 @@ def _physopt_spec(
     name: str,
     description: str,
     expected_mode: str,
-    legacy_entries: Mapping[str, Any],
+    presets: Mapping[str, Any],
 ) -> ActionSpec:
-    legacy = legacy_entries.get(action_id)
+    preset = presets.get(action_id)
     return ActionSpec(
         action_id=action_id,
         name=name,
@@ -178,9 +177,10 @@ def _physopt_spec(
         params_schema=_physopt_params_schema(expected_mode),
         tool_contract=_PHYSOPT_CONTRACT,
         equivalence_mode=EquivalenceMode.RECIPE_CERTIFICATE,
-        estimated_runtime_sec=_legacy_runtime_sec(legacy),
+        estimated_runtime_sec=_preset_runtime_sec(preset),
         tags=("vivado", "physopt"),
-        legacy_catalog_id=action_id,
+        preset_ref=action_id,
+        executable=True,
     )
 
 
@@ -197,8 +197,8 @@ def _physopt_params_schema(expected_mode: str) -> dict[str, Any]:
     }
 
 
-def _legacy_runtime_sec(legacy: Any) -> int | None:
-    value = getattr(legacy, "estimated_runtime_sec", None)
+def _preset_runtime_sec(preset: Any) -> int | None:
+    value = getattr(preset, "estimated_runtime_sec", None)
     if isinstance(value, int) and not isinstance(value, bool) and value > 0:
         return value
     return None

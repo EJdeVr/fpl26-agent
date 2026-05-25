@@ -3,7 +3,7 @@ from __future__ import annotations
 import unittest
 from pathlib import Path
 
-from fpl26_agent.policy.action_catalog import build_action_catalog, entry_by_id
+from fpl26_agent.actions.presets import build_action_presets, preset_by_id
 from fpl26_agent.recipes.base import RecipeExecutionRequest, RecipeMutationStatus
 from fpl26_agent.recipes.physopt_portfolio import (
     INVALID_PHYSOPT_MODE,
@@ -21,8 +21,8 @@ from fpl26_agent.types import ActionId
 
 class PhysoptPortfolioTests(unittest.TestCase):
     def test_normalizes_runtime_and_explore_timeouts_from_action_presets(self) -> None:
-        runtime = entry_by_id(build_action_catalog(), ActionId.PHYSOPT_RUNTIME.value)
-        explore = entry_by_id(build_action_catalog(), ActionId.PHYSOPT_EXPLORE.value)
+        runtime = preset_by_id(build_action_presets(), ActionId.PHYSOPT_RUNTIME.value)
+        explore = preset_by_id(build_action_presets(), ActionId.PHYSOPT_EXPLORE.value)
 
         runtime_params = normalize_physopt_params(
             action_id=runtime.action_id,
@@ -94,7 +94,7 @@ class PhysoptPortfolioTests(unittest.TestCase):
         self.assertEqual(params, {"physopt_mode": PHYSOPT_SCOPED_PLACEMENT_ROUTING_OPT})
 
     def test_recipe_executes_open_physopt_save_with_explicit_timeout(self) -> None:
-        entry = entry_by_id(build_action_catalog(), ActionId.PHYSOPT_EXPLORE.value)
+        entry = preset_by_id(build_action_presets(), ActionId.PHYSOPT_EXPLORE.value)
         session = _FakePhysoptSession()
 
         result = PhysoptPortfolioRecipe().execute(
@@ -128,7 +128,7 @@ class PhysoptPortfolioTests(unittest.TestCase):
         )
 
     def test_recipe_can_run_on_current_loaded_design_without_opening_scratch(self) -> None:
-        entry = entry_by_id(build_action_catalog(), ActionId.PHYSOPT_RUNTIME.value)
+        entry = preset_by_id(build_action_presets(), ActionId.PHYSOPT_RUNTIME.value)
         session = _FakePhysoptSession()
 
         result = PhysoptPortfolioRecipe().execute(
@@ -157,7 +157,7 @@ class PhysoptPortfolioTests(unittest.TestCase):
         ])
 
     def test_recipe_returns_failed_result_on_tool_error(self) -> None:
-        entry = entry_by_id(build_action_catalog(), ActionId.PHYSOPT_RUNTIME.value)
+        entry = preset_by_id(build_action_presets(), ActionId.PHYSOPT_RUNTIME.value)
         session = _FakePhysoptSession(fail=True)
 
         result = PhysoptPortfolioRecipe().execute(

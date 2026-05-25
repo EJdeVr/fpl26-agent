@@ -2,7 +2,7 @@
 
 The final runtime loop lives in `src/fpl26_agent/runtime/loop.py` as `run_optimizer_loop(context)`.
 
-It is the primary control-flow owner for the current optimizer smoke path. It does not call the old controller loop. The root CLI still uses `run_baseline_harness(...)` for synchronized measurement; benchmark smokes use this runtime loop directly.
+It is the primary control-flow owner for the CLI and current optimizer smoke path. It does not call the old controller loop.
 
 ## Inputs
 
@@ -60,7 +60,7 @@ The current runtime loop supports:
 - clean no-action behavior through `NullPlanner`
 - scripted `physopt.runtime` and `physopt.explore` through executable physopt action objects
 
-Other registered actions may be metadata-only. If selected before they have executable action wrappers, they fail before tool mutation with an unsupported-runtime-action result.
+Planner-visible specs are executable-only by default. Metadata-only preset specs can be requested explicitly for diagnostics, but normal planner requests should not expose actions that the runtime loop cannot execute.
 
 ## Result Shape
 

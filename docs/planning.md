@@ -37,6 +37,8 @@ choose(request: PlanningRequest) -> PlannerDecision
 
 Planner implementations should be pure and easy to test. They should not import Vivado sessions, RapidWright clients, recipes, or benchmark tooling.
 
+Normal planner requests receive executable action specs only. Metadata-only preset entries are for diagnostics and compatibility views, not for planner choice.
+
 ## Current Planners
 
 `NullPlanner` always returns:

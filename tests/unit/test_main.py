@@ -26,6 +26,10 @@ class MainTests(unittest.TestCase):
                     str(output_dcp),
                     "--contest-clock",
                     "clk_fpl26contest",
+                    "--config",
+                    str(FIXTURES / "valid_config.yaml"),
+                    "--max-iterations",
+                    "0",
                 ],
                 vivado_session_factory=FakeVivadoSession,
                 rw_worker_factory=FakeRwWorker,
@@ -90,6 +94,24 @@ class FakeVivadoSession:
 
     def query_contest_critical_paths(self, clock_name: str, max_paths: int):
         return contest_paths(clock_name)
+
+    def run_physopt_preset(
+        self,
+        *,
+        preset_name: str,
+        physopt_mode: str,
+        path_group: str,
+        timeout_sec: int,
+    ) -> None:
+        self.physopt = {
+            "preset_name": preset_name,
+            "physopt_mode": physopt_mode,
+            "path_group": path_group,
+            "timeout_sec": timeout_sec,
+        }
+
+    def save_checkpoint(self, dcp_path: str | Path) -> None:
+        Path(dcp_path).write_bytes(b"fake candidate checkpoint")
 
     def run_fast_gate(self) -> FastGateResult:
         return FastGateResult(

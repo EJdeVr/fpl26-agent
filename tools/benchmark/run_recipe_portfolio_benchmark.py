@@ -1830,8 +1830,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
         default=",".join(DEFAULT_SCENARIOS),
         help=(
             "Comma-separated scenario list. Valid values: "
-            "physopt.runtime, physopt.explore, move.detour_guided, "
-            "move.detour_guided_fence_aware, policy."
+            "physopt.runtime, physopt.explore, policy."
         ),
     )
     parser.add_argument(
@@ -3312,7 +3311,7 @@ def planner_trace_records(
     ]
     trace.extend(dict(decision) for decision in record.get("planner_decisions") or [])
     if result is None:
-        reason = "planner_stopped_before_controller" if record.get("stop_reason") == "planner_no_action" else "dry_run_or_controller_not_completed"
+        reason = "planner_stopped_before_runtime" if record.get("stop_reason") == "planner_no_action" else "dry_run_or_runtime_not_completed"
         trace.append(
             {
                 "trace_type": "planner_result",
@@ -3326,7 +3325,7 @@ def planner_trace_records(
             "trace_type": (
                 "runtime_loop_policy_admission"
                 if record.get("runtime") == "loop"
-                else "legacy_policy_admission"
+                else "runtime_adapter_admission"
             ),
             "admissions": list(result.admissions),
         }
@@ -3336,7 +3335,7 @@ def planner_trace_records(
             "trace_type": (
                 "runtime_loop_iterations"
                 if record.get("runtime") == "loop"
-                else "legacy_policy_ranking"
+                else "runtime_adapter_iterations"
             ),
             "ranked_actions": list(result.ranked_actions),
             "iterations": [
@@ -3456,7 +3455,7 @@ def parse_scenarios(value: str) -> tuple[str, ...]:
     scenarios = tuple(item.strip() for item in value.split(",") if item.strip())
     if not scenarios:
         raise ValueError("At least one scenario must be provided")
-    allowed = set(DEFAULT_SCENARIOS) | set(SMOKE_ACTION_SCENARIOS) | set(MOVEMENT_SCENARIOS) | {POLICY_SCENARIO}
+    allowed = set(DEFAULT_SCENARIOS) | set(SMOKE_ACTION_SCENARIOS) | {POLICY_SCENARIO}
     invalid = sorted(set(scenarios) - allowed)
     if invalid:
         raise ValueError(f"Unknown scenario(s): {', '.join(invalid)}")

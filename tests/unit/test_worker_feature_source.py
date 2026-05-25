@@ -327,7 +327,7 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("planDetourMoveCandidate", service_plan_source)
         self.assertIn("detour_move_planning_no_supported_candidate", service_plan_source)
         self.assertIn("planner_contract", detour_source)
-        self.assertIn("p7_seam4_minimal_conservative_planner", detour_source)
+        self.assertIn("detour_move_minimal_conservative_planner", detour_source)
         self.assertIn("movement_plan", detour_source)
         self.assertIn("detour-move-plan-sha256", detour_source)
         self.assertIn("detour-move-scope-sha256", detour_source)
@@ -614,7 +614,7 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("objectField(", apply_plan_source)
         self.assertIn('"feature_snapshot_evidence"', apply_plan_source)
         self.assertIn("validateFeatureSnapshotEvidence(featureSnapshotEvidence)", apply_plan_source)
-        self.assertIn("p7_detour_feature_snapshot_v1", evidence_source)
+        self.assertIn("detour_move_feature_snapshot_v1", evidence_source)
         self.assertIn("feature_snapshot_detour_pressure_score", evidence_source)
         self.assertIn("Double.isFinite", evidence_source)
 

@@ -1,6 +1,0 @@
-outputs/
-_work/
-tmp/*
-!tmp/
-!tmp/replay_generic_sandbox.py
-__pycache__/

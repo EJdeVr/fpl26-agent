@@ -270,9 +270,4 @@ def _to_dict(value: Any) -> dict[str, Any]:
 
 
 def _normalize_policy_record(value: Any) -> dict[str, Any]:
-    record = _to_dict(value)
-    if "required_equivalence_mode" in record and "equivalence_mode" not in record:
-        record["equivalence_mode"] = record.pop("required_equivalence_mode")
-    else:
-        record.pop("required_equivalence_mode", None)
-    return record
+    return _to_dict(value)

@@ -176,7 +176,7 @@ def validate_physical_only_recipe_certificate(
             status="malformed",
             detail="Recipe-certificate JSON could not be parsed",
         )
-    errors = _validate_common_p5_certificate(
+    errors = _validate_common_physical_only_certificate(
         payload=payload,
         candidate_id=candidate_id,
         iteration=iteration,
@@ -232,7 +232,7 @@ def validate_replication_certificate(
             detail="certificate root must be a JSON object",
         )
 
-    unsupported = _unsupported_p6_certificate_reason(payload, action_id=action_id)
+    unsupported = _unsupported_replication_certificate_reason(payload, action_id=action_id)
     if unsupported is not None:
         return RecipeCertificateValidation(
             ok=False,
@@ -245,7 +245,7 @@ def validate_replication_certificate(
     errors = _validate_replication_schema(payload)
     if not errors:
         errors.extend(
-            _validate_common_p6_certificate(
+            _validate_common_replication_certificate(
                 payload=payload,
                 candidate_id=candidate_id,
                 iteration=iteration,
@@ -273,7 +273,7 @@ def validate_replication_certificate(
     )
 
 
-def _unsupported_p6_certificate_reason(
+def _unsupported_replication_certificate_reason(
     payload: Mapping[str, Any],
     *,
     action_id: str,
@@ -301,7 +301,7 @@ def _validate_replication_schema(payload: Mapping[str, Any]) -> list[str]:
     ]
 
 
-def _validate_common_p6_certificate(
+def _validate_common_replication_certificate(
     *,
     payload: Mapping[str, Any],
     candidate_id: str,
@@ -1471,7 +1471,7 @@ def _validate_replication_variant_proof(payload: Mapping[str, Any]) -> list[str]
     return errors
 
 
-def _validate_common_p5_certificate(
+def _validate_common_physical_only_certificate(
     *,
     payload: object,
     candidate_id: str,

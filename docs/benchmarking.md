@@ -14,6 +14,8 @@ Runs `fpl26_agent.runtime.loop.run_optimizer_loop(...)`. This is the primary pat
 
 Routes older benchmark-style requests through `fpl26_agent.runtime.compat`, which now builds a final `RunContext` and executes the runtime loop. It is a manifest-compatibility adapter, not a production phase wrapper.
 
+Both runtime engines use the same production runtime loop. The difference is only manifest/request compatibility.
+
 ## Planner Modes
 
 - `scripted`: deterministic action sequence, used for smoke runs

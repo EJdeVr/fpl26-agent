@@ -223,7 +223,7 @@ class ToolStateTracker:
         self,
         contract: ActionToolContract | RecipeEngineContract,
     ) -> None:
-        self._lifecycle.assert_ready_for_action(_legacy_contract(contract))
+        self._lifecycle.assert_ready_for_action(_recipe_contract(contract))
 
     def mark_action_started(
         self,
@@ -236,7 +236,7 @@ class ToolStateTracker:
         resolved_candidate_id = candidate_id or _candidate_id_from(candidate_identity)
         self._lifecycle.mark_recipe_started(
             candidate_id=resolved_candidate_id,
-            contract=_legacy_contract(contract),
+            contract=_recipe_contract(contract),
             reason=reason,
         )
 
@@ -250,10 +250,12 @@ class ToolStateTracker:
         output_source: CandidateOutputSource | str | None = None,
     ) -> CandidateHandle:
         if contract is not None and (source_engine is None or output_source is None):
-            legacy = _legacy_contract(contract)
-            output_source = legacy.output_source if output_source is None else output_source
+            recipe_contract = _recipe_contract(contract)
+            output_source = (
+                recipe_contract.output_source if output_source is None else output_source
+            )
             if source_engine is None:
-                source_engine = _source_engine_for_output(legacy.output_source)
+                source_engine = _source_engine_for_output(recipe_contract.output_source)
         return self._lifecycle.record_saved_candidate(
             candidate_id=candidate_id,
             candidate_path=candidate_path,
@@ -307,7 +309,7 @@ class ToolStateTracker:
         )
 
 
-def _legacy_contract(
+def _recipe_contract(
     contract: ActionToolContract | RecipeEngineContract,
 ) -> RecipeEngineContract:
     if isinstance(contract, RecipeEngineContract):

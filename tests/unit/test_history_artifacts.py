@@ -297,7 +297,7 @@ def _movement_plan() -> DetourMovePlan:
 
 def _movement_feature_snapshot_evidence() -> dict:
     return {
-        "snapshot_contract": "p7_detour_feature_snapshot_v1",
+        "snapshot_contract": "detour_move_feature_snapshot_v1",
         "snapshot_identity_status": "not_declared",
         "max_detour_ratio": 3.2,
         "route_fragility_score": 0.3,

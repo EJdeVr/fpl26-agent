@@ -55,6 +55,8 @@ Use these current docs for live architecture:
 - `docs/artifacts.md` - checkpoint ownership, candidate evidence, benchmark output layout, cleanup defaults, and artifact retention rules.
 - `docs/codex/README.md` - routing note explaining that `docs/codex` is no longer the active development-memory tree.
 
+Keep these docs tidy and edited in place. Do not append random change logs or loose notes at the bottom. Update `runtime_loop.md` when control flow, promotion, measurement, or tool-state behavior changes; `action_registry.md` when actions, schemas, tool contracts, or executable action wiring changes; `planning.md` when planner interfaces or decision semantics change; `benchmarking.md` when benchmark manifests, flags, outputs, or DCP retention behavior changes; `testing.md` when test commands, markers, or rewrite/delete policy changes; and `artifacts.md` when checkpoint, candidate, evidence, or cleanup behavior changes. Update `architecture.md` for cross-cutting structure changes and `README.md` for user-facing commands or repo shape changes.
+
 Preserved historical material is under `docs/legacy_development/`. Do not edit `docs/legacy*` unless explicitly asked. Do not use legacy docs as current API truth without verifying against code.
 
 Do not edit `docs/api_refs/` or `docs/sources/` during ordinary runtime documentation cleanup unless the task specifically asks for API-reference or source-material maintenance.
@@ -118,6 +120,10 @@ Cross-boundary data should remain structured and versioned. This includes Python
 
 Heuristic thresholds belong in config, not hidden branches. Benchmark-specific overrides belong in config files, not action code.
 
+### Modular Code Boundaries
+
+Keep code easy to extend by preserving clear ownership boundaries. Adding a recipe, planner, feature field, benchmark behavior, validation check, or tool call should normally require edits in one owning module plus its tests/docs, not scattered branches across the loop. Prefer stable interfaces between runtime, planning, actions, recipes, measurement, sessions, validation, and artifacts. Do not add action-specific logic to `runtime.loop` when it belongs in an `Action` or recipe; do not make planners know tool internals; do not make benchmark code become production control flow. If a change needs many cross-cutting edits, first introduce or refine the boundary object/protocol that should own that interaction.
+
 ## Tooling And Historical Directories
 
 `tools/benchmark/` is the current general control-loop benchmark harness. It must pass after restructuring seams.
@@ -141,6 +147,22 @@ For benchmark-sensitive changes, also run:
 ```powershell
 python tools\benchmark\run_recipe_portfolio_benchmark.py --manifest tools\benchmark\benchmark_manifest.example.yaml --dry-run
 ```
+
+Benchmark flags agents should know:
+
+- `--manifest <yaml>`: preferred scenario definition path.
+- `--dry-run`: parse scenarios and write artifacts without Vivado/RapidWright.
+- `--runtime loop|compat`: use production loop directly or manifest-compatibility adapter.
+- `--planner scripted|null|current-policy`: choose scripted smoke, no-action, or compatibility label.
+- `--scenarios <ids>`: comma-separated scenario/action IDs such as `physopt.runtime`.
+- `--filter <text>` and `--max-dcps N`: select small smoke DCPs.
+- `--max-iterations N`: bound loop iterations.
+- `--benchmarks-root`, `--output-dir`, `--work-dir`: control input discovery and output/work locations.
+- `--compile-worker auto|always|never`: control Java worker compilation.
+- `--save-output-dcp` and `--save-scratch-dcps`: retain bulky DCPs; by default benchmark DCP bundles are deleted after evidence is recorded.
+- `--include-output-dcps`: include generated Output/Scratch DCPs in discovery; normally leave off.
+- `--vivado-command-timeout-sec`: temporary smoke override for Vivado command timeout.
+- `--records` and `--summary`: optional aggregate JSON/Markdown output paths.
 
 When Vivado, Java/RapidWright, and benchmark DCPs are available, run light real smokes outside restrictive sandboxes:
 

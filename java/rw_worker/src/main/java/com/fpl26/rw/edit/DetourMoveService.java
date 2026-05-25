@@ -1126,7 +1126,7 @@ public final class DetourMoveService {
         return error(reason, message)
             + ",\"planner_contract\":{"
             + "\"plan_kind\":\"" + PLAN_KIND + "\""
-            + ",\"planner_stage\":\"p7_seam4_minimal_conservative_planner\""
+            + ",\"planner_stage\":\"detour_move_minimal_conservative_planner\""
             + ",\"action_id\":\"" + JsonSupport.escape(actionId) + "\""
             + ",\"source_checkpoint_identity\":" + sourceIdentityJson
             + ",\"contest_critical_path_count\":" + timingPathCount
@@ -1718,7 +1718,7 @@ public final class DetourMoveService {
 
     private static void validateFeatureSnapshotEvidence(Map<String, Object> evidence) {
         if (
-            !"p7_detour_feature_snapshot_v1".equals(
+            !"detour_move_feature_snapshot_v1".equals(
                 String.valueOf(evidence.get("snapshot_contract"))
             )
         ) {
@@ -1798,7 +1798,7 @@ public final class DetourMoveService {
                     1.0
                 );
             Map<String, Object> evidence = new LinkedHashMap<>();
-            evidence.put("snapshot_contract", "p7_detour_feature_snapshot_v1");
+            evidence.put("snapshot_contract", "detour_move_feature_snapshot_v1");
             evidence.put("snapshot_identity_status", identityStatus);
             evidence.put("max_detour_ratio", maxDetourRatio);
             evidence.put("route_fragility_score", routeFragilityScore);

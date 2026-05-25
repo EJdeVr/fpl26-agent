@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 from fpl26_agent.actions.base import ActionExecutionRequest
 from fpl26_agent.actions.physopt import PhysOptAction, build_physopt_action_specs
-from fpl26_agent.policy.action_catalog import build_action_catalog, entry_by_id
+from fpl26_agent.actions.presets import build_action_presets, preset_by_id
 from fpl26_agent.recipes.base import (
     RecipeExecutionResult,
     RecipeMutationStatus,
@@ -17,7 +17,7 @@ from fpl26_agent.types import ActionId
 
 
 class PhysOptActionTests(unittest.TestCase):
-    def test_prepare_normalizes_empty_smoke_params_to_legacy_preset(self) -> None:
+    def test_prepare_normalizes_empty_smoke_params_to_action_preset(self) -> None:
         action = _physopt_action()
 
         prepared = action.prepare(params={}, rationale="smoke", source="scripted")
@@ -148,11 +148,11 @@ class _FakeRecipe:
 
 
 def _physopt_action(*, recipe=None) -> PhysOptAction:
-    legacy = entry_by_id(build_action_catalog(), ActionId.PHYSOPT_RUNTIME.value)
-    spec = build_physopt_action_specs({legacy.action_id: legacy})[0]
+    preset = preset_by_id(build_action_presets(), ActionId.PHYSOPT_RUNTIME.value)
+    spec = build_physopt_action_specs({preset.action_id: preset})[0]
     return PhysOptAction(
         spec=spec,
-        legacy_catalog_entry=legacy,
+        action_preset=preset,
         recipe=recipe,
     )
 

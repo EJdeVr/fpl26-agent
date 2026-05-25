@@ -417,7 +417,7 @@ public final class GeometryService {
     }
 
     public PlacementCandidate describeShell(String site) {
-        return new PlacementCandidate(site, null, null, "Future movement phases own geometry ranking");
+        return new PlacementCandidate(site, null, null, "Movement actions own geometry ranking");
     }
 
     public static final class GeometrySummary {

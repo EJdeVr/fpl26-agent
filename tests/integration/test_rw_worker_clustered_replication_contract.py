@@ -191,7 +191,7 @@ SANDBOX_DCP = (
 class RwWorkerClusteredReplicationContractTests(unittest.TestCase):
     def setUp(self) -> None:
         WORK_ROOT.mkdir(parents=True, exist_ok=True)
-        self.tmp = WORK_ROOT / f"p6_seam5_contract_{uuid.uuid4().hex}"
+        self.tmp = WORK_ROOT / f"clustered_replication_contract_{uuid.uuid4().hex}"
         self.classes_dir = self.tmp / "classes"
         self.data_dir = self.tmp / "data"
         self.classes_dir.mkdir(parents=True)

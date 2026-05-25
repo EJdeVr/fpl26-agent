@@ -1396,7 +1396,7 @@ def _required_checkpoint_identity_dict(identity: object) -> dict[str, Any]:
 def _required_feature_snapshot_evidence_dict(evidence: object) -> dict[str, Any]:
     if not isinstance(evidence, Mapping) or not evidence:
         raise ValueError(EMPTY_DETOUR_MOVE_PLAN)
-    if evidence.get("snapshot_contract") != "p7_detour_feature_snapshot_v1":
+    if evidence.get("snapshot_contract") != "detour_move_feature_snapshot_v1":
         raise ValueError(EMPTY_DETOUR_MOVE_PLAN)
     identity_status = evidence.get("snapshot_identity_status")
     if not isinstance(identity_status, str) or not identity_status:

@@ -8,7 +8,7 @@ from typing import Any, Mapping
 
 from fpl26_agent.history.candidate_store import CandidateStore
 from fpl26_agent.metrics.contest_clock import ContestCriticalPath
-from fpl26_agent.policy.action_catalog import ActionCatalogEntry
+from fpl26_agent.actions.presets import ActionPreset
 from fpl26_agent.recipes.base import RecipeExecutionRequest
 from fpl26_agent.recipes.detour_local_move import (
     DETOUR_MOVE_PLAN_KIND,
@@ -504,7 +504,7 @@ def _plan_for_identity(identity: Mapping[str, Any]) -> DetourMovePlan:
 
 def _feature_snapshot_evidence() -> dict:
     return {
-        "snapshot_contract": "p7_detour_feature_snapshot_v1",
+        "snapshot_contract": "detour_move_feature_snapshot_v1",
         "snapshot_identity_status": "not_declared",
         "max_detour_ratio": 3.2,
         "route_fragility_score": 0.3,
@@ -690,12 +690,12 @@ def _recipe_request(
     return RecipeExecutionRequest(
         candidate_id="0001_move-detour-guided",
         iteration=1,
-        catalog_entry=ActionCatalogEntry(
+        catalog_entry=ActionPreset(
             action_id=ActionId.MOVE_DETOUR_GUIDED.value,
             params=_guided_params(),
             estimated_runtime_sec=180,
             estimated_risk="medium",
-            required_equivalence_mode=EquivalenceMode.EXACT_LOGICAL_HASH,
+            equivalence_mode=EquivalenceMode.EXACT_LOGICAL_HASH,
             preset_ref=ActionId.MOVE_DETOUR_GUIDED.value,
         ),
         snapshot=_DetourSnapshot(),

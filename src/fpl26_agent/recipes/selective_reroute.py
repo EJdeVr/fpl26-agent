@@ -24,7 +24,7 @@ from fpl26_agent.types import ActionId, EquivalenceMode
 
 
 SELECTIVE_REROUTE_RECIPE_NAME = "selective_reroute"
-SELECTIVE_REROUTE_RECIPE_VERSION = "p5-hybrid-rw-localized"
+SELECTIVE_REROUTE_RECIPE_VERSION = "selective-reroute-v1"
 
 REROUTE_HOT_BRANCH = ActionId.REROUTE_HOT_BRANCH.value
 REROUTE_SHARED_SUBPATH = ActionId.REROUTE_SHARED_SUBPATH.value
@@ -476,7 +476,7 @@ def plan_selective_reroute_scope(
         selected = candidate_pool[: normalized.max_branches]
         if not selected:
             if _has_repeated_net_with_distinct_sinks(candidates):
-                if _looks_like_p6_replication_candidate(
+                if _looks_like_clustered_replication_candidate(
                     snapshot=snapshot,
                     policy_thresholds=policy_thresholds,
                 ):
@@ -753,7 +753,7 @@ def _failed_scope_data(
         "reason_tags": [failure_reason_code or "reroute_planning_failed"],
         "rw_localization": None,
         "structural_replication_candidate": (
-            "p6_clustered_replication"
+            "clustered_replication"
             if failure_reason_code == STRUCTURAL_REPLICATION_CANDIDATE
             else None
         ),
@@ -1059,7 +1059,7 @@ def _has_repeated_net_with_distinct_sinks(
     )
 
 
-def _looks_like_p6_replication_candidate(
+def _looks_like_clustered_replication_candidate(
     *,
     snapshot: object | None,
     policy_thresholds: object | None,

@@ -12,7 +12,7 @@ from fpl26_agent.actions.physopt import (
     build_physopt_action_specs,
     build_physopt_actions,
 )
-from fpl26_agent.policy.action_catalog import ActionCatalogEntry, build_action_catalog
+from fpl26_agent.actions.presets import ActionPreset, build_action_presets
 from fpl26_agent.types import ActionId, EquivalenceMode
 
 
@@ -90,37 +90,38 @@ class ActionRegistry:
 def build_default_action_registry(
     action_presets_path: str | Path | None = None,
     *,
-    include_legacy_metadata: bool = True,
+    include_metadata_only: bool = False,
 ) -> ActionRegistry:
-    legacy_catalog = build_action_catalog(action_presets_path)
-    legacy_by_id = {entry.action_id: entry for entry in legacy_catalog}
-    physopt_specs = build_physopt_action_specs(legacy_by_id)
+    presets = build_action_presets(action_presets_path)
+    presets_by_id = {entry.action_id: entry for entry in presets}
+    physopt_specs = build_physopt_action_specs(presets_by_id)
     specs = list(physopt_specs)
-    actions = list(build_physopt_actions(physopt_specs, legacy_by_id))
+    actions = list(build_physopt_actions(physopt_specs, presets_by_id))
     first_class_ids = {spec.action_id for spec in specs}
-    if include_legacy_metadata:
+    if include_metadata_only:
         specs.extend(
-            _legacy_metadata_spec(entry)
-            for entry in legacy_catalog
+            _metadata_only_spec(entry)
+            for entry in presets
             if entry.action_id not in first_class_ids
         )
     return ActionRegistry(specs, actions=actions)
 
 
-def _legacy_metadata_spec(entry: ActionCatalogEntry) -> ActionSpec:
+def _metadata_only_spec(entry: ActionPreset) -> ActionSpec:
     return ActionSpec(
         action_id=entry.action_id,
         name=_display_name(entry.action_id),
-        description=_legacy_description(entry.action_id),
+        description=_metadata_only_description(entry.action_id),
         params_schema={
             "type": "object",
             "additionalProperties": True,
         },
         tool_contract=_tool_contract_for(entry.action_id),
-        equivalence_mode=entry.required_equivalence_mode,
+        equivalence_mode=entry.equivalence_mode,
         estimated_runtime_sec=entry.estimated_runtime_sec,
         tags=_tags_for(entry.action_id),
-        legacy_catalog_id=entry.action_id,
+        preset_ref=entry.preset_ref,
+        executable=False,
     )
 
 
@@ -128,10 +129,10 @@ def _display_name(action_id: str) -> str:
     return " ".join(part.capitalize() for part in action_id.replace("_", ".").split("."))
 
 
-def _legacy_description(action_id: str) -> str:
+def _metadata_only_description(action_id: str) -> str:
     return (
-        "Metadata-only wrapper for an existing action. Execution still flows "
-        "through the current controller and recipe stack."
+        "Metadata-only preset entry. This action is not executable by the "
+        "runtime loop until an Action wrapper is registered."
     )
 
 
@@ -185,7 +186,7 @@ def _tool_contract_for(action_id: str) -> ActionToolContract:
 
 
 def _tags_for(action_id: str) -> tuple[str, ...]:
-    tags = ["legacy_metadata"]
+    tags = ["metadata_only"]
     if action_id.startswith("reroute."):
         tags.extend(("vivado", "rapidwright", "reroute"))
     elif action_id.startswith("replicate."):

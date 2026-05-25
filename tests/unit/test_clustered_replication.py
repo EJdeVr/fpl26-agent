@@ -9,7 +9,7 @@ from pathlib import Path
 
 from fpl26_agent.metrics.contest_clock import ContestCriticalPath
 from fpl26_agent.history.candidate_store import CandidateStore
-from fpl26_agent.policy.action_catalog import ActionCatalogEntry
+from fpl26_agent.actions.presets import ActionPreset
 from fpl26_agent.recipes.base import RecipeExecutionRequest
 from fpl26_agent.recipes.clustered_replication import (
     CLUSTERED_REPLICATION_PLANNER_ALGORITHM,
@@ -2604,12 +2604,12 @@ def _recipe_request(
     return RecipeExecutionRequest(
         candidate_id="0001_replicate-clustered-small",
         iteration=1,
-        catalog_entry=ActionCatalogEntry(
+        catalog_entry=ActionPreset(
             action_id=ActionId.REPLICATE_CLUSTERED_SMALL.value,
             params=_base_params(),
             estimated_runtime_sec=180,
             estimated_risk="high",
-            required_equivalence_mode=EquivalenceMode.RECIPE_CERTIFICATE,
+            equivalence_mode=EquivalenceMode.RECIPE_CERTIFICATE,
             preset_ref=ActionId.REPLICATE_CLUSTERED_SMALL.value,
         ),
         snapshot={},

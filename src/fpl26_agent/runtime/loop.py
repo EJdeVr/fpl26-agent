@@ -321,7 +321,7 @@ def run_optimizer_loop(
         artifacts=artifacts,
         action_catalog=tuple(spec.compact_dict() for spec in registry.all_specs()),
         catalog_mode="runtime_loop",
-        compatibility_notes=("runtime_loop_skeleton",),
+        compatibility_notes=("runtime_loop",),
         final_measurement=final_measurement,
     )
 
@@ -368,6 +368,7 @@ def _execute_action_attempt(
         )
     )
     planner_records.append(_action_execution_record(iteration, execution))
+    equivalence_mode = _action_equivalence_mode(prepared_action)
     if not execution.mutated:
         rollback_source = _restore_failed_recipe(
             context=context,
@@ -385,6 +386,7 @@ def _execute_action_attempt(
             action_id=execution.action_id,
             action_params=execution.action_params,
             checkpoint_path=scratch_path,
+            equivalence_mode=equivalence_mode,
             rejection_reason=execution.failure_reason or "action_execution_failed",
             rollback_source=rollback_source,
         )
@@ -405,7 +407,7 @@ def _execute_action_attempt(
             iteration=iteration,
             action_id=execution.action_id,
             action_params=execution.action_params,
-            equivalence_mode=EquivalenceMode.RECIPE_CERTIFICATE,
+            equivalence_mode=equivalence_mode,
             contest_clock=context.contest_clock,
             current_best_checkpoint=context.checkpoint_manager.official_output,
             current_best_metrics=current_measurement.metrics,
@@ -534,6 +536,7 @@ def _failed_candidate_result(
     action_id: str,
     action_params: Mapping[str, Any],
     checkpoint_path: Path,
+    equivalence_mode: EquivalenceMode,
     rejection_reason: str,
     rollback_source: str | None,
 ) -> CandidateResult:
@@ -555,11 +558,18 @@ def _failed_candidate_result(
         rejection_reason=rejection_reason,
         rollback_source=rollback_source,
         equivalence_required=True,
-        equivalence_mode=EquivalenceMode.RECIPE_CERTIFICATE,
+        equivalence_mode=equivalence_mode,
         equivalence_ok=None,
         equivalence_outcome=EquivalenceOutcome.NOT_RUN,
         equivalence_artifact_path=None,
     )
+
+
+def _action_equivalence_mode(prepared: PreparedAction) -> EquivalenceMode:
+    value = prepared.spec.equivalence_mode
+    if isinstance(value, EquivalenceMode):
+        return value
+    return EquivalenceMode(str(value))
 
 
 def _artifact_index(

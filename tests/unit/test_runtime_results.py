@@ -78,7 +78,7 @@ class RuntimeResultsTests(unittest.TestCase):
             artifacts={"run_artifact_dir": Path("artifacts/run")},
             action_catalog=({"action_id": "physopt.runtime"},),
             catalog_mode="forced_single_action",
-            compatibility_notes=("legacy_phase7_controller_adapter",),
+            compatibility_notes=("runtime_adapter",),
             artifact_index=RuntimeArtifactIndex(summary_json=Path("summary.json")),
         )
 

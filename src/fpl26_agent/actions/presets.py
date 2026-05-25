@@ -11,12 +11,12 @@ from fpl26_agent.types import ActionId, EquivalenceMode
 
 
 @dataclass(frozen=True)
-class ActionCatalogEntry:
+class ActionPreset:
     action_id: str
     params: Mapping[str, Any]
     estimated_runtime_sec: int
     estimated_risk: str
-    required_equivalence_mode: EquivalenceMode
+    equivalence_mode: EquivalenceMode
     preset_ref: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
@@ -25,21 +25,21 @@ class ActionCatalogEntry:
             "params": dict(self.params),
             "estimated_runtime_sec": self.estimated_runtime_sec,
             "estimated_risk": self.estimated_risk,
-            "required_equivalence_mode": self.required_equivalence_mode.value,
+            "equivalence_mode": self.equivalence_mode.value,
             "preset_ref": self.preset_ref,
         }
 
 
-def build_action_catalog(
+def build_action_presets(
     action_presets_path: str | Path | None = None,
-) -> tuple[ActionCatalogEntry, ...]:
+) -> tuple[ActionPreset, ...]:
     presets = _load_action_presets(action_presets_path)
-    entries: list[ActionCatalogEntry] = []
+    entries: list[ActionPreset] = []
     for action in ActionId:
         metadata = _metadata_for(action)
         preset = presets.get(action.value)
         entries.append(
-            ActionCatalogEntry(
+            ActionPreset(
                 action_id=action.value,
                 params={} if preset is None else dict(preset["params"]),
                 estimated_runtime_sec=(
@@ -52,20 +52,20 @@ def build_action_catalog(
                     if preset is None
                     else str(preset["estimated_risk"])
                 ),
-                required_equivalence_mode=metadata["required_equivalence_mode"],
+                equivalence_mode=metadata["equivalence_mode"],
                 preset_ref=None if preset is None else action.value,
             )
         )
     return tuple(entries)
 
 
-def entry_by_id(
-    catalog: tuple[ActionCatalogEntry, ...],
+def preset_by_id(
+    presets: tuple[ActionPreset, ...],
     action_id: str,
-) -> ActionCatalogEntry:
-    for entry in catalog:
-        if entry.action_id == action_id:
-            return entry
+) -> ActionPreset:
+    for preset in presets:
+        if preset.action_id == action_id:
+            return preset
     raise KeyError(f"Unknown action_id: {action_id}")
 
 
@@ -143,7 +143,7 @@ def _metadata_for(action: ActionId) -> dict[str, Any]:
 
 def _metadata(*, mode: EquivalenceMode) -> dict[str, Any]:
     return {
-        "required_equivalence_mode": mode,
+        "equivalence_mode": mode,
         "estimated_runtime_sec": 600,
         "estimated_risk": "high",
     }

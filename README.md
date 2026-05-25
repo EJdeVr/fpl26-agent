@@ -2,7 +2,7 @@
 
 `fpl26-agent` is a contest-clock optimizer control plane for already implemented UltraScale+ `xcvu3p` design checkpoints. It coordinates persistent Vivado and RapidWright sessions, measures the current best design, asks a bounded planner for registered actions, executes deterministic recipes, and promotes only candidates that pass legality, timing, and equivalence gates.
 
-The current primary optimization smoke path is the general benchmark harness running `fpl26_agent.runtime.loop.run_optimizer_loop(...)` with a scripted `physopt.runtime` action. The installed CLI currently performs synchronized startup and measurement through `run_baseline_harness(...)`; switching the CLI itself to the final runtime loop is a separate implementation task.
+The installed CLI and general benchmark harness both run `fpl26_agent.runtime.loop.run_optimizer_loop(...)`. The default CLI planner is a local scripted planner that attempts one `physopt.runtime` action; use `--planner null` or `--max-iterations 0` for measure-only startup.
 
 ## Repository Shape
 
@@ -17,7 +17,7 @@ The current primary optimization smoke path is the general benchmark harness run
 
 Historical development material is preserved under `docs/legacy_development/`. The old `tools/phase6` and `tools/phase7` directories are historical and are not part of current runtime cleanup.
 
-## CLI Measurement Path
+## CLI Runtime Path
 
 ```powershell
 python -m fpl26_agent.main --input-dcp <input.dcp> --output-dcp <output.dcp> --contest-clock clk_fpl26contest
@@ -29,9 +29,12 @@ Optional flags:
 --config configs/default.yaml
 --log-level INFO
 --json-logs
+--max-iterations 1
+--planner scripted
+--action-id physopt.runtime
 ```
 
-This path validates arguments, loads config, starts persistent Vivado and RapidWright sessions, canonicalizes the input into the official output location, measures contest-clock timing, runs the fast gate, builds a feature snapshot, and exits.
+This path validates arguments, loads config, starts persistent Vivado and RapidWright sessions, builds a `RunContext`, measures the current best, asks the selected local planner for a bounded registered action, executes through the action registry, and promotes only through the promotion gate.
 
 ## Benchmark Path
 

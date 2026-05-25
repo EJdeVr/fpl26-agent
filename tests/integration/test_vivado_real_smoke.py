@@ -7,7 +7,7 @@ import uuid
 from pathlib import Path
 
 from fpl26_agent.config import repo_root
-from fpl26_agent.policy.action_catalog import ActionCatalogEntry
+from fpl26_agent.actions.presets import ActionPreset
 from fpl26_agent.recipes.base import RecipeExecutionRequest
 from fpl26_agent.recipes.selective_reroute import (
     AMBIGUOUS_REROUTE_SCOPE,
@@ -223,8 +223,8 @@ _NO_SAFE_REROUTE_SCOPE_REASONS = {
 }
 
 
-def _reroute_entry(*, timeout_sec: int) -> ActionCatalogEntry:
-    return ActionCatalogEntry(
+def _reroute_entry(*, timeout_sec: int) -> ActionPreset:
+    return ActionPreset(
         action_id=ActionId.REROUTE_HOT_BRANCH.value,
         params={
             "max_branches": 1,
@@ -233,7 +233,7 @@ def _reroute_entry(*, timeout_sec: int) -> ActionCatalogEntry:
         },
         estimated_runtime_sec=timeout_sec,
         estimated_risk="medium",
-        required_equivalence_mode=EquivalenceMode.EXACT_LOGICAL_HASH,
+        equivalence_mode=EquivalenceMode.EXACT_LOGICAL_HASH,
         preset_ref=ActionId.REROUTE_HOT_BRANCH.value,
     )
 

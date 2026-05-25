@@ -15,7 +15,8 @@ Planners may choose only action IDs that are present in the registry. The runtim
 - required equivalence mode
 - estimated runtime
 - tags
-- optional legacy preset reference
+- optional preset reference
+- whether the action has an executable runtime wrapper
 
 `ActionToolContract` describes tool interaction:
 
@@ -39,9 +40,9 @@ Planners may choose only action IDs that are present in the registry. The runtim
 `build_default_action_registry(...)` builds registry entries from:
 
 - first-class physopt specs and executable action objects
-- phase-free preset metadata from `configs/action_presets.yaml` through `policy/action_catalog.py`
+- action preset metadata loaded by `src/fpl26_agent/actions/presets.py`
 
-The policy catalog is now only a preset metadata bridge. It does not carry implementation stages or runtime admission gates.
+By default, planner-visible registry specs are executable-only. Pass `include_metadata_only=True` only for diagnostics or compatibility views that need to inspect configured presets without making them selectable by planners.
 
 ## Current Executable Actions
 
@@ -52,7 +53,7 @@ The runtime loop can execute:
 
 Both are Vivado-only physical-optimization actions implemented by `PhysOptAction`. They wrap `PhysoptPortfolioRecipe` rather than duplicating Tcl behavior. Empty planner params are normalized by merging the configured preset params. The action computes a stable attempt key from action ID plus effective params.
 
-Other registered actions may exist as metadata-only entries. They are visible to planners and traces, but `registry.get_action(action_id)` raises for unsupported metadata-only actions, and the runtime loop fails before tool mutation.
+Other configured presets may exist as metadata-only entries when requested explicitly. They are not exposed to planners by default, and `registry.get_action(action_id)` raises for unsupported metadata-only actions.
 
 ## Adding A New Action
 

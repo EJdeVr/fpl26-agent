@@ -17,7 +17,7 @@ from fpl26_agent.types import ActionId
 
 
 PHYSOPT_RECIPE_NAME = "physopt_portfolio"
-PHYSOPT_RECIPE_VERSION = "p5-hardening"
+PHYSOPT_RECIPE_VERSION = "physopt-portfolio-v1"
 PHYSOPT_ACTION_IDS = {
     ActionId.PHYSOPT_RUNTIME.value,
     ActionId.PHYSOPT_EXPLORE.value,

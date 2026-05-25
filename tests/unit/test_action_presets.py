@@ -141,7 +141,7 @@ class ActionPresetConfigTests(unittest.TestCase):
         self.assertEqual(small.clustered_sandbox_probe_budget, 512)
         self.assertEqual(medium.clustered_sandbox_probe_budget, 1024)
 
-    def test_p7_detour_move_presets_are_complete_exact_hash_contracts(self) -> None:
+    def test_detour_move_presets_are_complete_exact_hash_contracts(self) -> None:
         path = repo_root() / "configs" / "action_presets.yaml"
         data = yaml.safe_load(path.read_text(encoding="utf-8"))
         by_id = {preset["action_id"]: preset for preset in data["presets"]}

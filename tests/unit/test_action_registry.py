@@ -33,9 +33,15 @@ class ActionRegistryTests(unittest.TestCase):
         self.assertEqual(prepared.params["physopt_mode"], "scoped_routing_opt")
         self.assertTrue(action.tool_contract.mutates_vivado)
 
-    def test_metadata_only_actions_are_not_executable_in_runtime_loop(self) -> None:
+    def test_default_registry_is_executable_only_for_planners(self) -> None:
         registry = build_default_action_registry()
 
+        self.assertIsNone(registry.maybe_get(ActionId.MOVE_DETOUR_GUIDED.value))
+
+    def test_metadata_only_actions_are_available_only_when_requested(self) -> None:
+        registry = build_default_action_registry(include_metadata_only=True)
+
+        self.assertFalse(registry.get_spec(ActionId.MOVE_DETOUR_GUIDED.value).executable)
         with self.assertRaisesRegex(KeyError, "metadata-only or unsupported"):
             registry.get_action(ActionId.MOVE_DETOUR_GUIDED.value)
 
@@ -94,7 +100,7 @@ class ActionRegistryTests(unittest.TestCase):
 
         payload = request.to_json_dict()
 
-        self.assertGreater(len(payload["action_specs"]), 1)
+        self.assertEqual(len(payload["action_specs"]), 2)
         self.assertEqual(payload["action_specs"][0]["action_id"], ActionId.PHYSOPT_RUNTIME.value)
 
     def test_registry_rejects_duplicate_specs(self) -> None:

@@ -1697,9 +1697,9 @@ def _validate_detour_move_feature_snapshot_evidence(evidence: Mapping[str, Any])
         raise RwWorkerClientError(
             "Detour move plan feature_snapshot_evidence must be non-empty"
         )
-    if evidence.get("snapshot_contract") != "p7_detour_feature_snapshot_v1":
+    if evidence.get("snapshot_contract") != "detour_move_feature_snapshot_v1":
         raise RwWorkerClientError(
-            "Detour move plan feature_snapshot_evidence.snapshot_contract must be p7_detour_feature_snapshot_v1"
+            "Detour move plan feature_snapshot_evidence.snapshot_contract must be detour_move_feature_snapshot_v1"
         )
     identity_status = evidence.get("snapshot_identity_status")
     if not isinstance(identity_status, str) or not identity_status:

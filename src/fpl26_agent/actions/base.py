@@ -76,7 +76,8 @@ class ActionSpec:
     equivalence_mode: EquivalenceMode | str
     estimated_runtime_sec: int | None = None
     tags: tuple[str, ...] = field(default_factory=tuple)
-    legacy_catalog_id: str | None = None
+    preset_ref: str | None = None
+    executable: bool = False
 
     def __post_init__(self) -> None:
         if not isinstance(self.action_id, str) or not self.action_id:
@@ -113,10 +114,12 @@ class ActionSpec:
                 )
         if any(not isinstance(tag, str) or not tag for tag in self.tags):
             raise ValueError(f"ActionSpec.tags must contain non-empty strings: {self.action_id}")
-        if self.legacy_catalog_id is not None and not isinstance(self.legacy_catalog_id, str):
+        if self.preset_ref is not None and not isinstance(self.preset_ref, str):
             raise ValueError(
-                f"ActionSpec.legacy_catalog_id must be a string when set: {self.action_id}"
+                f"ActionSpec.preset_ref must be a string when set: {self.action_id}"
             )
+        if not isinstance(self.executable, bool):
+            raise ValueError(f"ActionSpec.executable must be a bool: {self.action_id}")
 
     @property
     def equivalence_mode_value(self) -> str:
@@ -134,7 +137,8 @@ class ActionSpec:
             "equivalence_mode": self.equivalence_mode_value,
             "estimated_runtime_sec": self.estimated_runtime_sec,
             "tags": list(self.tags),
-            "legacy_catalog_id": self.legacy_catalog_id,
+            "preset_ref": self.preset_ref,
+            "executable": self.executable,
         }
 
     def compact_dict(self) -> dict[str, Any]:
@@ -146,7 +150,8 @@ class ActionSpec:
             "equivalence_mode": self.equivalence_mode_value,
             "estimated_runtime_sec": self.estimated_runtime_sec,
             "tags": list(self.tags),
-            "legacy_catalog_id": self.legacy_catalog_id,
+            "preset_ref": self.preset_ref,
+            "executable": self.executable,
         }
 
 

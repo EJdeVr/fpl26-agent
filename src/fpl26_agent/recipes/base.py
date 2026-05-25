@@ -10,7 +10,7 @@ from typing import Any, Mapping, Protocol
 from jsonschema import Draft202012Validator
 
 from fpl26_agent.config import repo_root
-from fpl26_agent.policy.action_catalog import ActionCatalogEntry
+from fpl26_agent.actions.presets import ActionPreset
 from fpl26_agent.types import EquivalenceMode, FeatureSnapshot
 from fpl26_agent.utils.json_io import read_json
 
@@ -35,7 +35,7 @@ class RecipeScopeKind(str, Enum):
 class RecipeExecutionRequest:
     candidate_id: str
     iteration: int
-    catalog_entry: ActionCatalogEntry
+    catalog_entry: ActionPreset
     snapshot: FeatureSnapshot
     scratch_checkpoint_path: Path
     contest_clock: str
