@@ -9,15 +9,18 @@ from pathlib import Path
 from unittest.mock import patch
 
 from fpl26_agent.config import repo_root
+from tools.benchmark.dcp_retention import DcpRetentionOptions, apply_dcp_retention
+from tools.benchmark.manifest import benchmark_specs_from_inputs, scenario_specs_from_inputs
+from tools.benchmark.paths import scenario_paths
 
 
 class ControlLoopBenchmarkToolTests(unittest.TestCase):
     def test_benchmark_uses_runtime_compat_adapter(self) -> None:
         tool = _load_tool_module()
 
-        self.assertTrue(hasattr(tool, "BenchmarkRunRequest"))
-        self.assertTrue(hasattr(tool, "run_compatible_control_loop"))
-        self.assertFalse(hasattr(tool, "scenario_catalog"))
+        self.assertTrue(hasattr(tool, "run_benchmark"))
+        self.assertFalse(hasattr(tool, "run_one_scenario"))
+        self.assertFalse(hasattr(tool, "run_compatible_control_loop"))
 
     def test_manifest_expands_benchmarks_and_scenarios(self) -> None:
         tool = _load_tool_module()
@@ -44,8 +47,8 @@ class ControlLoopBenchmarkToolTests(unittest.TestCase):
         }
         args = tool.parse_args_for_test([])
 
-        benchmarks = tool.benchmark_specs_from_inputs(args, manifest)
-        scenarios = tool.scenario_specs_from_inputs(args, manifest)
+        benchmarks = benchmark_specs_from_inputs(args, manifest)
+        scenarios = scenario_specs_from_inputs(args, manifest)
 
         self.assertEqual(benchmarks[0].id, "vexriscv_re-place_2025.1")
         self.assertEqual(benchmarks[0].path_filter, "vexriscv")
@@ -69,7 +72,7 @@ class ControlLoopBenchmarkToolTests(unittest.TestCase):
         }
 
         with self.assertRaisesRegex(ValueError, "requires action_id"):
-            tool.scenario_specs_from_inputs(tool.parse_args_for_test([]), manifest)
+            scenario_specs_from_inputs(tool.parse_args_for_test([]), manifest)
 
     def test_cli_scenarios_accept_runtime_loop_scripted_planner(self) -> None:
         tool = _load_tool_module()
@@ -84,7 +87,7 @@ class ControlLoopBenchmarkToolTests(unittest.TestCase):
             ]
         )
 
-        scenarios = tool.scenario_specs_from_inputs(args, {})
+        scenarios = scenario_specs_from_inputs(args, {})
 
         self.assertEqual(scenarios[0].runtime, "loop")
         self.assertEqual(scenarios[0].planner, "scripted")
@@ -94,7 +97,7 @@ class ControlLoopBenchmarkToolTests(unittest.TestCase):
         tool = _load_tool_module()
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            paths = tool.scenario_paths(
+            paths = scenario_paths(
                 root / "outputs",
                 root / "work",
                 run_id="run",
@@ -112,9 +115,9 @@ class ControlLoopBenchmarkToolTests(unittest.TestCase):
             preserved.parent.mkdir(parents=True)
             preserved.write_text("preserved", encoding="utf-8")
 
-            cleanup = tool.apply_dcp_retention(
+            cleanup = apply_dcp_retention(
                 paths,
-                tool.DcpRetentionOptions(),
+                DcpRetentionOptions(),
             )
 
             self.assertFalse(paths.official_output.exists())
@@ -130,7 +133,7 @@ class ControlLoopBenchmarkToolTests(unittest.TestCase):
         tool = _load_tool_module()
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            paths = tool.scenario_paths(
+            paths = scenario_paths(
                 root / "outputs",
                 root / "work",
                 run_id="run",
@@ -143,9 +146,9 @@ class ControlLoopBenchmarkToolTests(unittest.TestCase):
             scratch.parent.mkdir(parents=True)
             scratch.write_text("scratch", encoding="utf-8")
 
-            cleanup = tool.apply_dcp_retention(
+            cleanup = apply_dcp_retention(
                 paths,
-                tool.DcpRetentionOptions(
+                DcpRetentionOptions(
                     save_output_dcp=True,
                     save_scratch_dcps=True,
                 ),

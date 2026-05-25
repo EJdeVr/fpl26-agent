@@ -4,6 +4,23 @@ The general benchmark harness is `tools/benchmark/run_recipe_portfolio_benchmark
 
 It is the restructuring safety harness and the primary proof path for the current runtime loop. Keep it working after every cleanup seam.
 
+## Module Ownership
+
+The CLI file should stay thin: parse flags, load the normalized manifest, call the runner, and return an exit code. Put new benchmark behavior in the owning module:
+
+- `manifest.py`: manifest loading, CLI override merging, run/benchmark/scenario specs, and structural validation.
+- `discovery.py`: DCP discovery, benchmark filtering, and generated-output skipping.
+- `paths.py`: timestamped run directory and per-scenario path construction.
+- `runner.py`: benchmark-target and scenario orchestration.
+- `runtime_bridge.py`: `RunContext` construction, planner/registry wiring, and runtime invocation.
+- `dry_run.py`: fake benchmark records for artifact-shape tests without tool startup.
+- `artifacts.py`: per-scenario artifact files and JSON/Markdown serialization.
+- `dcp_retention.py`: output and scratch DCP cleanup/retention policy.
+- `tool_tracing.py`: Vivado/RapidWright call counters and `tool_calls.json` data.
+- `summary.py`: aggregate `control_loop_benchmark.json` and `.md`.
+
+When adding a flag or manifest field, update `manifest.py`, the relevant owner module, this doc, and focused tests. Do not re-grow the CLI into the orchestration layer.
+
 ## Runtime Engines
 
 `runtime: loop`

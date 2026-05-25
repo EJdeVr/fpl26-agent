@@ -15,6 +15,21 @@ The aggregate records and summary live in that same directory as
 `control_loop_benchmark.json` and `control_loop_benchmark.md`; per-scenario
 artifact directories are nested below it by benchmark ID and scenario ID.
 
+## Module map
+
+Keep `run_recipe_portfolio_benchmark.py` as the thin CLI. Add behavior to the focused modules instead:
+
+- `manifest.py` - manifest loading, overrides, specs, validation.
+- `discovery.py` - DCP discovery and benchmark filtering.
+- `paths.py` - run/scenario path construction.
+- `runner.py` - benchmark and scenario orchestration.
+- `runtime_bridge.py` - runtime context construction and execution calls.
+- `dry_run.py` - fake records for no-tool checks.
+- `artifacts.py` - per-scenario files and serialization.
+- `dcp_retention.py` - DCP cleanup and opt-in retention.
+- `tool_tracing.py` - tool-call counters and summaries.
+- `summary.py` - aggregate JSON/Markdown summaries.
+
 ## Quick dry run
 
 Dry run mode validates manifest parsing and writes the benchmark artifact shape without launching Vivado or RapidWright:

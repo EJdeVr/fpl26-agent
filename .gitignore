@@ -17,6 +17,7 @@ tools/phase4/outputs/
 tools/phase5/reroute_sandbox/
 tools/custom_timing_model/
 tools/code_health/
+tools/legacy_development/
 tools/phase7/*
 !tools/phase7/run_recipe_portfolio_benchmark.py
 

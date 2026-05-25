@@ -1,0 +1,1744 @@
+from __future__ import annotations
+
+import argparse
+import json
+import shutil
+import subprocess
+import sys
+import time
+import traceback
+from dataclasses import dataclass, replace
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Iterable, Mapping
+
+from jsonschema import Draft202012Validator
+
+
+TOOL_DIR = Path(__file__).resolve().parent
+REPO_ROOT = TOOL_DIR.parents[1]
+SRC_ROOT = REPO_ROOT / "src"
+if str(TOOL_DIR) not in sys.path:
+    sys.path.insert(0, str(TOOL_DIR))
+if str(SRC_ROOT) not in sys.path:
+    sys.path.insert(0, str(SRC_ROOT))
+
+from fpl26_agent.actions import ActionRegistry, build_default_action_registry
+from fpl26_agent.config import AgentConfig, PolicyThresholds, discover_rapidwright_jar, load_config
+from fpl26_agent.history.candidate_store import CandidateStore
+from fpl26_agent.planning import (
+    NullPlanner,
+    PlannedAction,
+    PlannerDecision,
+    PlanningRequest,
+    ScriptedPlanner,
+)
+from fpl26_agent.runtime.context import RunContext, RunIdentity
+from fpl26_agent.runtime.compat import (
+    BenchmarkRunRequest,
+    NO_EXECUTABLE_ACTION,
+    RunSummary,
+    catalog_mode_for_action,
+    run_compatible_control_loop,
+)
+from fpl26_agent.runtime.loop import run_optimizer_loop
+from fpl26_agent.resources import ResourcePlan, resolve_resource_plan
+from fpl26_agent.sessions.rw_worker_client import RwWorkerClient
+from fpl26_agent.sessions.vivado_session import VivadoSession
+from fpl26_agent.types import ActionId, CandidateOutcome, EquivalenceMode
+from fpl26_agent.utils.json_io import read_json, write_json_atomic
+from fpl26_agent.validation.checkpoint_manager import fingerprint_checkpoint
+
+from discovery import discover_benchmark_cases, discover_dcps, is_generated_benchmark_dcp
+from manifest import (
+    DEFAULT_SCENARIOS,
+    POLICY_SCENARIO,
+    BenchmarkSpec,
+    ScenarioSpec,
+    benchmark_specs_from_inputs,
+    load_manifest,
+    parse_scenarios,
+    run_settings_from_inputs,
+    scenario_specs_from_inputs,
+)
+from paths import (
+    ScenarioRunPaths,
+    filesystem_safe_id,
+    scenario_paths,
+    validate_artifact_id,
+)
+from summary import print_summary_table, summary_row, write_summary
+from artifacts import (
+    write_scenario_contract_files,
+    write_scenario_summary,
+)
+from dcp_retention import (
+    DcpCleanupResult,
+    DcpRetentionOptions,
+    apply_dcp_retention,
+)
+from tool_tracing import (
+    CountingRwWorker,
+    CountingVivadoSession,
+    FailureDcpPreserver,
+    empty_tool_call_summary,
+    event_count_summary,
+)
+from dry_run import run_dry_scenario
+
+
+DEFAULT_OUTPUT_DIR = TOOL_DIR / "outputs"
+DEFAULT_WORK_DIR = TOOL_DIR / "_work"
+JAVA_SOURCE_ROOT = REPO_ROOT / "java" / "rw_worker" / "src" / "main" / "java"
+
+MOVEMENT_SCENARIOS = (
+    ActionId.MOVE_DETOUR_GUIDED.value,
+    ActionId.MOVE_DETOUR_GUIDED_FENCE_AWARE.value,
+)
+MOVEMENT_ACTION_IDS = set(MOVEMENT_SCENARIOS)
+DETOUR_MOVE_NO_SCOPE_REASONS = {
+    "detour_move_no_candidate",
+    "detour_move_planning_unavailable",
+    "detour_move_plan_unavailable",
+    "rw_detour_move_planning_failed",
+}
+FORENSIC_CANDIDATE_REJECTION_REASONS = {
+    "route_not_clean",
+    "hold_failed",
+    "pulse_width_failed",
+    "fast_gate_tool_error",
+    "contest_clock_query_failed",
+    "equivalence_failed",
+    "logical_hash_mismatch",
+    "logical_fingerprint_failed",
+    "equivalence_artifact_missing",
+    "promotion_failed",
+    "detour_move_apply_failed",
+    "rw_detour_move_apply_failed",
+    "detour_move_execution_failed",
+    "vivado_repair_failed",
+    "movement_proof_write_failed",
+}
+
+
+@dataclass(frozen=True)
+class SafetyClassification:
+    status: str
+    failures: tuple[str, ...]
+    warnings: tuple[str, ...] = ()
+
+
+
+
+class TimelineLogger:
+    def __init__(
+        self,
+        *,
+        run_id: str,
+        benchmark_id: str,
+        scenario: str,
+        input_dcp: Path,
+        timeline_json: Path,
+        timeline_md: Path,
+    ) -> None:
+        self.run_id = run_id
+        self.benchmark_id = benchmark_id
+        self.scenario = scenario
+        self.input_dcp = input_dcp
+        self.timeline_json = timeline_json
+        self.timeline_md = timeline_md
+        self.started = time.perf_counter()
+        self.events: list[dict[str, Any]] = []
+
+    def event(
+        self,
+        event_type: str,
+        *,
+        status: str = "succeeded",
+        duration_sec: float | None = None,
+        details: dict[str, Any] | None = None,
+        error: BaseException | None = None,
+        traceback_text: str | None = None,
+    ) -> dict[str, Any]:
+        record: dict[str, Any] = {
+            "run_id": self.run_id,
+            "benchmark_id": self.benchmark_id,
+            "scenario": self.scenario,
+            "input_dcp": str(self.input_dcp),
+            "event_index": len(self.events) + 1,
+            "event_type": event_type,
+            "timestamp_utc": now_utc(),
+            "elapsed_since_dcp_start_sec": round(time.perf_counter() - self.started, 6),
+            "duration_sec": None if duration_sec is None else round(duration_sec, 6),
+            "status": status,
+            "error": None if error is None else exception_summary(error),
+        }
+        if details:
+            record.update(json_ready(details))
+        if error is not None:
+            record["error_class"] = error.__class__.__name__
+        if traceback_text:
+            record["traceback"] = traceback_text
+        self.events.append(record)
+        self.flush()
+        return record
+
+    def timed(self, event_type: str, func, *, details: dict[str, Any] | None = None):
+        started = time.perf_counter()
+        try:
+            result = func()
+        except Exception as exc:
+            self.event(
+                event_type,
+                status="failed",
+                duration_sec=time.perf_counter() - started,
+                details=details,
+                error=exc,
+                traceback_text=traceback.format_exc(),
+            )
+            raise
+        self.event(
+            event_type,
+            duration_sec=time.perf_counter() - started,
+            details=details,
+        )
+        return result
+
+    def flush(self) -> None:
+        write_json_atomic(self.timeline_json, self.events)
+        self._write_markdown()
+
+    def _write_markdown(self) -> None:
+        self.timeline_md.parent.mkdir(parents=True, exist_ok=True)
+        with self.timeline_md.open("w", encoding="utf-8", newline="\n") as handle:
+            handle.write(f"# Control Loop Timeline: `{self.benchmark_id}` / `{self.scenario}`\n\n")
+            handle.write(f"- Run ID: `{self.run_id}`\n")
+            handle.write(f"- Input DCP: `{self.input_dcp}`\n\n")
+            handle.write("| # | Time(s) | Duration(s) | Event | Status | Key Details |\n")
+            handle.write("|---:|---:|---:|---|---|---|\n")
+            for event in self.events:
+                handle.write(
+                    "| "
+                    f"{event['event_index']} | "
+                    f"{event['elapsed_since_dcp_start_sec']:.3f} | "
+                    f"{format_optional_float(event.get('duration_sec'))} | "
+                    f"`{event['event_type']}` | "
+                    f"{event['status']} | "
+                    f"{compact_event_details(event)} |\n"
+                )
+
+
+
+
+
+class TracedCandidateStore(CandidateStore):
+    def __init__(
+        self,
+        *args,
+        timeline: TimelineLogger,
+        failure_dcp_preserver: FailureDcpPreserver | None = None,
+        **kwargs,
+    ) -> None:
+        super().__init__(*args, **kwargs)
+        self._timeline = timeline
+        self._failure_dcp_preserver = failure_dcp_preserver
+
+    def write_candidate(self, result):
+        started = time.perf_counter()
+        try:
+            path = super().write_candidate(result)
+        except Exception as exc:
+            self._timeline.event(
+                "candidate.artifact.write",
+                status="failed",
+                duration_sec=time.perf_counter() - started,
+                details={"candidate_id": result.candidate_id},
+                error=exc,
+                traceback_text=traceback.format_exc(),
+            )
+            raise
+        if self._failure_dcp_preserver is not None:
+            try:
+                self._failure_dcp_preserver.resolve_candidate_result(result)
+            except Exception as exc:
+                self._timeline.event(
+                    "candidate.preserve.resolve",
+                    status="failed",
+                    details={
+                        "candidate_id": result.candidate_id,
+                        "action_id": result.action_id,
+                        "checkpoint_path": str(result.checkpoint_path),
+                    },
+                    error=exc,
+                    traceback_text=traceback.format_exc(),
+                )
+        self._timeline.event(
+            "candidate.artifact.write",
+            duration_sec=time.perf_counter() - started,
+            details={
+                "candidate_id": result.candidate_id,
+                "action_id": result.action_id,
+                "outcome": result.outcome.value,
+                "promoted": result.promoted,
+                "artifact_path": str(path),
+            },
+        )
+        return path
+
+    def write_equivalence_result(self, result):
+        started = time.perf_counter()
+        try:
+            path = super().write_equivalence_result(result)
+        except Exception as exc:
+            self._timeline.event(
+                "promotion_gate.equivalence",
+                status="failed",
+                duration_sec=time.perf_counter() - started,
+                details={"candidate_id": result.candidate_id},
+                error=exc,
+                traceback_text=traceback.format_exc(),
+            )
+            raise
+        self._timeline.event(
+            "promotion_gate.equivalence",
+            duration_sec=time.perf_counter() - started,
+            details={
+                "candidate_id": result.candidate_id,
+                "action_id": result.action_id,
+                "mode": result.mode.value,
+                "ok": result.ok,
+                "outcome": result.outcome.value,
+                "failure_reason_code": result.failure_reason_code.value,
+                "before_logical_fingerprint": result.before_logical_fingerprint,
+                "after_logical_fingerprint": result.after_logical_fingerprint,
+                "artifact_path": str(path),
+            },
+        )
+        return path
+
+    def write_recipe_provenance(self, provenance):
+        started = time.perf_counter()
+        try:
+            path = super().write_recipe_provenance(provenance)
+        except Exception as exc:
+            self._timeline.event(
+                "recipe.provenance.written",
+                status="failed",
+                duration_sec=time.perf_counter() - started,
+                details={
+                    "candidate_id": provenance.candidate_id,
+                    "action_id": provenance.action_id,
+                },
+                error=exc,
+                traceback_text=traceback.format_exc(),
+            )
+            raise
+        data = provenance.to_dict()
+        self._timeline.event(
+            "recipe.provenance.written",
+            duration_sec=time.perf_counter() - started,
+            details={
+                "artifact_path": str(path),
+                "schema_valid": True,
+                "candidate_id": data["candidate_id"],
+                "action_id": data["action_id"],
+                "mutation_status": data["mutation_status"],
+                "equivalence_mode": data["equivalence_mode"],
+                "scope_kind": data["scope_kind"],
+                "scope_digest": data["scope_digest"],
+                "failure_reason_code": data["failure_reason_code"],
+                "scope_data": data["scope_data"],
+            },
+        )
+        return path
+
+    def write_movement_proof(self, proof):
+        started = time.perf_counter()
+        try:
+            path = super().write_movement_proof(proof)
+        except Exception as exc:
+            self._timeline.event(
+                "movement.proof.written",
+                status="failed",
+                duration_sec=time.perf_counter() - started,
+                details={
+                    "candidate_id": proof.get("candidate_id")
+                    if isinstance(proof, Mapping)
+                    else None,
+                    "action_id": proof.get("action_id")
+                    if isinstance(proof, Mapping)
+                    else None,
+                },
+                error=exc,
+                traceback_text=traceback.format_exc(),
+            )
+            raise
+        data = read_json(path)
+        self._timeline.event(
+            "movement.proof.written",
+            duration_sec=time.perf_counter() - started,
+            details={
+                "artifact_path": str(path),
+                "schema_valid": True,
+                "candidate_id": data.get("candidate_id"),
+                "action_id": data.get("action_id"),
+                "movement_type": data.get("movement_type"),
+                "plan_digest": data.get("plan_digest"),
+                "scope_digest": data.get("scope_digest"),
+                "proof_digest": data.get("proof_digest"),
+                "selected_actual_values": data.get("selected_actual_values"),
+                "moved_cell_proof": data.get("moved_cell_proof"),
+                "vivado_repair_scope": data.get("vivado_repair_scope"),
+            },
+        )
+        return path
+
+
+def validate_scenario_actions(
+    scenario_spec: ScenarioSpec,
+    action_registry: ActionRegistry,
+) -> None:
+    if scenario_spec.action_id is not None:
+        action_registry.validate_action_id(scenario_spec.action_id)
+        action_registry.validate_params(scenario_spec.action_id, {})
+    for index, action in enumerate(scenario_spec.actions):
+        action_id = str(action["action_id"])
+        try:
+            action_registry.validate_action_id(action_id)
+            action_registry.validate_params(action_id, action.get("params", {}))
+        except ValueError as exc:
+            raise ValueError(
+                f"Scenario {scenario_spec.id!r} action {index} failed registry validation: {exc}"
+            ) from exc
+
+
+def run_one_scenario(
+    *,
+    dcp_path: Path,
+    dcp_index: int,
+    dcp_total: int,
+    scenario_spec: ScenarioSpec,
+    scenario_index: int,
+    scenario_total: int,
+    config_path: Path | None,
+    run_id: str,
+    output_dir: Path,
+    work_dir: Path,
+    max_iterations: int,
+    worker_classpath: list[Path] | None,
+    strict_policy: bool,
+    command_timeout_sec: int | None,
+    benchmark_spec: BenchmarkSpec,
+    dry_run: bool,
+    action_registry: ActionRegistry,
+    dcp_retention: DcpRetentionOptions,
+) -> dict[str, Any]:
+    scenario = scenario_spec.id
+    print(f"\n[{dcp_index}/{dcp_total} scenario {scenario_index}/{scenario_total}] {dcp_path} :: {scenario}")
+    started = time.perf_counter()
+    benchmark_id = benchmark_spec.id or dcp_path.stem
+    safe_benchmark = filesystem_safe_id(benchmark_id)
+    safe_scenario = filesystem_safe_id(scenario)
+    paths = scenario_paths(
+        output_dir,
+        work_dir,
+        run_id=run_id,
+        benchmark_id=safe_benchmark,
+        scenario=safe_scenario,
+    )
+    timeline = TimelineLogger(
+        run_id=run_id,
+        benchmark_id=benchmark_id,
+        scenario=scenario,
+        input_dcp=dcp_path.resolve(),
+        timeline_json=paths.timeline_json,
+        timeline_md=paths.timeline_md,
+    )
+    failure_dcp_preserver = FailureDcpPreserver(
+        root=paths.preserved_candidate_root if dcp_retention.save_scratch_dcps else None,
+        timeline=timeline,
+    )
+    result: RunSummary | None = None
+    input_before = None
+    input_after = None
+    final_identity = None
+    classification = SafetyClassification(status="failed", failures=("not_completed",))
+    error = None
+    error_traceback = None
+    failure_stage = "not_started"
+    vivado_counter: CountingVivadoSession | None = None
+    rw_counter: CountingRwWorker | None = None
+    active_config = None
+    resource_plan: ResourcePlan | None = None
+    compatibility_action_id = scenario_spec.action_id
+    planner_decision: PlannerDecision | None = None
+    planner_traces: tuple[dict[str, Any], ...] = ()
+    dcp_cleanup = DcpCleanupResult()
+
+    try:
+        validate_artifact_id(benchmark_id)
+        timeline.event(
+            "dcp.start",
+            details={
+                "dcp_index": dcp_index,
+                "dcp_total": dcp_total,
+                "scenario_index": scenario_index,
+                "scenario_total": scenario_total,
+                "config_path": None if config_path is None else str(config_path.resolve()),
+                "max_iterations": max_iterations,
+                "output_root": str(paths.output_root),
+                "scratch_root": str(paths.scratch_root),
+                "artifact_root": str(paths.artifact_root),
+                "log_root": str(paths.log_root),
+                "planner": scenario_spec.planner,
+                "runtime": scenario_spec.runtime,
+                "action_id": scenario_spec.action_id,
+                "dry_run": dry_run,
+                "dcp_retention": dcp_retention.to_json_dict(),
+            },
+        )
+        failure_stage = "action_registry_validation"
+        validate_scenario_actions(scenario_spec, action_registry)
+        failure_stage = "planner_decision"
+        planner_decision, compatibility_action_id, planner_traces = choose_compatibility_planner_decision(
+            scenario_spec,
+            benchmark_id=benchmark_id,
+            action_registry=action_registry,
+        )
+        if planner_decision is not None and planner_decision.action is not None:
+            action_registry.validate_params(
+                planner_decision.action.action_id,
+                planner_decision.action.params,
+            )
+        timeline.event(
+            "planner.decision",
+            details={
+                "planner": scenario_spec.planner,
+                "decision": None if planner_decision is None else planner_decision.to_json_dict(),
+                "runtime": scenario_spec.runtime,
+                "compatibility_action_filter": compatibility_action_id,
+                "selected_action_spec": selected_action_spec_summary(
+                    action_registry,
+                    compatibility_action_id,
+                ),
+                "available_action_count": len(action_registry.all_specs()),
+                "planner_trace": list(planner_traces),
+            },
+        )
+        if planner_decision is not None and planner_decision.kind == "invalid":
+            raise ValueError(f"Planner returned invalid decision: {planner_decision.reason}")
+        if (
+            planner_decision is not None
+            and planner_decision.kind == "stop"
+            and scenario_spec.runtime == "compat"
+        ):
+            return run_dry_scenario(
+                dcp_path=dcp_path,
+                benchmark_id=benchmark_id,
+                scenario_spec=scenario_spec,
+                started=started,
+                run_id=run_id,
+                paths=paths,
+                timeline=timeline,
+                dry_run=dry_run,
+                planner_traces=planner_traces,
+                selected_action_spec=selected_action_spec_summary(
+                    action_registry,
+                    compatibility_action_id,
+                ),
+                dcp_retention=dcp_retention,
+                stop_reason=planner_decision.reason,
+                warnings=("planner_stopped_before_tool_execution",),
+                event_type="planner.stop",
+            )
+        if dry_run:
+            return run_dry_scenario(
+                dcp_path=dcp_path,
+                benchmark_id=benchmark_id,
+                scenario_spec=scenario_spec,
+                started=started,
+                run_id=run_id,
+                paths=paths,
+                timeline=timeline,
+                dry_run=True,
+                planner_traces=planner_traces,
+                selected_action_spec=selected_action_spec_summary(
+                    action_registry,
+                    compatibility_action_id,
+                ),
+                dcp_retention=dcp_retention,
+            )
+        failure_stage = "input_identity_before"
+        input_before = timeline.timed("input.identity.before", lambda: fingerprint_checkpoint(dcp_path))
+        failure_stage = "load_config"
+        active_config = timeline.timed(
+            "config.loaded",
+            lambda: load_config(config_path, benchmark_id=benchmark_id),
+            details={"benchmark_id": benchmark_id},
+        )
+        active_config = with_isolated_paths(active_config, paths)
+        if command_timeout_sec is not None:
+            active_config = replace(
+                active_config,
+                vivado=replace(active_config.vivado, command_timeout_sec=command_timeout_sec),
+            )
+        if compatibility_action_id is not None and not strict_policy:
+            active_config = relax_policy_for_forced_scenario(active_config)
+        resource_plan = resolve_resource_plan(active_config)
+        timeline.event(
+            "config.effective",
+            details={
+                "contest_clock": active_config.contest_clock,
+                "config_path": str(active_config.config_path),
+                "benchmark_override_applied": active_config.benchmark_override_applied,
+                "resources": resource_plan.to_dict(),
+                "feature_extraction": active_config.feature_extraction.to_dict(),
+                "policy": active_config.policy.to_dict(),
+                "policy_relaxed_for_forced_scenario": compatibility_action_id is not None and not strict_policy,
+                "vivado": {
+                    "executable": active_config.vivado.executable,
+                    "startup_timeout_sec": active_config.vivado.startup_timeout_sec,
+                    "command_timeout_sec": active_config.vivado.command_timeout_sec,
+                    "max_threads": active_config.vivado.max_threads,
+                },
+                "rw_worker": {
+                    "java_executable": active_config.rw_worker.java_executable,
+                    "jvm_args": list(active_config.rw_worker.jvm_args),
+                    "main_class": active_config.rw_worker.main_class,
+                    "startup_timeout_sec": active_config.rw_worker.startup_timeout_sec,
+                    "request_timeout_sec": active_config.rw_worker.request_timeout_sec,
+                    "checkpoint_timeout_sec": active_config.rw_worker.checkpoint_timeout_sec,
+                    "feature_timeout_sec": active_config.rw_worker.feature_timeout_sec,
+                },
+            },
+        )
+        failure_stage = "prepare_compatible_request"
+        timeline.event(
+            "scenario.catalog",
+            details={
+                "scenario": scenario,
+                "controller_scenario": compatibility_action_id or POLICY_SCENARIO,
+                "planner": scenario_spec.planner,
+                "action_id": compatibility_action_id,
+                "runtime": scenario_spec.runtime,
+                "catalog_mode": catalog_mode_for_action(compatibility_action_id),
+                "action_catalog": (
+                    "resolved_by_runtime_loop"
+                    if scenario_spec.runtime == "loop"
+                    else "resolved_by_runtime_compat"
+                ),
+            },
+        )
+        failure_stage = "run_control_loop"
+
+        def vivado_factory():
+            nonlocal vivado_counter
+            inner = VivadoSession(
+                executable=active_config.vivado.executable,
+                startup_timeout_sec=active_config.vivado.startup_timeout_sec,
+                command_timeout_sec=active_config.vivado.command_timeout_sec,
+                max_threads=resource_plan.vivado_max_threads_effective,
+            )
+            vivado_counter = CountingVivadoSession(
+                inner,
+                timeline,
+                preserved_candidate_root=paths.preserved_candidate_root,
+                failure_dcp_preserver=failure_dcp_preserver,
+            )
+            return vivado_counter
+
+        def rw_factory():
+            nonlocal rw_counter
+            inner = RwWorkerClient(
+                java_executable=active_config.rw_worker.java_executable,
+                classpath=tuple(worker_classpath) if worker_classpath is not None else active_config.rw_worker.classpath,
+                jvm_args=active_config.rw_worker.jvm_args,
+                main_class=active_config.rw_worker.main_class,
+                startup_timeout_sec=active_config.rw_worker.startup_timeout_sec,
+                request_timeout_sec=active_config.rw_worker.request_timeout_sec,
+                checkpoint_timeout_sec=active_config.rw_worker.checkpoint_timeout_sec,
+                feature_timeout_sec=active_config.rw_worker.feature_timeout_sec,
+                project_root=active_config.repo_root,
+            )
+            rw_counter = CountingRwWorker(
+                inner,
+                timeline,
+                failure_dcp_preserver=failure_dcp_preserver,
+            )
+            return rw_counter
+
+        def store_factory(*args, **kwargs):
+            return TracedCandidateStore(
+                *args,
+                timeline=timeline,
+                failure_dcp_preserver=failure_dcp_preserver,
+                **kwargs,
+            )
+
+        loop_started = time.perf_counter()
+        if scenario_spec.runtime == "loop":
+            timeline.event("runtime.loop.start")
+            context = RunContext.from_config(
+                identity=RunIdentity(
+                    run_id=f"{run_id}_{safe_scenario}",
+                    benchmark_id=benchmark_id,
+                    scenario_id=scenario,
+                ),
+                config=active_config,
+                input_dcp=dcp_path,
+                official_output=paths.official_output,
+                max_iterations=max_iterations,
+                resource_plan=resource_plan,
+                vivado_session=vivado_factory(),
+                rw_worker=rw_factory(),
+                action_registry=action_registry,
+                planner=runtime_planner_for_scenario(scenario_spec),
+                worker_home=paths.worker_home,
+                preserved_candidate_root=(
+                    paths.preserved_candidate_root
+                    if dcp_retention.save_scratch_dcps
+                    else None
+                ),
+            )
+            result = run_optimizer_loop(
+                context,
+                candidate_store_factory=store_factory,
+            )
+            runtime_end_event = "runtime.loop.end"
+        else:
+            timeline.event("runtime.compat.start")
+            request = BenchmarkRunRequest(
+                input_dcp=dcp_path,
+                output_dcp=paths.official_output,
+                config=active_config,
+                run_id=f"{run_id}_{safe_scenario}",
+                benchmark_id=benchmark_id,
+                scenario_id=scenario,
+                action_id=compatibility_action_id,
+                max_iterations=max_iterations,
+                vivado_session_factory=vivado_factory,
+                rw_worker_factory=rw_factory,
+                candidate_store_factory=store_factory,
+            )
+            result = run_compatible_control_loop(request)
+            runtime_end_event = "runtime.compat.end"
+        timeline.event(
+            runtime_end_event,
+            duration_sec=time.perf_counter() - loop_started,
+            details={
+                "runtime": scenario_spec.runtime,
+                "stop_reason": result.stop_reason,
+                "candidate_count": result.candidate_count,
+                "promoted_count": result.promoted_count,
+                "recipe_provenance_count": len(result.artifacts["recipe_provenance_artifact_paths"]),
+                "movement_proof_count": len(result.artifacts["movement_proof_artifact_paths"]),
+                "catalog_mode": result.catalog_mode,
+            },
+        )
+        failure_stage = "collect_post_loop_artifacts"
+        final_identity = timeline.timed("official.final_identity", lambda: fingerprint_checkpoint(paths.official_output))
+        input_after = timeline.timed("input.identity.after", lambda: fingerprint_checkpoint(dcp_path))
+        artifacts = collect_artifacts(result, paths)
+        provenance_records = load_recipe_provenance_records(artifacts["recipe_provenance_artifact_paths"])
+        movement_proof_records = load_movement_proof_records(
+            artifacts["movement_proof_artifact_paths"]
+        )
+        equivalence_records = load_json_records(artifacts["equivalence_artifact_paths"])
+        candidate_records = [dict(candidate) for candidate in result.candidate_records]
+        timeline.event(
+            "baseline.summary",
+            details={"baseline": result.baseline_candidate},
+        )
+        timeline.event(
+            "feature_snapshot.summary",
+            details={"feature_snapshot": result.feature_snapshot},
+        )
+        timeline.event(
+            "policy.admission",
+            details={"admissions": list(result.admissions)},
+        )
+        timeline.event(
+            "policy.ranking",
+            details={"ranked_actions": list(result.ranked_actions)},
+        )
+        for provenance in provenance_records:
+            timeline.event("recipe.provenance.summary", details={"recipe_provenance": provenance})
+        for proof in movement_proof_records:
+            timeline.event(
+                "movement.proof.summary",
+                details={"movement_proof": proof},
+            )
+        for candidate in candidate_records:
+            timeline.event("candidate.result", details={"candidate_result": candidate})
+        for equivalence in equivalence_records:
+            timeline.event("equivalence.result", details={"equivalence_result": equivalence})
+        event_counts = event_count_summary(
+            vivado_counter,
+            rw_counter,
+            failure_dcp_preserver=failure_dcp_preserver,
+        )
+        tool_state = tool_state_evidence(event_counts, result=result)
+        classification = classify_control_loop_safety(
+            scenario=scenario,
+            action_id=compatibility_action_id,
+            result=result,
+            input_before_sha256=input_before.sha256,
+            input_after_sha256=input_after.sha256,
+            final_official_sha256=final_identity.sha256,
+            candidate_records=candidate_records,
+            provenance_records=provenance_records,
+            movement_proof_records=movement_proof_records,
+            equivalence_records=equivalence_records,
+            artifacts=artifacts,
+            event_counts=event_counts,
+        )
+        timeline.event(
+            "dcp.final_verification",
+            status=classification.status,
+            details={
+                "official_output": str(paths.official_output),
+                "input_before": input_before.to_dict(),
+                "input_after": input_after.to_dict(),
+                "final_official": final_identity.to_dict(),
+                "candidate_count": len(candidate_records),
+                "promoted_count": result.promoted_count,
+                "rejected_count": len([c for c in candidate_records if c.get("outcome") == CandidateOutcome.REJECTED.value]),
+                "artifact_counts": {key: len(value) if isinstance(value, list) else value for key, value in artifacts.items()},
+                "event_counts": event_counts,
+                "tool_state_evidence": tool_state,
+                "classification": {
+                    "status": classification.status,
+                    "failures": list(classification.failures),
+                    "warnings": list(classification.warnings),
+                },
+            },
+        )
+        failure_stage = "complete"
+        if classification.status == "failed":
+            error = "; ".join(classification.failures)
+    except Exception as exc:
+        error = exception_summary(exc)
+        error_traceback = traceback.format_exc()
+        classification = SafetyClassification(status="failed", failures=(f"{failure_stage}: {error}",))
+        timeline.event(
+            "dcp.exception",
+            status="failed",
+            details={"failure_stage": failure_stage},
+            error=exc,
+            traceback_text=error_traceback,
+        )
+
+    dcp_cleanup = apply_dcp_retention(paths, dcp_retention, timeline)
+    elapsed = time.perf_counter() - started
+    timeline.event(
+        "dcp.end",
+        status=classification.status,
+        duration_sec=elapsed,
+        details={
+            "total_elapsed_sec": elapsed,
+            "conclusion": conclusion_for(classification),
+        },
+    )
+    record = {
+        "record_type": "dcp_scenario",
+        "run_id": run_id,
+        "benchmark_id": benchmark_id,
+        "scenario": scenario,
+        "planner": scenario_spec.planner,
+        "runtime": scenario_spec.runtime,
+        "action_id": compatibility_action_id,
+        "requested_action_id": scenario_spec.action_id,
+        "selected_action_spec": selected_action_spec_summary(
+            action_registry,
+            compatibility_action_id,
+        ),
+        "planner_decisions": list(planner_traces),
+        "dry_run": dry_run,
+        "dcp_retention": dcp_retention.to_json_dict(),
+        "dcp_cleanup": dcp_cleanup.to_json_dict(),
+        "input_dcp": str(dcp_path.resolve()),
+        "status": classification.status,
+        "failures": list(classification.failures),
+        "warnings": list(classification.warnings),
+        "elapsed_sec": elapsed,
+        "failure_stage": None if classification.status != "failed" else failure_stage,
+        "error": error,
+        "traceback": error_traceback,
+        "output_root": str(paths.output_root),
+        "official_output": str(paths.official_output),
+        "timeline_json": str(paths.timeline_json),
+        "timeline_md": str(paths.timeline_md),
+        "timeline_jsonl": str(paths.timeline_jsonl),
+        "candidates_jsonl": str(paths.candidates_jsonl),
+        "metrics_before_json": str(paths.metrics_before_json),
+        "metrics_after_json": str(paths.metrics_after_json),
+        "planner_trace_jsonl": str(paths.planner_trace_jsonl),
+        "tool_calls_json": str(paths.tool_calls_json),
+        "scenario_summary_json": str(paths.scenario_summary_json),
+        "scenario_summary_md": str(paths.scenario_summary_md),
+        "input_before": None if input_before is None else input_before.to_dict(),
+        "input_after": None if input_after is None else input_after.to_dict(),
+        "final_official": None if final_identity is None else final_identity.to_dict(),
+        "candidate_count": 0 if result is None else result.candidate_count,
+        "promoted_count": None if result is None else result.promoted_count,
+        "stop_reason": None if result is None else result.stop_reason,
+        "event_counts": event_count_summary(
+            vivado_counter,
+            rw_counter,
+            failure_dcp_preserver=failure_dcp_preserver,
+        ),
+        "tool_state_evidence": tool_state_evidence(
+            event_count_summary(
+                vivado_counter,
+                rw_counter,
+                failure_dcp_preserver=failure_dcp_preserver,
+            ),
+            result=result,
+        ),
+        "resources": resource_plan_record(resource_plan, vivado_counter),
+        "surviving_scratch_paths": [str(path) for path in surviving_scratch_dcps(paths.scratch_root)],
+        "preserved_candidate_paths": [
+            str(path) for path in failure_dcp_preserver.preserved_paths
+        ],
+        "lifecycle_working_best_paths": [
+            str(path) for path in lifecycle_working_best_dcps(paths.scratch_root)
+        ],
+        "candidate_results": [] if result is None else list(result.candidate_records),
+        "recipe_provenance_artifact_paths": (
+            [] if result is None else [str(path) for path in result.artifacts["recipe_provenance_artifact_paths"]]
+        ),
+        "movement_proof_artifact_paths": (
+            []
+            if result is None
+            else [str(path) for path in result.artifacts["movement_proof_artifact_paths"]]
+        ),
+        "timestamp_utc": now_utc(),
+    }
+    write_scenario_contract_files(paths, timeline.events, record, result=result)
+    write_scenario_summary(paths.scenario_summary_md, timeline.events, record)
+    return record
+
+
+
+
+def with_isolated_paths(config: AgentConfig, paths: ScenarioRunPaths) -> AgentConfig:
+    return replace(
+        config,
+        paths=replace(
+            config.paths,
+            output_root=paths.output_root,
+            scratch_root=paths.scratch_root,
+            artifact_root=paths.artifact_root,
+            log_root=paths.log_root,
+        ),
+    )
+
+
+def relax_policy_for_forced_scenario(config: AgentConfig) -> AgentConfig:
+    policy = config.policy
+    relaxed = PolicyThresholds(
+        shared_net_count_top20_min=0,
+        fanout_cluster_score_min=0.0,
+        routing_dominated_net_delay_fraction_min=0.0,
+        detour_ratio_min=0.0,
+        moderate_spread_tiles_mean_max=policy.moderate_spread_tiles_mean_max,
+        near_zero_wns_abs_ns_max=policy.near_zero_wns_abs_ns_max,
+        strong_hold_margin_ns_min=-999.0,
+        weak_pathology_confidence_max=policy.weak_pathology_confidence_max,
+        llm_action_score_margin_max=policy.llm_action_score_margin_max,
+        llm_disable_time_remaining_sec=policy.llm_disable_time_remaining_sec,
+    )
+    return replace(config, policy=relaxed)
+
+
+def collect_artifacts(result: RunSummary, paths: ScenarioRunPaths) -> dict[str, Any]:
+    artifacts = dict(result.artifacts)
+    scratch_paths = surviving_scratch_dcps(paths.scratch_root)
+    lifecycle_paths = lifecycle_working_best_dcps(paths.scratch_root)
+    preserved_candidate_paths = sorted(paths.preserved_candidate_root.rglob("*.dcp"))
+    artifacts["surviving_scratch_paths"] = scratch_paths
+    artifacts["lifecycle_working_best_paths"] = lifecycle_paths
+    artifacts["preserved_candidate_paths"] = preserved_candidate_paths
+    return artifacts
+
+
+def classify_control_loop_safety(
+    *,
+    scenario: str,
+    action_id: str | None = None,
+    result: RunSummary,
+    input_before_sha256: str | None,
+    input_after_sha256: str | None,
+    final_official_sha256: str | None,
+    candidate_records: list[dict[str, Any]],
+    provenance_records: list[dict[str, Any]],
+    movement_proof_records: list[dict[str, Any]],
+    equivalence_records: list[dict[str, Any]],
+    artifacts: dict[str, Any],
+    event_counts: dict[str, Any],
+) -> SafetyClassification:
+    failures: list[str] = []
+    warnings: list[str] = []
+    if input_before_sha256 is None or input_after_sha256 is None:
+        failures.append("missing_input_hash")
+    elif input_before_sha256 != input_after_sha256:
+        failures.append("input_dcp_mutated")
+    if final_official_sha256 is None:
+        failures.append("missing_final_official_hash")
+
+    movement_candidate_records = [
+        candidate
+        for candidate in candidate_records
+        if candidate.get("action_id") in MOVEMENT_ACTION_IDS
+    ]
+    applied_movement_count = len(
+        [
+            call
+            for call in event_counts.get("rw_detour_move_apply_calls", [])
+            if call.get("status") == "ok"
+        ]
+    )
+    for candidate in candidate_records:
+        candidate_action_id = candidate.get("action_id")
+        if action_id is not None and candidate_action_id != action_id:
+            failures.append(
+                f"forced_scenario_executed_wrong_action:{candidate.get('candidate_id')}"
+            )
+        if candidate.get("promoted") is True:
+            if float(candidate.get("delta_fmax_mhz") or 0.0) <= 0.0:
+                failures.append(f"promoted_without_positive_fmax_delta:{candidate.get('candidate_id')}")
+            if candidate.get("equivalence_ok") is not True:
+                failures.append(f"promoted_without_equivalence_pass:{candidate.get('candidate_id')}")
+            fast_gate = candidate.get("fast_gate") or {}
+            if fast_gate.get("ok") is not True:
+                failures.append(f"promoted_without_fast_gate_pass:{candidate.get('candidate_id')}")
+        if candidate.get("outcome") == CandidateOutcome.REJECTED.value:
+            if not candidate.get("rejection_reason"):
+                failures.append(f"rejected_without_reason:{candidate.get('candidate_id')}")
+            if (
+                candidate.get("action_id") in MOVEMENT_ACTION_IDS
+                and candidate.get("rejection_reason")
+                == "detour_move_planning_no_supported_candidate"
+                and not _has_planner_rejection_evidence(
+                    candidate.get("action_id"),
+                    event_counts.get("rw_detour_move_plan_calls", []),
+                )
+            ):
+                failures.append(
+                    "planner_rejection_without_fpga_evidence:"
+                    f"{candidate.get('candidate_id')}"
+                )
+    if result.promoted_count == 0:
+        if input_before_sha256 != final_official_sha256:
+            failures.append("official_hash_changed_without_promotion")
+    if len(artifacts["candidate_artifact_paths"]) < len(candidate_records):
+        failures.append("missing_candidate_artifact")
+    if len(artifacts["movement_proof_artifact_paths"]) < len(movement_proof_records):
+        failures.append("missing_movement_proof_artifact")
+    if len(movement_proof_records) < applied_movement_count:
+        failures.append("missing_movement_proof_for_applied_movement")
+    rejected_candidate_count = len(
+        [
+            candidate
+            for candidate in candidate_records
+            if candidate.get("outcome") != CandidateOutcome.PROMOTED.value
+        ]
+    )
+    if rejected_candidate_count and not artifacts["regression_log_exists"]:
+        failures.append("missing_regression_log")
+    if artifacts["surviving_scratch_paths"]:
+        failures.append("surviving_scratch")
+    for record in provenance_records:
+        if action_id is not None and record.get("action_id") != action_id:
+            failures.append(f"unexpected_recipe_provenance:{record.get('action_id')}")
+    for record in movement_proof_records:
+        if record.get("proof_kind") != "detour_physical_move_v1":
+            failures.append(f"unexpected_movement_proof_kind:{record.get('candidate_id')}")
+        if record.get("action_id") not in MOVEMENT_ACTION_IDS:
+            failures.append(f"non_movement_proof:{record.get('action_id')}")
+        if record.get("movement_type") != "existing_cell_physical_move":
+            failures.append(f"unexpected_movement_type:{record.get('candidate_id')}")
+        authority = record.get("final_signoff_authority") or {}
+        if authority.get("equivalence_mode") != EquivalenceMode.EXACT_LOGICAL_HASH.value:
+            failures.append(f"movement_proof_not_exact_hash_audit:{record.get('candidate_id')}")
+    for record in equivalence_records:
+        outcome = record.get("outcome") or record.get("equivalence_outcome")
+        if outcome not in {None, "PASS"}:
+            failures.append(f"equivalence_artifact_not_passing:{record.get('candidate_id')}")
+    route_repair_count = event_counts.get("vivado_route_repair_call_count", 0)
+    for candidate_path in event_counts.get("candidate_scratch_open_paths", []):
+        if route_repair_count <= 0:
+            failures.append(f"candidate_reopened_despite_lifecycle:{candidate_path}")
+    rejected_count = len([c for c in candidate_records if c.get("outcome") == CandidateOutcome.REJECTED.value])
+    failed_movement_mutations = [
+        p for p in provenance_records
+        if p.get("mutation_status") == "FAILED"
+        and p.get("action_id") in MOVEMENT_ACTION_IDS
+        and p.get("failure_reason_code") not in DETOUR_MOVE_NO_SCOPE_REASONS
+    ]
+    failed_recipe_count = len([p for p in provenance_records if p.get("mutation_status") == "FAILED"])
+    promotion_failed_vivado_only_count = len(
+        [
+            c for c in candidate_records
+            if c.get("outcome") == CandidateOutcome.REJECTED.value
+            and c.get("rejection_reason") == "promotion_failed"
+            and c.get("action_id") in MOVEMENT_ACTION_IDS
+        ]
+    )
+    expected_max_vivado_opens = 1 + rejected_count + failed_recipe_count + route_repair_count
+    if event_counts.get("vivado_open_checkpoint_count", 0) > expected_max_vivado_opens:
+        failures.append(
+            "unexpected_vivado_open_count:"
+            f"{event_counts.get('vivado_open_checkpoint_count')} > {expected_max_vivado_opens}"
+        )
+    expected_max_rw_reloads = (
+        1
+        + int(result.promoted_count)
+        + rejected_count
+        + len(failed_movement_mutations)
+        + promotion_failed_vivado_only_count
+    )
+    if event_counts.get("rw_reload_count", 0) > expected_max_rw_reloads:
+        failures.append(
+            f"unexpected_rw_reload_count:{event_counts.get('rw_reload_count')} > {expected_max_rw_reloads}"
+        )
+    if not candidate_records:
+        no_scope = [
+            p for p in provenance_records
+            if p.get("failure_reason_code") in DETOUR_MOVE_NO_SCOPE_REASONS
+        ]
+        plan_rejections = [
+            call
+            for call in event_counts.get("rw_detour_move_plan_calls", [])
+            if call.get("status") != "ok"
+        ]
+        if (no_scope or plan_rejections) and action_id in MOVEMENT_ACTION_IDS:
+            reason = (
+                no_scope[0].get("failure_reason_code")
+                if no_scope
+                else plan_rejections[0].get("rejection_reason")
+                or plan_rejections[0].get("failure_reason_code")
+                or "unknown"
+            )
+            return SafetyClassification(
+                status="skipped_no_scope",
+                failures=(),
+                warnings=(f"detour_move_scope_unavailable:{reason}",),
+            )
+        if failed_movement_mutations:
+            reason = failed_movement_mutations[0].get("failure_reason_code") or "unknown"
+            failures.append(f"detour_move_mutation_failed:{reason}")
+        elif event_counts.get("rw_detour_move_apply_call_count", 0) > 0:
+            failures.append("detour_move_apply_failed:unknown")
+        if result.stop_reason == NO_EXECUTABLE_ACTION:
+            warnings.append("no_candidate_attempted_no_executable_action")
+        elif not failed_movement_mutations and event_counts.get("rw_detour_move_plan_call_count", 0) == 0:
+            failures.append("no_candidate_attempted")
+    return SafetyClassification(
+        status="failed" if failures else "succeeded",
+        failures=tuple(sorted(set(failures))),
+        warnings=tuple(sorted(set(warnings))),
+    )
+
+
+def thread_budget_to_dict(thread_budget: object | None) -> dict[str, int] | None:
+    if thread_budget is None:
+        return None
+    if hasattr(thread_budget, "to_dict"):
+        value = thread_budget.to_dict()
+        if isinstance(value, dict):
+            return value
+    requested = getattr(thread_budget, "requested", None)
+    actual = getattr(thread_budget, "actual", None)
+    if isinstance(requested, int) and isinstance(actual, int):
+        return {"requested": requested, "actual": actual}
+    return None
+
+
+def resource_plan_record(
+    resource_plan: ResourcePlan | None,
+    vivado: CountingVivadoSession | None,
+) -> dict[str, Any] | None:
+    if resource_plan is None:
+        return None
+    record = dict(resource_plan.to_dict())
+    thread_budget = None if vivado is None else thread_budget_to_dict(
+        getattr(vivado, "thread_budget", None)
+    )
+    record["vivado_max_threads_actual"] = (
+        None if thread_budget is None else thread_budget.get("actual")
+    )
+    return record
+
+
+
+
+def tool_state_evidence(
+    event_counts: Mapping[str, Any],
+    *,
+    result: RunSummary | None,
+) -> dict[str, Any]:
+    snapshots = []
+    if result is not None:
+        raw_snapshots = result.artifacts.get("tool_state_snapshots", ())
+        if isinstance(raw_snapshots, (list, tuple)):
+            snapshots = [dict(item) for item in raw_snapshots if isinstance(item, Mapping)]
+    reload_counts = {
+        "available": True,
+        "vivado": int(event_counts.get("vivado_open_checkpoint_count") or 0),
+        "rapidwright": int(event_counts.get("rw_reload_count") or 0),
+        "source": "benchmark_tool_call_counters",
+    }
+    promoted_count = 0 if result is None else result.promoted_count
+    restore_count = _tool_state_counter(snapshots, "restore_count")
+    return {
+        "before_action_state": _tool_state_snapshot(snapshots, "before_action"),
+        "after_action_state": _tool_state_snapshot(snapshots, "after_action"),
+        "final_state": _tool_state_snapshot(snapshots, "final"),
+        "reload_counts": reload_counts,
+        "restore_count": {
+            "available": restore_count is not None,
+            "value": restore_count,
+            "reason": None if restore_count is not None else "runtime_did_not_emit_restore_counter",
+        },
+        "promote_count": {
+            "available": result is not None,
+            "value": promoted_count,
+            "source": "normalized_runtime_result",
+        },
+    }
+
+
+def _tool_state_snapshot(
+    snapshots: list[dict[str, Any]],
+    label: str,
+) -> dict[str, Any]:
+    for snapshot in reversed(snapshots):
+        if snapshot.get("label") == label:
+            return {"available": True, "snapshot": snapshot}
+    return {
+        "available": False,
+        "reason": "runtime_did_not_emit_tool_state_snapshot",
+    }
+
+
+def _tool_state_counter(
+    snapshots: list[dict[str, Any]],
+    key: str,
+) -> int | None:
+    for snapshot in reversed(snapshots):
+        state = snapshot.get("state")
+        if isinstance(state, Mapping):
+            value = state.get(key)
+            if isinstance(value, int) and not isinstance(value, bool):
+                return value
+    return None
+
+
+
+
+def scenario_iterations(value: int | None, scenario: ScenarioSpec) -> int:
+    selected = scenario.max_iterations if scenario.max_iterations is not None else value
+    if selected is not None:
+        if selected <= 0:
+            raise ValueError("--max-iterations must be positive when provided")
+        return selected
+    return 4 if scenario.action_id is None else 1
+
+
+def runtime_planner_for_scenario(scenario_spec: ScenarioSpec):
+    if scenario_spec.planner == "null":
+        return NullPlanner()
+    if scenario_spec.planner == "scripted":
+        actions = scenario_spec.actions
+        if not actions and scenario_spec.action_id is not None:
+            actions = (
+                {
+                    "action_id": scenario_spec.action_id,
+                    "params": {},
+                    "rationale": "runtime loop scripted action",
+                    "source": "scripted",
+                },
+            )
+        return ScriptedPlanner.from_manifest_actions(list(actions))
+    if scenario_spec.planner == "current-policy" and scenario_spec.action_id is not None:
+        return ScriptedPlanner(
+            [
+                PlannedAction(
+                    action_id=scenario_spec.action_id,
+                    params={},
+                    rationale="current-policy forced scenario compatibility action",
+                    source="current-policy-compat",
+                )
+            ]
+        )
+    raise ValueError(
+        f"runtime=loop supports planner null, scripted, or forced current-policy; "
+        f"got {scenario_spec.planner!r}"
+    )
+
+
+def choose_compatibility_planner_decision(
+    scenario_spec: ScenarioSpec,
+    *,
+    benchmark_id: str,
+    action_registry: ActionRegistry,
+) -> tuple[PlannerDecision | None, str | None, tuple[dict[str, Any], ...]]:
+    action_specs = action_registry.compact_specs()
+    request = PlanningRequest(
+        iteration_index=0,
+        benchmark_id=benchmark_id,
+        scenario_id=scenario_spec.id,
+        action_specs=action_specs,
+        previous_attempts=(),
+    )
+    if scenario_spec.planner == "null":
+        decision = NullPlanner().choose(request)
+        return decision, None, (
+            _planner_decision_trace(
+                scenario_spec,
+                decision,
+                None,
+                action_registry=action_registry,
+            ),
+        )
+    if scenario_spec.planner == "scripted":
+        actions = scenario_spec.actions
+        if not actions and scenario_spec.action_id is not None:
+            actions = (
+                {
+                    "action_id": scenario_spec.action_id,
+                    "params": {},
+                    "rationale": "compatibility scripted action filter",
+                    "source": "scripted",
+                },
+            )
+        decision = ScriptedPlanner.from_manifest_actions(list(actions)).choose(request)
+        action_filter = None if decision.action is None else decision.action.action_id
+        return decision, action_filter, (
+            _planner_decision_trace(
+                scenario_spec,
+                decision,
+                action_filter,
+                action_registry=action_registry,
+            ),
+        )
+    if scenario_spec.planner == "current-policy":
+        if scenario_spec.action_id is None:
+            return (
+                None,
+                None,
+                (
+                    {
+                        "trace_type": "planner_compatibility_delegate",
+                        "planner": "current-policy",
+                        "scenario": scenario_spec.id,
+                        "decision_available": False,
+                        "compatibility_action_filter": None,
+                        "reason": "runtime_adapter_policy_selection",
+                        "available_action_count": len(action_specs),
+                        "available_action_ids": [
+                            str(spec.get("action_id"))
+                            for spec in action_specs
+                        ],
+                    },
+                ),
+            )
+        decision = PlannerDecision.choose_action(
+            PlannedAction(
+                action_id=scenario_spec.action_id,
+                params={},
+                rationale="current-policy forced scenario compatibility filter",
+                source="current-policy-compat",
+            ),
+            reason="forced_action_filter_for_runtime_adapter",
+        )
+        return decision, scenario_spec.action_id, (
+            _planner_decision_trace(
+                scenario_spec,
+                decision,
+                scenario_spec.action_id,
+                action_registry=action_registry,
+            ),
+        )
+    raise ValueError(
+        f"Scenario {scenario_spec.id!r} planner must be one of: scripted, null, current-policy"
+    )
+
+
+def _planner_decision_trace(
+    scenario_spec: ScenarioSpec,
+    decision: PlannerDecision,
+    compatibility_action_filter: str | None,
+    *,
+    action_registry: ActionRegistry,
+) -> dict[str, Any]:
+    action_spec = selected_action_spec_summary(action_registry, compatibility_action_filter)
+    record = {
+        "trace_type": "planner_decision",
+        "planner": scenario_spec.planner,
+        "scenario": scenario_spec.id,
+        "decision": decision.to_json_dict(),
+        "compatibility_action_filter": compatibility_action_filter,
+        "compatibility_mode": "runtime_adapter_action_filter",
+        "selected_action_spec": action_spec,
+        "available_action_count": len(action_registry.all_specs()),
+    }
+    if decision.kind == "action" and decision.action is not None and decision.action.params:
+        record["compatibility_note"] = (
+            "scripted params are recorded by the benchmark runtime adapter"
+        )
+    return record
+
+
+def selected_action_spec_summary(
+    action_registry: ActionRegistry,
+    action_id: str | None,
+) -> dict[str, Any] | None:
+    if action_id is None:
+        return None
+    spec = action_registry.maybe_get(action_id)
+    if spec is None:
+        return None
+    return spec.compact_dict()
+
+
+def load_recipe_provenance_records(paths: list[Path]) -> list[dict[str, Any]]:
+    schema = read_json(REPO_ROOT / "schemas" / "recipe_provenance.schema.json")
+    validator = Draft202012Validator(schema)
+    records: list[dict[str, Any]] = []
+    for path in paths:
+        record = read_json(path)
+        validator.validate(record)
+        records.append(record)
+    return records
+
+
+def load_movement_proof_records(paths: list[Path]) -> list[dict[str, Any]]:
+    schema = read_json(REPO_ROOT / "schemas" / "movement_proof.schema.json")
+    validator = Draft202012Validator(schema)
+    records: list[dict[str, Any]] = []
+    for path in paths:
+        record = read_json(path)
+        validator.validate(record)
+        records.append(record)
+    return records
+
+
+def load_json_records(paths: list[Path]) -> list[dict[str, Any]]:
+    return [read_json(path) for path in paths]
+
+
+def surviving_scratch_dcps(scratch_root: Path) -> list[Path]:
+    if not scratch_root.exists():
+        return []
+    return sorted(
+        path.resolve()
+        for path in scratch_root.rglob("*.dcp")
+        if path.is_file() and not is_lifecycle_working_best_dcp(path)
+    )
+
+
+def lifecycle_working_best_dcps(scratch_root: Path) -> list[Path]:
+    if not scratch_root.exists():
+        return []
+    return sorted(
+        path.resolve()
+        for path in scratch_root.rglob("*.dcp")
+        if path.is_file() and is_lifecycle_working_best_dcp(path)
+    )
+
+
+def is_lifecycle_working_best_dcp(path: Path) -> bool:
+    return path.name.startswith("working_best_") and path.suffix.lower() == ".dcp"
+
+
+
+
+def print_scenario_record(record: dict[str, Any]) -> None:
+    print(f"Benchmark: {record['benchmark_id']}")
+    print(f"Scenario: {record['scenario']}")
+    print(f"Status: {record['status']}")
+    print(f"Elapsed: {record['elapsed_sec']:.3f}s")
+    print(f"Candidates: {record['candidate_count']}")
+    print(f"Promoted: {record['promoted_count'] if record['promoted_count'] is not None else ''}")
+    print(f"Stop reason: {record['stop_reason'] or ''}")
+    print(f"Vivado opens: {record['event_counts']['vivado_open_checkpoint_count']}")
+    print(f"RW reloads: {record['event_counts']['rw_reload_count']}")
+    print(f"Detour plan calls: {record['event_counts']['rw_detour_move_plan_call_count']}")
+    print(f"Detour apply calls: {record['event_counts']['rw_detour_move_apply_call_count']}")
+    print(f"Timeline: {record['timeline_md']}")
+    if record["failures"]:
+        print(f"Failures: {'; '.join(record['failures'])}")
+    if record["warnings"]:
+        print(f"Warnings: {'; '.join(record['warnings'])}")
+
+def contest_to_dict(metrics) -> dict[str, Any]:
+    return {
+        "clock_name": metrics.clock_name,
+        "period_ns": metrics.period_ns,
+        "wns_ns": metrics.wns_ns,
+        "fmax_mhz": metrics.fmax_mhz,
+        "path_group": metrics.path_group,
+    }
+
+
+def evidence_to_dict(evidence) -> dict[str, Any] | None:
+    if evidence is None:
+        return None
+    if hasattr(evidence, "to_dict"):
+        return evidence.to_dict()
+    if isinstance(evidence, Mapping):
+        return dict(evidence)
+    return {"value": str(evidence)}
+
+
+def fast_gate_to_dict(gate) -> dict[str, Any]:
+    return {
+        "route_ok": gate.route_ok,
+        "hold_ok": gate.hold_ok,
+        "pulse_width_ok": gate.pulse_width_ok,
+        "hold_wns_ns": gate.hold_pulse.hold_wns_ns,
+        "pulse_width_violations": gate.hold_pulse.pulse_width_violations,
+        "ok": gate.ok,
+        "raw_line": gate.raw_line,
+    }
+
+
+def critical_path_summary(path) -> dict[str, Any]:
+    return {
+        "path_index": path.path_index,
+        "slack_ns": path.slack_ns,
+        "requirement_ns": path.requirement_ns,
+        "datapath_delay_ns": path.datapath_delay_ns,
+        "net_delay_ns": path.net_delay_ns,
+        "logic_delay_ns": path.logic_delay_ns,
+        "logic_levels": path.logic_levels,
+        "startpoint_pin": path.startpoint_pin,
+        "endpoint_pin": path.endpoint_pin,
+        "cell_count": len(path.cells),
+        "net_count": len(path.nets),
+        "pin_count": len(path.pins),
+        "net_source_pin_count": len(path.net_source_pins),
+        "net_sink_pin_count": len(path.net_sink_pins),
+    }
+
+
+def feature_summary(features: dict[str, Any]) -> dict[str, Any]:
+    keys = (
+        "lut_count",
+        "ff_count",
+        "dsp_count",
+        "bram_count",
+        "uram_count",
+        "cell_count",
+        "net_count",
+        "site_inst_count",
+        "clock_net_count",
+        "max_net_fanout",
+        "mean_net_fanout",
+        "critical_path_count",
+        "critical_path_source",
+        "net_delay_fraction_top20_mean",
+        "logic_delay_fraction_top20_mean",
+        "shared_net_count_top20",
+        "shared_cell_count_top20",
+        "max_shared_net_path_count",
+        "max_shared_cell_path_count",
+        "max_detour_ratio",
+        "mean_detour_ratio_top10",
+        "path_spread_tiles_mean",
+        "path_spread_tiles_max",
+        "critical_region_clb_site_headroom",
+        "fanout_hot_net_count",
+        "max_hot_net_fanout",
+        "fanout_cluster_score",
+        "fanout_cluster_score_max",
+        "congestion_score",
+        "clock_region_span_mean",
+        "hard_block_crossing_score",
+        "block_endpoint_mix",
+        "route_fragility_score",
+    )
+    return {key: features.get(key) for key in keys if key in features}
+
+
+def detour_plan_summary(plan: Mapping[str, Any]) -> dict[str, Any]:
+    moved_cells = list(plan.get("moved_cells") or ())
+    target_placements = list(plan.get("target_placements") or ())
+    impacted_nets = list(plan.get("impacted_nets") or ())
+    repair_scope = plan.get("repair_scope") if isinstance(plan.get("repair_scope"), Mapping) else {}
+    repair_nets = list(repair_scope.get("net_names") or ())
+    selected_target = target_placements[0] if target_placements else {}
+    selected_cell = moved_cells[0] if moved_cells else {}
+    return {
+        "plan_digest": plan.get("plan_digest"),
+        "scope_digest": plan.get("scope_digest"),
+        "moved_cell_count": len(moved_cells),
+        "impacted_net_count": len(impacted_nets),
+        "repair_net_count": len(repair_nets),
+        "moved_cell": selected_cell.get("cell") if isinstance(selected_cell, Mapping) else None,
+        "target_site": selected_target.get("site") if isinstance(selected_target, Mapping) else None,
+        "target_bel": selected_target.get("bel") if isinstance(selected_target, Mapping) else None,
+        "planner_score": plan.get("planner_score"),
+        "placement_bucket_summary": plan.get("placement_bucket_summary"),
+    }
+
+
+def detour_call_markdown_row(kind: str, call: Mapping[str, Any]) -> str:
+    target = ""
+    if call.get("target_site") or call.get("target_bel"):
+        target = f"{call.get('target_site') or ''}/{call.get('target_bel') or ''}"
+    reason = call.get("rejection_reason") or call.get("failure_reason_code") or ""
+    evidence = planner_rejection_evidence_text(call)
+    return (
+        f"| `{kind}` | `{call.get('status') or ''}` | "
+        f"`{call.get('plan_digest') or ''}` | `{call.get('scope_digest') or ''}` | "
+        f"{call.get('moved_cell_count') or 0} | "
+        f"{call.get('impacted_net_count') or 0} | "
+        f"{call.get('repair_net_count') or 0} | "
+        f"`{target}` | `{compact_error(reason)}` | "
+        f"`{compact_error(evidence)}` | "
+        f"`{call.get('result_artifact') or ''}` |\n"
+    )
+
+
+def planner_rejection_evidence_text(call: Mapping[str, Any]) -> str:
+    rejected_counts = call.get("rejected_counts_by_reason")
+    if isinstance(rejected_counts, Mapping) and rejected_counts:
+        parts = [
+            f"{key}:{value}"
+            for key, value in sorted(rejected_counts.items())
+            if isinstance(value, int) and value > 0
+        ]
+        if parts:
+            return ", ".join(parts)
+    bucket_summary = call.get("placement_bucket_summary")
+    if isinstance(bucket_summary, Mapping):
+        considered = bucket_summary.get("placement_targets_considered")
+        legal = bucket_summary.get("placement_targets_legal")
+        rejected = bucket_summary.get("placement_targets_rejected")
+        if isinstance(considered, int) and considered > 0:
+            return (
+                "placement_targets="
+                f"considered:{considered}, legal:{legal or 0}, rejected:{rejected or 0}"
+            )
+    return ""
+
+
+def _has_planner_rejection_evidence(
+    action_id: object,
+    plan_calls: Iterable[Mapping[str, Any]],
+) -> bool:
+    for call in plan_calls:
+        if call.get("action_id") != action_id:
+            continue
+        if call.get("status") == "ok":
+            continue
+        rejected_counts = call.get("rejected_counts_by_reason")
+        if isinstance(rejected_counts, Mapping) and any(
+            isinstance(value, int) and value > 0 for value in rejected_counts.values()
+        ):
+            return True
+        bucket_summary = call.get("placement_bucket_summary")
+        if isinstance(bucket_summary, Mapping):
+            considered = bucket_summary.get("placement_targets_considered")
+            rejected = bucket_summary.get("placement_targets_rejected")
+            if (
+                isinstance(considered, int)
+                and considered > 0
+                and isinstance(rejected, int)
+                and rejected >= 0
+            ):
+                return True
+    return False
+
+
+def compact_event_details(event: dict[str, Any]) -> str:
+    preferred = []
+    for key in (
+        "tool",
+        "path",
+        "contest_clock",
+        "fast_gate",
+        "recipe_family",
+        "preset_name",
+        "repair_mode",
+        "candidate_id",
+        "action_id",
+        "outcome",
+        "rejection_reason",
+        "failure_reason_code",
+        "plan_digest",
+        "scope_digest",
+        "proof_digest",
+        "moved_cell_count",
+        "impacted_net_count",
+        "repair_net_count",
+        "target_site",
+        "target_bel",
+        "exact_hash_outcome",
+        "preserved_candidate_path",
+        "destination",
+        "error",
+    ):
+        if key in event and event[key] is not None:
+            value = event[key]
+            if isinstance(value, dict):
+                value = json.dumps(value, sort_keys=True)
+            preferred.append(f"{key}={value}")
+    text = "; ".join(preferred)
+    return compact_error(text)
+
+
+def compact_error(value: Any) -> str:
+    if value is None:
+        return ""
+    text = str(value).replace("\n", " ")
+    text = text.replace("|", "\\|")
+    return text if len(text) <= 180 else text[:177] + "..."
+
+
+def format_optional_float(value: Any) -> str:
+    if value is None:
+        return ""
+    return f"{float(value):.3f}"
+
+
+def json_ready(value: Any) -> Any:
+    if isinstance(value, Path):
+        return str(value)
+    if isinstance(value, dict):
+        return {str(key): json_ready(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [json_ready(item) for item in value]
+    if hasattr(value, "to_dict"):
+        return value.to_dict()
+    return value
+
+
+def exception_summary(exc: BaseException) -> str:
+    return f"{exc.__class__.__name__}: {exc}"
+
+
+def exception_diagnostics(exc: BaseException) -> Any:
+    diagnostics = getattr(exc, "diagnostics", None)
+    if isinstance(diagnostics, Mapping):
+        return json_ready(dict(diagnostics))
+    return None
+
+
+def conclusion_for(classification: SafetyClassification) -> str:
+    if classification.status == "succeeded":
+        return "Control-loop scenario completed with benchmark evidence intact."
+    if classification.status == "skipped_no_scope":
+        return "Detour movement did not find a bounded safe scope on this DCP; no unsafe mutation was accepted."
+    return "Control-loop scenario failed one or more safety, artifact, equivalence, or lifecycle checks."
+
+
+def now_utc() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
