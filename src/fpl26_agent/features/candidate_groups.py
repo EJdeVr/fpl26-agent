@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from copy import deepcopy
 import math
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
@@ -15,6 +16,8 @@ from fpl26_agent.features.contracts import (
 )
 from fpl26_agent.features.vivado_timing import (
     VIVADO_CRITICAL_PATH_EXPORT_SCHEMA,
+    VIVADO_CRITICAL_PATH_SOURCE,
+    SelectorValidationExport,
     VivadoCriticalPathExport,
     VivadoCriticalPathRecord,
 )
@@ -127,6 +130,139 @@ def build_candidate_path_group_snapshot(
     }
 
 
+def apply_selector_validation_to_snapshot(
+    snapshot: Mapping[str, Any],
+    validation_export: SelectorValidationExport | Mapping[str, Any],
+) -> dict[str, Any]:
+    if not isinstance(snapshot, Mapping):
+        raise CandidateGroupBuildError("snapshot must be an object")
+    if snapshot.get("schema_version") != CANDIDATE_PATH_GROUP_SNAPSHOT_SCHEMA_VERSION:
+        raise CandidateGroupBuildError(
+            "snapshot schema_version must be "
+            f"{CANDIDATE_PATH_GROUP_SNAPSHOT_SCHEMA_VERSION!r}"
+        )
+    target_clock = _non_empty_string(snapshot.get("target_clock"), "target_clock")
+    current_most_critical_group_id = snapshot.get("current_most_critical_group_id")
+    if current_most_critical_group_id is not None:
+        current_most_critical_group_id = _non_empty_string(
+            current_most_critical_group_id,
+            "current_most_critical_group_id",
+        )
+    raw_groups = snapshot.get("candidate_path_groups")
+    if not isinstance(raw_groups, Sequence) or isinstance(
+        raw_groups,
+        (str, bytes, bytearray),
+    ):
+        raise CandidateGroupBuildError("candidate_path_groups must be a list")
+
+    validation_payload = (
+        validation_export.to_dict()
+        if isinstance(validation_export, SelectorValidationExport)
+        else validation_export
+    )
+    if not isinstance(validation_payload, Mapping):
+        raise CandidateGroupBuildError("validation_export must be an object")
+    if validation_payload.get("target_clock") != target_clock:
+        raise CandidateGroupBuildError("selector validation target_clock mismatch")
+    result_by_group_id = _validation_results_by_group_id(validation_payload)
+
+    updated_groups: list[dict[str, Any]] = []
+    for index, group in enumerate(raw_groups):
+        if not isinstance(group, Mapping):
+            raise CandidateGroupBuildError(
+                f"candidate_path_groups[{index}] must be an object"
+            )
+        group_payload = deepcopy(dict(group))
+        candidate_group_id = _non_empty_string(
+            group_payload.get("candidate_group_id"),
+            f"candidate_path_groups[{index}].candidate_group_id",
+        )
+        generated_name = _non_empty_string(
+            group_payload.get("generated_vivado_path_group_name"),
+            f"candidate_path_groups[{index}].generated_vivado_path_group_name",
+        )
+        if generated_name != candidate_group_id:
+            raise CandidateGroupBuildError(
+                "generated_vivado_path_group_name must equal candidate_group_id"
+            )
+        result = result_by_group_id.get(candidate_group_id)
+        if result is None:
+            raise CandidateGroupBuildError(
+                f"Missing selector validation result for {candidate_group_id}"
+            )
+        if result.get("generated_vivado_path_group_name") != candidate_group_id:
+            raise CandidateGroupBuildError(
+                f"Selector validation generated group name drift for {candidate_group_id}"
+            )
+        selector = group_payload.get("selector")
+        if not isinstance(selector, dict):
+            raise CandidateGroupBuildError(
+                f"candidate_path_groups[{index}].selector must be an object"
+            )
+        validation_block = deepcopy(dict(result.get("validation", {})))
+        diagnostics = result.get("diagnostics", [])
+        if diagnostics:
+            validation_block["diagnostics"] = deepcopy(diagnostics)
+        selector["validation"] = validation_block
+
+        status = result.get("status")
+        if status == "ok":
+            timing = result.get("timing")
+            if not isinstance(timing, Mapping):
+                raise CandidateGroupBuildError(
+                    f"Selector validation for {candidate_group_id} lacks timing"
+                )
+            if timing.get("source") != VIVADO_CRITICAL_PATH_SOURCE:
+                raise CandidateGroupBuildError(
+                    f"Selector validation timing source drift for {candidate_group_id}"
+                )
+            group_payload["timing"] = deepcopy(dict(timing))
+        elif candidate_group_id == current_most_critical_group_id:
+            raise CandidateGroupBuildError(
+                "Current most-critical candidate group failed selector validation: "
+                f"{candidate_group_id}"
+            )
+        else:
+            selector["validation"]["collected"] = False
+            selector["validation"].setdefault("reason", "selector_validation_failed")
+        updated_groups.append(group_payload)
+
+    ranked_groups = sorted(
+        updated_groups,
+        key=lambda group: (
+            _finite_float(
+                _group_timing(group).get("worst_slack_ns"),
+                f"{group['candidate_group_id']}.timing.worst_slack_ns",
+            ),
+            _finite_float(
+                _group_timing(group).get("tns_ns"),
+                f"{group['candidate_group_id']}.timing.tns_ns",
+            ),
+            -_optional_non_negative_int(
+                _group_timing(group).get("failing_path_count"),
+                default=0,
+                field=f"{group['candidate_group_id']}.timing.failing_path_count",
+            ),
+            _non_empty_string(group.get("candidate_group_id"), "candidate_group_id"),
+        ),
+    )
+    for rank, group in enumerate(ranked_groups, start=1):
+        group["current_rank"] = rank
+        group["contains_current_absolute_worst_path"] = (
+            group.get("candidate_group_id") == current_most_critical_group_id
+        )
+
+    result_snapshot = deepcopy(dict(snapshot))
+    result_snapshot["candidate_path_groups"] = ranked_groups
+    result_snapshot["current_most_critical_group_id"] = current_most_critical_group_id
+    result_snapshot["cross_group_context"] = {
+        "reference_group_id": current_most_critical_group_id,
+        "definition": "Cross-group context is not computed for this timing-only snapshot.",
+        "relationships": [],
+    }
+    return result_snapshot
+
+
 def _empty_snapshot(*, target_clock: str, iteration: int) -> dict[str, Any]:
     return {
         "schema_version": CANDIDATE_PATH_GROUP_SNAPSHOT_SCHEMA_VERSION,
@@ -140,6 +276,51 @@ def _empty_snapshot(*, target_clock: str, iteration: int) -> dict[str, Any]:
             "relationships": [],
         },
     }
+
+
+def _validation_results_by_group_id(
+    validation_payload: Mapping[str, Any],
+) -> dict[str, Mapping[str, Any]]:
+    raw_results = validation_payload.get("results")
+    if not isinstance(raw_results, Sequence) or isinstance(
+        raw_results,
+        (str, bytes, bytearray),
+    ):
+        raise CandidateGroupBuildError("selector validation results must be a list")
+    result_by_group_id: dict[str, Mapping[str, Any]] = {}
+    for index, result in enumerate(raw_results):
+        if not isinstance(result, Mapping):
+            raise CandidateGroupBuildError(
+                f"selector validation results[{index}] must be an object"
+            )
+        candidate_group_id = _non_empty_string(
+            result.get("candidate_group_id"),
+            f"selector validation results[{index}].candidate_group_id",
+        )
+        if candidate_group_id in result_by_group_id:
+            raise CandidateGroupBuildError(
+                f"Duplicate selector validation result for {candidate_group_id}"
+            )
+        result_by_group_id[candidate_group_id] = result
+    return result_by_group_id
+
+
+def _group_timing(group: Mapping[str, Any]) -> Mapping[str, Any]:
+    timing = group.get("timing")
+    if not isinstance(timing, Mapping):
+        raise CandidateGroupBuildError(
+            f"{group.get('candidate_group_id', '<unknown>')}.timing must be an object"
+        )
+    return timing
+
+
+def _optional_non_negative_int(value: Any, *, default: int, field: str) -> int:
+    if value is None:
+        return default
+    result = _finite_int(value, field)
+    if result < 0:
+        raise CandidateGroupBuildError(f"{field} must be non-negative")
+    return result
 
 
 def _coerce_vivado_export(

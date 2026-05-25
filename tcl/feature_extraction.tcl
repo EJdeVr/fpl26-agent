@@ -33,6 +33,16 @@ proc fpl26_feature_error {step reason message} {
         message $message]
 }
 
+proc fpl26_feature_selector_error {candidate_group_id step reason message} {
+    fpl26_feature_put_record FPL26_FEATURE_SELECTOR_ERROR [list \
+        schema_version 1 \
+        status error \
+        candidate_group_id $candidate_group_id \
+        step $step \
+        reason $reason \
+        message $message]
+}
+
 proc fpl26_feature_escape_name {name} {
     return [string map [list "\\" "\\\\" "|" "\\p" " " "\\s"] $name]
 }
@@ -310,7 +320,7 @@ proc fpl26_feature_optional_clock_skew {path} {
     return [expr {double($endpoint_delay) - double($start_delay) + double($pessimism)}]
 }
 
-proc fpl26_feature_emit_timing_path {path_rank path} {
+proc fpl26_feature_timing_path_fields {path_rank path} {
     fpl26_feature_validate_path_properties $path
     set pins [get_pins -quiet -of_objects $path]
     set cells [get_cells -quiet -of_objects $path]
@@ -332,7 +342,7 @@ proc fpl26_feature_emit_timing_path {path_rank path} {
     set branch_records [fpl26_feature_branch_records_for_path $pins]
     set first_data_source_pin [fpl26_feature_first_branch_source_pin_name $branch_records]
     set capture_data_pin [fpl26_feature_last_branch_sink_pin_name $branch_records]
-    fpl26_feature_put_record FPL26_FEATURE_TIMING_PATH [list \
+    return [list \
         schema_version 1 \
         path_rank $path_rank \
         slack_ns [format %.6f $slack_ns] \
@@ -358,6 +368,11 @@ proc fpl26_feature_emit_timing_path {path_rank path} {
         net_sink_pins [fpl26_feature_branch_pin_names $branch_records "sink"] \
         first_data_source_pin [fpl26_feature_escape_name $first_data_source_pin] \
         capture_data_pin [fpl26_feature_escape_name $capture_data_pin]]
+}
+
+proc fpl26_feature_emit_timing_path {path_rank path} {
+    fpl26_feature_put_record FPL26_FEATURE_TIMING_PATH \
+        [fpl26_feature_timing_path_fields $path_rank $path]
 }
 
 proc fpl26_export_vivado_critical_paths {target_clock max_paths nworst} {
@@ -405,5 +420,164 @@ proc fpl26_export_vivado_critical_paths {target_clock max_paths nworst} {
     } message]} {
         fpl26_feature_error $step export_failed $message
         error $message
+    }
+}
+
+proc fpl26_feature_resolve_exact_pin {role pin_name} {
+    if {$pin_name eq ""} {
+        error "$role must be non-empty"
+    }
+    set matches [get_pins -quiet [list $pin_name]]
+    set count [llength $matches]
+    if {$count != 1} {
+        error "$role exact pin resolution count was $count for pin '$pin_name'"
+    }
+    return [lindex $matches 0]
+}
+
+proc fpl26_feature_resolve_exact_pin_list {role pin_names require_non_empty} {
+    if {$require_non_empty && [llength $pin_names] < 1} {
+        error "$role must contain at least one pin"
+    }
+    set resolved {}
+    set seen_names {}
+    foreach pin_name $pin_names {
+        if {[lsearch -exact $seen_names $pin_name] >= 0} {
+            error "$role contains duplicate pin '$pin_name'"
+        }
+        lappend seen_names $pin_name
+        lappend resolved [fpl26_feature_resolve_exact_pin $role $pin_name]
+    }
+    return $resolved
+}
+
+proc fpl26_feature_selector_timing_paths {analysis from_pin through_pins endpoint_pins max_paths nworst} {
+    set command [list get_timing_paths -$analysis -from $from_pin]
+    foreach through_pin $through_pins {
+        lappend command -through $through_pin
+    }
+    lappend command -to $endpoint_pins -max_paths $max_paths -nworst $nworst
+    return [{*}$command]
+}
+
+proc fpl26_feature_emit_selector_setup_path {candidate_group_id path_rank path} {
+    set fields [concat \
+        [list candidate_group_id $candidate_group_id] \
+        [fpl26_feature_timing_path_fields $path_rank $path]]
+    fpl26_feature_put_record FPL26_FEATURE_SELECTOR_SETUP_PATH $fields
+}
+
+proc fpl26_feature_emit_selector_hold {candidate_group_id hold_paths} {
+    set queried_path_count [llength $hold_paths]
+    if {$queried_path_count < 1} {
+        fpl26_feature_put_record FPL26_FEATURE_SELECTOR_HOLD [list \
+            schema_version 1 \
+            status ok \
+            candidate_group_id $candidate_group_id \
+            source {Vivado hold query with same selector} \
+            collected false \
+            queried_path_count 0 \
+            min_slack_ns {} \
+            reason no_hold_paths_returned]
+        return
+    }
+    set min_slack {}
+    foreach path $hold_paths {
+        if {[lsearch -exact [list_property $path] SLACK] < 0} {
+            error "hold TIMING_PATH missing required property: SLACK"
+        }
+        set slack [get_property SLACK $path]
+        if {![string is double -strict $slack]} {
+            error "hold TIMING_PATH SLACK is not numeric"
+        }
+        if {$min_slack eq "" || double($slack) < double($min_slack)} {
+            set min_slack $slack
+        }
+    }
+    fpl26_feature_put_record FPL26_FEATURE_SELECTOR_HOLD [list \
+        schema_version 1 \
+        status ok \
+        candidate_group_id $candidate_group_id \
+        source {Vivado hold query with same selector} \
+        collected true \
+        queried_path_count $queried_path_count \
+        min_slack_ns [format %.6f $min_slack] \
+        reason {}]
+}
+
+proc fpl26_validate_candidate_selector {
+    target_clock
+    candidate_group_id
+    timing_startpoint_pin
+    first_data_source_pin
+    through_data_pins
+    timing_endpoint_pins
+    max_paths
+    nworst
+} {
+    set step validate_inputs
+    if {[catch {
+        if {$target_clock eq ""} {
+            error "target_clock must be non-empty"
+        }
+        if {$candidate_group_id eq ""} {
+            error "candidate_group_id must be non-empty"
+        }
+        if {$timing_startpoint_pin eq ""} {
+            error "timing_startpoint_pin must be non-empty"
+        }
+        if {$first_data_source_pin eq ""} {
+            error "first_data_source_pin must be non-empty"
+        }
+        if {![string is integer -strict $max_paths] || $max_paths < 1} {
+            error "max_paths must be a positive integer"
+        }
+        if {![string is integer -strict $nworst] || $nworst < 1} {
+            error "nworst must be a positive integer"
+        }
+
+        set step resolve_selector_pins
+        set from_pin [fpl26_feature_resolve_exact_pin first_data_source_pin $first_data_source_pin]
+        set through_pins [fpl26_feature_resolve_exact_pin_list through_data_pins $through_data_pins 0]
+        set endpoint_pins [fpl26_feature_resolve_exact_pin_list timing_endpoint_pins $timing_endpoint_pins 1]
+
+        set step query_setup_paths
+        set setup_paths [fpl26_feature_selector_timing_paths setup $from_pin $through_pins $endpoint_pins $max_paths $nworst]
+        set queried_path_count [llength $setup_paths]
+        foreach path $setup_paths {
+            fpl26_feature_validate_path_properties $path
+        }
+
+        set step query_hold_paths
+        set hold_paths [fpl26_feature_selector_timing_paths hold $from_pin $through_pins $endpoint_pins $max_paths $nworst]
+
+        set truncated_by_cap false
+        if {$queried_path_count == $max_paths} {
+            set truncated_by_cap true
+        }
+        fpl26_feature_reset_net_name_cache
+        fpl26_feature_put_record FPL26_FEATURE_SELECTOR_VALIDATION [list \
+            schema_version 1 \
+            status ok \
+            candidate_group_id $candidate_group_id \
+            target_clock $target_clock \
+            source {Vivado get_timing_paths} \
+            setup true \
+            max_paths_requested $max_paths \
+            nworst_requested $nworst \
+            queried_path_count $queried_path_count \
+            truncated_by_cap $truncated_by_cap]
+
+        set step emit_setup_paths
+        set path_rank 0
+        foreach path $setup_paths {
+            incr path_rank
+            fpl26_feature_emit_selector_setup_path $candidate_group_id $path_rank $path
+        }
+
+        set step emit_hold_summary
+        fpl26_feature_emit_selector_hold $candidate_group_id $hold_paths
+    } message]} {
+        fpl26_feature_selector_error $candidate_group_id $step selector_validation_failed $message
     }
 }
