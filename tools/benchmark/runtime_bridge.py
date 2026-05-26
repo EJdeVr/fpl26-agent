@@ -400,7 +400,6 @@ def validate_scenario_actions(
 ) -> None:
     if scenario_spec.action_id is not None:
         action_registry.validate_action_id(scenario_spec.action_id)
-        action_registry.validate_params(scenario_spec.action_id, {})
     for index, action in enumerate(scenario_spec.actions):
         action_id = str(action["action_id"])
         try:
@@ -505,7 +504,11 @@ def run_one_scenario(
             benchmark_id=benchmark_id,
             action_registry=action_registry,
         )
-        if planner_decision is not None and planner_decision.action is not None:
+        if (
+            planner_decision is not None
+            and planner_decision.action is not None
+            and (not dry_run or planner_decision.action.params)
+        ):
             action_registry.validate_params(
                 planner_decision.action.action_id,
                 planner_decision.action.params,

@@ -29,6 +29,7 @@ from fpl26_agent.recipes.detour_local_move import (
 )
 from fpl26_agent.types import ActionId, EquivalenceMode
 from fpl26_agent.validation.checkpoint_manager import fingerprint_checkpoint
+from tests.evidence_fixtures import evidence_feature_snapshot_dict
 
 
 class DetourLocalMoveContractTests(unittest.TestCase):
@@ -459,7 +460,7 @@ def _plan(**overrides) -> DetourMovePlan:
         "preset_ref": ActionId.MOVE_DETOUR_GUIDED.value,
         "normalized_params": normalized,
         "source_checkpoint_identity": _identity(),
-        "feature_snapshot_evidence": _feature_snapshot_evidence(),
+        "evidence_snapshot_summary": _feature_snapshot_evidence(),
         "selected_timing_evidence": {
             "path_index": 1,
             "branch_index": 0,
@@ -504,12 +505,24 @@ def _plan_for_identity(identity: Mapping[str, Any]) -> DetourMovePlan:
 
 def _feature_snapshot_evidence() -> dict:
     return {
-        "snapshot_contract": "detour_move_feature_snapshot_v1",
+        "snapshot_contract": "detour_move_evidence_snapshot_v2",
         "snapshot_identity_status": "not_declared",
+        "candidate_group_count": 1,
+        "current_most_critical_group_id": "pg_1234567890",
         "max_detour_ratio": 3.2,
-        "route_fragility_score": 0.3,
-        "critical_region_clb_site_headroom": 0.45,
-        "feature_snapshot_detour_pressure_score": 0.64,
+        "detour_supported_by_branch_geometry": True,
+        "congestion_overlap_present": False,
+        "detour_support_value": 0.8,
+        "source_fields": [
+            "candidate_path_group_snapshot.candidate_path_groups[].route_branches[].detour_ratio",
+            "candidate_path_group_snapshot.candidate_path_groups[].derived_evidence_flags.detour_supported_by_branch_geometry",
+            "candidate_path_group_snapshot.candidate_path_groups[].derived_evidence_flags.congestion_overlap_present",
+        ],
+        "used_for_scoring": [
+            "max_detour_ratio",
+            "detour_supported_by_branch_geometry",
+            "congestion_overlap_present",
+        ],
     }
 
 
@@ -716,46 +729,7 @@ class _Response:
 
 class _DetourSnapshot:
     def to_dict(self) -> dict[str, Any]:
-        return {
-            "schema_version": 1,
-            "benchmark_id": "bench",
-            "design_scale": "small",
-            "lut_count": 10,
-            "ff_count": 20,
-            "dsp_count": 1,
-            "bram_count": 2,
-            "uram_count": 0,
-            "contest": {
-                "clock_name": "clk_fpl26contest",
-                "period_ns": 4.0,
-                "wns_ns": -0.1,
-                "fmax_mhz": 243.902439,
-                "path_group": "clk_fpl26contest",
-            },
-            "net_delay_fraction_top20_mean": 0.6,
-            "logic_delay_fraction_top20_mean": 0.4,
-            "shared_net_count_top20": 3,
-            "shared_cell_count_top20": 1,
-            "max_shared_net_path_count": 2,
-            "max_shared_cell_path_count": 1,
-            "max_detour_ratio": 3.2,
-            "mean_detour_ratio_top10": 1.2,
-            "path_spread_tiles_mean": 10.0,
-            "path_spread_tiles_max": 20.0,
-            "critical_region_clb_site_headroom": 0.45,
-            "fanout_hot_net_count": 1,
-            "max_hot_net_fanout": 128,
-            "fanout_cluster_score": 0.7,
-            "fanout_cluster_score_max": 0.9,
-            "congestion_score": 0.2,
-            "clock_region_span_mean": 1.0,
-            "hard_block_crossing_score": 0.0,
-            "block_endpoint_mix": {"clb": 1.0},
-            "hold_margin_min_ns": None,
-            "route_fragility_score": 0.3,
-            "pathology_guess": "detour_dominated",
-            "pathology_confidence": 0.8,
-        }
+        return evidence_feature_snapshot_dict(benchmark_id="bench")
 
 
 class _DetourFakeWorker:

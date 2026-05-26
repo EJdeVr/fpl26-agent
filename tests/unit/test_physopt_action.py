@@ -17,15 +17,17 @@ from fpl26_agent.types import ActionId
 
 
 class PhysOptActionTests(unittest.TestCase):
-    def test_prepare_normalizes_empty_smoke_params_to_action_preset(self) -> None:
+    def test_prepare_normalizes_selected_candidate_group_params_to_action_preset(self) -> None:
         action = _physopt_action()
+        params = {"target_path_group_ids": ["pg_1234567890"]}
 
-        prepared = action.prepare(params={}, rationale="smoke", source="scripted")
-        repeated = action.prepare(params={}, rationale="smoke", source="scripted")
+        prepared = action.prepare(params=params, rationale="smoke", source="scripted")
+        repeated = action.prepare(params=params, rationale="smoke", source="scripted")
 
         self.assertEqual(prepared.action_id, ActionId.PHYSOPT_RUNTIME.value)
         self.assertEqual(prepared.params["physopt_mode"], "scoped_routing_opt")
-        self.assertEqual(prepared.metadata["planner_params"], {})
+        self.assertEqual(prepared.params["target_path_group_ids"], ["pg_1234567890"])
+        self.assertEqual(prepared.metadata["planner_params"], params)
         self.assertEqual(prepared.metadata["preset_ref"], ActionId.PHYSOPT_RUNTIME.value)
         self.assertEqual(prepared.metadata["estimated_runtime_sec"], 180)
         self.assertEqual(prepared.attempt_key, repeated.attempt_key)
@@ -35,7 +37,12 @@ class PhysOptActionTests(unittest.TestCase):
         action = _physopt_action()
 
         with self.assertRaisesRegex(ValueError, "not one of"):
-            action.prepare(params={"physopt_mode": "scoped_placement_routing_opt"})
+            action.prepare(
+                params={
+                    "physopt_mode": "scoped_placement_routing_opt",
+                    "target_path_group_ids": ["pg_1234567890"],
+                }
+            )
 
     def test_tool_contract_is_vivado_current_candidate(self) -> None:
         action = _physopt_action()
@@ -55,7 +62,10 @@ class PhysOptActionTests(unittest.TestCase):
     def test_execute_delegates_to_existing_recipe_request_shape(self) -> None:
         recipe = _FakeRecipe(mutated=True)
         action = _physopt_action(recipe=recipe)
-        prepared = action.prepare(params={}, rationale="execute")
+        prepared = action.prepare(
+            params={"target_path_group_ids": ["pg_1234567890"]},
+            rationale="execute",
+        )
         request = ActionExecutionRequest(
             context=SimpleNamespace(contest_clock="clk_fpl26contest"),
             prepared=prepared,
@@ -76,6 +86,7 @@ class PhysOptActionTests(unittest.TestCase):
         self.assertEqual(result.candidate_path, Path("scratch_1.dcp"))
         self.assertEqual(result.candidate_source, "vivado")
         self.assertEqual(result.action_params["physopt_mode"], "scoped_routing_opt")
+        self.assertEqual(result.action_params["target_path_group_ids"], ["pg_1234567890"])
         self.assertEqual(result.provenance.recipe_name, "fake_physopt")
         self.assertEqual(result.evidence["mutation_status"], "MUTATED_SCRATCH")
         self.assertEqual(len(recipe.requests), 1)
@@ -88,7 +99,7 @@ class PhysOptActionTests(unittest.TestCase):
     def test_execute_returns_failed_action_result_from_recipe_failure(self) -> None:
         recipe = _FakeRecipe(mutated=False)
         action = _physopt_action(recipe=recipe)
-        prepared = action.prepare(params={})
+        prepared = action.prepare(params={"target_path_group_ids": ["pg_1234567890"]})
 
         result = action.execute(
             ActionExecutionRequest(

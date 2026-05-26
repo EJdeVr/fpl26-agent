@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import math
+import re
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
@@ -19,8 +20,9 @@ GLOBAL_CONTEXT_ERROR_RECORD_PREFIX = "FPL26_FEATURE_GLOBAL_ERROR"
 
 BASELINE_TIMING_SOURCE = "Vivado report_timing_summary"
 CRITICAL_SAMPLE_SOURCE = "Vivado top setup paths"
-PHYSICAL_PRESSURE_SOURCE = "Vivado report_utilization; RapidWright placement unavailable in Prompt 6"
+PHYSICAL_PRESSURE_SOURCE = "Vivado report_utilization plus candidate-group placement context"
 VIVADO_UTILIZATION_SOURCE = "Vivado report_utilization"
+CANDIDATE_GROUP_ID_RE = re.compile(r"^pg_[0-9a-f]{10}([0-9a-f]{2})?$")
 
 
 class GlobalContextError(RuntimeError):
@@ -65,13 +67,13 @@ def build_global_context(
         "rapidwright_routing_pressure_summary": {
             "source": "routed_dcp",
             "computed": False,
-            "reason": "rapidwright_route_pressure_not_implemented_yet",
+            "reason": "awaiting_rapidwright_enrichment",
             "definition": "Post-route routed-resource usage proxy; not Vivado congestion.",
         },
         "global_fanout_context": {
             "source": "RapidWright netlist/connectivity",
             "computed": False,
-            "reason": "rapidwright_fanout_context_not_implemented_yet",
+            "reason": "awaiting_rapidwright_candidate_group_enrichment",
         },
         "optimization_blockers": collect_optimization_blockers(),
         "previous_attempts": _previous_attempts_payload(previous_attempts),
@@ -222,7 +224,7 @@ def collect_physical_pressure(vivado_session: VivadoSession) -> dict[str, Any]:
         "placement": {
             "target_clock_logic_bbox_tiles": {
                 "available": False,
-                "reason": "rapidwright_target_clock_geometry_not_implemented_yet",
+                "reason": "target_clock_membership_not_available_for_global_bbox",
             },
             "num_loc_fixed_cells_in_target_clock": {
                 "available": False,
@@ -237,7 +239,7 @@ def collect_physical_pressure(vivado_session: VivadoSession) -> dict[str, Any]:
 
 
 def collect_optimization_blockers() -> dict[str, Any]:
-    target_clock_reason = "target_clock_membership_not_available_until_mapping"
+    target_clock_reason = "candidate_group_blockers_collected_after_mapping"
     return {
         "source": "Vivado properties + RapidWright DCP metadata where available",
         "scope": "target_clock",
@@ -339,8 +341,150 @@ def _previous_attempts_payload(
     for index, attempt in enumerate(previous_attempts):
         if not isinstance(attempt, Mapping):
             raise GlobalContextError(f"previous_attempts[{index}] must be an object")
-        result.append(dict(attempt))
+        result.append(_previous_attempt_payload(attempt, index))
     return result
+
+
+def _previous_attempt_payload(
+    attempt: Mapping[str, Any],
+    index: int,
+) -> dict[str, Any]:
+    target_ids = _previous_attempt_group_ids(
+        attempt.get("target_candidate_group_ids"),
+        f"previous_attempts[{index}].target_candidate_group_ids",
+    )
+    per_group = _previous_attempt_per_group_results(
+        attempt.get("per_group_result"),
+        target_ids=target_ids,
+        field=f"previous_attempts[{index}].per_group_result",
+    )
+    payload: dict[str, Any] = {
+        "schema_version": str(
+            attempt.get("schema_version") or "previous_attempt_record_v1"
+        ),
+        "iteration": _previous_attempt_non_negative_int(
+            attempt.get("iteration"),
+            f"previous_attempts[{index}].iteration",
+        ),
+        "target_candidate_group_ids": target_ids,
+        "action": _previous_attempt_string(
+            attempt.get("action"),
+            f"previous_attempts[{index}].action",
+        ),
+        "accepted": _previous_attempt_bool(
+            attempt.get("accepted"),
+            f"previous_attempts[{index}].accepted",
+        ),
+        "global_wns_before_ns": _previous_attempt_number(
+            attempt.get("global_wns_before_ns"),
+            f"previous_attempts[{index}].global_wns_before_ns",
+        ),
+        "global_wns_after_ns": _previous_attempt_number(
+            attempt.get("global_wns_after_ns"),
+            f"previous_attempts[{index}].global_wns_after_ns",
+        ),
+        "global_tns_before_ns": _previous_attempt_number(
+            attempt.get("global_tns_before_ns"),
+            f"previous_attempts[{index}].global_tns_before_ns",
+        ),
+        "global_tns_after_ns": _previous_attempt_number(
+            attempt.get("global_tns_after_ns"),
+            f"previous_attempts[{index}].global_tns_after_ns",
+        ),
+        "per_group_result": per_group,
+    }
+    if payload["schema_version"] != "previous_attempt_record_v1":
+        raise GlobalContextError(
+            f"previous_attempts[{index}].schema_version must be "
+            "previous_attempt_record_v1"
+        )
+    return payload
+
+
+def _previous_attempt_group_ids(value: Any, field: str) -> list[str]:
+    if not isinstance(value, Sequence) or isinstance(value, (str, bytes, bytearray)):
+        raise GlobalContextError(f"{field} must be a list")
+    result: list[str] = []
+    for item_index, item in enumerate(value):
+        group_id = _previous_attempt_string(item, f"{field}[{item_index}]")
+        if CANDIDATE_GROUP_ID_RE.fullmatch(group_id) is None:
+            raise GlobalContextError(f"{field}[{item_index}] is not a candidate group id")
+        if group_id in result:
+            raise GlobalContextError(f"{field} contains duplicate group id {group_id}")
+        result.append(group_id)
+    if not result:
+        raise GlobalContextError(f"{field} must not be empty")
+    return result
+
+
+def _previous_attempt_per_group_results(
+    value: Any,
+    *,
+    target_ids: Sequence[str],
+    field: str,
+) -> list[dict[str, Any]]:
+    if not isinstance(value, Sequence) or isinstance(value, (str, bytes, bytearray)):
+        raise GlobalContextError(f"{field} must be a list")
+    result: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    target_set = set(target_ids)
+    for item_index, item in enumerate(value):
+        if not isinstance(item, Mapping):
+            raise GlobalContextError(f"{field}[{item_index}] must be an object")
+        group_id = _previous_attempt_string(
+            item.get("candidate_group_id"),
+            f"{field}[{item_index}].candidate_group_id",
+        )
+        if group_id not in target_set:
+            raise GlobalContextError(
+                f"{field}[{item_index}].candidate_group_id is not targeted"
+            )
+        if group_id in seen:
+            raise GlobalContextError(f"{field} contains duplicate group id {group_id}")
+        seen.add(group_id)
+        result.append(
+            {
+                "candidate_group_id": group_id,
+                "worst_slack_before_ns": _previous_attempt_number(
+                    item.get("worst_slack_before_ns"),
+                    f"{field}[{item_index}].worst_slack_before_ns",
+                ),
+                "worst_slack_after_ns": _previous_attempt_number(
+                    item.get("worst_slack_after_ns"),
+                    f"{field}[{item_index}].worst_slack_after_ns",
+                ),
+            }
+        )
+    if seen != target_set:
+        raise GlobalContextError(f"{field} must cover every targeted group")
+    return result
+
+
+def _previous_attempt_string(value: Any, field: str) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise GlobalContextError(f"{field} must be a non-empty string")
+    return value.strip()
+
+
+def _previous_attempt_bool(value: Any, field: str) -> bool:
+    if not isinstance(value, bool):
+        raise GlobalContextError(f"{field} must be a boolean")
+    return value
+
+
+def _previous_attempt_non_negative_int(value: Any, field: str) -> int:
+    if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+        raise GlobalContextError(f"{field} must be a non-negative integer")
+    return value
+
+
+def _previous_attempt_number(value: Any, field: str) -> float:
+    if not isinstance(value, (int, float)) or isinstance(value, bool):
+        raise GlobalContextError(f"{field} must be finite")
+    result = float(value)
+    if not math.isfinite(result):
+        raise GlobalContextError(f"{field} must be finite")
+    return _rounded(result)
 
 
 def _export_target_clock(

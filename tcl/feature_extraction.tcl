@@ -69,66 +69,96 @@ proc fpl26_feature_summary_key {value} {
     return $normalized
 }
 
-proc fpl26_feature_parse_timing_summary_values {report_text} {
-    set in_design_summary false
-    foreach line [split $report_text "\n"] {
-        if {[string first "| Design Timing Summary" $line] >= 0} {
-            set in_design_summary true
-            continue
-        }
-        if {$in_design_summary && [string first "| Clock Summary" $line] >= 0} {
-            break
-        }
-        if {!$in_design_summary} {
-            continue
-        }
-        set numbers [regexp -all -inline {[-+]?[0-9]+(?:\.[0-9]+)?} $line]
-        if {[llength $numbers] >= 12} {
-            return [dict create \
-                wnsns [lindex $numbers 0] \
-                tnsns [lindex $numbers 1] \
-                tnsfailingendpoints [lindex $numbers 2] \
-                tnstotalendpoints [lindex $numbers 3] \
-                whsns [lindex $numbers 4] \
-                thsns [lindex $numbers 5] \
-                thsfailingendpoints [lindex $numbers 6] \
-                thstotalendpoints [lindex $numbers 7] \
-                wpwsns [lindex $numbers 8] \
-                tpwsns [lindex $numbers 9] \
-                tpwsfailingendpoints [lindex $numbers 10] \
-                tpwstotalendpoints [lindex $numbers 11]]
-        }
+proc fpl26_feature_timing_summary_header_keys {line cells} {
+    set normalized_cells {}
+    foreach cell $cells {
+        lappend normalized_cells [fpl26_feature_summary_key $cell]
+    }
+    if {
+        [lsearch -exact $normalized_cells "wnsns"] >= 0
+        && [lsearch -exact $normalized_cells "tnsns"] >= 0
+    } {
+        return $normalized_cells
     }
 
+    set header_patterns [list \
+        [list {WNS\s*\(ns\)} wnsns] \
+        [list {TNS\s*\(ns\)} tnsns] \
+        [list {TNS\s+Failing\s+Endpoints} tnsfailingendpoints] \
+        [list {TNS\s+Total\s+Endpoints} tnstotalendpoints] \
+        [list {WHS\s*\(ns\)} whsns] \
+        [list {THS\s*\(ns\)} thsns] \
+        [list {THS\s+Failing\s+Endpoints} thsfailingendpoints] \
+        [list {THS\s+Total\s+Endpoints} thstotalendpoints] \
+        [list {WPWS\s*\(ns\)} wpwsns] \
+        [list {TPWS\s*\(ns\)} tpwsns] \
+        [list {TPWS\s+Failing\s+Endpoints} tpwsfailingendpoints] \
+        [list {TPWS\s+Total\s+Endpoints} tpwstotalendpoints]]
+    set matches {}
+    foreach pattern_and_key $header_patterns {
+        set pattern [lindex $pattern_and_key 0]
+        set key [lindex $pattern_and_key 1]
+        if {[regexp -nocase -indices -- $pattern $line indices]} {
+            lappend matches [list [lindex $indices 0] $key]
+        }
+    }
+    if {[llength $matches] < 2} {
+        return {}
+    }
+    set sorted [lsort -integer -index 0 $matches]
+    set keys {}
+    foreach match $sorted {
+        lappend keys [lindex $match 1]
+    }
+    if {
+        [lsearch -exact $keys "wnsns"] >= 0
+        && [lsearch -exact $keys "tnsns"] >= 0
+    } {
+        return $keys
+    }
+    return {}
+}
+
+proc fpl26_feature_numeric_values_from_line {line} {
+    set values {}
+    foreach token [regexp -all -inline -- {[-+]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][-+]?[0-9]+)?} $line] {
+        lappend values [string map {"," ""} $token]
+    }
+    return $values
+}
+
+proc fpl26_feature_parse_timing_summary_values {report_text} {
     set header_keys {}
     foreach line [split $report_text "\n"] {
         set cells [fpl26_feature_table_cells $line]
-        if {[llength $cells] < 2} {
-            continue
-        }
-        set normalized_cells {}
-        foreach cell $cells {
-            lappend normalized_cells [fpl26_feature_summary_key $cell]
-        }
-        if {
-            [lsearch -exact $normalized_cells "wnsns"] >= 0
-            && [lsearch -exact $normalized_cells "tnsns"] >= 0
-        } {
-            set header_keys $normalized_cells
+        set maybe_header_keys [fpl26_feature_timing_summary_header_keys $line $cells]
+        if {[llength $maybe_header_keys] > 0} {
+            set header_keys $maybe_header_keys
             continue
         }
         if {[llength $header_keys] < 1} {
             continue
         }
-        set first_value [string map {"," ""} [lindex $cells 0]]
+        if {[llength $cells] >= [llength $header_keys]} {
+            set candidate_values {}
+            foreach cell $cells {
+                lappend candidate_values [string map {"," ""} $cell]
+            }
+        } else {
+            set candidate_values [fpl26_feature_numeric_values_from_line $line]
+        }
+        if {[llength $candidate_values] < [llength $header_keys]} {
+            continue
+        }
+        set first_value [lindex $candidate_values 0]
         if {![string is double -strict $first_value]} {
             continue
         }
         set result [dict create]
-        set count [expr {min([llength $header_keys], [llength $cells])}]
+        set count [expr {min([llength $header_keys], [llength $candidate_values])}]
         for {set index 0} {$index < $count} {incr index} {
             set key [lindex $header_keys $index]
-            set value [string map {"," ""} [lindex $cells $index]]
+            set value [lindex $candidate_values $index]
             dict set result $key $value
         }
         return $result
@@ -255,6 +285,11 @@ proc fpl26_collect_global_context_utilization {} {
 
 proc fpl26_feature_glob_escape {value} {
     return [string map {\\ \\\\ * \\* ? \\? [ \\[ ] \\]} [format "%s" $value]]
+}
+
+proc fpl26_feature_exact_name_filter {value} {
+    set escaped_name [string map {\\ \\\\ \" \\\"} [format "%s" $value]]
+    return [format {NAME == "%s"} $escaped_name]
 }
 
 proc fpl26_feature_escape_name {name} {
@@ -641,12 +676,20 @@ proc fpl26_feature_resolve_exact_pin {role pin_name} {
     if {$pin_name eq ""} {
         error "$role must be non-empty"
     }
-    set matches [get_pins -quiet [list $pin_name]]
-    set count [llength $matches]
+    set exact_filter [fpl26_feature_exact_name_filter $pin_name]
+    set matches [get_pins -quiet -hierarchical -filter $exact_filter]
+    set exact_matches [list]
+    foreach pin $matches {
+        set resolved_name [get_property NAME $pin]
+        if {$resolved_name eq $pin_name} {
+            lappend exact_matches $pin
+        }
+    }
+    set count [llength $exact_matches]
     if {$count != 1} {
         error "$role exact pin resolution count was $count for pin '$pin_name'"
     }
-    return [lindex $matches 0]
+    return [lindex $exact_matches 0]
 }
 
 proc fpl26_feature_resolve_exact_pin_list {role pin_names require_non_empty} {

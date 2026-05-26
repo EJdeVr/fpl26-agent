@@ -32,13 +32,7 @@ class ConfigTests(unittest.TestCase):
         self.assertTrue(config.paths.scratch_root.is_absolute())
         self.assertTrue(config.paths.log_root.is_absolute())
         self.assertEqual(config.feature_extraction.critical_path_count, 64)
-        self.assertEqual(config.feature_extraction.detour_top_n, 10)
         self.assertEqual(config.feature_extraction.high_fanout_min, 100)
-        self.assertEqual(config.feature_extraction.route_fragility_detour_ratio_min, 1.0)
-        self.assertEqual(config.feature_extraction.site_headroom_margin_tiles, 10)
-        self.assertEqual(config.feature_extraction.design_scale.small_lut_ff_max, 50_000)
-        self.assertEqual(config.feature_extraction.design_scale.medium_lut_ff_max, 200_000)
-        self.assertEqual(config.feature_extraction.design_scale.large_lut_ff_max, 750_000)
         self.assertEqual(config.policy.shared_net_count_top20_min, 10)
         self.assertEqual(config.policy.fanout_cluster_score_min, 0.40)
         self.assertEqual(config.policy.detour_ratio_min, 2.5)
@@ -64,9 +58,6 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(config.rw_worker.feature_timeout_sec, 8)
         self.assertEqual(config.rw_worker.jvm_args, ())
         self.assertEqual(config.feature_extraction.high_fanout_min, 80)
-        self.assertEqual(config.feature_extraction.route_fragility_detour_ratio_min, 1.25)
-        self.assertEqual(config.feature_extraction.site_headroom_margin_tiles, 4)
-        self.assertEqual(config.feature_extraction.design_scale.small_lut_ff_max, 100)
         self.assertEqual(config.policy.shared_net_count_top20_min, 4)
         self.assertEqual(config.policy.near_zero_wns_abs_ns_max, 0.04)
 
@@ -78,9 +69,6 @@ class ConfigTests(unittest.TestCase):
 
         self.assertTrue(config.benchmark_override_applied)
         self.assertEqual(config.feature_extraction.high_fanout_min, 77)
-        self.assertEqual(config.feature_extraction.route_fragility_detour_ratio_min, 1.5)
-        self.assertEqual(config.feature_extraction.site_headroom_margin_tiles, 6)
-        self.assertEqual(config.feature_extraction.design_scale.small_lut_ff_max, 10)
         self.assertEqual(config.policy.fanout_cluster_score_min, 0.8)
 
     def test_unknown_benchmark_uses_default_config(self) -> None:
@@ -97,7 +85,7 @@ class ConfigTests(unittest.TestCase):
             )
 
     def test_invalid_benchmark_override_type_fails_clearly(self) -> None:
-        with self.assertRaisesRegex(ValueError, "route_fragility_detour_ratio_min"):
+        with self.assertRaisesRegex(ValueError, "high_fanout_min"):
             load_config(
                 benchmark_id="fixture_bench",
                 benchmark_overrides_path=FIXTURES / "benchmark_overrides_invalid_type.yaml",
@@ -120,7 +108,7 @@ class ConfigTests(unittest.TestCase):
             load_config(FIXTURES / "invalid_config_missing_policy_key.yaml")
 
     def test_missing_feature_extraction_threshold_key_is_rejected(self) -> None:
-        with self.assertRaisesRegex(ValueError, "detour_top_n"):
+        with self.assertRaisesRegex(ValueError, "high_fanout_min"):
             load_config(FIXTURES / "invalid_config_missing_feature_extraction_key.yaml")
 
     def test_non_finite_policy_threshold_is_rejected(self) -> None:
@@ -128,7 +116,7 @@ class ConfigTests(unittest.TestCase):
             load_config(FIXTURES / "invalid_config_nan_policy_threshold.yaml")
 
     def test_non_finite_feature_threshold_is_rejected(self) -> None:
-        with self.assertRaisesRegex(ValueError, "route_fragility_detour_ratio_min.*finite"):
+        with self.assertRaisesRegex(ValueError, "high_fanout_min"):
             load_config(FIXTURES / "invalid_config_inf_feature_threshold.yaml")
 
     def test_resolve_path_uses_repo_root_for_relative_paths(self) -> None:

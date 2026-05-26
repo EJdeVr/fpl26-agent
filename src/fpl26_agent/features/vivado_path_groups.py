@@ -300,11 +300,6 @@ def apply_path_group_validation_to_snapshot(
             raise VivadoPathGroupValidationError(
                 f"candidate_path_groups[{index}].selector must be an object"
             )
-        selector["generated_group_path_tcl"] = _mapping_string(
-            result,
-            "generated_group_path_tcl",
-        )
-
         is_current = candidate_group_id == current_most_critical_group_id
         status = _mapping_string(result, "status")
         cleanup_succeeded = _mapping_bool(result, "cleanup_succeeded")
@@ -332,11 +327,57 @@ def apply_path_group_validation_to_snapshot(
             raise VivadoPathGroupValidationError(
                 f"Generated path-group cleanup failed for {candidate_group_id}"
             )
+        path_group_ready = (
+            status == "ok"
+            and created
+            and report_succeeded
+            and isinstance(path_count, int)
+            and not isinstance(path_count, bool)
+            and path_count > 0
+            and cleanup_succeeded
+        )
+        selector["generated_group_path_tcl"] = (
+            _mapping_string(result, "generated_group_path_tcl")
+            if path_group_ready
+            else None
+        )
+        selector["path_group_validation"] = _path_group_validation_summary(
+            result,
+            collected=True,
+        )
         updated_groups.append(group_payload)
 
     result_snapshot = deepcopy(dict(snapshot))
     result_snapshot["candidate_path_groups"] = updated_groups
     return result_snapshot
+
+
+def _path_group_validation_summary(
+    result: Mapping[str, Any],
+    *,
+    collected: bool,
+) -> dict[str, Any]:
+    diagnostics = result.get("diagnostics", [])
+    if not isinstance(diagnostics, Sequence) or isinstance(
+        diagnostics,
+        (str, bytes, bytearray),
+    ):
+        diagnostics = []
+    return {
+        "collected": bool(collected),
+        "status": result.get("status"),
+        "created": result.get("created"),
+        "report_timing_group_succeeded": result.get(
+            "report_timing_group_succeeded"
+        ),
+        "report_timing_path_count": result.get("report_timing_path_count"),
+        "cleanup_succeeded": result.get("cleanup_succeeded"),
+        "actual_group_path_from_pin": result.get("actual_group_path_from_pin"),
+        "used_timing_startpoint_fallback": result.get(
+            "used_timing_startpoint_fallback"
+        ),
+        "diagnostics": [deepcopy(dict(item)) for item in diagnostics if isinstance(item, Mapping)],
+    }
 
 
 def _path_group_inputs_from_snapshot(
@@ -427,8 +468,14 @@ def _get_pins_expr(pins: Sequence[str]) -> str:
     if not pins:
         raise VivadoPathGroupValidationError("get_pins expression requires pins")
     if len(pins) == 1:
-        return f"[get_pins {tcl_word(pins[0])}]"
-    return f"[get_pins {tcl_list_word(tuple(pins))}]"
+        return (
+            "[fpl26_feature_resolve_exact_pin "
+            f"{tcl_word('generated_group_path_pin')} {tcl_word(pins[0])}]"
+        )
+    return (
+        "[fpl26_feature_resolve_exact_pin_list "
+        f"{tcl_word('generated_group_path_pins')} {tcl_list_word(tuple(pins))} 1]"
+    )
 
 
 def _validate_header(

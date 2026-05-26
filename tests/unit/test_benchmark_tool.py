@@ -37,7 +37,7 @@ class ControlLoopBenchmarkToolTests(unittest.TestCase):
                     "actions": [
                         {
                             "action_id": "physopt.runtime",
-                            "params": {},
+                            "params": {"target_path_group_ids": ["pg_1234567890"]},
                             "rationale": "smoke physopt run",
                         }
                     ],
@@ -185,7 +185,8 @@ class ControlLoopBenchmarkToolTests(unittest.TestCase):
                         "    action_id: physopt.runtime",
                         "    actions:",
                         "      - action_id: physopt.runtime",
-                        "        params: {}",
+                        "        params:",
+                        "          target_path_group_ids: [pg_1234567890]",
                         "        rationale: smoke physopt run",
                         "    max_iterations: 1",
                         "  - id: no_action",

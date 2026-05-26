@@ -2,234 +2,125 @@ from __future__ import annotations
 
 import unittest
 
-from fpl26_agent.config import DesignScaleThresholds, PolicyThresholds
-from fpl26_agent.features.baseline import bucket_design_scale, build_baseline_features
-from fpl26_agent.features.pathology_classifier import classify_pathology, with_classification
-from fpl26_agent.metrics.contest_clock import ContestClockMetrics
-from fpl26_agent.types import DesignScale, FeatureSnapshot, Pathology
+from fpl26_agent.config import FeatureExtractionConfig, PolicyThresholds
+from fpl26_agent.features.contracts import (
+    CandidatePathSelector,
+    candidate_group_id_for_selector,
+    canonical_selector_json,
+    canonical_selector_sha256_prefix,
+)
+from fpl26_agent.features.evidence_flags import EvidenceFlagConfig, add_derived_evidence_flags
+from fpl26_agent.features.extraction import FeatureEvidenceExtractionConfig
+
+from tests.evidence_fixtures import candidate_group, candidate_path_group_snapshot, global_context
 
 
 class FeatureModuleTests(unittest.TestCase):
-    def test_design_scale_bucketing(self) -> None:
-        scale = scale_thresholds()
+    def test_selector_hash_is_stable_and_rank_independent(self) -> None:
+        selector = CandidatePathSelector(
+            target_clock="clk_fpl26contest",
+            group_kind="exact_source_to_endpoint",
+            timing_startpoint_pin="top/src_reg/C",
+            first_data_source_pin="top/src_reg/Q",
+            through_data_pins=(),
+            timing_endpoint_pins=("top/dst_reg/D",),
+            selector_policy="setup_same_clock_exact_pins",
+        )
 
-        self.assertEqual(bucket_design_scale(lut_count=1_000, ff_count=2_000, thresholds=scale), DesignScale.SMALL)
-        self.assertEqual(bucket_design_scale(lut_count=80_000, ff_count=80_000, thresholds=scale), DesignScale.MEDIUM)
-        self.assertEqual(bucket_design_scale(lut_count=250_000, ff_count=250_000, thresholds=scale), DesignScale.LARGE)
-        self.assertEqual(bucket_design_scale(lut_count=500_000, ff_count=500_000, thresholds=scale), DesignScale.HUGE)
+        first_json = canonical_selector_json(selector)
+        second_json = canonical_selector_json(selector.to_canonical_dict())
 
-    def test_baseline_features_use_worker_counts_and_contest_metrics(self) -> None:
-        contest = _contest()
-        features = build_baseline_features(
-            benchmark_id="fixture",
-            contest=contest,
-            worker_features={
-                "lut_count": 10,
-                "ff_count": 20,
-                "dsp_count": 1,
-                "bram_count": 2,
-                "uram_count": 0,
+        self.assertEqual(first_json, second_json)
+        self.assertRegex(candidate_group_id_for_selector(selector), r"^pg_[0-9a-f]{10}$")
+        self.assertEqual(
+            candidate_group_id_for_selector(selector),
+            "pg_" + canonical_selector_sha256_prefix(selector),
+        )
+
+    def test_runtime_config_maps_to_evidence_thresholds(self) -> None:
+        config = FeatureEvidenceExtractionConfig.from_runtime_config(
+            feature_extraction=FeatureExtractionConfig(
+                critical_path_count=40,
+                high_fanout_min=128,
+            ),
+            thresholds=PolicyThresholds(
+                shared_net_count_top20_min=10,
+                fanout_cluster_score_min=0.40,
+                routing_dominated_net_delay_fraction_min=0.82,
+                detour_ratio_min=2.25,
+                moderate_spread_tiles_mean_max=150,
+                near_zero_wns_abs_ns_max=0.05,
+                strong_hold_margin_ns_min=0.03,
+                llm_action_score_margin_max=0.08,
+                llm_disable_time_remaining_sec=600,
+            ),
+        )
+
+        self.assertEqual(config.max_paths, 40)
+        self.assertEqual(config.top_k_candidate_groups, 5)
+        self.assertEqual(config.high_fanout_min, 128)
+        self.assertEqual(config.evidence_flags.net_delay_percent_min, 82.0)
+        self.assertEqual(config.evidence_flags.detour_ratio_min, 2.25)
+        self.assertEqual(config.evidence_flags.hold_slack_min_ns, 0.03)
+
+    def test_evidence_flags_are_computed_from_raw_fields_with_diagnostics(self) -> None:
+        group = candidate_group(
+            route_branches=[
+                {
+                    "net": "top/hot",
+                    "sink_pin": "top/dst_reg/D",
+                    "fanout": 200,
+                    "appears_in_path_count": 1,
+                    "detour_ratio": 2.0,
+                    "route_pip_count": 8,
+                }
+            ],
+            fanout={
+                "source": "RapidWright netlist/connectivity",
+                "hot_net_count": 1,
+                "max_fanout": 200,
+                "top_hot_nets": [
+                    {
+                        "net": "top/hot",
+                        "fanout": 200,
+                        "critical_group_coverage": 1,
+                    }
+                ],
             },
-            scale_thresholds=scale_thresholds(),
+        )
+        snapshot = candidate_path_group_snapshot(
+            current_most_critical_group_id=group["candidate_group_id"],
+            candidate_path_groups=[group],
+            cross_group_context={
+                "reference_group_id": group["candidate_group_id"],
+                "definition": "unit fixture",
+                "relationships": [],
+            },
         )
 
-        self.assertEqual(features.benchmark_id, "fixture")
-        self.assertEqual(features.design_scale, DesignScale.SMALL)
-        self.assertIs(features.contest, contest)
-
-    def test_pathology_classifier_is_deterministic(self) -> None:
-        snapshot = _snapshot(
-            shared_net_count_top20=12,
-            fanout_hot_net_count=2,
-            fanout_cluster_score=0.8,
+        result = add_derived_evidence_flags(
+            snapshot=snapshot,
+            global_context=global_context(),
+            config=EvidenceFlagConfig(
+                net_delay_percent_min=80.0,
+                detour_ratio_min=1.5,
+                route_pip_count_min=1,
+                high_fanout_min=128,
+                hold_slack_min_ns=0.0,
+            ),
         )
 
-        first = classify_pathology(snapshot, _thresholds())
-        second = classify_pathology(snapshot, _thresholds())
-
-        self.assertEqual(first, (Pathology.SHARED_FANOUT, 1.0))
-        self.assertEqual(first, second)
-        classified = with_classification(snapshot, _thresholds())
-        self.assertEqual(classified.pathology_guess, Pathology.SHARED_FANOUT)
-        self.assertEqual(classified.pathology_confidence, 1.0)
-
-    def test_pathology_classifier_uses_margin_for_confidence(self) -> None:
-        thresholds = _thresholds()
-        tied = _snapshot(
-            net_delay_fraction_top20_mean=0.8,
-            max_detour_ratio=2.5,
-            mean_detour_ratio_top10=1.75,
-        )
-        clear = _snapshot(path_spread_tiles_mean=170.0)
-
-        self.assertEqual(
-            classify_pathology(tied, thresholds),
-            (Pathology.MIXED, 1.0),
-        )
-        self.assertEqual(classify_pathology(clear, thresholds), (Pathology.SPREAD_DOMINATED, 1.0))
-
-    def test_pathology_classifier_requires_fanout_evidence_for_shared_fanout(self) -> None:
-        thresholds = _thresholds()
-        repeated_only = _snapshot(shared_net_count_top20=30)
-        one_hot_shared = _snapshot(shared_net_count_top20=30, fanout_hot_net_count=1)
-        clustered_shared = _snapshot(shared_net_count_top20=30, fanout_cluster_score=0.8)
-
-        self.assertNotEqual(classify_pathology(repeated_only, thresholds)[0], Pathology.SHARED_FANOUT)
-        self.assertNotEqual(classify_pathology(one_hot_shared, thresholds)[0], Pathology.SHARED_FANOUT)
-        self.assertEqual(classify_pathology(clustered_shared, thresholds), (Pathology.SHARED_FANOUT, 1.0))
-
-    def test_pathology_classifier_uses_endpoint_mix_for_block_endpoint(self) -> None:
-        thresholds = _thresholds()
-        endpoint_only = _snapshot(
-            block_endpoint_mix={"clb": 0.0, "dsp": 0.0, "bram": 1.0, "uram": 0.0},
-            hard_block_crossing_score=0.0,
-            max_detour_ratio=3.0,
-        )
-        crossing_only = _snapshot(hard_block_crossing_score=1.0)
-
-        self.assertEqual(classify_pathology(endpoint_only, thresholds), (Pathology.BLOCK_ENDPOINT, 1.0))
-        self.assertNotEqual(classify_pathology(crossing_only, thresholds)[0], Pathology.BLOCK_ENDPOINT)
-
-    def test_pathology_classifier_uses_mean_detour_support(self) -> None:
-        thresholds = _thresholds()
-        max_only = _snapshot(max_detour_ratio=3.0)
-        supported_detour = _snapshot(max_detour_ratio=3.0, mean_detour_ratio_top10=1.75)
-
-        self.assertNotEqual(classify_pathology(max_only, thresholds)[0], Pathology.DETOUR_DOMINATED)
-        self.assertEqual(classify_pathology(supported_detour, thresholds), (Pathology.DETOUR_DOMINATED, 1.0))
-
-    def test_pathology_classifier_lets_extreme_spread_beat_generic_routing(self) -> None:
-        thresholds = _thresholds()
-        spread = _snapshot(
-            net_delay_fraction_top20_mean=0.9,
-            path_spread_tiles_mean=700.0,
-            clock_region_span_mean=8.0,
-        )
-
-        self.assertEqual(classify_pathology(spread, thresholds), (Pathology.SPREAD_DOMINATED, 1.0))
-
-    def test_pathology_classifier_keeps_near_threshold_spread_ambiguous(self) -> None:
-        thresholds = _thresholds()
-        near_threshold_spread = _snapshot(
-            net_delay_fraction_top20_mean=0.7762818676596962,
-            path_spread_tiles_mean=148.0,
-            clock_region_span_mean=2.0,
-            max_detour_ratio=2.0,
-            mean_detour_ratio_top10=1.1908108108108109,
-            shared_net_count_top20=11,
-            fanout_hot_net_count=1,
-            fanout_cluster_score=0.17014687834377956,
-        )
-
-        self.assertEqual(
-            classify_pathology(near_threshold_spread, thresholds),
-            (Pathology.MIXED, 0.985176),
-        )
-
-    def test_pathology_classifier_uses_margin_confidence_for_below_threshold_winner(self) -> None:
-        thresholds = _thresholds()
-        below_floor_routing = _snapshot(net_delay_fraction_top20_mean=0.6274869911233549)
-
-        self.assertEqual(
-            classify_pathology(below_floor_routing, thresholds),
-            (Pathology.ROUTING_DOMINATED, 0.870615),
-        )
-
-    def test_pathology_classifier_handles_detour_and_mixed_cases(self) -> None:
-        thresholds = _thresholds()
-        detour = _snapshot(max_detour_ratio=2.8, mean_detour_ratio_top10=1.75)
-        mixed = _snapshot(
-            net_delay_fraction_top20_mean=0.1,
-            max_detour_ratio=0.1,
-            path_spread_tiles_mean=1.0,
-            hard_block_crossing_score=0.1,
-        )
-
-        self.assertEqual(classify_pathology(detour, thresholds), (Pathology.DETOUR_DOMINATED, 1.0))
-        self.assertEqual(classify_pathology(mixed, thresholds)[0], Pathology.MIXED)
-
-    def test_near_zero_wns_without_hold_margin_is_not_clock_sensitive(self) -> None:
-        near_zero_wns = ContestClockMetrics(
-            clock_name="clk_fpl26contest",
-            period_ns=4.0,
-            wns_ns=-0.01,
-            fmax_mhz=249.376559,
-            path_group="clk_fpl26contest",
-        )
-        snapshot = _snapshot(contest=near_zero_wns, hold_margin_min_ns=None)
-
-        self.assertNotEqual(classify_pathology(snapshot, _thresholds())[0], Pathology.CLOCK_SENSITIVE)
-
-
-def _contest() -> ContestClockMetrics:
-    return ContestClockMetrics(
-        clock_name="clk_fpl26contest",
-        period_ns=4.0,
-        wns_ns=-0.25,
-        fmax_mhz=235.294118,
-        path_group="clk_fpl26contest",
-    )
-
-
-def _thresholds() -> PolicyThresholds:
-    return PolicyThresholds(
-        shared_net_count_top20_min=10,
-        fanout_cluster_score_min=0.40,
-        routing_dominated_net_delay_fraction_min=0.80,
-        detour_ratio_min=2.5,
-        moderate_spread_tiles_mean_max=150,
-        near_zero_wns_abs_ns_max=0.05,
-        strong_hold_margin_ns_min=0.15,
-        weak_pathology_confidence_max=0.70,
-        llm_action_score_margin_max=0.08,
-        llm_disable_time_remaining_sec=600,
-    )
-
-
-def scale_thresholds() -> DesignScaleThresholds:
-    return DesignScaleThresholds(
-        small_lut_ff_max=50_000,
-        medium_lut_ff_max=200_000,
-        large_lut_ff_max=750_000,
-    )
-
-
-def _snapshot(**overrides) -> FeatureSnapshot:
-    values = {
-        "benchmark_id": "fixture",
-        "design_scale": DesignScale.SMALL,
-        "lut_count": 100,
-        "ff_count": 200,
-        "dsp_count": 1,
-        "bram_count": 2,
-        "uram_count": 0,
-        "contest": _contest(),
-        "net_delay_fraction_top20_mean": 0.2,
-        "logic_delay_fraction_top20_mean": 0.8,
-        "shared_net_count_top20": 0,
-        "shared_cell_count_top20": 0,
-        "max_shared_net_path_count": 0,
-        "max_shared_cell_path_count": 0,
-        "max_detour_ratio": 0.0,
-        "mean_detour_ratio_top10": 0.0,
-        "path_spread_tiles_mean": 10.0,
-        "path_spread_tiles_max": 20.0,
-        "critical_region_clb_site_headroom": 0.0,
-        "fanout_hot_net_count": 0,
-        "max_hot_net_fanout": 0,
-        "fanout_cluster_score": 0.0,
-        "fanout_cluster_score_max": 0.0,
-        "congestion_score": 0.0,
-        "clock_region_span_mean": 1.0,
-        "hard_block_crossing_score": 0.0,
-        "block_endpoint_mix": {},
-        "hold_margin_min_ns": None,
-        "route_fragility_score": 0.0,
-        "pathology_guess": Pathology.MIXED,
-        "pathology_confidence": 0.0,
-    }
-    values.update(overrides)
-    return FeatureSnapshot(**values)
+        flags = result.candidate_path_group_snapshot["candidate_path_groups"][0][
+            "derived_evidence_flags"
+        ]
+        self.assertTrue(flags["route_dominated_by_delay_split"])
+        self.assertTrue(flags["detour_supported_by_branch_geometry"])
+        self.assertTrue(flags["high_fanout_branch_present"])
+        diagnostic = result.diagnostics["candidate_groups"][0]["flags"][
+            "detour_supported_by_branch_geometry"
+        ]
+        self.assertEqual(diagnostic["status"], "computed")
+        self.assertIn("candidate_path_groups[0].route_branches[].detour_ratio", diagnostic["evidence_paths"])
 
 
 if __name__ == "__main__":

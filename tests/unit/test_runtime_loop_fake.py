@@ -18,6 +18,7 @@ from fpl26_agent.runtime.measurement import CurrentMeasurement
 from fpl26_agent.types import CandidateOutcome, CandidateResult, EquivalenceMode, EquivalenceOutcome
 from fpl26_agent.validation.checkpoint_manager import fingerprint_checkpoint
 from fpl26_agent.validation.promotion_gate import PromotionGateResult
+from tests.evidence_fixtures import evidence_feature_snapshot_object, path_group_validation_export
 
 
 WORK = repo_root() / "tests" / "unit" / "_tmp_runtime_loop"
@@ -43,6 +44,21 @@ class FakeVivado:
 
     def run_physopt_preset(self, **kwargs) -> None:
         self.physopt_calls.append(dict(kwargs))
+
+    def run_candidate_group_physopt(self, **kwargs):
+        self.physopt_calls.append(dict(kwargs))
+        return SimpleNamespace(
+            target_candidate_group_ids=tuple(kwargs.get("target_candidate_group_ids", ())),
+            group_path_commands=tuple(kwargs.get("group_path_commands", ())),
+            cleanup_group_path_commands=tuple(kwargs.get("cleanup_group_path_commands", ())),
+            physopt_command="phys_opt_design -routing_opt -path_groups {"
+            + " ".join(kwargs.get("target_candidate_group_ids", ()))
+            + "}",
+            reports={},
+            local_timing=(),
+            global_timing=(),
+            cleanup_succeeded=True,
+        )
 
     def save_checkpoint(self, dcp_path: str | Path) -> None:
         path = Path(dcp_path).resolve()
@@ -237,20 +253,7 @@ def _measurement_factory():
             ),
             raw_line="fake",
         )
-        snapshot = SimpleNamespace(
-            benchmark_id=kwargs["benchmark_id"],
-            contest=metrics,
-            to_dict=lambda: {
-                "benchmark_id": kwargs["benchmark_id"],
-                "contest": {
-                    "clock_name": metrics.clock_name,
-                    "period_ns": metrics.period_ns,
-                    "wns_ns": metrics.wns_ns,
-                    "fmax_mhz": metrics.fmax_mhz,
-                    "path_group": metrics.path_group,
-                },
-            },
-        )
+        snapshot = evidence_feature_snapshot_object()
         return CurrentMeasurement(
             checkpoint_identity=kwargs["checkpoint_identity"],
             benchmark_id=kwargs["benchmark_id"],
@@ -260,6 +263,9 @@ def _measurement_factory():
             fast_gate=fast_gate,
             feature_snapshot=snapshot,
             worker_features={},
+            feature_extraction_result=SimpleNamespace(
+                path_group_validation_export=path_group_validation_export()
+            ),
         )
 
     measure.calls = 0

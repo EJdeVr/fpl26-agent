@@ -209,25 +209,56 @@ def _recipe_provenance() -> RecipeProvenance:
         preset_ref="physopt.runtime",
         action_params={
             "physopt_mode": "scoped_routing_opt",
-            "path_group": "clk_fpl26contest",
+            "target_path_group_ids": ["pg_1234567890"],
             "timeout_sec": 180,
         },
         scratch_checkpoint_path=Path("scratch_1.dcp"),
         mutation_status=RecipeMutationStatus.MUTATED_SCRATCH,
         recipe_name="physopt_portfolio",
-        recipe_version="p5-seam2",
+        recipe_version="physopt-portfolio-v2",
         scope_kind=RecipeScopeKind.PHYSOPT_DESIGN,
         scope_data={
             "preset_ref": "physopt.runtime",
             "physopt_mode": "scoped_routing_opt",
-            "path_group": "clk_fpl26contest",
-            "options": ["-routing_opt", "-path_groups", "clk_fpl26contest"],
+            "target_candidate_group_ids": ["pg_1234567890"],
+            "options": ["-routing_opt", "-path_groups", "{pg_1234567890}"],
+            "physopt_command": "phys_opt_design -routing_opt -path_groups {pg_1234567890}",
             "timeout_sec": 180,
             "source_checkpoint_identity": {
                 "path": "best.dcp",
                 "byte_count": 10,
                 "sha256": "a" * 64,
             },
+            "selected_group_validation": [],
+            "group_path_commands": [
+                "group_path -name pg_1234567890 -from [fpl26_feature_resolve_exact_pin generated_group_path_pin top/src_reg/C] -to [fpl26_feature_resolve_exact_pin generated_group_path_pin top/dst_reg/D]",
+            ],
+            "cleanup_group_path_commands": [
+                "group_path -default -name pg_1234567890 -from [fpl26_feature_resolve_exact_pin generated_group_path_pin top/src_reg/C] -to [fpl26_feature_resolve_exact_pin generated_group_path_pin top/dst_reg/D]",
+            ],
+            "reports": {},
+            "local_timing": [
+                {
+                    "candidate_group_id": "pg_1234567890",
+                    "worst_slack_before_ns": -0.2,
+                    "worst_slack_after_ns": -0.1,
+                    "path_count_before": 1,
+                    "path_count_after": 1,
+                    "report_file_before": "reports/pg_1234567890_before.rpt",
+                    "report_file_after": "reports/pg_1234567890_after.rpt",
+                }
+            ],
+            "global_timing": {
+                "after": {
+                    "setup_wns_ns": -0.1,
+                    "setup_tns_ns": -1.0,
+                    "report_file": "reports/timing_summary_after.rpt",
+                }
+            },
+            "cleanup_succeeded": True,
+            "evidence_used": [],
+            "expected_risks": [],
+            "post_run_checks": [],
         },
     )
 
@@ -269,7 +300,7 @@ def _movement_plan() -> DetourMovePlan:
         preset_ref="move.detour_guided",
         normalized_params=normalized,
         source_checkpoint_identity=_movement_identity(),
-        feature_snapshot_evidence=_movement_feature_snapshot_evidence(),
+        evidence_snapshot_summary=_movement_feature_snapshot_evidence(),
         selected_timing_evidence={
             "path_index": 1,
             "branch_index": 0,
@@ -297,12 +328,24 @@ def _movement_plan() -> DetourMovePlan:
 
 def _movement_feature_snapshot_evidence() -> dict:
     return {
-        "snapshot_contract": "detour_move_feature_snapshot_v1",
+        "snapshot_contract": "detour_move_evidence_snapshot_v2",
         "snapshot_identity_status": "not_declared",
+        "candidate_group_count": 1,
+        "current_most_critical_group_id": "pg_1234567890",
         "max_detour_ratio": 3.2,
-        "route_fragility_score": 0.3,
-        "critical_region_clb_site_headroom": 0.45,
-        "feature_snapshot_detour_pressure_score": 0.64,
+        "detour_supported_by_branch_geometry": True,
+        "congestion_overlap_present": False,
+        "detour_support_value": 0.8,
+        "source_fields": [
+            "candidate_path_group_snapshot.candidate_path_groups[].route_branches[].detour_ratio",
+            "candidate_path_group_snapshot.candidate_path_groups[].derived_evidence_flags.detour_supported_by_branch_geometry",
+            "candidate_path_group_snapshot.candidate_path_groups[].derived_evidence_flags.congestion_overlap_present",
+        ],
+        "used_for_scoring": [
+            "max_detour_ratio",
+            "detour_supported_by_branch_geometry",
+            "congestion_overlap_present",
+        ],
     }
 
 

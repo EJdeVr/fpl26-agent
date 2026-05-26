@@ -557,9 +557,20 @@ def _validate_generated_group_path_tcl(command: str, *, group_id: str) -> None:
         raise ValueError(INVALID_PHYSOPT_GROUP_SELECTION)
     if group_id not in command:
         raise ValueError(INVALID_PHYSOPT_GROUP_SELECTION)
-    if "-from [get_pins " not in command or "-to [get_pins " not in command:
+    if (
+        "-from [fpl26_feature_resolve_exact_pin " not in command
+        or "-to [fpl26_feature_resolve_exact_pin" not in command
+    ):
         raise ValueError(INVALID_PHYSOPT_GROUP_SELECTION)
-    if "[get_cells " in command or "[get_nets " in command or "[exec " in command:
+    forbidden_commands = (
+        "[get_cells ",
+        "[get_nets ",
+        "[exec ",
+        "[open ",
+        "[source ",
+        "[file ",
+    )
+    if any(forbidden in command for forbidden in forbidden_commands):
         raise ValueError(INVALID_PHYSOPT_GROUP_SELECTION)
 
 
@@ -589,7 +600,16 @@ def _build_group_path_command(
 def _get_pins_expr(pin_names: Sequence[str]) -> str:
     if not pin_names:
         raise ValueError(INVALID_PHYSOPT_GROUP_SELECTION)
-    return f"[get_pins {tcl_list_word(pin_names)}]"
+    if len(pin_names) == 1:
+        return (
+            "[fpl26_feature_resolve_exact_pin "
+            f"{tcl_word('candidate_physopt_group_path_pin')} {tcl_word(pin_names[0])}]"
+        )
+    return (
+        "[fpl26_feature_resolve_exact_pin_list "
+        f"{tcl_word('candidate_physopt_group_path_pins')} "
+        f"{tcl_list_word(pin_names)} 1]"
+    )
 
 
 def _report_dir(request: RecipeExecutionRequest) -> Path:

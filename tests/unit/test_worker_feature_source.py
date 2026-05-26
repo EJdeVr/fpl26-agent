@@ -1,12 +1,9 @@
 from __future__ import annotations
 
-import json
 import math
 import unittest
 from functools import lru_cache
 from pathlib import Path
-
-from fpl26_agent.types import FeatureSnapshot
 
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -75,9 +72,6 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         kind_source = java_source("sandbox", "SandboxAffectedBranchKind.java")
         clustered_factory_source = java_source("edit", "ClusteredSandboxEditPlanFactory.java")
         ff_driver_source = java_source("edit", "ff", "FfDriverFanoutReplication.java")
-        replay_source = (REPO_ROOT / "tools" / "phase6" / "tmp" / "replay_generic_sandbox.py").read_text(
-            encoding="utf-8"
-        )
 
         self.assertIn("List<SandboxAffectedBranchSeed> affectedBranchSeeds", edit_plan_source)
         self.assertIn("affectedBranchSeeds == null ? List.of() : List.copyOf", edit_plan_source)
@@ -109,9 +103,6 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         ):
             with self.subTest(kind=kind):
                 self.assertIn(kind, kind_source)
-        self.assertIn("affected_branch_seed_count", replay_source)
-        self.assertIn("affected_branch_seed_kind_counts", replay_source)
-        self.assertIn("affected_branch_seed_sample", replay_source)
         self.assertIn("addCloneMovedSinkSeeds", clustered_factory_source)
         self.assertIn("addCloneRetainedSinkSeeds", clustered_factory_source)
         self.assertIn("addBoundarySeed", clustered_factory_source)
@@ -320,9 +311,9 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("contestPathsFromContext", detour_source)
         self.assertNotIn('requiredArrayField(paramsJson, "contest_critical_paths")', service_plan_source)
         self.assertIn("feature_snapshot", service_plan_source)
-        self.assertIn("FeatureSnapshotContract.fromJson", service_plan_source)
-        self.assertIn("feature_snapshot_evidence", detour_source)
-        self.assertIn("feature_snapshot_detour_pressure_score", detour_source)
+        self.assertIn("EvidenceSnapshotContext.fromJson", service_plan_source)
+        self.assertIn("evidence_snapshot_summary", detour_source)
+        self.assertIn("evidence_snapshot_detour_support_value", detour_source)
         self.assertIn("requireCurrentForIdentity", service_plan_source)
         self.assertIn("planDetourMoveCandidate", service_plan_source)
         self.assertIn("detour_move_planning_no_supported_candidate", service_plan_source)
@@ -351,7 +342,7 @@ class WorkerFeatureSourceTests(unittest.TestCase):
             params_source.index("return new DetourMoveActionParams"),
         )
         self.assertLess(
-            service_plan_source.index("FeatureSnapshotContract.fromJson"),
+            service_plan_source.index("EvidenceSnapshotContext.fromJson"),
             service_plan_source.index("requireCurrentForIdentity"),
         )
         self.assertLess(
@@ -525,7 +516,7 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("detour_ratio", score_source)
         self.assertIn("predicted_route_span_reduction", score_source)
         self.assertIn("target_placement_quality_score", score_source)
-        self.assertIn("feature_snapshot_detour_pressure_score", score_source)
+        self.assertIn("evidence_snapshot_detour_support_value", score_source)
         self.assertIn("critical_path_window", fence_source)
         self.assertIn("target_must_be_inside_window", fence_source)
 
@@ -565,7 +556,7 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         detour_source = java_source("edit", "DetourMoveService.java")
         plan_source = function_body(detour_source, "public String plan")
         snapshot_source = detour_source[
-            detour_source.index("private static final class FeatureSnapshotContract"):
+            detour_source.index("private static final class EvidenceSnapshotContext"):
             detour_source.index("private static final class DetourMoveActionParams")
         ]
         candidate_source = detour_source[
@@ -573,49 +564,52 @@ class WorkerFeatureSourceTests(unittest.TestCase):
             detour_source.index("private static final class PlannerDiagnostics")
         ]
 
-        self.assertIn("FeatureSnapshotContract.fromJson", plan_source)
-        self.assertIn("detour_move_feature_snapshot_required", snapshot_source)
-        self.assertIn("FEATURE_SNAPSHOT_REQUIRED_FIELDS", detour_source)
-        self.assertIn("requireFeatureSnapshotShape", snapshot_source)
-        self.assertIn("requiredFeatureSnapshotNumber", snapshot_source)
-        self.assertIn("requiredFeatureSnapshotInteger", snapshot_source)
-        self.assertIn("Math.rint", snapshot_source)
-        self.assertIn("validateContestSnapshotObject", snapshot_source)
-        self.assertIn("contest.clock_name", snapshot_source)
-        self.assertIn("validateBlockEndpointMix", snapshot_source)
-        self.assertIn("Set.of(\"clb\", \"dsp\", \"bram\", \"uram\")", snapshot_source)
-        self.assertIn("detour_move_feature_snapshot_stale", snapshot_source)
-        self.assertIn("detour_move_feature_snapshot_invalid", snapshot_source)
+        self.assertIn("EvidenceSnapshotContext.fromJson", plan_source)
+        self.assertIn("detour_move_evidence_snapshot_required", snapshot_source)
+        self.assertIn("llm_physopt_feature_snapshot_v2", snapshot_source)
+        self.assertIn("llm_physopt_global_context_v2", snapshot_source)
+        self.assertIn("llm_physopt_candidate_path_group_snapshot_v2", snapshot_source)
+        self.assertIn("candidate_path_group_snapshot", snapshot_source)
+        self.assertIn("candidate_path_groups", snapshot_source)
+        self.assertIn("derived_evidence_flags", snapshot_source)
+        self.assertIn("route_branches", snapshot_source)
+        self.assertIn("current_most_critical_group_id", snapshot_source)
+        self.assertIn("cross_group_context", snapshot_source)
+        self.assertIn("detour_move_evidence_snapshot_stale", snapshot_source)
+        self.assertIn("detour_move_evidence_snapshot_invalid", snapshot_source)
         self.assertIn("checkpoint_sha256", snapshot_source)
         self.assertIn("source_checkpoint_identity", snapshot_source)
         self.assertIn("max_detour_ratio", snapshot_source)
-        self.assertIn("route_fragility_score", snapshot_source)
-        self.assertIn("critical_region_clb_site_headroom", snapshot_source)
-        self.assertIn("detourPressureScore", snapshot_source)
-        self.assertIn("feature_snapshot_evidence", candidate_source)
-        self.assertIn("feature_snapshot_detour_pressure_score", detour_source)
-        self.assertNotIn("optionalFiniteDouble", snapshot_source)
+        self.assertIn("detour_supported_by_branch_geometry", snapshot_source)
+        self.assertIn("congestion_overlap_present", snapshot_source)
+        self.assertIn("detourSupportValue", snapshot_source)
+        self.assertIn("evidence_snapshot_summary", candidate_source)
+        self.assertIn("evidence_snapshot_detour_support_value", detour_source)
+        self.assertNotIn("net_delay_fraction_top20_mean", snapshot_source)
+        self.assertNotIn("route_fragility_score", snapshot_source)
+        self.assertNotIn("pathology_guess", snapshot_source)
         self.assertLess(
-            plan_source.index("FeatureSnapshotContract.fromJson"),
+            plan_source.index("EvidenceSnapshotContext.fromJson"),
             plan_source.index("requireCurrentForIdentity"),
         )
 
-    def test_detour_move_apply_requires_feature_snapshot_evidence(self) -> None:
+    def test_detour_move_apply_requires_evidence_snapshot_summary(self) -> None:
         detour_source = java_source("edit", "DetourMoveService.java")
         apply_plan_source = detour_source[
             detour_source.index("private static final class MovementApplyPlan"):
-            detour_source.index("private static void validateFeatureSnapshotEvidence")
+            detour_source.index("private static void validateEvidenceSnapshotSummary")
         ]
         evidence_source = function_body(
             detour_source,
-            "private static void validateFeatureSnapshotEvidence",
+            "private static void validateEvidenceSnapshotSummary",
         )
 
         self.assertIn("objectField(", apply_plan_source)
-        self.assertIn('"feature_snapshot_evidence"', apply_plan_source)
-        self.assertIn("validateFeatureSnapshotEvidence(featureSnapshotEvidence)", apply_plan_source)
-        self.assertIn("detour_move_feature_snapshot_v1", evidence_source)
-        self.assertIn("feature_snapshot_detour_pressure_score", evidence_source)
+        self.assertIn('"evidence_snapshot_summary"', apply_plan_source)
+        self.assertIn("validateEvidenceSnapshotSummary(evidenceSnapshotSummary)", apply_plan_source)
+        self.assertIn("EVIDENCE_SNAPSHOT_CONTRACT", evidence_source)
+        self.assertIn("detour_move_evidence_snapshot_v2", detour_source)
+        self.assertIn("detour_support_value", evidence_source)
         self.assertIn("Double.isFinite", evidence_source)
 
     def test_detour_move_incident_scope_rejects_unrelated_branch_nets(self) -> None:
@@ -3916,14 +3910,6 @@ class WorkerFeatureSourceTests(unittest.TestCase):
 
     def test_ff_driver_feasibility_rejects_uncloneable_d_before_placement(self) -> None:
         edit_source = java_worker_sources()
-        profiler_source = (
-            REPO_ROOT
-            / "tools"
-            / "phase6"
-            / "tmp"
-            / "planning_root_diagnostics"
-            / "profile_planner_root_costs.py"
-        ).read_text(encoding="utf-8")
 
         collect_source = function_body(
             edit_source,
@@ -3961,7 +3947,6 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("controlledFfFeasibilityRejectionsByReason", diagnostics_source)
         self.assertIn('"ff_feasibility_check_count"', profile_source)
         self.assertIn('"ff_feasibility_rejection_reason"', profile_source)
-        self.assertIn("ff_feasibility_sample", profiler_source)
 
     def test_replication_certificate_records_two_stage_proof(self) -> None:
         edit_source = java_worker_sources()
@@ -4571,8 +4556,7 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         short_cone_planner_source = java_source("edit", "shortcone", "ShortConeReplicationPlanner.java")
         ff_driver_source = java_source("edit", "ff", "FfDriverFanoutReplication.java")
         server_source = java_source("RwWorkerServer.java")
-        feature_service_source = java_source("FeatureService.java")
-        replay_source = (REPO_ROOT / "tools" / "phase6" / "tmp" / "replay_generic_sandbox.py").read_text(encoding="utf-8")
+        candidate_group_feature_source = java_source("CandidateGroupFeatureService.java")
         sandbox_production_source = "\n".join((sandbox_source, selector_source, service_source))
         for stale_name in (
             "physical_diff_probe_union",
@@ -4588,12 +4572,14 @@ class WorkerFeatureSourceTests(unittest.TestCase):
 
         self.assertIn('optionalObjectField(line, "timing_context")', server_source)
         self.assertIn("WorkerTimingContextParser.parse(request.timingContextJson)", server_source)
-        self.assertIn("getFeatureSnapshot(request.paramsJson, timingContext)", server_source)
+        self.assertIn("enrichCandidatePathGroups(request.paramsJson)", server_source)
+        self.assertIn("CandidateGroupFeatureService", server_source)
+        self.assertNotIn("getFeatureSnapshot", server_source)
         self.assertIn("clusteredReplicationPlan(request.paramsJson, timingContext)", server_source)
         self.assertIn("detourMovePlan(request.paramsJson, timingContext)", server_source)
-        self.assertIn("public String getFeatureSnapshot(", feature_service_source)
-        self.assertIn("WorkerTimingContext timingContext", feature_service_source)
-        self.assertNotIn('requiredArrayField(paramsJson, "contest_critical_paths")', feature_service_source)
+        self.assertIn("public String enrichCandidatePathGroups(", candidate_group_feature_source)
+        self.assertIn("candidate_group_count", candidate_group_feature_source)
+        self.assertNotIn('requiredArrayField(paramsJson, "contest_critical_paths")', candidate_group_feature_source)
         self.assertIn("SandboxSelectionContext", selector_source)
         self.assertIn("SandboxRunner", selector_source)
         self.assertIn("new SandboxRequest(", selector_source)
@@ -4686,19 +4672,6 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         )
         self.assertNotIn("criticalPathNetNames", lowering_source)
         self.assertNotIn("sandboxCriticalPathNetNames", service_source)
-        self.assertIn("SandboxReplayMain", replay_source)
-        self.assertIn("--timing-context-json", replay_source)
-        self.assertIn("WorkerTimingContextParser", replay_source)
-        self.assertIn("new SandboxRequest(dcp, editPlans, workerCount, timingContext, probeBudget)", replay_source)
-        self.assertIn("--synthetic-plan", replay_source)
-        self.assertIn("reroute_first_critical_net", replay_source)
-        self.assertIn("same_site_move_first_critical_cell", replay_source)
-        self.assertIn("move_first_critical_cell_to_empty_site", replay_source)
-        self.assertIn("sandbox_score_ps", replay_source)
-        self.assertIn("sandbox_worst_full_path_probe_delay_ps", replay_source)
-        self.assertIn("sandbox_timing_mode", replay_source)
-        self.assertIn("vivado_only_warning", replay_source)
-        self.assertIn("repair_scope_audit", replay_source)
         self.assertNotIn("retainEquivalentDriverDestinationSkyline", service_source)
         self.assertNotIn("equivalentDriverDominates", service_source)
         self.assertNotIn("nondominated_structural_tradeoff_v1", service_source)
@@ -4837,12 +4810,15 @@ class WorkerFeatureSourceTests(unittest.TestCase):
             / "TimingGraphService.java"
         ).read_text(encoding="utf-8")
 
-        self.assertIn("path.endpointCellNames", timing_source)
-        self.assertIn("cellNameFromPin(contestPath.startpointPin)", timing_source)
-        self.assertIn("cellNameFromPin(contestPath.endpointPin)", timing_source)
-        self.assertIn('pathSummary.endpointTypeCounts.getOrDefault("clb", 0)', feature_source())
-        self.assertNotIn('endpointTypeCounts.getOrDefault("ff"', feature_source())
-        self.assertNotIn('endpointTypeCounts.getOrDefault("lut"', feature_source())
+        candidate_source = java_source("CandidateGroupFeatureService.java")
+
+        self.assertIn("endpointCellNames", candidate_source)
+        self.assertIn("endpointPinNames", candidate_source)
+        self.assertIn("computeEndpointMix", candidate_source)
+        self.assertIn('"hard_block_endpoint_mix"', candidate_source)
+        self.assertIn("classified_endpoint_count", candidate_source)
+        self.assertNotIn('endpointTypeCounts.getOrDefault("ff"', candidate_source)
+        self.assertNotIn('endpointTypeCounts.getOrDefault("lut"', candidate_source)
 
     def test_hard_block_crossing_source_excludes_io_columns(self) -> None:
         timing_source = (
@@ -5044,17 +5020,15 @@ class WorkerFeatureSourceTests(unittest.TestCase):
             / "rw"
             / "TimingGraphService.java"
         ).read_text(encoding="utf-8")
-        feature_source_text = feature_source()
+        candidate_source = java_source("CandidateGroupFeatureService.java")
 
-        self.assertIn("site_headroom_margin_tiles", feature_source_text)
-        self.assertIn("siteHeadroomMarginTiles", feature_source_text)
-        self.assertIn("criticalRegionClbSiteHeadroom", geometry_source)
-        self.assertIn("region.expandedBy(siteHeadroomMarginTiles)", geometry_source)
-        self.assertIn("clbSiteHeadroom(design, expandedRegion)", geometry_source)
-        self.assertIn("isClbLikeSite(site)", geometry_source)
-        self.assertIn('type.contains("SLICE")', geometry_source)
-        self.assertIn("design.getSiteInstFromSite(site)", geometry_source)
-        self.assertIn("public BoundingBox expandedBy(int margin)", timing_source)
+        self.assertIn("CLB_HEADROOM_EXPANSION_TILES", candidate_source)
+        self.assertIn("cellBbox.expanded(CLB_HEADROOM_EXPANSION_TILES)", candidate_source)
+        self.assertIn("clb_site_headroom_in_expanded_bbox", candidate_source)
+        self.assertIn("available_clb_like_sites", candidate_source)
+        self.assertIn("occupied_clb_like_sites", candidate_source)
+        self.assertIn("design.getSiteInstFromSite(site)", candidate_source)
+        self.assertIn("private BBox expanded(int margin)", candidate_source)
 
     def test_shared_dominance_and_hot_net_severity_are_worker_features(self) -> None:
         timing_source = (
@@ -5069,28 +5043,14 @@ class WorkerFeatureSourceTests(unittest.TestCase):
             / "rw"
             / "TimingGraphService.java"
         ).read_text(encoding="utf-8")
-        dto_source = (
-            REPO_ROOT
-            / "java"
-            / "rw_worker"
-            / "src"
-            / "main"
-            / "java"
-            / "com"
-            / "fpl26"
-            / "rw"
-            / "dto"
-            / "FeatureResponse.java"
-        ).read_text(encoding="utf-8")
+        candidate_source = java_source("CandidateGroupFeatureService.java")
 
         self.assertIn("maxPathCount(netPathIds)", timing_source)
         self.assertIn("maxPathCount(cellPathIds)", timing_source)
-        self.assertIn("maxHotNetFanout = Math.max(maxHotNetFanout, evidence.fanout)", timing_source)
-        self.assertIn("fanoutClusterScoreMax = Math.max", timing_source)
-        self.assertIn("max_shared_net_path_count", dto_source)
-        self.assertIn("max_shared_cell_path_count", dto_source)
-        self.assertIn("max_hot_net_fanout", dto_source)
-        self.assertIn("fanout_cluster_score_max", dto_source)
+        self.assertIn('"max_fanout"', candidate_source)
+        self.assertIn('"sink_cluster_score_max"', candidate_source)
+        self.assertIn('"critical_group_coverage"', candidate_source)
+        self.assertIn('"top_hot_nets"', candidate_source)
 
     def test_route_fragility_cutoff_is_config_backed(self) -> None:
         geometry_source = (
@@ -5105,10 +5065,7 @@ class WorkerFeatureSourceTests(unittest.TestCase):
             / "rw"
             / "GeometryService.java"
         ).read_text(encoding="utf-8")
-        feature_source_text = feature_source()
-
-        self.assertIn("routeFragilityDetourRatioMin", feature_source_text)
-        self.assertIn("feature_extraction.route_fragility_detour_ratio_min", feature_source_text)
+        self.assertIn("routeFragilityDetourRatioMin", geometry_source)
         self.assertIn("detourRatioMin", geometry_source)
         self.assertNotIn("evidence.detourRatio > 1.0", geometry_source)
 
@@ -5263,26 +5220,6 @@ class WorkerFeatureSourceTests(unittest.TestCase):
             0.0,
         )
 
-    def test_feature_snapshot_public_field_names_remain_unchanged(self) -> None:
-        schema = json.loads(
-            (REPO_ROOT / "schemas" / "feature_snapshot.schema.json").read_text(encoding="utf-8")
-        )
-
-        self.assertEqual(
-            set(schema["properties"]),
-            set(FeatureSnapshot.__dataclass_fields__),
-        )
-        for field_name in (
-            "congestion_score",
-            "route_fragility_score",
-            "hard_block_crossing_score",
-            "path_spread_tiles_mean",
-            "path_spread_tiles_max",
-            "clock_region_span_mean",
-        ):
-            self.assertIn(field_name, schema["properties"])
-            self.assertIn(field_name, FeatureSnapshot.__dataclass_fields__)
-
     def test_fanout_cluster_score_uses_sink_separability_not_path_fraction(self) -> None:
         timing_source = (
             REPO_ROOT
@@ -5403,21 +5340,6 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("boundarySummary.fixedInputCount > 0", short_scoring_source)
         self.assertIn("boundarySummary.hardUnextendableInputCount > 0", short_scoring_source)
         self.assertIn("boundarySummary.controlLikeInputCount > 0", short_scoring_source)
-
-
-def feature_source() -> str:
-    return (
-        REPO_ROOT
-        / "java"
-        / "rw_worker"
-        / "src"
-        / "main"
-        / "java"
-        / "com"
-        / "fpl26"
-        / "rw"
-        / "FeatureService.java"
-    ).read_text(encoding="utf-8")
 
 
 def function_body(source: str, signature: str) -> str:

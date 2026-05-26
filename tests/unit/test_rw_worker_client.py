@@ -9,7 +9,6 @@ from contextlib import contextmanager
 from pathlib import Path
 from unittest import mock
 
-from fpl26_agent.config import DesignScaleThresholds, FeatureExtractionConfig
 from fpl26_agent.metrics.contest_clock import ContestCriticalPath
 from fpl26_agent.sessions.rw_worker_client import (
     PROTOCOL_VERSION,
@@ -25,7 +24,6 @@ from fpl26_agent.sessions.rw_worker_client import (
     validate_clustered_replication_plan_response,
     validate_detour_move_apply_response,
     validate_detour_move_plan_response,
-    validate_feature_response,
     validate_selective_reroute_response,
 )
 from fpl26_agent.recipes.detour_local_move import (
@@ -34,6 +32,7 @@ from fpl26_agent.recipes.detour_local_move import (
 )
 from fpl26_agent.types import CheckpointIdentity
 from fpl26_agent.validation.checkpoint_manager import fingerprint_checkpoint
+from tests.evidence_fixtures import evidence_feature_snapshot_dict
 from tests.p6_replication_fixtures import replication_certificate
 
 
@@ -263,7 +262,11 @@ class RwWorkerClientUnitTests(unittest.TestCase):
         timing_context = request.call_args.kwargs["timing_context"]
         self.assertEqual(timing_context["critical_path_source"], "vivado_contest_paths")
         self.assertEqual(timing_context["critical_paths"][0]["path_index"], 1)
-        self.assertEqual(params["feature_snapshot"]["max_detour_ratio"], 3.2)
+        self.assertEqual(
+            params["feature_snapshot"]["schema_version"],
+            "llm_physopt_feature_snapshot_v2",
+        )
+        self.assertIn("candidate_path_group_snapshot", params["feature_snapshot"])
         self.assertEqual(
             params["suppressed_scope_digests"],
             ["detour-move-scope-sha256:" + "c" * 64],
@@ -332,7 +335,7 @@ class RwWorkerClientUnitTests(unittest.TestCase):
         with mock.patch.object(client, "_request") as request:
             with self.assertRaisesRegex(
                 RwWorkerClientError,
-                "feature_snapshot.schema.json",
+                "feature_snapshot.schema_version",
             ):
                 client.detour_move_plan(
                     action_id="move.detour_guided",
@@ -676,111 +679,11 @@ class RwWorkerClientUnitTests(unittest.TestCase):
 
         request.assert_not_called()
 
-    def test_feature_snapshot_request_sends_config_backed_extractor_thresholds(self) -> None:
-        client = RwWorkerClient(feature_timeout_sec=33)
-        checkpoint = CheckpointIdentity(Path("official_output.dcp"), 12, "a" * 64)
-        feature_extraction = FeatureExtractionConfig(
-            critical_path_count=20,
-            detour_top_n=10,
-            high_fanout_min=100,
-            route_fragility_detour_ratio_min=1.1,
-            site_headroom_margin_tiles=10,
-            design_scale=DesignScaleThresholds(50_000, 200_000, 750_000),
-        )
-        with mock.patch.object(client, "_request") as request:
-            request.return_value = type("Response", (), {"result": complete_feature_response()})()
-            client.get_feature_snapshot(checkpoint, feature_extraction, contest_paths())
-
-        params = request.call_args.kwargs["params"]
-        self.assertEqual(params["feature_extraction"]["high_fanout_min"], 100)
-        self.assertEqual(params["feature_extraction"]["critical_path_count"], 20)
-        self.assertEqual(params["feature_extraction"]["route_fragility_detour_ratio_min"], 1.1)
-        self.assertEqual(params["feature_extraction"]["site_headroom_margin_tiles"], 10)
-        self.assertEqual(
-            params["feature_extraction"]["design_scale"]["medium_lut_ff_max"],
-            200_000,
-        )
-        self.assertNotIn("contest_critical_paths", params)
-        timing_context = request.call_args.kwargs["timing_context"]
-        self.assertEqual(timing_context["critical_path_source"], "vivado_contest_paths")
-        self.assertEqual(timing_context["critical_paths"][0]["path_index"], 1)
-        self.assertEqual(request.call_args.kwargs["timeout_sec"], 33)
-
     def test_normalize_worker_path_returns_absolute_posix_string(self) -> None:
         normalized = normalize_worker_path("input.dcp")
 
         self.assertIn("/", normalized)
         self.assertTrue(normalized.endswith("input.dcp"))
-
-    def test_incomplete_feature_response_is_rejected(self) -> None:
-        checkpoint = CheckpointIdentity(Path("official_output.dcp"), 12, "a" * 64)
-
-        with self.assertRaisesRegex(RwWorkerClientError, "lut_count"):
-            validate_feature_response(
-                {
-                    "schema_version": PROTOCOL_VERSION,
-                    "checkpoint_path": str(Path("official_output.dcp")),
-                    "checkpoint_byte_count": 12,
-                    "checkpoint_sha256": "a" * 64,
-                },
-                checkpoint,
-            )
-
-    def test_malformed_feature_support_response_is_rejected(self) -> None:
-        checkpoint = CheckpointIdentity(Path("official_output.dcp"), 12, "a" * 64)
-        response = complete_feature_response()
-        response["block_endpoint_mix"] = {"clb": -1.0}
-
-        with self.assertRaisesRegex(RwWorkerClientError, "block_endpoint_mix\\.clb"):
-            validate_feature_response(response, checkpoint)
-
-    def test_non_finite_feature_support_response_field_is_rejected(self) -> None:
-        checkpoint = CheckpointIdentity(Path("official_output.dcp"), 12, "a" * 64)
-        for field_name, value in (
-            ("mean_net_fanout", float("nan")),
-            ("route_fragility_score", float("inf")),
-        ):
-            with self.subTest(field_name=field_name):
-                response = complete_feature_response()
-                response[field_name] = value
-
-                with self.assertRaisesRegex(RwWorkerClientError, f"{field_name!r}.*finite"):
-                    validate_feature_response(response, checkpoint)
-
-    def test_bounded_feature_response_scores_must_be_normalized(self) -> None:
-        checkpoint = CheckpointIdentity(Path("official_output.dcp"), 12, "a" * 64)
-        fields = (
-            "fanout_cluster_score",
-            "fanout_cluster_score_max",
-            "congestion_score",
-            "hard_block_crossing_score",
-            "critical_region_clb_site_headroom",
-            "route_fragility_score",
-        )
-        for field in fields:
-            for value in (-0.1, 1.1):
-                with self.subTest(field=field, value=value):
-                    response = complete_feature_response()
-                    response[field] = value
-
-                    with self.assertRaisesRegex(RwWorkerClientError, f"{field}.*\\[0, 1\\]"):
-                        validate_feature_response(response, checkpoint)
-
-    def test_non_finite_feature_response_block_mix_value_is_rejected(self) -> None:
-        checkpoint = CheckpointIdentity(Path("official_output.dcp"), 12, "a" * 64)
-        response = complete_feature_response()
-        response["block_endpoint_mix"] = {"clb": float("-inf")}
-
-        with self.assertRaisesRegex(RwWorkerClientError, "block_endpoint_mix\\.clb.*finite"):
-            validate_feature_response(response, checkpoint)
-
-    def test_non_vivado_critical_path_source_is_rejected(self) -> None:
-        checkpoint = CheckpointIdentity(Path("official_output.dcp"), 12, "a" * 64)
-        response = complete_feature_response()
-        response["critical_path_source"] = "rapidwright_global_paths"
-
-        with self.assertRaisesRegex(RwWorkerClientError, "critical_path_source"):
-            validate_feature_response(response, checkpoint)
 
     def test_selective_reroute_response_validator_accepts_no_scope_errors(self) -> None:
         validate_selective_reroute_response(
@@ -862,20 +765,20 @@ class RwWorkerClientUnitTests(unittest.TestCase):
             }
             validate_detour_move_plan_response({"status": "ok", "movement_plan": bad})
 
-        with self.assertRaisesRegex(RwWorkerClientError, "feature_snapshot_evidence"):
+        with self.assertRaisesRegex(RwWorkerClientError, "evidence_snapshot_summary"):
             bad = complete_detour_move_plan()
-            bad.pop("feature_snapshot_evidence")
+            bad.pop("evidence_snapshot_summary")
             bad["plan_digest"] = detour_move_plan_payload_digest(bad)
             validate_detour_move_plan_response({"status": "ok", "movement_plan": bad})
 
         with self.assertRaisesRegex(
             RwWorkerClientError,
-            "feature_snapshot_evidence.feature_snapshot_detour_pressure_score.*finite",
+            "evidence_snapshot_summary.detour_support_value.*finite",
         ):
             bad = complete_detour_move_plan()
-            bad["feature_snapshot_evidence"] = {
-                **bad["feature_snapshot_evidence"],
-                "feature_snapshot_detour_pressure_score": "not-a-number",
+            bad["evidence_snapshot_summary"] = {
+                **bad["evidence_snapshot_summary"],
+                "detour_support_value": "not-a-number",
             }
             bad["plan_digest"] = detour_move_plan_payload_digest(bad)
             validate_detour_move_plan_response({"status": "ok", "movement_plan": bad})
@@ -1243,48 +1146,6 @@ class RwWorkerClientUnitTests(unittest.TestCase):
                 validate_clustered_replication_apply_response(response)
 
 
-def complete_feature_response():
-    return {
-        "schema_version": PROTOCOL_VERSION,
-        "checkpoint_path": str(Path("official_output.dcp")),
-        "checkpoint_byte_count": 12,
-        "checkpoint_sha256": "a" * 64,
-        "lut_count": 10,
-        "ff_count": 20,
-        "dsp_count": 1,
-        "bram_count": 2,
-        "uram_count": 0,
-        "cell_count": 33,
-        "net_count": 44,
-        "site_inst_count": 5,
-        "clock_net_count": 1,
-        "max_net_fanout": 7,
-        "mean_net_fanout": 1.25,
-        "critical_path_count": 1,
-        "critical_path_source": "vivado_contest_paths",
-        "net_delay_fraction_top20_mean": 0.6,
-        "logic_delay_fraction_top20_mean": 0.4,
-        "shared_net_count_top20": 3,
-        "shared_cell_count_top20": 1,
-        "max_shared_net_path_count": 2,
-        "max_shared_cell_path_count": 1,
-        "max_detour_ratio": 1.5,
-        "mean_detour_ratio_top10": 1.2,
-        "path_spread_tiles_mean": 10.0,
-        "path_spread_tiles_max": 20.0,
-        "critical_region_clb_site_headroom": 0.45,
-        "fanout_hot_net_count": 1,
-        "max_hot_net_fanout": 128,
-        "fanout_cluster_score": 0.7,
-        "fanout_cluster_score_max": 0.9,
-        "congestion_score": 0.2,
-        "clock_region_span_mean": 1.0,
-        "hard_block_crossing_score": 0.0,
-        "block_endpoint_mix": {"clb": 1.0},
-        "route_fragility_score": 0.3,
-    }
-
-
 def complete_selective_reroute_response(candidate_path: str | Path):
     candidate = Path(candidate_path)
     identity = (
@@ -1325,46 +1186,7 @@ def complete_selective_reroute_response(candidate_path: str | Path):
 
 
 def complete_detour_feature_snapshot():
-    return {
-        "schema_version": 1,
-        "benchmark_id": "unit",
-        "design_scale": "small",
-        "lut_count": 10,
-        "ff_count": 20,
-        "dsp_count": 1,
-        "bram_count": 2,
-        "uram_count": 0,
-        "contest": {
-            "clock_name": "clk_fpl26contest",
-            "period_ns": 4.0,
-            "wns_ns": -0.1,
-            "fmax_mhz": 243.902439,
-            "path_group": "clk_fpl26contest",
-        },
-        "net_delay_fraction_top20_mean": 0.6,
-        "logic_delay_fraction_top20_mean": 0.4,
-        "shared_net_count_top20": 3,
-        "shared_cell_count_top20": 1,
-        "max_shared_net_path_count": 2,
-        "max_shared_cell_path_count": 1,
-        "max_detour_ratio": 3.2,
-        "mean_detour_ratio_top10": 1.2,
-        "path_spread_tiles_mean": 10.0,
-        "path_spread_tiles_max": 20.0,
-        "critical_region_clb_site_headroom": 0.45,
-        "fanout_hot_net_count": 1,
-        "max_hot_net_fanout": 128,
-        "fanout_cluster_score": 0.7,
-        "fanout_cluster_score_max": 0.9,
-        "congestion_score": 0.2,
-        "clock_region_span_mean": 1.0,
-        "hard_block_crossing_score": 0.0,
-        "block_endpoint_mix": {"clb": 1.0},
-        "hold_margin_min_ns": None,
-        "route_fragility_score": 0.3,
-        "pathology_guess": "detour_dominated",
-        "pathology_confidence": 0.8,
-    }
+    return evidence_feature_snapshot_dict(benchmark_id="unit")
 
 
 def detour_move_params():
@@ -1404,7 +1226,7 @@ def complete_detour_move_plan():
             "byte_count": 12,
             "sha256": "a" * 64,
         },
-        feature_snapshot_evidence=detour_feature_snapshot_evidence(),
+        evidence_snapshot_summary=detour_feature_snapshot_evidence(),
         selected_timing_evidence={
             "path_index": 1,
             "branch_net": "hot_detour_net",
@@ -1449,12 +1271,24 @@ def complete_detour_move_plan():
 
 def detour_feature_snapshot_evidence():
     return {
-        "snapshot_contract": "detour_move_feature_snapshot_v1",
+        "snapshot_contract": "detour_move_evidence_snapshot_v2",
         "snapshot_identity_status": "not_declared",
+        "candidate_group_count": 1,
+        "current_most_critical_group_id": "pg_1234567890",
         "max_detour_ratio": 3.2,
-        "route_fragility_score": 0.3,
-        "critical_region_clb_site_headroom": 0.45,
-        "feature_snapshot_detour_pressure_score": 0.64,
+        "detour_supported_by_branch_geometry": True,
+        "congestion_overlap_present": False,
+        "detour_support_value": 0.8,
+        "source_fields": [
+            "candidate_path_group_snapshot.candidate_path_groups[].route_branches[].detour_ratio",
+            "candidate_path_group_snapshot.candidate_path_groups[].derived_evidence_flags.detour_supported_by_branch_geometry",
+            "candidate_path_group_snapshot.candidate_path_groups[].derived_evidence_flags.congestion_overlap_present",
+        ],
+        "used_for_scoring": [
+            "max_detour_ratio",
+            "detour_supported_by_branch_geometry",
+            "congestion_overlap_present",
+        ],
     }
 
 

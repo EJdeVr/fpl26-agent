@@ -26,12 +26,6 @@ rw_worker:
 
 feature_extraction:
   critical_path_count: 12
-  high_fanout_min: 80
-  route_fragility_detour_ratio_min: 1.25
-  design_scale:
-    small_lut_ff_max: 100
-    medium_lut_ff_max: 1000
-    large_lut_ff_max: 10000
 
 policy:
   shared_net_count_top20_min: 4
@@ -41,7 +35,6 @@ policy:
   moderate_spread_tiles_mean_max: 55
   near_zero_wns_abs_ns_max: 0.04
   strong_hold_margin_ns_min: 0.2
-  weak_pathology_confidence_max: 0.75
   llm_action_score_margin_max: 0.05
   llm_disable_time_remaining_sec: 500
 

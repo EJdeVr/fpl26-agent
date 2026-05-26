@@ -300,12 +300,14 @@ public final class CandidateGroupFeatureService {
         List<String> captureEndpointPins = captureEndpointPinNames(group.input);
         List<Coordinate> captureCoordinates = new ArrayList<>();
         boolean unresolvedCapturePin = false;
+        int unresolvedCapturePinCount = 0;
         for (String pinName : captureEndpointPins) {
             SitePinInst capturePin = group.resolvedPinsByName.get(pinName);
             Coordinate captureCoordinate =
                 capturePin == null ? null : coordinateFromSitePin(capturePin);
             if (captureCoordinate == null) {
                 unresolvedCapturePin = true;
+                unresolvedCapturePinCount++;
                 geometry.diagnostics.add(
                     new Diagnostic("capture_data_pin_centroid_xy", "capture_endpoint_pin_unresolved")
                 );
@@ -313,15 +315,24 @@ public final class CandidateGroupFeatureService {
                 captureCoordinates.add(captureCoordinate);
             }
         }
+        geometry.captureEndpointPinCount = captureEndpointPins.size();
+        geometry.resolvedCaptureEndpointPinCount = captureCoordinates.size();
+        geometry.unresolvedCaptureEndpointPinCount = unresolvedCapturePinCount;
         if (captureEndpointPins.isEmpty()) {
             geometry.captureUnavailableReason = "no_capture_endpoint_pins_in_payload";
-        } else if (unresolvedCapturePin) {
-            geometry.captureUnavailableReason = "capture_endpoint_pin_unresolved";
         } else if (captureCoordinates.isEmpty()) {
             geometry.captureUnavailableReason = "no_resolved_capture_endpoint_pins";
         } else {
             geometry.captureCentroid = Coordinate.centroid(captureCoordinates);
             geometry.captureSpreadTiles = maxManhattanDistance(captureCoordinates);
+            if (unresolvedCapturePin) {
+                geometry.diagnostics.add(
+                    new Diagnostic(
+                        "capture_data_pin_centroid_xy",
+                        "partial_capture_endpoint_pin_unresolved"
+                    )
+                );
+            }
         }
         if (geometry.captureUnavailableReason != null) {
             geometry.diagnostics.add(
@@ -2072,7 +2083,7 @@ public final class CandidateGroupFeatureService {
         appendStringField(
             builder,
             "reason",
-            "local_alternative_routing_availability_not_implemented_yet"
+            "optional_metric_not_collected_by_current_worker_contract"
         );
         builder.append("}");
         builder.append("}");
@@ -2172,6 +2183,17 @@ public final class CandidateGroupFeatureService {
             "capture_data_pin_spread_tiles",
             geometry.captureSpreadTiles,
             geometry.captureUnavailableReason
+        );
+        appendIntField(builder, "capture_endpoint_pin_count", geometry.captureEndpointPinCount);
+        appendIntField(
+            builder,
+            "resolved_capture_endpoint_pin_count",
+            geometry.resolvedCaptureEndpointPinCount
+        );
+        appendIntField(
+            builder,
+            "unresolved_capture_endpoint_pin_count",
+            geometry.unresolvedCaptureEndpointPinCount
         );
         String endpointReason =
             geometry.launchUnavailableReason != null
@@ -3003,6 +3025,9 @@ public final class CandidateGroupFeatureService {
         private Coordinate captureCentroid;
         private String captureUnavailableReason;
         private Double captureSpreadTiles;
+        private int captureEndpointPinCount;
+        private int resolvedCaptureEndpointPinCount;
+        private int unresolvedCaptureEndpointPinCount;
         private Double sourceToCaptureDistanceTiles;
         private Coordinate endpointMidpoint;
         private BBox cellBbox;

@@ -1,8 +1,11 @@
 from __future__ import annotations
 
 import unittest
+from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 
+from fpl26_agent.actions.presets import ActionPreset
 from fpl26_agent.actions.presets import build_action_presets, preset_by_id
 from fpl26_agent.recipes.base import RecipeExecutionRequest, RecipeMutationStatus
 from fpl26_agent.recipes.physopt_portfolio import (
@@ -17,6 +20,11 @@ from fpl26_agent.recipes.physopt_portfolio import (
     physopt_scope_digest,
 )
 from fpl26_agent.types import ActionId
+from tests.evidence_fixtures import (
+    candidate_path_group_snapshot,
+    evidence_feature_snapshot_object,
+    path_group_validation_export,
+)
 
 
 class PhysoptPortfolioTests(unittest.TestCase):
@@ -26,25 +34,23 @@ class PhysoptPortfolioTests(unittest.TestCase):
 
         runtime_params = normalize_physopt_params(
             action_id=runtime.action_id,
-            params=runtime.params,
+            params={**runtime.params, "target_path_group_ids": _target_ids()},
             estimated_runtime_sec=runtime.estimated_runtime_sec,
-            contest_group="clk_fpl26contest",
         )
         explore_params = normalize_physopt_params(
             action_id=explore.action_id,
-            params=explore.params,
+            params={**explore.params, "target_path_group_ids": _target_ids()},
             estimated_runtime_sec=explore.estimated_runtime_sec,
-            contest_group="clk_fpl26contest",
         )
 
         self.assertEqual(runtime_params.to_action_params(), {
             "physopt_mode": PHYSOPT_SCOPED_ROUTING_OPT,
-            "path_group": "clk_fpl26contest",
+            "target_path_group_ids": list(_target_ids()),
             "timeout_sec": 180,
         })
         self.assertEqual(explore_params.to_action_params(), {
             "physopt_mode": PHYSOPT_SCOPED_PLACEMENT_ROUTING_OPT,
-            "path_group": "clk_fpl26contest",
+            "target_path_group_ids": list(_target_ids()),
             "timeout_sec": 420,
         })
 
@@ -52,25 +58,28 @@ class PhysoptPortfolioTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, INVALID_PHYSOPT_MODE):
             normalize_physopt_params(
                 action_id=ActionId.PHYSOPT_RUNTIME.value,
-                params={},
+                params={"target_path_group_ids": _target_ids()},
                 estimated_runtime_sec=180,
-                contest_group="clk_fpl26contest",
             )
 
     def test_scope_digest_is_stable_for_same_normalized_params(self) -> None:
         first = physopt_scope_digest(
             action_id=ActionId.PHYSOPT_RUNTIME.value,
-            params={"physopt_mode": PHYSOPT_SCOPED_ROUTING_OPT},
+            params={
+                "physopt_mode": PHYSOPT_SCOPED_ROUTING_OPT,
+                "target_path_group_ids": _target_ids(),
+            },
             estimated_runtime_sec=180,
             preset_ref=ActionId.PHYSOPT_RUNTIME.value,
-            contest_group="clk_fpl26contest",
         )
         second = physopt_scope_digest(
             action_id=ActionId.PHYSOPT_RUNTIME.value,
-            params={"physopt_mode": PHYSOPT_SCOPED_ROUTING_OPT},
+            params={
+                "physopt_mode": PHYSOPT_SCOPED_ROUTING_OPT,
+                "target_path_group_ids": _target_ids(),
+            },
             estimated_runtime_sec=180,
             preset_ref=ActionId.PHYSOPT_RUNTIME.value,
-            contest_group="clk_fpl26contest",
         )
 
         self.assertEqual(first, second)
@@ -78,23 +87,33 @@ class PhysoptPortfolioTests(unittest.TestCase):
     def test_attempt_helpers_fall_back_for_invalid_presets(self) -> None:
         digest = physopt_attempt_scope_digest(
             action_id=ActionId.PHYSOPT_RUNTIME.value,
-            params={"physopt_mode": PHYSOPT_SCOPED_PLACEMENT_ROUTING_OPT},
+            params={
+                "physopt_mode": PHYSOPT_SCOPED_PLACEMENT_ROUTING_OPT,
+                "target_path_group_ids": list(_target_ids()),
+            },
             estimated_runtime_sec=180,
             preset_ref=ActionId.PHYSOPT_RUNTIME.value,
-            contest_group="clk_fpl26contest",
         )
         params = physopt_attempt_action_params(
             action_id=ActionId.PHYSOPT_RUNTIME.value,
-            params={"physopt_mode": PHYSOPT_SCOPED_PLACEMENT_ROUTING_OPT},
+            params={
+                "physopt_mode": PHYSOPT_SCOPED_PLACEMENT_ROUTING_OPT,
+                "target_path_group_ids": list(_target_ids()),
+            },
             estimated_runtime_sec=180,
-            contest_group="clk_fpl26contest",
         )
 
         self.assertTrue(digest.startswith("recipe-scope-sha256:"))
-        self.assertEqual(params, {"physopt_mode": PHYSOPT_SCOPED_PLACEMENT_ROUTING_OPT})
+        self.assertEqual(
+            params,
+            {
+                "physopt_mode": PHYSOPT_SCOPED_PLACEMENT_ROUTING_OPT,
+                "target_path_group_ids": list(_target_ids()),
+            },
+        )
 
     def test_recipe_executes_open_physopt_save_with_explicit_timeout(self) -> None:
-        entry = preset_by_id(build_action_presets(), ActionId.PHYSOPT_EXPLORE.value)
+        entry = _entry_with_target_ids(ActionId.PHYSOPT_EXPLORE.value)
         session = _FakePhysoptSession()
 
         result = PhysoptPortfolioRecipe().execute(
@@ -102,7 +121,7 @@ class PhysoptPortfolioTests(unittest.TestCase):
                 candidate_id="0001_physopt-explore",
                 iteration=1,
                 catalog_entry=entry,
-                snapshot=object(),
+                snapshot=_measurement_snapshot(),
                 scratch_checkpoint_path=Path("scratch_1.dcp"),
                 contest_clock="clk_fpl26contest",
                 vivado_session=session,
@@ -117,7 +136,7 @@ class PhysoptPortfolioTests(unittest.TestCase):
                 "physopt",
                 "physopt.explore",
                 PHYSOPT_SCOPED_PLACEMENT_ROUTING_OPT,
-                "clk_fpl26contest",
+                _target_ids(),
                 420,
             ),
             ("save", Path("scratch_1.dcp")),
@@ -128,7 +147,7 @@ class PhysoptPortfolioTests(unittest.TestCase):
         )
 
     def test_recipe_can_run_on_current_loaded_design_without_opening_scratch(self) -> None:
-        entry = preset_by_id(build_action_presets(), ActionId.PHYSOPT_RUNTIME.value)
+        entry = _entry_with_target_ids(ActionId.PHYSOPT_RUNTIME.value)
         session = _FakePhysoptSession()
 
         result = PhysoptPortfolioRecipe().execute(
@@ -136,7 +155,7 @@ class PhysoptPortfolioTests(unittest.TestCase):
                 candidate_id="0001_physopt-runtime",
                 iteration=1,
                 catalog_entry=entry,
-                snapshot=object(),
+                snapshot=_measurement_snapshot(),
                 scratch_checkpoint_path=Path("scratch_1.dcp"),
                 contest_clock="clk_fpl26contest",
                 vivado_session=session,
@@ -150,14 +169,14 @@ class PhysoptPortfolioTests(unittest.TestCase):
                 "physopt",
                 "physopt.runtime",
                 PHYSOPT_SCOPED_ROUTING_OPT,
-                "clk_fpl26contest",
+                _target_ids(),
                 180,
             ),
             ("save", Path("scratch_1.dcp")),
         ])
 
     def test_recipe_returns_failed_result_on_tool_error(self) -> None:
-        entry = preset_by_id(build_action_presets(), ActionId.PHYSOPT_RUNTIME.value)
+        entry = _entry_with_target_ids(ActionId.PHYSOPT_RUNTIME.value)
         session = _FakePhysoptSession(fail=True)
 
         result = PhysoptPortfolioRecipe().execute(
@@ -165,7 +184,7 @@ class PhysoptPortfolioTests(unittest.TestCase):
                 candidate_id="0001_physopt-runtime",
                 iteration=1,
                 catalog_entry=entry,
-                snapshot=object(),
+                snapshot=_measurement_snapshot(),
                 scratch_checkpoint_path=Path("scratch_1.dcp"),
                 contest_clock="clk_fpl26contest",
                 vivado_session=session,
@@ -185,22 +204,57 @@ class _FakePhysoptSession:
     def open_checkpoint(self, path):
         self.calls.append(("open", Path(path)))
 
-    def run_physopt_preset(
+    def run_candidate_group_physopt(
         self,
         *,
         preset_name,
         physopt_mode=None,
-        path_group=None,
+        target_candidate_group_ids=(),
+        group_path_commands=(),
+        cleanup_group_path_commands=(),
+        report_dir=None,
         timeout_sec,
     ):
         self.calls.append(
-            ("physopt", preset_name, physopt_mode, path_group, timeout_sec)
+            ("physopt", preset_name, physopt_mode, tuple(target_candidate_group_ids), timeout_sec)
         )
         if self.fail:
             raise RuntimeError("physopt failed")
+        return SimpleNamespace(
+            target_candidate_group_ids=tuple(target_candidate_group_ids),
+            group_path_commands=tuple(group_path_commands),
+            cleanup_group_path_commands=tuple(cleanup_group_path_commands),
+            physopt_command="phys_opt_design",
+            local_timing=(),
+            global_timing=(),
+            reports={},
+            cleanup_succeeded=True,
+        )
 
     def save_checkpoint(self, path):
         self.calls.append(("save", Path(path)))
+
+
+def _target_ids() -> tuple[str, ...]:
+    snapshot = candidate_path_group_snapshot()
+    return (snapshot["current_most_critical_group_id"],)
+
+
+def _entry_with_target_ids(action_id: str) -> ActionPreset:
+    entry = preset_by_id(build_action_presets(), action_id)
+    return replace(
+        entry,
+        params={**entry.params, "target_path_group_ids": list(_target_ids())},
+    )
+
+
+def _measurement_snapshot():
+    return SimpleNamespace(
+        feature_snapshot=evidence_feature_snapshot_object(),
+        feature_extraction_result=SimpleNamespace(
+            path_group_validation_export=path_group_validation_export()
+        ),
+    )
 
 
 if __name__ == "__main__":

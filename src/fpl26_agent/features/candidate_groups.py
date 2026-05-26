@@ -1842,7 +1842,7 @@ def _selector_to_dict(selector: CandidatePathSelector) -> dict[str, Any]:
     payload["generated_group_path_tcl"] = None
     payload["validation"] = {
         "collected": False,
-        "reason": "selector_validation_not_implemented_yet",
+        "reason": "selector_validation_pending",
     }
     return payload
 
@@ -1876,7 +1876,7 @@ def _timing_to_dict(paths: tuple[_PathView, ...]) -> dict[str, Any]:
         "logic_levels": _median_max(path.logic_levels for path in paths),
         "hold_slack_ns_for_selector": {
             "collected": False,
-            "reason": "selector_validation_not_implemented_yet",
+            "reason": "selector_validation_pending",
         },
     }
     if setup_clock_skews:

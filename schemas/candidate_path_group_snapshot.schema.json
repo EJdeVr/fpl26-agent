@@ -88,7 +88,13 @@
         "current_rank",
         "contains_current_absolute_worst_path",
         "selector",
-        "timing"
+        "timing",
+        "geometry",
+        "route_branches",
+        "fanout",
+        "congestion_and_pressure_overlap",
+        "blockers",
+        "derived_evidence_flags"
       ],
       "properties": {
         "candidate_group_id": { "$ref": "#/$defs/candidate_group_id" },
@@ -153,7 +159,23 @@
         },
         "derived_evidence_flags": {
           "type": "object",
-          "additionalProperties": { "type": "boolean" }
+          "additionalProperties": false,
+          "required": [
+            "route_dominated_by_delay_split",
+            "detour_supported_by_branch_geometry",
+            "congestion_overlap_present",
+            "high_fanout_branch_present",
+            "logic_depth_extreme_relative_to_sample",
+            "hold_margin_available_for_selector"
+          ],
+          "properties": {
+            "route_dominated_by_delay_split": { "type": "boolean" },
+            "detour_supported_by_branch_geometry": { "type": "boolean" },
+            "congestion_overlap_present": { "type": "boolean" },
+            "high_fanout_branch_present": { "type": "boolean" },
+            "logic_depth_extreme_relative_to_sample": { "type": "boolean" },
+            "hold_margin_available_for_selector": { "type": "boolean" }
+          }
         }
       }
     }

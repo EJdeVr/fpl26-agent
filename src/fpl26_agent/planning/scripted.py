@@ -22,6 +22,7 @@ class ScriptedPlanner:
             return PlannerDecision.stop("script_exhausted")
         action = self._actions[self._index]
         self._index += 1
+        action = _with_default_physopt_target(action, request)
         return PlannerDecision.choose_action(action, reason=action.rationale)
 
 
@@ -48,3 +49,34 @@ def _coerce_action(value: PlannedAction | Mapping[str, Any]) -> PlannedAction:
         rationale=rationale,
         source=source,
     )
+
+
+def _with_default_physopt_target(
+    action: PlannedAction,
+    request: PlanningRequest,
+) -> PlannedAction:
+    if not action.action_id.startswith("physopt."):
+        return action
+    params = dict(action.params)
+    if params.get("target_path_group_ids"):
+        return action
+    group_id = _current_most_critical_group_id(request.feature_snapshot)
+    if group_id is None:
+        return action
+    params["target_path_group_ids"] = [group_id]
+    return PlannedAction(
+        action_id=action.action_id,
+        params=params,
+        rationale=action.rationale,
+        source=action.source,
+    )
+
+
+def _current_most_critical_group_id(snapshot: Mapping[str, Any] | None) -> str | None:
+    if not isinstance(snapshot, Mapping):
+        return None
+    candidate_snapshot = snapshot.get("candidate_path_group_snapshot")
+    if not isinstance(candidate_snapshot, Mapping):
+        return None
+    group_id = candidate_snapshot.get("current_most_critical_group_id")
+    return group_id if isinstance(group_id, str) and group_id else None

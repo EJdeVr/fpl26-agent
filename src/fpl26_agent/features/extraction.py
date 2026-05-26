@@ -259,6 +259,10 @@ def extract_feature_evidence(
         candidate_snapshot=candidate_snapshot,
         critical_path_export=critical_path_export,
     )
+    _apply_candidate_group_blocker_summary(
+        global_context_payload,
+        vivado_blocker_report,
+    )
     rapidwright_enrichment_report = attach_vivado_blockers_to_enrichment(
         rapidwright_enrichment_report,
         vivado_blocker_report,
@@ -368,6 +372,10 @@ def extract_feature_evidence(
                 candidate_snapshot=candidate_snapshot,
                 critical_path_export=critical_path_export,
             )
+            _apply_candidate_group_blocker_summary(
+                global_context_payload,
+                vivado_blocker_report,
+            )
             rapidwright_enrichment_report = attach_vivado_blockers_to_enrichment(
                 rapidwright_enrichment_report,
                 vivado_blocker_report,
@@ -467,6 +475,10 @@ def _enrich_and_apply(
         global_context_payload["rapidwright_routing_pressure_summary"] = (
             route_pressure_summary
         )
+    _apply_rapidwright_global_context_summaries(
+        global_context_payload,
+        enrichment_report,
+    )
     mapping_report = enrichment_report.get("mapping_report")
     if not isinstance(mapping_report, dict):
         raise FeatureEvidenceExtractionError(
@@ -495,6 +507,132 @@ def _collect_and_apply_blockers(
         candidate_path_group_snapshot=candidate_snapshot,
         vivado_path_export=critical_path_export,
     )
+
+
+def _apply_rapidwright_global_context_summaries(
+    global_context_payload: dict[str, Any],
+    enrichment_report: Mapping[str, Any],
+) -> None:
+    groups = enrichment_report.get("candidate_groups", [])
+    if not isinstance(groups, Sequence) or isinstance(groups, (str, bytes, bytearray)):
+        groups = []
+    summary = enrichment_report.get("summary", {})
+    if not isinstance(summary, Mapping):
+        summary = {}
+
+    hot_nets_by_key: dict[tuple[str, str], dict[str, Any]] = {}
+    high_fanout_min: int | None = None
+    for group in groups:
+        if not isinstance(group, Mapping):
+            continue
+        group_id = group.get("candidate_group_id")
+        fanout = group.get("fanout")
+        fanout_details = group.get("fanout_details")
+        if isinstance(fanout_details, Mapping):
+            raw_threshold = fanout_details.get("high_fanout_min")
+            if isinstance(raw_threshold, int) and not isinstance(raw_threshold, bool):
+                high_fanout_min = raw_threshold
+        if not isinstance(fanout, Mapping):
+            continue
+        for item in fanout.get("top_hot_nets", []):
+            if not isinstance(item, Mapping):
+                continue
+            net = item.get("net")
+            if not isinstance(net, str) or not net:
+                continue
+            key = (str(group_id), net)
+            hot_net = dict(item)
+            hot_net["candidate_group_id"] = str(group_id)
+            hot_nets_by_key[key] = hot_net
+    top_hot_nets = sorted(
+        hot_nets_by_key.values(),
+        key=lambda item: (
+            -_int_for_sort(item.get("critical_group_coverage")),
+            -_int_for_sort(item.get("fanout")),
+            str(item.get("candidate_group_id", "")),
+            str(item.get("net", "")),
+        ),
+    )[:10]
+    global_context_payload["global_fanout_context"] = {
+        "source": "RapidWright netlist/connectivity",
+        "scope": "emitted_candidate_path_groups",
+        "computed": True,
+        "definition": (
+            "Bounded fanout summary over emitted candidate path groups; "
+            "not an all-design high-fanout net dump."
+        ),
+        "high_fanout_min": high_fanout_min,
+        "candidate_group_count": len(groups),
+        "groups_with_hot_fanout_nets": _int_for_sort(
+            summary.get("groups_with_hot_fanout_nets")
+        ),
+        "total_hot_fanout_nets": _int_for_sort(summary.get("total_hot_fanout_nets")),
+        "top_high_fanout_nets": top_hot_nets,
+    }
+
+    physical_pressure = dict(global_context_payload.get("physical_pressure", {}))
+    placement = dict(physical_pressure.get("placement", {}))
+    placement["candidate_group_geometry"] = {
+        "source": "RapidWright resolved emitted candidate-group objects",
+        "scope": "emitted_candidate_path_groups",
+        "candidate_group_count": len(groups),
+        "groups_with_complete_endpoint_geometry": _int_for_sort(
+            summary.get("groups_with_complete_endpoint_geometry")
+        ),
+        "groups_with_geometry_diagnostics": _int_for_sort(
+            summary.get("groups_with_geometry_diagnostics")
+        ),
+    }
+    physical_pressure["placement"] = placement
+    global_context_payload["physical_pressure"] = physical_pressure
+
+
+def _apply_candidate_group_blocker_summary(
+    global_context_payload: dict[str, Any],
+    blocker_report: Mapping[str, Any],
+) -> None:
+    groups = blocker_report.get("candidate_groups", [])
+    if not isinstance(groups, Sequence) or isinstance(groups, (str, bytes, bytearray)):
+        groups = []
+    totals = {
+        "dont_touch_cells": 0,
+        "mark_debug_nets": 0,
+        "lock_pins_luts": 0,
+        "loc_fixed_cells": 0,
+        "bel_fixed_cells": 0,
+    }
+    pblocks: set[str] = set()
+    for group in groups:
+        if not isinstance(group, Mapping):
+            continue
+        blockers = group.get("blockers")
+        if not isinstance(blockers, Mapping):
+            continue
+        for key in totals:
+            totals[key] += _int_for_sort(blockers.get(key))
+        for pblock in blockers.get("pblocks_overlapped", []):
+            if isinstance(pblock, str) and pblock:
+                pblocks.add(pblock)
+    global_context_payload["optimization_blockers"] = {
+        "source": "Vivado properties + RapidWright object metadata",
+        "scope": "emitted_candidate_path_groups",
+        "computed": True,
+        "definition": (
+            "Bounded blocker summary over emitted candidate path groups; "
+            "target-clock-wide blocker membership is not inferred."
+        ),
+        "candidate_group_count": len(groups),
+        "dont_touch_cells_in_candidate_groups": totals["dont_touch_cells"],
+        "mark_debug_nets_in_candidate_groups": totals["mark_debug_nets"],
+        "lock_pins_luts_in_candidate_groups": totals["lock_pins_luts"],
+        "loc_fixed_cells_in_candidate_groups": totals["loc_fixed_cells"],
+        "bel_fixed_cells_in_candidate_groups": totals["bel_fixed_cells"],
+        "pblocks_overlapped_by_candidate_groups": sorted(pblocks)[:10],
+    }
+
+
+def _int_for_sort(value: Any) -> int:
+    return value if isinstance(value, int) and not isinstance(value, bool) else 0
 
 
 def _coerce_config(
@@ -649,6 +787,7 @@ def _validate_evidence_bundle(
             raise FeatureEvidenceExtractionError(
                 f"candidate_path_groups[{index}] must be an object"
             )
+        _validate_final_candidate_group_shape(group, index)
         flags = group.get("derived_evidence_flags")
         if not isinstance(flags, Mapping):
             raise FeatureEvidenceExtractionError(
@@ -669,6 +808,59 @@ def _validate_evidence_bundle(
                 )
     _validate_finite_json(global_context_payload)
     _validate_finite_json(candidate_snapshot)
+
+
+def _validate_final_candidate_group_shape(
+    group: Mapping[str, Any],
+    index: int,
+) -> None:
+    prefix = f"candidate_path_groups[{index}]"
+    for field_name in (
+        "geometry",
+        "fanout",
+        "congestion_and_pressure_overlap",
+        "blockers",
+    ):
+        if not isinstance(group.get(field_name), Mapping):
+            raise FeatureEvidenceExtractionError(f"{prefix}.{field_name} missing")
+    route_branches = group.get("route_branches")
+    if not isinstance(route_branches, Sequence) or isinstance(
+        route_branches,
+        (str, bytes, bytearray),
+    ):
+        raise FeatureEvidenceExtractionError(f"{prefix}.route_branches missing")
+    selector = group.get("selector")
+    if not isinstance(selector, Mapping):
+        raise FeatureEvidenceExtractionError(f"{prefix}.selector missing")
+    path_group_validation = selector.get("path_group_validation")
+    if not isinstance(path_group_validation, Mapping):
+        raise FeatureEvidenceExtractionError(
+            f"{prefix}.selector.path_group_validation missing"
+        )
+    status = path_group_validation.get("status")
+    generated_tcl = selector.get("generated_group_path_tcl")
+    validation_ready = (
+        status == "ok"
+        and path_group_validation.get("created") is True
+        and path_group_validation.get("report_timing_group_succeeded") is True
+        and isinstance(path_group_validation.get("report_timing_path_count"), int)
+        and not isinstance(
+            path_group_validation.get("report_timing_path_count"),
+            bool,
+        )
+        and path_group_validation.get("report_timing_path_count") > 0
+        and path_group_validation.get("cleanup_succeeded") is True
+    )
+    if validation_ready:
+        if not isinstance(generated_tcl, str) or not generated_tcl.strip():
+            raise FeatureEvidenceExtractionError(
+                f"{prefix}.selector.generated_group_path_tcl missing"
+            )
+    elif generated_tcl is not None:
+        raise FeatureEvidenceExtractionError(
+            f"{prefix}.selector.generated_group_path_tcl must be null when "
+            "path-group validation is not ready"
+        )
 
 
 def _copy_json_like(value: Any) -> Any:

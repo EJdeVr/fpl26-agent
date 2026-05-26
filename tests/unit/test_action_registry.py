@@ -27,7 +27,10 @@ class ActionRegistryTests(unittest.TestCase):
         registry = build_default_action_registry()
 
         action = registry.get_action(ActionId.PHYSOPT_RUNTIME.value)
-        prepared = action.prepare(params={}, rationale="registry smoke")
+        prepared = action.prepare(
+            params={"target_path_group_ids": ["pg_1234567890"]},
+            rationale="registry smoke",
+        )
 
         self.assertEqual(action.spec.action_id, ActionId.PHYSOPT_RUNTIME.value)
         self.assertEqual(prepared.params["physopt_mode"], "scoped_routing_opt")
@@ -64,10 +67,12 @@ class ActionRegistryTests(unittest.TestCase):
     def test_physopt_params_validation_accepts_smoke_shapes(self) -> None:
         registry = build_default_action_registry()
 
-        registry.validate_params(ActionId.PHYSOPT_RUNTIME.value, {})
         registry.validate_params(
             ActionId.PHYSOPT_RUNTIME.value,
-            {"physopt_mode": "scoped_routing_opt"},
+            {
+                "physopt_mode": "scoped_routing_opt",
+                "target_path_group_ids": ["pg_1234567890"],
+            },
         )
 
     def test_physopt_params_validation_rejects_unknown_or_wrong_shapes(self) -> None:

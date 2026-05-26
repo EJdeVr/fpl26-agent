@@ -852,10 +852,59 @@ class LogicalFingerprintTests(unittest.TestCase):
             scope_data = {
                 "preset_ref": "physopt.runtime",
                 "physopt_mode": "scoped_routing_opt",
-                "path_group": "clk_fpl26contest",
-                "options": ["-routing_opt", "-path_groups", "clk_fpl26contest"],
+                "target_candidate_group_ids": ["pg_1234567890"],
+                "options": ["-routing_opt", "-path_groups", "pg_1234567890"],
+                "physopt_command": (
+                    "phys_opt_design -routing_opt -path_groups {pg_1234567890}"
+                ),
                 "timeout_sec": 180,
                 "source_checkpoint_identity": fingerprint_checkpoint(before).to_dict(),
+                "selected_group_validation": [],
+                "group_path_commands": [
+                    "group_path -name pg_1234567890 -from [fpl26_feature_resolve_exact_pin generated_group_path_pin top/src_reg/C] -to [fpl26_feature_resolve_exact_pin generated_group_path_pin top/dst_reg/D]",
+                ],
+                "cleanup_group_path_commands": [
+                    "group_path -default -name pg_1234567890 -from [fpl26_feature_resolve_exact_pin generated_group_path_pin top/src_reg/C] -to [fpl26_feature_resolve_exact_pin generated_group_path_pin top/dst_reg/D]",
+                ],
+                "reports": {
+                    "report_dir": "reports",
+                    "global_timing_before": "reports/timing_summary_before.rpt",
+                    "global_timing_after": "reports/timing_summary_after.rpt",
+                    "report_phys_opt": "reports/phys_opt.rpt",
+                    "local_timing": {
+                        "pg_1234567890": {
+                            "before": "reports/pg_1234567890_before.rpt",
+                            "after": "reports/pg_1234567890_after.rpt",
+                        }
+                    },
+                },
+                "local_timing": [
+                    {
+                        "candidate_group_id": "pg_1234567890",
+                        "worst_slack_before_ns": -0.2,
+                        "worst_slack_after_ns": -0.1,
+                        "path_count_before": 1,
+                        "path_count_after": 1,
+                        "report_file_before": "reports/pg_1234567890_before.rpt",
+                        "report_file_after": "reports/pg_1234567890_after.rpt",
+                    }
+                ],
+                "global_timing": {
+                    "before": {
+                        "setup_wns_ns": -0.2,
+                        "setup_tns_ns": -2.0,
+                        "report_file": "reports/timing_summary_before.rpt",
+                    },
+                    "after": {
+                        "setup_wns_ns": -0.1,
+                        "setup_tns_ns": -1.0,
+                        "report_file": "reports/timing_summary_after.rpt",
+                    }
+                },
+                "cleanup_succeeded": True,
+                "evidence_used": [],
+                "expected_risks": [],
+                "post_run_checks": [],
             }
             certificate = _write_certificate(
                 root,
