@@ -2,17 +2,19 @@ from __future__ import annotations
 
 import math
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from fpl26_agent.feature_extraction_limits import validate_feature_extraction_limit
 from fpl26_agent.features.candidate_groups import (
-    GROUP_KIND_EXACT_SOURCE_TO_ENDPOINT,
-    GROUP_KIND_THROUGH_BRANCH_SPLIT,
+    GROUP_KIND_EXACT_STARTPOINT_TO_ENDPOINT,
     SELECTOR_POLICY_SETUP_SAME_CLOCK_EXACT_PINS,
 )
 from fpl26_agent.features.contracts import (
     CANDIDATE_PATH_GROUP_SNAPSHOT_SCHEMA_VERSION,
     CandidatePathSelector,
+    ContractValidationError,
     candidate_group_id_for_selector,
 )
 from fpl26_agent.features.vivado_timing import (
@@ -34,8 +36,37 @@ RAPIDWRIGHT_PRESSURE_SOURCE = "routed_dcp"
 RAPIDWRIGHT_PRESSURE_DEFINITION = (
     "Post-route routed-resource usage proxy; not Vivado congestion."
 )
+RAPIDWRIGHT_PRESSURE_SCOPE_FULL = "full_routed_dcp"
+RAPIDWRIGHT_PRESSURE_MODE_FULL = "full_design"
+RAPIDWRIGHT_PRESSURE_CACHE_STATUSES = {"computed", "hit", "disabled"}
+RAPIDWRIGHT_PRESSURE_CACHE_LOOKUP_STATUSES = {"miss", "hit", "disabled"}
+RAPIDWRIGHT_PRESSURE_STATUSES = {
+    "computed",
+    "cache_reused",
+    "unavailable",
+    "cache_reused_unavailable",
+}
 VIVADO_OVERLAP_SOURCE = "overlap with vivado_congestion_summary areas"
 RAPIDWRIGHT_PRESSURE_OVERLAP_SOURCE = "overlap with RapidWright pressure windows"
+RW_MAPPING_MAX_REPRESENTATIVE_PATHS_PER_GROUP_DEFAULT = 256
+RW_MAPPING_MAX_ORDERED_PINS_PER_GROUP_DEFAULT = 8192
+RW_MAPPING_MAX_ORDERED_CELLS_PER_GROUP_DEFAULT = 8192
+RW_MAPPING_MAX_ORDERED_NETS_PER_GROUP_DEFAULT = 8192
+RW_MAPPING_MAX_ROUTE_BRANCH_OBSERVATIONS_PER_GROUP_DEFAULT = 8192
+RW_ROUTE_BRANCH_CANDIDATE_EVALUATION_LIMIT_DEFAULT = 256
+RW_MAX_EMITTED_ROUTE_BRANCHES_PER_GROUP_DEFAULT = 64
+RW_ROUTE_BRANCH_DIAGNOSTIC_EMIT_LIMIT_DEFAULT = 1024
+RW_MAX_NET_PIPS_FOR_BRANCH_GEOMETRY_DEFAULT = 65536
+RW_MAX_BRANCH_WALK_PIPS_DEFAULT = 32768
+RW_HOT_NET_EVALUATION_LIMIT_DEFAULT = 128
+RW_MAX_EMITTED_HOT_NETS_PER_GROUP_DEFAULT = 32
+RW_MAX_HOT_NET_SINK_PINS_DEFAULT = 8192
+RW_FANOUT_DIAGNOSTIC_EMIT_LIMIT_DEFAULT = 1024
+RW_ROUTE_PRESSURE_WINDOW_WIDTH_TILES_DEFAULT = 5
+RW_ROUTE_PRESSURE_WINDOW_HEIGHT_TILES_DEFAULT = 5
+RW_MAX_ROUTE_PRESSURE_REGIONS_DEFAULT = 25
+RW_MAX_OVERLAP_REGIONS_PER_GROUP_DEFAULT = 25
+RW_CLB_HEADROOM_EXPANSION_TILES_DEFAULT = 8
 
 _FORBIDDEN_REPORT_FIELDS = {
     "geometry",
@@ -74,6 +105,59 @@ class RapidWrightMappingError(ValueError):
     """Raised when candidate-group mapping payloads or reports are malformed."""
 
 
+@dataclass(frozen=True)
+class RapidWrightMappingPayloadConfig:
+    max_representative_paths_per_group: int = (
+        RW_MAPPING_MAX_REPRESENTATIVE_PATHS_PER_GROUP_DEFAULT
+    )
+    max_ordered_pins_per_group: int = RW_MAPPING_MAX_ORDERED_PINS_PER_GROUP_DEFAULT
+    max_ordered_cells_per_group: int = RW_MAPPING_MAX_ORDERED_CELLS_PER_GROUP_DEFAULT
+    max_ordered_nets_per_group: int = RW_MAPPING_MAX_ORDERED_NETS_PER_GROUP_DEFAULT
+    max_route_branch_observations_per_group: int = (
+        RW_MAPPING_MAX_ROUTE_BRANCH_OBSERVATIONS_PER_GROUP_DEFAULT
+    )
+
+    def __post_init__(self) -> None:
+        validate_feature_extraction_limit(
+            self.max_representative_paths_per_group,
+            "rw_mapping_max_representative_paths_per_group",
+            exception_type=RapidWrightMappingError,
+        )
+        validate_feature_extraction_limit(
+            self.max_ordered_pins_per_group,
+            "rw_mapping_max_ordered_pins_per_group",
+            exception_type=RapidWrightMappingError,
+        )
+        validate_feature_extraction_limit(
+            self.max_ordered_cells_per_group,
+            "rw_mapping_max_ordered_cells_per_group",
+            exception_type=RapidWrightMappingError,
+        )
+        validate_feature_extraction_limit(
+            self.max_ordered_nets_per_group,
+            "rw_mapping_max_ordered_nets_per_group",
+            exception_type=RapidWrightMappingError,
+        )
+        validate_feature_extraction_limit(
+            self.max_route_branch_observations_per_group,
+            "rw_mapping_max_route_branch_observations_per_group",
+            exception_type=RapidWrightMappingError,
+        )
+
+    def limits_dict(self) -> dict[str, int]:
+        return {
+            "representative_paths_per_group": int(
+                self.max_representative_paths_per_group
+            ),
+            "ordered_pins_per_group": int(self.max_ordered_pins_per_group),
+            "ordered_cells_per_group": int(self.max_ordered_cells_per_group),
+            "ordered_nets_per_group": int(self.max_ordered_nets_per_group),
+            "route_branch_observations_per_group": int(
+                self.max_route_branch_observations_per_group
+            ),
+        }
+
+
 def build_candidate_group_mapping_payload(
     *,
     checkpoint: CheckpointIdentity | Mapping[str, Any],
@@ -82,7 +166,131 @@ def build_candidate_group_mapping_payload(
     mapping_only: bool = True,
     high_fanout_min: int | None = None,
     vivado_congestion_summary: Mapping[str, Any] | None = None,
+    rw_mapping_max_representative_paths_per_group: int = (
+        RW_MAPPING_MAX_REPRESENTATIVE_PATHS_PER_GROUP_DEFAULT
+    ),
+    rw_mapping_max_ordered_pins_per_group: int = (
+        RW_MAPPING_MAX_ORDERED_PINS_PER_GROUP_DEFAULT
+    ),
+    rw_mapping_max_ordered_cells_per_group: int = (
+        RW_MAPPING_MAX_ORDERED_CELLS_PER_GROUP_DEFAULT
+    ),
+    rw_mapping_max_ordered_nets_per_group: int = (
+        RW_MAPPING_MAX_ORDERED_NETS_PER_GROUP_DEFAULT
+    ),
+    rw_mapping_max_route_branch_observations_per_group: int = (
+        RW_MAPPING_MAX_ROUTE_BRANCH_OBSERVATIONS_PER_GROUP_DEFAULT
+    ),
+    rw_route_branch_candidate_evaluation_limit: int = (
+        RW_ROUTE_BRANCH_CANDIDATE_EVALUATION_LIMIT_DEFAULT
+    ),
+    rw_max_emitted_route_branches_per_group: int = (
+        RW_MAX_EMITTED_ROUTE_BRANCHES_PER_GROUP_DEFAULT
+    ),
+    rw_route_branch_diagnostic_emit_limit: int = (
+        RW_ROUTE_BRANCH_DIAGNOSTIC_EMIT_LIMIT_DEFAULT
+    ),
+    rw_max_net_pips_for_branch_geometry: int = (
+        RW_MAX_NET_PIPS_FOR_BRANCH_GEOMETRY_DEFAULT
+    ),
+    rw_max_branch_walk_pips: int = RW_MAX_BRANCH_WALK_PIPS_DEFAULT,
+    rw_hot_net_evaluation_limit: int = RW_HOT_NET_EVALUATION_LIMIT_DEFAULT,
+    rw_max_emitted_hot_nets_per_group: int = (
+        RW_MAX_EMITTED_HOT_NETS_PER_GROUP_DEFAULT
+    ),
+    rw_max_hot_net_sink_pins: int = RW_MAX_HOT_NET_SINK_PINS_DEFAULT,
+    rw_fanout_diagnostic_emit_limit: int = RW_FANOUT_DIAGNOSTIC_EMIT_LIMIT_DEFAULT,
+    rw_route_pressure_window_width_tiles: int = (
+        RW_ROUTE_PRESSURE_WINDOW_WIDTH_TILES_DEFAULT
+    ),
+    rw_route_pressure_window_height_tiles: int = (
+        RW_ROUTE_PRESSURE_WINDOW_HEIGHT_TILES_DEFAULT
+    ),
+    rw_max_route_pressure_regions: int = RW_MAX_ROUTE_PRESSURE_REGIONS_DEFAULT,
+    rw_max_overlap_regions_per_group: int = RW_MAX_OVERLAP_REGIONS_PER_GROUP_DEFAULT,
+    rw_clb_headroom_expansion_tiles: int = RW_CLB_HEADROOM_EXPANSION_TILES_DEFAULT,
 ) -> dict[str, Any]:
+    payload_config = RapidWrightMappingPayloadConfig(
+        max_representative_paths_per_group=(
+            rw_mapping_max_representative_paths_per_group
+        ),
+        max_ordered_pins_per_group=rw_mapping_max_ordered_pins_per_group,
+        max_ordered_cells_per_group=rw_mapping_max_ordered_cells_per_group,
+        max_ordered_nets_per_group=rw_mapping_max_ordered_nets_per_group,
+        max_route_branch_observations_per_group=(
+            rw_mapping_max_route_branch_observations_per_group
+        ),
+    )
+    route_branch_candidate_evaluation_limit = validate_feature_extraction_limit(
+        rw_route_branch_candidate_evaluation_limit,
+        "rw_route_branch_candidate_evaluation_limit",
+        exception_type=RapidWrightMappingError,
+    )
+    max_emitted_route_branches_per_group = validate_feature_extraction_limit(
+        rw_max_emitted_route_branches_per_group,
+        "rw_max_emitted_route_branches_per_group",
+        exception_type=RapidWrightMappingError,
+    )
+    route_branch_diagnostic_emit_limit = validate_feature_extraction_limit(
+        rw_route_branch_diagnostic_emit_limit,
+        "rw_route_branch_diagnostic_emit_limit",
+        exception_type=RapidWrightMappingError,
+    )
+    max_net_pips_for_branch_geometry = validate_feature_extraction_limit(
+        rw_max_net_pips_for_branch_geometry,
+        "rw_max_net_pips_for_branch_geometry",
+        exception_type=RapidWrightMappingError,
+    )
+    max_branch_walk_pips = validate_feature_extraction_limit(
+        rw_max_branch_walk_pips,
+        "rw_max_branch_walk_pips",
+        exception_type=RapidWrightMappingError,
+    )
+    hot_net_evaluation_limit = validate_feature_extraction_limit(
+        rw_hot_net_evaluation_limit,
+        "rw_hot_net_evaluation_limit",
+        exception_type=RapidWrightMappingError,
+    )
+    max_emitted_hot_nets_per_group = validate_feature_extraction_limit(
+        rw_max_emitted_hot_nets_per_group,
+        "rw_max_emitted_hot_nets_per_group",
+        exception_type=RapidWrightMappingError,
+    )
+    max_hot_net_sink_pins = validate_feature_extraction_limit(
+        rw_max_hot_net_sink_pins,
+        "rw_max_hot_net_sink_pins",
+        exception_type=RapidWrightMappingError,
+    )
+    fanout_diagnostic_emit_limit = validate_feature_extraction_limit(
+        rw_fanout_diagnostic_emit_limit,
+        "rw_fanout_diagnostic_emit_limit",
+        exception_type=RapidWrightMappingError,
+    )
+    route_pressure_window_width_tiles = validate_feature_extraction_limit(
+        rw_route_pressure_window_width_tiles,
+        "rw_route_pressure_window_width_tiles",
+        exception_type=RapidWrightMappingError,
+    )
+    route_pressure_window_height_tiles = validate_feature_extraction_limit(
+        rw_route_pressure_window_height_tiles,
+        "rw_route_pressure_window_height_tiles",
+        exception_type=RapidWrightMappingError,
+    )
+    max_route_pressure_regions = validate_feature_extraction_limit(
+        rw_max_route_pressure_regions,
+        "rw_max_route_pressure_regions",
+        exception_type=RapidWrightMappingError,
+    )
+    max_overlap_regions_per_group = validate_feature_extraction_limit(
+        rw_max_overlap_regions_per_group,
+        "rw_max_overlap_regions_per_group",
+        exception_type=RapidWrightMappingError,
+    )
+    clb_headroom_expansion_tiles = validate_feature_extraction_limit(
+        rw_clb_headroom_expansion_tiles,
+        "rw_clb_headroom_expansion_tiles",
+        exception_type=RapidWrightMappingError,
+    )
     snapshot = _validate_snapshot(candidate_path_group_snapshot)
     target_clock = _non_empty_string(snapshot.get("target_clock"), "snapshot.target_clock")
     checkpoint_payload = _checkpoint_payload(checkpoint)
@@ -118,108 +326,166 @@ def build_candidate_group_mapping_payload(
             raise RapidWrightMappingError(
                 f"candidate_path_groups[{index}].selector must be an object"
             )
-        canonical_selector = CandidatePathSelector(
-            target_clock=_non_empty_string(selector.get("target_clock"), "selector.target_clock"),
-            group_kind=_non_empty_string(selector.get("group_kind"), "selector.group_kind"),
-            timing_startpoint_pin=_non_empty_string(
-                selector.get("timing_startpoint_pin"),
-                "selector.timing_startpoint_pin",
-            ),
-            first_data_source_pin=_non_empty_string(
-                selector.get("first_data_source_pin"),
-                "selector.first_data_source_pin",
-            ),
-            through_data_pins=_string_sequence(
-                selector.get("through_data_pins"),
-                "selector.through_data_pins",
-            ),
-            timing_endpoint_pins=_string_sequence(
-                selector.get("timing_endpoint_pins"),
-                "selector.timing_endpoint_pins",
-            ),
-            selector_policy=_non_empty_string(
-                selector.get("selector_policy"),
-                "selector.selector_policy",
-            ),
-            selector_schema_version=_non_empty_string(
-                selector.get("selector_schema_version"),
-                "selector.selector_schema_version",
-            ),
-        )
+        try:
+            canonical_selector = CandidatePathSelector(
+                target_clock=_non_empty_string(selector.get("target_clock"), "selector.target_clock"),
+                group_kind=_non_empty_string(selector.get("group_kind"), "selector.group_kind"),
+                timing_startpoint_pin=_non_empty_string(
+                    selector.get("timing_startpoint_pin"),
+                    "selector.timing_startpoint_pin",
+                ),
+                first_data_source_pin=_non_empty_string(
+                    selector.get("first_data_source_pin"),
+                    "selector.first_data_source_pin",
+                ),
+                through_data_pins=_string_sequence(
+                    selector.get("through_data_pins"),
+                    "selector.through_data_pins",
+                ),
+                timing_endpoint_pins=_string_sequence(
+                    selector.get("timing_endpoint_pins"),
+                    "selector.timing_endpoint_pins",
+                ),
+                selector_policy=_non_empty_string(
+                    selector.get("selector_policy"),
+                    "selector.selector_policy",
+                ),
+                selector_schema_version=_non_empty_string(
+                    selector.get("selector_schema_version"),
+                    "selector.selector_schema_version",
+                ),
+            )
+        except ContractValidationError as exc:
+            raise RapidWrightMappingError(
+                f"invalid candidate selector for {candidate_group_id}: {exc}"
+            ) from exc
         if candidate_group_id_for_selector(canonical_selector) != candidate_group_id:
             raise RapidWrightMappingError(
                 f"candidate_group_id does not match canonical selector for {candidate_group_id}"
             )
 
-        matching_paths = path_records.get(candidate_group_id, [])
+        matching_paths = _sort_paths_by_rank(path_records.get(candidate_group_id, []))
         if not matching_paths:
             raise RapidWrightMappingError(
                 "No representative Vivado path records matched emitted candidate group "
                 f"{candidate_group_id}"
             )
 
-        ordered_pins = _unique_ordered(
-            [
-                canonical_selector.timing_startpoint_pin,
-                canonical_selector.first_data_source_pin,
-                *canonical_selector.through_data_pins,
-                *canonical_selector.timing_endpoint_pins,
-                *(
-                    pin
-                    for path in matching_paths
-                    for pin in _string_sequence(path.get("ordered_pins"), "ordered_pins")
-                ),
-                *(
-                    pin
-                    for path in matching_paths
-                    for pin in _optional_pin(path.get("capture_data_pin"))
-                ),
-                *(
-                    pin
-                    for path in matching_paths
-                    for pin in _string_sequence(path.get("net_source_pins"), "net_source_pins")
-                ),
-                *(
-                    pin
-                    for path in matching_paths
-                    for pin in _string_sequence(path.get("net_sink_pins"), "net_sink_pins")
-                ),
-            ]
-        )
-        ordered_cells = _unique_ordered(
-            [
-                *(
-                    cell
-                    for path in matching_paths
-                    for cell in _string_sequence(path.get("ordered_cells"), "ordered_cells")
-                ),
-                *(_cell_name_from_pin(pin) for pin in ordered_pins),
-            ]
-        )
-        ordered_nets = _unique_ordered(
-            net
-            for path in matching_paths
-            for net in _string_sequence(path.get("ordered_nets"), "ordered_nets")
-        )
-        net_source_pins = _unique_ordered(
-            pin
-            for path in matching_paths
-            for pin in _string_sequence(path.get("net_source_pins"), "net_source_pins")
-        )
-        net_sink_pins = _unique_ordered(
-            pin
-            for path in matching_paths
-            for pin in _string_sequence(path.get("net_sink_pins"), "net_sink_pins")
+        representative_paths = _select_representative_paths(
+            matching_paths,
+            group,
+            payload_config.max_representative_paths_per_group,
+            candidate_group_id,
         )
         capture_data_pins = _unique_ordered(
             pin
-            for path in matching_paths
+            for path in representative_paths
             for pin in _optional_pin(path.get("capture_data_pin"))
         )
-        route_branch_observations = _route_branch_observations(matching_paths)
+        all_route_branch_observations = _route_branch_observations(matching_paths)
+        selected_route_branch_observations = _route_branch_observations(
+            representative_paths
+        )
+        route_branch_observations = selected_route_branch_observations[
+            : payload_config.max_route_branch_observations_per_group
+        ]
+
+        required_pins = _unique_ordered(
+            [
+                canonical_selector.timing_startpoint_pin,
+                canonical_selector.first_data_source_pin,
+                *canonical_selector.timing_endpoint_pins,
+                *capture_data_pins,
+            ]
+        )
+        source_ordered_pins = _unique_ordered(
+            [
+                *required_pins,
+                *_pins_from_paths(matching_paths),
+            ]
+        )
+        candidate_ordered_pins = _unique_ordered(
+            [
+                *required_pins,
+                *_pins_from_paths(representative_paths),
+            ]
+        )
+        ordered_pins = _cap_unique_payload_values(
+            required_values=required_pins,
+            candidate_values=candidate_ordered_pins,
+            limit=payload_config.max_ordered_pins_per_group,
+            family_name="ordered_pins",
+            candidate_group_id=candidate_group_id,
+        )
+
+        required_cells = _unique_ordered(
+            cell for pin in required_pins for cell in _optional_cell_name_from_pin(pin)
+        )
+        source_ordered_cells = _unique_ordered(
+            [
+                *required_cells,
+                *_cells_from_paths(matching_paths),
+                *(
+                    cell
+                    for pin in source_ordered_pins
+                    for cell in _optional_cell_name_from_pin(pin)
+                ),
+            ]
+        )
+        candidate_ordered_cells = _unique_ordered(
+            [
+                *required_cells,
+                *_cells_from_paths(representative_paths),
+                *(
+                    cell
+                    for pin in ordered_pins
+                    for cell in _optional_cell_name_from_pin(pin)
+                ),
+            ]
+        )
+        ordered_cells = _cap_unique_payload_values(
+            required_values=required_cells,
+            candidate_values=candidate_ordered_cells,
+            limit=payload_config.max_ordered_cells_per_group,
+            family_name="ordered_cells",
+            candidate_group_id=candidate_group_id,
+        )
+
+        required_nets = _unique_ordered(
+            observation["net"] for observation in route_branch_observations
+        )
+        source_ordered_nets = _unique_ordered(_nets_from_paths(matching_paths))
+        candidate_ordered_nets = _unique_ordered(
+            [
+                *required_nets,
+                *_nets_from_paths(representative_paths),
+            ]
+        )
+        ordered_nets = _cap_unique_payload_values(
+            required_values=required_nets,
+            candidate_values=candidate_ordered_nets,
+            limit=payload_config.max_ordered_nets_per_group,
+            family_name="ordered_nets",
+            candidate_group_id=candidate_group_id,
+        )
         vivado_path_evidence_limits = _group_vivado_path_evidence_limits(
             group,
             matching_paths,
+        )
+        mapping_payload_limits = _mapping_payload_limits_metadata(
+            config=payload_config,
+            matching_paths=matching_paths,
+            representative_paths=representative_paths,
+            source_ordered_pins=source_ordered_pins,
+            emitted_ordered_pins=ordered_pins,
+            source_ordered_cells=source_ordered_cells,
+            emitted_ordered_cells=ordered_cells,
+            source_ordered_nets=source_ordered_nets,
+            emitted_ordered_nets=ordered_nets,
+            all_route_branch_observations=all_route_branch_observations,
+            selected_route_branch_observations=selected_route_branch_observations,
+            emitted_route_branch_observations=route_branch_observations,
+            vivado_path_evidence_limits=vivado_path_evidence_limits,
         )
         groups_payload.append(
             {
@@ -234,11 +500,11 @@ def build_candidate_group_mapping_payload(
                 "ordered_pins": ordered_pins,
                 "ordered_cells": ordered_cells,
                 "ordered_nets": ordered_nets,
-                "net_source_pins": net_source_pins,
-                "net_sink_pins": net_sink_pins,
                 "route_branch_observations": route_branch_observations,
                 "vivado_path_evidence_limits": vivado_path_evidence_limits,
-                "representative_path_count": len(matching_paths),
+                "mapping_payload_limits": mapping_payload_limits,
+                "representative_path_count": len(representative_paths),
+                "matching_path_count": len(matching_paths),
             }
         )
 
@@ -249,6 +515,24 @@ def build_candidate_group_mapping_payload(
         "target_clock": target_clock,
         "candidate_group_count": len(groups_payload),
         "candidate_groups": groups_payload,
+        "rw_route_branch_candidate_evaluation_limit": (
+            route_branch_candidate_evaluation_limit
+        ),
+        "rw_max_emitted_route_branches_per_group": (
+            max_emitted_route_branches_per_group
+        ),
+        "rw_route_branch_diagnostic_emit_limit": route_branch_diagnostic_emit_limit,
+        "rw_max_net_pips_for_branch_geometry": max_net_pips_for_branch_geometry,
+        "rw_max_branch_walk_pips": max_branch_walk_pips,
+        "rw_hot_net_evaluation_limit": hot_net_evaluation_limit,
+        "rw_max_emitted_hot_nets_per_group": max_emitted_hot_nets_per_group,
+        "rw_max_hot_net_sink_pins": max_hot_net_sink_pins,
+        "rw_fanout_diagnostic_emit_limit": fanout_diagnostic_emit_limit,
+        "rw_route_pressure_window_width_tiles": route_pressure_window_width_tiles,
+        "rw_route_pressure_window_height_tiles": route_pressure_window_height_tiles,
+        "rw_max_route_pressure_regions": max_route_pressure_regions,
+        "rw_max_overlap_regions_per_group": max_overlap_regions_per_group,
+        "rw_clb_headroom_expansion_tiles": clb_headroom_expansion_tiles,
     }
     if high_fanout_min is not None:
         payload["high_fanout_min"] = _non_negative_int(
@@ -337,6 +621,15 @@ def validate_rapidwright_mapping_report(
                 evidence_limits,
                 f"candidate_groups[{index}].vivado_path_evidence_limits",
             )
+        mapping_payload_limits = report_group.get("mapping_payload_limits")
+        if not isinstance(mapping_payload_limits, Mapping):
+            raise RapidWrightMappingError(
+                f"candidate_groups[{index}].mapping_payload_limits must be an object"
+            )
+        _validate_mapping_payload_limits(
+            mapping_payload_limits,
+            f"candidate_groups[{index}].mapping_payload_limits",
+        )
         for block_name in ("input_object_counts", "resolved", "route_object_availability"):
             block = report_group.get(block_name)
             if not isinstance(block, Mapping):
@@ -352,6 +645,43 @@ def validate_rapidwright_mapping_report(
                     value,
                     f"candidate_groups[{index}].{block_name}.{key}",
                 )
+        input_counts = report_group.get("input_object_counts")
+        assert isinstance(input_counts, Mapping)
+        count_expectations = {
+            "pins": (
+                "ordered_pins_emitted_count",
+                "ordered_pins_per_group",
+            ),
+            "cells": (
+                "ordered_cells_emitted_count",
+                "ordered_cells_per_group",
+            ),
+            "nets": (
+                "ordered_nets_emitted_count",
+                "ordered_nets_per_group",
+            ),
+        }
+        counts = mapping_payload_limits["counts"]
+        limits = mapping_payload_limits["limits"]
+        for input_key, (count_key, limit_key) in count_expectations.items():
+            if input_counts.get(input_key) != counts[count_key]:
+                raise RapidWrightMappingError(
+                    f"candidate_groups[{index}].input_object_counts.{input_key} "
+                    "does not match mapping_payload_limits"
+                )
+            if input_counts.get(input_key) > limits[limit_key]:
+                raise RapidWrightMappingError(
+                    f"candidate_groups[{index}].input_object_counts.{input_key} "
+                    "exceeds mapping payload cap"
+                )
+        if (
+            report_group.get("representative_path_count")
+            != mapping_payload_limits["representative_paths_sent_count"]
+        ):
+            raise RapidWrightMappingError(
+                f"candidate_groups[{index}].representative_path_count must be "
+                "the payload representative path count"
+            )
         unresolved = report_group.get("unresolved")
         if not isinstance(unresolved, Mapping):
             raise RapidWrightMappingError(
@@ -442,6 +772,12 @@ def validate_rapidwright_enrichment_report(
         checkpoint=checkpoint,
         candidate_path_group_snapshot=candidate_path_group_snapshot,
     )
+    mapping_payload_limits_by_group_id = {
+        group["candidate_group_id"]: group["mapping_payload_limits"]
+        for group in mapping_report.get("candidate_groups", [])
+        if isinstance(group, Mapping)
+        and isinstance(group.get("mapping_payload_limits"), Mapping)
+    }
     vivado_congestion_summary = report.get("vivado_congestion_summary")
     if not isinstance(vivado_congestion_summary, Mapping):
         raise RapidWrightMappingError(
@@ -459,6 +795,16 @@ def validate_rapidwright_enrichment_report(
     route_pressure_region_ids = _validate_route_pressure_summary(
         route_pressure_summary,
         "rapidwright_routing_pressure_summary",
+    )
+    route_pressure_diagnostics = report.get("route_pressure_diagnostics")
+    if not isinstance(route_pressure_diagnostics, Mapping):
+        raise RapidWrightMappingError(
+            "RapidWright enrichment report requires route_pressure_diagnostics object"
+        )
+    _validate_route_pressure_diagnostics(
+        route_pressure_diagnostics,
+        "route_pressure_diagnostics",
+        summary=route_pressure_summary,
     )
 
     snapshot_groups = _candidate_groups(snapshot)
@@ -490,6 +836,29 @@ def validate_rapidwright_enrichment_report(
         if report_group.get("generated_vivado_path_group_name") != expected_group_id:
             raise RapidWrightMappingError(
                 "enrichment generated_vivado_path_group_name mismatch"
+            )
+        mapping_payload = report_group.get("mapping")
+        if not isinstance(mapping_payload, Mapping):
+            raise RapidWrightMappingError(
+                f"enrichment candidate_groups[{index}].mapping must be an object"
+            )
+        mapping_payload_limits = mapping_payload.get("mapping_payload_limits")
+        if not isinstance(mapping_payload_limits, Mapping):
+            raise RapidWrightMappingError(
+                "enrichment "
+                f"candidate_groups[{index}].mapping.mapping_payload_limits "
+                "must be an object"
+            )
+        _validate_mapping_payload_limits(
+            mapping_payload_limits,
+            f"candidate_groups[{index}].mapping.mapping_payload_limits",
+        )
+        if mapping_payload_limits != mapping_payload_limits_by_group_id.get(
+            expected_group_id
+        ):
+            raise RapidWrightMappingError(
+                "enrichment mapping_payload_limits did not match mapping_report "
+                f"for {expected_group_id}"
             )
         geometry = report_group.get("geometry")
         if not isinstance(geometry, Mapping):
@@ -535,6 +904,30 @@ def validate_rapidwright_enrichment_report(
                 detail,
                 f"candidate_groups[{index}].route_branch_details[{detail_index}]",
             )
+        route_branch_geometry_fallbacks = report_group.get(
+            "route_branch_geometry_fallbacks"
+        )
+        if not isinstance(route_branch_geometry_fallbacks, Sequence) or isinstance(
+            route_branch_geometry_fallbacks,
+            (str, bytes, bytearray),
+        ):
+            raise RapidWrightMappingError(
+                "enrichment "
+                f"candidate_groups[{index}].route_branch_geometry_fallbacks "
+                "must be a list"
+            )
+        for fallback_index, fallback in enumerate(route_branch_geometry_fallbacks):
+            if not isinstance(fallback, Mapping):
+                raise RapidWrightMappingError(
+                    "enrichment "
+                    f"candidate_groups[{index}].route_branch_geometry_fallbacks"
+                    f"[{fallback_index}] must be an object"
+                )
+            _validate_route_branch_geometry_fallback(
+                fallback,
+                "candidate_groups"
+                f"[{index}].route_branch_geometry_fallbacks[{fallback_index}]",
+            )
         diagnostics = report_group.get("route_branch_diagnostics")
         if not isinstance(diagnostics, Sequence) or isinstance(
             diagnostics,
@@ -554,12 +947,40 @@ def validate_rapidwright_enrichment_report(
                 diagnostic,
                 f"candidate_groups[{index}].route_branch_diagnostics[{diagnostic_index}]",
             )
+        route_branch_summary = report_group.get("route_branch_summary")
+        if not isinstance(route_branch_summary, Mapping):
+            raise RapidWrightMappingError(
+                f"enrichment candidate_groups[{index}].route_branch_summary must be an object"
+            )
+        _validate_route_branch_summary(
+            route_branch_summary,
+            f"candidate_groups[{index}].route_branch_summary",
+            route_branches=route_branches,
+            route_geometry_fallbacks=route_branch_geometry_fallbacks,
+            diagnostics=diagnostics,
+        )
         fanout = report_group.get("fanout")
         if not isinstance(fanout, Mapping):
             raise RapidWrightMappingError(
                 f"enrichment candidate_groups[{index}].fanout must be an object"
             )
         _validate_fanout_block(fanout, f"candidate_groups[{index}].fanout")
+        fanout_diagnostics = report_group.get("fanout_diagnostics")
+        if not isinstance(fanout_diagnostics, Sequence) or isinstance(
+            fanout_diagnostics,
+            (str, bytes, bytearray),
+        ):
+            raise RapidWrightMappingError(
+                f"candidate_groups[{index}].fanout_diagnostics must be a list"
+            )
+        _validate_fanout_diagnostics(
+            fanout_diagnostics,
+            f"candidate_groups[{index}].fanout_diagnostics",
+        )
+        if fanout.get("diagnostic_count") != len(fanout_diagnostics):
+            raise RapidWrightMappingError(
+                f"candidate_groups[{index}].fanout.diagnostic_count mismatch"
+            )
         overlap = report_group.get("congestion_and_pressure_overlap")
         if not isinstance(overlap, Mapping):
             raise RapidWrightMappingError(
@@ -572,6 +993,7 @@ def validate_rapidwright_enrichment_report(
             f"candidate_groups[{index}].congestion_and_pressure_overlap",
             vivado_area_ids=vivado_area_ids,
             route_pressure_region_ids=route_pressure_region_ids,
+            route_pressure_summary=route_pressure_summary,
         )
     _ensure_no_enrichment_forbidden_fields(report)
     _validate_finite_json(report)
@@ -597,6 +1019,11 @@ def apply_rapidwright_enrichment_to_snapshot(
         for group in enrichment_groups
         if isinstance(group, Mapping)
     }
+    route_branch_geometry_fallbacks_by_group_id = {
+        group["candidate_group_id"]: group.get("route_branch_geometry_fallbacks", [])
+        for group in enrichment_groups
+        if isinstance(group, Mapping)
+    }
     fanout_by_group_id = {
         group["candidate_group_id"]: group.get("fanout", {})
         for group in enrichment_groups
@@ -607,6 +1034,29 @@ def apply_rapidwright_enrichment_to_snapshot(
         for group in enrichment_groups
         if isinstance(group, Mapping)
     }
+    route_branch_summary_by_group_id = {
+        group["candidate_group_id"]: group.get("route_branch_summary", {})
+        for group in enrichment_groups
+        if isinstance(group, Mapping)
+    }
+    route_pressure_summary = enrichment_report.get("rapidwright_routing_pressure_summary", {})
+    route_pressure_context = (
+        _route_pressure_context_from_summary(route_pressure_summary)
+        if isinstance(route_pressure_summary, Mapping)
+        else {}
+    )
+    mapping_payload_limits_by_group_id: dict[str, Mapping[str, Any]] = {}
+    for group in enrichment_groups:
+        if not isinstance(group, Mapping):
+            continue
+        mapping_payload = group.get("mapping")
+        if not isinstance(mapping_payload, Mapping):
+            continue
+        mapping_limits = mapping_payload.get("mapping_payload_limits")
+        if isinstance(mapping_limits, Mapping):
+            mapping_payload_limits_by_group_id[str(group["candidate_group_id"])] = (
+                mapping_limits
+            )
     result = {str(key): _copy_json_like(value) for key, value in snapshot.items()}
     result_groups: list[dict[str, Any]] = []
     for group in _candidate_groups(snapshot):
@@ -627,6 +1077,34 @@ def apply_rapidwright_enrichment_to_snapshot(
                 "Missing RapidWright congestion/pressure overlap evidence for "
                 f"{candidate_group_id}"
             )
+        if candidate_group_id not in route_branch_summary_by_group_id:
+            raise RapidWrightMappingError(
+                f"Missing RapidWright route branch summary for {candidate_group_id}"
+            )
+        if candidate_group_id not in mapping_payload_limits_by_group_id:
+            raise RapidWrightMappingError(
+                f"Missing RapidWright mapping payload limits for {candidate_group_id}"
+            )
+        mapping_payload_limits = mapping_payload_limits_by_group_id[candidate_group_id]
+        route_branch_summary = route_branch_summary_by_group_id[candidate_group_id]
+        _validate_mapping_payload_limits(
+            mapping_payload_limits,
+            f"{candidate_group_id}.mapping_payload_limits",
+        )
+        if not isinstance(route_branch_summary, Mapping):
+            raise RapidWrightMappingError(
+                f"{candidate_group_id}.route_branch_summary must be an object"
+            )
+        _validate_route_branch_summary(
+            route_branch_summary,
+            f"{candidate_group_id}.route_branch_summary",
+            route_branches=route_branches_by_group_id[candidate_group_id],
+            route_geometry_fallbacks=route_branch_geometry_fallbacks_by_group_id[
+                candidate_group_id
+            ],
+            diagnostics=[],
+            check_diagnostic_count=False,
+        )
         group_payload = {
             str(key): _copy_json_like(value)
             for key, value in dict(group).items()
@@ -635,13 +1113,348 @@ def apply_rapidwright_enrichment_to_snapshot(
         group_payload["route_branches"] = _copy_json_like(
             route_branches_by_group_id[candidate_group_id]
         )
-        group_payload["fanout"] = _copy_json_like(fanout_by_group_id[candidate_group_id])
+        group_payload["route_branch_geometry_fallbacks"] = _copy_json_like(
+            route_branch_geometry_fallbacks_by_group_id[candidate_group_id]
+        )
+        fanout = fanout_by_group_id[candidate_group_id]
+        group_payload["fanout"] = _copy_json_like(fanout)
         group_payload["congestion_and_pressure_overlap"] = _copy_json_like(
             overlap_by_group_id[candidate_group_id]
         )
+        group_payload["route_branch_summary"] = _copy_json_like(route_branch_summary)
+        evidence_limits = group_payload.get("evidence_limits")
+        if not isinstance(evidence_limits, Mapping):
+            raise RapidWrightMappingError(
+                f"{candidate_group_id}.evidence_limits missing before RapidWright apply"
+            )
+        updated_limits = _copy_json_like(evidence_limits)
+        updated_limits["mapping_payload_limits"] = _copy_json_like(
+            mapping_payload_limits
+        )
+        updated_limits["rapidwright_mapping_payload_limited"] = bool(
+            mapping_payload_limits.get("payload_limited")
+        )
+        updated_limits["route_branch_evaluation_limits"] = _copy_json_like(
+            route_branch_summary
+        )
+        updated_limits["rapidwright_route_branch_evaluation_limited"] = bool(
+            route_branch_summary.get("evaluation_limited")
+        )
+        updated_limits["route_geometry_limits"] = _route_geometry_limits_from_summary(
+            route_branch_summary
+        )
+        updated_limits["rapidwright_route_geometry_limited"] = bool(
+            route_branch_summary.get("route_geometry_limited")
+        )
+        fanout_limits = _fanout_limits_from_fanout(fanout)
+        updated_limits["fanout_limits"] = fanout_limits
+        updated_limits["rapidwright_fanout_limited"] = bool(
+            fanout_limits.get("source_limited")
+        )
+        if route_pressure_context:
+            updated_limits["route_pressure_context"] = _copy_json_like(
+                route_pressure_context
+            )
+            updated_limits["rapidwright_route_pressure_cache_reused"] = bool(
+                route_pressure_context.get("cache_reused")
+            )
+        if mapping_payload_limits.get("payload_limited") is True:
+            notes = list(updated_limits.get("notes", []))
+            notes.append(
+                "RapidWright physical evidence used a capped per-group mapping "
+                "payload; omitted objects and branch observations are unknown "
+                "rather than absent."
+            )
+            updated_limits["notes"] = _unique_ordered(notes)
+        if route_branch_summary.get("source_limited") is True:
+            notes = list(updated_limits.get("notes", []))
+            notes.append(
+                "RapidWright route branch evidence used a bounded candidate "
+                "evaluation window or emitted-branch cap; omitted candidates "
+                "are unknown rather than absent."
+            )
+            updated_limits["notes"] = _unique_ordered(notes)
+        if route_branch_summary.get("route_geometry_limited") is True:
+            notes = list(updated_limits.get("notes", []))
+            notes.append(
+                "RapidWright route branch geometry used bounded direct-distance "
+                "fallback for oversized routed nets or over-budget branch walks; "
+                "detour and PIP-overlap evidence for those branches is unknown."
+            )
+            updated_limits["notes"] = _unique_ordered(notes)
+        if fanout_limits.get("source_limited") is True:
+            notes = list(updated_limits.get("notes", []))
+            notes.append(
+                "RapidWright fanout evidence used bounded hot-net evaluation "
+                "or sink-pin scans; sampled load geometry is not exact and "
+                "omitted hot nets are unknown rather than absent."
+            )
+            updated_limits["notes"] = _unique_ordered(notes)
+        if route_pressure_context.get("cache_reused") is True:
+            notes = list(updated_limits.get("notes", []))
+            notes.append(
+                "RapidWright route-pressure regions were reused from a warm-worker "
+                "cache for the same checkpoint identity and route-pressure config; "
+                "per-group overlap was recomputed against the cached regions."
+            )
+            updated_limits["notes"] = _unique_ordered(notes)
+        group_payload["evidence_limits"] = updated_limits
+        _attach_mapping_payload_visibility(group_payload, mapping_payload_limits)
+        _attach_route_branch_evaluation_visibility(group_payload, route_branch_summary)
+        _attach_route_geometry_visibility(group_payload, route_branch_summary)
+        _attach_fanout_visibility(group_payload, fanout_limits)
         result_groups.append(group_payload)
     result["candidate_path_groups"] = result_groups
     return result
+
+
+def _route_pressure_context_from_summary(summary: Mapping[str, Any]) -> dict[str, Any]:
+    cache_key = summary.get("cache_key")
+    payload = {
+        "source": RAPIDWRIGHT_PRESSURE_SOURCE,
+        "definition": RAPIDWRIGHT_PRESSURE_DEFINITION,
+        "scope": summary.get("scope"),
+        "route_pressure_mode": summary.get("route_pressure_mode"),
+        "computed": summary.get("computed"),
+        "status": summary.get("status"),
+        "cache_status": summary.get("cache_status"),
+        "cache_lookup_status": summary.get("cache_lookup_status"),
+        "cache_reused": summary.get("cache_reused"),
+        "window_size_tiles": _copy_json_like(summary.get("window_size_tiles")),
+        "max_route_pressure_regions": summary.get("max_route_pressure_regions"),
+        "top_pressure_region_count": len(summary.get("top_pressure_regions", []))
+        if isinstance(summary.get("top_pressure_regions"), Sequence)
+        and not isinstance(summary.get("top_pressure_regions"), (str, bytes, bytearray))
+        else 0,
+    }
+    if isinstance(cache_key, Mapping):
+        payload["cache_key"] = _copy_json_like(cache_key)
+    return payload
+
+
+def _attach_mapping_payload_visibility(
+    group_payload: dict[str, Any],
+    mapping_payload_limits: Mapping[str, Any],
+) -> None:
+    counts = mapping_payload_limits.get("counts")
+    if not isinstance(counts, Mapping):
+        return
+    payload_limited = bool(mapping_payload_limits.get("payload_limited"))
+    status = _non_empty_string(
+        mapping_payload_limits.get("status"),
+        "mapping_payload_limits.status",
+    )
+    shared_summary = {
+        "source": "fpl26_agent.features.rapidwright_mapping",
+        "status": status,
+        "payload_limited": payload_limited,
+    }
+    block_specs = {
+        "geometry": {
+            "ordered_pins_omitted_count": counts.get("ordered_pins_omitted_count", 0),
+            "ordered_cells_omitted_count": counts.get("ordered_cells_omitted_count", 0),
+        },
+        "fanout": {
+            "ordered_nets_omitted_count": counts.get("ordered_nets_omitted_count", 0),
+        },
+        "congestion_and_pressure_overlap": {
+            "ordered_nets_omitted_count": counts.get("ordered_nets_omitted_count", 0),
+            "route_branch_observations_omitted_count": counts.get(
+                "route_branch_observations_omitted_count",
+                0,
+            ),
+        },
+    }
+    for block_name, block_counts in block_specs.items():
+        block = group_payload.get(block_name)
+        if not isinstance(block, dict):
+            continue
+        block["input_payload_limit_status"] = {
+            **shared_summary,
+            **{
+                key: _non_negative_int(value, f"{block_name}.{key}")
+                for key, value in block_counts.items()
+            },
+        }
+
+
+def _attach_route_branch_evaluation_visibility(
+    group_payload: dict[str, Any],
+    route_branch_summary: Mapping[str, Any],
+) -> None:
+    status_payload = {
+        "source": "RapidWright route branch candidate evaluation",
+        "status": _non_empty_string(
+            route_branch_summary.get("status"),
+            "route_branch_summary.status",
+        ),
+        "evaluation_limited": bool(route_branch_summary.get("evaluation_limited")),
+        "source_limited": bool(route_branch_summary.get("source_limited")),
+        "candidate_branch_count": _non_negative_int(
+            route_branch_summary.get("candidate_branch_count"),
+            "route_branch_summary.candidate_branch_count",
+        ),
+        "candidate_evaluation_limit": _non_negative_int(
+            route_branch_summary.get("candidate_evaluation_limit"),
+            "route_branch_summary.candidate_evaluation_limit",
+        ),
+        "candidate_evaluation_count": _non_negative_int(
+            route_branch_summary.get("candidate_evaluation_count"),
+            "route_branch_summary.candidate_evaluation_count",
+        ),
+        "candidate_omitted_before_evaluation_count": _non_negative_int(
+            route_branch_summary.get("candidate_omitted_before_evaluation_count"),
+            "route_branch_summary.candidate_omitted_before_evaluation_count",
+        ),
+        "computed_branch_omitted_by_emit_cap_count": _non_negative_int(
+            route_branch_summary.get("computed_branch_omitted_by_emit_cap_count"),
+            "route_branch_summary.computed_branch_omitted_by_emit_cap_count",
+        ),
+    }
+    for block_name in ("fanout", "congestion_and_pressure_overlap"):
+        block = group_payload.get(block_name)
+        if isinstance(block, dict):
+            block["route_branch_evaluation_status"] = _copy_json_like(status_payload)
+
+
+def _route_geometry_limits_from_summary(
+    route_branch_summary: Mapping[str, Any],
+) -> dict[str, Any]:
+    return {
+        "source": "RapidWright route branch geometry",
+        "status": _non_empty_string(
+            route_branch_summary.get("status"),
+            "route_branch_summary.status",
+        ),
+        "route_geometry_limited": bool(
+            route_branch_summary.get("route_geometry_limited")
+        ),
+        "source_limited": bool(route_branch_summary.get("source_limited")),
+        "max_net_pips_for_branch_geometry": _non_negative_int(
+            route_branch_summary.get("max_net_pips_for_branch_geometry"),
+            "route_branch_summary.max_net_pips_for_branch_geometry",
+        ),
+        "max_branch_walk_pips": _non_negative_int(
+            route_branch_summary.get("max_branch_walk_pips"),
+            "route_branch_summary.max_branch_walk_pips",
+        ),
+        "full_route_geometry_branch_count": _non_negative_int(
+            route_branch_summary.get("full_route_geometry_branch_count"),
+            "route_branch_summary.full_route_geometry_branch_count",
+        ),
+        "partial_route_geometry_branch_count": _non_negative_int(
+            route_branch_summary.get("partial_route_geometry_branch_count"),
+            "route_branch_summary.partial_route_geometry_branch_count",
+        ),
+        "net_pip_limited_branch_count": _non_negative_int(
+            route_branch_summary.get("net_pip_limited_branch_count"),
+            "route_branch_summary.net_pip_limited_branch_count",
+        ),
+        "branch_walk_limited_branch_count": _non_negative_int(
+            route_branch_summary.get("branch_walk_limited_branch_count"),
+            "route_branch_summary.branch_walk_limited_branch_count",
+        ),
+        "route_geometry_unavailable_branch_count": _non_negative_int(
+            route_branch_summary.get("route_geometry_unavailable_branch_count"),
+            "route_branch_summary.route_geometry_unavailable_branch_count",
+        ),
+    }
+
+
+def _attach_route_geometry_visibility(
+    group_payload: dict[str, Any],
+    route_branch_summary: Mapping[str, Any],
+) -> None:
+    status_payload = _route_geometry_limits_from_summary(route_branch_summary)
+    for block_name in (
+        "fanout",
+        "congestion_and_pressure_overlap",
+        "derived_evidence_flags",
+    ):
+        block = group_payload.get(block_name)
+        if isinstance(block, dict):
+            block["route_geometry_status"] = _copy_json_like(status_payload)
+
+
+def _fanout_limits_from_fanout(fanout: Mapping[str, Any]) -> dict[str, Any]:
+    return {
+        "source": "RapidWright hot-net fanout sink scans",
+        "status": _non_empty_string(fanout.get("status"), "fanout.status"),
+        "evaluation_limited": bool(fanout.get("evaluation_limited")),
+        "sink_scan_limited": bool(fanout.get("sink_scan_limited")),
+        "source_limited": bool(fanout.get("source_limited")),
+        "high_fanout_min": _non_negative_int(
+            fanout.get("high_fanout_min"),
+            "fanout.high_fanout_min",
+        ),
+        "hot_net_evaluation_limit": _non_negative_int(
+            fanout.get("hot_net_evaluation_limit"),
+            "fanout.hot_net_evaluation_limit",
+        ),
+        "max_emitted_hot_nets": _non_negative_int(
+            fanout.get("max_emitted_hot_nets"),
+            "fanout.max_emitted_hot_nets",
+        ),
+        "max_sink_pins_per_hot_net": _non_negative_int(
+            fanout.get("max_sink_pins_per_hot_net"),
+            "fanout.max_sink_pins_per_hot_net",
+        ),
+        "hot_net_candidates_count": _non_negative_int(
+            fanout.get("hot_net_candidates_count"),
+            "fanout.hot_net_candidates_count",
+        ),
+        "hot_net_evaluation_count": _non_negative_int(
+            fanout.get("hot_net_evaluation_count"),
+            "fanout.hot_net_evaluation_count",
+        ),
+        "hot_net_omitted_before_sink_scan_count": _non_negative_int(
+            fanout.get("hot_net_omitted_before_sink_scan_count"),
+            "fanout.hot_net_omitted_before_sink_scan_count",
+        ),
+        "emitted_hot_net_count": _non_negative_int(
+            fanout.get("emitted_hot_net_count"),
+            "fanout.emitted_hot_net_count",
+        ),
+        "computed_hot_net_omitted_by_emit_cap_count": _non_negative_int(
+            fanout.get("computed_hot_net_omitted_by_emit_cap_count"),
+            "fanout.computed_hot_net_omitted_by_emit_cap_count",
+        ),
+        "diagnostic_emit_limit": _non_negative_int(
+            fanout.get("diagnostic_emit_limit"),
+            "fanout.diagnostic_emit_limit",
+        ),
+        "sink_scan_exact_hot_net_count": _non_negative_int(
+            fanout.get("sink_scan_exact_hot_net_count"),
+            "fanout.sink_scan_exact_hot_net_count",
+        ),
+        "sink_scan_sampled_hot_net_count": _non_negative_int(
+            fanout.get("sink_scan_sampled_hot_net_count"),
+            "fanout.sink_scan_sampled_hot_net_count",
+        ),
+        "sink_scan_skipped_hot_net_count": _non_negative_int(
+            fanout.get("sink_scan_skipped_hot_net_count"),
+            "fanout.sink_scan_skipped_hot_net_count",
+        ),
+        "sink_scan_unavailable_hot_net_count": _non_negative_int(
+            fanout.get("sink_scan_unavailable_hot_net_count"),
+            "fanout.sink_scan_unavailable_hot_net_count",
+        ),
+        "diagnostics_omitted_by_cap_count": _non_negative_int(
+            fanout.get("diagnostics_omitted_by_cap_count"),
+            "fanout.diagnostics_omitted_by_cap_count",
+        ),
+    }
+
+
+def _attach_fanout_visibility(
+    group_payload: dict[str, Any],
+    fanout_limits: Mapping[str, Any],
+) -> None:
+    status_payload = _copy_json_like(fanout_limits)
+    for block_name in ("derived_evidence_flags", "congestion_and_pressure_overlap"):
+        block = group_payload.get(block_name)
+        if isinstance(block, dict):
+            block["fanout_limit_status"] = _copy_json_like(status_payload)
 
 
 def _validate_vivado_congestion_summary(
@@ -714,9 +1527,70 @@ def _validate_route_pressure_summary(
     definition = _non_empty_string(summary.get("definition"), f"{field}.definition")
     if definition != RAPIDWRIGHT_PRESSURE_DEFINITION:
         raise RapidWrightMappingError(f"{field}.definition mismatch")
+    scope = _non_empty_string(summary.get("scope"), f"{field}.scope")
+    if scope != RAPIDWRIGHT_PRESSURE_SCOPE_FULL:
+        raise RapidWrightMappingError(f"{field}.scope must be full_routed_dcp")
+    mode = _non_empty_string(summary.get("route_pressure_mode"), f"{field}.route_pressure_mode")
+    if mode != RAPIDWRIGHT_PRESSURE_MODE_FULL:
+        raise RapidWrightMappingError(f"{field}.route_pressure_mode must be full_design")
+    status = _non_empty_string(summary.get("status"), f"{field}.status")
+    if status not in RAPIDWRIGHT_PRESSURE_STATUSES:
+        raise RapidWrightMappingError(f"{field}.status invalid")
+    cache_status = _non_empty_string(summary.get("cache_status"), f"{field}.cache_status")
+    if cache_status not in RAPIDWRIGHT_PRESSURE_CACHE_STATUSES:
+        raise RapidWrightMappingError(f"{field}.cache_status invalid")
+    cache_lookup_status = _non_empty_string(
+        summary.get("cache_lookup_status"),
+        f"{field}.cache_lookup_status",
+    )
+    if cache_lookup_status not in RAPIDWRIGHT_PRESSURE_CACHE_LOOKUP_STATUSES:
+        raise RapidWrightMappingError(f"{field}.cache_lookup_status invalid")
+    cache_reused = summary.get("cache_reused")
+    if not isinstance(cache_reused, bool):
+        raise RapidWrightMappingError(f"{field}.cache_reused must be boolean")
+    if cache_status == "hit":
+        if cache_lookup_status != "hit" or cache_reused is not True:
+            raise RapidWrightMappingError(f"{field}.cache hit metadata inconsistent")
+    if cache_status == "computed":
+        if cache_lookup_status != "miss" or cache_reused is not False:
+            raise RapidWrightMappingError(f"{field}.computed cache metadata inconsistent")
+    _validate_route_pressure_cache_key(summary.get("cache_key"), f"{field}.cache_key")
+    total_nets = _non_negative_int(summary.get("total_nets_visited"), f"{field}.total_nets_visited")
+    routed_nets = _non_negative_int(
+        summary.get("routed_nets_with_pips"),
+        f"{field}.routed_nets_with_pips",
+    )
+    routed_pips = _non_negative_int(
+        summary.get("routed_pips_considered"),
+        f"{field}.routed_pips_considered",
+    )
+    _non_negative_int(
+        summary.get("skipped_pips_without_tile"),
+        f"{field}.skipped_pips_without_tile",
+    )
+    candidate_windows = _non_negative_int(
+        summary.get("candidate_window_count"),
+        f"{field}.candidate_window_count",
+    )
+    max_regions = _non_negative_int(
+        summary.get("max_route_pressure_regions"),
+        f"{field}.max_route_pressure_regions",
+    )
+    if max_regions <= 0:
+        raise RapidWrightMappingError(f"{field}.max_route_pressure_regions must be positive")
+    if routed_nets > total_nets:
+        raise RapidWrightMappingError(f"{field}.routed_nets_with_pips exceeds total_nets")
     if computed is False:
         _non_empty_string(summary.get("reason"), f"{field}.reason")
+        if status not in {"unavailable", "cache_reused_unavailable"}:
+            raise RapidWrightMappingError(f"{field}.status inconsistent with computed=false")
         return set()
+    if status not in {"computed", "cache_reused"}:
+        raise RapidWrightMappingError(f"{field}.status inconsistent with computed=true")
+    if routed_pips <= 0:
+        raise RapidWrightMappingError(f"{field}.routed_pips_considered must be positive")
+    if candidate_windows <= 0:
+        raise RapidWrightMappingError(f"{field}.candidate_window_count must be positive")
     window_size = summary.get("window_size_tiles")
     if not isinstance(window_size, Sequence) or isinstance(
         window_size,
@@ -732,6 +1606,8 @@ def _validate_route_pressure_summary(
     regions = summary.get("top_pressure_regions")
     if not isinstance(regions, Sequence) or isinstance(regions, (str, bytes, bytearray)):
         raise RapidWrightMappingError(f"{field}.top_pressure_regions must be a list")
+    if len(regions) > max_regions:
+        raise RapidWrightMappingError(f"{field}.top_pressure_regions exceeds emit cap")
     seen_region_ids: set[str] = set()
     previous_sort_key: tuple[int, int, int, int] | None = None
     for index, region in enumerate(regions):
@@ -779,12 +1655,98 @@ def _validate_route_pressure_summary(
     return seen_region_ids
 
 
+def _validate_route_pressure_cache_key(value: Any, field: str) -> None:
+    if not isinstance(value, Mapping):
+        raise RapidWrightMappingError(f"{field} must be an object")
+    _non_empty_string(value.get("checkpoint_path"), f"{field}.checkpoint_path")
+    _non_negative_int(value.get("checkpoint_byte_count"), f"{field}.checkpoint_byte_count")
+    sha_prefix = _non_empty_string(
+        value.get("checkpoint_sha256_prefix"),
+        f"{field}.checkpoint_sha256_prefix",
+    )
+    if len(sha_prefix) < 8:
+        raise RapidWrightMappingError(f"{field}.checkpoint_sha256_prefix too short")
+    window_size = value.get("window_size_tiles")
+    if not isinstance(window_size, Sequence) or isinstance(
+        window_size,
+        (str, bytes, bytearray),
+    ):
+        raise RapidWrightMappingError(f"{field}.window_size_tiles must be a list")
+    if len(window_size) != 2:
+        raise RapidWrightMappingError(f"{field}.window_size_tiles must have two values")
+    for index, item in enumerate(window_size):
+        dimension = _non_negative_int(item, f"{field}.window_size_tiles[{index}]")
+        if dimension <= 0:
+            raise RapidWrightMappingError(
+                f"{field}.window_size_tiles[{index}] must be positive"
+            )
+    max_regions = _non_negative_int(
+        value.get("max_route_pressure_regions"),
+        f"{field}.max_route_pressure_regions",
+    )
+    if max_regions <= 0:
+        raise RapidWrightMappingError(f"{field}.max_route_pressure_regions must be positive")
+    mode = _non_empty_string(value.get("route_pressure_mode"), f"{field}.route_pressure_mode")
+    if mode != RAPIDWRIGHT_PRESSURE_MODE_FULL:
+        raise RapidWrightMappingError(f"{field}.route_pressure_mode must be full_design")
+
+
+def _validate_route_pressure_diagnostics(
+    diagnostics: Mapping[str, Any],
+    field: str,
+    *,
+    summary: Mapping[str, Any],
+) -> None:
+    if diagnostics.get("source") != RAPIDWRIGHT_PRESSURE_SOURCE:
+        raise RapidWrightMappingError(f"{field}.source mismatch")
+    definition = _non_empty_string(diagnostics.get("definition"), f"{field}.definition")
+    if definition != RAPIDWRIGHT_PRESSURE_DEFINITION:
+        raise RapidWrightMappingError(f"{field}.definition mismatch")
+    for text_field in ("scope", "route_pressure_mode", "status", "cache_status", "cache_lookup_status"):
+        value = _non_empty_string(diagnostics.get(text_field), f"{field}.{text_field}")
+        if value != summary.get(text_field):
+            raise RapidWrightMappingError(f"{field}.{text_field} does not match summary")
+    cache_reused = diagnostics.get("cache_reused")
+    if not isinstance(cache_reused, bool):
+        raise RapidWrightMappingError(f"{field}.cache_reused must be boolean")
+    if cache_reused is not summary.get("cache_reused"):
+        raise RapidWrightMappingError(f"{field}.cache_reused does not match summary")
+    _validate_route_pressure_cache_key(diagnostics.get("cache_key"), f"{field}.cache_key")
+    _non_empty_string(diagnostics.get("net_policy"), f"{field}.net_policy")
+    for list_field in ("window_size_tiles",):
+        if diagnostics.get(list_field) != summary.get(list_field):
+            raise RapidWrightMappingError(f"{field}.{list_field} does not match summary")
+    for count_field in (
+        "total_nets_visited",
+        "routed_nets_with_pips",
+        "routed_pips_considered",
+        "skipped_pips_without_tile",
+        "candidate_window_count",
+    ):
+        value = _non_negative_int(diagnostics.get(count_field), f"{field}.{count_field}")
+        if value != summary.get(count_field):
+            raise RapidWrightMappingError(f"{field}.{count_field} does not match summary")
+    emitted = _non_negative_int(
+        diagnostics.get("emitted_region_count"),
+        f"{field}.emitted_region_count",
+    )
+    regions = summary.get("top_pressure_regions")
+    if isinstance(regions, Sequence) and not isinstance(regions, (str, bytes, bytearray)):
+        if emitted != len(regions):
+            raise RapidWrightMappingError(f"{field}.emitted_region_count mismatch")
+    if summary.get("computed") is False:
+        reason = _non_empty_string(diagnostics.get("reason"), f"{field}.reason")
+        if reason != summary.get("reason"):
+            raise RapidWrightMappingError(f"{field}.reason does not match summary")
+
+
 def _validate_congestion_and_pressure_overlap(
     overlap: Mapping[str, Any],
     field: str,
     *,
     vivado_area_ids: set[str],
     route_pressure_region_ids: set[str],
+    route_pressure_summary: Mapping[str, Any],
 ) -> None:
     vivado = overlap.get("vivado")
     if not isinstance(vivado, Mapping):
@@ -834,6 +1796,69 @@ def _validate_congestion_and_pressure_overlap(
     computed = rapidwright_pressure.get("computed")
     if not isinstance(computed, bool):
         raise RapidWrightMappingError(f"{field}.rapidwright_pressure.computed must be boolean")
+    scope = _non_empty_string(
+        rapidwright_pressure.get("scope"),
+        f"{field}.rapidwright_pressure.scope",
+    )
+    if scope != RAPIDWRIGHT_PRESSURE_SCOPE_FULL:
+        raise RapidWrightMappingError(f"{field}.rapidwright_pressure.scope mismatch")
+    mode = _non_empty_string(
+        rapidwright_pressure.get("route_pressure_mode"),
+        f"{field}.rapidwright_pressure.route_pressure_mode",
+    )
+    if mode != RAPIDWRIGHT_PRESSURE_MODE_FULL:
+        raise RapidWrightMappingError(
+            f"{field}.rapidwright_pressure.route_pressure_mode mismatch"
+        )
+    if scope != route_pressure_summary.get("scope"):
+        raise RapidWrightMappingError(f"{field}.rapidwright_pressure.scope global mismatch")
+    if mode != route_pressure_summary.get("route_pressure_mode"):
+        raise RapidWrightMappingError(
+            f"{field}.rapidwright_pressure.route_pressure_mode global mismatch"
+        )
+    cache_status = _non_empty_string(
+        rapidwright_pressure.get("route_pressure_cache_status"),
+        f"{field}.rapidwright_pressure.route_pressure_cache_status",
+    )
+    if cache_status not in RAPIDWRIGHT_PRESSURE_CACHE_STATUSES:
+        raise RapidWrightMappingError(
+            f"{field}.rapidwright_pressure.route_pressure_cache_status invalid"
+        )
+    cache_lookup_status = _non_empty_string(
+        rapidwright_pressure.get("route_pressure_cache_lookup_status"),
+        f"{field}.rapidwright_pressure.route_pressure_cache_lookup_status",
+    )
+    if cache_lookup_status not in RAPIDWRIGHT_PRESSURE_CACHE_LOOKUP_STATUSES:
+        raise RapidWrightMappingError(
+            f"{field}.rapidwright_pressure.route_pressure_cache_lookup_status invalid"
+        )
+    if cache_status != route_pressure_summary.get("cache_status"):
+        raise RapidWrightMappingError(
+            f"{field}.rapidwright_pressure.route_pressure_cache_status global mismatch"
+        )
+    if cache_lookup_status != route_pressure_summary.get("cache_lookup_status"):
+        raise RapidWrightMappingError(
+            f"{field}.rapidwright_pressure.route_pressure_cache_lookup_status global mismatch"
+        )
+    cache_reused = rapidwright_pressure.get("route_pressure_cache_reused")
+    if not isinstance(cache_reused, bool):
+        raise RapidWrightMappingError(
+            f"{field}.rapidwright_pressure.route_pressure_cache_reused must be boolean"
+        )
+    if cache_reused is not route_pressure_summary.get("cache_reused"):
+        raise RapidWrightMappingError(
+            f"{field}.rapidwright_pressure.route_pressure_cache_reused global mismatch"
+        )
+    if cache_status == "hit" and (cache_lookup_status != "hit" or cache_reused is not True):
+        raise RapidWrightMappingError(
+            f"{field}.rapidwright_pressure cache hit metadata inconsistent"
+        )
+    if cache_status == "computed" and (
+        cache_lookup_status != "miss" or cache_reused is not False
+    ):
+        raise RapidWrightMappingError(
+            f"{field}.rapidwright_pressure computed cache metadata inconsistent"
+        )
     if computed is False:
         _non_empty_string(
             rapidwright_pressure.get("reason"),
@@ -981,6 +2006,18 @@ def _validate_route_branch(
         raise RapidWrightMappingError(f"{field}.source mismatch")
     for key in ("net", "source_pin", "sink_pin"):
         _non_empty_string(branch.get(key), f"{field}.{key}")
+    route_geometry_status = _non_empty_string(
+        branch.get("route_geometry_status"),
+        f"{field}.route_geometry_status",
+    )
+    if route_geometry_status != "full":
+        raise RapidWrightMappingError(f"{field}.route_geometry_status must be full")
+    route_geometry_computed = _non_empty_string(
+        branch.get("route_geometry_computed"),
+        f"{field}.route_geometry_computed",
+    )
+    if route_geometry_computed != "full":
+        raise RapidWrightMappingError(f"{field}.route_geometry_computed must be full")
     fanout = _non_negative_int(branch.get("fanout"), f"{field}.fanout")
     appears = _non_negative_int(
         branch.get("appears_in_path_count"),
@@ -998,6 +2035,25 @@ def _validate_route_branch(
     )
     _non_negative_int(branch.get("route_tile_count"), f"{field}.route_tile_count")
     _non_negative_int(branch.get("route_pip_count"), f"{field}.route_pip_count")
+    net_pip_count = _non_negative_int(branch.get("net_pip_count"), f"{field}.net_pip_count")
+    max_net_pips = _non_negative_int(
+        branch.get("max_net_pips_for_branch_geometry"),
+        f"{field}.max_net_pips_for_branch_geometry",
+    )
+    max_branch_walk_pips = _non_negative_int(
+        branch.get("max_branch_walk_pips"),
+        f"{field}.max_branch_walk_pips",
+    )
+    if max_net_pips <= 0:
+        raise RapidWrightMappingError(
+            f"{field}.max_net_pips_for_branch_geometry must be positive"
+        )
+    if max_branch_walk_pips <= 0:
+        raise RapidWrightMappingError(f"{field}.max_branch_walk_pips must be positive")
+    if net_pip_count > max_net_pips:
+        raise RapidWrightMappingError(
+            f"{field}.net_pip_count exceeds full-geometry budget"
+        )
     detour_ratio = _finite_number(branch.get("detour_ratio"), f"{field}.detour_ratio")
     expected_ratio = (
         1.0
@@ -1057,6 +2113,118 @@ def _validate_route_branch_detail(detail: Mapping[str, Any], field: str) -> None
     )
 
 
+def _validate_route_branch_geometry_fallback(
+    fallback: Mapping[str, Any],
+    field: str,
+) -> None:
+    if fallback.get("source") != "RapidWright route geometry endpoint fallback":
+        raise RapidWrightMappingError(f"{field}.source mismatch")
+    for key in ("net", "source_pin", "sink_pin", "reason"):
+        _non_empty_string(fallback.get(key), f"{field}.{key}")
+    status = _non_empty_string(
+        fallback.get("route_geometry_status"),
+        f"{field}.route_geometry_status",
+    )
+    if status not in {"net_pip_limited", "branch_walk_limited"}:
+        raise RapidWrightMappingError(f"{field}.route_geometry_status unsupported")
+    computed = _non_empty_string(
+        fallback.get("route_geometry_computed"),
+        f"{field}.route_geometry_computed",
+    )
+    if computed != "partial":
+        raise RapidWrightMappingError(f"{field}.route_geometry_computed must be partial")
+    reason = _non_empty_string(fallback.get("reason"), f"{field}.reason")
+    if status == "net_pip_limited" and reason != "net_pip_limit_exceeded":
+        raise RapidWrightMappingError(f"{field}.reason inconsistent")
+    if status == "branch_walk_limited" and reason != "branch_walk_pip_limit_exceeded":
+        raise RapidWrightMappingError(f"{field}.reason inconsistent")
+    fanout = _non_negative_int(fallback.get("fanout"), f"{field}.fanout")
+    if fanout < 0:
+        raise RapidWrightMappingError(f"{field}.fanout must be non-negative")
+    appears = _non_negative_int(
+        fallback.get("appears_in_path_count"),
+        f"{field}.appears_in_path_count",
+    )
+    if appears <= 0:
+        raise RapidWrightMappingError(f"{field}.appears_in_path_count must be positive")
+    _non_negative_int(
+        fallback.get("representative_path_rank"),
+        f"{field}.representative_path_rank",
+    )
+    _non_negative_int(
+        fallback.get("representative_net_index"),
+        f"{field}.representative_net_index",
+    )
+    _non_negative_int(
+        fallback.get("direct_distance_tiles"),
+        f"{field}.direct_distance_tiles",
+    )
+    endpoint_tile_keys = fallback.get("endpoint_tile_keys")
+    if not isinstance(endpoint_tile_keys, Sequence) or isinstance(
+        endpoint_tile_keys,
+        (str, bytes, bytearray),
+    ):
+        raise RapidWrightMappingError(f"{field}.endpoint_tile_keys must be a list")
+    if len(endpoint_tile_keys) == 0 or len(endpoint_tile_keys) > 2:
+        raise RapidWrightMappingError(f"{field}.endpoint_tile_keys size invalid")
+    for index, tile_key in enumerate(endpoint_tile_keys):
+        _non_empty_string(tile_key, f"{field}.endpoint_tile_keys[{index}]")
+    if not isinstance(fallback.get("clock_like"), bool):
+        raise RapidWrightMappingError(f"{field}.clock_like must be boolean")
+    _non_empty_string(
+        fallback.get("source_pin_resolution_mode"),
+        f"{field}.source_pin_resolution_mode",
+    )
+    _non_empty_string(
+        fallback.get("sink_pin_resolution_mode"),
+        f"{field}.sink_pin_resolution_mode",
+    )
+    net_pip_count = _non_negative_int(
+        fallback.get("net_pip_count"),
+        f"{field}.net_pip_count",
+    )
+    max_net_pips = _non_negative_int(
+        fallback.get("max_net_pips_for_branch_geometry"),
+        f"{field}.max_net_pips_for_branch_geometry",
+    )
+    max_branch_walk_pips = _non_negative_int(
+        fallback.get("max_branch_walk_pips"),
+        f"{field}.max_branch_walk_pips",
+    )
+    visited_walk_pip_count = _non_negative_int(
+        fallback.get("visited_walk_pip_count"),
+        f"{field}.visited_walk_pip_count",
+    )
+    if max_net_pips <= 0:
+        raise RapidWrightMappingError(
+            f"{field}.max_net_pips_for_branch_geometry must be positive"
+        )
+    if max_branch_walk_pips <= 0:
+        raise RapidWrightMappingError(f"{field}.max_branch_walk_pips must be positive")
+    if status == "net_pip_limited" and net_pip_count <= max_net_pips:
+        raise RapidWrightMappingError(f"{field}.net_pip_count did not exceed limit")
+    if status == "branch_walk_limited" and visited_walk_pip_count > max_branch_walk_pips:
+        raise RapidWrightMappingError(
+            f"{field}.visited_walk_pip_count exceeds max_branch_walk_pips"
+        )
+    for forbidden_key in (
+        "routed_length_tiles",
+        "detour_ratio",
+        "route_tile_count",
+        "route_pip_count",
+        "route_tile_keys",
+        "route_pip_keys",
+        "route_pip_coordinates",
+        "route_score",
+        "root_cause",
+        "recommended_action",
+    ):
+        if forbidden_key in fallback:
+            raise RapidWrightMappingError(
+                f"{field} includes fake or LLM-out-of-scope field {forbidden_key!r}"
+            )
+
+
 def _validate_route_branch_diagnostic(
     diagnostic: Mapping[str, Any],
     field: str,
@@ -1071,24 +2239,376 @@ def _validate_route_branch_diagnostic(
         diagnostic.get("representative_path_rank"),
         f"{field}.representative_path_rank",
     )
+    if "representative_net_index" in diagnostic:
+        _non_negative_int(
+            diagnostic.get("representative_net_index"),
+            f"{field}.representative_net_index",
+        )
+    for optional_key in (
+        "net_pip_count",
+        "max_net_pips_for_branch_geometry",
+        "max_branch_walk_pips",
+        "visited_walk_pip_count",
+    ):
+        if optional_key in diagnostic:
+            value = _non_negative_int(
+                diagnostic.get(optional_key),
+                f"{field}.{optional_key}",
+            )
+            if optional_key in {
+                "max_net_pips_for_branch_geometry",
+                "max_branch_walk_pips",
+            } and value <= 0:
+                raise RapidWrightMappingError(f"{field}.{optional_key} must be positive")
     if not isinstance(diagnostic.get("omitted_from_snapshot"), bool):
         raise RapidWrightMappingError(f"{field}.omitted_from_snapshot must be boolean")
+
+
+def _validate_route_branch_summary(
+    summary: Mapping[str, Any],
+    field: str,
+    *,
+    route_branches: Sequence[Any],
+    route_geometry_fallbacks: Sequence[Any],
+    diagnostics: Sequence[Any],
+    check_diagnostic_count: bool = True,
+) -> None:
+    definition = _non_empty_string(summary.get("definition"), f"{field}.definition")
+    if definition != "Unique candidate timing branches keyed by net, source pin, and sink pin.":
+        raise RapidWrightMappingError(f"{field}.definition mismatch")
+    counts = {
+        key: _non_negative_int(summary.get(key), f"{field}.{key}")
+        for key in (
+            "candidate_branch_count",
+            "candidate_evaluation_limit",
+            "candidate_evaluation_count",
+            "candidate_omitted_before_evaluation_count",
+            "evaluated_unavailable_count",
+            "computed_branch_count",
+            "emitted_branch_count",
+            "computed_branch_omitted_by_emit_cap_count",
+            "max_net_pips_for_branch_geometry",
+            "max_branch_walk_pips",
+            "full_route_geometry_branch_count",
+            "partial_route_geometry_branch_count",
+            "net_pip_limited_branch_count",
+            "branch_walk_limited_branch_count",
+            "route_geometry_unavailable_branch_count",
+            "diagnostic_count",
+            "diagnostic_emit_limit",
+            "diagnostics_omitted_by_cap_count",
+            "max_emitted_branches",
+        )
+    }
+    if counts["candidate_evaluation_limit"] <= 0:
+        raise RapidWrightMappingError(f"{field}.candidate_evaluation_limit must be positive")
+    if counts["max_emitted_branches"] <= 0:
+        raise RapidWrightMappingError(f"{field}.max_emitted_branches must be positive")
+    if counts["diagnostic_emit_limit"] <= 0:
+        raise RapidWrightMappingError(f"{field}.diagnostic_emit_limit must be positive")
+    if counts["max_net_pips_for_branch_geometry"] <= 0:
+        raise RapidWrightMappingError(
+            f"{field}.max_net_pips_for_branch_geometry must be positive"
+        )
+    if counts["max_branch_walk_pips"] <= 0:
+        raise RapidWrightMappingError(f"{field}.max_branch_walk_pips must be positive")
+    if counts["candidate_evaluation_count"] > counts["candidate_evaluation_limit"]:
+        raise RapidWrightMappingError(
+            f"{field}.candidate_evaluation_count exceeds candidate_evaluation_limit"
+        )
+    if counts["candidate_evaluation_count"] > counts["candidate_branch_count"]:
+        raise RapidWrightMappingError(
+            f"{field}.candidate_evaluation_count exceeds candidate_branch_count"
+        )
+    expected_omitted_before = (
+        counts["candidate_branch_count"] - counts["candidate_evaluation_count"]
+    )
+    if counts["candidate_omitted_before_evaluation_count"] != expected_omitted_before:
+        raise RapidWrightMappingError(
+            f"{field}.candidate_omitted_before_evaluation_count inconsistent"
+        )
+    if counts["computed_branch_count"] > counts["candidate_evaluation_count"]:
+        raise RapidWrightMappingError(
+            f"{field}.computed_branch_count exceeds candidate_evaluation_count"
+        )
+    expected_unavailable = (
+        counts["candidate_evaluation_count"]
+        - counts["computed_branch_count"]
+        - counts["partial_route_geometry_branch_count"]
+    )
+    if counts["evaluated_unavailable_count"] != expected_unavailable:
+        raise RapidWrightMappingError(f"{field}.evaluated_unavailable_count inconsistent")
+    if counts["route_geometry_unavailable_branch_count"] != expected_unavailable:
+        raise RapidWrightMappingError(
+            f"{field}.route_geometry_unavailable_branch_count inconsistent"
+        )
+    if counts["full_route_geometry_branch_count"] != counts["computed_branch_count"]:
+        raise RapidWrightMappingError(
+            f"{field}.full_route_geometry_branch_count inconsistent"
+        )
+    if counts["partial_route_geometry_branch_count"] != len(route_geometry_fallbacks):
+        raise RapidWrightMappingError(
+            f"{field}.partial_route_geometry_branch_count mismatch"
+        )
+    expected_partial = (
+        counts["net_pip_limited_branch_count"]
+        + counts["branch_walk_limited_branch_count"]
+    )
+    if counts["partial_route_geometry_branch_count"] != expected_partial:
+        raise RapidWrightMappingError(
+            f"{field}.partial_route_geometry_branch_count inconsistent"
+        )
+    if counts["emitted_branch_count"] != len(route_branches):
+        raise RapidWrightMappingError(f"{field}.emitted_branch_count mismatch")
+    if counts["emitted_branch_count"] > counts["max_emitted_branches"]:
+        raise RapidWrightMappingError(
+            f"{field}.emitted_branch_count exceeds max_emitted_branches"
+        )
+    if counts["computed_branch_count"] < counts["emitted_branch_count"]:
+        raise RapidWrightMappingError(
+            f"{field}.computed_branch_count is less than emitted_branch_count"
+        )
+    expected_emit_omitted = (
+        counts["computed_branch_count"] - counts["emitted_branch_count"]
+    )
+    if counts["computed_branch_omitted_by_emit_cap_count"] != expected_emit_omitted:
+        raise RapidWrightMappingError(
+            f"{field}.computed_branch_omitted_by_emit_cap_count inconsistent"
+        )
+    if check_diagnostic_count and counts["diagnostic_count"] != len(diagnostics):
+        raise RapidWrightMappingError(f"{field}.diagnostic_count mismatch")
+    for key in ("evaluation_limited", "route_geometry_limited", "source_limited"):
+        if not isinstance(summary.get(key), bool):
+            raise RapidWrightMappingError(f"{field}.{key} must be boolean")
+    expected_evaluation_limited = counts["candidate_omitted_before_evaluation_count"] > 0
+    if summary.get("evaluation_limited") is not expected_evaluation_limited:
+        raise RapidWrightMappingError(f"{field}.evaluation_limited inconsistent")
+    expected_route_geometry_limited = counts["partial_route_geometry_branch_count"] > 0
+    if summary.get("route_geometry_limited") is not expected_route_geometry_limited:
+        raise RapidWrightMappingError(f"{field}.route_geometry_limited inconsistent")
+    expected_source_limited = (
+        expected_evaluation_limited
+        or counts["computed_branch_omitted_by_emit_cap_count"] > 0
+        or expected_route_geometry_limited
+        or counts["diagnostics_omitted_by_cap_count"] > 0
+    )
+    if summary.get("source_limited") is not expected_source_limited:
+        raise RapidWrightMappingError(f"{field}.source_limited inconsistent")
+    status = _non_empty_string(summary.get("status"), f"{field}.status")
+    expected_status = (
+        "evaluation_and_route_geometry_limited"
+        if expected_evaluation_limited and expected_route_geometry_limited
+        else "evaluation_limited"
+        if expected_evaluation_limited
+        else "route_geometry_limited"
+        if expected_route_geometry_limited
+        else "emit_cap_limited"
+        if counts["computed_branch_omitted_by_emit_cap_count"] > 0
+        else "diagnostic_cap_limited"
+        if counts["diagnostics_omitted_by_cap_count"] > 0
+        else "complete"
+    )
+    if status != expected_status:
+        raise RapidWrightMappingError(f"{field}.status inconsistent")
+    richness = summary.get("alternate_routing_richness")
+    if not isinstance(richness, Mapping):
+        raise RapidWrightMappingError(f"{field}.alternate_routing_richness missing")
+    if not isinstance(richness.get("computed"), bool):
+        raise RapidWrightMappingError(
+            f"{field}.alternate_routing_richness.computed must be boolean"
+        )
+    if richness.get("computed") is False:
+        _non_empty_string(
+            richness.get("reason"),
+            f"{field}.alternate_routing_richness.reason",
+        )
 
 
 def _validate_fanout_block(fanout: Mapping[str, Any], field: str) -> None:
     if fanout.get("source") != "RapidWright netlist/connectivity":
         raise RapidWrightMappingError(f"{field}.source mismatch")
-    _non_negative_int(fanout.get("hot_net_count"), f"{field}.hot_net_count")
+    hot_net_count = _non_negative_int(
+        fanout.get("hot_net_count"),
+        f"{field}.hot_net_count",
+    )
     _non_negative_int(fanout.get("max_fanout"), f"{field}.max_fanout")
     score = _finite_number(fanout.get("sink_cluster_score_max"), f"{field}.sink_cluster_score_max")
     if score < 0.0 or score > 1.0:
         raise RapidWrightMappingError(f"{field}.sink_cluster_score_max must be in [0, 1]")
+    score_status = _non_empty_string(
+        fanout.get("sink_cluster_score_max_status"),
+        f"{field}.sink_cluster_score_max_status",
+    )
+    if score_status not in {"exact", "sampled", "partial", "unavailable"}:
+        raise RapidWrightMappingError(
+            f"{field}.sink_cluster_score_max_status invalid"
+        )
+    if not isinstance(fanout.get("sink_cluster_score_max_metrics_are_exact"), bool):
+        raise RapidWrightMappingError(
+            f"{field}.sink_cluster_score_max_metrics_are_exact must be boolean"
+        )
+    count_fields = {
+        "high_fanout_min": _non_negative_int(
+            fanout.get("high_fanout_min"),
+            f"{field}.high_fanout_min",
+        ),
+        "hot_net_evaluation_limit": _non_negative_int(
+            fanout.get("hot_net_evaluation_limit"),
+            f"{field}.hot_net_evaluation_limit",
+        ),
+        "max_emitted_hot_nets": _non_negative_int(
+            fanout.get("max_emitted_hot_nets"),
+            f"{field}.max_emitted_hot_nets",
+        ),
+        "max_sink_pins_per_hot_net": _non_negative_int(
+            fanout.get("max_sink_pins_per_hot_net"),
+            f"{field}.max_sink_pins_per_hot_net",
+        ),
+        "hot_net_candidates_count": _non_negative_int(
+            fanout.get("hot_net_candidates_count"),
+            f"{field}.hot_net_candidates_count",
+        ),
+        "hot_net_evaluation_count": _non_negative_int(
+            fanout.get("hot_net_evaluation_count"),
+            f"{field}.hot_net_evaluation_count",
+        ),
+        "hot_net_omitted_before_sink_scan_count": _non_negative_int(
+            fanout.get("hot_net_omitted_before_sink_scan_count"),
+            f"{field}.hot_net_omitted_before_sink_scan_count",
+        ),
+        "emitted_hot_net_count": _non_negative_int(
+            fanout.get("emitted_hot_net_count"),
+            f"{field}.emitted_hot_net_count",
+        ),
+        "computed_hot_net_omitted_by_emit_cap_count": _non_negative_int(
+            fanout.get("computed_hot_net_omitted_by_emit_cap_count"),
+            f"{field}.computed_hot_net_omitted_by_emit_cap_count",
+        ),
+        "sink_scan_exact_hot_net_count": _non_negative_int(
+            fanout.get("sink_scan_exact_hot_net_count"),
+            f"{field}.sink_scan_exact_hot_net_count",
+        ),
+        "sink_scan_sampled_hot_net_count": _non_negative_int(
+            fanout.get("sink_scan_sampled_hot_net_count"),
+            f"{field}.sink_scan_sampled_hot_net_count",
+        ),
+        "sink_scan_skipped_hot_net_count": _non_negative_int(
+            fanout.get("sink_scan_skipped_hot_net_count"),
+            f"{field}.sink_scan_skipped_hot_net_count",
+        ),
+        "sink_scan_unavailable_hot_net_count": _non_negative_int(
+            fanout.get("sink_scan_unavailable_hot_net_count"),
+            f"{field}.sink_scan_unavailable_hot_net_count",
+        ),
+        "diagnostic_count": _non_negative_int(
+            fanout.get("diagnostic_count"),
+            f"{field}.diagnostic_count",
+        ),
+        "diagnostic_emit_limit": _non_negative_int(
+            fanout.get("diagnostic_emit_limit"),
+            f"{field}.diagnostic_emit_limit",
+        ),
+        "diagnostics_omitted_by_cap_count": _non_negative_int(
+            fanout.get("diagnostics_omitted_by_cap_count"),
+            f"{field}.diagnostics_omitted_by_cap_count",
+        ),
+    }
+    if count_fields["hot_net_evaluation_limit"] <= 0:
+        raise RapidWrightMappingError(f"{field}.hot_net_evaluation_limit must be positive")
+    if count_fields["max_emitted_hot_nets"] <= 0:
+        raise RapidWrightMappingError(f"{field}.max_emitted_hot_nets must be positive")
+    if count_fields["max_sink_pins_per_hot_net"] <= 0:
+        raise RapidWrightMappingError(f"{field}.max_sink_pins_per_hot_net must be positive")
+    if count_fields["diagnostic_emit_limit"] <= 0:
+        raise RapidWrightMappingError(f"{field}.diagnostic_emit_limit must be positive")
+    if hot_net_count != count_fields["hot_net_candidates_count"]:
+        raise RapidWrightMappingError(f"{field}.hot_net_count mismatch")
+    if (
+        count_fields["hot_net_evaluation_count"]
+        > count_fields["hot_net_evaluation_limit"]
+    ):
+        raise RapidWrightMappingError(f"{field}.hot_net_evaluation_count exceeds limit")
+    if (
+        count_fields["hot_net_evaluation_count"]
+        > count_fields["hot_net_candidates_count"]
+    ):
+        raise RapidWrightMappingError(
+            f"{field}.hot_net_evaluation_count exceeds candidates"
+        )
+    expected_omitted = (
+        count_fields["hot_net_candidates_count"]
+        - count_fields["hot_net_evaluation_count"]
+    )
+    if count_fields["hot_net_omitted_before_sink_scan_count"] != expected_omitted:
+        raise RapidWrightMappingError(
+            f"{field}.hot_net_omitted_before_sink_scan_count inconsistent"
+        )
+    evaluated_status_count = (
+        count_fields["sink_scan_exact_hot_net_count"]
+        + count_fields["sink_scan_sampled_hot_net_count"]
+        + count_fields["sink_scan_skipped_hot_net_count"]
+        + count_fields["sink_scan_unavailable_hot_net_count"]
+    )
+    if evaluated_status_count != count_fields["hot_net_evaluation_count"]:
+        raise RapidWrightMappingError(f"{field}.sink_scan status counts inconsistent")
+    if count_fields["emitted_hot_net_count"] > count_fields["max_emitted_hot_nets"]:
+        raise RapidWrightMappingError(f"{field}.emitted_hot_net_count exceeds cap")
+    expected_emit_omitted = max(
+        0,
+        count_fields["hot_net_evaluation_count"]
+        - count_fields["emitted_hot_net_count"],
+    )
+    if (
+        count_fields["computed_hot_net_omitted_by_emit_cap_count"]
+        != expected_emit_omitted
+    ):
+        raise RapidWrightMappingError(
+            f"{field}.computed_hot_net_omitted_by_emit_cap_count inconsistent"
+        )
+    for bool_field in ("evaluation_limited", "sink_scan_limited", "source_limited"):
+        if not isinstance(fanout.get(bool_field), bool):
+            raise RapidWrightMappingError(f"{field}.{bool_field} must be boolean")
+    expected_evaluation_limited = expected_omitted > 0
+    if fanout.get("evaluation_limited") is not expected_evaluation_limited:
+        raise RapidWrightMappingError(f"{field}.evaluation_limited inconsistent")
+    expected_sink_scan_limited = (
+        count_fields["sink_scan_sampled_hot_net_count"] > 0
+        or count_fields["sink_scan_skipped_hot_net_count"] > 0
+    )
+    if fanout.get("sink_scan_limited") is not expected_sink_scan_limited:
+        raise RapidWrightMappingError(f"{field}.sink_scan_limited inconsistent")
+    expected_source_limited = (
+        expected_evaluation_limited
+        or expected_sink_scan_limited
+        or count_fields["computed_hot_net_omitted_by_emit_cap_count"] > 0
+        or count_fields["diagnostics_omitted_by_cap_count"] > 0
+    )
+    if fanout.get("source_limited") is not expected_source_limited:
+        raise RapidWrightMappingError(f"{field}.source_limited inconsistent")
+    status = _non_empty_string(fanout.get("status"), f"{field}.status")
+    expected_status = (
+        "evaluation_and_sink_scan_limited"
+        if expected_evaluation_limited and expected_sink_scan_limited
+        else "evaluation_limited"
+        if expected_evaluation_limited
+        else "sink_scan_limited"
+        if expected_sink_scan_limited
+        else "emit_cap_limited"
+        if count_fields["computed_hot_net_omitted_by_emit_cap_count"] > 0
+        else "diagnostic_cap_limited"
+        if count_fields["diagnostics_omitted_by_cap_count"] > 0
+        else "complete"
+    )
+    if status != expected_status:
+        raise RapidWrightMappingError(f"{field}.status inconsistent")
     hot_nets = fanout.get("top_hot_nets")
     if not isinstance(hot_nets, Sequence) or isinstance(
         hot_nets,
         (str, bytes, bytearray),
     ):
         raise RapidWrightMappingError(f"{field}.top_hot_nets must be a list")
+    if len(hot_nets) != count_fields["emitted_hot_net_count"]:
+        raise RapidWrightMappingError(f"{field}.emitted_hot_net_count mismatch")
     previous_sort_key: tuple[int, int, int, str] | None = None
     for index, hot_net in enumerate(hot_nets):
         if not isinstance(hot_net, Mapping):
@@ -1106,6 +2626,83 @@ def _validate_fanout_block(fanout: Mapping[str, Any], field: str) -> None:
             raise RapidWrightMappingError(
                 f"{field}.top_hot_nets[{index}].critical_group_coverage must be positive"
             )
+        load_geometry_status = _non_empty_string(
+            hot_net.get("load_geometry_status"),
+            f"{field}.top_hot_nets[{index}].load_geometry_status",
+        )
+        if load_geometry_status not in {
+            "exact",
+            "sampled",
+            "skipped_due_to_fanout",
+            "unavailable",
+        }:
+            raise RapidWrightMappingError(
+                f"{field}.top_hot_nets[{index}].load_geometry_status invalid"
+            )
+        sink_scan_limit = _non_negative_int(
+            hot_net.get("sink_scan_limit"),
+            f"{field}.top_hot_nets[{index}].sink_scan_limit",
+        )
+        if sink_scan_limit <= 0:
+            raise RapidWrightMappingError(
+                f"{field}.top_hot_nets[{index}].sink_scan_limit must be positive"
+            )
+        sink_scan_source_count = _non_negative_int(
+            hot_net.get("sink_scan_source_count"),
+            f"{field}.top_hot_nets[{index}].sink_scan_source_count",
+        )
+        sink_scan_inspected_count = _non_negative_int(
+            hot_net.get("sink_scan_inspected_count"),
+            f"{field}.top_hot_nets[{index}].sink_scan_inspected_count",
+        )
+        sink_scan_omitted_count = _non_negative_int(
+            hot_net.get("sink_scan_omitted_count"),
+            f"{field}.top_hot_nets[{index}].sink_scan_omitted_count",
+        )
+        if sink_scan_inspected_count > sink_scan_limit:
+            raise RapidWrightMappingError(
+                f"{field}.top_hot_nets[{index}].sink_scan_inspected_count exceeds limit"
+            )
+        if sink_scan_inspected_count > sink_scan_source_count:
+            raise RapidWrightMappingError(
+                f"{field}.top_hot_nets[{index}].sink_scan_inspected_count exceeds source"
+            )
+        if sink_scan_omitted_count != sink_scan_source_count - sink_scan_inspected_count:
+            raise RapidWrightMappingError(
+                f"{field}.top_hot_nets[{index}].sink_scan_omitted_count inconsistent"
+            )
+        _non_empty_string(
+            hot_net.get("sampling_policy"),
+            f"{field}.top_hot_nets[{index}].sampling_policy",
+        )
+        sampled_metrics_are_exact = hot_net.get("sampled_metrics_are_exact")
+        if not isinstance(sampled_metrics_are_exact, bool):
+            raise RapidWrightMappingError(
+                f"{field}.top_hot_nets[{index}].sampled_metrics_are_exact must be boolean"
+            )
+        if not isinstance(hot_net.get("sink_scan_api_materialized_full_list"), bool):
+            raise RapidWrightMappingError(
+                f"{field}.top_hot_nets[{index}].sink_scan_api_materialized_full_list "
+                "must be boolean"
+            )
+        if load_geometry_status == "sampled":
+            if sink_scan_omitted_count <= 0:
+                raise RapidWrightMappingError(
+                    f"{field}.top_hot_nets[{index}] sampled status requires omitted sinks"
+                )
+            if sampled_metrics_are_exact:
+                raise RapidWrightMappingError(
+                    f"{field}.top_hot_nets[{index}] sampled metrics cannot be exact"
+                )
+        if load_geometry_status == "exact":
+            if sink_scan_omitted_count != 0:
+                raise RapidWrightMappingError(
+                    f"{field}.top_hot_nets[{index}] exact status cannot omit sinks"
+                )
+            if not sampled_metrics_are_exact:
+                raise RapidWrightMappingError(
+                    f"{field}.top_hot_nets[{index}] exact metrics must be exact"
+                )
         load_area_value = hot_net.get("load_bbox_area_tiles2")
         sort_area = -1
         if isinstance(load_area_value, Mapping):
@@ -1113,11 +2710,19 @@ def _validate_fanout_block(fanout: Mapping[str, Any], field: str) -> None:
                 load_area_value,
                 f"{field}.top_hot_nets[{index}].load_bbox_area_tiles2",
             )
+            if load_geometry_status == "exact":
+                raise RapidWrightMappingError(
+                    f"{field}.top_hot_nets[{index}] exact load geometry missing bbox"
+                )
         else:
             sort_area = _non_negative_int(
                 load_area_value,
                 f"{field}.top_hot_nets[{index}].load_bbox_area_tiles2",
             )
+            if load_geometry_status in {"skipped_due_to_fanout", "unavailable"}:
+                raise RapidWrightMappingError(
+                    f"{field}.top_hot_nets[{index}] unavailable load geometry has bbox"
+                )
         _validate_number_or_unavailable(
             hot_net.get("driver_to_load_centroid_distance_tiles"),
             f"{field}.top_hot_nets[{index}].driver_to_load_centroid_distance_tiles",
@@ -1127,6 +2732,52 @@ def _validate_fanout_block(fanout: Mapping[str, Any], field: str) -> None:
         if previous_sort_key is not None and sort_key < previous_sort_key:
             raise RapidWrightMappingError(f"{field}.top_hot_nets must be sorted deterministically")
         previous_sort_key = sort_key
+
+
+def _validate_fanout_diagnostics(diagnostics: Sequence[Any], field: str) -> None:
+    for index, diagnostic in enumerate(diagnostics):
+        if not isinstance(diagnostic, Mapping):
+            raise RapidWrightMappingError(f"{field}[{index}] must be an object")
+        _non_empty_string(
+            diagnostic.get("candidate_group_id"),
+            f"{field}[{index}].candidate_group_id",
+        )
+        _non_empty_string(diagnostic.get("net"), f"{field}[{index}].net")
+        reason = _non_empty_string(
+            diagnostic.get("reason"),
+            f"{field}[{index}].reason",
+        )
+        if reason not in {
+            "net_not_resolved",
+            "hot_net_sink_scan_limited",
+            "hot_net_evaluation_window_omitted",
+            "hot_net_cap_omitted",
+        }:
+            raise RapidWrightMappingError(f"{field}[{index}].reason invalid")
+        if not isinstance(diagnostic.get("omitted_from_snapshot"), bool):
+            raise RapidWrightMappingError(
+                f"{field}[{index}].omitted_from_snapshot must be boolean"
+            )
+        for optional_count in (
+            "fanout",
+            "critical_group_coverage",
+            "representative_path_rank",
+            "representative_net_index",
+            "sink_scan_limit",
+            "sink_scan_source_count",
+            "sink_scan_inspected_count",
+            "sink_scan_omitted_count",
+        ):
+            if optional_count in diagnostic:
+                _non_negative_int(
+                    diagnostic.get(optional_count),
+                    f"{field}[{index}].{optional_count}",
+                )
+        if "sink_scan_limit" in diagnostic and "sink_scan_inspected_count" in diagnostic:
+            if diagnostic["sink_scan_inspected_count"] > diagnostic["sink_scan_limit"]:
+                raise RapidWrightMappingError(
+                    f"{field}[{index}].sink_scan_inspected_count exceeds limit"
+                )
 
 
 def _validate_coordinate_or_unavailable(value: Any, field: str) -> None:
@@ -1251,41 +2902,43 @@ def _path_records_by_candidate_group_id(
                 selector.get("group_kind"),
                 f"candidate_groups[{group_index}].selector.group_kind",
             )
-            if group_kind not in (
-                GROUP_KIND_EXACT_SOURCE_TO_ENDPOINT,
-                GROUP_KIND_THROUGH_BRANCH_SPLIT,
-            ):
+            if group_kind != GROUP_KIND_EXACT_STARTPOINT_TO_ENDPOINT:
                 raise RapidWrightMappingError(
                     f"unsupported candidate selector group_kind: {group_kind}"
                 )
-            canonical_selector = CandidatePathSelector(
-                target_clock=expected_target_clock,
-                group_kind=group_kind,
-                timing_startpoint_pin=_non_empty_string(
-                    selector.get("timing_startpoint_pin"),
-                    f"candidate_groups[{group_index}].selector.timing_startpoint_pin",
-                ),
-                first_data_source_pin=_non_empty_string(
-                    selector.get("first_data_source_pin"),
-                    f"candidate_groups[{group_index}].selector.first_data_source_pin",
-                ),
-                through_data_pins=_string_sequence(
-                    selector.get("through_data_pins"),
-                    f"candidate_groups[{group_index}].selector.through_data_pins",
-                ),
-                timing_endpoint_pins=_string_sequence(
-                    selector.get("timing_endpoint_pins"),
-                    f"candidate_groups[{group_index}].selector.timing_endpoint_pins",
-                ),
-                selector_policy=_non_empty_string(
-                    selector.get("selector_policy"),
-                    f"candidate_groups[{group_index}].selector.selector_policy",
-                ),
-                selector_schema_version=_non_empty_string(
-                    selector.get("selector_schema_version"),
-                    f"candidate_groups[{group_index}].selector.selector_schema_version",
-                ),
-            )
+            try:
+                canonical_selector = CandidatePathSelector(
+                    target_clock=expected_target_clock,
+                    group_kind=group_kind,
+                    timing_startpoint_pin=_non_empty_string(
+                        selector.get("timing_startpoint_pin"),
+                        f"candidate_groups[{group_index}].selector.timing_startpoint_pin",
+                    ),
+                    first_data_source_pin=_non_empty_string(
+                        selector.get("first_data_source_pin"),
+                        f"candidate_groups[{group_index}].selector.first_data_source_pin",
+                    ),
+                    through_data_pins=_string_sequence(
+                        selector.get("through_data_pins"),
+                        f"candidate_groups[{group_index}].selector.through_data_pins",
+                    ),
+                    timing_endpoint_pins=_string_sequence(
+                        selector.get("timing_endpoint_pins"),
+                        f"candidate_groups[{group_index}].selector.timing_endpoint_pins",
+                    ),
+                    selector_policy=_non_empty_string(
+                        selector.get("selector_policy"),
+                        f"candidate_groups[{group_index}].selector.selector_policy",
+                    ),
+                    selector_schema_version=_non_empty_string(
+                        selector.get("selector_schema_version"),
+                        f"candidate_groups[{group_index}].selector.selector_schema_version",
+                    ),
+                )
+            except ContractValidationError as exc:
+                raise RapidWrightMappingError(
+                    f"invalid candidate selector for {candidate_group_id}: {exc}"
+                ) from exc
             if candidate_group_id_for_selector(canonical_selector) != candidate_group_id:
                 raise RapidWrightMappingError(
                     "candidate_group_id does not match canonical selector for "
@@ -1306,7 +2959,7 @@ def _path_records_by_candidate_group_id(
             continue
         selector = CandidatePathSelector(
             target_clock=expected_target_clock,
-            group_kind=GROUP_KIND_EXACT_SOURCE_TO_ENDPOINT,
+            group_kind=GROUP_KIND_EXACT_STARTPOINT_TO_ENDPOINT,
             timing_startpoint_pin=_non_empty_string(
                 path.get("timing_startpoint_pin"),
                 f"paths[{index}].timing_startpoint_pin",
@@ -1331,19 +2984,11 @@ def _path_matches_selector(
 ) -> bool:
     if path.get("timing_startpoint_pin") != selector.timing_startpoint_pin:
         return False
-    if path.get("first_data_source_pin") != selector.first_data_source_pin:
-        return False
     if path.get("timing_endpoint_pin") not in set(selector.timing_endpoint_pins):
         return False
-    if not selector.through_data_pins:
-        return True
-    path_pins = set(_string_sequence(path.get("ordered_pins"), "ordered_pins"))
-    path_pins.update(_string_sequence(path.get("net_source_pins"), "net_source_pins"))
-    path_pins.update(_string_sequence(path.get("net_sink_pins"), "net_sink_pins"))
-    capture_data_pin = path.get("capture_data_pin")
-    if isinstance(capture_data_pin, str) and capture_data_pin.strip():
-        path_pins.add(capture_data_pin.strip())
-    return all(pin in path_pins for pin in selector.through_data_pins)
+    if selector.through_data_pins:
+        raise RapidWrightMappingError("selector.through_data_pins must be empty")
+    return True
 
 
 def _checkpoint_payload(
@@ -1368,6 +3013,232 @@ def _optional_pin(value: Any) -> list[str]:
     if isinstance(value, str) and value.strip():
         return [value.strip()]
     return []
+
+
+def _sort_paths_by_rank(paths: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
+    return sorted(
+        paths,
+        key=lambda path: (
+            _strict_int(path.get("path_rank"), "path_rank"),
+            _non_empty_string(
+                path.get("timing_endpoint_pin"),
+                "timing_endpoint_pin",
+            ),
+        ),
+    )
+
+
+def _select_representative_paths(
+    matching_paths: Sequence[Mapping[str, Any]],
+    group: Mapping[str, Any],
+    limit: int,
+    candidate_group_id: str,
+) -> list[Mapping[str, Any]]:
+    selected: list[Mapping[str, Any]] = []
+    seen_ranks: set[int] = set()
+    if group.get("contains_current_absolute_worst_path") is True:
+        for path in matching_paths:
+            path_rank = _strict_int(path.get("path_rank"), "path_rank")
+            if path_rank == 1:
+                selected.append(path)
+                seen_ranks.add(path_rank)
+                break
+    for path in matching_paths:
+        if len(selected) >= limit:
+            break
+        path_rank = _strict_int(path.get("path_rank"), "path_rank")
+        if path_rank in seen_ranks:
+            continue
+        selected.append(path)
+        seen_ranks.add(path_rank)
+    if not selected:
+        raise RapidWrightMappingError(
+            "No representative paths selected for RapidWright mapping payload "
+            f"{candidate_group_id}"
+        )
+    return selected
+
+
+def _pins_from_paths(paths: Sequence[Mapping[str, Any]]) -> list[str]:
+    return _unique_ordered(
+        [
+            *(
+                pin
+                for path in paths
+                for pin in _string_sequence(path.get("ordered_pins"), "ordered_pins")
+            ),
+            *(
+                pin
+                for path in paths
+                for pin in _optional_pin(path.get("capture_data_pin"))
+            ),
+            *(
+                pin
+                for path in paths
+                for pin in _string_sequence(path.get("net_source_pins"), "net_source_pins")
+            ),
+            *(
+                pin
+                for path in paths
+                for pin in _string_sequence(path.get("net_sink_pins"), "net_sink_pins")
+            ),
+        ]
+    )
+
+
+def _cells_from_paths(paths: Sequence[Mapping[str, Any]]) -> list[str]:
+    return _unique_ordered(
+        cell
+        for path in paths
+        for cell in _string_sequence(path.get("ordered_cells"), "ordered_cells")
+    )
+
+
+def _nets_from_paths(paths: Sequence[Mapping[str, Any]]) -> list[str]:
+    return _unique_ordered(
+        net
+        for path in paths
+        for net in _string_sequence(path.get("ordered_nets"), "ordered_nets")
+    )
+
+
+def _cap_unique_payload_values(
+    *,
+    required_values: Sequence[str],
+    candidate_values: Sequence[str],
+    limit: int,
+    family_name: str,
+    candidate_group_id: str,
+) -> list[str]:
+    required = _unique_ordered(required_values)
+    if len(required) > limit:
+        raise RapidWrightMappingError(
+            f"{candidate_group_id} {family_name} cap {limit} is too small to "
+            f"preserve {len(required)} selector-critical values"
+        )
+    return _unique_ordered([*required, *candidate_values])[:limit]
+
+
+def _mapping_payload_limits_metadata(
+    *,
+    config: RapidWrightMappingPayloadConfig,
+    matching_paths: Sequence[Mapping[str, Any]],
+    representative_paths: Sequence[Mapping[str, Any]],
+    source_ordered_pins: Sequence[str],
+    emitted_ordered_pins: Sequence[str],
+    source_ordered_cells: Sequence[str],
+    emitted_ordered_cells: Sequence[str],
+    source_ordered_nets: Sequence[str],
+    emitted_ordered_nets: Sequence[str],
+    all_route_branch_observations: Sequence[Mapping[str, Any]],
+    selected_route_branch_observations: Sequence[Mapping[str, Any]],
+    emitted_route_branch_observations: Sequence[Mapping[str, Any]],
+    vivado_path_evidence_limits: Mapping[str, Any],
+) -> dict[str, Any]:
+    representative_paths_omitted = len(matching_paths) - len(representative_paths)
+    route_observations_omitted_by_path_cap = (
+        len(all_route_branch_observations) - len(selected_route_branch_observations)
+    )
+    route_observations_omitted_by_observation_cap = (
+        len(selected_route_branch_observations) - len(emitted_route_branch_observations)
+    )
+    counts = {
+        "ordered_pins_source_count": len(source_ordered_pins),
+        "ordered_pins_emitted_count": len(emitted_ordered_pins),
+        "ordered_pins_omitted_count": max(
+            0,
+            len(source_ordered_pins) - len(emitted_ordered_pins),
+        ),
+        "ordered_cells_source_count": len(source_ordered_cells),
+        "ordered_cells_emitted_count": len(emitted_ordered_cells),
+        "ordered_cells_omitted_count": max(
+            0,
+            len(source_ordered_cells) - len(emitted_ordered_cells),
+        ),
+        "ordered_nets_source_count": len(source_ordered_nets),
+        "ordered_nets_emitted_count": len(emitted_ordered_nets),
+        "ordered_nets_omitted_count": max(
+            0,
+            len(source_ordered_nets) - len(emitted_ordered_nets),
+        ),
+        "route_branch_observations_source_count": len(all_route_branch_observations),
+        "route_branch_observations_from_selected_representative_paths_count": (
+            len(selected_route_branch_observations)
+        ),
+        "route_branch_observations_emitted_count": len(
+            emitted_route_branch_observations
+        ),
+        "route_branch_observations_omitted_by_representative_path_cap": max(
+            0,
+            route_observations_omitted_by_path_cap,
+        ),
+        "route_branch_observations_omitted_by_observation_cap": max(
+            0,
+            route_observations_omitted_by_observation_cap,
+        ),
+        "route_branch_observations_omitted_count": max(
+            0,
+            len(all_route_branch_observations)
+            - len(emitted_route_branch_observations),
+        ),
+    }
+    capped_families: list[str] = []
+    if representative_paths_omitted > 0:
+        capped_families.append("representative_paths")
+    for family in ("ordered_pins", "ordered_cells", "ordered_nets"):
+        if counts[f"{family}_omitted_count"] > 0:
+            capped_families.append(family)
+    if counts["route_branch_observations_omitted_count"] > 0:
+        capped_families.append("route_branch_observations")
+    upstream_branch = vivado_path_evidence_limits.get("branch_extraction")
+    branch_source_limited = (
+        isinstance(upstream_branch, Mapping)
+        and upstream_branch.get("source_limited") is True
+    )
+    upstream_source_limited = (
+        vivado_path_evidence_limits.get("source_limited") is True
+        or branch_source_limited
+    )
+    payload_limited = bool(capped_families)
+    source_limited = bool(payload_limited or upstream_source_limited)
+    status = (
+        "payload_limited"
+        if payload_limited
+        else ("upstream_source_limited" if upstream_source_limited else "complete")
+    )
+    result = {
+        "source": "fpl26_agent.features.rapidwright_mapping",
+        "status": status,
+        "selection_policy": (
+            "candidate-group path_rank order; current absolute worst path preserved "
+            "when present"
+        ),
+        "matching_path_count": len(matching_paths),
+        "representative_paths_sent_count": len(representative_paths),
+        "representative_paths_omitted_count": max(0, representative_paths_omitted),
+        "limits": config.limits_dict(),
+        "counts": counts,
+        "capped_families": capped_families,
+        "payload_limited": payload_limited,
+        "source_limited": source_limited,
+        "preexisting_source_limits": {
+            "vivado_path_evidence_source_limited": (
+                vivado_path_evidence_limits.get("source_limited") is True
+            ),
+            "branch_extraction_source_limited": branch_source_limited,
+        },
+        "notes": (
+            [
+                "RapidWright mapping received a capped candidate-group payload; "
+                "omitted representative paths, objects, and branch observations "
+                "are unknown evidence, not negative evidence."
+            ]
+            if payload_limited
+            else []
+        ),
+    }
+    _validate_mapping_payload_limits(result, "mapping_payload_limits")
+    return result
 
 
 def _route_branch_observations(
@@ -1552,6 +3423,162 @@ def _validate_vivado_path_evidence_limits(value: Mapping[str, Any], field: str) 
     _validate_finite_json(value)
 
 
+def _validate_mapping_payload_limits(value: Mapping[str, Any], field: str) -> None:
+    if value.get("source") != "fpl26_agent.features.rapidwright_mapping":
+        raise RapidWrightMappingError(f"{field}.source mismatch")
+    status = _non_empty_string(value.get("status"), f"{field}.status")
+    if status not in ("complete", "upstream_source_limited", "payload_limited"):
+        raise RapidWrightMappingError(f"{field}.status invalid")
+    matching_path_count = _non_negative_int(
+        value.get("matching_path_count"),
+        f"{field}.matching_path_count",
+    )
+    sent_path_count = _non_negative_int(
+        value.get("representative_paths_sent_count"),
+        f"{field}.representative_paths_sent_count",
+    )
+    omitted_path_count = _non_negative_int(
+        value.get("representative_paths_omitted_count"),
+        f"{field}.representative_paths_omitted_count",
+    )
+    if matching_path_count != sent_path_count + omitted_path_count:
+        raise RapidWrightMappingError(
+            f"{field}.representative path counts must sum to matching_path_count"
+        )
+    limits = value.get("limits")
+    if not isinstance(limits, Mapping):
+        raise RapidWrightMappingError(f"{field}.limits must be an object")
+    required_limits = (
+        "representative_paths_per_group",
+        "ordered_pins_per_group",
+        "ordered_cells_per_group",
+        "ordered_nets_per_group",
+        "route_branch_observations_per_group",
+    )
+    for limit_name in required_limits:
+        limit_value = _non_negative_int(limits.get(limit_name), f"{field}.limits.{limit_name}")
+        if limit_value <= 0:
+            raise RapidWrightMappingError(f"{field}.limits.{limit_name} must be positive")
+    counts = value.get("counts")
+    if not isinstance(counts, Mapping):
+        raise RapidWrightMappingError(f"{field}.counts must be an object")
+    for family in ("ordered_pins", "ordered_cells", "ordered_nets"):
+        source = _non_negative_int(
+            counts.get(f"{family}_source_count"),
+            f"{field}.counts.{family}_source_count",
+        )
+        emitted = _non_negative_int(
+            counts.get(f"{family}_emitted_count"),
+            f"{field}.counts.{family}_emitted_count",
+        )
+        omitted = _non_negative_int(
+            counts.get(f"{family}_omitted_count"),
+            f"{field}.counts.{family}_omitted_count",
+        )
+        if source != emitted + omitted:
+            raise RapidWrightMappingError(
+                f"{field}.counts.{family} source/emitted/omitted mismatch"
+            )
+        if emitted > limits[f"{family}_per_group"]:
+            raise RapidWrightMappingError(
+                f"{field}.counts.{family}_emitted_count exceeds payload limit"
+            )
+    route_source = _non_negative_int(
+        counts.get("route_branch_observations_source_count"),
+        f"{field}.counts.route_branch_observations_source_count",
+    )
+    route_selected = _non_negative_int(
+        counts.get("route_branch_observations_from_selected_representative_paths_count"),
+        (
+            f"{field}.counts."
+            "route_branch_observations_from_selected_representative_paths_count"
+        ),
+    )
+    route_emitted = _non_negative_int(
+        counts.get("route_branch_observations_emitted_count"),
+        f"{field}.counts.route_branch_observations_emitted_count",
+    )
+    route_omitted_by_path = _non_negative_int(
+        counts.get("route_branch_observations_omitted_by_representative_path_cap"),
+        (
+            f"{field}.counts."
+            "route_branch_observations_omitted_by_representative_path_cap"
+        ),
+    )
+    route_omitted_by_cap = _non_negative_int(
+        counts.get("route_branch_observations_omitted_by_observation_cap"),
+        f"{field}.counts.route_branch_observations_omitted_by_observation_cap",
+    )
+    route_omitted = _non_negative_int(
+        counts.get("route_branch_observations_omitted_count"),
+        f"{field}.counts.route_branch_observations_omitted_count",
+    )
+    if route_source != route_selected + route_omitted_by_path:
+        raise RapidWrightMappingError(
+            f"{field}.counts.route_branch_observations representative cap mismatch"
+        )
+    if route_selected != route_emitted + route_omitted_by_cap:
+        raise RapidWrightMappingError(
+            f"{field}.counts.route_branch_observations cap mismatch"
+        )
+    if route_source != route_emitted + route_omitted:
+        raise RapidWrightMappingError(
+            f"{field}.counts.route_branch_observations total omitted mismatch"
+        )
+    if route_emitted > limits["route_branch_observations_per_group"]:
+        raise RapidWrightMappingError(
+            f"{field}.counts.route_branch_observations_emitted_count exceeds limit"
+        )
+    capped_families = value.get("capped_families")
+    if not isinstance(capped_families, Sequence) or isinstance(
+        capped_families,
+        (str, bytes, bytearray),
+    ):
+        raise RapidWrightMappingError(f"{field}.capped_families must be a list")
+    for family_index, family in enumerate(capped_families):
+        _non_empty_string(family, f"{field}.capped_families[{family_index}]")
+    payload_limited = value.get("payload_limited")
+    if not isinstance(payload_limited, bool):
+        raise RapidWrightMappingError(f"{field}.payload_limited must be boolean")
+    source_limited = value.get("source_limited")
+    if not isinstance(source_limited, bool):
+        raise RapidWrightMappingError(f"{field}.source_limited must be boolean")
+    preexisting = value.get("preexisting_source_limits")
+    if not isinstance(preexisting, Mapping):
+        raise RapidWrightMappingError(f"{field}.preexisting_source_limits must be an object")
+    upstream_source_limited = False
+    for key in (
+        "vivado_path_evidence_source_limited",
+        "branch_extraction_source_limited",
+    ):
+        flag = preexisting.get(key)
+        if not isinstance(flag, bool):
+            raise RapidWrightMappingError(
+                f"{field}.preexisting_source_limits.{key} must be boolean"
+            )
+        upstream_source_limited = upstream_source_limited or flag
+    if payload_limited != bool(capped_families):
+        raise RapidWrightMappingError(f"{field}.payload_limited must match capped_families")
+    if source_limited != bool(payload_limited or upstream_source_limited):
+        raise RapidWrightMappingError(
+            f"{field}.source_limited must include payload and upstream source limits"
+        )
+    expected_status = (
+        "payload_limited"
+        if payload_limited
+        else ("upstream_source_limited" if upstream_source_limited else "complete")
+    )
+    if status != expected_status:
+        raise RapidWrightMappingError(f"{field}.status mismatch")
+    notes = value.get("notes")
+    if not isinstance(notes, Sequence) or isinstance(notes, (str, bytes, bytearray)):
+        raise RapidWrightMappingError(f"{field}.notes must be a list")
+    for note_index, note in enumerate(notes):
+        _non_empty_string(note, f"{field}.notes[{note_index}]")
+    _non_empty_string(value.get("selection_policy"), f"{field}.selection_policy")
+    _validate_finite_json(value)
+
+
 def _unique_ordered(values: Sequence[str] | Any) -> list[str]:
     result: list[str] = []
     seen: set[str] = set()
@@ -1572,6 +3599,11 @@ def _cell_name_from_pin(pin_name: str) -> str | None:
         return None
     cell_name = pin_name[:slash_index].strip()
     return cell_name or None
+
+
+def _optional_cell_name_from_pin(pin_name: str) -> list[str]:
+    cell_name = _cell_name_from_pin(pin_name)
+    return [cell_name] if cell_name else []
 
 
 def _non_empty_string(value: Any, field: str) -> str:

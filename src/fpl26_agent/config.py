@@ -56,6 +56,42 @@ class RwWorkerConfig:
 class FeatureExtractionConfig:
     critical_path_count: int
     high_fanout_min: int
+    nworst: int = 20
+    top_k_candidate_groups: int = 8
+    selector_validation_max_paths: int = 64
+    selector_validation_nworst: int = 64
+    path_group_validation_max_paths: int = 64
+    path_group_validation_nworst: int = 64
+    timing_path_max_ordered_pins: int = 4096
+    timing_path_max_ordered_cells: int = 4096
+    timing_path_max_branch_records: int = 4096
+    timing_path_branch_pair_scan_limit: int = 2048
+    timing_path_segment_fallback_limit: int = 512
+    rw_mapping_max_representative_paths_per_group: int = 256
+    rw_mapping_max_ordered_pins_per_group: int = 8192
+    rw_mapping_max_ordered_cells_per_group: int = 8192
+    rw_mapping_max_ordered_nets_per_group: int = 8192
+    rw_mapping_max_route_branch_observations_per_group: int = 8192
+    rw_route_branch_candidate_evaluation_limit: int = 256
+    rw_max_emitted_route_branches_per_group: int = 64
+    rw_route_branch_diagnostic_emit_limit: int = 1024
+    rw_max_net_pips_for_branch_geometry: int = 65536
+    rw_max_branch_walk_pips: int = 32768
+    rw_hot_net_evaluation_limit: int = 128
+    rw_max_emitted_hot_nets_per_group: int = 32
+    rw_max_hot_net_sink_pins: int = 8192
+    rw_fanout_diagnostic_emit_limit: int = 1024
+    global_fanout_top_net_limit: int = 64
+    rw_route_pressure_window_width_tiles: int = 5
+    rw_route_pressure_window_height_tiles: int = 5
+    rw_max_route_pressure_regions: int = 25
+    rw_max_overlap_regions_per_group: int = 25
+    rw_clb_headroom_expansion_tiles: int = 8
+    vivado_congestion_max_areas: int = 50
+    cross_group_max_shared_nets: int = 32
+    cross_group_max_diagnostic_net_samples: int = 16
+    optimization_blocker_pblock_sample_limit: int = 25
+    derived_evidence_flag_trigger_sample_limit: int = 8
 
     def __post_init__(self) -> None:
         validate_feature_extraction_limit(
@@ -70,11 +106,152 @@ class FeatureExtractionConfig:
             raise ValueError("feature_extraction.high_fanout_min must be an integer")
         if self.high_fanout_min < 0:
             raise ValueError("feature_extraction.high_fanout_min must be non-negative")
-
-    def to_dict(self) -> dict[str, int]:
+        for field_name, policy_name in (
+            ("nworst", "nworst"),
+            ("top_k_candidate_groups", "top_k_candidate_groups"),
+            ("selector_validation_max_paths", "selector_validation_max_paths"),
+            ("selector_validation_nworst", "selector_validation_nworst"),
+            ("path_group_validation_max_paths", "path_group_validation_max_paths"),
+            ("path_group_validation_nworst", "path_group_validation_nworst"),
+            ("timing_path_max_ordered_pins", "timing_path_max_ordered_pins"),
+            ("timing_path_max_ordered_cells", "timing_path_max_ordered_cells"),
+            ("timing_path_max_branch_records", "timing_path_max_branch_records"),
+            ("timing_path_branch_pair_scan_limit", "timing_path_branch_pair_scan_limit"),
+            ("timing_path_segment_fallback_limit", "timing_path_segment_fallback_limit"),
+            (
+                "rw_mapping_max_representative_paths_per_group",
+                "rw_mapping_max_representative_paths_per_group",
+            ),
+            ("rw_mapping_max_ordered_pins_per_group", "rw_mapping_max_ordered_pins_per_group"),
+            ("rw_mapping_max_ordered_cells_per_group", "rw_mapping_max_ordered_cells_per_group"),
+            ("rw_mapping_max_ordered_nets_per_group", "rw_mapping_max_ordered_nets_per_group"),
+            (
+                "rw_mapping_max_route_branch_observations_per_group",
+                "rw_mapping_max_route_branch_observations_per_group",
+            ),
+            (
+                "rw_route_branch_candidate_evaluation_limit",
+                "rw_route_branch_candidate_evaluation_limit",
+            ),
+            (
+                "rw_max_emitted_route_branches_per_group",
+                "rw_max_emitted_route_branches_per_group",
+            ),
+            ("rw_route_branch_diagnostic_emit_limit", "rw_route_branch_diagnostic_emit_limit"),
+            ("rw_max_net_pips_for_branch_geometry", "rw_max_net_pips_for_branch_geometry"),
+            ("rw_max_branch_walk_pips", "rw_max_branch_walk_pips"),
+            ("rw_hot_net_evaluation_limit", "rw_hot_net_evaluation_limit"),
+            ("rw_max_emitted_hot_nets_per_group", "rw_max_emitted_hot_nets_per_group"),
+            ("rw_max_hot_net_sink_pins", "rw_max_hot_net_sink_pins"),
+            ("rw_fanout_diagnostic_emit_limit", "rw_fanout_diagnostic_emit_limit"),
+            ("global_fanout_top_net_limit", "global_fanout_top_net_limit"),
+            ("rw_route_pressure_window_width_tiles", "rw_route_pressure_window_width_tiles"),
+            ("rw_route_pressure_window_height_tiles", "rw_route_pressure_window_height_tiles"),
+            ("rw_max_route_pressure_regions", "rw_max_route_pressure_regions"),
+            ("rw_max_overlap_regions_per_group", "rw_max_overlap_regions_per_group"),
+            ("rw_clb_headroom_expansion_tiles", "rw_clb_headroom_expansion_tiles"),
+            ("vivado_congestion_max_areas", "vivado_congestion_max_areas"),
+            ("cross_group_max_shared_nets", "cross_group_max_shared_nets"),
+            (
+                "cross_group_max_diagnostic_net_samples",
+                "cross_group_max_diagnostic_net_samples",
+            ),
+            (
+                "optimization_blocker_pblock_sample_limit",
+                "optimization_blocker_pblock_sample_limit",
+            ),
+            (
+                "derived_evidence_flag_trigger_sample_limit",
+                "derived_evidence_flag_trigger_sample_limit",
+            ),
+        ):
+            validate_feature_extraction_limit(
+                getattr(self, field_name),
+                f"feature_extraction.{field_name}",
+                policy_name=policy_name,
+            )
+    def to_dict(self) -> dict[str, Any]:
         return {
             "critical_path_count": self.critical_path_count,
             "high_fanout_min": self.high_fanout_min,
+            "nworst": self.nworst,
+            "top_k_candidate_groups": self.top_k_candidate_groups,
+            "selector_validation": {
+                "max_paths": self.selector_validation_max_paths,
+                "nworst": self.selector_validation_nworst,
+            },
+            "path_group_validation": {
+                "max_paths": self.path_group_validation_max_paths,
+                "nworst": self.path_group_validation_nworst,
+            },
+            "timing_path_object_export": {
+                "max_ordered_pins": self.timing_path_max_ordered_pins,
+                "max_ordered_cells": self.timing_path_max_ordered_cells,
+                "max_branch_records": self.timing_path_max_branch_records,
+                "branch_pair_scan_limit": self.timing_path_branch_pair_scan_limit,
+                "segment_fallback_limit": self.timing_path_segment_fallback_limit,
+            },
+            "rapidwright_mapping_payload": {
+                "max_representative_paths_per_group": (
+                    self.rw_mapping_max_representative_paths_per_group
+                ),
+                "max_ordered_pins_per_group": self.rw_mapping_max_ordered_pins_per_group,
+                "max_ordered_cells_per_group": self.rw_mapping_max_ordered_cells_per_group,
+                "max_ordered_nets_per_group": self.rw_mapping_max_ordered_nets_per_group,
+                "max_route_branch_observations_per_group": (
+                    self.rw_mapping_max_route_branch_observations_per_group
+                ),
+            },
+            "rapidwright_route_branch_evaluation": {
+                "candidate_evaluation_limit": (
+                    self.rw_route_branch_candidate_evaluation_limit
+                ),
+                "max_emitted_route_branches_per_group": (
+                    self.rw_max_emitted_route_branches_per_group
+                ),
+                "diagnostic_emit_limit": self.rw_route_branch_diagnostic_emit_limit,
+            },
+            "rapidwright_route_geometry": {
+                "max_net_pips_for_branch_geometry": (
+                    self.rw_max_net_pips_for_branch_geometry
+                ),
+                "max_branch_walk_pips": self.rw_max_branch_walk_pips,
+            },
+            "rapidwright_fanout": {
+                "hot_net_evaluation_limit": self.rw_hot_net_evaluation_limit,
+                "max_emitted_hot_nets_per_group": (
+                    self.rw_max_emitted_hot_nets_per_group
+                ),
+                "max_hot_net_sink_pins": self.rw_max_hot_net_sink_pins,
+                "diagnostic_emit_limit": self.rw_fanout_diagnostic_emit_limit,
+                "global_context_top_net_limit": self.global_fanout_top_net_limit,
+            },
+            "rapidwright_route_pressure": {
+                "window_size_tiles": [
+                    self.rw_route_pressure_window_width_tiles,
+                    self.rw_route_pressure_window_height_tiles,
+                ],
+                "max_route_pressure_regions": self.rw_max_route_pressure_regions,
+                "max_overlap_regions_per_group": self.rw_max_overlap_regions_per_group,
+            },
+            "rapidwright_geometry": {
+                "clb_headroom_expansion_tiles": self.rw_clb_headroom_expansion_tiles,
+            },
+            "vivado_congestion": {
+                "max_areas": self.vivado_congestion_max_areas,
+            },
+            "cross_group": {
+                "max_shared_nets": self.cross_group_max_shared_nets,
+                "max_diagnostic_net_samples": self.cross_group_max_diagnostic_net_samples,
+            },
+            "optimization_blockers": {
+                "pblock_sample_limit": self.optimization_blocker_pblock_sample_limit,
+            },
+            "derived_evidence_flags": {
+                "diagnostic_trigger_sample_limit": (
+                    self.derived_evidence_flag_trigger_sample_limit
+                ),
+            },
         }
 
 
@@ -171,6 +348,52 @@ def load_config(
     vivado_raw = _require_mapping(raw, "vivado")
     rw_worker_raw = _require_mapping(raw, "rw_worker")
     feature_extraction_raw = _require_mapping(raw, "feature_extraction")
+    selector_validation_raw = _optional_mapping(
+        feature_extraction_raw,
+        "selector_validation",
+    )
+    path_group_validation_raw = _optional_mapping(
+        feature_extraction_raw,
+        "path_group_validation",
+    )
+    timing_path_object_export_raw = _optional_mapping(
+        feature_extraction_raw,
+        "timing_path_object_export",
+    )
+    rw_mapping_payload_raw = _optional_mapping(
+        feature_extraction_raw,
+        "rapidwright_mapping_payload",
+    )
+    rw_route_branch_raw = _optional_mapping(
+        feature_extraction_raw,
+        "rapidwright_route_branch_evaluation",
+    )
+    rw_route_geometry_raw = _optional_mapping(
+        feature_extraction_raw,
+        "rapidwright_route_geometry",
+    )
+    rw_fanout_raw = _optional_mapping(feature_extraction_raw, "rapidwright_fanout")
+    rw_route_pressure_raw = _optional_mapping(
+        feature_extraction_raw,
+        "rapidwright_route_pressure",
+    )
+    rw_geometry_raw = _optional_mapping(
+        feature_extraction_raw,
+        "rapidwright_geometry",
+    )
+    vivado_congestion_raw = _optional_mapping(
+        feature_extraction_raw,
+        "vivado_congestion",
+    )
+    cross_group_raw = _optional_mapping(feature_extraction_raw, "cross_group")
+    optimization_blockers_raw = _optional_mapping(
+        feature_extraction_raw,
+        "optimization_blockers",
+    )
+    derived_evidence_flags_raw = _optional_mapping(
+        feature_extraction_raw,
+        "derived_evidence_flags",
+    )
     policy_raw = _require_mapping(raw, "policy")
     logging_raw = _require_mapping(raw, "logging")
 
@@ -229,6 +452,186 @@ def load_config(
             ),
             high_fanout_min=_require_nonnegative_int(
                 feature_extraction_raw, "high_fanout_min"
+            ),
+            nworst=_optional_positive_int(feature_extraction_raw, "nworst", default=20),
+            top_k_candidate_groups=_optional_positive_int(
+                feature_extraction_raw,
+                "top_k_candidate_groups",
+                default=8,
+            ),
+            selector_validation_max_paths=_optional_positive_int(
+                selector_validation_raw,
+                "max_paths",
+                default=64,
+            ),
+            selector_validation_nworst=_optional_positive_int(
+                selector_validation_raw,
+                "nworst",
+                default=64,
+            ),
+            path_group_validation_max_paths=_optional_positive_int(
+                path_group_validation_raw,
+                "max_paths",
+                default=64,
+            ),
+            path_group_validation_nworst=_optional_positive_int(
+                path_group_validation_raw,
+                "nworst",
+                default=64,
+            ),
+            timing_path_max_ordered_pins=_optional_positive_int(
+                timing_path_object_export_raw,
+                "max_ordered_pins",
+                default=4096,
+            ),
+            timing_path_max_ordered_cells=_optional_positive_int(
+                timing_path_object_export_raw,
+                "max_ordered_cells",
+                default=4096,
+            ),
+            timing_path_max_branch_records=_optional_positive_int(
+                timing_path_object_export_raw,
+                "max_branch_records",
+                default=4096,
+            ),
+            timing_path_branch_pair_scan_limit=_optional_positive_int(
+                timing_path_object_export_raw,
+                "branch_pair_scan_limit",
+                default=2048,
+            ),
+            timing_path_segment_fallback_limit=_optional_nonnegative_int(
+                timing_path_object_export_raw,
+                "segment_fallback_limit",
+                default=512,
+            ),
+            rw_mapping_max_representative_paths_per_group=_optional_positive_int(
+                rw_mapping_payload_raw,
+                "max_representative_paths_per_group",
+                default=256,
+            ),
+            rw_mapping_max_ordered_pins_per_group=_optional_positive_int(
+                rw_mapping_payload_raw,
+                "max_ordered_pins_per_group",
+                default=8192,
+            ),
+            rw_mapping_max_ordered_cells_per_group=_optional_positive_int(
+                rw_mapping_payload_raw,
+                "max_ordered_cells_per_group",
+                default=8192,
+            ),
+            rw_mapping_max_ordered_nets_per_group=_optional_positive_int(
+                rw_mapping_payload_raw,
+                "max_ordered_nets_per_group",
+                default=8192,
+            ),
+            rw_mapping_max_route_branch_observations_per_group=_optional_positive_int(
+                rw_mapping_payload_raw,
+                "max_route_branch_observations_per_group",
+                default=8192,
+            ),
+            rw_route_branch_candidate_evaluation_limit=_optional_positive_int(
+                rw_route_branch_raw,
+                "candidate_evaluation_limit",
+                default=256,
+            ),
+            rw_max_emitted_route_branches_per_group=_optional_positive_int(
+                rw_route_branch_raw,
+                "max_emitted_route_branches_per_group",
+                default=64,
+            ),
+            rw_route_branch_diagnostic_emit_limit=_optional_positive_int(
+                rw_route_branch_raw,
+                "diagnostic_emit_limit",
+                default=1024,
+            ),
+            rw_max_net_pips_for_branch_geometry=_optional_positive_int(
+                rw_route_geometry_raw,
+                "max_net_pips_for_branch_geometry",
+                default=65536,
+            ),
+            rw_max_branch_walk_pips=_optional_positive_int(
+                rw_route_geometry_raw,
+                "max_branch_walk_pips",
+                default=32768,
+            ),
+            rw_hot_net_evaluation_limit=_optional_positive_int(
+                rw_fanout_raw,
+                "hot_net_evaluation_limit",
+                default=128,
+            ),
+            rw_max_emitted_hot_nets_per_group=_optional_positive_int(
+                rw_fanout_raw,
+                "max_emitted_hot_nets_per_group",
+                default=32,
+            ),
+            rw_max_hot_net_sink_pins=_optional_positive_int(
+                rw_fanout_raw,
+                "max_hot_net_sink_pins",
+                default=8192,
+            ),
+            rw_fanout_diagnostic_emit_limit=_optional_positive_int(
+                rw_fanout_raw,
+                "diagnostic_emit_limit",
+                default=1024,
+            ),
+            global_fanout_top_net_limit=_optional_positive_int(
+                rw_fanout_raw,
+                "global_context_top_net_limit",
+                default=_optional_positive_int(
+                    feature_extraction_raw,
+                    "global_fanout_top_net_limit",
+                    default=64,
+                ),
+            ),
+            rw_route_pressure_window_width_tiles=_window_size_value(
+                rw_route_pressure_raw,
+                index=0,
+                default=5,
+            ),
+            rw_route_pressure_window_height_tiles=_window_size_value(
+                rw_route_pressure_raw,
+                index=1,
+                default=5,
+            ),
+            rw_max_route_pressure_regions=_optional_positive_int(
+                rw_route_pressure_raw,
+                "max_route_pressure_regions",
+                default=25,
+            ),
+            rw_max_overlap_regions_per_group=_optional_positive_int(
+                rw_route_pressure_raw,
+                "max_overlap_regions_per_group",
+                default=25,
+            ),
+            rw_clb_headroom_expansion_tiles=_optional_nonnegative_int(
+                rw_geometry_raw,
+                "clb_headroom_expansion_tiles",
+                default=8,
+            ),
+            vivado_congestion_max_areas=_optional_positive_int(
+                vivado_congestion_raw,
+                "max_areas",
+                default=50,
+            ),
+            cross_group_max_shared_nets=_optional_positive_int(
+                cross_group_raw,
+                "max_shared_nets",
+                default=32,
+            ),
+            cross_group_max_diagnostic_net_samples=_optional_positive_int(
+                cross_group_raw,
+                "max_diagnostic_net_samples",
+                default=16,
+            ),
+            optimization_blocker_pblock_sample_limit=_optional_positive_int(
+                optimization_blockers_raw,
+                "pblock_sample_limit",
+                default=25,
+            ),
+            derived_evidence_flag_trigger_sample_limit=_optional_positive_int(
+                derived_evidence_flags_raw,
+                "diagnostic_trigger_sample_limit",
+                default=8,
             ),
         ),
         policy=PolicyThresholds(
@@ -340,7 +743,24 @@ _POLICY_OVERRIDE_KEYS = {
 
 _FEATURE_OVERRIDE_KEYS = {
     "critical_path_count",
+    "cross_group",
+    "derived_evidence_flags",
+    "global_fanout_context",
+    "global_fanout_top_net_limit",
     "high_fanout_min",
+    "nworst",
+    "optimization_blockers",
+    "path_group_validation",
+    "rapidwright_fanout",
+    "rapidwright_geometry",
+    "rapidwright_mapping_payload",
+    "rapidwright_route_branch_evaluation",
+    "rapidwright_route_geometry",
+    "rapidwright_route_pressure",
+    "selector_validation",
+    "timing_path_object_export",
+    "top_k_candidate_groups",
+    "vivado_congestion",
 }
 
 
@@ -460,6 +880,69 @@ def _require_positive_int(mapping: Mapping[str, Any], key: str) -> int:
     return value
 
 
+def _optional_positive_int(
+    mapping: Mapping[str, Any],
+    key: str,
+    *,
+    default: int,
+) -> int:
+    value = mapping.get(key, default)
+    if not isinstance(value, int) or isinstance(value, bool):
+        raise ValueError(f"Config key '{key}' must be an integer")
+    if value <= 0:
+        raise ValueError(f"Config key '{key}' must be positive")
+    return value
+
+
+def _optional_nonnegative_int(
+    mapping: Mapping[str, Any],
+    key: str,
+    *,
+    default: int,
+) -> int:
+    value = mapping.get(key, default)
+    if not isinstance(value, int) or isinstance(value, bool):
+        raise ValueError(f"Config key '{key}' must be an integer")
+    if value < 0:
+        raise ValueError(f"Config key '{key}' must be non-negative")
+    return value
+
+
+def _optional_positive_int_or_none(
+    mapping: Mapping[str, Any],
+    key: str,
+) -> int | None:
+    value = mapping.get(key)
+    if value is None:
+        return None
+    if not isinstance(value, int) or isinstance(value, bool):
+        raise ValueError(f"Config key '{key}' must be an integer or null")
+    if value <= 0:
+        raise ValueError(f"Config key '{key}' must be positive when provided")
+    return value
+
+
+def _window_size_value(
+    mapping: Mapping[str, Any],
+    *,
+    index: int,
+    default: int,
+) -> int:
+    value = mapping.get("window_size_tiles")
+    if value is None:
+        return default
+    if (
+        not isinstance(value, Sequence)
+        or isinstance(value, (str, bytes, bytearray))
+        or len(value) != 2
+    ):
+        raise ValueError("Config key 'window_size_tiles' must be a two-item list")
+    item = value[index]
+    if not isinstance(item, int) or isinstance(item, bool) or item <= 0:
+        raise ValueError("Config key 'window_size_tiles' values must be positive integers")
+    return item
+
+
 def _require_nonnegative_int(mapping: Mapping[str, Any], key: str) -> int:
     value = _require_int(mapping, key)
     if value < 0:
@@ -502,6 +985,32 @@ def _require_number(mapping: Mapping[str, Any], key: str) -> float:
     if not math.isfinite(value):
         raise ValueError(f"Config key '{key}' must be finite")
     return float(value)
+
+
+def _optional_number(
+    mapping: Mapping[str, Any],
+    key: str,
+    *,
+    default: float,
+) -> float:
+    value = mapping.get(key, default)
+    if not isinstance(value, (int, float)) or isinstance(value, bool):
+        raise ValueError(f"Config key '{key}' must be a number")
+    if not math.isfinite(value):
+        raise ValueError(f"Config key '{key}' must be finite")
+    return float(value)
+
+
+def _optional_bool(
+    mapping: Mapping[str, Any],
+    key: str,
+    *,
+    default: bool,
+) -> bool:
+    value = mapping.get(key, default)
+    if not isinstance(value, bool):
+        raise ValueError(f"Config key '{key}' must be a boolean")
+    return value
 
 
 def _require_bool(mapping: Mapping[str, Any], key: str) -> bool:

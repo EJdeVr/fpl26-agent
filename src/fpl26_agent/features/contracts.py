@@ -16,6 +16,7 @@ PREVIOUS_ATTEMPT_RECORD_SCHEMA_VERSION = "previous_attempt_record_v1"
 
 SELECTOR_HASH_HEX_CHARS = 10
 CANDIDATE_GROUP_ID_PREFIX = "pg_"
+SELECTOR_GROUP_KIND_EXACT_STARTPOINT_TO_ENDPOINT = "exact_startpoint_to_endpoint"
 
 SCHEMA_CONTRACTS_ARTIFACT = "schema_contracts.json"
 VIVADO_CRITICAL_PATHS_ARTIFACT = "vivado_critical_paths.json"
@@ -25,11 +26,11 @@ VIVADO_PATH_GROUP_VALIDATION_ARTIFACT = "vivado_path_group_validation.json"
 GLOBAL_CONTEXT_ARTIFACT = "global_context.json"
 RAPIDWRIGHT_MAPPING_REPORT_ARTIFACT = "rapidwright_mapping_report.json"
 RAPIDWRIGHT_ENRICHMENT_ARTIFACT = "rapidwright_enrichment.json"
-BRANCH_SPLITTING_REPORT_ARTIFACT = "branch_splitting_report.json"
 CROSS_GROUP_CONTEXT_DIAGNOSTICS_ARTIFACT = "cross_group_context_diagnostics.json"
 DERIVED_EVIDENCE_FLAGS_DIAGNOSTICS_ARTIFACT = (
     "derived_evidence_flags_diagnostics.json"
 )
+FINAL_FEATURE_MATRIX_ARTIFACT = "final_feature_matrix.json"
 FINAL_FEATURE_EXTRACTION_ARTIFACT = "final_feature_extraction.json"
 
 FEATURE_EXTRACTION_ARTIFACT_FILENAMES = (
@@ -41,9 +42,9 @@ FEATURE_EXTRACTION_ARTIFACT_FILENAMES = (
     GLOBAL_CONTEXT_ARTIFACT,
     RAPIDWRIGHT_MAPPING_REPORT_ARTIFACT,
     RAPIDWRIGHT_ENRICHMENT_ARTIFACT,
-    BRANCH_SPLITTING_REPORT_ARTIFACT,
     CROSS_GROUP_CONTEXT_DIAGNOSTICS_ARTIFACT,
     DERIVED_EVIDENCE_FLAGS_DIAGNOSTICS_ARTIFACT,
+    FINAL_FEATURE_MATRIX_ARTIFACT,
     FINAL_FEATURE_EXTRACTION_ARTIFACT,
 )
 
@@ -56,9 +57,9 @@ FEATURE_EXTRACTION_ARTIFACTS_BY_CONTRACT = {
     "global_context": GLOBAL_CONTEXT_ARTIFACT,
     "rapidwright_mapping_report": RAPIDWRIGHT_MAPPING_REPORT_ARTIFACT,
     "rapidwright_enrichment": RAPIDWRIGHT_ENRICHMENT_ARTIFACT,
-    "branch_splitting_report": BRANCH_SPLITTING_REPORT_ARTIFACT,
     "cross_group_context_diagnostics": CROSS_GROUP_CONTEXT_DIAGNOSTICS_ARTIFACT,
     "derived_evidence_flags_diagnostics": DERIVED_EVIDENCE_FLAGS_DIAGNOSTICS_ARTIFACT,
+    "final_feature_matrix": FINAL_FEATURE_MATRIX_ARTIFACT,
     "final_feature_extraction": FINAL_FEATURE_EXTRACTION_ARTIFACT,
 }
 
@@ -67,7 +68,6 @@ CANONICAL_SELECTOR_FIELDS = (
     "target_clock",
     "group_kind",
     "timing_startpoint_pin",
-    "first_data_source_pin",
     "through_data_pins",
     "timing_endpoint_pins",
     "selector_policy",
@@ -96,18 +96,21 @@ class CandidatePathSelector:
                 "target_clock": self.target_clock,
                 "group_kind": self.group_kind,
                 "timing_startpoint_pin": self.timing_startpoint_pin,
-                "first_data_source_pin": self.first_data_source_pin,
                 "through_data_pins": self.through_data_pins,
                 "timing_endpoint_pins": self.timing_endpoint_pins,
                 "selector_policy": self.selector_policy,
             },
             require_lists=False,
         )
+        first_data_source_pin = _non_empty_selector_string(
+            self.first_data_source_pin,
+            "first_data_source_pin",
+        )
         object.__setattr__(self, "selector_schema_version", payload["selector_schema_version"])
         object.__setattr__(self, "target_clock", payload["target_clock"])
         object.__setattr__(self, "group_kind", payload["group_kind"])
         object.__setattr__(self, "timing_startpoint_pin", payload["timing_startpoint_pin"])
-        object.__setattr__(self, "first_data_source_pin", payload["first_data_source_pin"])
+        object.__setattr__(self, "first_data_source_pin", first_data_source_pin)
         object.__setattr__(self, "through_data_pins", tuple(payload["through_data_pins"]))
         object.__setattr__(self, "timing_endpoint_pins", tuple(payload["timing_endpoint_pins"]))
         object.__setattr__(self, "selector_policy", payload["selector_policy"])
@@ -119,7 +122,6 @@ class CandidatePathSelector:
                 "target_clock": self.target_clock,
                 "group_kind": self.group_kind,
                 "timing_startpoint_pin": self.timing_startpoint_pin,
-                "first_data_source_pin": self.first_data_source_pin,
                 "through_data_pins": list(self.through_data_pins),
                 "timing_endpoint_pins": list(self.timing_endpoint_pins),
                 "selector_policy": self.selector_policy,
@@ -225,12 +227,22 @@ def _canonical_selector_payload(
             "selector_schema_version must be "
             f"{CANDIDATE_PATH_SELECTOR_SCHEMA_VERSION!r}"
         )
+    group_kind = _selector_string(selector, "group_kind")
+    if group_kind != SELECTOR_GROUP_KIND_EXACT_STARTPOINT_TO_ENDPOINT:
+        raise ContractValidationError(
+            "group_kind must be "
+            f"{SELECTOR_GROUP_KIND_EXACT_STARTPOINT_TO_ENDPOINT!r}"
+        )
     through_data_pins = _selector_pin_list(
         selector,
         "through_data_pins",
         require_lists=require_lists,
         allow_empty=True,
     )
+    if through_data_pins:
+        raise ContractValidationError(
+            "through_data_pins must be empty for exact_startpoint_to_endpoint"
+        )
     timing_endpoint_pins = _selector_pin_list(
         selector,
         "timing_endpoint_pins",
@@ -242,9 +254,8 @@ def _canonical_selector_payload(
     return {
         "selector_schema_version": schema_version,
         "target_clock": _selector_string(selector, "target_clock"),
-        "group_kind": _selector_string(selector, "group_kind"),
+        "group_kind": group_kind,
         "timing_startpoint_pin": _selector_string(selector, "timing_startpoint_pin"),
-        "first_data_source_pin": _selector_string(selector, "first_data_source_pin"),
         "through_data_pins": through_data_pins,
         "timing_endpoint_pins": timing_endpoint_pins,
         "selector_policy": _selector_string(selector, "selector_policy"),
@@ -252,7 +263,10 @@ def _canonical_selector_payload(
 
 
 def _selector_string(selector: Mapping[str, Any], field: str) -> str:
-    value = selector[field]
+    return _non_empty_selector_string(selector[field], field)
+
+
+def _non_empty_selector_string(value: Any, field: str) -> str:
     if not isinstance(value, str) or not value.strip():
         raise ContractValidationError(f"{field} must be a non-empty string")
     return value.strip()

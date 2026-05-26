@@ -402,13 +402,34 @@ def validate_scenario_actions(
         action_registry.validate_action_id(scenario_spec.action_id)
     for index, action in enumerate(scenario_spec.actions):
         action_id = str(action["action_id"])
+        params = action.get("params", {})
         try:
             action_registry.validate_action_id(action_id)
-            action_registry.validate_params(action_id, action.get("params", {}))
+            if not _defer_runtime_loop_default_params(
+                scenario_spec=scenario_spec,
+                action_id=action_id,
+                params=params,
+            ):
+                action_registry.validate_params(action_id, params)
         except ValueError as exc:
             raise ValueError(
                 f"Scenario {scenario_spec.id!r} action {index} failed registry validation: {exc}"
             ) from exc
+
+
+def _defer_runtime_loop_default_params(
+    *,
+    scenario_spec: ScenarioSpec,
+    action_id: str,
+    params: object,
+) -> bool:
+    if scenario_spec.runtime != "loop":
+        return False
+    if action_id not in {ActionId.PHYSOPT_RUNTIME.value, ActionId.PHYSOPT_EXPLORE.value}:
+        return False
+    if not isinstance(params, Mapping):
+        return False
+    return not params
 
 
 def run_one_scenario(
@@ -508,6 +529,11 @@ def run_one_scenario(
             planner_decision is not None
             and planner_decision.action is not None
             and (not dry_run or planner_decision.action.params)
+            and not _defer_runtime_loop_default_params(
+                scenario_spec=scenario_spec,
+                action_id=planner_decision.action.action_id,
+                params=planner_decision.action.params,
+            )
         ):
             action_registry.validate_params(
                 planner_decision.action.action_id,
@@ -943,7 +969,9 @@ def relax_policy_for_forced_scenario(config: AgentConfig) -> AgentConfig:
         shared_net_count_top20_min=0,
         fanout_cluster_score_min=0.0,
         routing_dominated_net_delay_fraction_min=0.0,
-        detour_ratio_min=0.0,
+        # Detour ratio is physically clamped at 1.0 in feature extraction.
+        # Use the most permissive valid threshold instead of an impossible 0.0.
+        detour_ratio_min=1.0,
         moderate_spread_tiles_mean_max=policy.moderate_spread_tiles_mean_max,
         near_zero_wns_abs_ns_max=policy.near_zero_wns_abs_ns_max,
         strong_hold_margin_ns_min=-999.0,

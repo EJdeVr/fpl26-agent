@@ -18,7 +18,7 @@ CONGESTION_RECORD_PREFIX = "FPL26_FEATURE_CONGESTION_REPORT"
 CONGESTION_ERROR_PREFIX = "FPL26_FEATURE_CONGESTION_REPORT_ERROR"
 CONGESTION_REPORT_BEGIN = "FPL26_FEATURE_CONGESTION_REPORT_BEGIN"
 CONGESTION_REPORT_END = "FPL26_FEATURE_CONGESTION_REPORT_END"
-MAX_CONGESTION_AREAS = 20
+VIVADO_CONGESTION_MAX_AREAS_DEFAULT = 50
 
 _TILE_XY_RE = re.compile(r"\b[A-Za-z0-9_]*_?X(-?\d+)Y(-?\d+)\b")
 _LEVEL_RE = re.compile(r"\b(?:congestion\s+level|level)\s*[:=]?\s*(\d+)\b", re.IGNORECASE)
@@ -34,6 +34,7 @@ def collect_vivado_congestion(
     vivado_session: VivadoSession,
     *,
     raw_report_path: Path | None = None,
+    max_areas: int = VIVADO_CONGESTION_MAX_AREAS_DEFAULT,
 ) -> dict[str, Any]:
     """Collect and narrowly parse Vivado's whole-design congestion report.
 
@@ -68,12 +69,18 @@ def collect_vivado_congestion(
     if not raw_report.strip():
         return _not_collected("unsupported_report_format")
     try:
-        return parse_vivado_congestion_report(raw_report)
+        return parse_vivado_congestion_report(raw_report, max_areas=max_areas)
     except VivadoCongestionError:
         return _not_collected("unsupported_report_format")
 
 
-def parse_vivado_congestion_report(report_text: str) -> dict[str, Any]:
+def parse_vivado_congestion_report(
+    report_text: str,
+    *,
+    max_areas: int = VIVADO_CONGESTION_MAX_AREAS_DEFAULT,
+) -> dict[str, Any]:
+    if not isinstance(max_areas, int) or isinstance(max_areas, bool) or max_areas < 1:
+        raise VivadoCongestionError("max_areas must be a positive integer")
     areas = _parse_pipe_tables(report_text)
     if not areas:
         areas = _parse_labeled_lines(report_text)
@@ -85,6 +92,9 @@ def parse_vivado_congestion_report(report_text: str) -> dict[str, Any]:
                 "definition": VIVADO_CONGESTION_DEFINITION,
                 "num_reported_congestion_areas": 0,
                 "max_congestion_level": 0,
+                "area_emit_limit": max_areas,
+                "reported_area_count_total": 0,
+                "areas_omitted_by_limit_count": 0,
                 "areas": [],
             }
             stage = _stage_from_report(report_text)
@@ -102,7 +112,7 @@ def parse_vivado_congestion_report(report_text: str) -> dict[str, Any]:
         )
     )
     emitted_areas = []
-    for index, area in enumerate(areas[:MAX_CONGESTION_AREAS]):
+    for index, area in enumerate(areas[:max_areas]):
         emitted = dict(area)
         emitted["area_id"] = f"vivado_cong_{index}"
         emitted_areas.append(emitted)
@@ -111,6 +121,10 @@ def parse_vivado_congestion_report(report_text: str) -> dict[str, Any]:
         "collected": True,
         "definition": VIVADO_CONGESTION_DEFINITION,
         "num_reported_congestion_areas": len(emitted_areas),
+        "reported_area_count_total": len(areas),
+        "area_emit_limit": max_areas,
+        "areas_omitted_by_limit_count": max(0, len(areas) - len(emitted_areas)),
+        "area_limited": len(areas) > len(emitted_areas),
         "max_congestion_level": max(int(area["level"]) for area in emitted_areas),
         "areas": emitted_areas,
     }

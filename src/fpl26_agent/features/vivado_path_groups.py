@@ -49,7 +49,6 @@ class VivadoPathGroupValidationResult:
     generated_vivado_path_group_name: str
     generated_group_path_tcl: str
     actual_group_path_from_pin: str | None
-    used_timing_startpoint_fallback: bool
     status: str
     created: bool
     get_path_groups_exact_count: int
@@ -67,7 +66,6 @@ class VivadoPathGroupValidationResult:
             "generated_vivado_path_group_name": self.generated_vivado_path_group_name,
             "generated_group_path_tcl": self.generated_group_path_tcl,
             "actual_group_path_from_pin": self.actual_group_path_from_pin,
-            "used_timing_startpoint_fallback": self.used_timing_startpoint_fallback,
             "status": self.status,
             "created": self.created,
             "get_path_groups_exact_count": self.get_path_groups_exact_count,
@@ -110,12 +108,11 @@ def build_group_path_tcl(
 ) -> str:
     _validate_candidate_group_id(group_name, "group_name")
     selector_payload = _selector_payload(selector)
-    # Vivado group_path -from accepts timing startpoints; register Q data pins
-    # remain in the selector identity but are not always valid group startpoints.
+    # Vivado group_path -from uses Vivado timing startpoints. Data source pins
+    # remain physical evidence and are not valid selector startpoints here.
     group_from_pin = from_pin or selector_payload["timing_startpoint_pin"]
     if not isinstance(group_from_pin, str) or not group_from_pin.strip():
         raise VivadoPathGroupValidationError("from_pin must be a non-empty string")
-    through_pins = selector_payload["through_data_pins"]
     endpoint_pins = selector_payload["timing_endpoint_pins"]
 
     parts = [
@@ -125,8 +122,6 @@ def build_group_path_tcl(
         "-from",
         _get_pins_expr((group_from_pin.strip(),)),
     ]
-    for through_pin in through_pins:
-        parts.extend(("-through", _get_pins_expr((through_pin,))))
     parts.extend(("-to", _get_pins_expr(endpoint_pins)))
     return " ".join(parts)
 
@@ -176,8 +171,6 @@ def validate_vivado_path_groups(
             f"{tcl_word(item.candidate_group_id)} "
             f"{tcl_word(item.generated_vivado_path_group_name)} "
             f"{tcl_word(str(selector['timing_startpoint_pin']))} "
-            f"{tcl_word(str(selector['first_data_source_pin']))} "
-            f"{tcl_list_word(tuple(str(pin) for pin in selector['through_data_pins']))} "
             f"{tcl_list_word(tuple(str(pin) for pin in selector['timing_endpoint_pins']))} "
             f"{max_paths} {nworst}"
         )
@@ -380,9 +373,6 @@ def _path_group_validation_summary(
         "report_timing_path_count": result.get("report_timing_path_count"),
         "cleanup_succeeded": result.get("cleanup_succeeded"),
         "actual_group_path_from_pin": result.get("actual_group_path_from_pin"),
-        "used_timing_startpoint_fallback": result.get(
-            "used_timing_startpoint_fallback"
-        ),
         "diagnostics": [deepcopy(dict(item)) for item in diagnostics if isinstance(item, Mapping)],
     }
 
@@ -453,17 +443,25 @@ def _path_group_inputs_from_snapshot(
 
 
 def _selector_payload(selector: Mapping[str, Any]) -> dict[str, Any]:
+    group_kind = _mapping_string(selector, "group_kind")
+    if group_kind != "exact_startpoint_to_endpoint":
+        raise VivadoPathGroupValidationError(
+            "selector.group_kind must be 'exact_startpoint_to_endpoint'"
+        )
+    through_data_pins = _mapping_string_list(selector, "through_data_pins")
+    if through_data_pins:
+        raise VivadoPathGroupValidationError("selector.through_data_pins must be empty")
     return {
         "selector_schema_version": _mapping_string(
             selector,
             "selector_schema_version",
         ),
         "target_clock": _mapping_string(selector, "target_clock"),
-        "group_kind": _mapping_string(selector, "group_kind"),
+        "group_kind": group_kind,
         "selector_policy": _mapping_string(selector, "selector_policy"),
         "timing_startpoint_pin": _mapping_string(selector, "timing_startpoint_pin"),
         "first_data_source_pin": _mapping_string(selector, "first_data_source_pin"),
-        "through_data_pins": _mapping_string_list(selector, "through_data_pins"),
+        "through_data_pins": through_data_pins,
         "timing_endpoint_pins": _mapping_string_list(
             selector,
             "timing_endpoint_pins",
@@ -586,10 +584,6 @@ def _parse_group_record(
     actual_from_pin = fields.get("actual_group_path_from_pin")
     if actual_from_pin == "":
         actual_from_pin = None
-    used_timing_startpoint_fallback = _require_bool(
-        fields,
-        "used_timing_startpoint_fallback",
-    )
     generated_group_path_tcl = path_group_input.generated_group_path_tcl
     if actual_from_pin is not None:
         generated_group_path_tcl = build_group_path_tcl(
@@ -597,24 +591,11 @@ def _parse_group_record(
             path_group_input.generated_vivado_path_group_name,
             from_pin=actual_from_pin,
         )
-    if used_timing_startpoint_fallback:
-        diagnostics = (
-            *diagnostics,
-            {
-                "step": "create_path_group",
-                "reason": "used_timing_startpoint_fallback",
-                "message": (
-                    "Vivado rejected first_data_source_pin as a group_path "
-                    "-from startpoint; timing_startpoint_pin was used instead."
-                ),
-            },
-        )
     return VivadoPathGroupValidationResult(
         candidate_group_id=candidate_group_id,
         generated_vivado_path_group_name=generated_name,
         generated_group_path_tcl=generated_group_path_tcl,
         actual_group_path_from_pin=actual_from_pin,
-        used_timing_startpoint_fallback=used_timing_startpoint_fallback,
         status="ok" if status == "ok" else "failed",
         created=_require_bool(fields, "created"),
         get_path_groups_exact_count=_require_int(fields, "get_path_groups_exact_count"),
@@ -639,7 +620,6 @@ def _missing_result(path_group_input: _PathGroupInput) -> VivadoPathGroupValidat
         ),
         generated_group_path_tcl=path_group_input.generated_group_path_tcl,
         actual_group_path_from_pin=None,
-        used_timing_startpoint_fallback=False,
         status="failed",
         created=False,
         get_path_groups_exact_count=0,

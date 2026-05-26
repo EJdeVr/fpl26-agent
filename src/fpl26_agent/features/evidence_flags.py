@@ -53,6 +53,7 @@ class EvidenceFlagConfig:
     high_fanout_min: int = 64
     logic_level_delta: float = 2.0
     hold_slack_min_ns: float = 0.0
+    diagnostic_trigger_sample_limit: int = 8
 
     def __post_init__(self) -> None:
         _validate_non_negative_number(
@@ -68,6 +69,10 @@ class EvidenceFlagConfig:
         _validate_non_negative_int(self.high_fanout_min, "high_fanout_min")
         _validate_non_negative_number(self.logic_level_delta, "logic_level_delta")
         _validate_finite_number(self.hold_slack_min_ns, "hold_slack_min_ns")
+        _validate_positive_int(
+            self.diagnostic_trigger_sample_limit,
+            "diagnostic_trigger_sample_limit",
+        )
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -80,6 +85,7 @@ class EvidenceFlagConfig:
             "high_fanout_min": int(self.high_fanout_min),
             "logic_level_delta": float(self.logic_level_delta),
             "hold_slack_min_ns": float(self.hold_slack_min_ns),
+            "diagnostic_trigger_sample_limit": int(self.diagnostic_trigger_sample_limit),
         }
 
 
@@ -128,6 +134,7 @@ def add_derived_evidence_flags(
             ),
             CONGESTION_OVERLAP_PRESENT: _evaluate_congestion_overlap_present(
                 group,
+                flag_config,
                 group_index=index,
             ),
             HIGH_FANOUT_BRANCH_PRESENT: _evaluate_high_fanout_branch_present(
@@ -371,6 +378,14 @@ def _evaluate_detour_supported_by_branch_geometry(
         missing_sources.append(f"{prefix}.route_branches[].detour_ratio")
         missing_sources.append(f"{prefix}.route_branches[].route_pip_count")
         missing_sources.append(f"{prefix}.route_branches[].appears_in_path_count")
+    elif not triggering_branches and _route_geometry_limited(group):
+        status = _STATUS_SOURCE_UNAVAILABLE
+        missing_sources.append(
+            f"{prefix}.route_branch_geometry_fallbacks[].detour_ratio"
+        )
+        missing_sources.append(
+            f"{prefix}.evidence_limits.route_geometry_limits"
+        )
     return _flag_diagnostic(
         value=bool(triggering_branches),
         status=status,
@@ -385,14 +400,32 @@ def _evaluate_detour_supported_by_branch_geometry(
         },
         trigger={
             "complete_branch_count": complete_branch_count,
-            "triggering_branches": triggering_branches[:3],
+            "triggering_branches": triggering_branches[
+                : config.diagnostic_trigger_sample_limit
+            ],
         },
         missing_sources=missing_sources,
     )
 
 
+def _route_geometry_limited(group: Mapping[str, Any]) -> bool:
+    evidence_limits = group.get("evidence_limits")
+    if isinstance(evidence_limits, Mapping):
+        if evidence_limits.get("rapidwright_route_geometry_limited") is True:
+            return True
+        route_geometry_limits = evidence_limits.get("route_geometry_limits")
+        if (
+            isinstance(route_geometry_limits, Mapping)
+            and route_geometry_limits.get("route_geometry_limited") is True
+        ):
+            return True
+    summary = group.get("route_branch_summary")
+    return isinstance(summary, Mapping) and summary.get("route_geometry_limited") is True
+
+
 def _evaluate_congestion_overlap_present(
     group: Mapping[str, Any],
+    config: EvidenceFlagConfig,
     *,
     group_index: int,
 ) -> dict[str, Any]:
@@ -467,8 +500,12 @@ def _evaluate_congestion_overlap_present(
             ),
             "vivado_collected": vivado_collected,
             "rapidwright_pressure_computed": pressure_computed,
-            "vivado_areas": vivado_triggers[:3],
-            "rapidwright_pressure_regions": pressure_triggers[:3],
+            "vivado_areas": vivado_triggers[
+                : config.diagnostic_trigger_sample_limit
+            ],
+            "rapidwright_pressure_regions": pressure_triggers[
+                : config.diagnostic_trigger_sample_limit
+            ],
         },
         missing_sources=missing_sources,
     )
@@ -612,8 +649,12 @@ def _evaluate_high_fanout_branch_present(
             "high_fanout_min": config.high_fanout_min,
         },
         trigger={
-            "fanout_hot_nets": fanout_triggers[:3],
-            "route_branches": branch_triggers[:3],
+            "fanout_hot_nets": fanout_triggers[
+                : config.diagnostic_trigger_sample_limit
+            ],
+            "route_branches": branch_triggers[
+                : config.diagnostic_trigger_sample_limit
+            ],
         },
         missing_sources=missing_sources,
     )
@@ -1296,6 +1337,11 @@ def _validate_minimum_number(value: Any, field: str, minimum: float) -> None:
 def _validate_non_negative_int(value: Any, field: str) -> None:
     if _finite_int(value, field) < 0:
         raise EvidenceFlagError(f"{field} must be non-negative")
+
+
+def _validate_positive_int(value: Any, field: str) -> None:
+    if _finite_int(value, field) < 1:
+        raise EvidenceFlagError(f"{field} must be positive")
 
 
 def _non_empty_string(value: Any, field: str) -> str:

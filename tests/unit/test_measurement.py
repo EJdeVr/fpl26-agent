@@ -7,6 +7,10 @@ from unittest import mock
 
 from fpl26_agent.config import load_config
 from fpl26_agent.feature_extraction_limits import feature_extraction_limit_hard_max
+from fpl26_agent.features.vivado_timing import (
+    VivadoCriticalPathExport,
+    VivadoCriticalPathRecord,
+)
 from fpl26_agent.metrics.contest_clock import ContestClockMetrics, ContestCriticalPath
 from fpl26_agent.metrics.hold_pulse import HoldPulseResult
 from fpl26_agent.metrics.route_status import FastGateResult
@@ -37,10 +41,12 @@ class RuntimeMeasurementTests(unittest.TestCase):
                 thresholds=config.policy,
             )
 
-        self.assertEqual(events, ["contest_and_paths", "fast_gate", "extract_feature_evidence"])
+        self.assertEqual(events, ["extract_feature_evidence", "fast_gate"])
         self.assertEqual(measurement.checkpoint_identity, checkpoint)
         self.assertEqual(measurement.metrics.clock_name, "clk_fpl26contest")
         self.assertEqual(measurement.critical_paths, _contest_paths("clk_fpl26contest"))
+        self.assertEqual(measurement.worker_features["critical_paths_source"], "vivado_critical_path_export")
+        self.assertFalse(measurement.worker_features["legacy_contest_critical_path_query_run"])
         self.assertTrue(measurement.fast_gate.ok)
         self.assertEqual(
             measurement.worker_features["source_of_truth"],
@@ -52,9 +58,9 @@ class RuntimeMeasurementTests(unittest.TestCase):
         self.assertIn("candidate_path_group_snapshot", measurement.feature_snapshot.to_dict())
         self.assertEqual(extractor.call_args.kwargs["checkpoint_identity"], checkpoint)
         self.assertIs(extractor.call_args.kwargs["rw_worker"], rw_worker)
-        self.assertEqual(vivado.requested_path_count, config.feature_extraction.critical_path_count)
+        self.assertIsNone(vivado.requested_path_count)
 
-    def test_measure_current_best_supports_separate_vivado_queries(self) -> None:
+    def test_measure_current_best_does_not_fall_back_to_separate_legacy_path_query(self) -> None:
         config = load_config()
         events: list[str] = []
         vivado = SeparateFakeVivado(events)
@@ -75,9 +81,10 @@ class RuntimeMeasurementTests(unittest.TestCase):
                 critical_path_count=3,
             )
 
-        self.assertEqual(events, ["contest_clock", "critical_paths", "fast_gate", "extract_feature_evidence"])
-        self.assertEqual(measurement.metrics.fmax_mhz, 235.294118)
-        self.assertEqual(vivado.requested_path_count, 3)
+        self.assertEqual(events, ["extract_feature_evidence", "fast_gate"])
+        self.assertGreater(measurement.metrics.fmax_mhz, 0.0)
+        self.assertEqual(measurement.critical_paths, _contest_paths("clk_fpl26contest"))
+        self.assertIsNone(vivado.requested_path_count)
 
     def test_measure_current_best_rejects_oversized_path_count_before_vivado(self) -> None:
         config = load_config()
@@ -112,9 +119,7 @@ class CombinedFakeVivado:
         clock_name: str,
         max_paths: int,
     ) -> tuple[ContestClockMetrics, tuple[ContestCriticalPath, ...]]:
-        self.events.append("contest_and_paths")
-        self.requested_path_count = max_paths
-        return _metrics(clock_name), _contest_paths(clock_name)
+        raise AssertionError("legacy contest clock/path query should not run")
 
     def run_fast_gate(self) -> FastGateResult:
         self.events.append("fast_gate")
@@ -127,17 +132,14 @@ class SeparateFakeVivado:
         self.requested_path_count: int | None = None
 
     def query_contest_clock(self, clock_name: str) -> ContestClockMetrics:
-        self.events.append("contest_clock")
-        return _metrics(clock_name)
+        raise AssertionError("legacy contest clock query should not run")
 
     def query_contest_critical_paths(
         self,
         clock_name: str,
         max_paths: int,
     ) -> tuple[ContestCriticalPath, ...]:
-        self.events.append("critical_paths")
-        self.requested_path_count = max_paths
-        return _contest_paths(clock_name)
+        raise AssertionError("legacy contest critical-path query should not run")
 
     def run_fast_gate(self) -> FastGateResult:
         self.events.append("fast_gate")
@@ -206,17 +208,73 @@ def _extractor(events: list[str]):
     def extract(**kwargs):
         events.append("extract_feature_evidence")
         snapshot = evidence_feature_snapshot_object()
+        vivado_export = _vivado_critical_path_export(kwargs["target_clock"])
         return SimpleNamespace(
             feature_snapshot=type(snapshot)(
                 benchmark_id=kwargs["benchmark_id"],
                 global_context=snapshot.global_context,
                 candidate_path_group_snapshot=snapshot.candidate_path_group_snapshot,
             ),
-            artifacts={"candidate_path_group_snapshot.json": {}},
-            operation_log=({"operation": "unit_extract", "status": "ok"},),
+            artifacts={
+                "candidate_path_group_snapshot.json": {},
+                "vivado_critical_paths.json": vivado_export.to_dict(),
+            },
+            vivado_critical_path_export=vivado_export,
+            operation_log=(
+                {"operation": "export_vivado_critical_paths", "status": "ok"},
+                {"operation": "unit_extract", "status": "ok"},
+            ),
         )
 
     return extract
+
+
+def _vivado_critical_path_export(clock_name: str) -> VivadoCriticalPathExport:
+    return VivadoCriticalPathExport(
+        target_clock=clock_name,
+        query_mode="setup_top_paths",
+        setup=True,
+        max_paths_requested=200,
+        nworst_requested=20,
+        timing_path_max_ordered_pins=4096,
+        timing_path_max_ordered_cells=4096,
+        timing_path_max_branch_records=4096,
+        timing_path_branch_pair_scan_limit=2048,
+        timing_path_segment_fallback_limit=512,
+        paths=(
+            VivadoCriticalPathRecord(
+                path_rank=1,
+                slack_ns=-0.1,
+                requirement_ns=4.0,
+                datapath_delay_ns=4.1,
+                net_delay_ns=2.6,
+                logic_delay_ns=1.5,
+                net_delay_percent=63.4,
+                logic_delay_percent=36.6,
+                logic_levels=3,
+                original_vivado_clock_group=clock_name,
+                timing_startpoint_pin="a/C",
+                timing_endpoint_pin="b/D",
+                startpoint_clock=clock_name,
+                endpoint_clock=clock_name,
+                setup_clock_skew_ns=0.0,
+                clock_uncertainty_ns=0.0,
+                clock_pessimism_ns=0.0,
+                ordered_pins=("a/Q", "b/D"),
+                ordered_cells=("a", "b"),
+                ordered_nets=("a_to_b",),
+                net_source_pins=("a/Q",),
+                net_sink_pins=("b/D",),
+                first_data_source_pin="a/Q",
+                capture_data_pin="b/D",
+                evidence_limits={
+                    "source_limited": False,
+                    "limits": {},
+                },
+                branch_extraction={"source_limited": False},
+            ),
+        ),
+    )
 
 
 if __name__ == "__main__":

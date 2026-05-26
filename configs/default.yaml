@@ -33,8 +33,56 @@ rw_worker:
   feature_timeout_sec: 60
 
 feature_extraction:
-  critical_path_count: 64
+  critical_path_count: 128
   high_fanout_min: 100
+  nworst: 16
+  top_k_candidate_groups: 6
+  selector_validation:
+    max_paths: 32
+    nworst: 32
+  path_group_validation:
+    max_paths: 24
+    nworst: 24
+  timing_path_object_export:
+    max_ordered_pins: 4096
+    max_ordered_cells: 4096
+    max_branch_records: 4096
+    branch_pair_scan_limit: 2048
+    segment_fallback_limit: 512
+  rapidwright_mapping_payload:
+    max_representative_paths_per_group: 256
+    max_ordered_pins_per_group: 8192
+    max_ordered_cells_per_group: 8192
+    max_ordered_nets_per_group: 8192
+    max_route_branch_observations_per_group: 8192
+  rapidwright_route_branch_evaluation:
+    candidate_evaluation_limit: 256
+    max_emitted_route_branches_per_group: 64
+    diagnostic_emit_limit: 1024
+  rapidwright_route_geometry:
+    max_net_pips_for_branch_geometry: 65536
+    max_branch_walk_pips: 32768
+  rapidwright_fanout:
+    hot_net_evaluation_limit: 128
+    max_emitted_hot_nets_per_group: 32
+    max_hot_net_sink_pins: 8192
+    diagnostic_emit_limit: 1024
+    global_context_top_net_limit: 64
+  rapidwright_route_pressure:
+    window_size_tiles: [5, 5]
+    max_route_pressure_regions: 25
+    max_overlap_regions_per_group: 25
+  rapidwright_geometry:
+    clb_headroom_expansion_tiles: 8
+  vivado_congestion:
+    max_areas: 50
+  cross_group:
+    max_shared_nets: 32
+    max_diagnostic_net_samples: 16
+  optimization_blockers:
+    pblock_sample_limit: 25
+  derived_evidence_flags:
+    diagnostic_trigger_sample_limit: 8
 
 policy:
   shared_net_count_top20_min: 10

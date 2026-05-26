@@ -5,7 +5,7 @@ extraction.py (line 58), feature_extraction_benchmark.py (line 233), and config.
 feature_extraction.tcl (line 574) collects get_pins/get_cells for every timing path and emits full ordered object lists at feature_extraction.tcl (line 595). Deep logic or long paths can produce very large Tcl output and Python objects. Fix: cap ordered pins/cells/nets and branch records per path, record truncation counts, and only preserve fields needed by candidate grouping/enrichment.
 
 3. High: Branch extraction scans every adjacent pin pair and may query segmented nets repeatedly.
-feature_extraction.tcl (line 502) walks adjacent pins, while feature_extraction.tcl (line 427) uses get_nets -segments. Long paths and large routed nets can make this path expensive. Fix: add a branch-pair budget, skip segment fallback after a small budget, and prefer bounded selector anchors over full-path adjacency scans.
+feature_extraction.tcl (line 502) walks adjacent pins, while feature_extraction.tcl (line 427) uses get_nets -segments. Long paths and large routed nets can make this path expensive. Fix: keep branch-pair and segment-fallback budgets tight, and emit local source-limit evidence when branch observations are incomplete.
 
 4. High: RapidWright mapping sends uncapped ordered path payloads into Java.
 rapidwright_mapping.py (line 161) aggregates ordered pins/cells/nets and branch observations from all matching paths per group, while rapidwright_mapping.py (line 1350) validates but does not cap list length. Fix: enforce per-group caps for representative paths, ordered objects, and branch observations before calling Java, with deterministic truncation diagnostics.
@@ -20,4 +20,4 @@ CandidateGroupFeatureService.java (line 3689) builds a routed-net graph from eve
 CandidateGroupFeatureService.java (line 639) iterates all sink pins for each hot net, but only emits the top hot nets later at CandidateGroupFeatureService.java (line 555). Fix: cap sink scans, expose sampled/exact status, and skip or summarize extremely large fanout nets deterministically.
 
 8. Medium-High: Whole-design route-pressure scans every net/PIP each extraction.
-CandidateGroupFeatureService.java (line 1033) loops all design nets and PIPs. extraction.py (line 338) can trigger a second enrichment pass after branch splitting, recomputing unchanged global pressure. Fix: cache route pressure per checkpoint identity or compute a bounded candidate-window proxy; avoid recomputation when the DCP is unchanged.
+CandidateGroupFeatureService.java (line 1033) loops all design nets and PIPs. Fix: cache route pressure per checkpoint identity or compute a bounded candidate-window proxy; avoid recomputation when the DCP is unchanged.

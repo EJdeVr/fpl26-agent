@@ -43,19 +43,33 @@ class FeatureExtractionLimitTests(unittest.TestCase):
         )
         self.assertFalse(limits["max_paths"]["clamped"])
         self.assertEqual(limits["runtime_critical_path_count"]["requested"], 64)
-        self.assertEqual(limits["timing_path_max_ordered_pins"]["requested"], 1024)
+        self.assertEqual(limits["timing_path_max_ordered_pins"]["requested"], 4096)
         self.assertEqual(
             limits["timing_path_max_branch_records"]["hard_max"],
             feature_extraction_limit_hard_max("timing_path_max_branch_records"),
         )
         self.assertEqual(
             limits["timing_path_branch_pair_scan_limit"]["requested"],
-            128,
+            2048,
         )
         self.assertEqual(
             limits["timing_path_segment_fallback_limit"]["requested"],
-            16,
+            512,
         )
+        self.assertEqual(
+            limits["rw_route_branch_candidate_evaluation_limit"]["requested"],
+            256,
+        )
+        self.assertEqual(
+            limits["rw_max_net_pips_for_branch_geometry"]["requested"],
+            65536,
+        )
+        self.assertEqual(
+            limits["rw_max_branch_walk_pips"]["requested"],
+            32768,
+        )
+        self.assertEqual(limits["rw_hot_net_evaluation_limit"]["requested"], 128)
+        self.assertEqual(limits["rw_max_hot_net_sink_pins"]["requested"], 8192)
         self.assertIn("feature_extraction_limits", config.to_dict())
 
     def test_extraction_config_rejects_oversized_limit(self) -> None:
@@ -98,6 +112,56 @@ class FeatureExtractionLimitTests(unittest.TestCase):
                 {"timing_path_branch_pair_scan_limit": budget_hard_max + 1}
             )
 
+        route_eval_hard_max = feature_extraction_limit_hard_max(
+            "rw_route_branch_candidate_evaluation_limit"
+        )
+        with self.assertRaisesRegex(
+            FeatureEvidenceExtractionError,
+            f"rw_route_branch_candidate_evaluation_limit requested value {route_eval_hard_max + 1} exceeds",
+        ):
+            _coerce_config(
+                {
+                    "rw_route_branch_candidate_evaluation_limit": (
+                        route_eval_hard_max + 1
+                    )
+                }
+            )
+
+        route_geometry_hard_max = feature_extraction_limit_hard_max(
+            "rw_max_net_pips_for_branch_geometry"
+        )
+        with self.assertRaisesRegex(
+            FeatureEvidenceExtractionError,
+            f"rw_max_net_pips_for_branch_geometry requested value {route_geometry_hard_max + 1} exceeds",
+        ):
+            _coerce_config(
+                {
+                    "rw_max_net_pips_for_branch_geometry": (
+                        route_geometry_hard_max + 1
+                    )
+                }
+            )
+
+        fanout_eval_hard_max = feature_extraction_limit_hard_max(
+            "rw_hot_net_evaluation_limit"
+        )
+        with self.assertRaisesRegex(
+            FeatureEvidenceExtractionError,
+            f"rw_hot_net_evaluation_limit requested value {fanout_eval_hard_max + 1} exceeds",
+        ):
+            _coerce_config(
+                {"rw_hot_net_evaluation_limit": fanout_eval_hard_max + 1}
+            )
+
+        sink_scan_hard_max = feature_extraction_limit_hard_max(
+            "rw_max_hot_net_sink_pins"
+        )
+        with self.assertRaisesRegex(
+            FeatureEvidenceExtractionError,
+            f"rw_max_hot_net_sink_pins requested value {sink_scan_hard_max + 1} exceeds",
+        ):
+            _coerce_config({"rw_max_hot_net_sink_pins": sink_scan_hard_max + 1})
+
     def test_segment_fallback_budget_accepts_zero(self) -> None:
         config = FeatureEvidenceExtractionConfig(timing_path_segment_fallback_limit=0)
 
@@ -114,9 +178,20 @@ class FeatureExtractionLimitTests(unittest.TestCase):
         _validate_evidence_bundle(context, snapshot)
 
         limits = context["analysis_scope"]["feature_extraction_limits"]["limits"]
-        self.assertEqual(limits["selector_validation_max_paths"]["effective"], 30)
+        self.assertEqual(limits["selector_validation_max_paths"]["effective"], 64)
         self.assertEqual(limits["path_group_validation_nworst"]["hard_max"], 64)
-        self.assertEqual(limits["timing_path_max_ordered_cells"]["effective"], 1024)
+        self.assertEqual(limits["timing_path_max_ordered_cells"]["effective"], 4096)
+        self.assertEqual(
+            limits["rw_route_branch_candidate_evaluation_limit"]["effective"],
+            256,
+        )
+        self.assertEqual(
+            limits["rw_max_net_pips_for_branch_geometry"]["effective"],
+            65536,
+        )
+        self.assertEqual(limits["rw_max_branch_walk_pips"]["effective"], 32768)
+        self.assertEqual(limits["rw_hot_net_evaluation_limit"]["effective"], 128)
+        self.assertEqual(limits["rw_max_hot_net_sink_pins"]["effective"], 8192)
 
     def test_vivado_helpers_reject_oversized_limits_before_running_tcl(self) -> None:
         session = _FailIfRunTclSession()

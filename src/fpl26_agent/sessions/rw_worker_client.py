@@ -17,6 +17,25 @@ from typing import Any
 
 from fpl26_agent.config import repo_root
 from fpl26_agent.features.rapidwright_mapping import (
+    RW_MAPPING_MAX_ORDERED_CELLS_PER_GROUP_DEFAULT,
+    RW_MAPPING_MAX_ORDERED_NETS_PER_GROUP_DEFAULT,
+    RW_MAPPING_MAX_ORDERED_PINS_PER_GROUP_DEFAULT,
+    RW_MAPPING_MAX_REPRESENTATIVE_PATHS_PER_GROUP_DEFAULT,
+    RW_MAPPING_MAX_ROUTE_BRANCH_OBSERVATIONS_PER_GROUP_DEFAULT,
+    RW_HOT_NET_EVALUATION_LIMIT_DEFAULT,
+    RW_MAX_BRANCH_WALK_PIPS_DEFAULT,
+    RW_MAX_EMITTED_HOT_NETS_PER_GROUP_DEFAULT,
+    RW_MAX_EMITTED_ROUTE_BRANCHES_PER_GROUP_DEFAULT,
+    RW_MAX_HOT_NET_SINK_PINS_DEFAULT,
+    RW_MAX_NET_PIPS_FOR_BRANCH_GEOMETRY_DEFAULT,
+    RW_MAX_OVERLAP_REGIONS_PER_GROUP_DEFAULT,
+    RW_MAX_ROUTE_PRESSURE_REGIONS_DEFAULT,
+    RW_CLB_HEADROOM_EXPANSION_TILES_DEFAULT,
+    RW_FANOUT_DIAGNOSTIC_EMIT_LIMIT_DEFAULT,
+    RW_ROUTE_BRANCH_DIAGNOSTIC_EMIT_LIMIT_DEFAULT,
+    RW_ROUTE_BRANCH_CANDIDATE_EVALUATION_LIMIT_DEFAULT,
+    RW_ROUTE_PRESSURE_WINDOW_HEIGHT_TILES_DEFAULT,
+    RW_ROUTE_PRESSURE_WINDOW_WIDTH_TILES_DEFAULT,
     build_candidate_group_mapping_payload,
     validate_rapidwright_enrichment_report,
     validate_rapidwright_mapping_report,
@@ -371,6 +390,49 @@ class RwWorkerClient:
         mapping_only: bool = True,
         high_fanout_min: int | None = None,
         vivado_congestion_summary: Mapping[str, Any] | None = None,
+        rw_mapping_max_representative_paths_per_group: int = (
+            RW_MAPPING_MAX_REPRESENTATIVE_PATHS_PER_GROUP_DEFAULT
+        ),
+        rw_mapping_max_ordered_pins_per_group: int = (
+            RW_MAPPING_MAX_ORDERED_PINS_PER_GROUP_DEFAULT
+        ),
+        rw_mapping_max_ordered_cells_per_group: int = (
+            RW_MAPPING_MAX_ORDERED_CELLS_PER_GROUP_DEFAULT
+        ),
+        rw_mapping_max_ordered_nets_per_group: int = (
+            RW_MAPPING_MAX_ORDERED_NETS_PER_GROUP_DEFAULT
+        ),
+        rw_mapping_max_route_branch_observations_per_group: int = (
+            RW_MAPPING_MAX_ROUTE_BRANCH_OBSERVATIONS_PER_GROUP_DEFAULT
+        ),
+        rw_route_branch_candidate_evaluation_limit: int = (
+            RW_ROUTE_BRANCH_CANDIDATE_EVALUATION_LIMIT_DEFAULT
+        ),
+        rw_max_emitted_route_branches_per_group: int = (
+            RW_MAX_EMITTED_ROUTE_BRANCHES_PER_GROUP_DEFAULT
+        ),
+        rw_route_branch_diagnostic_emit_limit: int = (
+            RW_ROUTE_BRANCH_DIAGNOSTIC_EMIT_LIMIT_DEFAULT
+        ),
+        rw_max_net_pips_for_branch_geometry: int = (
+            RW_MAX_NET_PIPS_FOR_BRANCH_GEOMETRY_DEFAULT
+        ),
+        rw_max_branch_walk_pips: int = RW_MAX_BRANCH_WALK_PIPS_DEFAULT,
+        rw_hot_net_evaluation_limit: int = RW_HOT_NET_EVALUATION_LIMIT_DEFAULT,
+        rw_max_emitted_hot_nets_per_group: int = (
+            RW_MAX_EMITTED_HOT_NETS_PER_GROUP_DEFAULT
+        ),
+        rw_max_hot_net_sink_pins: int = RW_MAX_HOT_NET_SINK_PINS_DEFAULT,
+        rw_fanout_diagnostic_emit_limit: int = RW_FANOUT_DIAGNOSTIC_EMIT_LIMIT_DEFAULT,
+        rw_route_pressure_window_width_tiles: int = (
+            RW_ROUTE_PRESSURE_WINDOW_WIDTH_TILES_DEFAULT
+        ),
+        rw_route_pressure_window_height_tiles: int = (
+            RW_ROUTE_PRESSURE_WINDOW_HEIGHT_TILES_DEFAULT
+        ),
+        rw_max_route_pressure_regions: int = RW_MAX_ROUTE_PRESSURE_REGIONS_DEFAULT,
+        rw_max_overlap_regions_per_group: int = RW_MAX_OVERLAP_REGIONS_PER_GROUP_DEFAULT,
+        rw_clb_headroom_expansion_tiles: int = RW_CLB_HEADROOM_EXPANSION_TILES_DEFAULT,
     ) -> RwWorkerResponse:
         request_payload = build_candidate_group_mapping_payload(
             checkpoint=checkpoint,
@@ -379,6 +441,41 @@ class RwWorkerClient:
             mapping_only=mapping_only,
             high_fanout_min=high_fanout_min,
             vivado_congestion_summary=vivado_congestion_summary,
+            rw_mapping_max_representative_paths_per_group=(
+                rw_mapping_max_representative_paths_per_group
+            ),
+            rw_mapping_max_ordered_pins_per_group=(
+                rw_mapping_max_ordered_pins_per_group
+            ),
+            rw_mapping_max_ordered_cells_per_group=(
+                rw_mapping_max_ordered_cells_per_group
+            ),
+            rw_mapping_max_ordered_nets_per_group=(
+                rw_mapping_max_ordered_nets_per_group
+            ),
+            rw_mapping_max_route_branch_observations_per_group=(
+                rw_mapping_max_route_branch_observations_per_group
+            ),
+            rw_route_branch_candidate_evaluation_limit=(
+                rw_route_branch_candidate_evaluation_limit
+            ),
+            rw_max_emitted_route_branches_per_group=(
+                rw_max_emitted_route_branches_per_group
+            ),
+            rw_route_branch_diagnostic_emit_limit=(
+                rw_route_branch_diagnostic_emit_limit
+            ),
+            rw_max_net_pips_for_branch_geometry=rw_max_net_pips_for_branch_geometry,
+            rw_max_branch_walk_pips=rw_max_branch_walk_pips,
+            rw_hot_net_evaluation_limit=rw_hot_net_evaluation_limit,
+            rw_max_emitted_hot_nets_per_group=rw_max_emitted_hot_nets_per_group,
+            rw_max_hot_net_sink_pins=rw_max_hot_net_sink_pins,
+            rw_fanout_diagnostic_emit_limit=rw_fanout_diagnostic_emit_limit,
+            rw_route_pressure_window_width_tiles=rw_route_pressure_window_width_tiles,
+            rw_route_pressure_window_height_tiles=rw_route_pressure_window_height_tiles,
+            rw_max_route_pressure_regions=rw_max_route_pressure_regions,
+            rw_max_overlap_regions_per_group=rw_max_overlap_regions_per_group,
+            rw_clb_headroom_expansion_tiles=rw_clb_headroom_expansion_tiles,
         )
         response = self._request(
             "enrich_candidate_path_groups",

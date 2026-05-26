@@ -21,7 +21,6 @@ set ::fpl26_feature_default_timing_path_max_ordered_cells 1024
 set ::fpl26_feature_default_timing_path_max_branch_records 1024
 set ::fpl26_feature_default_timing_path_branch_pair_scan_limit 128
 set ::fpl26_feature_default_timing_path_segment_fallback_limit 16
-set ::fpl26_feature_default_timing_path_anchor_search_limit 64
 
 proc fpl26_feature_validate_positive_integer {field_name value} {
     if {![string is integer -strict $value] || $value < 1} {
@@ -540,59 +539,13 @@ proc fpl26_feature_branch_net_for_pair {
     return [dict create status unresolved_no_common_net net_name {}]
 }
 
-proc fpl26_feature_anchor_branch_for_path {pins direction anchor_search_limit} {
-    set anchor_search_limit [fpl26_feature_validate_positive_integer anchor_search_limit $anchor_search_limit]
-    set pin_count [llength $pins]
-    set adjacent_pair_count [expr {max(0, $pin_count - 1)}]
-    set scanned 0
-    if {$direction eq "head"} {
-        for {set index 0} {$index < $adjacent_pair_count} {incr index} {
-            if {$scanned >= $anchor_search_limit} {
-                return [dict create status search_limited limited true adjacent_pairs_scanned $scanned pin_name {}]
-            }
-            incr scanned
-            set pair [fpl26_feature_inter_cell_branch_pair \
-                [lindex $pins $index] [lindex $pins [expr {$index + 1}]]]
-            if {[llength $pair] == 2} {
-                return [dict create \
-                    status found \
-                    limited false \
-                    adjacent_pairs_scanned $scanned \
-                    pin_name [get_property NAME [lindex $pair 0]]]
-            }
-        }
-        return [dict create status no_inter_cell_branch limited false adjacent_pairs_scanned $scanned pin_name {}]
-    }
-    if {$direction eq "tail"} {
-        for {set index [expr {$adjacent_pair_count - 1}]} {$index >= 0} {incr index -1} {
-            if {$scanned >= $anchor_search_limit} {
-                return [dict create status search_limited limited true adjacent_pairs_scanned $scanned pin_name {}]
-            }
-            incr scanned
-            set pair [fpl26_feature_inter_cell_branch_pair \
-                [lindex $pins $index] [lindex $pins [expr {$index + 1}]]]
-            if {[llength $pair] == 2} {
-                return [dict create \
-                    status found \
-                    limited false \
-                    adjacent_pairs_scanned $scanned \
-                    pin_name [get_property NAME [lindex $pair 1]]]
-            }
-        }
-        return [dict create status no_inter_cell_branch limited false adjacent_pairs_scanned $scanned pin_name {}]
-    }
-    error "unsupported anchor search direction '$direction'"
-}
-
 proc fpl26_feature_branch_extraction_for_path {
     pins
     branch_pair_scan_limit
     segment_fallback_limit
-    anchor_search_limit
 } {
     set branch_pair_scan_limit [fpl26_feature_validate_positive_integer branch_pair_scan_limit $branch_pair_scan_limit]
     set segment_fallback_limit [fpl26_feature_validate_nonnegative_integer segment_fallback_limit $segment_fallback_limit]
-    set anchor_search_limit [fpl26_feature_validate_positive_integer anchor_search_limit $anchor_search_limit]
     set records {}
     set pin_count [llength $pins]
     set adjacent_pair_count [expr {max(0, $pin_count - 1)}]
@@ -609,9 +562,6 @@ proc fpl26_feature_branch_extraction_for_path {
     set resolved_with_segments_count 0
     set unresolved_no_common_net_count 0
     set unresolved_branch_pair_count 0
-
-    set first_anchor [fpl26_feature_anchor_branch_for_path $pins head $anchor_search_limit]
-    set capture_anchor [fpl26_feature_anchor_branch_for_path $pins tail $anchor_search_limit]
 
     for {set index 0} {$index < $adjacent_pair_count} {incr index} {
         set pin_a [lindex $pins $index]
@@ -659,14 +609,19 @@ proc fpl26_feature_branch_extraction_for_path {
         set branch_pairs_skipped_by_budget 0
     }
 
-    set first_anchor_limited [dict get $first_anchor limited]
-    set capture_anchor_limited [dict get $capture_anchor limited]
+    set first_data_source_pin {}
+    set capture_data_pin {}
+    if {[llength $records] > 0} {
+        set first_record [lindex $records 0]
+        set last_record [lindex $records end]
+        set first_data_source_pin [get_property NAME [lindex $first_record 1]]
+        set capture_data_pin [get_property NAME [lindex $last_record 2]]
+    }
+
     set budget_limited false
     if {
         $unscanned_adjacent_pair_count_upper_bound > 0
         || $segment_fallback_skipped_by_budget > 0
-        || $first_anchor_limited eq "true"
-        || $capture_anchor_limited eq "true"
     } {
         set budget_limited true
     }
@@ -687,7 +642,6 @@ proc fpl26_feature_branch_extraction_for_path {
         branch_extraction_source {Vivado timing path adjacent pin pairs} \
         branch_extraction_branch_pair_scan_limit $branch_pair_scan_limit \
         branch_extraction_segment_fallback_limit $segment_fallback_limit \
-        branch_extraction_anchor_search_limit $anchor_search_limit \
         branch_extraction_adjacent_pair_count $adjacent_pair_count \
         branch_extraction_candidate_inter_cell_pair_count_known $candidate_inter_cell_pair_count_known \
         branch_extraction_candidate_inter_cell_pair_count $candidate_inter_cell_pair_count \
@@ -704,20 +658,14 @@ proc fpl26_feature_branch_extraction_for_path {
         branch_extraction_unresolved_branch_pair_count $unresolved_branch_pair_count \
         branch_extraction_resolved_branch_record_count [llength $records] \
         branch_extraction_emitted_branch_record_count [llength $records] \
-        branch_extraction_first_anchor_search_status [dict get $first_anchor status] \
-        branch_extraction_first_anchor_search_limited $first_anchor_limited \
-        branch_extraction_first_anchor_adjacent_pairs_scanned [dict get $first_anchor adjacent_pairs_scanned] \
-        branch_extraction_capture_anchor_search_status [dict get $capture_anchor status] \
-        branch_extraction_capture_anchor_search_limited $capture_anchor_limited \
-        branch_extraction_capture_anchor_adjacent_pairs_scanned [dict get $capture_anchor adjacent_pairs_scanned] \
         branch_extraction_source_limited $source_limited \
         branch_extraction_status $status \
         branch_extraction_reason $reason]
 
     return [dict create \
         records $records \
-        first_data_source_pin [dict get $first_anchor pin_name] \
-        capture_data_pin [dict get $capture_anchor pin_name] \
+        first_data_source_pin $first_data_source_pin \
+        capture_data_pin $capture_data_pin \
         fields $fields]
 }
 
@@ -725,10 +673,9 @@ proc fpl26_feature_branch_records_for_path {
     pins
     {branch_pair_scan_limit 128}
     {segment_fallback_limit 16}
-    {anchor_search_limit 64}
 } {
     set extraction [fpl26_feature_branch_extraction_for_path \
-        $pins $branch_pair_scan_limit $segment_fallback_limit $anchor_search_limit]
+        $pins $branch_pair_scan_limit $segment_fallback_limit]
     return [dict get $extraction records]
 }
 
@@ -858,14 +805,12 @@ proc fpl26_feature_timing_path_fields {
     {max_branch_records 1024}
     {branch_pair_scan_limit 128}
     {segment_fallback_limit 16}
-    {anchor_search_limit 64}
 } {
     set max_ordered_pins [fpl26_feature_validate_positive_integer max_ordered_pins $max_ordered_pins]
     set max_ordered_cells [fpl26_feature_validate_positive_integer max_ordered_cells $max_ordered_cells]
     set max_branch_records [fpl26_feature_validate_positive_integer max_branch_records $max_branch_records]
     set branch_pair_scan_limit [fpl26_feature_validate_positive_integer branch_pair_scan_limit $branch_pair_scan_limit]
     set segment_fallback_limit [fpl26_feature_validate_nonnegative_integer segment_fallback_limit $segment_fallback_limit]
-    set anchor_search_limit [fpl26_feature_validate_positive_integer anchor_search_limit $anchor_search_limit]
     fpl26_feature_validate_path_properties $path
     set pins [get_pins -quiet -of_objects $path]
     set cells [get_cells -quiet -of_objects $path]
@@ -885,7 +830,7 @@ proc fpl26_feature_timing_path_fields {
     set logic_delay_percent [expr {100.0 * double($logic_delay_ns) / double($datapath_delay_ns)}]
 
     set branch_extraction [fpl26_feature_branch_extraction_for_path \
-        $pins $branch_pair_scan_limit $segment_fallback_limit $anchor_search_limit]
+        $pins $branch_pair_scan_limit $segment_fallback_limit]
     set branch_records [dict get $branch_extraction records]
     set first_data_source_pin [dict get $branch_extraction first_data_source_pin]
     set capture_data_pin [dict get $branch_extraction capture_data_pin]
@@ -945,12 +890,11 @@ proc fpl26_feature_emit_timing_path {
     {max_branch_records 1024}
     {branch_pair_scan_limit 128}
     {segment_fallback_limit 16}
-    {anchor_search_limit 64}
 } {
     fpl26_feature_put_record FPL26_FEATURE_TIMING_PATH \
         [fpl26_feature_timing_path_fields \
             $path_rank $path $max_ordered_pins $max_ordered_cells $max_branch_records \
-            $branch_pair_scan_limit $segment_fallback_limit $anchor_search_limit]
+            $branch_pair_scan_limit $segment_fallback_limit]
 }
 
 proc fpl26_export_vivado_critical_paths {
@@ -962,7 +906,6 @@ proc fpl26_export_vivado_critical_paths {
     {max_branch_records 1024}
     {branch_pair_scan_limit 128}
     {segment_fallback_limit 16}
-    {anchor_search_limit 64}
 } {
     set step validate_inputs
     if {[catch {
@@ -980,7 +923,6 @@ proc fpl26_export_vivado_critical_paths {
         set max_branch_records [fpl26_feature_validate_positive_integer max_branch_records $max_branch_records]
         set branch_pair_scan_limit [fpl26_feature_validate_positive_integer branch_pair_scan_limit $branch_pair_scan_limit]
         set segment_fallback_limit [fpl26_feature_validate_nonnegative_integer segment_fallback_limit $segment_fallback_limit]
-        set anchor_search_limit [fpl26_feature_validate_positive_integer anchor_search_limit $anchor_search_limit]
 
         set step get_timing_paths
         set paths [get_timing_paths \
@@ -1008,7 +950,6 @@ proc fpl26_export_vivado_critical_paths {
             timing_path_max_branch_records $max_branch_records \
             timing_path_branch_pair_scan_limit $branch_pair_scan_limit \
             timing_path_segment_fallback_limit $segment_fallback_limit \
-            timing_path_anchor_search_limit $anchor_search_limit \
             queried_path_count $queried_path_count]
 
         set step emit_timing_paths
@@ -1017,7 +958,7 @@ proc fpl26_export_vivado_critical_paths {
             incr path_rank
             fpl26_feature_emit_timing_path \
                 $path_rank $path $max_ordered_pins $max_ordered_cells $max_branch_records \
-                $branch_pair_scan_limit $segment_fallback_limit $anchor_search_limit
+                $branch_pair_scan_limit $segment_fallback_limit
         }
     } message]} {
         fpl26_feature_error $step export_failed $message
@@ -1061,11 +1002,8 @@ proc fpl26_feature_resolve_exact_pin_list {role pin_names require_non_empty} {
     return $resolved
 }
 
-proc fpl26_feature_selector_timing_paths {analysis from_pin through_pins endpoint_pins max_paths nworst} {
+proc fpl26_feature_selector_timing_paths {analysis from_pin endpoint_pins max_paths nworst} {
     set command [list get_timing_paths -$analysis -from $from_pin]
-    foreach through_pin $through_pins {
-        lappend command -through $through_pin
-    }
     lappend command -to $endpoint_pins -max_paths $max_paths -nworst $nworst
     return [{*}$command]
 }
@@ -1079,13 +1017,12 @@ proc fpl26_feature_emit_selector_setup_path {
     {max_branch_records 1024}
     {branch_pair_scan_limit 128}
     {segment_fallback_limit 16}
-    {anchor_search_limit 64}
 } {
     set fields [concat \
         [list candidate_group_id $candidate_group_id] \
         [fpl26_feature_timing_path_fields \
             $path_rank $path $max_ordered_pins $max_ordered_cells $max_branch_records \
-            $branch_pair_scan_limit $segment_fallback_limit $anchor_search_limit]]
+            $branch_pair_scan_limit $segment_fallback_limit]]
     fpl26_feature_put_record FPL26_FEATURE_SELECTOR_SETUP_PATH $fields
 }
 
@@ -1131,8 +1068,6 @@ proc fpl26_validate_candidate_selector {
     target_clock
     candidate_group_id
     timing_startpoint_pin
-    first_data_source_pin
-    through_data_pins
     timing_endpoint_pins
     max_paths
     nworst
@@ -1141,7 +1076,6 @@ proc fpl26_validate_candidate_selector {
     {max_branch_records 1024}
     {branch_pair_scan_limit 128}
     {segment_fallback_limit 16}
-    {anchor_search_limit 64}
 } {
     set step validate_inputs
     if {[catch {
@@ -1154,9 +1088,6 @@ proc fpl26_validate_candidate_selector {
         if {$timing_startpoint_pin eq ""} {
             error "timing_startpoint_pin must be non-empty"
         }
-        if {$first_data_source_pin eq ""} {
-            error "first_data_source_pin must be non-empty"
-        }
         if {![string is integer -strict $max_paths] || $max_paths < 1} {
             error "max_paths must be a positive integer"
         }
@@ -1168,22 +1099,20 @@ proc fpl26_validate_candidate_selector {
         set max_branch_records [fpl26_feature_validate_positive_integer max_branch_records $max_branch_records]
         set branch_pair_scan_limit [fpl26_feature_validate_positive_integer branch_pair_scan_limit $branch_pair_scan_limit]
         set segment_fallback_limit [fpl26_feature_validate_nonnegative_integer segment_fallback_limit $segment_fallback_limit]
-        set anchor_search_limit [fpl26_feature_validate_positive_integer anchor_search_limit $anchor_search_limit]
 
         set step resolve_selector_pins
-        set from_pin [fpl26_feature_resolve_exact_pin first_data_source_pin $first_data_source_pin]
-        set through_pins [fpl26_feature_resolve_exact_pin_list through_data_pins $through_data_pins 0]
+        set from_pin [fpl26_feature_resolve_exact_pin timing_startpoint_pin $timing_startpoint_pin]
         set endpoint_pins [fpl26_feature_resolve_exact_pin_list timing_endpoint_pins $timing_endpoint_pins 1]
 
         set step query_setup_paths
-        set setup_paths [fpl26_feature_selector_timing_paths setup $from_pin $through_pins $endpoint_pins $max_paths $nworst]
+        set setup_paths [fpl26_feature_selector_timing_paths setup $from_pin $endpoint_pins $max_paths $nworst]
         set queried_path_count [llength $setup_paths]
         foreach path $setup_paths {
             fpl26_feature_validate_path_properties $path
         }
 
         set step query_hold_paths
-        set hold_paths [fpl26_feature_selector_timing_paths hold $from_pin $through_pins $endpoint_pins $max_paths $nworst]
+        set hold_paths [fpl26_feature_selector_timing_paths hold $from_pin $endpoint_pins $max_paths $nworst]
 
         set truncated_by_cap false
         if {$queried_path_count == $max_paths} {
@@ -1204,7 +1133,6 @@ proc fpl26_validate_candidate_selector {
             timing_path_max_branch_records $max_branch_records \
             timing_path_branch_pair_scan_limit $branch_pair_scan_limit \
             timing_path_segment_fallback_limit $segment_fallback_limit \
-            timing_path_anchor_search_limit $anchor_search_limit \
             queried_path_count $queried_path_count \
             truncated_by_cap $truncated_by_cap]
 
@@ -1215,7 +1143,7 @@ proc fpl26_validate_candidate_selector {
             fpl26_feature_emit_selector_setup_path \
                 $candidate_group_id $path_rank $path \
                 $max_ordered_pins $max_ordered_cells $max_branch_records \
-                $branch_pair_scan_limit $segment_fallback_limit $anchor_search_limit
+                $branch_pair_scan_limit $segment_fallback_limit
         }
 
         set step emit_hold_summary
@@ -1266,16 +1194,13 @@ proc fpl26_feature_path_group_setup_paths {path_group max_paths nworst} {
     return [get_timing_paths -group $path_group -setup -max_paths $max_paths -nworst $nworst]
 }
 
-proc fpl26_feature_path_group_command {mode group_name from_pin through_pins endpoint_pins} {
+proc fpl26_feature_path_group_command {mode group_name from_pin endpoint_pins} {
     if {$mode eq "create"} {
         set command [list group_path -name $group_name -from $from_pin]
     } elseif {$mode eq "default"} {
         set command [list group_path -default -from $from_pin]
     } else {
         error "unsupported path group command mode '$mode'"
-    }
-    foreach through_pin $through_pins {
-        lappend command -through $through_pin
     }
     lappend command -to $endpoint_pins
     return $command
@@ -1286,8 +1211,6 @@ proc fpl26_validate_generated_path_group {
     candidate_group_id
     generated_vivado_path_group_name
     timing_startpoint_pin
-    first_data_source_pin
-    through_data_pins
     timing_endpoint_pins
     max_paths
     nworst
@@ -1305,11 +1228,8 @@ proc fpl26_validate_generated_path_group {
     set post_cleanup_exact_count {}
     set post_cleanup_path_count {}
     set from_pin {}
-    set timing_from_pin {}
-    set through_pins {}
     set endpoint_pins {}
     set actual_group_path_from_pin {}
-    set used_timing_startpoint_fallback false
 
     if {[catch {
         if {$target_clock eq ""} {
@@ -1324,9 +1244,6 @@ proc fpl26_validate_generated_path_group {
         if {$timing_startpoint_pin eq ""} {
             error "timing_startpoint_pin must be non-empty"
         }
-        if {$first_data_source_pin eq ""} {
-            error "first_data_source_pin must be non-empty"
-        }
         if {![string is integer -strict $max_paths] || $max_paths < 1} {
             error "max_paths must be a positive integer"
         }
@@ -1335,11 +1252,9 @@ proc fpl26_validate_generated_path_group {
         }
 
         set step resolve_selector_pins
-        set timing_from_pin [fpl26_feature_resolve_exact_pin timing_startpoint_pin $timing_startpoint_pin]
-        set from_pin [fpl26_feature_resolve_exact_pin first_data_source_pin $first_data_source_pin]
-        set through_pins [fpl26_feature_resolve_exact_pin_list through_data_pins $through_data_pins 0]
+        set from_pin [fpl26_feature_resolve_exact_pin timing_startpoint_pin $timing_startpoint_pin]
         set endpoint_pins [fpl26_feature_resolve_exact_pin_list timing_endpoint_pins $timing_endpoint_pins 1]
-        set actual_group_path_from_pin $first_data_source_pin
+        set actual_group_path_from_pin $timing_startpoint_pin
 
         set step check_existing_path_group
         set preexisting_groups [fpl26_feature_exact_path_groups $generated_vivado_path_group_name]
@@ -1354,19 +1269,9 @@ proc fpl26_validate_generated_path_group {
         }
 
         set step create_path_group
-        set create_command [fpl26_feature_path_group_command create $generated_vivado_path_group_name $from_pin $through_pins $endpoint_pins]
+        set create_command [fpl26_feature_path_group_command create $generated_vivado_path_group_name $from_pin $endpoint_pins]
         if {[catch {{*}$create_command} create_message]} {
-            if {$timing_startpoint_pin ne $first_data_source_pin} {
-                set from_pin $timing_from_pin
-                set actual_group_path_from_pin $timing_startpoint_pin
-                set used_timing_startpoint_fallback true
-                set create_command [fpl26_feature_path_group_command create $generated_vivado_path_group_name $from_pin $through_pins $endpoint_pins]
-                if {[catch {{*}$create_command} fallback_message]} {
-                    error [format "first_data_source_pin group_path failed: %s; timing_startpoint_pin fallback failed: %s" $create_message $fallback_message]
-                }
-            } else {
-                error $create_message
-            }
+            error $create_message
         }
         set created true
 
@@ -1410,7 +1315,7 @@ proc fpl26_validate_generated_path_group {
     if {$created eq "true"} {
         set cleanup_succeeded false
         if {[catch {
-            set cleanup_command [fpl26_feature_path_group_command default $generated_vivado_path_group_name $from_pin $through_pins $endpoint_pins]
+            set cleanup_command [fpl26_feature_path_group_command default $generated_vivado_path_group_name $from_pin $endpoint_pins]
             {*}$cleanup_command
             set post_cleanup_groups [fpl26_feature_exact_path_groups $generated_vivado_path_group_name]
             set post_cleanup_exact_count [llength $post_cleanup_groups]
@@ -1451,7 +1356,6 @@ proc fpl26_validate_generated_path_group {
         nworst_requested $nworst \
         cleanup_strategy group_path_default \
         actual_group_path_from_pin $actual_group_path_from_pin \
-        used_timing_startpoint_fallback $used_timing_startpoint_fallback \
         created $created \
         get_path_groups_exact_count $get_path_groups_exact_count \
         report_timing_group_succeeded $report_timing_group_succeeded \

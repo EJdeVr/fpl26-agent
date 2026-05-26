@@ -91,10 +91,146 @@ _LIMIT_SPECS: dict[str, FeatureExtractionLimitSpec] = {
         purpose="Per-path Vivado get_nets -segments fallback attempts",
         minimum=0,
     ),
-    "timing_path_anchor_search_limit": FeatureExtractionLimitSpec(
-        policy_name="timing_path_anchor_search_limit",
-        hard_max=4096,
-        purpose="Per-path bounded head/tail search for selector-critical branch anchors",
+    "rw_mapping_max_representative_paths_per_group": FeatureExtractionLimitSpec(
+        policy_name="rw_mapping_max_representative_paths_per_group",
+        hard_max=512,
+        purpose="RapidWright mapping representative Vivado paths sent per candidate group",
+    ),
+    "rw_mapping_max_ordered_pins_per_group": FeatureExtractionLimitSpec(
+        policy_name="rw_mapping_max_ordered_pins_per_group",
+        hard_max=8192,
+        purpose="RapidWright mapping ordered pin names sent per candidate group",
+    ),
+    "rw_mapping_max_ordered_cells_per_group": FeatureExtractionLimitSpec(
+        policy_name="rw_mapping_max_ordered_cells_per_group",
+        hard_max=8192,
+        purpose="RapidWright mapping ordered cell names sent per candidate group",
+    ),
+    "rw_mapping_max_ordered_nets_per_group": FeatureExtractionLimitSpec(
+        policy_name="rw_mapping_max_ordered_nets_per_group",
+        hard_max=8192,
+        purpose="RapidWright mapping ordered net names sent per candidate group",
+    ),
+    "rw_mapping_max_route_branch_observations_per_group": FeatureExtractionLimitSpec(
+        policy_name="rw_mapping_max_route_branch_observations_per_group",
+        hard_max=8192,
+        purpose="RapidWright mapping route branch observations sent per candidate group",
+    ),
+    "rw_route_branch_candidate_evaluation_limit": FeatureExtractionLimitSpec(
+        policy_name="rw_route_branch_candidate_evaluation_limit",
+        hard_max=8192,
+        purpose=(
+            "RapidWright route branch candidates selected for expensive route "
+            "evidence evaluation per candidate group"
+        ),
+    ),
+    "rw_max_emitted_route_branches_per_group": FeatureExtractionLimitSpec(
+        policy_name="rw_max_emitted_route_branches_per_group",
+        hard_max=512,
+        purpose="RapidWright route branch evidence objects emitted per candidate group",
+    ),
+    "rw_route_branch_diagnostic_emit_limit": FeatureExtractionLimitSpec(
+        policy_name="rw_route_branch_diagnostic_emit_limit",
+        hard_max=8192,
+        purpose="Route-branch diagnostic records emitted per candidate group",
+    ),
+    "rw_max_net_pips_for_branch_geometry": FeatureExtractionLimitSpec(
+        policy_name="rw_max_net_pips_for_branch_geometry",
+        hard_max=131072,
+        purpose=(
+            "Maximum routed PIPs in a net before RapidWright branch geometry "
+            "uses bounded direct-distance fallback"
+        ),
+    ),
+    "rw_max_branch_walk_pips": FeatureExtractionLimitSpec(
+        policy_name="rw_max_branch_walk_pips",
+        hard_max=65536,
+        purpose=(
+            "Maximum PIPs walked while tracing one RapidWright route branch "
+            "before bounded direct-distance fallback"
+        ),
+    ),
+    "rw_hot_net_evaluation_limit": FeatureExtractionLimitSpec(
+        policy_name="rw_hot_net_evaluation_limit",
+        hard_max=8192,
+        purpose=(
+            "RapidWright high-fanout net candidates selected for sink geometry "
+            "evaluation per candidate group"
+        ),
+    ),
+    "rw_max_emitted_hot_nets_per_group": FeatureExtractionLimitSpec(
+        policy_name="rw_max_emitted_hot_nets_per_group",
+        hard_max=512,
+        purpose="RapidWright hot-net fanout evidence objects emitted per candidate group",
+    ),
+    "rw_max_hot_net_sink_pins": FeatureExtractionLimitSpec(
+        policy_name="rw_max_hot_net_sink_pins",
+        hard_max=65536,
+        purpose=(
+            "Maximum sink pins inspected for sampled RapidWright hot-net load "
+            "geometry per evaluated net"
+        ),
+    ),
+    "rw_fanout_diagnostic_emit_limit": FeatureExtractionLimitSpec(
+        policy_name="rw_fanout_diagnostic_emit_limit",
+        hard_max=8192,
+        purpose="Fanout diagnostic records emitted per candidate group",
+    ),
+    "global_fanout_top_net_limit": FeatureExtractionLimitSpec(
+        policy_name="global_fanout_top_net_limit",
+        hard_max=1024,
+        purpose="Hot-net summaries emitted in global fanout context",
+    ),
+    "rw_route_pressure_window_width_tiles": FeatureExtractionLimitSpec(
+        policy_name="rw_route_pressure_window_width_tiles",
+        hard_max=256,
+        purpose="RapidWright route-pressure sliding window width in tiles",
+    ),
+    "rw_route_pressure_window_height_tiles": FeatureExtractionLimitSpec(
+        policy_name="rw_route_pressure_window_height_tiles",
+        hard_max=256,
+        purpose="RapidWright route-pressure sliding window height in tiles",
+    ),
+    "rw_max_route_pressure_regions": FeatureExtractionLimitSpec(
+        policy_name="rw_max_route_pressure_regions",
+        hard_max=1024,
+        purpose="Global RapidWright route-pressure regions emitted to final evidence",
+    ),
+    "rw_max_overlap_regions_per_group": FeatureExtractionLimitSpec(
+        policy_name="rw_max_overlap_regions_per_group",
+        hard_max=1024,
+        purpose="Vivado congestion and RapidWright pressure overlap regions emitted per candidate group",
+    ),
+    "rw_clb_headroom_expansion_tiles": FeatureExtractionLimitSpec(
+        policy_name="rw_clb_headroom_expansion_tiles",
+        hard_max=128,
+        purpose="Placement-headroom bbox expansion radius around candidate-group cells",
+        minimum=0,
+    ),
+    "vivado_congestion_max_areas": FeatureExtractionLimitSpec(
+        policy_name="vivado_congestion_max_areas",
+        hard_max=1024,
+        purpose="Vivado congestion areas emitted from parsed report_design_analysis output",
+    ),
+    "cross_group_max_shared_nets": FeatureExtractionLimitSpec(
+        policy_name="cross_group_max_shared_nets",
+        hard_max=1024,
+        purpose="Shared net names emitted per cross-group relationship",
+    ),
+    "cross_group_max_diagnostic_net_samples": FeatureExtractionLimitSpec(
+        policy_name="cross_group_max_diagnostic_net_samples",
+        hard_max=1024,
+        purpose="Shared-net diagnostic samples emitted per cross-group relationship",
+    ),
+    "optimization_blocker_pblock_sample_limit": FeatureExtractionLimitSpec(
+        policy_name="optimization_blocker_pblock_sample_limit",
+        hard_max=1024,
+        purpose="Pblock names emitted in the global optimization-blocker summary",
+    ),
+    "derived_evidence_flag_trigger_sample_limit": FeatureExtractionLimitSpec(
+        policy_name="derived_evidence_flag_trigger_sample_limit",
+        hard_max=1024,
+        purpose="Per-flag trigger evidence samples emitted in derived-evidence diagnostics",
     ),
 }
 
@@ -112,7 +248,45 @@ _METADATA_POLICY_NAMES: dict[str, str] = {
     "timing_path_max_branch_records": "timing_path_max_branch_records",
     "timing_path_branch_pair_scan_limit": "timing_path_branch_pair_scan_limit",
     "timing_path_segment_fallback_limit": "timing_path_segment_fallback_limit",
-    "timing_path_anchor_search_limit": "timing_path_anchor_search_limit",
+    "rw_mapping_max_representative_paths_per_group": (
+        "rw_mapping_max_representative_paths_per_group"
+    ),
+    "rw_mapping_max_ordered_pins_per_group": "rw_mapping_max_ordered_pins_per_group",
+    "rw_mapping_max_ordered_cells_per_group": "rw_mapping_max_ordered_cells_per_group",
+    "rw_mapping_max_ordered_nets_per_group": "rw_mapping_max_ordered_nets_per_group",
+    "rw_mapping_max_route_branch_observations_per_group": (
+        "rw_mapping_max_route_branch_observations_per_group"
+    ),
+    "rw_route_branch_candidate_evaluation_limit": (
+        "rw_route_branch_candidate_evaluation_limit"
+    ),
+    "rw_max_emitted_route_branches_per_group": (
+        "rw_max_emitted_route_branches_per_group"
+    ),
+    "rw_route_branch_diagnostic_emit_limit": "rw_route_branch_diagnostic_emit_limit",
+    "rw_max_net_pips_for_branch_geometry": "rw_max_net_pips_for_branch_geometry",
+    "rw_max_branch_walk_pips": "rw_max_branch_walk_pips",
+    "rw_hot_net_evaluation_limit": "rw_hot_net_evaluation_limit",
+    "rw_max_emitted_hot_nets_per_group": "rw_max_emitted_hot_nets_per_group",
+    "rw_max_hot_net_sink_pins": "rw_max_hot_net_sink_pins",
+    "rw_fanout_diagnostic_emit_limit": "rw_fanout_diagnostic_emit_limit",
+    "global_fanout_top_net_limit": "global_fanout_top_net_limit",
+    "rw_route_pressure_window_width_tiles": "rw_route_pressure_window_width_tiles",
+    "rw_route_pressure_window_height_tiles": "rw_route_pressure_window_height_tiles",
+    "rw_max_route_pressure_regions": "rw_max_route_pressure_regions",
+    "rw_max_overlap_regions_per_group": "rw_max_overlap_regions_per_group",
+    "rw_clb_headroom_expansion_tiles": "rw_clb_headroom_expansion_tiles",
+    "vivado_congestion_max_areas": "vivado_congestion_max_areas",
+    "cross_group_max_shared_nets": "cross_group_max_shared_nets",
+    "cross_group_max_diagnostic_net_samples": (
+        "cross_group_max_diagnostic_net_samples"
+    ),
+    "optimization_blocker_pblock_sample_limit": (
+        "optimization_blocker_pblock_sample_limit"
+    ),
+    "derived_evidence_flag_trigger_sample_limit": (
+        "derived_evidence_flag_trigger_sample_limit"
+    ),
 }
 
 FEATURE_EXTRACTION_LIMIT_METADATA_KEYS: tuple[str, ...] = tuple(

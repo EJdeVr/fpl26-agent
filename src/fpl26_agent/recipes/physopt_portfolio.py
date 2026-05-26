@@ -14,6 +14,9 @@ from fpl26_agent.recipes.base import (
     RecipeScopeKind,
     stable_scope_digest,
 )
+from fpl26_agent.features.contracts import (
+    SELECTOR_GROUP_KIND_EXACT_STARTPOINT_TO_ENDPOINT,
+)
 from fpl26_agent.sessions.vivado_session import (
     CandidateGroupPhysOptRun,
     tcl_list_word,
@@ -146,9 +149,6 @@ class SelectedCandidatePathGroup:
             ),
             "actual_group_path_from_pin": self.path_group_validation.get(
                 "actual_group_path_from_pin"
-            ),
-            "used_timing_startpoint_fallback": self.path_group_validation.get(
-                "used_timing_startpoint_fallback"
             ),
         }
 
@@ -496,6 +496,8 @@ def _path_group_validation_by_id(snapshot_source: Any) -> dict[str, Mapping[str,
 def _validate_selector_for_physopt(group_id: str, selector: Mapping[str, Any]) -> None:
     if selector.get("selector_schema_version") != "candidate_path_selector_v1":
         raise ValueError(INVALID_PHYSOPT_GROUP_SELECTION)
+    if selector.get("group_kind") != SELECTOR_GROUP_KIND_EXACT_STARTPOINT_TO_ENDPOINT:
+        raise ValueError(INVALID_PHYSOPT_GROUP_SELECTION)
     validation = selector.get("validation")
     if not isinstance(validation, Mapping):
         raise ValueError(INVALID_PHYSOPT_GROUP_SELECTION)
@@ -519,7 +521,7 @@ def _validate_selector_for_physopt(group_id: str, selector: Mapping[str, Any]) -
     through = selector.get("through_data_pins", [])
     if not isinstance(through, Sequence) or isinstance(through, (str, bytes, bytearray)):
         raise ValueError(INVALID_PHYSOPT_GROUP_SELECTION)
-    if any(not isinstance(pin, str) or not pin for pin in through):
+    if through:
         raise ValueError(INVALID_PHYSOPT_GROUP_SELECTION)
     prefix = selector.get("canonical_selector_json_sha256_prefix")
     if isinstance(prefix, str) and not group_id.endswith(prefix):
@@ -582,7 +584,6 @@ def _build_group_path_command(
     path_group_validation: Mapping[str, Any],
 ) -> str:
     from_pin = str(path_group_validation["actual_group_path_from_pin"])
-    through_pins = tuple(str(pin) for pin in selector.get("through_data_pins", ()))
     endpoint_pins = tuple(str(pin) for pin in selector.get("timing_endpoint_pins", ()))
     if mode == "create":
         parts = ["group_path", "-name", tcl_word(group_id)]
@@ -591,8 +592,6 @@ def _build_group_path_command(
     else:
         raise ValueError(f"unsupported group_path mode: {mode}")
     parts.extend(["-from", _get_pins_expr((from_pin,))])
-    for through_pin in through_pins:
-        parts.extend(["-through", _get_pins_expr((through_pin,))])
     parts.extend(["-to", _get_pins_expr(endpoint_pins)])
     return " ".join(parts)
 

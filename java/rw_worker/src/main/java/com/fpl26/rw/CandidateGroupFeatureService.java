@@ -26,6 +26,7 @@ import java.util.Set;
 public final class CandidateGroupFeatureService {
     private static final String MAPPING_SCHEMA_VERSION = "rapidwright_mapping_report_v1";
     private static final String ENRICHMENT_SCHEMA_VERSION = "rapidwright_enrichment_v1";
+    private static final String SUPPORTED_GROUP_KIND = "exact_startpoint_to_endpoint";
     private static final String SOURCE = "RapidWright routed DCP";
     private static final String FANOUT_SOURCE = "RapidWright netlist/connectivity";
     private static final String VIVADO_CONGESTION_SOURCE =
@@ -35,6 +36,8 @@ public final class CandidateGroupFeatureService {
     private static final String ROUTE_PRESSURE_SOURCE = "routed_dcp";
     private static final String ROUTE_PRESSURE_DEFINITION =
         "Post-route routed-resource usage proxy; not Vivado congestion.";
+    private static final String ROUTE_PRESSURE_SCOPE = "full_routed_dcp";
+    private static final String ROUTE_PRESSURE_MODE = "full_design";
     private static final String VIVADO_OVERLAP_SOURCE =
         "overlap with vivado_congestion_summary areas";
     private static final String ROUTE_PRESSURE_OVERLAP_SOURCE =
@@ -43,19 +46,77 @@ public final class CandidateGroupFeatureService {
         "Interior logic cells only; excludes launch/capture endpoints.";
     private static final String CLOCK_REGION_SPAN_DEFINITION =
         "Distinct RapidWright clock regions touched by resolved candidate-group cells.";
-    private static final int CLB_HEADROOM_EXPANSION_TILES = 5;
-    private static final int MAX_ROUTE_BRANCHES_PER_GROUP = 12;
-    private static final int MAX_HOT_NETS_PER_GROUP = 5;
-    private static final int ROUTE_PRESSURE_WINDOW_WIDTH = 5;
-    private static final int ROUTE_PRESSURE_WINDOW_HEIGHT = 5;
-    private static final int MAX_ROUTE_PRESSURE_REGIONS = 10;
-    private static final int MAX_OVERLAP_REGIONS_PER_GROUP = 10;
+    private static final int DEFAULT_CLB_HEADROOM_EXPANSION_TILES = 8;
+    private static final int DEFAULT_MAX_ROUTE_BRANCHES_PER_GROUP = 64;
+    private static final int DEFAULT_ROUTE_BRANCH_CANDIDATE_EVALUATION_LIMIT = 256;
+    private static final int DEFAULT_ROUTE_BRANCH_DIAGNOSTIC_EMIT_LIMIT = 1024;
+    private static final int DEFAULT_MAX_NET_PIPS_FOR_BRANCH_GEOMETRY = 65536;
+    private static final int DEFAULT_MAX_BRANCH_WALK_PIPS = 32768;
+    private static final int DEFAULT_MAX_HOT_NETS_PER_GROUP = 32;
+    private static final int DEFAULT_HOT_NET_EVALUATION_LIMIT = 128;
+    private static final int DEFAULT_MAX_HOT_NET_SINK_PINS = 8192;
+    private static final int DEFAULT_MAX_FANOUT_DIAGNOSTICS_PER_GROUP = 1024;
+    private static final int DEFAULT_ROUTE_PRESSURE_WINDOW_WIDTH = 5;
+    private static final int DEFAULT_ROUTE_PRESSURE_WINDOW_HEIGHT = 5;
+    private static final int DEFAULT_MAX_ROUTE_PRESSURE_REGIONS = 25;
+    private static final int DEFAULT_MAX_OVERLAP_REGIONS_PER_GROUP = 25;
     private static final int DEFAULT_HIGH_FANOUT_MIN = 100;
 
     private final DcpStore store;
+    private final Map<RoutePressureCacheKey, RoutePressureSummary> routePressureCache =
+        new HashMap<>();
 
     public CandidateGroupFeatureService(DcpStore store) {
         this.store = store;
+    }
+
+    private static final class EnrichmentOptions {
+        private final int routeBranchCandidateEvaluationLimit;
+        private final int maxEmittedRouteBranchesPerGroup;
+        private final int routeBranchDiagnosticEmitLimit;
+        private final int maxNetPipsForBranchGeometry;
+        private final int maxBranchWalkPips;
+        private final int hotNetEvaluationLimit;
+        private final int maxEmittedHotNetsPerGroup;
+        private final int maxHotNetSinkPins;
+        private final int fanoutDiagnosticEmitLimit;
+        private final int routePressureWindowWidth;
+        private final int routePressureWindowHeight;
+        private final int maxRoutePressureRegions;
+        private final int maxOverlapRegionsPerGroup;
+        private final int clbHeadroomExpansionTiles;
+
+        private EnrichmentOptions(
+            int routeBranchCandidateEvaluationLimit,
+            int maxEmittedRouteBranchesPerGroup,
+            int routeBranchDiagnosticEmitLimit,
+            int maxNetPipsForBranchGeometry,
+            int maxBranchWalkPips,
+            int hotNetEvaluationLimit,
+            int maxEmittedHotNetsPerGroup,
+            int maxHotNetSinkPins,
+            int fanoutDiagnosticEmitLimit,
+            int routePressureWindowWidth,
+            int routePressureWindowHeight,
+            int maxRoutePressureRegions,
+            int maxOverlapRegionsPerGroup,
+            int clbHeadroomExpansionTiles
+        ) {
+            this.routeBranchCandidateEvaluationLimit = routeBranchCandidateEvaluationLimit;
+            this.maxEmittedRouteBranchesPerGroup = maxEmittedRouteBranchesPerGroup;
+            this.routeBranchDiagnosticEmitLimit = routeBranchDiagnosticEmitLimit;
+            this.maxNetPipsForBranchGeometry = maxNetPipsForBranchGeometry;
+            this.maxBranchWalkPips = maxBranchWalkPips;
+            this.hotNetEvaluationLimit = hotNetEvaluationLimit;
+            this.maxEmittedHotNetsPerGroup = maxEmittedHotNetsPerGroup;
+            this.maxHotNetSinkPins = maxHotNetSinkPins;
+            this.fanoutDiagnosticEmitLimit = fanoutDiagnosticEmitLimit;
+            this.routePressureWindowWidth = routePressureWindowWidth;
+            this.routePressureWindowHeight = routePressureWindowHeight;
+            this.maxRoutePressureRegions = maxRoutePressureRegions;
+            this.maxOverlapRegionsPerGroup = maxOverlapRegionsPerGroup;
+            this.clbHeadroomExpansionTiles = clbHeadroomExpansionTiles;
+        }
     }
 
     public String enrichCandidatePathGroups(String paramsJson) {
@@ -75,6 +136,154 @@ public final class CandidateGroupFeatureService {
         if (highFanoutMin < 0) {
             throw new IllegalArgumentException("high_fanout_min must be non-negative");
         }
+        int routeBranchCandidateEvaluationLimit = JsonSupport.optionalIntField(
+            paramsJson,
+            "rw_route_branch_candidate_evaluation_limit",
+            DEFAULT_ROUTE_BRANCH_CANDIDATE_EVALUATION_LIMIT
+        );
+        if (routeBranchCandidateEvaluationLimit <= 0) {
+            throw new IllegalArgumentException(
+                "rw_route_branch_candidate_evaluation_limit must be positive"
+            );
+        }
+        int maxEmittedRouteBranchesPerGroup = JsonSupport.optionalIntField(
+            paramsJson,
+            "rw_max_emitted_route_branches_per_group",
+            DEFAULT_MAX_ROUTE_BRANCHES_PER_GROUP
+        );
+        if (maxEmittedRouteBranchesPerGroup <= 0) {
+            throw new IllegalArgumentException(
+                "rw_max_emitted_route_branches_per_group must be positive"
+            );
+        }
+        int routeBranchDiagnosticEmitLimit = JsonSupport.optionalIntField(
+            paramsJson,
+            "rw_route_branch_diagnostic_emit_limit",
+            DEFAULT_ROUTE_BRANCH_DIAGNOSTIC_EMIT_LIMIT
+        );
+        if (routeBranchDiagnosticEmitLimit <= 0) {
+            throw new IllegalArgumentException(
+                "rw_route_branch_diagnostic_emit_limit must be positive"
+            );
+        }
+        int maxNetPipsForBranchGeometry = JsonSupport.optionalIntField(
+            paramsJson,
+            "rw_max_net_pips_for_branch_geometry",
+            DEFAULT_MAX_NET_PIPS_FOR_BRANCH_GEOMETRY
+        );
+        if (maxNetPipsForBranchGeometry <= 0) {
+            throw new IllegalArgumentException(
+                "rw_max_net_pips_for_branch_geometry must be positive"
+            );
+        }
+        int maxBranchWalkPips = JsonSupport.optionalIntField(
+            paramsJson,
+            "rw_max_branch_walk_pips",
+            DEFAULT_MAX_BRANCH_WALK_PIPS
+        );
+        if (maxBranchWalkPips <= 0) {
+            throw new IllegalArgumentException("rw_max_branch_walk_pips must be positive");
+        }
+        int hotNetEvaluationLimit = JsonSupport.optionalIntField(
+            paramsJson,
+            "rw_hot_net_evaluation_limit",
+            DEFAULT_HOT_NET_EVALUATION_LIMIT
+        );
+        if (hotNetEvaluationLimit <= 0) {
+            throw new IllegalArgumentException("rw_hot_net_evaluation_limit must be positive");
+        }
+        int maxEmittedHotNetsPerGroup = JsonSupport.optionalIntField(
+            paramsJson,
+            "rw_max_emitted_hot_nets_per_group",
+            DEFAULT_MAX_HOT_NETS_PER_GROUP
+        );
+        if (maxEmittedHotNetsPerGroup <= 0) {
+            throw new IllegalArgumentException(
+                "rw_max_emitted_hot_nets_per_group must be positive"
+            );
+        }
+        int maxHotNetSinkPins = JsonSupport.optionalIntField(
+            paramsJson,
+            "rw_max_hot_net_sink_pins",
+            DEFAULT_MAX_HOT_NET_SINK_PINS
+        );
+        if (maxHotNetSinkPins <= 0) {
+            throw new IllegalArgumentException("rw_max_hot_net_sink_pins must be positive");
+        }
+        int fanoutDiagnosticEmitLimit = JsonSupport.optionalIntField(
+            paramsJson,
+            "rw_fanout_diagnostic_emit_limit",
+            DEFAULT_MAX_FANOUT_DIAGNOSTICS_PER_GROUP
+        );
+        if (fanoutDiagnosticEmitLimit <= 0) {
+            throw new IllegalArgumentException(
+                "rw_fanout_diagnostic_emit_limit must be positive"
+            );
+        }
+        int routePressureWindowWidth = JsonSupport.optionalIntField(
+            paramsJson,
+            "rw_route_pressure_window_width_tiles",
+            DEFAULT_ROUTE_PRESSURE_WINDOW_WIDTH
+        );
+        if (routePressureWindowWidth <= 0) {
+            throw new IllegalArgumentException(
+                "rw_route_pressure_window_width_tiles must be positive"
+            );
+        }
+        int routePressureWindowHeight = JsonSupport.optionalIntField(
+            paramsJson,
+            "rw_route_pressure_window_height_tiles",
+            DEFAULT_ROUTE_PRESSURE_WINDOW_HEIGHT
+        );
+        if (routePressureWindowHeight <= 0) {
+            throw new IllegalArgumentException(
+                "rw_route_pressure_window_height_tiles must be positive"
+            );
+        }
+        int maxRoutePressureRegions = JsonSupport.optionalIntField(
+            paramsJson,
+            "rw_max_route_pressure_regions",
+            DEFAULT_MAX_ROUTE_PRESSURE_REGIONS
+        );
+        if (maxRoutePressureRegions <= 0) {
+            throw new IllegalArgumentException("rw_max_route_pressure_regions must be positive");
+        }
+        int maxOverlapRegionsPerGroup = JsonSupport.optionalIntField(
+            paramsJson,
+            "rw_max_overlap_regions_per_group",
+            DEFAULT_MAX_OVERLAP_REGIONS_PER_GROUP
+        );
+        if (maxOverlapRegionsPerGroup <= 0) {
+            throw new IllegalArgumentException(
+                "rw_max_overlap_regions_per_group must be positive"
+            );
+        }
+        int clbHeadroomExpansionTiles = JsonSupport.optionalIntField(
+            paramsJson,
+            "rw_clb_headroom_expansion_tiles",
+            DEFAULT_CLB_HEADROOM_EXPANSION_TILES
+        );
+        if (clbHeadroomExpansionTiles < 0) {
+            throw new IllegalArgumentException(
+                "rw_clb_headroom_expansion_tiles must be non-negative"
+            );
+        }
+        EnrichmentOptions options = new EnrichmentOptions(
+            routeBranchCandidateEvaluationLimit,
+            maxEmittedRouteBranchesPerGroup,
+            routeBranchDiagnosticEmitLimit,
+            maxNetPipsForBranchGeometry,
+            maxBranchWalkPips,
+            hotNetEvaluationLimit,
+            maxEmittedHotNetsPerGroup,
+            maxHotNetSinkPins,
+            fanoutDiagnosticEmitLimit,
+            routePressureWindowWidth,
+            routePressureWindowHeight,
+            maxRoutePressureRegions,
+            maxOverlapRegionsPerGroup,
+            clbHeadroomExpansionTiles
+        );
         VivadoCongestionSummary vivadoCongestionSummary = parseVivadoCongestionSummary(
             JsonSupport.optionalObjectField(paramsJson, "vivado_congestion_summary")
         );
@@ -135,11 +344,13 @@ public final class CandidateGroupFeatureService {
             summary,
             mappingReportFields,
             highFanoutMin,
+            options,
             vivadoCongestionSummary
         );
     }
 
     private static GroupInput parseGroupInput(String groupJson) {
+        validateSelector(JsonSupport.requiredObjectField(groupJson, "selector"));
         return new GroupInput(
             JsonSupport.requiredStringField(groupJson, "candidate_group_id"),
             JsonSupport.requiredStringField(groupJson, "generated_vivado_path_group_name"),
@@ -151,8 +362,20 @@ public final class CandidateGroupFeatureService {
             JsonSupport.stringArrayField(groupJson, "ordered_nets"),
             parseRouteBranchObservations(groupJson),
             JsonSupport.optionalIntField(groupJson, "representative_path_count", 0),
-            JsonSupport.optionalObjectField(groupJson, "vivado_path_evidence_limits")
+            JsonSupport.optionalObjectField(groupJson, "vivado_path_evidence_limits"),
+            JsonSupport.optionalObjectField(groupJson, "mapping_payload_limits")
         );
+    }
+
+    private static void validateSelector(String selectorJson) {
+        String groupKind = JsonSupport.requiredStringField(selectorJson, "group_kind");
+        if (!SUPPORTED_GROUP_KIND.equals(groupKind)) {
+            throw new IllegalArgumentException("Unsupported candidate selector group_kind: " + groupKind);
+        }
+        List<String> throughDataPins = JsonSupport.stringArrayField(selectorJson, "through_data_pins");
+        if (!throughDataPins.isEmpty()) {
+            throw new IllegalArgumentException("Candidate selector through_data_pins must be empty");
+        }
     }
 
     private static List<RouteBranchObservation> parseRouteBranchObservations(String groupJson) {
@@ -279,7 +502,11 @@ public final class CandidateGroupFeatureService {
         return result;
     }
 
-    private static GeometryResult computePlacementGeometry(Design design, GroupMapping group) {
+    private static GeometryResult computePlacementGeometry(
+        Design design,
+        GroupMapping group,
+        EnrichmentOptions options
+    ) {
         GeometryResult geometry = new GeometryResult();
 
         SitePinInst launchPin = group.resolvedPinsByName.get(group.input.firstDataSourcePin);
@@ -399,7 +626,11 @@ public final class CandidateGroupFeatureService {
             }
         }
 
-        geometry.clbHeadroom = computeClbHeadroom(design, geometry.cellBbox);
+        geometry.clbHeadroom = computeClbHeadroom(
+            design,
+            geometry.cellBbox,
+            options.clbHeadroomExpansionTiles
+        );
         geometry.endpointMix = computeEndpointMix(group, endpointPinNames(group.input));
         return geometry;
     }
@@ -438,13 +669,18 @@ public final class CandidateGroupFeatureService {
         return balance;
     }
 
-    private static ClbHeadroom computeClbHeadroom(Design design, BBox cellBbox) {
+    private static ClbHeadroom computeClbHeadroom(
+        Design design,
+        BBox cellBbox,
+        int expansionTiles
+    ) {
         ClbHeadroom headroom = new ClbHeadroom();
+        headroom.expansionTiles = expansionTiles;
         if (cellBbox == null || !cellBbox.hasAny()) {
             headroom.unavailableReason = "cell_bbox_unavailable";
             return headroom;
         }
-        BBox expanded = cellBbox.expanded(CLB_HEADROOM_EXPANSION_TILES);
+        BBox expanded = cellBbox.expanded(expansionTiles);
         headroom.expandedBbox = expanded;
         for (Site site : design.getDevice().getAllSites()) {
             if (!isClbLikeSite(site)) {
@@ -509,16 +745,23 @@ public final class CandidateGroupFeatureService {
     private static FanoutResult computeFanout(
         GroupMapping group,
         RouteBranchResult routeBranches,
-        int highFanoutMin
+        int highFanoutMin,
+        EnrichmentOptions options
     ) {
-        FanoutResult result = new FanoutResult(highFanoutMin);
+        FanoutResult result = new FanoutResult(
+            highFanoutMin,
+            options.hotNetEvaluationLimit,
+            options.maxEmittedHotNetsPerGroup,
+            options.maxHotNetSinkPins,
+            options.fanoutDiagnosticEmitLimit
+        );
         Map<String, FanoutAccumulator> netsByName = fanoutAccumulators(group, routeBranches);
         result.consideredNetCount = netsByName.size();
-        List<HotNetEvidence> hotNets = new ArrayList<>();
+        List<HotNetCandidate> hotCandidates = new ArrayList<>();
         for (FanoutAccumulator accumulator : netsByName.values()) {
             Net net = group.resolvedNetsByName.get(accumulator.netName);
             if (net == null) {
-                result.diagnostics.add(
+                result.addDiagnostic(
                     new FanoutDiagnostic(
                         group.input.candidateGroupId,
                         accumulator.netName,
@@ -538,12 +781,70 @@ public final class CandidateGroupFeatureService {
             if (fanout < highFanoutMin) {
                 continue;
             }
-            HotNetEvidence evidence = computeHotNetEvidence(group, accumulator, net, fanout);
+            hotCandidates.add(new HotNetCandidate(accumulator, net, fanout));
+        }
+        hotCandidates.sort(HotNetCandidate.ORDER);
+        result.hotNetCount = hotCandidates.size();
+        result.hotNetCandidatesCount = hotCandidates.size();
+        int evaluationCount = Math.min(options.hotNetEvaluationLimit, hotCandidates.size());
+        result.hotNetEvaluationCount = evaluationCount;
+        result.hotNetOmittedBeforeSinkScanCount = Math.max(
+            0,
+            hotCandidates.size() - evaluationCount
+        );
+
+        List<HotNetEvidence> hotNets = new ArrayList<>();
+        for (int index = 0; index < evaluationCount; index++) {
+            HotNetCandidate candidate = hotCandidates.get(index);
+            HotNetEvidence evidence = computeHotNetEvidence(
+                group,
+                candidate.accumulator,
+                candidate.net,
+                candidate.fanout,
+                options.maxHotNetSinkPins
+            );
             hotNets.add(evidence);
-            result.hotNetCount++;
+            result.recordHotNetEvidence(evidence);
             result.sinkClusterScoreMax = Math.max(
                 result.sinkClusterScoreMax,
                 evidence.sinkClusterScore
+            );
+            if ("sampled".equals(evidence.loadGeometryStatus)) {
+                result.addDiagnostic(
+                    new FanoutDiagnostic(
+                        group.input.candidateGroupId,
+                        evidence.netName,
+                        "hot_net_sink_scan_limited",
+                        false,
+                        evidence.fanout,
+                        evidence.criticalGroupCoverage,
+                        candidate.accumulator.representativePathRankForDiagnostic(),
+                        candidate.accumulator.representativeNetIndexForDiagnostic(),
+                        evidence.sinkScanLimit,
+                        evidence.sinkScanSourceCount,
+                        evidence.sinkScanInspectedCount,
+                        evidence.sinkScanOmittedCount
+                    )
+                );
+            }
+        }
+        for (int index = evaluationCount; index < hotCandidates.size(); index++) {
+            HotNetCandidate candidate = hotCandidates.get(index);
+            result.addDiagnostic(
+                new FanoutDiagnostic(
+                    group.input.candidateGroupId,
+                    candidate.accumulator.netName,
+                    "hot_net_evaluation_window_omitted",
+                    true,
+                    candidate.fanout,
+                    candidate.accumulator.coverage(),
+                    candidate.accumulator.representativePathRankForDiagnostic(),
+                    candidate.accumulator.representativeNetIndexForDiagnostic(),
+                    -1,
+                    -1,
+                    -1,
+                    -1
+                )
             );
         }
         hotNets.sort(
@@ -553,17 +854,27 @@ public final class CandidateGroupFeatureService {
                 .thenComparing(Comparator.comparingInt((HotNetEvidence evidence) -> evidence.loadBboxAreaForSort()).reversed())
                 .thenComparing(evidence -> evidence.netName)
         );
-        int limit = Math.min(MAX_HOT_NETS_PER_GROUP, hotNets.size());
+        int limit = Math.min(options.maxEmittedHotNetsPerGroup, hotNets.size());
         for (int index = 0; index < limit; index++) {
             result.topHotNets.add(hotNets.get(index));
         }
+        result.computedHotNetOmittedByEmitCapCount = Math.max(0, hotNets.size() - limit);
         for (int index = limit; index < hotNets.size(); index++) {
             HotNetEvidence evidence = hotNets.get(index);
-            result.diagnostics.add(
+            result.addDiagnostic(
                 new FanoutDiagnostic(
                     group.input.candidateGroupId,
                     evidence.netName,
-                    "hot_net_cap_omitted"
+                    "hot_net_cap_omitted",
+                    true,
+                    evidence.fanout,
+                    evidence.criticalGroupCoverage,
+                    -1,
+                    -1,
+                    evidence.sinkScanLimit,
+                    evidence.sinkScanSourceCount,
+                    evidence.sinkScanInspectedCount,
+                    evidence.sinkScanOmittedCount
                 )
             );
         }
@@ -632,14 +943,20 @@ public final class CandidateGroupFeatureService {
         GroupMapping group,
         FanoutAccumulator accumulator,
         Net net,
-        int fanout
+        int fanout,
+        int maxHotNetSinkPins
     ) {
         List<SinkPoint> sinkPoints = new ArrayList<>();
         BBox loadBbox = new BBox();
         int unresolvedLoadCount = 0;
         List<SitePinInst> sinkPins = net.getSinkPins();
+        int sinkScanSourceCount = sinkPins == null ? 0 : sinkPins.size();
+        int sinkScanInspectedCount = 0;
         if (sinkPins != null) {
-            for (SitePinInst sinkPin : sinkPins) {
+            int scanCount = Math.min(maxHotNetSinkPins, sinkPins.size());
+            for (int index = 0; index < scanCount; index++) {
+                SitePinInst sinkPin = sinkPins.get(index);
+                sinkScanInspectedCount++;
                 Tile tile = sinkPin == null ? null : sinkPin.getTile();
                 if (tile == null) {
                     unresolvedLoadCount++;
@@ -649,11 +966,30 @@ public final class CandidateGroupFeatureService {
                 loadBbox.include(tile);
             }
         }
+        int sinkScanOmittedCount = Math.max(0, sinkScanSourceCount - sinkScanInspectedCount);
+        boolean sampledMetricsAreExact = sinkPins != null && sinkScanOmittedCount == 0;
+        String loadGeometryStatus;
+        String samplingPolicy;
+        if (sinkPins == null) {
+            loadGeometryStatus = "unavailable";
+            samplingPolicy = "sink_pins_unavailable";
+        } else if (sinkScanOmittedCount > 0) {
+            loadGeometryStatus = "sampled";
+            samplingPolicy = "rapidwright_sink_order_prefix";
+        } else if (sinkPoints.isEmpty() || !loadBbox.hasAny()) {
+            loadGeometryStatus = "unavailable";
+            samplingPolicy = "all_sinks";
+        } else {
+            loadGeometryStatus = "exact";
+            samplingPolicy = "all_sinks";
+        }
         Integer loadBboxArea = null;
         Coordinate loadCentroid = null;
         String loadGeometryReason = null;
         if (sinkPoints.isEmpty() || !loadBbox.hasAny()) {
-            loadGeometryReason = "no_resolved_load_tiles";
+            loadGeometryReason = sinkScanOmittedCount > 0
+                ? "no_resolved_sampled_load_tiles"
+                : "no_resolved_load_tiles";
         } else {
             loadBboxArea = loadBbox.areaTiles2();
             loadCentroid = centroidFromSinkPoints(sinkPoints);
@@ -691,7 +1027,15 @@ public final class CandidateGroupFeatureService {
             sinkPoints.size(),
             unresolvedLoadCount,
             accumulator.fromResolvedRouteBranch,
-            accumulator.sourcePinName == null ? "" : accumulator.sourcePinName
+            accumulator.sourcePinName == null ? "" : accumulator.sourcePinName,
+            loadGeometryStatus,
+            maxHotNetSinkPins,
+            sinkScanSourceCount,
+            sinkScanInspectedCount,
+            sinkScanOmittedCount,
+            samplingPolicy,
+            sampledMetricsAreExact,
+            sinkPins != null && sinkScanOmittedCount > 0
         );
     }
 
@@ -797,9 +1141,15 @@ public final class CandidateGroupFeatureService {
     private static RouteBranchResult computeRouteBranches(
         Design design,
         GroupMapping group,
-        Map<Net, RoutedNetGraph> routedNetGraphs
+        Map<Net, RoutedNetGraph> routedNetGraphs,
+        EnrichmentOptions options
     ) {
         RouteBranchResult result = new RouteBranchResult();
+        result.candidateEvaluationLimit = options.routeBranchCandidateEvaluationLimit;
+        result.maxEmittedBranches = options.maxEmittedRouteBranchesPerGroup;
+        result.diagnosticEmitLimit = options.routeBranchDiagnosticEmitLimit;
+        result.maxNetPipsForBranchGeometry = options.maxNetPipsForBranchGeometry;
+        result.maxBranchWalkPips = options.maxBranchWalkPips;
         Map<BranchKey, BranchAccumulator> branchesByKey = new LinkedHashMap<>();
         for (RouteBranchObservation observation : group.input.routeBranchObservations) {
             BranchKey key = new BranchKey(
@@ -823,19 +1173,63 @@ public final class CandidateGroupFeatureService {
             );
         }
         result.branchCandidateCount = branchesByKey.size();
+        List<BranchAccumulator> rankedCandidates = new ArrayList<>(branchesByKey.values());
+        rankedCandidates.sort(routeBranchCandidateComparator());
+        result.candidateEvaluationCount = Math.min(
+            options.routeBranchCandidateEvaluationLimit,
+            rankedCandidates.size()
+        );
+        result.candidateOmittedBeforeEvaluationCount =
+            rankedCandidates.size() - result.candidateEvaluationCount;
         List<RouteBranchEvidence> computedBranches = new ArrayList<>();
-        for (BranchAccumulator branch : branchesByKey.values()) {
+        for (int index = 0; index < result.candidateEvaluationCount; index++) {
+            BranchAccumulator branch = rankedCandidates.get(index);
             RouteBranchComputation computation = computeRouteBranchEvidence(
                 design,
                 group,
                 branch,
-                routedNetGraphs
+                routedNetGraphs,
+                options.maxNetPipsForBranchGeometry,
+                options.maxBranchWalkPips
             );
-            if (computation.evidence == null) {
-                result.diagnostics.add(computation.diagnostic);
-            } else {
+            if (computation.evidence != null) {
                 computedBranches.add(computation.evidence);
+            } else if (computation.fallback != null) {
+                result.geometryFallbacks.add(computation.fallback);
+                result.addDiagnostic(computation.diagnostic);
+            } else {
+                result.addDiagnostic(computation.diagnostic);
             }
+        }
+        result.computedBranchCount = computedBranches.size();
+        result.partialRouteGeometryBranchCount = result.geometryFallbacks.size();
+        result.netPipLimitedBranchCount = countRouteGeometryFallbacks(
+            result.geometryFallbacks,
+            "net_pip_limited"
+        );
+        result.branchWalkLimitedBranchCount = countRouteGeometryFallbacks(
+            result.geometryFallbacks,
+            "branch_walk_limited"
+        );
+        result.evaluatedUnavailableCount =
+            result.candidateEvaluationCount
+                - result.computedBranchCount
+                - result.partialRouteGeometryBranchCount;
+        for (int index = result.candidateEvaluationCount; index < rankedCandidates.size(); index++) {
+            BranchAccumulator branch = rankedCandidates.get(index);
+            result.addDiagnostic(
+                new RouteBranchDiagnostic(
+                    group.input.candidateGroupId,
+                    branch.key.netName,
+                    branch.key.sourcePinName,
+                    branch.key.sinkPinName,
+                    "route_branch_candidate_evaluation_window_omitted",
+                    true,
+                    branch.appearsInPathCount,
+                    normalizedRepresentativePathRank(branch),
+                    normalizedRepresentativeNetIndex(branch)
+                )
+            );
         }
         computedBranches.sort(
             Comparator.comparingInt((RouteBranchEvidence branch) -> branch.appearsInPathCount)
@@ -845,11 +1239,13 @@ public final class CandidateGroupFeatureService {
                     Comparator.comparingDouble((RouteBranchEvidence branch) -> branch.detourRatio)
                         .reversed()
                 )
+                .thenComparingInt(branch -> branch.representativeNetIndex)
                 .thenComparing(branch -> branch.netName)
                 .thenComparing(branch -> branch.sourcePinName)
                 .thenComparing(branch -> branch.sinkPinName)
         );
-        int limit = Math.min(MAX_ROUTE_BRANCHES_PER_GROUP, computedBranches.size());
+        int limit = Math.min(options.maxEmittedRouteBranchesPerGroup, computedBranches.size());
+        result.computedBranchOmittedByEmitCapCount = computedBranches.size() - limit;
         for (int index = 0; index < limit; index++) {
             RouteBranchEvidence branch = computedBranches.get(index);
             branch.branchIndex = index + 1;
@@ -857,7 +1253,7 @@ public final class CandidateGroupFeatureService {
         }
         for (int index = limit; index < computedBranches.size(); index++) {
             RouteBranchEvidence branch = computedBranches.get(index);
-            result.diagnostics.add(
+            result.addDiagnostic(
                 new RouteBranchDiagnostic(
                     group.input.candidateGroupId,
                     branch.netName,
@@ -866,7 +1262,8 @@ public final class CandidateGroupFeatureService {
                     "route_branch_cap_omitted",
                     true,
                     branch.appearsInPathCount,
-                    branch.representativePathRank
+                    branch.representativePathRank,
+                    branch.representativeNetIndex
                 )
             );
         }
@@ -877,14 +1274,57 @@ public final class CandidateGroupFeatureService {
                 .thenComparing(diagnostic -> diagnostic.sinkPinName)
                 .thenComparing(diagnostic -> diagnostic.reason)
         );
+        result.geometryFallbacks.sort(
+            Comparator.comparing((RouteBranchGeometryFallback fallback) -> fallback.netName)
+                .thenComparing(fallback -> fallback.sourcePinName)
+                .thenComparing(fallback -> fallback.sinkPinName)
+                .thenComparing(fallback -> fallback.routeGeometryStatus)
+        );
         return result;
+    }
+
+    private static int countRouteGeometryFallbacks(
+        List<RouteBranchGeometryFallback> fallbacks,
+        String status
+    ) {
+        int count = 0;
+        for (RouteBranchGeometryFallback fallback : fallbacks) {
+            if (status.equals(fallback.routeGeometryStatus)) {
+                count++;
+            }
+        }
+        return count;
+    }
+
+    private static Comparator<BranchAccumulator> routeBranchCandidateComparator() {
+        return Comparator.comparingInt((BranchAccumulator branch) -> branch.appearsInPathCount)
+            .reversed()
+            .thenComparingInt(CandidateGroupFeatureService::normalizedRepresentativePathRank)
+            .thenComparingInt(CandidateGroupFeatureService::normalizedRepresentativeNetIndex)
+            .thenComparing(branch -> branch.key.netName)
+            .thenComparing(branch -> branch.key.sourcePinName)
+            .thenComparing(branch -> branch.key.sinkPinName);
+    }
+
+    private static int normalizedRepresentativePathRank(BranchAccumulator branch) {
+        return branch.representativePathRank == Integer.MAX_VALUE
+            ? 0
+            : branch.representativePathRank;
+    }
+
+    private static int normalizedRepresentativeNetIndex(BranchAccumulator branch) {
+        return branch.representativeNetIndex == Integer.MAX_VALUE
+            ? 0
+            : branch.representativeNetIndex;
     }
 
     private static RouteBranchComputation computeRouteBranchEvidence(
         Design design,
         GroupMapping group,
         BranchAccumulator branch,
-        Map<Net, RoutedNetGraph> routedNetGraphs
+        Map<Net, RoutedNetGraph> routedNetGraphs,
+        int maxNetPipsForBranchGeometry,
+        int maxBranchWalkPips
     ) {
         BranchKey key = branch.key;
         Net net = group.resolvedNetsByName.get(key.netName);
@@ -933,6 +1373,7 @@ public final class CandidateGroupFeatureService {
         int fanout = Math.max(0, net.getFanOut());
         boolean clockLike = net.isClockNet();
         List<PIP> pips = net.getPIPs();
+        int netPipCount = pips == null ? 0 : pips.size();
         if (pips == null || pips.isEmpty()) {
             Set<String> routeTileKeys = new LinkedHashSet<>();
             routeTileKeys.add(tileKey(sourceTile));
@@ -946,6 +1387,7 @@ public final class CandidateGroupFeatureService {
                     fanout,
                     branch.appearsInPathCount,
                     branch.representativePathRank,
+                    normalizedRepresentativeNetIndex(branch),
                     0,
                     directDistance,
                     1.0,
@@ -954,9 +1396,42 @@ public final class CandidateGroupFeatureService {
                     Collections.emptyMap(),
                     clockLike,
                     sourcePin.mode,
-                    sinkPin.mode
+                    sinkPin.mode,
+                    "full",
+                    "full",
+                    netPipCount,
+                    maxNetPipsForBranchGeometry,
+                    maxBranchWalkPips
                 )
             );
+        }
+        if (netPipCount > maxNetPipsForBranchGeometry) {
+            RouteBranchGeometryFallback fallback = routeGeometryFallback(
+                key,
+                branch,
+                fanout,
+                clockLike,
+                sourcePin.mode,
+                sinkPin.mode,
+                sourceTile,
+                sinkTile,
+                netPipCount,
+                maxNetPipsForBranchGeometry,
+                maxBranchWalkPips,
+                0,
+                "net_pip_limited",
+                "net_pip_limit_exceeded"
+            );
+            RouteBranchDiagnostic diagnostic = routeDiagnostic(
+                group,
+                branch,
+                "net_pip_limit_exceeded",
+                netPipCount,
+                maxNetPipsForBranchGeometry,
+                maxBranchWalkPips,
+                0
+            );
+            return RouteBranchComputation.fallback(fallback, diagnostic);
         }
 
         RoutedNetGraph graph = routedNetGraphs.computeIfAbsent(net, RoutedNetGraph::new);
@@ -977,11 +1452,39 @@ public final class CandidateGroupFeatureService {
                 routeDiagnostic(group, branch, "sink_connected_node_unavailable")
             );
         }
-        BranchWalk walk = routedBranchWalk(graph, sourceNode, sinkNode);
+        BranchWalk walk = routedBranchWalk(graph, sourceNode, sinkNode, maxBranchWalkPips);
         if (walk == null) {
             return RouteBranchComputation.diagnostic(
                 routeDiagnostic(group, branch, "branch_walk_unavailable")
             );
+        }
+        if (walk.limited) {
+            RouteBranchGeometryFallback fallback = routeGeometryFallback(
+                key,
+                branch,
+                fanout,
+                clockLike,
+                sourcePin.mode,
+                sinkPin.mode,
+                sourceTile,
+                sinkTile,
+                netPipCount,
+                maxNetPipsForBranchGeometry,
+                maxBranchWalkPips,
+                walk.pips.size(),
+                "branch_walk_limited",
+                walk.reason
+            );
+            RouteBranchDiagnostic diagnostic = routeDiagnostic(
+                group,
+                branch,
+                "branch_walk_pip_limit_exceeded",
+                netPipCount,
+                maxNetPipsForBranchGeometry,
+                maxBranchWalkPips,
+                walk.pips.size()
+            );
+            return RouteBranchComputation.fallback(fallback, diagnostic);
         }
 
         Set<String> routeTileKeys = new LinkedHashSet<>();
@@ -1018,6 +1521,7 @@ public final class CandidateGroupFeatureService {
                 fanout,
                 branch.appearsInPathCount,
                 branch.representativePathRank,
+                normalizedRepresentativeNetIndex(branch),
                 routedLength,
                 directDistance,
                 detourRatio,
@@ -1026,13 +1530,56 @@ public final class CandidateGroupFeatureService {
                 sortedCoordinateMap(routePipCoordinatesByKey),
                 clockLike,
                 sourcePin.mode,
-                sinkPin.mode
+                sinkPin.mode,
+                "full",
+                "full",
+                netPipCount,
+                maxNetPipsForBranchGeometry,
+                maxBranchWalkPips
             )
         );
     }
 
-    private static RoutePressureSummary computeRoutePressure(Design design) {
+    private RoutePressureSummary routePressureForCheckpoint(
+        Design design,
+        Path checkpointPath,
+        long byteCount,
+        String sha256,
+        EnrichmentOptions options
+    ) {
+        RoutePressureCacheKey key = new RoutePressureCacheKey(
+            checkpointPath.toAbsolutePath().normalize().toString(),
+            byteCount,
+            sha256.toLowerCase(Locale.ROOT),
+            options.routePressureWindowWidth,
+            options.routePressureWindowHeight,
+            options.maxRoutePressureRegions,
+            ROUTE_PRESSURE_MODE
+        );
+        RoutePressureSummary cached = routePressureCache.get(key);
+        if (cached != null) {
+            return cached.copyForCacheHit();
+        }
+        RoutePressureSummary computed = computeRoutePressure(design, options);
+        computed.cacheKey = key;
+        computed.cacheStatus = "computed";
+        computed.cacheLookupStatus = "miss";
+        computed.cacheReused = false;
+        computed.scope = ROUTE_PRESSURE_SCOPE;
+        computed.mode = ROUTE_PRESSURE_MODE;
+        computed.status = computed.computed ? "computed" : "unavailable";
+        routePressureCache.put(key, computed.copyForCacheStorage());
+        return computed;
+    }
+
+    private static RoutePressureSummary computeRoutePressure(
+        Design design,
+        EnrichmentOptions options
+    ) {
         RoutePressureSummary summary = new RoutePressureSummary();
+        summary.windowWidth = options.routePressureWindowWidth;
+        summary.windowHeight = options.routePressureWindowHeight;
+        summary.maxRegions = options.maxRoutePressureRegions;
         Map<WindowKey, PressureWindowAccumulator> windows = new HashMap<>();
         for (Net net : design.getNets()) {
             if (net == null) {
@@ -1060,8 +1607,8 @@ public final class CandidateGroupFeatureService {
                 summary.routedPipsConsidered++;
                 int x = tile.getColumn();
                 int y = tile.getRow();
-                int minWindowX = Math.max(0, x - ROUTE_PRESSURE_WINDOW_WIDTH + 1);
-                int minWindowY = Math.max(0, y - ROUTE_PRESSURE_WINDOW_HEIGHT + 1);
+                int minWindowX = Math.max(0, x - options.routePressureWindowWidth + 1);
+                int minWindowY = Math.max(0, y - options.routePressureWindowHeight + 1);
                 for (int xmin = minWindowX; xmin <= x; xmin++) {
                     for (int ymin = minWindowY; ymin <= y; ymin++) {
                         WindowKey key = new WindowKey(xmin, ymin);
@@ -1098,14 +1645,14 @@ public final class CandidateGroupFeatureService {
                 .thenComparingInt(accumulator -> accumulator.key.xmin)
                 .thenComparingInt(accumulator -> accumulator.key.ymin)
         );
-        int limit = Math.min(MAX_ROUTE_PRESSURE_REGIONS, accumulators.size());
+        int limit = Math.min(options.maxRoutePressureRegions, accumulators.size());
         for (int index = 0; index < limit; index++) {
             PressureWindowAccumulator accumulator = accumulators.get(index);
             BBox bbox = new BBox();
             bbox.include(accumulator.key.xmin, accumulator.key.ymin);
             bbox.include(
-                accumulator.key.xmin + ROUTE_PRESSURE_WINDOW_WIDTH - 1,
-                accumulator.key.ymin + ROUTE_PRESSURE_WINDOW_HEIGHT - 1
+                accumulator.key.xmin + options.routePressureWindowWidth - 1,
+                accumulator.key.ymin + options.routePressureWindowHeight - 1
             );
             summary.topRegions.add(
                 new PressureRegion(
@@ -1123,9 +1670,11 @@ public final class CandidateGroupFeatureService {
         GroupMapping group,
         RouteBranchResult routeBranches,
         VivadoCongestionSummary vivadoCongestion,
-        RoutePressureSummary routePressure
+        RoutePressureSummary routePressure,
+        EnrichmentOptions options
     ) {
         OverlapResult result = new OverlapResult();
+        result.maxOverlapRegionsPerGroup = options.maxOverlapRegionsPerGroup;
         Map<String, Coordinate> groupPips = new LinkedHashMap<>();
         Map<String, Coordinate> worstPathPips = new LinkedHashMap<>();
         int bestRepresentativeRank = Integer.MAX_VALUE;
@@ -1218,6 +1767,11 @@ public final class CandidateGroupFeatureService {
 
         result.routePressureComputed = routePressure.computed;
         result.routePressureReason = routePressure.reason;
+        result.routePressureScope = routePressure.scope;
+        result.routePressureMode = routePressure.mode;
+        result.routePressureCacheStatus = routePressure.cacheStatus;
+        result.routePressureCacheLookupStatus = routePressure.cacheLookupStatus;
+        result.routePressureCacheReused = routePressure.cacheReused;
         if (routePressure.computed) {
             for (PressureRegion region : routePressure.topRegions) {
                 int groupPipsInside = countCoordinatesInside(groupPips, region.bbox);
@@ -1273,9 +1827,9 @@ public final class CandidateGroupFeatureService {
                 )
                 .thenComparing(area -> area.areaId)
         );
-        if (result.vivadoAreas.size() > MAX_OVERLAP_REGIONS_PER_GROUP) {
+        if (result.vivadoAreas.size() > result.maxOverlapRegionsPerGroup) {
             result.vivadoAreas.subList(
-                MAX_OVERLAP_REGIONS_PER_GROUP,
+                result.maxOverlapRegionsPerGroup,
                 result.vivadoAreas.size()
             ).clear();
         }
@@ -1286,9 +1840,9 @@ public final class CandidateGroupFeatureService {
                 .reversed()
                 .thenComparing(region -> region.regionId)
         );
-        if (result.pressureRegions.size() > MAX_OVERLAP_REGIONS_PER_GROUP) {
+        if (result.pressureRegions.size() > result.maxOverlapRegionsPerGroup) {
             result.pressureRegions.subList(
-                MAX_OVERLAP_REGIONS_PER_GROUP,
+                result.maxOverlapRegionsPerGroup,
                 result.pressureRegions.size()
             ).clear();
         }
@@ -1314,7 +1868,77 @@ public final class CandidateGroupFeatureService {
             branch.appearsInPathCount,
             branch.representativePathRank == Integer.MAX_VALUE
                 ? 0
-                : branch.representativePathRank
+                : branch.representativePathRank,
+            normalizedRepresentativeNetIndex(branch)
+        );
+    }
+
+    private static RouteBranchDiagnostic routeDiagnostic(
+        GroupMapping group,
+        BranchAccumulator branch,
+        String reason,
+        int netPipCount,
+        int maxNetPipsForBranchGeometry,
+        int maxBranchWalkPips,
+        int visitedWalkPipCount
+    ) {
+        return new RouteBranchDiagnostic(
+            group.input.candidateGroupId,
+            branch.key.netName,
+            branch.key.sourcePinName,
+            branch.key.sinkPinName,
+            reason,
+            true,
+            branch.appearsInPathCount,
+            branch.representativePathRank == Integer.MAX_VALUE
+                ? 0
+                : branch.representativePathRank,
+            normalizedRepresentativeNetIndex(branch),
+            netPipCount,
+            maxNetPipsForBranchGeometry,
+            maxBranchWalkPips,
+            visitedWalkPipCount
+        );
+    }
+
+    private static RouteBranchGeometryFallback routeGeometryFallback(
+        BranchKey key,
+        BranchAccumulator branch,
+        int fanout,
+        boolean clockLike,
+        String sourcePinResolutionMode,
+        String sinkPinResolutionMode,
+        Tile sourceTile,
+        Tile sinkTile,
+        int netPipCount,
+        int maxNetPipsForBranchGeometry,
+        int maxBranchWalkPips,
+        int visitedWalkPipCount,
+        String routeGeometryStatus,
+        String reason
+    ) {
+        Set<String> endpointTileKeys = new LinkedHashSet<>();
+        endpointTileKeys.add(tileKey(sourceTile));
+        endpointTileKeys.add(tileKey(sinkTile));
+        return new RouteBranchGeometryFallback(
+            key.netName,
+            key.sourcePinName,
+            key.sinkPinName,
+            fanout,
+            branch.appearsInPathCount,
+            normalizedRepresentativePathRank(branch),
+            normalizedRepresentativeNetIndex(branch),
+            sourceTile.getManhattanDistance(sinkTile),
+            sortedList(endpointTileKeys),
+            clockLike,
+            sourcePinResolutionMode,
+            sinkPinResolutionMode,
+            netPipCount,
+            maxNetPipsForBranchGeometry,
+            maxBranchWalkPips,
+            visitedWalkPipCount,
+            routeGeometryStatus,
+            reason
         );
     }
 
@@ -1442,7 +2066,8 @@ public final class CandidateGroupFeatureService {
     private static BranchWalk routedBranchWalk(
         RoutedNetGraph graph,
         Node sourceNode,
-        Node sinkNode
+        Node sinkNode,
+        int maxBranchWalkPips
     ) {
         if (sourceNode == null || sinkNode == null || graph.ambiguous) {
             return null;
@@ -1450,7 +2075,7 @@ public final class CandidateGroupFeatureService {
         if (sourceNode.equals(sinkNode)) {
             List<Node> nodes = new ArrayList<>();
             nodes.add(sourceNode);
-            return new BranchWalk(Collections.emptyList(), nodes, 0);
+            return BranchWalk.full(Collections.emptyList(), nodes, 0);
         }
         int routedPathLength = 0;
         Node currentNode = sinkNode;
@@ -1459,6 +2084,14 @@ public final class CandidateGroupFeatureService {
         List<Node> nodes = new ArrayList<>();
         nodes.add(currentNode);
         while (!currentNode.equals(sourceNode)) {
+            if (pips.size() >= maxBranchWalkPips) {
+                return BranchWalk.limited(
+                    pips,
+                    nodes,
+                    routedPathLength,
+                    "branch_walk_pip_limit_exceeded"
+                );
+            }
             if (!visited.add(currentNode)) {
                 return null;
             }
@@ -1479,7 +2112,7 @@ public final class CandidateGroupFeatureService {
             currentNode = upstreamNode;
             nodes.add(currentNode);
         }
-        return new BranchWalk(pips, nodes, routedPathLength);
+        return BranchWalk.full(pips, nodes, routedPathLength);
     }
 
     private static PinResolution resolvePin(Design design, String pinName) {
@@ -1871,7 +2504,7 @@ public final class CandidateGroupFeatureService {
         return builder.toString();
     }
 
-    private static String buildEnrichmentFields(
+    private String buildEnrichmentFields(
         Design design,
         String targetClock,
         Path checkpointPath,
@@ -1881,6 +2514,7 @@ public final class CandidateGroupFeatureService {
         Summary summary,
         String mappingReportFields,
         int highFanoutMin,
+        EnrichmentOptions options,
         VivadoCongestionSummary vivadoCongestionSummary
     ) {
         List<GeometryResult> geometries = new ArrayList<>();
@@ -1897,14 +2531,47 @@ public final class CandidateGroupFeatureService {
         int totalRouteBranches = 0;
         int totalRouteBranchDiagnostics = 0;
         int totalRouteBranchCandidates = 0;
+        int groupsWithRouteBranchEvaluationLimit = 0;
+        int totalRouteBranchCandidateEvaluationCount = 0;
+        int totalRouteBranchCandidatesOmittedBeforeEvaluation = 0;
+        int totalRouteBranchComputedBranches = 0;
+        int totalRouteBranchComputedOmittedByEmitCap = 0;
+        int groupsWithRouteGeometryLimit = 0;
+        int totalFullRouteGeometryBranches = 0;
+        int totalPartialRouteGeometryBranches = 0;
+        int totalNetPipLimitedBranches = 0;
+        int totalBranchWalkLimitedBranches = 0;
+        int totalRouteGeometryUnavailableBranches = 0;
+        int totalRouteBranchDiagnosticsOmittedByCap = 0;
         int totalHotNets = 0;
         int totalFanoutDiagnostics = 0;
+        int groupsWithHotNetEvaluationLimit = 0;
+        int groupsWithSinkScanLimit = 0;
+        int totalHotNetCandidateCount = 0;
+        int totalHotNetEvaluationCount = 0;
+        int totalHotNetsOmittedBeforeSinkScan = 0;
+        int totalComputedHotNetsOmittedByEmitCap = 0;
+        int totalSinkScanExactHotNets = 0;
+        int totalSinkScanSampledHotNets = 0;
+        int totalSinkScanSkippedHotNets = 0;
+        int totalSinkScanUnavailableHotNets = 0;
+        int totalFanoutDiagnosticsOmittedByCap = 0;
         for (GroupMapping group : groups) {
-            GeometryResult geometry = computePlacementGeometry(design, group);
+            GeometryResult geometry = computePlacementGeometry(design, group, options);
             geometries.add(geometry);
-            RouteBranchResult routeBranches = computeRouteBranches(design, group, routedNetGraphs);
+            RouteBranchResult routeBranches = computeRouteBranches(
+                design,
+                group,
+                routedNetGraphs,
+                options
+            );
             routeBranchResults.add(routeBranches);
-            FanoutResult fanout = computeFanout(group, routeBranches, highFanoutMin);
+            FanoutResult fanout = computeFanout(
+                group,
+                routeBranches,
+                highFanoutMin,
+                options
+            );
             fanoutResults.add(fanout);
             if (geometry.launch != null && geometry.captureCentroid != null) {
                 groupsWithCompleteEndpointGeometry++;
@@ -1921,16 +2588,64 @@ public final class CandidateGroupFeatureService {
             totalRouteBranches += routeBranches.branches.size();
             totalRouteBranchDiagnostics += routeBranches.diagnostics.size();
             totalRouteBranchCandidates += routeBranches.branchCandidateCount;
+            if (routeBranches.evaluationLimited()) {
+                groupsWithRouteBranchEvaluationLimit++;
+            }
+            totalRouteBranchCandidateEvaluationCount += routeBranches.candidateEvaluationCount;
+            totalRouteBranchCandidatesOmittedBeforeEvaluation += (
+                routeBranches.candidateOmittedBeforeEvaluationCount
+            );
+            totalRouteBranchComputedBranches += routeBranches.computedBranchCount;
+            totalRouteBranchComputedOmittedByEmitCap += (
+                routeBranches.computedBranchOmittedByEmitCapCount
+            );
+            if (routeBranches.routeGeometryLimited()) {
+                groupsWithRouteGeometryLimit++;
+            }
+            totalFullRouteGeometryBranches += routeBranches.fullRouteGeometryBranchCount();
+            totalPartialRouteGeometryBranches += routeBranches.partialRouteGeometryBranchCount;
+            totalNetPipLimitedBranches += routeBranches.netPipLimitedBranchCount;
+            totalBranchWalkLimitedBranches += routeBranches.branchWalkLimitedBranchCount;
+            totalRouteGeometryUnavailableBranches += (
+                routeBranches.routeGeometryUnavailableBranchCount()
+            );
+            totalRouteBranchDiagnosticsOmittedByCap += (
+                routeBranches.diagnosticsOmittedByCapCount
+            );
             totalHotNets += fanout.hotNetCount;
             totalFanoutDiagnostics += fanout.diagnostics.size();
+            if (fanout.evaluationLimited()) {
+                groupsWithHotNetEvaluationLimit++;
+            }
+            if (fanout.sinkScanLimited()) {
+                groupsWithSinkScanLimit++;
+            }
+            totalHotNetCandidateCount += fanout.hotNetCandidatesCount;
+            totalHotNetEvaluationCount += fanout.hotNetEvaluationCount;
+            totalHotNetsOmittedBeforeSinkScan += fanout.hotNetOmittedBeforeSinkScanCount;
+            totalComputedHotNetsOmittedByEmitCap += (
+                fanout.computedHotNetOmittedByEmitCapCount
+            );
+            totalSinkScanExactHotNets += fanout.sinkScanExactHotNetCount;
+            totalSinkScanSampledHotNets += fanout.sinkScanSampledHotNetCount;
+            totalSinkScanSkippedHotNets += fanout.sinkScanSkippedHotNetCount;
+            totalSinkScanUnavailableHotNets += fanout.sinkScanUnavailableHotNetCount;
+            totalFanoutDiagnosticsOmittedByCap += fanout.diagnosticsOmittedByCapCount;
         }
-        RoutePressureSummary routePressure = computeRoutePressure(design);
+        RoutePressureSummary routePressure = routePressureForCheckpoint(
+            design,
+            checkpointPath,
+            expectedByteCount,
+            expectedSha256,
+            options
+        );
         for (int index = 0; index < groups.size(); index++) {
             OverlapResult overlap = computeCongestionAndPressureOverlap(
                 groups.get(index),
                 routeBranchResults.get(index),
                 vivadoCongestionSummary,
-                routePressure
+                routePressure,
+                options
             );
             overlapResults.add(overlap);
             if (!overlap.vivadoAreas.isEmpty()) {
@@ -1985,12 +2700,179 @@ public final class CandidateGroupFeatureService {
         appendIntField(builder, "groups_with_geometry_diagnostics", groupsWithGeometryDiagnostics);
         appendIntField(builder, "groups_with_route_branches", groupsWithRouteBranches);
         appendIntField(builder, "total_route_branches", totalRouteBranches);
+        appendIntField(
+            builder,
+            "max_emitted_route_branches_per_group",
+            options.maxEmittedRouteBranchesPerGroup
+        );
+        appendIntField(
+            builder,
+            "route_branch_diagnostic_emit_limit",
+            options.routeBranchDiagnosticEmitLimit
+        );
         appendIntField(builder, "total_route_branch_candidates", totalRouteBranchCandidates);
+        appendIntField(
+            builder,
+            "route_branch_candidate_evaluation_limit",
+            options.routeBranchCandidateEvaluationLimit
+        );
+        appendIntField(
+            builder,
+            "groups_with_route_branch_evaluation_limit",
+            groupsWithRouteBranchEvaluationLimit
+        );
+        appendIntField(
+            builder,
+            "total_route_branch_candidate_evaluation_count",
+            totalRouteBranchCandidateEvaluationCount
+        );
+        appendIntField(
+            builder,
+            "total_route_branch_candidates_omitted_before_evaluation",
+            totalRouteBranchCandidatesOmittedBeforeEvaluation
+        );
+        appendIntField(
+            builder,
+            "total_route_branch_computed_branches",
+            totalRouteBranchComputedBranches
+        );
+        appendIntField(
+            builder,
+            "total_route_branch_computed_omitted_by_emit_cap",
+            totalRouteBranchComputedOmittedByEmitCap
+        );
+        appendIntField(
+            builder,
+            "max_net_pips_for_branch_geometry",
+            options.maxNetPipsForBranchGeometry
+        );
+        appendIntField(builder, "max_branch_walk_pips", options.maxBranchWalkPips);
+        appendIntField(
+            builder,
+            "groups_with_route_geometry_limit",
+            groupsWithRouteGeometryLimit
+        );
+        appendIntField(
+            builder,
+            "total_full_route_geometry_branches",
+            totalFullRouteGeometryBranches
+        );
+        appendIntField(
+            builder,
+            "total_partial_route_geometry_branches",
+            totalPartialRouteGeometryBranches
+        );
+        appendIntField(
+            builder,
+            "total_net_pip_limited_branches",
+            totalNetPipLimitedBranches
+        );
+        appendIntField(
+            builder,
+            "total_branch_walk_limited_branches",
+            totalBranchWalkLimitedBranches
+        );
+        appendIntField(
+            builder,
+            "total_route_geometry_unavailable_branches",
+            totalRouteGeometryUnavailableBranches
+        );
         appendIntField(builder, "total_route_branch_diagnostics", totalRouteBranchDiagnostics);
+        appendIntField(
+            builder,
+            "total_route_branch_diagnostics_omitted_by_cap",
+            totalRouteBranchDiagnosticsOmittedByCap
+        );
         appendIntField(builder, "groups_with_hot_fanout_nets", groupsWithHotNets);
         appendIntField(builder, "total_hot_fanout_nets", totalHotNets);
+        appendIntField(
+            builder,
+            "max_emitted_hot_nets_per_group",
+            options.maxEmittedHotNetsPerGroup
+        );
+        appendIntField(
+            builder,
+            "fanout_diagnostic_emit_limit",
+            options.fanoutDiagnosticEmitLimit
+        );
         appendIntField(builder, "total_fanout_diagnostics", totalFanoutDiagnostics);
+        appendIntField(builder, "hot_net_evaluation_limit", options.hotNetEvaluationLimit);
+        appendIntField(builder, "max_hot_net_sink_pins", options.maxHotNetSinkPins);
+        appendIntField(
+            builder,
+            "groups_with_hot_net_evaluation_limit",
+            groupsWithHotNetEvaluationLimit
+        );
+        appendIntField(builder, "groups_with_sink_scan_limit", groupsWithSinkScanLimit);
+        appendIntField(builder, "total_hot_net_candidates", totalHotNetCandidateCount);
+        appendIntField(
+            builder,
+            "total_hot_net_evaluation_count",
+            totalHotNetEvaluationCount
+        );
+        appendIntField(
+            builder,
+            "total_hot_nets_omitted_before_sink_scan",
+            totalHotNetsOmittedBeforeSinkScan
+        );
+        appendIntField(
+            builder,
+            "total_computed_hot_nets_omitted_by_emit_cap",
+            totalComputedHotNetsOmittedByEmitCap
+        );
+        appendIntField(
+            builder,
+            "total_sink_scan_exact_hot_nets",
+            totalSinkScanExactHotNets
+        );
+        appendIntField(
+            builder,
+            "total_sink_scan_sampled_hot_nets",
+            totalSinkScanSampledHotNets
+        );
+        appendIntField(
+            builder,
+            "total_sink_scan_skipped_hot_nets",
+            totalSinkScanSkippedHotNets
+        );
+        appendIntField(
+            builder,
+            "total_sink_scan_unavailable_hot_nets",
+            totalSinkScanUnavailableHotNets
+        );
+        appendIntField(
+            builder,
+            "total_fanout_diagnostics_omitted_by_cap",
+            totalFanoutDiagnosticsOmittedByCap
+        );
         appendBooleanField(builder, "rapidwright_route_pressure_computed", routePressure.computed);
+        appendStringField(
+            builder,
+            "rapidwright_route_pressure_cache_status",
+            routePressure.cacheStatus
+        );
+        appendStringField(
+            builder,
+            "rapidwright_route_pressure_cache_lookup_status",
+            routePressure.cacheLookupStatus
+        );
+        appendStringField(builder, "rapidwright_route_pressure_scope", routePressure.scope);
+        appendStringField(builder, "rapidwright_route_pressure_status", routePressure.status);
+        appendIntField(
+            builder,
+            "rapidwright_route_pressure_computed_count",
+            "computed".equals(routePressure.cacheStatus) ? 1 : 0
+        );
+        appendIntField(
+            builder,
+            "rapidwright_route_pressure_cache_hit_count",
+            "hit".equals(routePressure.cacheStatus) ? 1 : 0
+        );
+        appendIntField(
+            builder,
+            "rapidwright_route_pressure_cache_miss_count",
+            "miss".equals(routePressure.cacheLookupStatus) ? 1 : 0
+        );
         appendIntField(
             builder,
             "rapidwright_pressure_region_count",
@@ -2061,6 +2943,8 @@ public final class CandidateGroupFeatureService {
         appendRouteBranches(builder, routeBranches.branches, false);
         appendFieldName(builder, "route_branch_details");
         appendRouteBranches(builder, routeBranches.branches, true);
+        appendFieldName(builder, "route_branch_geometry_fallbacks");
+        appendRouteBranchGeometryFallbacks(builder, routeBranches.geometryFallbacks);
         appendFieldName(builder, "route_branch_diagnostics");
         appendRouteBranchDiagnostics(builder, routeBranches.diagnostics);
         appendFieldName(builder, "route_branch_summary");
@@ -2075,9 +2959,84 @@ public final class CandidateGroupFeatureService {
             "candidate_branch_count",
             routeBranches.branchCandidateCount
         );
+        appendIntField(
+            builder,
+            "candidate_evaluation_limit",
+            routeBranches.candidateEvaluationLimit
+        );
+        appendIntField(
+            builder,
+            "candidate_evaluation_count",
+            routeBranches.candidateEvaluationCount
+        );
+        appendIntField(
+            builder,
+            "candidate_omitted_before_evaluation_count",
+            routeBranches.candidateOmittedBeforeEvaluationCount
+        );
+        appendIntField(
+            builder,
+            "evaluated_unavailable_count",
+            routeBranches.evaluatedUnavailableCount
+        );
+        appendIntField(
+            builder,
+            "computed_branch_count",
+            routeBranches.computedBranchCount
+        );
         appendIntField(builder, "emitted_branch_count", routeBranches.branches.size());
+        appendIntField(
+            builder,
+            "computed_branch_omitted_by_emit_cap_count",
+            routeBranches.computedBranchOmittedByEmitCapCount
+        );
+        appendIntField(
+            builder,
+            "max_net_pips_for_branch_geometry",
+            routeBranches.maxNetPipsForBranchGeometry
+        );
+        appendIntField(builder, "max_branch_walk_pips", routeBranches.maxBranchWalkPips);
+        appendIntField(
+            builder,
+            "full_route_geometry_branch_count",
+            routeBranches.fullRouteGeometryBranchCount()
+        );
+        appendIntField(
+            builder,
+            "partial_route_geometry_branch_count",
+            routeBranches.partialRouteGeometryBranchCount
+        );
+        appendIntField(
+            builder,
+            "net_pip_limited_branch_count",
+            routeBranches.netPipLimitedBranchCount
+        );
+        appendIntField(
+            builder,
+            "branch_walk_limited_branch_count",
+            routeBranches.branchWalkLimitedBranchCount
+        );
+        appendIntField(
+            builder,
+            "route_geometry_unavailable_branch_count",
+            routeBranches.routeGeometryUnavailableBranchCount()
+        );
+        appendBooleanField(
+            builder,
+            "route_geometry_limited",
+            routeBranches.routeGeometryLimited()
+        );
         appendIntField(builder, "diagnostic_count", routeBranches.diagnostics.size());
-        appendIntField(builder, "max_emitted_branches", MAX_ROUTE_BRANCHES_PER_GROUP);
+        appendIntField(builder, "diagnostic_emit_limit", routeBranches.diagnosticEmitLimit);
+        appendIntField(
+            builder,
+            "diagnostics_omitted_by_cap_count",
+            routeBranches.diagnosticsOmittedByCapCount
+        );
+        appendIntField(builder, "max_emitted_branches", routeBranches.maxEmittedBranches);
+        appendBooleanField(builder, "evaluation_limited", routeBranches.evaluationLimited());
+        appendBooleanField(builder, "source_limited", routeBranches.sourceLimited());
+        appendStringField(builder, "status", routeBranches.status());
         appendFieldName(builder, "alternate_routing_richness");
         builder.append("{");
         appendBooleanField(builder, "computed", false);
@@ -2119,6 +3078,11 @@ public final class CandidateGroupFeatureService {
             && !group.input.vivadoPathEvidenceLimitsJson.isEmpty()) {
             appendFieldName(builder, "vivado_path_evidence_limits");
             builder.append(group.input.vivadoPathEvidenceLimitsJson);
+        }
+        if (group.input.mappingPayloadLimitsJson != null
+            && !group.input.mappingPayloadLimitsJson.isEmpty()) {
+            appendFieldName(builder, "mapping_payload_limits");
+            builder.append(group.input.mappingPayloadLimitsJson);
         }
         appendFieldName(builder, "input_object_counts");
         builder.append("{");
@@ -2258,6 +3222,8 @@ public final class CandidateGroupFeatureService {
             appendStringField(builder, "net", branch.netName);
             appendStringField(builder, "source_pin", branch.sourcePinName);
             appendStringField(builder, "sink_pin", branch.sinkPinName);
+            appendStringField(builder, "route_geometry_status", branch.routeGeometryStatus);
+            appendStringField(builder, "route_geometry_computed", branch.routeGeometryComputed);
             appendIntField(builder, "fanout", branch.fanout);
             appendIntField(builder, "appears_in_path_count", branch.appearsInPathCount);
             appendIntField(builder, "routed_length_tiles", branch.routedLengthTiles);
@@ -2265,6 +3231,13 @@ public final class CandidateGroupFeatureService {
             appendDoubleField(builder, "detour_ratio", branch.detourRatio);
             appendIntField(builder, "route_tile_count", branch.routeTileKeys.size());
             appendIntField(builder, "route_pip_count", branch.routePipKeys.size());
+            appendIntField(builder, "net_pip_count", branch.netPipCount);
+            appendIntField(
+                builder,
+                "max_net_pips_for_branch_geometry",
+                branch.maxNetPipsForBranchGeometry
+            );
+            appendIntField(builder, "max_branch_walk_pips", branch.maxBranchWalkPips);
             appendBooleanField(builder, "clock_like", branch.clockLike);
             if (includePrivateKeys) {
                 appendIntField(
@@ -2285,6 +3258,70 @@ public final class CandidateGroupFeatureService {
                 appendStringArrayField(builder, "route_tile_keys", branch.routeTileKeys);
                 appendStringArrayField(builder, "route_pip_keys", branch.routePipKeys);
             }
+            builder.append("}");
+        }
+        builder.append("]");
+    }
+
+    private static void appendRouteBranchGeometryFallbacks(
+        StringBuilder builder,
+        List<RouteBranchGeometryFallback> fallbacks
+    ) {
+        builder.append("[");
+        for (int index = 0; index < fallbacks.size(); index++) {
+            if (index > 0) {
+                builder.append(",");
+            }
+            RouteBranchGeometryFallback fallback = fallbacks.get(index);
+            builder.append("{");
+            appendStringField(builder, "source", "RapidWright route geometry endpoint fallback");
+            appendStringField(builder, "net", fallback.netName);
+            appendStringField(builder, "source_pin", fallback.sourcePinName);
+            appendStringField(builder, "sink_pin", fallback.sinkPinName);
+            appendStringField(
+                builder,
+                "route_geometry_status",
+                fallback.routeGeometryStatus
+            );
+            appendStringField(
+                builder,
+                "route_geometry_computed",
+                fallback.routeGeometryComputed
+            );
+            appendStringField(builder, "reason", fallback.reason);
+            appendIntField(builder, "fanout", fallback.fanout);
+            appendIntField(builder, "appears_in_path_count", fallback.appearsInPathCount);
+            appendIntField(
+                builder,
+                "representative_path_rank",
+                fallback.representativePathRank
+            );
+            appendIntField(
+                builder,
+                "representative_net_index",
+                fallback.representativeNetIndex
+            );
+            appendIntField(builder, "direct_distance_tiles", fallback.directDistanceTiles);
+            appendStringArrayField(builder, "endpoint_tile_keys", fallback.endpointTileKeys);
+            appendBooleanField(builder, "clock_like", fallback.clockLike);
+            appendStringField(
+                builder,
+                "source_pin_resolution_mode",
+                fallback.sourcePinResolutionMode
+            );
+            appendStringField(
+                builder,
+                "sink_pin_resolution_mode",
+                fallback.sinkPinResolutionMode
+            );
+            appendIntField(builder, "net_pip_count", fallback.netPipCount);
+            appendIntField(
+                builder,
+                "max_net_pips_for_branch_geometry",
+                fallback.maxNetPipsForBranchGeometry
+            );
+            appendIntField(builder, "max_branch_walk_pips", fallback.maxBranchWalkPips);
+            appendIntField(builder, "visited_walk_pip_count", fallback.visitedWalkPipCount);
             builder.append("}");
         }
         builder.append("]");
@@ -2321,6 +3358,35 @@ public final class CandidateGroupFeatureService {
                 "representative_path_rank",
                 diagnostic.representativePathRank
             );
+            appendIntField(
+                builder,
+                "representative_net_index",
+                diagnostic.representativeNetIndex
+            );
+            if (diagnostic.netPipCount >= 0) {
+                appendIntField(builder, "net_pip_count", diagnostic.netPipCount);
+            }
+            if (diagnostic.maxNetPipsForBranchGeometry >= 0) {
+                appendIntField(
+                    builder,
+                    "max_net_pips_for_branch_geometry",
+                    diagnostic.maxNetPipsForBranchGeometry
+                );
+            }
+            if (diagnostic.maxBranchWalkPips >= 0) {
+                appendIntField(
+                    builder,
+                    "max_branch_walk_pips",
+                    diagnostic.maxBranchWalkPips
+                );
+            }
+            if (diagnostic.visitedWalkPipCount >= 0) {
+                appendIntField(
+                    builder,
+                    "visited_walk_pip_count",
+                    diagnostic.visitedWalkPipCount
+                );
+            }
             builder.append("}");
         }
         builder.append("]");
@@ -2332,6 +3398,71 @@ public final class CandidateGroupFeatureService {
         appendIntField(builder, "hot_net_count", fanout.hotNetCount);
         appendIntField(builder, "max_fanout", fanout.maxFanout);
         appendDoubleField(builder, "sink_cluster_score_max", fanout.sinkClusterScoreMax);
+        appendStringField(
+            builder,
+            "sink_cluster_score_max_status",
+            fanout.sinkClusterScoreMaxStatus()
+        );
+        appendBooleanField(
+            builder,
+            "sink_cluster_score_max_metrics_are_exact",
+            "exact".equals(fanout.sinkClusterScoreMaxStatus())
+        );
+        if (!fanout.sinkClusterScoreMaxReason().isEmpty()) {
+            appendStringField(
+                builder,
+                "sink_cluster_score_max_reason",
+                fanout.sinkClusterScoreMaxReason()
+            );
+        }
+        appendIntField(builder, "high_fanout_min", fanout.highFanoutMin);
+        appendIntField(builder, "hot_net_evaluation_limit", fanout.hotNetEvaluationLimit);
+        appendIntField(builder, "max_emitted_hot_nets", fanout.maxEmittedHotNets);
+        appendIntField(builder, "max_sink_pins_per_hot_net", fanout.maxHotNetSinkPins);
+        appendIntField(builder, "hot_net_candidates_count", fanout.hotNetCandidatesCount);
+        appendIntField(builder, "hot_net_evaluation_count", fanout.hotNetEvaluationCount);
+        appendIntField(
+            builder,
+            "hot_net_omitted_before_sink_scan_count",
+            fanout.hotNetOmittedBeforeSinkScanCount
+        );
+        appendIntField(builder, "emitted_hot_net_count", fanout.topHotNets.size());
+        appendIntField(
+            builder,
+            "computed_hot_net_omitted_by_emit_cap_count",
+            fanout.computedHotNetOmittedByEmitCapCount
+        );
+        appendIntField(
+            builder,
+            "sink_scan_exact_hot_net_count",
+            fanout.sinkScanExactHotNetCount
+        );
+        appendIntField(
+            builder,
+            "sink_scan_sampled_hot_net_count",
+            fanout.sinkScanSampledHotNetCount
+        );
+        appendIntField(
+            builder,
+            "sink_scan_skipped_hot_net_count",
+            fanout.sinkScanSkippedHotNetCount
+        );
+        appendIntField(
+            builder,
+            "sink_scan_unavailable_hot_net_count",
+            fanout.sinkScanUnavailableHotNetCount
+        );
+        appendIntField(builder, "diagnostic_count", fanout.diagnostics.size());
+        appendIntField(builder, "diagnostic_emit_limit", fanout.diagnosticEmitLimit);
+        appendIntField(
+            builder,
+            "diagnostics_omitted_by_cap_count",
+            fanout.diagnosticsOmittedByCapCount
+        );
+        appendBooleanField(builder, "evaluation_limited", fanout.evaluationLimited());
+        appendBooleanField(builder, "sink_scan_limited", fanout.sinkScanLimited());
+        appendBooleanField(builder, "source_limited", fanout.sourceLimited());
+        appendStringField(builder, "status", fanout.status());
         appendFieldName(builder, "top_hot_nets");
         appendHotNets(builder, fanout.topHotNets, false);
         builder.append("}");
@@ -2350,8 +3481,57 @@ public final class CandidateGroupFeatureService {
         appendIntField(builder, "clock_like_net_count", fanout.clockLikeNetCount);
         appendIntField(builder, "hot_net_count", fanout.hotNetCount);
         appendIntField(builder, "emitted_hot_net_count", fanout.topHotNets.size());
-        appendIntField(builder, "max_emitted_hot_nets", MAX_HOT_NETS_PER_GROUP);
+        appendIntField(builder, "max_emitted_hot_nets", fanout.maxEmittedHotNets);
+        appendIntField(builder, "hot_net_evaluation_limit", fanout.hotNetEvaluationLimit);
+        appendIntField(builder, "max_sink_pins_per_hot_net", fanout.maxHotNetSinkPins);
+        appendIntField(builder, "hot_net_candidates_count", fanout.hotNetCandidatesCount);
+        appendIntField(builder, "hot_net_evaluation_count", fanout.hotNetEvaluationCount);
+        appendIntField(
+            builder,
+            "hot_net_omitted_before_sink_scan_count",
+            fanout.hotNetOmittedBeforeSinkScanCount
+        );
+        appendIntField(
+            builder,
+            "computed_hot_net_omitted_by_emit_cap_count",
+            fanout.computedHotNetOmittedByEmitCapCount
+        );
+        appendIntField(
+            builder,
+            "sink_scan_exact_hot_net_count",
+            fanout.sinkScanExactHotNetCount
+        );
+        appendIntField(
+            builder,
+            "sink_scan_sampled_hot_net_count",
+            fanout.sinkScanSampledHotNetCount
+        );
+        appendIntField(
+            builder,
+            "sink_scan_skipped_hot_net_count",
+            fanout.sinkScanSkippedHotNetCount
+        );
+        appendIntField(
+            builder,
+            "sink_scan_unavailable_hot_net_count",
+            fanout.sinkScanUnavailableHotNetCount
+        );
+        appendBooleanField(builder, "evaluation_limited", fanout.evaluationLimited());
+        appendBooleanField(builder, "sink_scan_limited", fanout.sinkScanLimited());
+        appendBooleanField(builder, "source_limited", fanout.sourceLimited());
+        appendStringField(builder, "status", fanout.status());
+        appendIntField(builder, "diagnostic_emit_limit", fanout.diagnosticEmitLimit);
+        appendIntField(
+            builder,
+            "diagnostics_omitted_by_cap_count",
+            fanout.diagnosticsOmittedByCapCount
+        );
         appendDoubleField(builder, "sink_cluster_score_max", fanout.sinkClusterScoreMax);
+        appendStringField(
+            builder,
+            "sink_cluster_score_max_status",
+            fanout.sinkClusterScoreMaxStatus()
+        );
         appendFieldName(builder, "top_hot_net_details");
         appendHotNets(builder, fanout.topHotNets, true);
         builder.append("}");
@@ -2375,6 +3555,34 @@ public final class CandidateGroupFeatureService {
                 builder,
                 "critical_group_coverage",
                 hotNet.criticalGroupCoverage
+            );
+            appendStringField(builder, "load_geometry_status", hotNet.loadGeometryStatus);
+            appendIntField(builder, "sink_scan_limit", hotNet.sinkScanLimit);
+            appendIntField(
+                builder,
+                "sink_scan_source_count",
+                hotNet.sinkScanSourceCount
+            );
+            appendIntField(
+                builder,
+                "sink_scan_inspected_count",
+                hotNet.sinkScanInspectedCount
+            );
+            appendIntField(
+                builder,
+                "sink_scan_omitted_count",
+                hotNet.sinkScanOmittedCount
+            );
+            appendStringField(builder, "sampling_policy", hotNet.samplingPolicy);
+            appendBooleanField(
+                builder,
+                "sampled_metrics_are_exact",
+                hotNet.sampledMetricsAreExact
+            );
+            appendBooleanField(
+                builder,
+                "sink_scan_api_materialized_full_list",
+                hotNet.sinkScanApiMaterializedFullList
             );
             if (hotNet.loadBboxAreaTiles2 == null) {
                 appendUnavailableField(
@@ -2442,6 +3650,59 @@ public final class CandidateGroupFeatureService {
             appendStringField(builder, "candidate_group_id", diagnostic.candidateGroupId);
             appendStringField(builder, "net", diagnostic.netName);
             appendStringField(builder, "reason", diagnostic.reason);
+            appendBooleanField(
+                builder,
+                "omitted_from_snapshot",
+                diagnostic.omittedFromSnapshot
+            );
+            if (diagnostic.fanout >= 0) {
+                appendIntField(builder, "fanout", diagnostic.fanout);
+            }
+            if (diagnostic.criticalGroupCoverage >= 0) {
+                appendIntField(
+                    builder,
+                    "critical_group_coverage",
+                    diagnostic.criticalGroupCoverage
+                );
+            }
+            if (diagnostic.representativePathRank >= 0) {
+                appendIntField(
+                    builder,
+                    "representative_path_rank",
+                    diagnostic.representativePathRank
+                );
+            }
+            if (diagnostic.representativeNetIndex >= 0) {
+                appendIntField(
+                    builder,
+                    "representative_net_index",
+                    diagnostic.representativeNetIndex
+                );
+            }
+            if (diagnostic.sinkScanLimit >= 0) {
+                appendIntField(builder, "sink_scan_limit", diagnostic.sinkScanLimit);
+            }
+            if (diagnostic.sinkScanSourceCount >= 0) {
+                appendIntField(
+                    builder,
+                    "sink_scan_source_count",
+                    diagnostic.sinkScanSourceCount
+                );
+            }
+            if (diagnostic.sinkScanInspectedCount >= 0) {
+                appendIntField(
+                    builder,
+                    "sink_scan_inspected_count",
+                    diagnostic.sinkScanInspectedCount
+                );
+            }
+            if (diagnostic.sinkScanOmittedCount >= 0) {
+                appendIntField(
+                    builder,
+                    "sink_scan_omitted_count",
+                    diagnostic.sinkScanOmittedCount
+                );
+            }
             builder.append("}");
         }
         builder.append("]");
@@ -2503,6 +3764,26 @@ public final class CandidateGroupFeatureService {
         appendStringField(builder, "source", ROUTE_PRESSURE_SOURCE);
         appendBooleanField(builder, "computed", summary.computed);
         appendStringField(builder, "definition", ROUTE_PRESSURE_DEFINITION);
+        appendStringField(builder, "scope", summary.scope);
+        appendStringField(builder, "route_pressure_mode", summary.mode);
+        appendStringField(builder, "status", summary.status);
+        appendStringField(builder, "cache_status", summary.cacheStatus);
+        appendStringField(builder, "cache_lookup_status", summary.cacheLookupStatus);
+        appendBooleanField(builder, "cache_reused", summary.cacheReused);
+        appendFieldName(builder, "cache_key");
+        appendRoutePressureCacheKey(builder, summary.cacheKey);
+        appendIntField(builder, "total_nets_visited", summary.totalNetsVisited);
+        appendIntField(builder, "routed_nets_with_pips", summary.routedNetsWithPips);
+        appendIntField(builder, "routed_pips_considered", summary.routedPipsConsidered);
+        appendIntField(builder, "skipped_pips_without_tile", summary.skippedPipsWithoutTile);
+        appendIntField(builder, "candidate_window_count", summary.candidateWindowCount);
+        appendIntField(builder, "max_route_pressure_regions", summary.maxRegions);
+        appendFieldName(builder, "window_size_tiles");
+        builder.append("[")
+            .append(summary.windowWidth)
+            .append(",")
+            .append(summary.windowHeight)
+            .append("]");
         if (!summary.computed) {
             appendStringField(
                 builder,
@@ -2512,12 +3793,6 @@ public final class CandidateGroupFeatureService {
             builder.append("}");
             return;
         }
-        appendFieldName(builder, "window_size_tiles");
-        builder.append("[")
-            .append(ROUTE_PRESSURE_WINDOW_WIDTH)
-            .append(",")
-            .append(ROUTE_PRESSURE_WINDOW_HEIGHT)
-            .append("]");
         appendFieldName(builder, "top_pressure_regions");
         builder.append("[");
         for (int index = 0; index < summary.topRegions.size(); index++) {
@@ -2541,12 +3816,44 @@ public final class CandidateGroupFeatureService {
         builder.append("}");
     }
 
+    private static void appendRoutePressureCacheKey(
+        StringBuilder builder,
+        RoutePressureCacheKey key
+    ) {
+        builder.append("{");
+        appendStringField(builder, "checkpoint_path", key.checkpointPath);
+        appendLongField(builder, "checkpoint_byte_count", key.byteCount);
+        appendStringField(
+            builder,
+            "checkpoint_sha256_prefix",
+            sha256Prefix(key.sha256)
+        );
+        appendFieldName(builder, "window_size_tiles");
+        builder.append("[")
+            .append(key.windowWidth)
+            .append(",")
+            .append(key.windowHeight)
+            .append("]");
+        appendIntField(builder, "max_route_pressure_regions", key.maxRegions);
+        appendStringField(builder, "route_pressure_mode", key.mode);
+        builder.append("}");
+    }
+
     private static void appendRoutePressureDiagnostics(
         StringBuilder builder,
         RoutePressureSummary summary
     ) {
         builder.append("{");
         appendStringField(builder, "source", ROUTE_PRESSURE_SOURCE);
+        appendStringField(builder, "definition", ROUTE_PRESSURE_DEFINITION);
+        appendStringField(builder, "scope", summary.scope);
+        appendStringField(builder, "route_pressure_mode", summary.mode);
+        appendStringField(builder, "status", summary.status);
+        appendStringField(builder, "cache_status", summary.cacheStatus);
+        appendStringField(builder, "cache_lookup_status", summary.cacheLookupStatus);
+        appendBooleanField(builder, "cache_reused", summary.cacheReused);
+        appendFieldName(builder, "cache_key");
+        appendRoutePressureCacheKey(builder, summary.cacheKey);
         appendStringField(
             builder,
             "net_policy",
@@ -2554,9 +3861,9 @@ public final class CandidateGroupFeatureService {
         );
         appendFieldName(builder, "window_size_tiles");
         builder.append("[")
-            .append(ROUTE_PRESSURE_WINDOW_WIDTH)
+            .append(summary.windowWidth)
             .append(",")
-            .append(ROUTE_PRESSURE_WINDOW_HEIGHT)
+            .append(summary.windowHeight)
             .append("]");
         appendIntField(builder, "total_nets_visited", summary.totalNetsVisited);
         appendIntField(builder, "routed_nets_with_pips", summary.routedNetsWithPips);
@@ -2620,6 +3927,23 @@ public final class CandidateGroupFeatureService {
         builder.append("{");
         appendStringField(builder, "source", ROUTE_PRESSURE_OVERLAP_SOURCE);
         appendBooleanField(builder, "computed", overlap.routePressureComputed);
+        appendStringField(builder, "scope", overlap.routePressureScope);
+        appendStringField(builder, "route_pressure_mode", overlap.routePressureMode);
+        appendStringField(
+            builder,
+            "route_pressure_cache_status",
+            overlap.routePressureCacheStatus
+        );
+        appendStringField(
+            builder,
+            "route_pressure_cache_lookup_status",
+            overlap.routePressureCacheLookupStatus
+        );
+        appendBooleanField(
+            builder,
+            "route_pressure_cache_reused",
+            overlap.routePressureCacheReused
+        );
         if (!overlap.routePressureComputed) {
             appendStringField(
                 builder,
@@ -2683,7 +4007,11 @@ public final class CandidateGroupFeatureService {
             "resolved_cell_coordinate_count",
             overlap.resolvedCellCoordinateCount
         );
-        appendIntField(builder, "max_overlap_regions_per_group", MAX_OVERLAP_REGIONS_PER_GROUP);
+        appendIntField(
+            builder,
+            "max_overlap_regions_per_group",
+            overlap.maxOverlapRegionsPerGroup
+        );
         builder.append("}");
     }
 
@@ -2793,10 +4121,10 @@ public final class CandidateGroupFeatureService {
             builder,
             "definition",
             "CLB-like sites in cell bbox expanded by "
-                + CLB_HEADROOM_EXPANSION_TILES
+                + headroom.expansionTiles
                 + " tile columns/rows; value=(available-occupied)/available."
         );
-        appendIntField(builder, "expansion_tiles", CLB_HEADROOM_EXPANSION_TILES);
+        appendIntField(builder, "expansion_tiles", headroom.expansionTiles);
         appendIntField(builder, "available_clb_like_sites", headroom.availableClbLikeSites);
         appendIntField(builder, "occupied_clb_like_sites", headroom.occupiedClbLikeSites);
         appendFieldName(builder, "expanded_bbox_tiles");
@@ -2965,6 +4293,13 @@ public final class CandidateGroupFeatureService {
         return text;
     }
 
+    private static String sha256Prefix(String sha256) {
+        if (sha256 == null || sha256.length() <= 16) {
+            return sha256 == null ? "" : sha256;
+        }
+        return sha256.substring(0, 16);
+    }
+
     private static final class GroupInput {
         private final String candidateGroupId;
         private final String generatedGroupName;
@@ -2977,6 +4312,7 @@ public final class CandidateGroupFeatureService {
         private final List<RouteBranchObservation> routeBranchObservations;
         private final int representativePathCount;
         private final String vivadoPathEvidenceLimitsJson;
+        private final String mappingPayloadLimitsJson;
 
         private GroupInput(
             String candidateGroupId,
@@ -2989,7 +4325,8 @@ public final class CandidateGroupFeatureService {
             List<String> orderedNets,
             List<RouteBranchObservation> routeBranchObservations,
             int representativePathCount,
-            String vivadoPathEvidenceLimitsJson
+            String vivadoPathEvidenceLimitsJson,
+            String mappingPayloadLimitsJson
         ) {
             this.candidateGroupId = candidateGroupId;
             this.generatedGroupName = generatedGroupName;
@@ -3002,6 +4339,7 @@ public final class CandidateGroupFeatureService {
             this.routeBranchObservations = routeBranchObservations;
             this.representativePathCount = representativePathCount;
             this.vivadoPathEvidenceLimitsJson = vivadoPathEvidenceLimitsJson;
+            this.mappingPayloadLimitsJson = mappingPayloadLimitsJson;
         }
     }
 
@@ -3138,6 +4476,15 @@ public final class CandidateGroupFeatureService {
             }
             return (xmax - xmin + 1) * (ymax - ymin + 1);
         }
+
+        private BBox copy() {
+            BBox copy = new BBox();
+            copy.xmin = xmin;
+            copy.xmax = xmax;
+            copy.ymin = ymin;
+            copy.ymax = ymax;
+            return copy;
+        }
     }
 
     private static final class LogicBalance {
@@ -3151,6 +4498,7 @@ public final class CandidateGroupFeatureService {
         private Double value;
         private String unavailableReason;
         private BBox expandedBbox;
+        private int expansionTiles;
         private int availableClbLikeSites;
         private int occupiedClbLikeSites;
     }
@@ -3184,21 +4532,166 @@ public final class CandidateGroupFeatureService {
             }
             return 1;
         }
+
+        private int representativePathRankForSort() {
+            return representativePathRank == Integer.MAX_VALUE ? Integer.MAX_VALUE : representativePathRank;
+        }
+
+        private int representativeNetIndexForSort() {
+            return representativeNetIndex == Integer.MAX_VALUE ? Integer.MAX_VALUE : representativeNetIndex;
+        }
+
+        private int representativePathRankForDiagnostic() {
+            return representativePathRank == Integer.MAX_VALUE ? -1 : representativePathRank;
+        }
+
+        private int representativeNetIndexForDiagnostic() {
+            return representativeNetIndex == Integer.MAX_VALUE ? -1 : representativeNetIndex;
+        }
+    }
+
+    private static final class HotNetCandidate {
+        private static final Comparator<HotNetCandidate> ORDER =
+            Comparator.comparingInt((HotNetCandidate candidate) -> candidate.accumulator.coverage())
+                .reversed()
+                .thenComparing(Comparator.comparingInt((HotNetCandidate candidate) -> candidate.fanout).reversed())
+                .thenComparing(candidate -> candidate.accumulator.representativePathRankForSort())
+                .thenComparing(candidate -> candidate.accumulator.representativeNetIndexForSort())
+                .thenComparing(candidate -> candidate.accumulator.netName);
+
+        private final FanoutAccumulator accumulator;
+        private final Net net;
+        private final int fanout;
+
+        private HotNetCandidate(FanoutAccumulator accumulator, Net net, int fanout) {
+            this.accumulator = accumulator;
+            this.net = net;
+            this.fanout = fanout;
+        }
     }
 
     private static final class FanoutResult {
         private final int highFanoutMin;
+        private final int hotNetEvaluationLimit;
+        private final int maxEmittedHotNets;
+        private final int maxHotNetSinkPins;
+        private final int diagnosticEmitLimit;
         private int consideredNetCount;
         private int consideredNonClockNetCount;
         private int clockLikeNetCount;
         private int hotNetCount;
+        private int hotNetCandidatesCount;
+        private int hotNetEvaluationCount;
+        private int hotNetOmittedBeforeSinkScanCount;
+        private int computedHotNetOmittedByEmitCapCount;
+        private int sinkScanExactHotNetCount;
+        private int sinkScanSampledHotNetCount;
+        private int sinkScanSkippedHotNetCount;
+        private int sinkScanUnavailableHotNetCount;
+        private int diagnosticsOmittedByCapCount;
         private int maxFanout;
         private double sinkClusterScoreMax;
         private final List<HotNetEvidence> topHotNets = new ArrayList<>();
         private final List<FanoutDiagnostic> diagnostics = new ArrayList<>();
 
-        private FanoutResult(int highFanoutMin) {
+        private FanoutResult(
+            int highFanoutMin,
+            int hotNetEvaluationLimit,
+            int maxEmittedHotNets,
+            int maxHotNetSinkPins,
+            int diagnosticEmitLimit
+        ) {
             this.highFanoutMin = highFanoutMin;
+            this.hotNetEvaluationLimit = hotNetEvaluationLimit;
+            this.maxEmittedHotNets = maxEmittedHotNets;
+            this.maxHotNetSinkPins = maxHotNetSinkPins;
+            this.diagnosticEmitLimit = diagnosticEmitLimit;
+        }
+
+        private void recordHotNetEvidence(HotNetEvidence evidence) {
+            switch (evidence.loadGeometryStatus) {
+                case "exact":
+                    sinkScanExactHotNetCount++;
+                    break;
+                case "sampled":
+                    sinkScanSampledHotNetCount++;
+                    break;
+                case "skipped_due_to_fanout":
+                    sinkScanSkippedHotNetCount++;
+                    break;
+                default:
+                    sinkScanUnavailableHotNetCount++;
+                    break;
+            }
+        }
+
+        private void addDiagnostic(FanoutDiagnostic diagnostic) {
+            if (diagnostics.size() < diagnosticEmitLimit) {
+                diagnostics.add(diagnostic);
+            } else {
+                diagnosticsOmittedByCapCount++;
+            }
+        }
+
+        private boolean evaluationLimited() {
+            return hotNetOmittedBeforeSinkScanCount > 0;
+        }
+
+        private boolean sinkScanLimited() {
+            return sinkScanSampledHotNetCount > 0 || sinkScanSkippedHotNetCount > 0;
+        }
+
+        private boolean sourceLimited() {
+            return evaluationLimited()
+                || sinkScanLimited()
+                || computedHotNetOmittedByEmitCapCount > 0
+                || diagnosticsOmittedByCapCount > 0;
+        }
+
+        private String status() {
+            if (evaluationLimited() && sinkScanLimited()) {
+                return "evaluation_and_sink_scan_limited";
+            }
+            if (evaluationLimited()) {
+                return "evaluation_limited";
+            }
+            if (sinkScanLimited()) {
+                return "sink_scan_limited";
+            }
+            if (computedHotNetOmittedByEmitCapCount > 0) {
+                return "emit_cap_limited";
+            }
+            if (diagnosticsOmittedByCapCount > 0) {
+                return "diagnostic_cap_limited";
+            }
+            return "complete";
+        }
+
+        private String sinkClusterScoreMaxStatus() {
+            if (topHotNets.isEmpty()) {
+                return "unavailable";
+            }
+            if (sinkScanSampledHotNetCount > 0 || sinkScanSkippedHotNetCount > 0) {
+                return "sampled";
+            }
+            if (sinkScanUnavailableHotNetCount > 0) {
+                return "partial";
+            }
+            return "exact";
+        }
+
+        private String sinkClusterScoreMaxReason() {
+            String status = sinkClusterScoreMaxStatus();
+            if ("unavailable".equals(status)) {
+                return "no_emitted_hot_nets";
+            }
+            if ("sampled".equals(status)) {
+                return "one_or_more_evaluated_hot_nets_sampled";
+            }
+            if ("partial".equals(status)) {
+                return "one_or_more_evaluated_hot_nets_unavailable";
+            }
+            return "";
         }
     }
 
@@ -3218,6 +4711,14 @@ public final class CandidateGroupFeatureService {
         private final int unresolvedLoadPinCount;
         private final boolean fromResolvedRouteBranch;
         private final String driverSourcePinName;
+        private final String loadGeometryStatus;
+        private final int sinkScanLimit;
+        private final int sinkScanSourceCount;
+        private final int sinkScanInspectedCount;
+        private final int sinkScanOmittedCount;
+        private final String samplingPolicy;
+        private final boolean sampledMetricsAreExact;
+        private final boolean sinkScanApiMaterializedFullList;
 
         private HotNetEvidence(
             String netName,
@@ -3234,7 +4735,15 @@ public final class CandidateGroupFeatureService {
             int resolvedLoadTileCount,
             int unresolvedLoadPinCount,
             boolean fromResolvedRouteBranch,
-            String driverSourcePinName
+            String driverSourcePinName,
+            String loadGeometryStatus,
+            int sinkScanLimit,
+            int sinkScanSourceCount,
+            int sinkScanInspectedCount,
+            int sinkScanOmittedCount,
+            String samplingPolicy,
+            boolean sampledMetricsAreExact,
+            boolean sinkScanApiMaterializedFullList
         ) {
             this.netName = netName;
             this.fanout = fanout;
@@ -3251,6 +4760,14 @@ public final class CandidateGroupFeatureService {
             this.unresolvedLoadPinCount = unresolvedLoadPinCount;
             this.fromResolvedRouteBranch = fromResolvedRouteBranch;
             this.driverSourcePinName = driverSourcePinName;
+            this.loadGeometryStatus = loadGeometryStatus;
+            this.sinkScanLimit = sinkScanLimit;
+            this.sinkScanSourceCount = sinkScanSourceCount;
+            this.sinkScanInspectedCount = sinkScanInspectedCount;
+            this.sinkScanOmittedCount = sinkScanOmittedCount;
+            this.samplingPolicy = samplingPolicy;
+            this.sampledMetricsAreExact = sampledMetricsAreExact;
+            this.sinkScanApiMaterializedFullList = sinkScanApiMaterializedFullList;
         }
 
         private int loadBboxAreaForSort() {
@@ -3280,11 +4797,59 @@ public final class CandidateGroupFeatureService {
         private final String candidateGroupId;
         private final String netName;
         private final String reason;
+        private final boolean omittedFromSnapshot;
+        private final int fanout;
+        private final int criticalGroupCoverage;
+        private final int representativePathRank;
+        private final int representativeNetIndex;
+        private final int sinkScanLimit;
+        private final int sinkScanSourceCount;
+        private final int sinkScanInspectedCount;
+        private final int sinkScanOmittedCount;
 
         private FanoutDiagnostic(String candidateGroupId, String netName, String reason) {
+            this(
+                candidateGroupId,
+                netName,
+                reason,
+                false,
+                -1,
+                -1,
+                -1,
+                -1,
+                -1,
+                -1,
+                -1,
+                -1
+            );
+        }
+
+        private FanoutDiagnostic(
+            String candidateGroupId,
+            String netName,
+            String reason,
+            boolean omittedFromSnapshot,
+            int fanout,
+            int criticalGroupCoverage,
+            int representativePathRank,
+            int representativeNetIndex,
+            int sinkScanLimit,
+            int sinkScanSourceCount,
+            int sinkScanInspectedCount,
+            int sinkScanOmittedCount
+        ) {
             this.candidateGroupId = candidateGroupId;
             this.netName = netName;
             this.reason = reason;
+            this.omittedFromSnapshot = omittedFromSnapshot;
+            this.fanout = fanout;
+            this.criticalGroupCoverage = criticalGroupCoverage;
+            this.representativePathRank = representativePathRank;
+            this.representativeNetIndex = representativeNetIndex;
+            this.sinkScanLimit = sinkScanLimit;
+            this.sinkScanSourceCount = sinkScanSourceCount;
+            this.sinkScanInspectedCount = sinkScanInspectedCount;
+            this.sinkScanOmittedCount = sinkScanOmittedCount;
         }
     }
 
@@ -3341,12 +4906,132 @@ public final class CandidateGroupFeatureService {
     private static final class RoutePressureSummary {
         private boolean computed;
         private String reason;
+        private String scope = ROUTE_PRESSURE_SCOPE;
+        private String mode = ROUTE_PRESSURE_MODE;
+        private String status = "unavailable";
+        private String cacheStatus = "computed";
+        private String cacheLookupStatus = "miss";
+        private boolean cacheReused;
+        private RoutePressureCacheKey cacheKey = RoutePressureCacheKey.unset();
         private int totalNetsVisited;
         private int routedNetsWithPips;
         private int routedPipsConsidered;
         private int skippedPipsWithoutTile;
         private int candidateWindowCount;
+        private int windowWidth = DEFAULT_ROUTE_PRESSURE_WINDOW_WIDTH;
+        private int windowHeight = DEFAULT_ROUTE_PRESSURE_WINDOW_HEIGHT;
+        private int maxRegions = DEFAULT_MAX_ROUTE_PRESSURE_REGIONS;
         private final List<PressureRegion> topRegions = new ArrayList<>();
+
+        private RoutePressureSummary copyForCacheStorage() {
+            RoutePressureSummary copy = copy();
+            copy.cacheStatus = "computed";
+            copy.cacheLookupStatus = "miss";
+            copy.cacheReused = false;
+            copy.status = copy.computed ? "computed" : "unavailable";
+            return copy;
+        }
+
+        private RoutePressureSummary copyForCacheHit() {
+            RoutePressureSummary copy = copy();
+            copy.cacheStatus = "hit";
+            copy.cacheLookupStatus = "hit";
+            copy.cacheReused = true;
+            copy.status = copy.computed ? "cache_reused" : "cache_reused_unavailable";
+            return copy;
+        }
+
+        private RoutePressureSummary copy() {
+            RoutePressureSummary copy = new RoutePressureSummary();
+            copy.computed = computed;
+            copy.reason = reason;
+            copy.scope = scope;
+            copy.mode = mode;
+            copy.status = status;
+            copy.cacheStatus = cacheStatus;
+            copy.cacheLookupStatus = cacheLookupStatus;
+            copy.cacheReused = cacheReused;
+            copy.cacheKey = cacheKey;
+            copy.totalNetsVisited = totalNetsVisited;
+            copy.routedNetsWithPips = routedNetsWithPips;
+            copy.routedPipsConsidered = routedPipsConsidered;
+            copy.skippedPipsWithoutTile = skippedPipsWithoutTile;
+            copy.candidateWindowCount = candidateWindowCount;
+            copy.windowWidth = windowWidth;
+            copy.windowHeight = windowHeight;
+            copy.maxRegions = maxRegions;
+            for (PressureRegion region : topRegions) {
+                copy.topRegions.add(region.copy());
+            }
+            return copy;
+        }
+    }
+
+    private static final class RoutePressureCacheKey {
+        private final String checkpointPath;
+        private final long byteCount;
+        private final String sha256;
+        private final int windowWidth;
+        private final int windowHeight;
+        private final int maxRegions;
+        private final String mode;
+
+        private RoutePressureCacheKey(
+            String checkpointPath,
+            long byteCount,
+            String sha256,
+            int windowWidth,
+            int windowHeight,
+            int maxRegions,
+            String mode
+        ) {
+            this.checkpointPath = checkpointPath;
+            this.byteCount = byteCount;
+            this.sha256 = sha256;
+            this.windowWidth = windowWidth;
+            this.windowHeight = windowHeight;
+            this.maxRegions = maxRegions;
+            this.mode = mode;
+        }
+
+        private static RoutePressureCacheKey unset() {
+            return new RoutePressureCacheKey(
+                "unavailable",
+                0L,
+                "0000000000000000000000000000000000000000000000000000000000000000",
+                DEFAULT_ROUTE_PRESSURE_WINDOW_WIDTH,
+                DEFAULT_ROUTE_PRESSURE_WINDOW_HEIGHT,
+                DEFAULT_MAX_ROUTE_PRESSURE_REGIONS,
+                ROUTE_PRESSURE_MODE
+            );
+        }
+
+        @Override
+        public boolean equals(Object obj) {
+            if (!(obj instanceof RoutePressureCacheKey)) {
+                return false;
+            }
+            RoutePressureCacheKey other = (RoutePressureCacheKey) obj;
+            return checkpointPath.equals(other.checkpointPath)
+                && byteCount == other.byteCount
+                && sha256.equals(other.sha256)
+                && windowWidth == other.windowWidth
+                && windowHeight == other.windowHeight
+                && maxRegions == other.maxRegions
+                && mode.equals(other.mode);
+        }
+
+        @Override
+        public int hashCode() {
+            int result = checkpointPath.hashCode();
+            result = (31 * result) + Long.hashCode(byteCount);
+            result = (31 * result) + sha256.hashCode();
+            result = (31 * result) + windowWidth;
+            result = (31 * result) + windowHeight;
+            result = (31 * result) + maxRegions;
+            result = (31 * result) + mode.hashCode();
+            return result;
+        }
     }
 
     private static final class WindowKey {
@@ -3400,6 +5085,15 @@ public final class CandidateGroupFeatureService {
             this.usedPipsInWindow = usedPipsInWindow;
             this.uniqueNetsCrossingWindow = uniqueNetsCrossingWindow;
         }
+
+        private PressureRegion copy() {
+            return new PressureRegion(
+                regionId,
+                bbox.copy(),
+                usedPipsInWindow,
+                uniqueNetsCrossingWindow
+            );
+        }
     }
 
     private static final class OverlapResult {
@@ -3407,9 +5101,15 @@ public final class CandidateGroupFeatureService {
         private String vivadoReason;
         private boolean routePressureComputed;
         private String routePressureReason;
+        private String routePressureScope = ROUTE_PRESSURE_SCOPE;
+        private String routePressureMode = ROUTE_PRESSURE_MODE;
+        private String routePressureCacheStatus = "not_computed";
+        private String routePressureCacheLookupStatus = "not_checked";
+        private boolean routePressureCacheReused;
         private int totalGroupRoutePipsConsidered;
         private int totalWorstPathRoutePipsConsidered;
         private int resolvedCellCoordinateCount;
+        private int maxOverlapRegionsPerGroup = DEFAULT_MAX_OVERLAP_REGIONS_PER_GROUP;
         private String worstPathRoutePipSetSource = "unavailable";
         private final List<VivadoOverlapArea> vivadoAreas = new ArrayList<>();
         private final List<PressureOverlapRegion> pressureRegions = new ArrayList<>();
@@ -3550,8 +5250,76 @@ public final class CandidateGroupFeatureService {
 
     private static final class RouteBranchResult {
         private int branchCandidateCount;
+        private int candidateEvaluationLimit;
+        private int candidateEvaluationCount;
+        private int candidateOmittedBeforeEvaluationCount;
+        private int evaluatedUnavailableCount;
+        private int computedBranchCount;
+        private int computedBranchOmittedByEmitCapCount;
+        private int maxEmittedBranches;
+        private int diagnosticEmitLimit;
+        private int diagnosticsOmittedByCapCount;
+        private int maxNetPipsForBranchGeometry;
+        private int maxBranchWalkPips;
+        private int partialRouteGeometryBranchCount;
+        private int netPipLimitedBranchCount;
+        private int branchWalkLimitedBranchCount;
         private final List<RouteBranchEvidence> branches = new ArrayList<>();
+        private final List<RouteBranchGeometryFallback> geometryFallbacks = new ArrayList<>();
         private final List<RouteBranchDiagnostic> diagnostics = new ArrayList<>();
+
+        private boolean evaluationLimited() {
+            return candidateOmittedBeforeEvaluationCount > 0;
+        }
+
+        private int fullRouteGeometryBranchCount() {
+            return computedBranchCount;
+        }
+
+        private int routeGeometryUnavailableBranchCount() {
+            return evaluatedUnavailableCount;
+        }
+
+        private boolean routeGeometryLimited() {
+            return partialRouteGeometryBranchCount > 0;
+        }
+
+        private void addDiagnostic(RouteBranchDiagnostic diagnostic) {
+            if (diagnostic == null) {
+                return;
+            }
+            if (diagnostics.size() < diagnosticEmitLimit) {
+                diagnostics.add(diagnostic);
+            } else {
+                diagnosticsOmittedByCapCount++;
+            }
+        }
+
+        private boolean sourceLimited() {
+            return evaluationLimited()
+                || computedBranchOmittedByEmitCapCount > 0
+                || routeGeometryLimited()
+                || diagnosticsOmittedByCapCount > 0;
+        }
+
+        private String status() {
+            if (evaluationLimited() && routeGeometryLimited()) {
+                return "evaluation_and_route_geometry_limited";
+            }
+            if (evaluationLimited()) {
+                return "evaluation_limited";
+            }
+            if (routeGeometryLimited()) {
+                return "route_geometry_limited";
+            }
+            if (computedBranchOmittedByEmitCapCount > 0) {
+                return "emit_cap_limited";
+            }
+            if (diagnosticsOmittedByCapCount > 0) {
+                return "diagnostic_cap_limited";
+            }
+            return "complete";
+        }
     }
 
     private static final class RouteBranchEvidence {
@@ -3562,6 +5330,7 @@ public final class CandidateGroupFeatureService {
         private final int fanout;
         private final int appearsInPathCount;
         private final int representativePathRank;
+        private final int representativeNetIndex;
         private final int routedLengthTiles;
         private final int directDistanceTiles;
         private final double detourRatio;
@@ -3571,6 +5340,11 @@ public final class CandidateGroupFeatureService {
         private final boolean clockLike;
         private final String sourcePinResolutionMode;
         private final String sinkPinResolutionMode;
+        private final String routeGeometryStatus;
+        private final String routeGeometryComputed;
+        private final int netPipCount;
+        private final int maxNetPipsForBranchGeometry;
+        private final int maxBranchWalkPips;
 
         private RouteBranchEvidence(
             String netName,
@@ -3579,6 +5353,7 @@ public final class CandidateGroupFeatureService {
             int fanout,
             int appearsInPathCount,
             int representativePathRank,
+            int representativeNetIndex,
             int routedLengthTiles,
             int directDistanceTiles,
             double detourRatio,
@@ -3587,7 +5362,12 @@ public final class CandidateGroupFeatureService {
             Map<String, Coordinate> routePipCoordinatesByKey,
             boolean clockLike,
             String sourcePinResolutionMode,
-            String sinkPinResolutionMode
+            String sinkPinResolutionMode,
+            String routeGeometryStatus,
+            String routeGeometryComputed,
+            int netPipCount,
+            int maxNetPipsForBranchGeometry,
+            int maxBranchWalkPips
         ) {
             this.netName = netName;
             this.sourcePinName = sourcePinName;
@@ -3595,6 +5375,7 @@ public final class CandidateGroupFeatureService {
             this.fanout = fanout;
             this.appearsInPathCount = appearsInPathCount;
             this.representativePathRank = representativePathRank;
+            this.representativeNetIndex = representativeNetIndex;
             this.routedLengthTiles = routedLengthTiles;
             this.directDistanceTiles = directDistanceTiles;
             this.detourRatio = detourRatio;
@@ -3604,6 +5385,73 @@ public final class CandidateGroupFeatureService {
             this.clockLike = clockLike;
             this.sourcePinResolutionMode = sourcePinResolutionMode;
             this.sinkPinResolutionMode = sinkPinResolutionMode;
+            this.routeGeometryStatus = routeGeometryStatus;
+            this.routeGeometryComputed = routeGeometryComputed;
+            this.netPipCount = netPipCount;
+            this.maxNetPipsForBranchGeometry = maxNetPipsForBranchGeometry;
+            this.maxBranchWalkPips = maxBranchWalkPips;
+        }
+    }
+
+    private static final class RouteBranchGeometryFallback {
+        private final String netName;
+        private final String sourcePinName;
+        private final String sinkPinName;
+        private final int fanout;
+        private final int appearsInPathCount;
+        private final int representativePathRank;
+        private final int representativeNetIndex;
+        private final int directDistanceTiles;
+        private final List<String> endpointTileKeys;
+        private final boolean clockLike;
+        private final String sourcePinResolutionMode;
+        private final String sinkPinResolutionMode;
+        private final int netPipCount;
+        private final int maxNetPipsForBranchGeometry;
+        private final int maxBranchWalkPips;
+        private final int visitedWalkPipCount;
+        private final String routeGeometryStatus;
+        private final String routeGeometryComputed = "partial";
+        private final String reason;
+
+        private RouteBranchGeometryFallback(
+            String netName,
+            String sourcePinName,
+            String sinkPinName,
+            int fanout,
+            int appearsInPathCount,
+            int representativePathRank,
+            int representativeNetIndex,
+            int directDistanceTiles,
+            List<String> endpointTileKeys,
+            boolean clockLike,
+            String sourcePinResolutionMode,
+            String sinkPinResolutionMode,
+            int netPipCount,
+            int maxNetPipsForBranchGeometry,
+            int maxBranchWalkPips,
+            int visitedWalkPipCount,
+            String routeGeometryStatus,
+            String reason
+        ) {
+            this.netName = netName;
+            this.sourcePinName = sourcePinName;
+            this.sinkPinName = sinkPinName;
+            this.fanout = fanout;
+            this.appearsInPathCount = appearsInPathCount;
+            this.representativePathRank = representativePathRank;
+            this.representativeNetIndex = representativeNetIndex;
+            this.directDistanceTiles = directDistanceTiles;
+            this.endpointTileKeys = endpointTileKeys;
+            this.clockLike = clockLike;
+            this.sourcePinResolutionMode = sourcePinResolutionMode;
+            this.sinkPinResolutionMode = sinkPinResolutionMode;
+            this.netPipCount = netPipCount;
+            this.maxNetPipsForBranchGeometry = maxNetPipsForBranchGeometry;
+            this.maxBranchWalkPips = maxBranchWalkPips;
+            this.visitedWalkPipCount = visitedWalkPipCount;
+            this.routeGeometryStatus = routeGeometryStatus;
+            this.reason = reason;
         }
     }
 
@@ -3616,6 +5464,11 @@ public final class CandidateGroupFeatureService {
         private final boolean omittedFromSnapshot;
         private final int appearsInPathCount;
         private final int representativePathRank;
+        private final int representativeNetIndex;
+        private final int netPipCount;
+        private final int maxNetPipsForBranchGeometry;
+        private final int maxBranchWalkPips;
+        private final int visitedWalkPipCount;
 
         private RouteBranchDiagnostic(
             String candidateGroupId,
@@ -3625,7 +5478,40 @@ public final class CandidateGroupFeatureService {
             String reason,
             boolean omittedFromSnapshot,
             int appearsInPathCount,
-            int representativePathRank
+            int representativePathRank,
+            int representativeNetIndex
+        ) {
+            this(
+                candidateGroupId,
+                netName,
+                sourcePinName,
+                sinkPinName,
+                reason,
+                omittedFromSnapshot,
+                appearsInPathCount,
+                representativePathRank,
+                representativeNetIndex,
+                -1,
+                -1,
+                -1,
+                -1
+            );
+        }
+
+        private RouteBranchDiagnostic(
+            String candidateGroupId,
+            String netName,
+            String sourcePinName,
+            String sinkPinName,
+            String reason,
+            boolean omittedFromSnapshot,
+            int appearsInPathCount,
+            int representativePathRank,
+            int representativeNetIndex,
+            int netPipCount,
+            int maxNetPipsForBranchGeometry,
+            int maxBranchWalkPips,
+            int visitedWalkPipCount
         ) {
             this.candidateGroupId = candidateGroupId;
             this.netName = netName;
@@ -3635,27 +5521,42 @@ public final class CandidateGroupFeatureService {
             this.omittedFromSnapshot = omittedFromSnapshot;
             this.appearsInPathCount = appearsInPathCount;
             this.representativePathRank = representativePathRank;
+            this.representativeNetIndex = representativeNetIndex;
+            this.netPipCount = netPipCount;
+            this.maxNetPipsForBranchGeometry = maxNetPipsForBranchGeometry;
+            this.maxBranchWalkPips = maxBranchWalkPips;
+            this.visitedWalkPipCount = visitedWalkPipCount;
         }
     }
 
     private static final class RouteBranchComputation {
         private final RouteBranchEvidence evidence;
+        private final RouteBranchGeometryFallback fallback;
         private final RouteBranchDiagnostic diagnostic;
 
         private RouteBranchComputation(
             RouteBranchEvidence evidence,
+            RouteBranchGeometryFallback fallback,
             RouteBranchDiagnostic diagnostic
         ) {
             this.evidence = evidence;
+            this.fallback = fallback;
             this.diagnostic = diagnostic;
         }
 
         private static RouteBranchComputation evidence(RouteBranchEvidence evidence) {
-            return new RouteBranchComputation(evidence, null);
+            return new RouteBranchComputation(evidence, null, null);
         }
 
         private static RouteBranchComputation diagnostic(RouteBranchDiagnostic diagnostic) {
-            return new RouteBranchComputation(null, diagnostic);
+            return new RouteBranchComputation(null, null, diagnostic);
+        }
+
+        private static RouteBranchComputation fallback(
+            RouteBranchGeometryFallback fallback,
+            RouteBranchDiagnostic diagnostic
+        ) {
+            return new RouteBranchComputation(null, fallback, diagnostic);
         }
     }
 
@@ -3721,11 +5622,34 @@ public final class CandidateGroupFeatureService {
         private final List<PIP> pips;
         private final List<Node> nodes;
         private final int routedPathLength;
+        private final boolean limited;
+        private final String reason;
 
-        private BranchWalk(List<PIP> pips, List<Node> nodes, int routedPathLength) {
+        private BranchWalk(
+            List<PIP> pips,
+            List<Node> nodes,
+            int routedPathLength,
+            boolean limited,
+            String reason
+        ) {
             this.pips = pips;
             this.nodes = nodes;
             this.routedPathLength = routedPathLength;
+            this.limited = limited;
+            this.reason = reason;
+        }
+
+        private static BranchWalk full(List<PIP> pips, List<Node> nodes, int routedPathLength) {
+            return new BranchWalk(pips, nodes, routedPathLength, false, "");
+        }
+
+        private static BranchWalk limited(
+            List<PIP> pips,
+            List<Node> nodes,
+            int routedPathLength,
+            String reason
+        ) {
+            return new BranchWalk(pips, nodes, routedPathLength, true, reason);
         }
     }
 

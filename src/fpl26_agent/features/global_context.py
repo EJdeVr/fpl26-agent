@@ -69,6 +69,27 @@ def build_global_context(
             "computed": False,
             "reason": "awaiting_rapidwright_enrichment",
             "definition": "Post-route routed-resource usage proxy; not Vivado congestion.",
+            "scope": "full_routed_dcp",
+            "route_pressure_mode": "full_design",
+            "status": "unavailable",
+            "cache_status": "disabled",
+            "cache_lookup_status": "disabled",
+            "cache_reused": False,
+            "cache_key": {
+                "checkpoint_path": "unavailable",
+                "checkpoint_byte_count": 0,
+                "checkpoint_sha256_prefix": "0000000000000000",
+                "window_size_tiles": [5, 5],
+                "max_route_pressure_regions": 25,
+                "route_pressure_mode": "full_design",
+            },
+            "total_nets_visited": 0,
+            "routed_nets_with_pips": 0,
+            "routed_pips_considered": 0,
+            "skipped_pips_without_tile": 0,
+            "candidate_window_count": 0,
+            "max_route_pressure_regions": 25,
+            "window_size_tiles": [5, 5],
         },
         "global_fanout_context": {
             "source": "RapidWright netlist/connectivity",
@@ -144,6 +165,10 @@ def build_critical_sample_distribution(
 ) -> dict[str, Any]:
     target_clock = _export_target_clock(vivado_path_export)
     max_paths_requested = _export_max_paths_requested(vivado_path_export)
+    nworst_requested = _export_query_positive_int(
+        vivado_path_export,
+        "nworst_requested",
+    )
     paths = _export_paths(vivado_path_export)
     if not paths:
         raise GlobalContextError("Vivado critical path export is empty")
@@ -160,6 +185,31 @@ def build_critical_sample_distribution(
             f"top {max_paths_requested} setup paths in {target_clock}"
         ),
         "sample_path_count": len(paths),
+        "vivado_path_export_source": {
+            "source": VIVADO_CRITICAL_PATH_SOURCE,
+            "query_mode": _export_query_string(vivado_path_export, "query_mode"),
+            "max_paths_requested": max_paths_requested,
+            "nworst_requested": nworst_requested,
+            "queried_path_count": len(paths),
+            "timing_path_max_ordered_pins": _export_query_positive_int(
+                vivado_path_export,
+                "timing_path_max_ordered_pins",
+            ),
+            "timing_path_max_ordered_cells": _export_query_positive_int(
+                vivado_path_export,
+                "timing_path_max_ordered_cells",
+            ),
+            "timing_path_max_branch_records": _export_query_positive_int(
+                vivado_path_export,
+                "timing_path_max_branch_records",
+            ),
+            "source_limited": _paths_source_limited(paths),
+        },
+        "runtime_critical_path_compatibility": {
+            "source": "derived_from_vivado_critical_path_export",
+            "legacy_contest_critical_path_query_required": False,
+            "legacy_contest_critical_path_query_default_enabled": False,
+        },
         "setup_slack_ns": {
             "min": _rounded(min(setup_slacks)),
             "p10": _rounded(_percentile(setup_slacks, 10.0)),
@@ -505,15 +555,37 @@ def _export_target_clock(
 def _export_max_paths_requested(
     vivado_path_export: VivadoCriticalPathExport | Mapping[str, Any],
 ) -> int:
+    return _export_query_positive_int(vivado_path_export, "max_paths_requested")
+
+
+def _export_query_positive_int(
+    vivado_path_export: VivadoCriticalPathExport | Mapping[str, Any],
+    field: str,
+) -> int:
     if isinstance(vivado_path_export, VivadoCriticalPathExport):
-        return vivado_path_export.max_paths_requested
+        value = getattr(vivado_path_export, field)
+        if not isinstance(value, int) or isinstance(value, bool) or value < 1:
+            raise GlobalContextError(f"query.{field} must be positive")
+        return value
     query = vivado_path_export.get("query")
     if not isinstance(query, Mapping):
         raise GlobalContextError("vivado_path_export.query must be an object")
-    max_paths_requested = _require_int(query, "max_paths_requested")
-    if max_paths_requested < 1:
-        raise GlobalContextError("query.max_paths_requested must be positive")
-    return max_paths_requested
+    result = _require_int(query, field)
+    if result < 1:
+        raise GlobalContextError(f"query.{field} must be positive")
+    return result
+
+
+def _export_query_string(
+    vivado_path_export: VivadoCriticalPathExport | Mapping[str, Any],
+    field: str,
+) -> str:
+    if isinstance(vivado_path_export, VivadoCriticalPathExport):
+        return _non_empty_string(getattr(vivado_path_export, field), f"query.{field}")
+    query = vivado_path_export.get("query")
+    if not isinstance(query, Mapping):
+        raise GlobalContextError("vivado_path_export.query must be an object")
+    return _non_empty_string(query.get("mode"), "query.mode")
 
 
 def _export_paths(
@@ -559,6 +631,26 @@ def _path_field(path: Any, field: str) -> Any:
     if not hasattr(path, field):
         raise GlobalContextError(f"Vivado path record missing {field}")
     return getattr(path, field)
+
+
+def _paths_source_limited(paths: Sequence[Any]) -> bool:
+    return any(_path_source_limited(path) for path in paths)
+
+
+def _path_source_limited(path: Any) -> bool:
+    try:
+        evidence_limits = _path_field(path, "evidence_limits")
+    except GlobalContextError:
+        return False
+    if isinstance(evidence_limits, Mapping) and evidence_limits.get("source_limited") is True:
+        return True
+    try:
+        branch_extraction = _path_field(path, "branch_extraction")
+    except GlobalContextError:
+        return False
+    return isinstance(branch_extraction, Mapping) and branch_extraction.get(
+        "source_limited"
+    ) is True
 
 
 def _percentile(values: Sequence[float], percentile: float) -> float:

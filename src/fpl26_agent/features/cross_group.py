@@ -8,6 +8,7 @@ from typing import Any
 
 from fpl26_agent.features.contracts import (
     CANDIDATE_PATH_GROUP_SNAPSHOT_SCHEMA_VERSION,
+    SELECTOR_GROUP_KIND_EXACT_STARTPOINT_TO_ENDPOINT,
 )
 
 
@@ -20,8 +21,8 @@ CROSS_GROUP_CONTEXT_DIAGNOSTICS_SCHEMA_VERSION = (
 )
 CROSS_GROUP_CONTEXT_PRODUCER = "fpl26_agent.features.cross_group"
 
-MAX_SHARED_NETS = 12
-MAX_DIAGNOSTIC_NET_SAMPLES = 8
+CROSS_GROUP_MAX_SHARED_NETS_DEFAULT = 32
+CROSS_GROUP_MAX_DIAGNOSTIC_NET_SAMPLES_DEFAULT = 16
 
 _RELATIONSHIP_REASON_ORDER = (
     "shared_first_data_source_pin",
@@ -35,6 +36,25 @@ _RELATIONSHIP_REASON_ORDER = (
 
 class CrossGroupContextError(ValueError):
     """Raised when cross-group context cannot be built truthfully."""
+
+
+@dataclass(frozen=True)
+class CrossGroupContextConfig:
+    max_shared_nets: int = CROSS_GROUP_MAX_SHARED_NETS_DEFAULT
+    max_diagnostic_net_samples: int = CROSS_GROUP_MAX_DIAGNOSTIC_NET_SAMPLES_DEFAULT
+
+    def __post_init__(self) -> None:
+        _positive_int(self.max_shared_nets, "max_shared_nets")
+        _positive_int(
+            self.max_diagnostic_net_samples,
+            "max_diagnostic_net_samples",
+        )
+
+    def to_dict(self) -> dict[str, int]:
+        return {
+            "max_shared_nets": int(self.max_shared_nets),
+            "max_diagnostic_net_samples": int(self.max_diagnostic_net_samples),
+        }
 
 
 @dataclass(frozen=True)
@@ -63,9 +83,11 @@ def build_cross_group_context(
     snapshot: Mapping[str, Any],
     rapidwright_enrichment: Mapping[str, Any] | None,
     global_context: Mapping[str, Any] | None,
+    config: CrossGroupContextConfig | Mapping[str, Any] | None = None,
 ) -> CrossGroupContextResult:
     """Attach reference-to-other relationship evidence to a candidate snapshot."""
 
+    context_config = _coerce_config(config)
     snapshot_payload = _snapshot_payload(snapshot)
     groups = _candidate_groups(snapshot_payload)
     group_ids = _candidate_group_ids(groups)
@@ -155,6 +177,7 @@ def build_cross_group_context(
         relationship, relationship_diagnostics = _build_relationship(
             reference=reference_evidence,
             other=other_evidence,
+            config=context_config,
         )
         relationships.append(relationship)
         diagnostics_relationships.append(relationship_diagnostics)
@@ -190,10 +213,11 @@ def _build_relationship(
     *,
     reference: _GroupEvidence,
     other: _GroupEvidence,
+    config: CrossGroupContextConfig,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     shared_sources = sorted(reference.data_sources & other.data_sources)
     shared_nets_all = sorted(reference.net_names & other.net_names)
-    shared_nets = shared_nets_all[:MAX_SHARED_NETS]
+    shared_nets = shared_nets_all[: config.max_shared_nets]
     shared_pip_count = len(reference.route_pip_keys & other.route_pip_keys)
     shared_tile_count = len(reference.route_tile_keys & other.route_tile_keys)
     shared_vivado_areas = sorted(
@@ -250,7 +274,7 @@ def _build_relationship(
     if len(shared_nets_all) > len(shared_nets):
         diagnostics["diagnostics"].append("shared_nets_capped_in_snapshot")
         diagnostics["shared_net_sample"] = shared_nets_all[
-            :MAX_DIAGNOSTIC_NET_SAMPLES
+            : config.max_diagnostic_net_samples
         ]
     return relationship, diagnostics
 
@@ -302,6 +326,11 @@ def _group_data_sources(group: Mapping[str, Any], group_id: str) -> set[str]:
     selector = group.get("selector")
     if not isinstance(selector, Mapping):
         raise CrossGroupContextError(f"{group_id}.selector must be an object")
+    if selector.get("group_kind") != SELECTOR_GROUP_KIND_EXACT_STARTPOINT_TO_ENDPOINT:
+        raise CrossGroupContextError(
+            f"{group_id}.selector.group_kind must be "
+            f"{SELECTOR_GROUP_KIND_EXACT_STARTPOINT_TO_ENDPOINT!r}"
+        )
     return {
         _non_empty_string(
             selector.get("first_data_source_pin"),
@@ -406,9 +435,12 @@ def _group_route_resource_keys(
             and candidate_count > 0
             and not details
         ):
-            raise CrossGroupContextError(
-                f"{group_id} has route branch candidates but no private route keys"
-            )
+            if summary.get("source_limited") is True or summary.get("evaluation_limited") is True:
+                diagnostics.append("route_branch_evidence_limited_no_resolved_private_route_keys")
+            else:
+                raise CrossGroupContextError(
+                    f"{group_id} has route branch candidates but no private route keys"
+                )
     if not details:
         diagnostics.append("no_resolved_route_branch_details")
     if not pip_keys:
@@ -879,6 +911,38 @@ def _non_empty_string(value: Any, field: str) -> str:
     if not isinstance(value, str) or not value.strip():
         raise CrossGroupContextError(f"{field} must be a non-empty string")
     return value.strip()
+
+
+def _coerce_config(
+    config: CrossGroupContextConfig | Mapping[str, Any] | None,
+) -> CrossGroupContextConfig:
+    if config is None:
+        return CrossGroupContextConfig()
+    if isinstance(config, CrossGroupContextConfig):
+        return config
+    if not isinstance(config, Mapping):
+        raise CrossGroupContextError("cross-group context config must be a mapping")
+    return CrossGroupContextConfig(
+        max_shared_nets=_positive_int(
+            config.get("max_shared_nets", CROSS_GROUP_MAX_SHARED_NETS_DEFAULT),
+            "max_shared_nets",
+        ),
+        max_diagnostic_net_samples=_positive_int(
+            config.get(
+                "max_diagnostic_net_samples",
+                CROSS_GROUP_MAX_DIAGNOSTIC_NET_SAMPLES_DEFAULT,
+            ),
+            "max_diagnostic_net_samples",
+        ),
+    )
+
+
+def _positive_int(value: Any, field: str) -> int:
+    if not isinstance(value, int) or isinstance(value, bool):
+        raise CrossGroupContextError(f"{field} must be a positive integer")
+    if value < 1:
+        raise CrossGroupContextError(f"{field} must be positive")
+    return value
 
 
 def _non_negative_int(value: Any, field: str) -> int:

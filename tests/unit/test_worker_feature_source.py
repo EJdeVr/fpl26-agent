@@ -25,6 +25,24 @@ def java_source(*relative_parts: str) -> str:
 
 
 class WorkerFeatureSourceTests(unittest.TestCase):
+    def test_candidate_group_feature_service_accepts_only_simple_selector_kind(self) -> None:
+        source = java_source("CandidateGroupFeatureService.java")
+
+        self.assertIn(
+            'SUPPORTED_GROUP_KIND = "exact_startpoint_to_endpoint"',
+            source,
+        )
+        self.assertIn(
+            'JsonSupport.requiredObjectField(groupJson, "selector")',
+            source,
+        )
+        self.assertIn(
+            'JsonSupport.stringArrayField(selectorJson, "through_data_pins")',
+            source,
+        )
+        self.assertIn("through_data_pins must be empty", source)
+        self.assertNotIn("through_branch_split", source)
+
     def test_worker_feature_sources_do_not_reintroduce_old_proxy_formulas(self) -> None:
         java_sources = "\n".join(
             path.read_text(encoding="utf-8")
@@ -5023,7 +5041,7 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         candidate_source = java_source("CandidateGroupFeatureService.java")
 
         self.assertIn("CLB_HEADROOM_EXPANSION_TILES", candidate_source)
-        self.assertIn("cellBbox.expanded(CLB_HEADROOM_EXPANSION_TILES)", candidate_source)
+        self.assertIn("cellBbox.expanded(expansionTiles)", candidate_source)
         self.assertIn("clb_site_headroom_in_expanded_bbox", candidate_source)
         self.assertIn("available_clb_like_sites", candidate_source)
         self.assertIn("occupied_clb_like_sites", candidate_source)

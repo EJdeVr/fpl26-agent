@@ -95,6 +95,7 @@ def _timeline(root: Path) -> _FeatureExtractionTimelineLogger:
         artifact_dir=root / "out" / "artifacts",
         work_dir=root / "work",
         timeline_json=root / "out" / "logs" / "timeline.json",
+        timeline_md=root / "out" / "logs" / "timeline.md",
     )
 
 

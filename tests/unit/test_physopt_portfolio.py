@@ -9,6 +9,7 @@ from fpl26_agent.actions.presets import ActionPreset
 from fpl26_agent.actions.presets import build_action_presets, preset_by_id
 from fpl26_agent.recipes.base import RecipeExecutionRequest, RecipeMutationStatus
 from fpl26_agent.recipes.physopt_portfolio import (
+    INVALID_PHYSOPT_GROUP_SELECTION,
     INVALID_PHYSOPT_MODE,
     PHYSOPT_TOOL_FAILED,
     PHYSOPT_SCOPED_PLACEMENT_ROUTING_OPT,
@@ -18,10 +19,12 @@ from fpl26_agent.recipes.physopt_portfolio import (
     physopt_attempt_action_params,
     physopt_attempt_scope_digest,
     physopt_scope_digest,
+    resolve_selected_candidate_groups,
 )
 from fpl26_agent.types import ActionId
 from tests.evidence_fixtures import (
     candidate_path_group_snapshot,
+    evidence_feature_snapshot_dict,
     evidence_feature_snapshot_object,
     path_group_validation_export,
 )
@@ -194,6 +197,24 @@ class PhysoptPortfolioTests(unittest.TestCase):
         self.assertFalse(result.mutated)
         self.assertEqual(result.failure_reason_code, PHYSOPT_TOOL_FAILED)
         self.assertEqual(result.provenance.failure_reason_code, PHYSOPT_TOOL_FAILED)
+
+    def test_resolve_rejects_non_exact_selector_kind(self) -> None:
+        feature_snapshot = evidence_feature_snapshot_dict()
+        feature_snapshot["candidate_path_group_snapshot"]["candidate_path_groups"][0][
+            "selector"
+        ]["group_kind"] = "unknown_kind"
+        source = SimpleNamespace(
+            feature_snapshot=feature_snapshot,
+            feature_extraction_result=SimpleNamespace(
+                path_group_validation_export=path_group_validation_export()
+            ),
+        )
+
+        with self.assertRaisesRegex(ValueError, INVALID_PHYSOPT_GROUP_SELECTION):
+            resolve_selected_candidate_groups(
+                source,
+                target_path_group_ids=_target_ids(),
+            )
 
 
 class _FakePhysoptSession:
