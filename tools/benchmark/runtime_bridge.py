@@ -944,7 +944,6 @@ def relax_policy_for_forced_scenario(config: AgentConfig) -> AgentConfig:
         moderate_spread_tiles_mean_max=policy.moderate_spread_tiles_mean_max,
         near_zero_wns_abs_ns_max=policy.near_zero_wns_abs_ns_max,
         strong_hold_margin_ns_min=-999.0,
-        weak_pathology_confidence_max=policy.weak_pathology_confidence_max,
         llm_action_score_margin_max=policy.llm_action_score_margin_max,
         llm_disable_time_remaining_sec=policy.llm_disable_time_remaining_sec,
     )
@@ -1525,42 +1524,33 @@ def critical_path_summary(path) -> dict[str, Any]:
 
 
 def feature_summary(features: dict[str, Any]) -> dict[str, Any]:
-    keys = (
-        "lut_count",
-        "ff_count",
-        "dsp_count",
-        "bram_count",
-        "uram_count",
-        "cell_count",
-        "net_count",
-        "site_inst_count",
-        "clock_net_count",
-        "max_net_fanout",
-        "mean_net_fanout",
-        "critical_path_count",
-        "critical_path_source",
-        "net_delay_fraction_top20_mean",
-        "logic_delay_fraction_top20_mean",
-        "shared_net_count_top20",
-        "shared_cell_count_top20",
-        "max_shared_net_path_count",
-        "max_shared_cell_path_count",
-        "max_detour_ratio",
-        "mean_detour_ratio_top10",
-        "path_spread_tiles_mean",
-        "path_spread_tiles_max",
-        "critical_region_clb_site_headroom",
-        "fanout_hot_net_count",
-        "max_hot_net_fanout",
-        "fanout_cluster_score",
-        "fanout_cluster_score_max",
-        "congestion_score",
-        "clock_region_span_mean",
-        "hard_block_crossing_score",
-        "block_endpoint_mix",
-        "route_fragility_score",
+    global_context = features.get("global_context")
+    candidate_snapshot = features.get("candidate_path_group_snapshot")
+    groups = (
+        candidate_snapshot.get("candidate_path_groups")
+        if isinstance(candidate_snapshot, Mapping)
+        else None
     )
-    return {key: features.get(key) for key in keys if key in features}
+    return {
+        "schema_version": features.get("schema_version"),
+        "benchmark_id": features.get("benchmark_id"),
+        "global_context_schema_version": (
+            global_context.get("schema_version")
+            if isinstance(global_context, Mapping)
+            else None
+        ),
+        "candidate_snapshot_schema_version": (
+            candidate_snapshot.get("schema_version")
+            if isinstance(candidate_snapshot, Mapping)
+            else None
+        ),
+        "candidate_group_count": len(groups) if isinstance(groups, list) else None,
+        "current_most_critical_group_id": (
+            candidate_snapshot.get("current_most_critical_group_id")
+            if isinstance(candidate_snapshot, Mapping)
+            else None
+        ),
+    }
 
 
 def detour_plan_summary(plan: Mapping[str, Any]) -> dict[str, Any]:

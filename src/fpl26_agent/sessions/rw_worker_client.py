@@ -12,14 +12,9 @@ import time
 import uuid
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
-from jsonschema import Draft202012Validator
-from jsonschema import ValidationError
-
-from fpl26_agent.config import FeatureExtractionConfig
 from fpl26_agent.config import repo_root
 from fpl26_agent.features.rapidwright_mapping import (
     build_candidate_group_mapping_payload,
@@ -28,7 +23,6 @@ from fpl26_agent.features.rapidwright_mapping import (
 )
 from fpl26_agent.metrics.contest_clock import ContestCriticalPath
 from fpl26_agent.types import CheckpointIdentity
-from fpl26_agent.utils.json_io import read_json
 from fpl26_agent.validation.checkpoint_manager import fingerprint_checkpoint
 
 
@@ -191,12 +185,6 @@ _DETOUR_MOVE_NUMBER_PARAM_FIELDS = (
     "min_predicted_route_span_reduction",
     "max_boundary_route_cost",
 )
-_DETOUR_MOVE_FEATURE_SNAPSHOT_IDENTITY_FIELDS = {
-    "checkpoint_sha256",
-    "source_checkpoint_sha256",
-    "source_checkpoint_identity",
-    "checkpoint",
-}
 _DETOUR_MOVE_HARD_CAPS_BY_ACTION: dict[str, dict[str, int | float]] = {
     "move.detour_guided": {
         "max_candidate_cells": 16,
@@ -374,24 +362,6 @@ class RwWorkerClient:
             timeout_sec=self.checkpoint_timeout_sec,
         )
 
-    def get_feature_snapshot(
-        self,
-        checkpoint: CheckpointIdentity,
-        feature_extraction: FeatureExtractionConfig,
-        contest_critical_paths: Sequence[ContestCriticalPath],
-    ) -> RwWorkerResponse:
-        response = self._request(
-            "get_feature_snapshot",
-            params={
-                "checkpoint": checkpoint.to_dict(),
-                "feature_extraction": feature_extraction.to_dict(),
-            },
-            timing_context=worker_timing_context_payload(contest_critical_paths),
-            timeout_sec=self.feature_timeout_sec,
-        )
-        validate_feature_response(response.result, checkpoint)
-        return response
-
     def enrich_candidate_path_groups(
         self,
         *,
@@ -516,7 +486,7 @@ class RwWorkerClient:
             params=action_params,
             context="Detour move request action_params",
         )
-        snapshot_payload = _validate_detour_move_feature_snapshot(
+        snapshot_payload = _validate_detour_move_evidence_snapshot(
             feature_snapshot,
             source_identity=source_identity,
         )
@@ -800,115 +770,6 @@ def worker_timing_context_payload(
 def resolve_executable(executable: str) -> str:
     resolved = shutil.which(executable)
     return resolved if resolved is not None else executable
-
-
-def validate_feature_response(result: Mapping[str, Any], checkpoint: CheckpointIdentity) -> None:
-    required_ints = (
-        "schema_version",
-        "lut_count",
-        "ff_count",
-        "dsp_count",
-        "bram_count",
-        "uram_count",
-        "cell_count",
-        "net_count",
-        "site_inst_count",
-        "clock_net_count",
-        "max_net_fanout",
-        "critical_path_count",
-        "shared_net_count_top20",
-        "shared_cell_count_top20",
-        "max_shared_net_path_count",
-        "max_shared_cell_path_count",
-        "fanout_hot_net_count",
-        "max_hot_net_fanout",
-    )
-    required_numbers = (
-        "mean_net_fanout",
-        "net_delay_fraction_top20_mean",
-        "logic_delay_fraction_top20_mean",
-        "max_detour_ratio",
-        "mean_detour_ratio_top10",
-        "path_spread_tiles_mean",
-        "path_spread_tiles_max",
-        "critical_region_clb_site_headroom",
-        "fanout_cluster_score",
-        "fanout_cluster_score_max",
-        "congestion_score",
-        "clock_region_span_mean",
-        "hard_block_crossing_score",
-        "route_fragility_score",
-    )
-    bounded_numbers = {
-        "fanout_cluster_score",
-        "fanout_cluster_score_max",
-        "congestion_score",
-        "hard_block_crossing_score",
-        "critical_region_clb_site_headroom",
-        "route_fragility_score",
-    }
-    required_strings = ("checkpoint_path", "checkpoint_sha256", "critical_path_source")
-    for key in required_ints:
-        value = result.get(key)
-        if not isinstance(value, int) or isinstance(value, bool):
-            raise RwWorkerClientError(f"Feature response field {key!r} must be an integer")
-        if key != "schema_version" and value < 0:
-            raise RwWorkerClientError(f"Feature response field {key!r} must be non-negative")
-    if result.get("critical_path_count") <= 0:
-        raise RwWorkerClientError("Feature response critical_path_count must be positive")
-    for key in required_numbers:
-        value = result.get(key)
-        if not _is_finite_number(value):
-            raise RwWorkerClientError(
-                f"Feature response field {key!r} must be a finite number"
-            )
-        if key in bounded_numbers and (value < 0 or value > 1):
-            raise RwWorkerClientError(
-                f"Feature response field {key!r} must be a finite number in [0, 1]"
-            )
-        if value < 0:
-            raise RwWorkerClientError(f"Feature response field {key!r} must be non-negative")
-    for key in required_strings:
-        value = result.get(key)
-        if not isinstance(value, str) or not value:
-            raise RwWorkerClientError(f"Feature response field {key!r} must be a non-empty string")
-    if result["critical_path_source"] != CRITICAL_PATH_SOURCE:
-        raise RwWorkerClientError(
-            "Feature response critical_path_source must be "
-            f"{CRITICAL_PATH_SOURCE!r}"
-        )
-    byte_count = result.get("checkpoint_byte_count")
-    if not isinstance(byte_count, int) or isinstance(byte_count, bool) or byte_count < 0:
-        raise RwWorkerClientError("Feature response field 'checkpoint_byte_count' must be a non-negative integer")
-    if result["schema_version"] != PROTOCOL_VERSION:
-        raise RwWorkerClientError(
-            "Feature response schema_version mismatch: "
-            f"{result['schema_version']!r}"
-        )
-    expected_path = normalize_worker_path(checkpoint.path)
-    if normalize_worker_path(result["checkpoint_path"]) != expected_path:
-        raise RwWorkerClientError(
-            "Feature response checkpoint_path mismatch: "
-            f"expected {expected_path}, got {result['checkpoint_path']!r}"
-        )
-    if result["checkpoint_byte_count"] != checkpoint.byte_count:
-        raise RwWorkerClientError("Feature response checkpoint_byte_count mismatch")
-    if result["checkpoint_sha256"] != checkpoint.sha256:
-        raise RwWorkerClientError("Feature response checkpoint_sha256 mismatch")
-    block_mix = result.get("block_endpoint_mix")
-    if not isinstance(block_mix, Mapping):
-        raise RwWorkerClientError("Feature response field 'block_endpoint_mix' must be a mapping")
-    for key, value in block_mix.items():
-        if not isinstance(key, str) or not key:
-            raise RwWorkerClientError("Feature response block_endpoint_mix keys must be non-empty strings")
-        if key not in {"clb", "dsp", "bram", "uram"}:
-            raise RwWorkerClientError(
-                "Feature response block_endpoint_mix keys must be one of clb, dsp, bram, uram"
-            )
-        if not _is_finite_number(value) or value < 0 or value > 1:
-            raise RwWorkerClientError(
-                f"Feature response field 'block_endpoint_mix.{key}' must be a finite number in [0, 1]"
-            )
 
 
 def validate_selective_reroute_response(
@@ -1647,7 +1508,7 @@ def _validate_detour_move_plan_payload(plan: Mapping[str, Any]) -> None:
         )
     for field_name in (
         "selected_timing_evidence",
-        "feature_snapshot_evidence",
+        "evidence_snapshot_summary",
         "target_legality_evidence",
         "fence_evidence",
         "repair_scope",
@@ -1660,8 +1521,8 @@ def _validate_detour_move_plan_payload(plan: Mapping[str, Any]) -> None:
             raise RwWorkerClientError(
                 f"Detour move plan field {field_name!r} must be a mapping"
             )
-    _validate_detour_move_feature_snapshot_evidence(
-        plan["feature_snapshot_evidence"]
+    _validate_detour_move_evidence_snapshot_summary(
+        plan["evidence_snapshot_summary"]
     )
     for field_name in (
         "moved_cells",
@@ -1734,29 +1595,36 @@ def _validate_detour_move_plan_payload(plan: Mapping[str, Any]) -> None:
         )
 
 
-def _validate_detour_move_feature_snapshot_evidence(evidence: Mapping[str, Any]) -> None:
+def _validate_detour_move_evidence_snapshot_summary(evidence: Mapping[str, Any]) -> None:
     if not evidence:
         raise RwWorkerClientError(
-            "Detour move plan feature_snapshot_evidence must be non-empty"
+            "Detour move plan evidence_snapshot_summary must be non-empty"
         )
-    if evidence.get("snapshot_contract") != "detour_move_feature_snapshot_v1":
+    if evidence.get("snapshot_contract") != "detour_move_evidence_snapshot_v2":
         raise RwWorkerClientError(
-            "Detour move plan feature_snapshot_evidence.snapshot_contract must be detour_move_feature_snapshot_v1"
+            "Detour move plan evidence_snapshot_summary.snapshot_contract must be detour_move_evidence_snapshot_v2"
         )
     identity_status = evidence.get("snapshot_identity_status")
     if not isinstance(identity_status, str) or not identity_status:
         raise RwWorkerClientError(
-            "Detour move plan feature_snapshot_evidence.snapshot_identity_status must be non-empty"
+            "Detour move plan evidence_snapshot_summary.snapshot_identity_status must be non-empty"
         )
     for field_name in (
+        "candidate_group_count",
         "max_detour_ratio",
-        "route_fragility_score",
-        "critical_region_clb_site_headroom",
-        "feature_snapshot_detour_pressure_score",
+        "detour_support_value",
     ):
         if not _is_finite_number(evidence.get(field_name)):
             raise RwWorkerClientError(
-                f"Detour move plan feature_snapshot_evidence.{field_name} must be finite"
+                f"Detour move plan evidence_snapshot_summary.{field_name} must be finite"
+            )
+    for field_name in (
+        "detour_supported_by_branch_geometry",
+        "congestion_overlap_present",
+    ):
+        if not isinstance(evidence.get(field_name), bool):
+            raise RwWorkerClientError(
+                f"Detour move plan evidence_snapshot_summary.{field_name} must be boolean"
             )
 
 
@@ -2082,7 +1950,7 @@ def _validate_detour_move_action_params(
     return {field: values[field] for field in _DETOUR_MOVE_ACTION_PARAM_FIELDS}
 
 
-def _validate_detour_move_feature_snapshot(
+def _validate_detour_move_evidence_snapshot(
     feature_snapshot: object,
     *,
     source_identity: Mapping[str, Any],
@@ -2092,19 +1960,19 @@ def _validate_detour_move_feature_snapshot(
             "Detour move request feature_snapshot must be a non-empty mapping"
         )
     snapshot = dict(feature_snapshot)
-    schema_payload = {
-        key: value
-        for key, value in snapshot.items()
-        if key not in _DETOUR_MOVE_FEATURE_SNAPSHOT_IDENTITY_FIELDS
-    }
-    try:
-        _feature_snapshot_schema_validator().validate(_json_ready(schema_payload))
-    except ValidationError as exc:
-        path = ".".join(str(part) for part in exc.absolute_path)
-        field = path or "feature_snapshot"
-        raise RwWorkerClientError(
-            f"Detour move request feature_snapshot violates feature_snapshot.schema.json at {field}: {exc.message}"
-        ) from exc
+    _validate_evidence_feature_snapshot_shape(snapshot)
+    for forbidden_key in (
+        "congestion_score",
+        "route_fragility_score",
+        "pathology_guess",
+        "pathology_confidence",
+        "net_delay_fraction_top20_mean",
+        "logic_delay_fraction_top20_mean",
+    ):
+        if forbidden_key in snapshot:
+            raise RwWorkerClientError(
+                f"Detour move request feature_snapshot must not contain legacy field {forbidden_key!r}"
+            )
     for sha_field in ("checkpoint_sha256", "source_checkpoint_sha256"):
         sha_value = snapshot.get(sha_field)
         if sha_value is not None and str(sha_value).lower() != str(
@@ -2129,11 +1997,67 @@ def _validate_detour_move_feature_snapshot(
     return snapshot
 
 
-@lru_cache(maxsize=1)
-def _feature_snapshot_schema_validator() -> Draft202012Validator:
-    return Draft202012Validator(
-        read_json(repo_root() / "schemas" / "feature_snapshot.schema.json")
-    )
+def _validate_evidence_feature_snapshot_shape(snapshot: Mapping[str, Any]) -> None:
+    if snapshot.get("schema_version") != "llm_physopt_feature_snapshot_v2":
+        raise RwWorkerClientError(
+            "Detour move request feature_snapshot.schema_version must be llm_physopt_feature_snapshot_v2"
+        )
+    if not isinstance(snapshot.get("benchmark_id"), str) or not snapshot["benchmark_id"]:
+        raise RwWorkerClientError(
+            "Detour move request feature_snapshot.benchmark_id must be non-empty"
+        )
+    global_context = snapshot.get("global_context")
+    if not isinstance(global_context, Mapping):
+        raise RwWorkerClientError(
+            "Detour move request feature_snapshot.global_context must be a mapping"
+        )
+    if global_context.get("schema_version") != "llm_physopt_global_context_v2":
+        raise RwWorkerClientError(
+            "Detour move request feature_snapshot.global_context.schema_version must be llm_physopt_global_context_v2"
+        )
+    group_snapshot = snapshot.get("candidate_path_group_snapshot")
+    if not isinstance(group_snapshot, Mapping):
+        raise RwWorkerClientError(
+            "Detour move request feature_snapshot.candidate_path_group_snapshot must be a mapping"
+        )
+    if (
+        group_snapshot.get("schema_version")
+        != "llm_physopt_candidate_path_group_snapshot_v2"
+    ):
+        raise RwWorkerClientError(
+            "Detour move request feature_snapshot.candidate_path_group_snapshot.schema_version must be llm_physopt_candidate_path_group_snapshot_v2"
+        )
+    groups = group_snapshot.get("candidate_path_groups")
+    if not isinstance(groups, list):
+        raise RwWorkerClientError(
+            "Detour move request feature_snapshot.candidate_path_group_snapshot.candidate_path_groups must be a list"
+        )
+    group_ids: set[str] = set()
+    for index, group in enumerate(groups):
+        if not isinstance(group, Mapping):
+            raise RwWorkerClientError(
+                f"Detour move request candidate_path_groups[{index}] must be a mapping"
+            )
+        group_id = group.get("candidate_group_id")
+        if not isinstance(group_id, str) or not group_id:
+            raise RwWorkerClientError(
+                f"Detour move request candidate_path_groups[{index}].candidate_group_id must be non-empty"
+            )
+        group_ids.add(group_id)
+    reference_id = group_snapshot.get("current_most_critical_group_id")
+    if groups and reference_id not in group_ids:
+        raise RwWorkerClientError(
+            "Detour move request current_most_critical_group_id must reference an emitted candidate group"
+        )
+    cross_group_context = group_snapshot.get("cross_group_context")
+    if not isinstance(cross_group_context, Mapping):
+        raise RwWorkerClientError(
+            "Detour move request feature_snapshot.candidate_path_group_snapshot.cross_group_context must be a mapping"
+        )
+    if groups and cross_group_context.get("reference_group_id") != reference_id:
+        raise RwWorkerClientError(
+            "Detour move request cross_group_context.reference_group_id must match current_most_critical_group_id"
+        )
 
 
 def _validate_clustered_replication_apply_plan_contract(

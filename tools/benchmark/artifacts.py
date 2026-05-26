@@ -199,7 +199,6 @@ def duration_totals(events: list[dict[str, Any]]) -> dict[str, float]:
         "contest_timing": ("vivado.contest_clock", lambda event: True),
         "critical_paths": ("vivado.critical_paths", lambda event: True),
         "fast_gate": ("vivado.fast_gate", lambda event: True),
-        "rw_feature_extraction": ("baseline.rw.feature_snapshot", lambda event: True),
         "rw_detour_move_plan": (
             "rapidwright.detour_move.plan.end",
             lambda event: True,

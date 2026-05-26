@@ -905,7 +905,6 @@ class CountingRwWorker:
             timeline=timeline,
         )
         self.reload_paths: list[Path] = []
-        self.feature_requests: list[dict[str, Any]] = []
         self.selective_reroute_calls: list[dict[str, Any]] = []
         self.detour_move_plan_calls: list[dict[str, Any]] = []
         self.detour_move_apply_calls: list[dict[str, Any]] = []
@@ -969,43 +968,6 @@ class CountingRwWorker:
                 "reload_count": len(self.reload_paths),
                 "response": response.result,
             },
-        )
-        return response
-
-    def get_feature_snapshot(self, checkpoint, feature_extraction, contest_critical_paths):
-        started = time.perf_counter()
-        try:
-            response = self._inner.get_feature_snapshot(
-                checkpoint,
-                feature_extraction,
-                contest_critical_paths,
-            )
-        except Exception as exc:
-            self._timeline.event(
-                "baseline.rw.feature_snapshot",
-                status="failed",
-                duration_sec=time.perf_counter() - started,
-                details={"checkpoint": checkpoint.to_dict() if hasattr(checkpoint, "to_dict") else checkpoint},
-                error=exc,
-                traceback_text=traceback.format_exc(),
-            )
-            raise
-        feature_dict = dict(response.result)
-        artifact = self._timeline.timeline_json.parent / (
-            f"rw_feature_snapshot_{len(self.feature_requests) + 1:04d}.json"
-        )
-        write_json_atomic(artifact, feature_dict)
-        request = {
-            "checkpoint": checkpoint.to_dict() if hasattr(checkpoint, "to_dict") else checkpoint,
-            "feature_artifact": str(artifact),
-            "feature_summary": feature_summary(feature_dict),
-            "critical_path_count": len(tuple(contest_critical_paths)),
-        }
-        self.feature_requests.append(request)
-        self._timeline.event(
-            "baseline.rw.feature_snapshot",
-            duration_sec=time.perf_counter() - started,
-            details=request,
         )
         return response
 
@@ -1303,7 +1265,6 @@ def event_count_summary(
         "vivado_path_edif_export_count": 0 if vivado is None else len(vivado.path_edif_exports),
         "rw_reload_count": 0 if rw_worker is None else len(rw_worker.reload_paths),
         "rw_reload_paths": [] if rw_worker is None else [str(path) for path in rw_worker.reload_paths],
-        "rw_feature_request_count": 0 if rw_worker is None else len(rw_worker.feature_requests),
         "rw_selective_reroute_call_count": (
             0 if rw_worker is None else len(rw_worker.selective_reroute_calls)
         ),
@@ -1342,7 +1303,6 @@ def empty_tool_call_summary() -> dict[str, Any]:
         "vivado_path_edif_export_count": 0,
         "rw_reload_count": 0,
         "rw_reload_paths": [],
-        "rw_feature_request_count": 0,
         "rw_selective_reroute_call_count": 0,
         "rw_selective_reroute_calls": [],
         "rw_detour_move_plan_call_count": 0,
@@ -1419,42 +1379,33 @@ def critical_path_summary(path) -> dict[str, Any]:
 
 
 def feature_summary(features: dict[str, Any]) -> dict[str, Any]:
-    keys = (
-        "lut_count",
-        "ff_count",
-        "dsp_count",
-        "bram_count",
-        "uram_count",
-        "cell_count",
-        "net_count",
-        "site_inst_count",
-        "clock_net_count",
-        "max_net_fanout",
-        "mean_net_fanout",
-        "critical_path_count",
-        "critical_path_source",
-        "net_delay_fraction_top20_mean",
-        "logic_delay_fraction_top20_mean",
-        "shared_net_count_top20",
-        "shared_cell_count_top20",
-        "max_shared_net_path_count",
-        "max_shared_cell_path_count",
-        "max_detour_ratio",
-        "mean_detour_ratio_top10",
-        "path_spread_tiles_mean",
-        "path_spread_tiles_max",
-        "critical_region_clb_site_headroom",
-        "fanout_hot_net_count",
-        "max_hot_net_fanout",
-        "fanout_cluster_score",
-        "fanout_cluster_score_max",
-        "congestion_score",
-        "clock_region_span_mean",
-        "hard_block_crossing_score",
-        "block_endpoint_mix",
-        "route_fragility_score",
+    global_context = features.get("global_context")
+    candidate_snapshot = features.get("candidate_path_group_snapshot")
+    groups = (
+        candidate_snapshot.get("candidate_path_groups")
+        if isinstance(candidate_snapshot, Mapping)
+        else None
     )
-    return {key: features.get(key) for key in keys if key in features}
+    return {
+        "schema_version": features.get("schema_version"),
+        "benchmark_id": features.get("benchmark_id"),
+        "global_context_schema_version": (
+            global_context.get("schema_version")
+            if isinstance(global_context, Mapping)
+            else None
+        ),
+        "candidate_snapshot_schema_version": (
+            candidate_snapshot.get("schema_version")
+            if isinstance(candidate_snapshot, Mapping)
+            else None
+        ),
+        "candidate_group_count": len(groups) if isinstance(groups, list) else None,
+        "current_most_critical_group_id": (
+            candidate_snapshot.get("current_most_critical_group_id")
+            if isinstance(candidate_snapshot, Mapping)
+            else None
+        ),
+    }
 
 
 def detour_plan_summary(plan: Mapping[str, Any]) -> dict[str, Any]:

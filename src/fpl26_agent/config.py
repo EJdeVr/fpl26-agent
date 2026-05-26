@@ -51,36 +51,14 @@ class RwWorkerConfig:
 
 
 @dataclass(frozen=True)
-class DesignScaleThresholds:
-    small_lut_ff_max: int
-    medium_lut_ff_max: int
-    large_lut_ff_max: int
+class FeatureExtractionConfig:
+    critical_path_count: int
+    high_fanout_min: int
 
     def to_dict(self) -> dict[str, int]:
         return {
-            "small_lut_ff_max": self.small_lut_ff_max,
-            "medium_lut_ff_max": self.medium_lut_ff_max,
-            "large_lut_ff_max": self.large_lut_ff_max,
-        }
-
-
-@dataclass(frozen=True)
-class FeatureExtractionConfig:
-    critical_path_count: int
-    detour_top_n: int
-    high_fanout_min: int
-    route_fragility_detour_ratio_min: float
-    site_headroom_margin_tiles: int
-    design_scale: DesignScaleThresholds
-
-    def to_dict(self) -> dict[str, int | float | dict[str, int]]:
-        return {
             "critical_path_count": self.critical_path_count,
-            "detour_top_n": self.detour_top_n,
             "high_fanout_min": self.high_fanout_min,
-            "route_fragility_detour_ratio_min": self.route_fragility_detour_ratio_min,
-            "site_headroom_margin_tiles": self.site_headroom_margin_tiles,
-            "design_scale": self.design_scale.to_dict(),
         }
 
 
@@ -93,7 +71,6 @@ class PolicyThresholds:
     moderate_spread_tiles_mean_max: float
     near_zero_wns_abs_ns_max: float
     strong_hold_margin_ns_min: float
-    weak_pathology_confidence_max: float
     llm_action_score_margin_max: float
     llm_disable_time_remaining_sec: int
 
@@ -108,7 +85,6 @@ class PolicyThresholds:
             "moderate_spread_tiles_mean_max": self.moderate_spread_tiles_mean_max,
             "near_zero_wns_abs_ns_max": self.near_zero_wns_abs_ns_max,
             "strong_hold_margin_ns_min": self.strong_hold_margin_ns_min,
-            "weak_pathology_confidence_max": self.weak_pathology_confidence_max,
             "llm_action_score_margin_max": self.llm_action_score_margin_max,
             "llm_disable_time_remaining_sec": self.llm_disable_time_remaining_sec,
         }
@@ -179,10 +155,8 @@ def load_config(
     vivado_raw = _require_mapping(raw, "vivado")
     rw_worker_raw = _require_mapping(raw, "rw_worker")
     feature_extraction_raw = _require_mapping(raw, "feature_extraction")
-    design_scale_raw = _require_mapping(feature_extraction_raw, "design_scale")
     policy_raw = _require_mapping(raw, "policy")
     logging_raw = _require_mapping(raw, "logging")
-    design_scale = _design_scale_thresholds(design_scale_raw)
 
     return AgentConfig(
         schema_version=schema_version,
@@ -235,19 +209,9 @@ def load_config(
             critical_path_count=_require_positive_int(
                 feature_extraction_raw, "critical_path_count"
             ),
-            detour_top_n=_require_positive_int(feature_extraction_raw, "detour_top_n"),
             high_fanout_min=_require_nonnegative_int(
                 feature_extraction_raw, "high_fanout_min"
             ),
-            route_fragility_detour_ratio_min=_require_minimum_number(
-                feature_extraction_raw,
-                "route_fragility_detour_ratio_min",
-                minimum=1.0,
-            ),
-            site_headroom_margin_tiles=_require_nonnegative_int(
-                feature_extraction_raw, "site_headroom_margin_tiles"
-            ),
-            design_scale=design_scale,
         ),
         policy=PolicyThresholds(
             shared_net_count_top20_min=_require_nonnegative_int(
@@ -268,9 +232,6 @@ def load_config(
             ),
             strong_hold_margin_ns_min=_require_number(
                 policy_raw, "strong_hold_margin_ns_min"
-            ),
-            weak_pathology_confidence_max=_require_number(
-                policy_raw, "weak_pathology_confidence_max"
             ),
             llm_action_score_margin_max=_require_number(
                 policy_raw, "llm_action_score_margin_max"
@@ -355,24 +316,13 @@ _POLICY_OVERRIDE_KEYS = {
     "moderate_spread_tiles_mean_max",
     "near_zero_wns_abs_ns_max",
     "strong_hold_margin_ns_min",
-    "weak_pathology_confidence_max",
     "llm_action_score_margin_max",
     "llm_disable_time_remaining_sec",
 }
 
 _FEATURE_OVERRIDE_KEYS = {
     "critical_path_count",
-    "detour_top_n",
     "high_fanout_min",
-    "route_fragility_detour_ratio_min",
-    "site_headroom_margin_tiles",
-    "design_scale",
-}
-
-_DESIGN_SCALE_OVERRIDE_KEYS = {
-    "small_lut_ff_max",
-    "medium_lut_ff_max",
-    "large_lut_ff_max",
 }
 
 
@@ -392,12 +342,6 @@ def _validate_feature_override(value: Any) -> None:
     for key, item in value.items():
         if key not in _FEATURE_OVERRIDE_KEYS:
             raise ValueError(f"Unsupported benchmark override key: feature_extraction.{key}")
-        if key == "design_scale":
-            _validate_override_section(
-                "feature_extraction.design_scale",
-                item,
-                _DESIGN_SCALE_OVERRIDE_KEYS,
-            )
 
 
 def _validate_override_section(section: str, value: Any, allowed_keys: set[str]) -> None:
@@ -540,29 +484,6 @@ def _require_number(mapping: Mapping[str, Any], key: str) -> float:
     if not math.isfinite(value):
         raise ValueError(f"Config key '{key}' must be finite")
     return float(value)
-
-
-def _require_minimum_number(mapping: Mapping[str, Any], key: str, *, minimum: float) -> float:
-    value = _require_number(mapping, key)
-    if value < minimum:
-        raise ValueError(f"Config key '{key}' must be >= {minimum}")
-    return value
-
-
-def _design_scale_thresholds(mapping: Mapping[str, Any]) -> DesignScaleThresholds:
-    small = _require_positive_int(mapping, "small_lut_ff_max")
-    medium = _require_positive_int(mapping, "medium_lut_ff_max")
-    large = _require_positive_int(mapping, "large_lut_ff_max")
-    if not small < medium < large:
-        raise ValueError(
-            "Config feature_extraction.design_scale thresholds must satisfy "
-            "small_lut_ff_max < medium_lut_ff_max < large_lut_ff_max"
-        )
-    return DesignScaleThresholds(
-        small_lut_ff_max=small,
-        medium_lut_ff_max=medium,
-        large_lut_ff_max=large,
-    )
 
 
 def _require_bool(mapping: Mapping[str, Any], key: str) -> bool:

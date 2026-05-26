@@ -38,40 +38,8 @@ public final class DetourMoveService {
     private static final String MOVE_DETOUR_GUIDED_FENCE_AWARE = "move.detour_guided_fence_aware";
     private static final String PLAN_KIND = "detour_local_move_v1";
     private static final String TARGETED_NETS_DELAY = "targeted_nets_delay";
-    private static final List<String> FEATURE_SNAPSHOT_REQUIRED_FIELDS = List.of(
-        "schema_version",
-        "benchmark_id",
-        "design_scale",
-        "lut_count",
-        "ff_count",
-        "dsp_count",
-        "bram_count",
-        "uram_count",
-        "contest",
-        "net_delay_fraction_top20_mean",
-        "logic_delay_fraction_top20_mean",
-        "shared_net_count_top20",
-        "shared_cell_count_top20",
-        "max_shared_net_path_count",
-        "max_shared_cell_path_count",
-        "max_detour_ratio",
-        "mean_detour_ratio_top10",
-        "path_spread_tiles_mean",
-        "path_spread_tiles_max",
-        "critical_region_clb_site_headroom",
-        "fanout_hot_net_count",
-        "max_hot_net_fanout",
-        "fanout_cluster_score",
-        "fanout_cluster_score_max",
-        "congestion_score",
-        "clock_region_span_mean",
-        "hard_block_crossing_score",
-        "block_endpoint_mix",
-        "hold_margin_min_ns",
-        "route_fragility_score",
-        "pathology_guess",
-        "pathology_confidence"
-    );
+    private static final String EVIDENCE_SNAPSHOT_CONTRACT =
+        "detour_move_evidence_snapshot_v2";
     private static final Map<String, DetourMoveHardCaps> DETOUR_MOVE_HARD_CAPS = Map.of(
         MOVE_DETOUR_GUIDED,
         new DetourMoveHardCaps(16, 1, 16, 16, 12, 12, 8.0, 0, 240),
@@ -353,14 +321,14 @@ public final class DetourMoveService {
         } catch (RuntimeException exc) {
             return error("unsupported_detour_move_param", "invalid detour movement action_params");
         }
-        FeatureSnapshotContract featureSnapshot;
+        EvidenceSnapshotContext evidenceSnapshot;
         try {
-            featureSnapshot = FeatureSnapshotContract.fromJson(featureSnapshotJson, sourceIdentity);
-        } catch (FeatureSnapshotException exc) {
+            evidenceSnapshot = EvidenceSnapshotContext.fromJson(featureSnapshotJson, sourceIdentity);
+        } catch (EvidenceSnapshotException exc) {
             return error(exc.reason, "invalid detour feature_snapshot: " + exc.getMessage());
         } catch (RuntimeException exc) {
             return error(
-                "detour_move_feature_snapshot_invalid",
+                "detour_move_evidence_snapshot_invalid",
                 "invalid detour feature_snapshot: " + exc.getMessage()
             );
         }
@@ -398,7 +366,7 @@ public final class DetourMoveService {
             sourceIdentity,
             actionParams,
             contestPaths,
-            featureSnapshot,
+            evidenceSnapshot,
             suppressedScopeDigests,
             diagnostics
         );
@@ -424,7 +392,7 @@ public final class DetourMoveService {
         CheckpointIdentityRequest sourceIdentity,
         DetourMoveActionParams actionParams,
         List<TimingGraphService.ContestPath> contestPaths,
-        FeatureSnapshotContract featureSnapshot,
+        EvidenceSnapshotContext evidenceSnapshot,
         List<String> suppressedScopeDigests,
         PlannerDiagnostics diagnostics
     ) {
@@ -583,7 +551,7 @@ public final class DetourMoveService {
                             actionId,
                             sourceIdentity,
                             actionParams,
-                            featureSnapshot,
+                        evidenceSnapshot,
                             path,
                             contestPath,
                             netEvidence,
@@ -1015,7 +983,7 @@ public final class DetourMoveService {
         PlacementTarget target,
         TimingGraphService.NetEvidence netEvidence,
         int manhattanDistance,
-        FeatureSnapshotContract featureSnapshot
+        EvidenceSnapshotContext evidenceSnapshot
     ) {
         Map<String, Object> components = new LinkedHashMap<>();
         double spanReduction = predictedRouteSpanReduction(netEvidence, manhattanDistance);
@@ -1028,10 +996,9 @@ public final class DetourMoveService {
         components.put("target_placement_quality_score", quality);
         components.put("clock_region_cost", 0.0);
         components.put("hard_block_penalty", 0.0);
-        components.put("route_fragility_risk", 0.0);
         components.put(
-            "feature_snapshot_detour_pressure_score",
-            featureSnapshot.detourPressureScore()
+            "evidence_snapshot_detour_support_value",
+            evidenceSnapshot.detourSupportValue()
         );
         components.put("cell_kind", isSupportedFlipFlop(cell) ? "ff" : "lut");
         return components;
@@ -1073,7 +1040,7 @@ public final class DetourMoveService {
             doubleComponent(components, "detour_ratio")
                 + doubleComponent(components, "predicted_route_span_reduction")
                 + doubleComponent(components, "target_placement_quality_score")
-                + 0.10 * doubleComponent(components, "feature_snapshot_detour_pressure_score")
+                + 0.10 * doubleComponent(components, "evidence_snapshot_detour_support_value")
         );
     }
 
@@ -1171,7 +1138,7 @@ public final class DetourMoveService {
             String actionId,
             CheckpointIdentityRequest sourceIdentity,
             DetourMoveActionParams actionParams,
-            FeatureSnapshotContract featureSnapshot,
+            EvidenceSnapshotContext evidenceSnapshot,
             TimingGraphService.CriticalPathEvidence path,
             TimingGraphService.ContestPath contestPath,
             TimingGraphService.NetEvidence netEvidence,
@@ -1186,7 +1153,7 @@ public final class DetourMoveService {
                 target,
                 netEvidence,
                 distance,
-                featureSnapshot
+                evidenceSnapshot
             );
             double score = plannerScore(components);
 
@@ -1198,7 +1165,7 @@ public final class DetourMoveService {
             plan.put("normalized_action_params", actionParams.toMap());
             plan.put("selected_planner_caps", actionParams.toMap());
             plan.put("source_checkpoint_identity", sourceIdentity.toMap());
-            plan.put("feature_snapshot_evidence", featureSnapshot.toEvidenceMap());
+            plan.put("evidence_snapshot_summary", evidenceSnapshot.toEvidenceMap());
             plan.put("selected_timing_evidence", timingEvidence(path, contestPath, netEvidence));
             plan.put("moved_cells", List.of(movedCell(cell)));
             plan.put("target_placements", List.of(targetPlacement(design, cell, target)));
@@ -1529,7 +1496,7 @@ public final class DetourMoveService {
         private final CheckpointIdentityRequest sourceCheckpointIdentity;
         private final Map<String, Object> normalizedActionParams;
         private final Map<String, Object> selectedPlannerCaps;
-        private final Map<String, Object> featureSnapshotEvidence;
+        private final Map<String, Object> evidenceSnapshotSummary;
         private final Map<String, Object> selectedTimingEvidence;
         private final Map<String, Object> targetLegalityEvidence;
         private final Map<String, Object> fenceEvidence;
@@ -1553,7 +1520,7 @@ public final class DetourMoveService {
             CheckpointIdentityRequest sourceCheckpointIdentity,
             Map<String, Object> normalizedActionParams,
             Map<String, Object> selectedPlannerCaps,
-            Map<String, Object> featureSnapshotEvidence,
+            Map<String, Object> evidenceSnapshotSummary,
             Map<String, Object> selectedTimingEvidence,
             Map<String, Object> targetLegalityEvidence,
             Map<String, Object> fenceEvidence,
@@ -1576,7 +1543,7 @@ public final class DetourMoveService {
             this.sourceCheckpointIdentity = sourceCheckpointIdentity;
             this.normalizedActionParams = normalizedActionParams;
             this.selectedPlannerCaps = selectedPlannerCaps;
-            this.featureSnapshotEvidence = Map.copyOf(featureSnapshotEvidence);
+            this.evidenceSnapshotSummary = Map.copyOf(evidenceSnapshotSummary);
             this.selectedTimingEvidence = selectedTimingEvidence;
             this.targetLegalityEvidence = targetLegalityEvidence;
             this.fenceEvidence = fenceEvidence;
@@ -1606,11 +1573,11 @@ public final class DetourMoveService {
             );
             Map<String, Object> normalizedParams = objectField(payload, "normalized_action_params");
             Map<String, Object> selectedCaps = objectField(payload, "selected_planner_caps");
-            Map<String, Object> featureSnapshotEvidence = objectField(
+            Map<String, Object> evidenceSnapshotSummary = objectField(
                 payload,
-                "feature_snapshot_evidence"
+                "evidence_snapshot_summary"
             );
-            validateFeatureSnapshotEvidence(featureSnapshotEvidence);
+            validateEvidenceSnapshotSummary(evidenceSnapshotSummary);
             List<Map<String, Object>> movedCells = objectListField(payload, "moved_cells");
             List<Map<String, Object>> targets = objectListField(payload, "target_placements");
             if (movedCells.size() != 1 || targets.size() != 1) {
@@ -1653,7 +1620,7 @@ public final class DetourMoveService {
                 sourceIdentity,
                 normalizedParams,
                 selectedCaps,
-                featureSnapshotEvidence,
+                evidenceSnapshotSummary,
                 timingEvidence,
                 objectField(payload, "target_legality_evidence"),
                 objectField(payload, "fence_evidence"),
@@ -1716,198 +1683,189 @@ public final class DetourMoveService {
         }
     }
 
-    private static void validateFeatureSnapshotEvidence(Map<String, Object> evidence) {
-        if (
-            !"detour_move_feature_snapshot_v1".equals(
-                String.valueOf(evidence.get("snapshot_contract"))
-            )
-        ) {
+    private static void validateEvidenceSnapshotSummary(Map<String, Object> evidence) {
+        if (!EVIDENCE_SNAPSHOT_CONTRACT.equals(String.valueOf(evidence.get("snapshot_contract")))) {
             throw new IllegalArgumentException(
-                "feature_snapshot_evidence.snapshot_contract is invalid"
+                "evidence_snapshot_summary.snapshot_contract is invalid"
             );
         }
         Object identityStatus = evidence.get("snapshot_identity_status");
         if (!(identityStatus instanceof String identityText) || identityText.isEmpty()) {
             throw new IllegalArgumentException(
-                "feature_snapshot_evidence.snapshot_identity_status is required"
+                "evidence_snapshot_summary.snapshot_identity_status is required"
             );
         }
         for (String fieldName : List.of(
+            "candidate_group_count",
             "max_detour_ratio",
-            "route_fragility_score",
-            "critical_region_clb_site_headroom",
-            "feature_snapshot_detour_pressure_score"
+            "detour_support_value"
         )) {
             Object value = evidence.get(fieldName);
             if (!(value instanceof Number number) || !Double.isFinite(number.doubleValue())) {
                 throw new IllegalArgumentException(
-                    "feature_snapshot_evidence." + fieldName + " must be finite"
+                    "evidence_snapshot_summary." + fieldName + " must be finite"
+                );
+            }
+        }
+        for (String fieldName : List.of(
+            "detour_supported_by_branch_geometry",
+            "congestion_overlap_present"
+        )) {
+            if (!(evidence.get(fieldName) instanceof Boolean)) {
+                throw new IllegalArgumentException(
+                    "evidence_snapshot_summary." + fieldName + " must be boolean"
                 );
             }
         }
     }
 
-    private static final class FeatureSnapshotContract {
+    private static final class EvidenceSnapshotContext {
         private final Map<String, Object> evidence;
-        private final double maxDetourRatio;
-        private final double routeFragilityScore;
-        private final double criticalRegionClbSiteHeadroom;
+        private final double detourSupportValue;
 
-        private FeatureSnapshotContract(
+        private EvidenceSnapshotContext(
             Map<String, Object> evidence,
-            double maxDetourRatio,
-            double routeFragilityScore,
-            double criticalRegionClbSiteHeadroom
+            double detourSupportValue
         ) {
             this.evidence = Map.copyOf(evidence);
-            this.maxDetourRatio = maxDetourRatio;
-            this.routeFragilityScore = routeFragilityScore;
-            this.criticalRegionClbSiteHeadroom = criticalRegionClbSiteHeadroom;
+            this.detourSupportValue = detourSupportValue;
         }
 
-        private static FeatureSnapshotContract fromJson(
+        private static EvidenceSnapshotContext fromJson(
             String json,
             CheckpointIdentityRequest sourceIdentity
         ) {
             Map<String, Object> snapshot = parseObject(json, "feature_snapshot");
             if (snapshot.isEmpty()) {
-                throw new FeatureSnapshotException(
-                    "detour_move_feature_snapshot_required",
+                throw new EvidenceSnapshotException(
+                    "detour_move_evidence_snapshot_required",
                     "feature_snapshot must be non-empty"
                 );
             }
-            requireFeatureSnapshotShape(snapshot);
-            String identityStatus = validateSnapshotIdentity(snapshot, sourceIdentity);
-            double maxDetourRatio = requiredFeatureSnapshotNumber(
+            requireSchema(
                 snapshot,
-                "max_detour_ratio",
-                0.0,
-                Double.POSITIVE_INFINITY
+                "schema_version",
+                "llm_physopt_feature_snapshot_v2"
             );
-            double routeFragilityScore = requiredFeatureSnapshotNumber(
-                snapshot,
-                "route_fragility_score",
-                0.0,
-                1.0
+            requireNonEmptyString(snapshot, "benchmark_id");
+            Map<String, Object> globalContext =
+                requiredEvidenceObject(snapshot, "global_context");
+            requireSchema(
+                globalContext,
+                "schema_version",
+                "llm_physopt_global_context_v2"
             );
-            double criticalRegionClbSiteHeadroom =
-                requiredFeatureSnapshotNumber(
-                    snapshot,
-                    "critical_region_clb_site_headroom",
-                    0.0,
-                    1.0
+            Map<String, Object> candidateSnapshot =
+                requiredEvidenceObject(snapshot, "candidate_path_group_snapshot");
+            requireSchema(
+                candidateSnapshot,
+                "schema_version",
+                "llm_physopt_candidate_path_group_snapshot_v2"
+            );
+            List<Map<String, Object>> candidateGroups =
+                requiredEvidenceObjectList(candidateSnapshot, "candidate_path_groups");
+            String currentMostCriticalGroupId =
+                optionalStringValue(candidateSnapshot, "current_most_critical_group_id");
+            Set<String> groupIds = new LinkedHashSet<>();
+            double maxDetourRatio = 0.0;
+            boolean detourFlag = false;
+            boolean congestionFlag = false;
+
+            for (Map<String, Object> group : candidateGroups) {
+                String groupId = requireNonEmptyString(group, "candidate_group_id");
+                if (!groupIds.add(groupId)) {
+                    throw new EvidenceSnapshotException(
+                        "detour_move_evidence_snapshot_invalid",
+                        "candidate_group_id values must be unique"
+                    );
+                }
+                Map<String, Object> flags =
+                    requiredEvidenceObject(group, "derived_evidence_flags");
+                detourFlag |= requiredEvidenceBool(
+                    flags,
+                    "detour_supported_by_branch_geometry"
                 );
+                congestionFlag |= requiredEvidenceBool(
+                    flags,
+                    "congestion_overlap_present"
+                );
+                List<Map<String, Object>> branches =
+                    requiredEvidenceObjectList(group, "route_branches");
+                for (Map<String, Object> branch : branches) {
+                    Object detour = branch.get("detour_ratio");
+                    if (detour == null) {
+                        continue;
+                    }
+                    double detourRatio = finiteNonnegativeNumber(detour, "route_branches.detour_ratio");
+                    maxDetourRatio = Math.max(maxDetourRatio, detourRatio);
+                }
+            }
+            if (!candidateGroups.isEmpty() && !groupIds.contains(currentMostCriticalGroupId)) {
+                throw new EvidenceSnapshotException(
+                    "detour_move_evidence_snapshot_invalid",
+                    "current_most_critical_group_id must reference an emitted group"
+                );
+            }
+            Map<String, Object> crossGroupContext =
+                requiredEvidenceObject(candidateSnapshot, "cross_group_context");
+            if (
+                !candidateGroups.isEmpty()
+                    && !currentMostCriticalGroupId.equals(
+                        stringValue(crossGroupContext.get("reference_group_id"))
+                    )
+            ) {
+                throw new EvidenceSnapshotException(
+                    "detour_move_evidence_snapshot_invalid",
+                    "cross_group_context.reference_group_id must match current_most_critical_group_id"
+                );
+            }
+            String identityStatus = validateSnapshotIdentity(snapshot, sourceIdentity);
+            double detourSupportValue = detourSupportValue(
+                maxDetourRatio,
+                detourFlag,
+                congestionFlag
+            );
             Map<String, Object> evidence = new LinkedHashMap<>();
-            evidence.put("snapshot_contract", "detour_move_feature_snapshot_v1");
+            evidence.put("snapshot_contract", EVIDENCE_SNAPSHOT_CONTRACT);
             evidence.put("snapshot_identity_status", identityStatus);
+            evidence.put("candidate_group_count", candidateGroups.size());
+            evidence.put("current_most_critical_group_id", currentMostCriticalGroupId);
             evidence.put("max_detour_ratio", maxDetourRatio);
-            evidence.put("route_fragility_score", routeFragilityScore);
-            evidence.put("critical_region_clb_site_headroom", criticalRegionClbSiteHeadroom);
-            evidence.put("pathology_guess", stringValue(snapshot.get("pathology_guess")));
-            evidence.put("design_scale", stringValue(snapshot.get("design_scale")));
+            evidence.put("detour_supported_by_branch_geometry", detourFlag);
+            evidence.put("congestion_overlap_present", congestionFlag);
+            evidence.put("detour_support_value", detourSupportValue);
+            evidence.put(
+                "source_fields",
+                List.of(
+                    "candidate_path_group_snapshot.candidate_path_groups[].route_branches[].detour_ratio",
+                    "candidate_path_group_snapshot.candidate_path_groups[].derived_evidence_flags.detour_supported_by_branch_geometry",
+                    "candidate_path_group_snapshot.candidate_path_groups[].derived_evidence_flags.congestion_overlap_present"
+                )
+            );
             evidence.put(
                 "used_for_scoring",
                 List.of(
                     "max_detour_ratio",
-                    "route_fragility_score",
-                    "critical_region_clb_site_headroom"
+                    "detour_supported_by_branch_geometry",
+                    "congestion_overlap_present"
                 )
             );
-            return new FeatureSnapshotContract(
-                evidence,
-                maxDetourRatio,
-                routeFragilityScore,
-                criticalRegionClbSiteHeadroom
-            );
+            return new EvidenceSnapshotContext(evidence, detourSupportValue);
         }
 
-        private static void requireFeatureSnapshotShape(Map<String, Object> snapshot) {
-            for (String fieldName : FEATURE_SNAPSHOT_REQUIRED_FIELDS) {
-                if (!snapshot.containsKey(fieldName)) {
-                    throw new FeatureSnapshotException(
-                        "detour_move_feature_snapshot_invalid",
-                        "missing required feature snapshot field: " + fieldName
-                    );
-                }
+        private static double detourSupportValue(
+            double maxDetourRatio,
+            boolean detourFlag,
+            boolean congestionFlag
+        ) {
+            double value = Math.min(1.0, Math.max(0.0, maxDetourRatio / 4.0));
+            if (detourFlag) {
+                value = Math.max(value, 0.75);
             }
-            Object schemaVersion = snapshot.get("schema_version");
-            if (
-                !(schemaVersion instanceof Number number)
-                    || !Double.isFinite(number.doubleValue())
-                    || Math.rint(number.doubleValue()) != number.doubleValue()
-                    || number.doubleValue() != 1.0
-            ) {
-                throw new FeatureSnapshotException(
-                    "detour_move_feature_snapshot_invalid",
-                    "schema_version must be 1"
-                );
+            if (congestionFlag) {
+                value = Math.max(value, 0.25);
             }
-            requireNonEmptyString(snapshot, "benchmark_id");
-            requireEnum(
-                snapshot,
-                "design_scale",
-                Set.of("small", "medium", "large", "huge")
-            );
-            requireEnum(
-                snapshot,
-                "pathology_guess",
-                Set.of(
-                    "shared_fanout",
-                    "routing_dominated",
-                    "detour_dominated",
-                    "spread_dominated",
-                    "block_endpoint",
-                    "clock_sensitive",
-                    "mixed"
-                )
-            );
-            validateContestSnapshotObject(requiredFeatureSnapshotObject(snapshot, "contest"));
-            validateBlockEndpointMix(requiredFeatureSnapshotObject(snapshot, "block_endpoint_mix"));
-            for (String fieldName : List.of(
-                "lut_count",
-                "ff_count",
-                "dsp_count",
-                "bram_count",
-                "uram_count",
-                "shared_net_count_top20",
-                "shared_cell_count_top20",
-                "max_shared_net_path_count",
-                "max_shared_cell_path_count",
-                "fanout_hot_net_count",
-                "max_hot_net_fanout"
-            )) {
-                requiredFeatureSnapshotInteger(snapshot, fieldName);
-            }
-            for (String fieldName : List.of(
-                "net_delay_fraction_top20_mean",
-                "logic_delay_fraction_top20_mean",
-                "fanout_cluster_score",
-                "fanout_cluster_score_max",
-                "congestion_score",
-                "hard_block_crossing_score",
-                "pathology_confidence"
-            )) {
-                requiredFeatureSnapshotNumber(snapshot, fieldName, 0.0, 1.0);
-            }
-            for (String fieldName : List.of(
-                "mean_detour_ratio_top10",
-                "path_spread_tiles_mean",
-                "path_spread_tiles_max",
-                "clock_region_span_mean"
-            )) {
-                requiredFeatureSnapshotNumber(fieldName, snapshot);
-            }
-            Object holdMargin = snapshot.get("hold_margin_min_ns");
-            if (
-                holdMargin != null
-                    && !(holdMargin instanceof Number holdNumber
-                        && Double.isFinite(holdNumber.doubleValue()))
-            ) {
-                throw new FeatureSnapshotException(
-                    "detour_move_feature_snapshot_invalid",
-                    "hold_margin_min_ns must be finite or null"
-                );
-            }
+            return Math.max(0.0, Math.min(1.0, value));
         }
 
         private static String validateSnapshotIdentity(
@@ -1922,8 +1880,8 @@ public final class DetourMoveService {
                 }
                 declared = true;
                 if (!sourceIdentity.sha256.equalsIgnoreCase(String.valueOf(shaValue))) {
-                    throw new FeatureSnapshotException(
-                        "detour_move_feature_snapshot_stale",
+                    throw new EvidenceSnapshotException(
+                        "detour_move_evidence_snapshot_stale",
                         shaField + " does not match source_checkpoint_identity.sha256"
                     );
                 }
@@ -1934,8 +1892,8 @@ public final class DetourMoveService {
                     continue;
                 }
                 if (!(value instanceof Map<?, ?> parsedMap)) {
-                    throw new FeatureSnapshotException(
-                        "detour_move_feature_snapshot_invalid",
+                    throw new EvidenceSnapshotException(
+                        "detour_move_evidence_snapshot_invalid",
                         identityField + " must be a JSON object"
                     );
                 }
@@ -1947,8 +1905,8 @@ public final class DetourMoveService {
                     CheckpointIdentityRequest.fromMap(mapped);
                 declared = true;
                 if (!snapshotIdentity.sameIdentity(sourceIdentity)) {
-                    throw new FeatureSnapshotException(
-                        "detour_move_feature_snapshot_stale",
+                    throw new EvidenceSnapshotException(
+                        "detour_move_evidence_snapshot_stale",
                         identityField + " does not match source_checkpoint_identity"
                     );
                 }
@@ -1956,70 +1914,42 @@ public final class DetourMoveService {
             return declared ? "matched_source_checkpoint_identity" : "not_declared";
         }
 
-        private static double requiredFeatureSnapshotNumber(String fieldName, Map<String, Object> snapshot) {
-            return requiredFeatureSnapshotNumber(
-                snapshot,
-                fieldName,
-                0.0,
-                Double.POSITIVE_INFINITY
-            );
-        }
-
-        private static double requiredFeatureSnapshotNumber(
-            Map<String, Object> snapshot,
+        private static void requireSchema(
+            Map<String, Object> values,
             String fieldName,
-            double minimum,
-            double maximum
+            String expected
         ) {
-            Object value = snapshot.get(fieldName);
-            if (!(value instanceof Number number) || !Double.isFinite(number.doubleValue())) {
-                throw new FeatureSnapshotException(
-                    "detour_move_feature_snapshot_invalid",
-                    fieldName + " must be finite"
-                );
-            }
-            double numericValue = number.doubleValue();
-            if (numericValue < minimum || numericValue > maximum) {
-                throw new FeatureSnapshotException(
-                    "detour_move_feature_snapshot_invalid",
-                    fieldName + " is outside the allowed range"
-                );
-            }
-            return numericValue;
-        }
-
-        private static void requiredFeatureSnapshotInteger(
-            Map<String, Object> snapshot,
-            String fieldName
-        ) {
-            Object value = snapshot.get(fieldName);
-            if (!(value instanceof Number number)) {
-                throw new FeatureSnapshotException(
-                    "detour_move_feature_snapshot_invalid",
-                    fieldName + " must be a non-negative integer"
-                );
-            }
-            double numericValue = number.doubleValue();
-            if (
-                !Double.isFinite(numericValue)
-                    || numericValue < 0.0
-                    || Math.rint(numericValue) != numericValue
-            ) {
-                throw new FeatureSnapshotException(
-                    "detour_move_feature_snapshot_invalid",
-                    fieldName + " must be a non-negative integer"
+            Object value = values.get(fieldName);
+            if (!(value instanceof String text) || !expected.equals(text)) {
+                throw new EvidenceSnapshotException(
+                    "detour_move_evidence_snapshot_invalid",
+                    fieldName + " must be " + expected
                 );
             }
         }
 
-        private static Map<String, Object> requiredFeatureSnapshotObject(
-            Map<String, Object> snapshot,
+        private static String requireNonEmptyString(
+            Map<String, Object> values,
             String fieldName
         ) {
-            Object value = snapshot.get(fieldName);
+            Object value = values.get(fieldName);
+            if (!(value instanceof String text) || text.isEmpty()) {
+                throw new EvidenceSnapshotException(
+                    "detour_move_evidence_snapshot_invalid",
+                    fieldName + " must be a non-empty string"
+                );
+            }
+            return text;
+        }
+
+        private static Map<String, Object> requiredEvidenceObject(
+            Map<String, Object> values,
+            String fieldName
+        ) {
+            Object value = values.get(fieldName);
             if (!(value instanceof Map<?, ?> parsedMap)) {
-                throw new FeatureSnapshotException(
-                    "detour_move_feature_snapshot_invalid",
+                throw new EvidenceSnapshotException(
+                    "detour_move_evidence_snapshot_invalid",
                     fieldName + " must be a JSON object"
                 );
             }
@@ -2030,97 +1960,71 @@ public final class DetourMoveService {
             return mapped;
         }
 
-        private static void validateContestSnapshotObject(Map<String, Object> contest) {
-            Object clockName = contest.get("clock_name");
-            if (!(clockName instanceof String clockText) || clockText.isEmpty()) {
-                throw new FeatureSnapshotException(
-                    "detour_move_feature_snapshot_invalid",
-                    "contest.clock_name must be a non-empty string"
-                );
-            }
-            for (String fieldName : List.of("period_ns", "wns_ns", "fmax_mhz")) {
-                Object value = contest.get(fieldName);
-                if (!(value instanceof Number number) || !Double.isFinite(number.doubleValue())) {
-                    throw new FeatureSnapshotException(
-                        "detour_move_feature_snapshot_invalid",
-                        "contest." + fieldName + " must be finite"
-                    );
-                }
-            }
-            Object pathGroup = contest.get("path_group");
-            if (pathGroup != null && !(pathGroup instanceof String)) {
-                throw new FeatureSnapshotException(
-                    "detour_move_feature_snapshot_invalid",
-                    "contest.path_group must be a string or null"
-                );
-            }
-        }
-
-        private static void validateBlockEndpointMix(Map<String, Object> blockEndpointMix) {
-            Set<String> allowedKeys = Set.of("clb", "dsp", "bram", "uram");
-            for (Map.Entry<String, Object> entry : blockEndpointMix.entrySet()) {
-                if (!allowedKeys.contains(entry.getKey())) {
-                    throw new FeatureSnapshotException(
-                        "detour_move_feature_snapshot_invalid",
-                        "block_endpoint_mix has unsupported key"
-                    );
-                }
-                Object value = entry.getValue();
-                if (!(value instanceof Number number) || !Double.isFinite(number.doubleValue())) {
-                    throw new FeatureSnapshotException(
-                        "detour_move_feature_snapshot_invalid",
-                        "block_endpoint_mix values must be finite"
-                    );
-                }
-                double numericValue = number.doubleValue();
-                if (numericValue < 0.0 || numericValue > 1.0) {
-                    throw new FeatureSnapshotException(
-                        "detour_move_feature_snapshot_invalid",
-                        "block_endpoint_mix values must be in [0, 1]"
-                    );
-                }
-            }
-        }
-
-        private static void requireNonEmptyString(
-            Map<String, Object> snapshot,
+        private static List<Map<String, Object>> requiredEvidenceObjectList(
+            Map<String, Object> values,
             String fieldName
         ) {
-            Object value = snapshot.get(fieldName);
-            if (!(value instanceof String text) || text.isEmpty()) {
-                throw new FeatureSnapshotException(
-                    "detour_move_feature_snapshot_invalid",
-                    fieldName + " must be a non-empty string"
+            Object value = values.get(fieldName);
+            if (!(value instanceof List<?> items)) {
+                throw new EvidenceSnapshotException(
+                    "detour_move_evidence_snapshot_invalid",
+                    fieldName + " must be a JSON array"
                 );
             }
+            List<Map<String, Object>> result = new ArrayList<>();
+            for (Object item : items) {
+                if (!(item instanceof Map<?, ?> parsedMap)) {
+                    throw new EvidenceSnapshotException(
+                        "detour_move_evidence_snapshot_invalid",
+                        fieldName + " must contain JSON objects"
+                    );
+                }
+                Map<String, Object> mapped = new LinkedHashMap<>();
+                for (Map.Entry<?, ?> entry : parsedMap.entrySet()) {
+                    mapped.put(String.valueOf(entry.getKey()), entry.getValue());
+                }
+                result.add(mapped);
+            }
+            return result;
         }
 
-        private static void requireEnum(
-            Map<String, Object> snapshot,
-            String fieldName,
-            Set<String> allowed
+        private static boolean requiredEvidenceBool(
+            Map<String, Object> values,
+            String fieldName
         ) {
-            Object value = snapshot.get(fieldName);
-            if (!(value instanceof String text) || !allowed.contains(text)) {
-                throw new FeatureSnapshotException(
-                    "detour_move_feature_snapshot_invalid",
-                    fieldName + " has an unsupported value"
+            Object value = values.get(fieldName);
+            if (!(value instanceof Boolean result)) {
+                throw new EvidenceSnapshotException(
+                    "detour_move_evidence_snapshot_invalid",
+                    fieldName + " must be boolean"
                 );
             }
+            return result.booleanValue();
         }
 
-        private double detourPressureScore() {
-            double detour = Math.min(1.0, Math.max(0.0, maxDetourRatio / 4.0));
-            double fragility = Math.min(1.0, Math.max(0.0, routeFragilityScore));
-            double headroomRisk =
-                1.0 - Math.min(1.0, Math.max(0.0, criticalRegionClbSiteHeadroom));
-            return Math.max(0.0, Math.min(1.0, (detour + fragility + headroomRisk) / 3.0));
+        private static double finiteNonnegativeNumber(Object value, String fieldName) {
+            if (!(value instanceof Number number) || !Double.isFinite(number.doubleValue())) {
+                throw new EvidenceSnapshotException(
+                    "detour_move_evidence_snapshot_invalid",
+                    fieldName + " must be finite"
+                );
+            }
+            double result = number.doubleValue();
+            if (result < 0.0) {
+                throw new EvidenceSnapshotException(
+                    "detour_move_evidence_snapshot_invalid",
+                    fieldName + " must be non-negative"
+                );
+            }
+            return result;
+        }
+
+        private double detourSupportValue() {
+            return detourSupportValue;
         }
 
         private Map<String, Object> toEvidenceMap() {
-            Map<String, Object> result = new LinkedHashMap<>(evidence);
-            result.put("feature_snapshot_detour_pressure_score", detourPressureScore());
-            return result;
+            return new LinkedHashMap<>(evidence);
         }
     }
 
@@ -2342,10 +2246,10 @@ public final class DetourMoveService {
         }
     }
 
-    private static final class FeatureSnapshotException extends RuntimeException {
+    private static final class EvidenceSnapshotException extends RuntimeException {
         private final String reason;
 
-        private FeatureSnapshotException(String reason, String message) {
+        private EvidenceSnapshotException(String reason, String message) {
             super(message);
             this.reason = reason;
         }

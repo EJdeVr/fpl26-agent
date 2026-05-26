@@ -4,11 +4,6 @@ benchmarks:
   example_benchmark:
     feature_extraction:
       high_fanout_min: 120
-      route_fragility_detour_ratio_min: 1.10
-      design_scale:
-        small_lut_ff_max: 60000
-        medium_lut_ff_max: 225000
-        large_lut_ff_max: 800000
     policy:
       shared_net_count_top20_min: 4
       fanout_cluster_score_min: 0.70

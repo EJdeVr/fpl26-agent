@@ -28,11 +28,6 @@ public final class RwWorkerServer {
         System.setOut(System.err);
         DcpStore dcpStore = new DcpStore();
         CheckpointService checkpointService = new CheckpointService(dcpStore);
-        FeatureService featureService = new FeatureService(
-            dcpStore,
-            new TimingGraphService(),
-            new GeometryService()
-        );
         CandidateGroupFeatureService candidateGroupFeatureService =
             new CandidateGroupFeatureService(dcpStore);
         EditService editService = new EditService(dcpStore);
@@ -45,7 +40,6 @@ public final class RwWorkerServer {
                 shouldExit = handleRequest(
                     request,
                     checkpointService,
-                    featureService,
                     candidateGroupFeatureService,
                     editService,
                     writer
@@ -63,7 +57,6 @@ public final class RwWorkerServer {
     private static boolean handleRequest(
         WorkerRequest request,
         CheckpointService checkpointService,
-        FeatureService featureService,
         CandidateGroupFeatureService candidateGroupFeatureService,
         EditService editService,
         BufferedWriter writer
@@ -103,13 +96,6 @@ public final class RwWorkerServer {
                         JsonSupport.requiredStringField(request.paramsJson, "source_dcp"),
                         JsonSupport.requiredStringField(request.paramsJson, "scratch_dcp")
                     ));
-                    return false;
-                case "get_feature_snapshot":
-                    writeOk(
-                        writer,
-                        request.id,
-                        featureService.getFeatureSnapshot(request.paramsJson, timingContext)
-                    );
                     return false;
                 case "enrich_candidate_path_groups":
                     writeOk(

@@ -11,7 +11,7 @@ from jsonschema import Draft202012Validator
 
 from fpl26_agent.config import repo_root
 from fpl26_agent.actions.presets import ActionPreset
-from fpl26_agent.types import EquivalenceMode, FeatureSnapshot
+from fpl26_agent.types import EquivalenceMode
 from fpl26_agent.utils.json_io import read_json
 
 
@@ -36,7 +36,7 @@ class RecipeExecutionRequest:
     candidate_id: str
     iteration: int
     catalog_entry: ActionPreset
-    snapshot: FeatureSnapshot
+    snapshot: Any
     scratch_checkpoint_path: Path
     contest_clock: str
     vivado_session: object
