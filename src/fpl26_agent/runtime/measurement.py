@@ -1,11 +1,12 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
 from fpl26_agent.config import FeatureExtractionConfig, PolicyThresholds
+from fpl26_agent.feature_extraction_limits import validate_feature_extraction_limit
 from fpl26_agent.features.extraction import (
     FEATURE_EVIDENCE_PRODUCER,
     EvidenceFeatureSnapshot,
@@ -50,6 +51,11 @@ def measure_current_best(
         if critical_path_count is None
         else critical_path_count
     )
+    path_count = validate_feature_extraction_limit(
+        path_count,
+        "runtime_critical_path_count",
+        policy_name="critical_path_count",
+    )
     if hasattr(vivado_session, "query_contest_clock_and_critical_paths"):
         metrics, critical_paths = vivado_session.query_contest_clock_and_critical_paths(
             contest_clock,
@@ -72,6 +78,19 @@ def measure_current_best(
             critical_path_count=path_count,
         )
     )
+    if feature_evidence_config is not None:
+        configured_runtime_count = feature_evidence_config.runtime_critical_path_count
+        if configured_runtime_count is None:
+            extraction_config = replace(
+                feature_evidence_config,
+                runtime_critical_path_count=path_count,
+            )
+        elif configured_runtime_count != path_count:
+            raise ValueError(
+                "feature_evidence_config.runtime_critical_path_count "
+                f"{configured_runtime_count} does not match requested runtime "
+                f"critical_path_count {path_count}"
+            )
     feature_result = extract_feature_evidence(
         benchmark_id=benchmark_id,
         iteration=0,

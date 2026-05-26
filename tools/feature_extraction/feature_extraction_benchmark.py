@@ -31,6 +31,11 @@ from runner import prepare_worker_classpath  # type: ignore[import-not-found]
 
 from fpl26_agent.config import AgentConfig, load_config
 from fpl26_agent.actions import ActionExecutionRequest, build_default_action_registry
+from fpl26_agent.feature_extraction_limits import (
+    FeatureExtractionLimitError,
+    feature_extraction_limits_metadata,
+    validate_feature_extraction_limit,
+)
 from fpl26_agent.features import contracts
 from fpl26_agent.features.candidate_groups import (
     BRANCH_SPLITTING_REPORT_SCHEMA_VERSION,
@@ -98,7 +103,11 @@ class _FeatureExtractionFlowComplete(Exception):
 
 def main(argv: list[str] | None = None) -> int:
     args = build_arg_parser().parse_args(argv)
-    return run_benchmark(args)
+    try:
+        return run_benchmark(args)
+    except FeatureExtractionLimitError as exc:
+        print(f"Feature extraction limit error: {exc}", file=sys.stderr)
+        return 2
 
 
 def build_arg_parser() -> argparse.ArgumentParser:
@@ -226,24 +235,60 @@ def build_arg_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _benchmark_limit_metadata(args: argparse.Namespace) -> dict[str, Any]:
+    values = {
+        "max_paths": validate_feature_extraction_limit(
+            args.max_paths,
+            "--max-paths",
+            policy_name="max_paths",
+        ),
+        "nworst": validate_feature_extraction_limit(
+            args.nworst,
+            "--nworst",
+            policy_name="nworst",
+        ),
+        "top_k_candidate_groups": validate_feature_extraction_limit(
+            args.top_k_candidate_groups,
+            "--top-k-candidate-groups",
+            policy_name="top_k_candidate_groups",
+        ),
+        "selector_validation_max_paths": validate_feature_extraction_limit(
+            args.selector_validation_max_paths,
+            "--selector-validation-max-paths",
+            policy_name="selector_validation_max_paths",
+        ),
+        "selector_validation_nworst": validate_feature_extraction_limit(
+            args.selector_validation_nworst,
+            "--selector-validation-nworst",
+            policy_name="selector_validation_nworst",
+        ),
+        "path_group_validation_max_paths": validate_feature_extraction_limit(
+            args.path_group_validation_max_paths,
+            "--path-group-validation-max-paths",
+            policy_name="path_group_validation_max_paths",
+        ),
+        "path_group_validation_nworst": validate_feature_extraction_limit(
+            args.path_group_validation_nworst,
+            "--path-group-validation-nworst",
+            policy_name="path_group_validation_nworst",
+        ),
+        "runtime_critical_path_count": validate_feature_extraction_limit(
+            args.max_paths,
+            "--max-paths runtime critical path count",
+            policy_name="critical_path_count",
+        ),
+    }
+    return feature_extraction_limits_metadata(
+        values,
+        source="tools.feature_extraction.feature_extraction_benchmark",
+    )
+
+
 def run_benchmark(args: argparse.Namespace) -> int:
     _verify_prompt0_contracts()
     if args.max_dcps is not None and args.max_dcps <= 0:
         raise ValueError("--max-dcps must be positive when provided")
-    if args.max_paths <= 0:
-        raise ValueError("--max-paths must be positive")
-    if args.nworst <= 0:
-        raise ValueError("--nworst must be positive")
-    if args.top_k_candidate_groups <= 0:
-        raise ValueError("--top-k-candidate-groups must be positive")
-    if args.selector_validation_max_paths <= 0:
-        raise ValueError("--selector-validation-max-paths must be positive")
-    if args.selector_validation_nworst <= 0:
-        raise ValueError("--selector-validation-nworst must be positive")
-    if args.path_group_validation_max_paths <= 0:
-        raise ValueError("--path-group-validation-max-paths must be positive")
-    if args.path_group_validation_nworst <= 0:
-        raise ValueError("--path-group-validation-nworst must be positive")
+    extraction_limit_metadata = _benchmark_limit_metadata(args)
     run_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
     output_dir = (
         args.output_dir.expanduser().resolve()
@@ -281,6 +326,7 @@ def run_benchmark(args: argparse.Namespace) -> int:
         "exercise_runtime_measurement": bool(args.exercise_runtime_measurement),
         "exercise_physopt_integration": bool(args.exercise_physopt_integration),
         "physopt_action": args.physopt_action,
+        "feature_extraction_limits": extraction_limit_metadata,
         "timing_export": {
             "max_paths": args.max_paths,
             "nworst": args.nworst,
@@ -322,6 +368,11 @@ def run_benchmark(args: argparse.Namespace) -> int:
     print(f"Output directory: {output_dir}")
     print(f"Work directory: {work_dir}")
     print(f"DCP count: {len(selected_dcps)}")
+    print(
+        "Feature extraction limit policy: "
+        f"{extraction_limit_metadata['policy_id']} "
+        f"({extraction_limit_metadata['status']})"
+    )
     print(f"Output DCP retention: {'keep' if args.save_output_dcp else 'delete'}")
     if skipped_dcps:
         print(f"Skipped generated Output/Scratch DCPs: {len(skipped_dcps)}")
@@ -954,6 +1005,7 @@ def run_one_case(
             "benchmark_override_applied": config.benchmark_override_applied,
             "contest_clock": config.contest_clock,
         },
+        "feature_extraction_limits": _benchmark_limit_metadata(args),
         "resource_plan": resource_plan.to_dict(),
         "tools": tools,
         "checkpoint": {
@@ -1057,6 +1109,7 @@ def _feature_evidence_config_from_args(
         selector_validation_nworst=args.selector_validation_nworst,
         path_group_validation_max_paths=args.path_group_validation_max_paths,
         path_group_validation_nworst=args.path_group_validation_nworst,
+        runtime_critical_path_count=args.max_paths,
         high_fanout_min=config.feature_extraction.high_fanout_min,
         branch_splitting=BranchSplittingConfig(
             parent_inspection_limit=args.top_k_candidate_groups,

@@ -1,0 +1,134 @@
+from __future__ import annotations
+
+import unittest
+
+from fpl26_agent.feature_extraction_limits import feature_extraction_limit_hard_max
+from fpl26_agent.features.extraction import (
+    FeatureEvidenceExtractionConfig,
+    FeatureEvidenceExtractionError,
+    _attach_feature_extraction_limits,
+    _coerce_config,
+    _validate_evidence_bundle,
+)
+from fpl26_agent.features.vivado_path_groups import (
+    VivadoPathGroupValidationError,
+    validate_vivado_path_groups,
+)
+from fpl26_agent.features.vivado_timing import (
+    SelectorValidationError,
+    VivadoTimingExportError,
+    export_vivado_critical_paths,
+    validate_candidate_selectors,
+)
+from tests.evidence_fixtures import candidate_path_group_snapshot, global_context
+from tools.feature_extraction.feature_extraction_benchmark import (
+    build_arg_parser,
+    run_benchmark,
+)
+
+
+class FeatureExtractionLimitTests(unittest.TestCase):
+    def test_extraction_config_exposes_hard_limit_metadata(self) -> None:
+        config = FeatureEvidenceExtractionConfig(runtime_critical_path_count=64)
+
+        metadata = config.limits_metadata()
+
+        self.assertEqual(metadata["status"], "within_hard_limits")
+        limits = metadata["limits"]
+        self.assertEqual(limits["max_paths"]["requested"], 200)
+        self.assertEqual(limits["max_paths"]["effective"], 200)
+        self.assertEqual(
+            limits["max_paths"]["hard_max"],
+            feature_extraction_limit_hard_max("max_paths"),
+        )
+        self.assertFalse(limits["max_paths"]["clamped"])
+        self.assertEqual(limits["runtime_critical_path_count"]["requested"], 64)
+        self.assertIn("feature_extraction_limits", config.to_dict())
+
+    def test_extraction_config_rejects_oversized_limit(self) -> None:
+        hard_max = feature_extraction_limit_hard_max("max_paths")
+
+        with self.assertRaisesRegex(
+            FeatureEvidenceExtractionError,
+            f"max_paths requested value {hard_max + 1} exceeds production hard maximum {hard_max}",
+        ):
+            FeatureEvidenceExtractionConfig(max_paths=hard_max + 1)
+
+    def test_mapping_config_cannot_bypass_integer_or_maximum_validation(self) -> None:
+        with self.assertRaisesRegex(FeatureEvidenceExtractionError, "max_paths must be an integer"):
+            _coerce_config({"max_paths": "200"})
+
+        hard_max = feature_extraction_limit_hard_max("top_k_candidate_groups")
+        with self.assertRaisesRegex(
+            FeatureEvidenceExtractionError,
+            f"top_k_candidate_groups requested value {hard_max + 1} exceeds",
+        ):
+            _coerce_config({"top_k_candidate_groups": hard_max + 1})
+
+    def test_final_global_context_includes_limit_evidence(self) -> None:
+        context = global_context()
+        snapshot = candidate_path_group_snapshot()
+        config = FeatureEvidenceExtractionConfig(runtime_critical_path_count=64)
+
+        _attach_feature_extraction_limits(context, config)
+        _validate_evidence_bundle(context, snapshot)
+
+        limits = context["analysis_scope"]["feature_extraction_limits"]["limits"]
+        self.assertEqual(limits["selector_validation_max_paths"]["effective"], 30)
+        self.assertEqual(limits["path_group_validation_nworst"]["hard_max"], 64)
+
+    def test_vivado_helpers_reject_oversized_limits_before_running_tcl(self) -> None:
+        session = _FailIfRunTclSession()
+        snapshot = candidate_path_group_snapshot()
+
+        with self.assertRaisesRegex(VivadoTimingExportError, "max_paths requested value"):
+            export_vivado_critical_paths(
+                session,
+                "clk_fpl26contest",
+                max_paths=feature_extraction_limit_hard_max("max_paths") + 1,
+            )
+        with self.assertRaisesRegex(
+            SelectorValidationError,
+            "selector_validation_max_paths requested value",
+        ):
+            validate_candidate_selectors(
+                session,
+                snapshot,
+                max_paths=feature_extraction_limit_hard_max(
+                    "selector_validation_max_paths"
+                )
+                + 1,
+            )
+        with self.assertRaisesRegex(
+            VivadoPathGroupValidationError,
+            "path_group_validation_max_paths requested value",
+        ):
+            validate_vivado_path_groups(
+                session,
+                snapshot,
+                max_paths=feature_extraction_limit_hard_max(
+                    "path_group_validation_max_paths"
+                )
+                + 1,
+            )
+
+    def test_benchmark_cli_rejects_oversized_limits_before_tool_startup(self) -> None:
+        hard_max = feature_extraction_limit_hard_max("max_paths")
+        args = build_arg_parser().parse_args(["--max-paths", str(hard_max + 1)])
+
+        with self.assertRaisesRegex(
+            ValueError,
+            f"--max-paths requested value {hard_max + 1} exceeds production hard maximum {hard_max}",
+        ):
+            run_benchmark(args)
+
+
+class _FailIfRunTclSession:
+    project_root = "."
+
+    def run_tcl(self, *_args, **_kwargs):  # pragma: no cover - failure path helper
+        raise AssertionError("run_tcl should not be called for invalid limits")
+
+
+if __name__ == "__main__":
+    unittest.main()

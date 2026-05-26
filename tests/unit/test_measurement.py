@@ -6,6 +6,7 @@ import unittest
 from unittest import mock
 
 from fpl26_agent.config import load_config
+from fpl26_agent.feature_extraction_limits import feature_extraction_limit_hard_max
 from fpl26_agent.metrics.contest_clock import ContestClockMetrics, ContestCriticalPath
 from fpl26_agent.metrics.hold_pulse import HoldPulseResult
 from fpl26_agent.metrics.route_status import FastGateResult
@@ -77,6 +78,28 @@ class RuntimeMeasurementTests(unittest.TestCase):
         self.assertEqual(events, ["contest_clock", "critical_paths", "fast_gate", "extract_feature_evidence"])
         self.assertEqual(measurement.metrics.fmax_mhz, 235.294118)
         self.assertEqual(vivado.requested_path_count, 3)
+
+    def test_measure_current_best_rejects_oversized_path_count_before_vivado(self) -> None:
+        config = load_config()
+        events: list[str] = []
+        hard_max = feature_extraction_limit_hard_max("critical_path_count")
+
+        with self.assertRaisesRegex(
+            ValueError,
+            f"runtime_critical_path_count requested value {hard_max + 1} exceeds production hard maximum {hard_max}",
+        ):
+            measure_current_best(
+                vivado_session=CombinedFakeVivado(events),
+                rw_worker=FakeRwWorker(events),
+                checkpoint_identity=_checkpoint_identity(),
+                benchmark_id="reject_oversized",
+                contest_clock="clk_fpl26contest",
+                feature_extraction=config.feature_extraction,
+                thresholds=config.policy,
+                critical_path_count=hard_max + 1,
+            )
+
+        self.assertEqual(events, [])
 
 
 class CombinedFakeVivado:

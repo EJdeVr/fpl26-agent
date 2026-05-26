@@ -8,6 +8,10 @@ from pathlib import Path
 from typing import Any
 
 from fpl26_agent.config import FeatureExtractionConfig, PolicyThresholds
+from fpl26_agent.feature_extraction_limits import (
+    feature_extraction_limits_metadata,
+    validate_feature_extraction_limit,
+)
 from fpl26_agent.features import contracts
 from fpl26_agent.features.candidate_groups import (
     BranchSplittingConfig,
@@ -63,21 +67,54 @@ class FeatureEvidenceExtractionConfig:
     selector_validation_nworst: int = 30
     path_group_validation_max_paths: int = 20
     path_group_validation_nworst: int = 20
+    runtime_critical_path_count: int | None = None
     high_fanout_min: int = 64
     branch_splitting: BranchSplittingConfig = field(default_factory=BranchSplittingConfig)
     evidence_flags: EvidenceFlagConfig = field(default_factory=EvidenceFlagConfig)
 
     def __post_init__(self) -> None:
-        _positive_int(self.max_paths, "max_paths")
-        _positive_int(self.nworst, "nworst")
-        _positive_int(self.top_k_candidate_groups, "top_k_candidate_groups")
-        _positive_int(self.selector_validation_max_paths, "selector_validation_max_paths")
-        _positive_int(self.selector_validation_nworst, "selector_validation_nworst")
-        _positive_int(
+        validate_feature_extraction_limit(
+            self.max_paths,
+            "max_paths",
+            exception_type=FeatureEvidenceExtractionError,
+        )
+        validate_feature_extraction_limit(
+            self.nworst,
+            "nworst",
+            exception_type=FeatureEvidenceExtractionError,
+        )
+        validate_feature_extraction_limit(
+            self.top_k_candidate_groups,
+            "top_k_candidate_groups",
+            exception_type=FeatureEvidenceExtractionError,
+        )
+        validate_feature_extraction_limit(
+            self.selector_validation_max_paths,
+            "selector_validation_max_paths",
+            exception_type=FeatureEvidenceExtractionError,
+        )
+        validate_feature_extraction_limit(
+            self.selector_validation_nworst,
+            "selector_validation_nworst",
+            exception_type=FeatureEvidenceExtractionError,
+        )
+        validate_feature_extraction_limit(
             self.path_group_validation_max_paths,
             "path_group_validation_max_paths",
+            exception_type=FeatureEvidenceExtractionError,
         )
-        _positive_int(self.path_group_validation_nworst, "path_group_validation_nworst")
+        validate_feature_extraction_limit(
+            self.path_group_validation_nworst,
+            "path_group_validation_nworst",
+            exception_type=FeatureEvidenceExtractionError,
+        )
+        if self.runtime_critical_path_count is not None:
+            validate_feature_extraction_limit(
+                self.runtime_critical_path_count,
+                "runtime_critical_path_count",
+                policy_name="critical_path_count",
+                exception_type=FeatureEvidenceExtractionError,
+            )
         _non_negative_int(self.high_fanout_min, "high_fanout_min")
 
     @classmethod
@@ -93,6 +130,12 @@ class FeatureEvidenceExtractionConfig:
             if critical_path_count is None
             else critical_path_count
         )
+        max_paths = validate_feature_extraction_limit(
+            max_paths,
+            "runtime_critical_path_count",
+            policy_name="critical_path_count",
+            exception_type=FeatureEvidenceExtractionError,
+        )
         return cls(
             max_paths=max_paths,
             nworst=min(10, max(1, max_paths)),
@@ -101,6 +144,7 @@ class FeatureEvidenceExtractionConfig:
             selector_validation_nworst=30,
             path_group_validation_max_paths=20,
             path_group_validation_nworst=20,
+            runtime_critical_path_count=max_paths,
             high_fanout_min=feature_extraction.high_fanout_min,
             branch_splitting=BranchSplittingConfig(
                 parent_inspection_limit=min(5, max(1, max_paths)),
@@ -128,10 +172,33 @@ class FeatureEvidenceExtractionConfig:
                 "max_paths": int(self.path_group_validation_max_paths),
                 "nworst": int(self.path_group_validation_nworst),
             },
+            "runtime_critical_path_count": (
+                None
+                if self.runtime_critical_path_count is None
+                else int(self.runtime_critical_path_count)
+            ),
+            "feature_extraction_limits": self.limits_metadata(),
             "high_fanout_min": int(self.high_fanout_min),
             "branch_splitting": self.branch_splitting.to_dict(),
             "derived_evidence_flags": self.evidence_flags.to_dict(),
         }
+
+    def limits_metadata(self) -> dict[str, Any]:
+        return feature_extraction_limits_metadata(
+            {
+                "max_paths": self.max_paths,
+                "nworst": self.nworst,
+                "top_k_candidate_groups": self.top_k_candidate_groups,
+                "selector_validation_max_paths": self.selector_validation_max_paths,
+                "selector_validation_nworst": self.selector_validation_nworst,
+                "path_group_validation_max_paths": (
+                    self.path_group_validation_max_paths
+                ),
+                "path_group_validation_nworst": self.path_group_validation_nworst,
+                "runtime_critical_path_count": self.runtime_critical_path_count,
+            },
+            source=FEATURE_EVIDENCE_PRODUCER,
+        )
 
 
 @dataclass(frozen=True)
@@ -237,6 +304,7 @@ def extract_feature_evidence(
         vivado_path_export=critical_path_export,
         previous_attempts=previous_attempts,
     )
+    _attach_feature_extraction_limits(global_context_payload, extraction_config)
     global_context_payload["vivado_congestion_summary"] = collect_vivado_congestion(
         vivado_session,
         raw_report_path=vivado_congestion_report_path,
@@ -631,6 +699,18 @@ def _apply_candidate_group_blocker_summary(
     }
 
 
+def _attach_feature_extraction_limits(
+    global_context_payload: dict[str, Any],
+    extraction_config: FeatureEvidenceExtractionConfig,
+) -> None:
+    analysis_scope = global_context_payload.get("analysis_scope")
+    if not isinstance(analysis_scope, Mapping):
+        raise FeatureEvidenceExtractionError("global_context.analysis_scope missing")
+    updated_scope = dict(analysis_scope)
+    updated_scope["feature_extraction_limits"] = extraction_config.limits_metadata()
+    global_context_payload["analysis_scope"] = updated_scope
+
+
 def _int_for_sort(value: Any) -> int:
     return value if isinstance(value, int) and not isinstance(value, bool) else 0
 
@@ -668,20 +748,32 @@ def _coerce_config(
         )
     )
     return FeatureEvidenceExtractionConfig(
-        max_paths=int(config.get("max_paths", 200)),
-        nworst=int(config.get("nworst", 10)),
-        top_k_candidate_groups=int(config.get("top_k_candidate_groups", 5)),
-        selector_validation_max_paths=int(
-            _nested_config_value(config, "selector_validation", "max_paths", 30)
+        max_paths=_limit_config_value(config.get("max_paths", 200), "max_paths"),
+        nworst=_limit_config_value(config.get("nworst", 10), "nworst"),
+        top_k_candidate_groups=_limit_config_value(
+            config.get("top_k_candidate_groups", 5),
+            "top_k_candidate_groups",
         ),
-        selector_validation_nworst=int(
-            _nested_config_value(config, "selector_validation", "nworst", 30)
+        selector_validation_max_paths=_limit_config_value(
+            _nested_config_value(config, "selector_validation", "max_paths", 30),
+            "selector_validation_max_paths",
         ),
-        path_group_validation_max_paths=int(
-            _nested_config_value(config, "path_group_validation", "max_paths", 20)
+        selector_validation_nworst=_limit_config_value(
+            _nested_config_value(config, "selector_validation", "nworst", 30),
+            "selector_validation_nworst",
         ),
-        path_group_validation_nworst=int(
-            _nested_config_value(config, "path_group_validation", "nworst", 20)
+        path_group_validation_max_paths=_limit_config_value(
+            _nested_config_value(config, "path_group_validation", "max_paths", 20),
+            "path_group_validation_max_paths",
+        ),
+        path_group_validation_nworst=_limit_config_value(
+            _nested_config_value(config, "path_group_validation", "nworst", 20),
+            "path_group_validation_nworst",
+        ),
+        runtime_critical_path_count=_optional_limit_config_value(
+            config.get("runtime_critical_path_count", config.get("critical_path_count")),
+            "runtime_critical_path_count",
+            policy_name="critical_path_count",
         ),
         high_fanout_min=int(config.get("high_fanout_min", evidence_config.high_fanout_min)),
         branch_splitting=branch_config,
@@ -703,6 +795,31 @@ def _nested_config_value(
 
 def _mapping_value(payload: Any, key: str) -> Any:
     return payload.get(key) if isinstance(payload, Mapping) else None
+
+
+def _limit_config_value(
+    value: Any,
+    field_name: str,
+    *,
+    policy_name: str | None = None,
+) -> int:
+    return validate_feature_extraction_limit(
+        value,
+        field_name,
+        policy_name=policy_name,
+        exception_type=FeatureEvidenceExtractionError,
+    )
+
+
+def _optional_limit_config_value(
+    value: Any,
+    field_name: str,
+    *,
+    policy_name: str | None = None,
+) -> int | None:
+    if value is None:
+        return None
+    return _limit_config_value(value, field_name, policy_name=policy_name)
 
 
 def _optional_positive_int(value: Any, field_name: str) -> int | None:
@@ -758,6 +875,7 @@ def _validate_evidence_bundle(
 ) -> None:
     if global_context_payload.get("schema_version") != contracts.GLOBAL_CONTEXT_SCHEMA_VERSION:
         raise FeatureEvidenceExtractionError("global_context schema_version mismatch")
+    _validate_feature_extraction_limits_payload(global_context_payload)
     if (
         candidate_snapshot.get("schema_version")
         != contracts.CANDIDATE_PATH_GROUP_SNAPSHOT_SCHEMA_VERSION
@@ -861,6 +979,72 @@ def _validate_final_candidate_group_shape(
             f"{prefix}.selector.generated_group_path_tcl must be null when "
             "path-group validation is not ready"
         )
+
+
+def _validate_feature_extraction_limits_payload(
+    global_context_payload: Mapping[str, Any],
+) -> None:
+    analysis_scope = global_context_payload.get("analysis_scope")
+    if not isinstance(analysis_scope, Mapping):
+        raise FeatureEvidenceExtractionError("global_context.analysis_scope missing")
+    limits_payload = analysis_scope.get("feature_extraction_limits")
+    if not isinstance(limits_payload, Mapping):
+        raise FeatureEvidenceExtractionError(
+            "global_context.analysis_scope.feature_extraction_limits missing"
+        )
+    if limits_payload.get("status") != "within_hard_limits":
+        raise FeatureEvidenceExtractionError(
+            "feature_extraction_limits.status must be within_hard_limits"
+        )
+    limits = limits_payload.get("limits")
+    if not isinstance(limits, Mapping):
+        raise FeatureEvidenceExtractionError("feature_extraction_limits.limits missing")
+    required = (
+        "max_paths",
+        "nworst",
+        "top_k_candidate_groups",
+        "selector_validation_max_paths",
+        "selector_validation_nworst",
+        "path_group_validation_max_paths",
+        "path_group_validation_nworst",
+        "runtime_critical_path_count",
+    )
+    for field_name in required:
+        entry = limits.get(field_name)
+        if not isinstance(entry, Mapping):
+            raise FeatureEvidenceExtractionError(
+                f"feature_extraction_limits.{field_name} missing"
+            )
+        hard_max = entry.get("hard_max")
+        if not isinstance(hard_max, int) or isinstance(hard_max, bool) or hard_max < 1:
+            raise FeatureEvidenceExtractionError(
+                f"feature_extraction_limits.{field_name}.hard_max invalid"
+            )
+        if entry.get("clamped") is not False:
+            raise FeatureEvidenceExtractionError(
+                f"feature_extraction_limits.{field_name}.clamped must be false"
+            )
+        requested = entry.get("requested")
+        effective = entry.get("effective")
+        if requested is None or effective is None:
+            if entry.get("status") != "not_applicable":
+                raise FeatureEvidenceExtractionError(
+                    f"feature_extraction_limits.{field_name} null values require "
+                    "not_applicable status"
+                )
+            continue
+        if not isinstance(requested, int) or isinstance(requested, bool):
+            raise FeatureEvidenceExtractionError(
+                f"feature_extraction_limits.{field_name}.requested invalid"
+            )
+        if effective != requested:
+            raise FeatureEvidenceExtractionError(
+                f"feature_extraction_limits.{field_name} silently changed value"
+            )
+        if effective > hard_max:
+            raise FeatureEvidenceExtractionError(
+                f"feature_extraction_limits.{field_name}.effective exceeds hard_max"
+            )
 
 
 def _copy_json_like(value: Any) -> Any:

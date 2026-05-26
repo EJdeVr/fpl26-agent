@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from fpl26_agent.feature_extraction_limits import validate_feature_extraction_limit
 from fpl26_agent.sessions.vivado_session import VivadoSession, tcl_list_word, tcl_word
 
 
@@ -175,10 +176,16 @@ def export_vivado_critical_paths(
 ) -> VivadoCriticalPathExport:
     if not isinstance(target_clock, str) or not target_clock.strip():
         raise VivadoTimingExportError("target_clock must be a non-empty string")
-    if not isinstance(max_paths, int) or isinstance(max_paths, bool) or max_paths < 1:
-        raise VivadoTimingExportError("max_paths must be a positive integer")
-    if not isinstance(nworst, int) or isinstance(nworst, bool) or nworst < 1:
-        raise VivadoTimingExportError("nworst must be a positive integer")
+    max_paths = validate_feature_extraction_limit(
+        max_paths,
+        "max_paths",
+        exception_type=VivadoTimingExportError,
+    )
+    nworst = validate_feature_extraction_limit(
+        nworst,
+        "nworst",
+        exception_type=VivadoTimingExportError,
+    )
     tcl_path = Path(vivado_session.project_root) / "tcl" / "feature_extraction.tcl"
     script = "\n".join(
         [
@@ -203,10 +210,16 @@ def validate_candidate_selectors(
     max_paths: int = 30,
     nworst: int = 30,
 ) -> SelectorValidationExport:
-    if not isinstance(max_paths, int) or isinstance(max_paths, bool) or max_paths < 1:
-        raise SelectorValidationError("max_paths must be a positive integer")
-    if not isinstance(nworst, int) or isinstance(nworst, bool) or nworst < 1:
-        raise SelectorValidationError("nworst must be a positive integer")
+    max_paths = validate_feature_extraction_limit(
+        max_paths,
+        "selector_validation_max_paths",
+        exception_type=SelectorValidationError,
+    )
+    nworst = validate_feature_extraction_limit(
+        nworst,
+        "selector_validation_nworst",
+        exception_type=SelectorValidationError,
+    )
     target_clock, selector_inputs = _selector_inputs_from_snapshot(
         candidate_path_group_snapshot
     )

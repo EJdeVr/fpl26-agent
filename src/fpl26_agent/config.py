@@ -11,6 +11,8 @@ from typing import Any, Literal, Mapping
 
 import yaml
 
+from fpl26_agent.feature_extraction_limits import validate_feature_extraction_limit
+
 ThreadBudgetSetting = int | Literal["auto"]
 
 
@@ -54,6 +56,20 @@ class RwWorkerConfig:
 class FeatureExtractionConfig:
     critical_path_count: int
     high_fanout_min: int
+
+    def __post_init__(self) -> None:
+        validate_feature_extraction_limit(
+            self.critical_path_count,
+            "feature_extraction.critical_path_count",
+            policy_name="critical_path_count",
+        )
+        if not isinstance(self.high_fanout_min, int) or isinstance(
+            self.high_fanout_min,
+            bool,
+        ):
+            raise ValueError("feature_extraction.high_fanout_min must be an integer")
+        if self.high_fanout_min < 0:
+            raise ValueError("feature_extraction.high_fanout_min must be non-negative")
 
     def to_dict(self) -> dict[str, int]:
         return {
@@ -206,8 +222,10 @@ def load_config(
             ),
         ),
         feature_extraction=FeatureExtractionConfig(
-            critical_path_count=_require_positive_int(
-                feature_extraction_raw, "critical_path_count"
+            critical_path_count=validate_feature_extraction_limit(
+                _require_positive_int(feature_extraction_raw, "critical_path_count"),
+                "feature_extraction.critical_path_count",
+                policy_name="critical_path_count",
             ),
             high_fanout_min=_require_nonnegative_int(
                 feature_extraction_raw, "high_fanout_min"

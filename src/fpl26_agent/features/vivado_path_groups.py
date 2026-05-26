@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from fpl26_agent.feature_extraction_limits import validate_feature_extraction_limit
 from fpl26_agent.features.contracts import (
     CANDIDATE_GROUP_ID_PREFIX,
     CANDIDATE_PATH_GROUP_SNAPSHOT_SCHEMA_VERSION,
@@ -137,10 +138,16 @@ def validate_vivado_path_groups(
     max_paths: int = 20,
     nworst: int = 20,
 ) -> VivadoPathGroupValidationExport:
-    if not isinstance(max_paths, int) or isinstance(max_paths, bool) or max_paths < 1:
-        raise VivadoPathGroupValidationError("max_paths must be a positive integer")
-    if not isinstance(nworst, int) or isinstance(nworst, bool) or nworst < 1:
-        raise VivadoPathGroupValidationError("nworst must be a positive integer")
+    max_paths = validate_feature_extraction_limit(
+        max_paths,
+        "path_group_validation_max_paths",
+        exception_type=VivadoPathGroupValidationError,
+    )
+    nworst = validate_feature_extraction_limit(
+        nworst,
+        "path_group_validation_nworst",
+        exception_type=VivadoPathGroupValidationError,
+    )
     target_clock, path_group_inputs = _path_group_inputs_from_snapshot(
         candidate_path_group_snapshot
     )
