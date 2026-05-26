@@ -45,6 +45,7 @@ class RecipeExecutionRequest:
     open_checkpoint_before_execution: bool = True
     policy_thresholds: object | None = None
     source_checkpoint_identity: object | None = None
+    artifact_dir: Path | None = None
 
     @property
     def action_id(self) -> str:

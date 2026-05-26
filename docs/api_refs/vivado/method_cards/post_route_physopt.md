@@ -42,8 +42,8 @@ Useful after local reroute or as a low-effort candidate improver before final si
 | `phys_opt_design` | none | mutated implementation | verified | `mutates_placement`, `mutates_routing` |
 | `phys_opt_design` | `-directive <string>` | mutated implementation | verified | `mutates_placement`, `mutates_routing` |
 | `phys_opt_design` | `-hold_fix`, `-rewire`, `-routing_opt`, etc. | mutated implementation | verified | `mutates_placement`, `mutates_routing`, possible `mutates_netlist` |
-| `phys_opt_design` | `-routing_opt -path_groups <contest_group>` | mutated implementation | verified | `mutates_routing` |
-| `phys_opt_design` | `-placement_opt -routing_opt -path_groups <contest_group>` | mutated implementation | verified | `mutates_placement`, `mutates_routing` |
+| `phys_opt_design` | `-routing_opt -path_groups {<generated_candidate_group> ...}` | mutated implementation | verified | `mutates_routing` |
+| `phys_opt_design` | `-placement_opt -routing_opt -path_groups {<generated_candidate_group> ...}` | mutated implementation | verified | `mutates_placement`, `mutates_routing` |
 | `phys_opt_design` | `-force_replication_on_nets <nets>` | mutated implementation | verified | `mutates_netlist`, `mutates_placement`, `mutates_routing` |
 
 ## Input state
@@ -70,8 +70,8 @@ Useful after local reroute or as a low-effort candidate improver before final si
 
 ## Example Tcl pattern
 ```tcl
-phys_opt_design -routing_opt -path_groups $contest_group
-phys_opt_design -placement_opt -routing_opt -path_groups $contest_group
+phys_opt_design -routing_opt -path_groups {pg_...}
+phys_opt_design -placement_opt -routing_opt -path_groups {pg_...}
 ```
 
 ## Sources

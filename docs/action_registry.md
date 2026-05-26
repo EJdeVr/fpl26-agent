@@ -51,7 +51,7 @@ The runtime loop can execute:
 - `physopt.runtime`
 - `physopt.explore`
 
-Both are Vivado-only physical-optimization actions implemented by `PhysOptAction`. They wrap `PhysoptPortfolioRecipe` rather than duplicating Tcl behavior. Empty planner params are normalized by merging the configured preset params. The action computes a stable attempt key from action ID plus effective params.
+Both are Vivado-only physical-optimization actions implemented by `PhysOptAction`. They wrap `PhysoptPortfolioRecipe` rather than duplicating Tcl behavior. Planner params must include `target_path_group_ids`, a non-empty bounded list of stable `pg_...` candidate group IDs from the current evidence-first `candidate_path_group_snapshot`. Presets still provide the expected `physopt_mode`, and the action computes a stable attempt key from action ID plus effective params. Planner-supplied Tcl is never execution authority; when present as provenance, it must match the deterministic selected-group `phys_opt_design ... -path_groups {pg_...}` command.
 
 Other configured presets may exist as metadata-only entries when requested explicitly. They are not exposed to planners by default, and `registry.get_action(action_id)` raises for unsupported metadata-only actions.
 

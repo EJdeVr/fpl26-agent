@@ -149,7 +149,7 @@
   "$defs": {
     "candidate_group_id": {
       "type": "string",
-      "pattern": "^pg_[0-9a-f]{10}$"
+      "pattern": "^pg_[0-9a-f]{10}([0-9a-f]{2})?$"
     },
     "previous_attempt_record": {
       "type": "object",

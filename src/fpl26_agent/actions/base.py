@@ -203,12 +203,15 @@ class ActionExecutionRequest:
     critical_paths: tuple[Any, ...] = ()
     policy_thresholds: Any | None = None
     source_checkpoint_identity: Any | None = None
+    artifact_dir: Path | None = None
 
     def __post_init__(self) -> None:
         if self.iteration_index <= 0:
             raise ValueError("ActionExecutionRequest.iteration_index must be positive")
         object.__setattr__(self, "candidate_path", Path(self.candidate_path))
         object.__setattr__(self, "critical_paths", tuple(self.critical_paths))
+        if self.artifact_dir is not None:
+            object.__setattr__(self, "artifact_dir", Path(self.artifact_dir))
 
 
 @dataclass(frozen=True)

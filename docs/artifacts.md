@@ -61,6 +61,8 @@ Each per-scenario output also records DCP cleanup evidence and checkpoint identi
 
 The focused feature extraction benchmark writes one case directory with Prompt 0 contract files under `artifacts/`, including `global_context.json`, `candidate_path_group_snapshot.json`, diagnostics, and `final_feature_extraction.json`. With `--exercise-runtime-measurement`, it also writes `runtime_measurement_summary.json` as an extra artifact showing runtime `feature_snapshot.to_dict()` with the evidence-first `global_context` and `candidate_path_group_snapshot` shape.
 
+With `--exercise-physopt-integration`, the same harness writes `physopt_integration_smoke.json` and `post_physopt_feature_extraction.json`. The smoke artifact records selected `target_path_group_ids`, generated `group_path` commands, the exact scoped `phys_opt_design ... -path_groups {pg_...}` command, local/global timing report paths, `report_phys_opt`, promotion outcome, and the compact previous-attempt record that is fed into the next feature snapshot.
+
 ## DCP Cleanup
 
 Benchmark DCP retention is opt-in.

@@ -7,6 +7,7 @@ import time
 from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 
@@ -29,6 +30,7 @@ from paths import filesystem_safe_id  # type: ignore[import-not-found]
 from runner import prepare_worker_classpath  # type: ignore[import-not-found]
 
 from fpl26_agent.config import AgentConfig, load_config
+from fpl26_agent.actions import ActionExecutionRequest, build_default_action_registry
 from fpl26_agent.features import contracts
 from fpl26_agent.features.candidate_groups import (
     BRANCH_SPLITTING_REPORT_SCHEMA_VERSION,
@@ -82,14 +84,21 @@ from fpl26_agent.features.vivado_path_groups import (
     validate_vivado_path_groups,
 )
 from fpl26_agent.resources import resolve_resource_plan
+from fpl26_agent.recipes.base import validate_recipe_provenance
 from fpl26_agent.runtime.measurement import measure_current_best
 from fpl26_agent.sessions.rw_worker_client import RwWorkerClient
 from fpl26_agent.sessions.vivado_session import VivadoSession
+from fpl26_agent.types import EquivalenceMode
 from fpl26_agent.utils.json_io import write_json_atomic
+from fpl26_agent.validation.equivalence import OfficialLogicalFingerprintCache
 from fpl26_agent.validation.checkpoint_manager import (
     CheckpointManager,
     EngineReloadProvenance,
     fingerprint_checkpoint,
+)
+from fpl26_agent.validation.promotion_gate import (
+    PromotionGateRequest,
+    run_promotion_gate,
 )
 
 
@@ -214,6 +223,20 @@ def build_arg_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
+        "--exercise-physopt-integration",
+        action="store_true",
+        help=(
+            "After feature extraction, run one selected candidate-group "
+            "physopt action and remeasure previous-attempt evidence."
+        ),
+    )
+    parser.add_argument(
+        "--physopt-action",
+        choices=("physopt.runtime", "physopt.explore"),
+        default="physopt.runtime",
+        help="Physopt action ID to exercise when --exercise-physopt-integration is set.",
+    )
+    parser.add_argument(
         "--summary",
         type=Path,
         default=None,
@@ -275,6 +298,8 @@ def run_benchmark(args: argparse.Namespace) -> int:
         "compile_worker": args.compile_worker,
         "save_output_dcp": bool(args.save_output_dcp),
         "exercise_runtime_measurement": bool(args.exercise_runtime_measurement),
+        "exercise_physopt_integration": bool(args.exercise_physopt_integration),
+        "physopt_action": args.physopt_action,
         "timing_export": {
             "max_paths": args.max_paths,
             "nworst": args.nworst,
@@ -383,9 +408,16 @@ def run_one_case(
     extra_artifact_paths = {
         "vivado_congestion_report.txt": artifacts_dir / "vivado_congestion_report.txt",
     }
-    if args.exercise_runtime_measurement:
+    if args.exercise_runtime_measurement or args.exercise_physopt_integration:
         extra_artifact_paths["runtime_measurement_summary.json"] = (
             artifacts_dir / "runtime_measurement_summary.json"
+        )
+    if args.exercise_physopt_integration:
+        extra_artifact_paths["physopt_integration_smoke.json"] = (
+            artifacts_dir / "physopt_integration_smoke.json"
+        )
+        extra_artifact_paths["post_physopt_feature_extraction.json"] = (
+            artifacts_dir / "post_physopt_feature_extraction.json"
         )
     producer_statuses = _producer_statuses()
     _write_initial_artifacts(artifact_paths, producer_statuses)
@@ -436,6 +468,7 @@ def run_one_case(
     cross_group_context_diagnostics: dict[str, Any] | None = None
     derived_evidence_flags_diagnostics: dict[str, Any] | None = None
     candidate_snapshot: dict[str, Any] | None = None
+    physopt_integration_smoke: dict[str, Any] | None = None
 
     try:
         operation = "initialize_official_checkpoint"
@@ -496,7 +529,7 @@ def run_one_case(
         operation = "extract_feature_evidence"
         extraction_config = _feature_evidence_config_from_args(args, config)
         runtime_measurement = None
-        if args.exercise_runtime_measurement:
+        if args.exercise_runtime_measurement or args.exercise_physopt_integration:
             operation = "exercise_runtime_measurement"
             runtime_measurement = measure_current_best(
                 vivado_session=vivado,
@@ -572,6 +605,31 @@ def run_one_case(
             derived_evidence_flags_diagnostics=derived_evidence_flags_diagnostics,
             top_k=args.top_k_candidate_groups,
         )
+        if args.exercise_physopt_integration:
+            if runtime_measurement is None:
+                raise FeatureExtractionBenchmarkError(
+                    "Physopt integration smoke requires runtime measurement evidence"
+                )
+            operation = "exercise_physopt_integration"
+            physopt_integration_smoke = _exercise_physopt_integration_smoke(
+                action_id=args.physopt_action,
+                measurement=runtime_measurement,
+                vivado=vivado,
+                rw_worker=rw_worker,
+                manager=manager,
+                config=config,
+                extraction_config=extraction_config,
+                dcp_path=dcp_path,
+                artifacts_dir=artifacts_dir,
+                provenance_checkpoint=reload_provenance.checkpoint,
+                physopt_artifact_path=extra_artifact_paths[
+                    "physopt_integration_smoke.json"
+                ],
+                post_feature_artifact_path=extra_artifact_paths[
+                    "post_physopt_feature_extraction.json"
+                ],
+                critical_path_count=args.max_paths,
+            )
         status = "succeeded"
         raise _FeatureExtractionFlowComplete()
 
@@ -1471,6 +1529,8 @@ def run_one_case(
         record["derived_evidence_flags_diagnostics"] = (
             derived_evidence_flags_diagnostics
         )
+    if physopt_integration_smoke is not None:
+        record["physopt_integration_smoke"] = physopt_integration_smoke
     write_json_atomic(artifact_paths[contracts.FINAL_FEATURE_EXTRACTION_ARTIFACT], record)
     return record
 
@@ -1619,6 +1679,215 @@ def _runtime_measurement_smoke_payload(measurement: Any) -> dict[str, Any]:
             "critical_path_count": len(measurement.critical_paths),
             "worker_features": dict(measurement.worker_features),
             "feature_snapshot": feature_snapshot,
+        },
+    }
+
+
+def _exercise_physopt_integration_smoke(
+    *,
+    action_id: str,
+    measurement: Any,
+    vivado: VivadoSession,
+    rw_worker: RwWorkerClient,
+    manager: CheckpointManager,
+    config: AgentConfig,
+    extraction_config: FeatureEvidenceExtractionConfig,
+    dcp_path: Path,
+    artifacts_dir: Path,
+    provenance_checkpoint: Any,
+    physopt_artifact_path: Path,
+    post_feature_artifact_path: Path,
+    critical_path_count: int,
+) -> dict[str, Any]:
+    feature_snapshot = measurement.feature_snapshot.to_dict()
+    candidate_snapshot = feature_snapshot.get("candidate_path_group_snapshot")
+    if not isinstance(candidate_snapshot, dict):
+        raise FeatureExtractionBenchmarkError(
+            "Physopt smoke could not find candidate_path_group_snapshot"
+        )
+    target_id = candidate_snapshot.get("current_most_critical_group_id")
+    groups = candidate_snapshot.get("candidate_path_groups")
+    if not isinstance(target_id, str) or not target_id:
+        raise FeatureExtractionBenchmarkError(
+            "Physopt smoke could not find current_most_critical_group_id"
+        )
+    if not isinstance(groups, list) or not any(
+        isinstance(group, dict) and group.get("candidate_group_id") == target_id
+        for group in groups
+    ):
+        raise FeatureExtractionBenchmarkError(
+            "Physopt smoke target group is not emitted in candidate_path_groups"
+        )
+
+    registry = build_default_action_registry()
+    action = registry.get_action(action_id)
+    action_params = {"target_path_group_ids": [target_id]}
+    registry.validate_params(action_id, action_params)
+    prepared = action.prepare(
+        params=action_params,
+        rationale="feature_extraction_benchmark_physopt_smoke",
+        source="feature_extraction_benchmark",
+    )
+    iteration = 1
+    candidate_path = manager.scratch_path(iteration).resolve()
+    candidate_path.parent.mkdir(parents=True, exist_ok=True)
+    action_artifact_dir = artifacts_dir / "physopt_integration"
+    execution = action.execute(
+        ActionExecutionRequest(
+            context=SimpleNamespace(contest_clock=config.contest_clock),
+            prepared=prepared,
+            iteration_index=iteration,
+            measurement_before=measurement,
+            candidate_path=candidate_path,
+            vivado_session=vivado,
+            rw_worker=rw_worker,
+            critical_paths=measurement.critical_paths,
+            policy_thresholds=config.policy,
+            source_checkpoint_identity=provenance_checkpoint,
+            artifact_dir=action_artifact_dir,
+        )
+    )
+    if execution.provenance is None:
+        raise FeatureExtractionBenchmarkError(
+            "Physopt smoke did not produce recipe provenance"
+        )
+    provenance_path = action_artifact_dir / "recipe_provenance.json"
+    action_artifact_dir.mkdir(parents=True, exist_ok=True)
+    validate_recipe_provenance(execution.provenance)
+    write_json_atomic(provenance_path, execution.provenance.to_dict())
+    scratch_written = bool(execution.candidate_path and execution.candidate_path.exists())
+    if not execution.mutated:
+        payload = {
+            "schema_version": "physopt_integration_smoke_v1",
+            "status": "failed",
+            "action_id": action_id,
+            "target_path_group_ids": [target_id],
+            "execution": execution.to_json_dict(),
+            "recipe_provenance_path": str(provenance_path),
+            "scratch_candidate_dcp_written_before_promotion": scratch_written,
+        }
+        write_json_atomic(physopt_artifact_path, payload)
+        raise FeatureExtractionBenchmarkError(
+            f"Physopt smoke action did not mutate a scratch checkpoint: {execution.failure_reason}"
+        )
+
+    equivalence_mode = prepared.spec.equivalence_mode
+    if not isinstance(equivalence_mode, EquivalenceMode):
+        equivalence_mode = EquivalenceMode(str(equivalence_mode))
+    gate_result = run_promotion_gate(
+        request=PromotionGateRequest(
+            candidate_id=str(execution.provenance.candidate_id),
+            iteration=iteration,
+            action_id=execution.action_id,
+            action_params=execution.action_params,
+            equivalence_mode=equivalence_mode,
+            contest_clock=config.contest_clock,
+            current_best_checkpoint=manager.official_output,
+            current_best_metrics=measurement.metrics,
+            scratch_checkpoint=execution.candidate_path or candidate_path,
+            equivalence_artifact_dir=action_artifact_dir / "equivalence",
+            fast_gate_evidence=execution.evidence.get("fast_gate_evidence"),
+            certificate_path=provenance_path,
+            previous_attempt_basis=execution.provenance.scope_data,
+        ),
+        vivado_session=vivado,
+        checkpoint_manager=manager,
+        rw_worker=rw_worker,
+        official_fingerprint_cache=OfficialLogicalFingerprintCache(),
+    )
+    previous_attempt_record = gate_result.candidate_result.previous_attempt_record
+    if previous_attempt_record is None:
+        raise FeatureExtractionBenchmarkError(
+            "Physopt smoke promotion result did not expose previous_attempt_record"
+        )
+    post_identity = fingerprint_checkpoint(manager.official_output)
+    post_measurement = measure_current_best(
+        vivado_session=vivado,
+        rw_worker=rw_worker,
+        checkpoint_identity=post_identity,
+        benchmark_id=dcp_path.stem,
+        contest_clock=config.contest_clock,
+        feature_extraction=config.feature_extraction,
+        thresholds=config.policy,
+        critical_path_count=critical_path_count,
+        vivado_congestion_report_path=(
+            artifacts_dir / "post_physopt_vivado_congestion_report.txt"
+        ),
+        feature_evidence_config=extraction_config,
+        previous_attempts=(previous_attempt_record,),
+    )
+    post_feature_snapshot = post_measurement.feature_snapshot.to_dict()
+    post_previous_attempts = (
+        post_feature_snapshot.get("global_context", {}).get("previous_attempts", [])
+        if isinstance(post_feature_snapshot.get("global_context"), dict)
+        else []
+    )
+    post_payload = {
+        "schema_version": "post_physopt_feature_extraction_smoke_v1",
+        "checkpoint_identity": post_measurement.checkpoint_identity.to_dict(),
+        "feature_snapshot": post_feature_snapshot,
+        "previous_attempts": post_previous_attempts,
+    }
+    write_json_atomic(post_feature_artifact_path, post_payload)
+    scope_data = (
+        execution.provenance.scope_data
+        if isinstance(execution.provenance.scope_data, dict)
+        else dict(execution.provenance.scope_data)
+    )
+    payload = {
+        "schema_version": "physopt_integration_smoke_v1",
+        "status": "succeeded",
+        "action_id": action_id,
+        "selected_current_most_critical_group_id": target_id,
+        "target_path_group_ids": [target_id],
+        "prepared_action": prepared.to_json_dict(),
+        "execution": execution.to_json_dict(),
+        "recipe_provenance_path": str(provenance_path),
+        "scratch_candidate_dcp_path": (
+            None if execution.candidate_path is None else str(execution.candidate_path)
+        ),
+        "scratch_candidate_dcp_written_before_promotion": scratch_written,
+        "promotion_result": gate_result.candidate_result.to_dict(),
+        "equivalence_result": (
+            None
+            if gate_result.equivalence_result is None
+            else gate_result.equivalence_result.to_dict()
+        ),
+        "previous_attempt_record": previous_attempt_record,
+        "post_feature_extraction_artifact": str(post_feature_artifact_path),
+        "next_snapshot_previous_attempts": post_previous_attempts,
+        "physopt_command": scope_data.get("physopt_command"),
+        "group_path_commands": scope_data.get("group_path_commands"),
+        "report_artifacts": _physopt_report_artifact_status(scope_data.get("reports")),
+    }
+    write_json_atomic(physopt_artifact_path, payload)
+    return payload
+
+
+def _physopt_report_artifact_status(reports: object) -> dict[str, Any]:
+    if not isinstance(reports, dict):
+        return {"status": "missing", "reports": {}}
+    flat_paths: dict[str, str] = {}
+    for key in ("global_timing_before", "global_timing_after", "report_phys_opt"):
+        value = reports.get(key)
+        if isinstance(value, str):
+            flat_paths[key] = value
+    local = reports.get("local_timing")
+    if isinstance(local, dict):
+        for group_id, by_label in local.items():
+            if not isinstance(group_id, str) or not isinstance(by_label, dict):
+                continue
+            for label, path in by_label.items():
+                if isinstance(label, str) and isinstance(path, str):
+                    flat_paths[f"local_timing.{group_id}.{label}"] = path
+    return {
+        "status": "present",
+        "reports": {
+            key: {
+                "path": path,
+                "exists": Path(path).exists(),
+            }
+            for key, path in sorted(flat_paths.items())
         },
     }
 

@@ -10,4 +10,6 @@ python tools\feature_extraction\feature_extraction_benchmark.py --filter vexrisc
 
 Add `--exercise-runtime-measurement` to write `runtime_measurement_summary.json`, a narrow smoke artifact proving `measure_current_best(...).feature_snapshot.to_dict()` has the same evidence-first shape.
 
+Add `--exercise-physopt-integration --physopt-action physopt.runtime` to select the current most-critical generated candidate group, run one scoped `phys_opt_design ... -path_groups {pg_...}` attempt, write local/global timing and `report_phys_opt` artifacts, pass the result through the promotion gate, and prove the next feature snapshot carries `global_context.previous_attempts`.
+
 Generated DCPs are deleted by default after artifact evidence is recorded. Use `--save-output-dcp` only when you need to inspect the case-local `official_output.dcp`.

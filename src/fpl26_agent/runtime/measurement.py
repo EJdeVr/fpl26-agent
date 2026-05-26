@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -43,6 +43,7 @@ def measure_current_best(
     critical_path_count: int | None = None,
     vivado_congestion_report_path: Path | None = None,
     feature_evidence_config: FeatureEvidenceExtractionConfig | None = None,
+    previous_attempts: Sequence[Mapping[str, Any]] = (),
 ) -> CurrentMeasurement:
     path_count = (
         feature_extraction.critical_path_count
@@ -80,6 +81,7 @@ def measure_current_best(
         rw_worker=rw_worker,
         config=extraction_config,
         vivado_congestion_report_path=vivado_congestion_report_path,
+        previous_attempts=previous_attempts,
     )
     worker_features = {
         "producer": FEATURE_EVIDENCE_PRODUCER,

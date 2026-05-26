@@ -18,7 +18,7 @@
     "target_clock": { "type": "string", "minLength": 1 },
     "current_most_critical_group_id": {
       "type": ["string", "null"],
-      "pattern": "^pg_[0-9a-f]{10}$"
+      "pattern": "^pg_[0-9a-f]{10}([0-9a-f]{2})?$"
     },
     "candidate_path_groups": {
       "type": "array",
@@ -32,7 +32,7 @@
   "$defs": {
     "candidate_group_id": {
       "type": "string",
-      "pattern": "^pg_[0-9a-f]{10}$"
+      "pattern": "^pg_[0-9a-f]{10}([0-9a-f]{2})?$"
     },
     "selector": {
       "type": "object",

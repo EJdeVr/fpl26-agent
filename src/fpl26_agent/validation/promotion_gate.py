@@ -83,6 +83,7 @@ class PromotionGateRequest:
     equivalence_artifact_dir: Path
     fast_gate_evidence: FastGateResult | None = None
     certificate_path: Path | None = None
+    previous_attempt_basis: Mapping[str, Any] | None = None
 
 
 @dataclass(frozen=True)
@@ -499,7 +500,109 @@ def _candidate_result(
         equivalence_artifact_path=(
             None if equivalence_result is None else equivalence_result.artifact_path
         ),
+        previous_attempt_record=_previous_attempt_record(
+            request=request,
+            accepted=promoted,
+        ),
     )
+
+
+def _previous_attempt_record(
+    *,
+    request: PromotionGateRequest,
+    accepted: bool,
+) -> Mapping[str, Any] | None:
+    basis = request.previous_attempt_basis
+    if basis is None:
+        return None
+    if not isinstance(basis, Mapping):
+        raise ValueError("previous_attempt_basis must be an object")
+    target_ids = _required_string_list(
+        basis.get("target_candidate_group_ids"),
+        "target_candidate_group_ids",
+    )
+    action = _required_string(basis.get("physopt_command"), "physopt_command")
+    global_timing = basis.get("global_timing")
+    if not isinstance(global_timing, Mapping):
+        raise ValueError("previous attempt global_timing is missing")
+    before = global_timing.get("before")
+    after = global_timing.get("after")
+    if not isinstance(before, Mapping) or not isinstance(after, Mapping):
+        raise ValueError("previous attempt global_timing before/after is missing")
+    local_timing = basis.get("local_timing")
+    if not isinstance(local_timing, list):
+        raise ValueError("previous attempt local_timing is missing")
+    per_group: list[dict[str, Any]] = []
+    for item in local_timing:
+        if not isinstance(item, Mapping):
+            raise ValueError("previous attempt local_timing entry is malformed")
+        group_id = _required_string(item.get("candidate_group_id"), "candidate_group_id")
+        if group_id not in target_ids:
+            raise ValueError("previous attempt local_timing references unknown group")
+        per_group.append(
+            {
+                "candidate_group_id": group_id,
+                "worst_slack_before_ns": _required_number(
+                    item.get("worst_slack_before_ns"),
+                    "worst_slack_before_ns",
+                ),
+                "worst_slack_after_ns": _required_number(
+                    item.get("worst_slack_after_ns"),
+                    "worst_slack_after_ns",
+                ),
+            }
+        )
+    if {item["candidate_group_id"] for item in per_group} != set(target_ids):
+        raise ValueError("previous attempt local_timing does not cover every target group")
+    return {
+        "schema_version": "previous_attempt_record_v1",
+        "iteration": request.iteration,
+        "target_candidate_group_ids": target_ids,
+        "action": action,
+        "accepted": bool(accepted),
+        "global_wns_before_ns": _required_number(
+            before.get("setup_wns_ns"),
+            "global_timing.before.setup_wns_ns",
+        ),
+        "global_wns_after_ns": _required_number(
+            after.get("setup_wns_ns"),
+            "global_timing.after.setup_wns_ns",
+        ),
+        "global_tns_before_ns": _required_number(
+            before.get("setup_tns_ns"),
+            "global_timing.before.setup_tns_ns",
+        ),
+        "global_tns_after_ns": _required_number(
+            after.get("setup_tns_ns"),
+            "global_timing.after.setup_tns_ns",
+        ),
+        "per_group_result": per_group,
+    }
+
+
+def _required_string_list(value: object, field_name: str) -> list[str]:
+    if not isinstance(value, list) or not value:
+        raise ValueError(f"previous attempt {field_name} must be a non-empty list")
+    result: list[str] = []
+    for item in value:
+        if not isinstance(item, str) or not item:
+            raise ValueError(f"previous attempt {field_name} contains a non-string")
+        if item in result:
+            raise ValueError(f"previous attempt {field_name} contains duplicates")
+        result.append(item)
+    return result
+
+
+def _required_string(value: object, field_name: str) -> str:
+    if not isinstance(value, str) or not value:
+        raise ValueError(f"previous attempt {field_name} must be a non-empty string")
+    return value
+
+
+def _required_number(value: object, field_name: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"previous attempt {field_name} must be numeric")
+    return float(value)
 
 
 def _equivalence_rejection_reason(result: EquivalenceResult) -> str | None:

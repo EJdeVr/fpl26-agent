@@ -37,7 +37,7 @@ If no planner is supplied, the loop uses `NullPlanner`.
 14. If mutation occurred, record the saved candidate, write recipe provenance, and run the promotion gate.
 15. On rejection, the promotion gate and tool-state lifecycle restore clean best.
 16. On promotion, the official output is updated and engines are synchronized.
-17. Remeasure after promotion.
+17. Remeasure after promotion, and also after a physopt attempt that produced compact stable-ID attempt history.
 18. Return `RuntimeRunResult`.
 
 ## Measurement
@@ -46,7 +46,7 @@ If no planner is supplied, the loop uses `NullPlanner`.
 
 The evidence extractor uses Vivado for timing export, selector validation, generated path-group validation, hold evidence, and congestion reporting. It uses RapidWright for bounded physical/routing enrichment on the same checkpoint identity. Runtime measurement no longer uses the old flat RapidWright `get_feature_snapshot` response as its feature source of truth.
 
-Measurement is deliberately independent of planners, actions, recipes, benchmarks, and controller compatibility.
+Measurement is deliberately independent of planners, actions, recipes, benchmarks, and controller compatibility. The runtime may pass compact `previous_attempts` records into the extractor after physopt attempts; those records use stable `target_candidate_group_ids` and appear under `global_context.previous_attempts`.
 
 ## Candidate Authority
 
@@ -60,7 +60,7 @@ The current runtime loop supports:
 
 - measure-only behavior through `max_iterations=0`
 - clean no-action behavior through `NullPlanner`
-- scripted `physopt.runtime` and `physopt.explore` through executable physopt action objects
+- scripted `physopt.runtime` and `physopt.explore` through executable physopt action objects targeting validated generated candidate path groups
 
 Planner-visible specs are executable-only by default. Metadata-only preset specs can be requested explicitly for diagnostics, but normal planner requests should not expose actions that the runtime loop cannot execute.
 

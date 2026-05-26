@@ -1542,8 +1542,9 @@ def _validate_physopt_certificate(
     if not isinstance(scope_data, Mapping):
         return ["physopt scope_data must be an object"]
     expected_mode, option_prefix = _EXPECTED_PHYSOPT[action_id]
-    path_group = scope_data.get("path_group")
-    expected_options = (*option_prefix, path_group)
+    target_ids = _string_list(scope_data.get("target_candidate_group_ids"))
+    group_list = " ".join(target_ids)
+    expected_options = (*option_prefix, group_list)
     _expect(payload.get("recipe_name") == "physopt_portfolio", errors, "invalid physopt recipe_name")
     _expect(payload.get("scope_kind") == "physopt_design", errors, "invalid physopt scope_kind")
     _expect(
@@ -1552,9 +1553,9 @@ def _validate_physopt_certificate(
         "physopt_mode mismatch",
     )
     _expect(
-        isinstance(path_group, str) and bool(path_group.strip()),
+        _valid_candidate_group_ids(target_ids),
         errors,
-        "physopt path_group is missing",
+        "physopt target_candidate_group_ids are missing or invalid",
     )
     _expect(
         tuple(scope_data.get("options") or ()) == expected_options,
@@ -1562,11 +1563,146 @@ def _validate_physopt_certificate(
         "physopt options are not the whitelisted physical-only command line",
     )
     _expect(
+        scope_data.get("physopt_command") == _expected_physopt_command(
+            expected_mode,
+            target_ids,
+        ),
+        errors,
+        "physopt command is not the deterministic selected-group command",
+    )
+    _expect(
+        _valid_non_empty_string_list(scope_data.get("group_path_commands")),
+        errors,
+        "physopt group_path_commands are missing",
+    )
+    _expect(
+        _valid_non_empty_string_list(scope_data.get("cleanup_group_path_commands")),
+        errors,
+        "physopt cleanup_group_path_commands are missing",
+    )
+    _expect(
+        len(_string_list(scope_data.get("group_path_commands"))) == len(target_ids),
+        errors,
+        "physopt group_path_commands do not match selected group count",
+    )
+    _expect(
+        len(_string_list(scope_data.get("cleanup_group_path_commands"))) == len(target_ids),
+        errors,
+        "physopt cleanup_group_path_commands do not match selected group count",
+    )
+    _expect(
+        scope_data.get("cleanup_succeeded") is True,
+        errors,
+        "physopt selected path group cleanup did not succeed",
+    )
+    _expect(
+        _valid_physopt_reports(scope_data.get("reports")),
+        errors,
+        "physopt reports are missing",
+    )
+    _expect(
+        _valid_physopt_local_timing(scope_data.get("local_timing"), target_ids),
+        errors,
+        "physopt local timing before/after is incomplete",
+    )
+    _expect(
+        _valid_physopt_global_timing(scope_data.get("global_timing")),
+        errors,
+        "physopt global timing before/after is incomplete",
+    )
+    _expect(
         isinstance(scope_data.get("timeout_sec"), int) and scope_data["timeout_sec"] > 0,
         errors,
         "physopt timeout_sec must be a positive integer",
     )
     return errors
+
+
+def _valid_candidate_group_ids(value: list[str]) -> bool:
+    if not value:
+        return False
+    if len(value) != len(set(value)):
+        return False
+    for item in value:
+        if not item.startswith("pg_"):
+            return False
+        suffix = item[3:]
+        if len(suffix) not in {10, 12}:
+            return False
+        if any(char not in "0123456789abcdef" for char in suffix):
+            return False
+    return True
+
+
+def _expected_physopt_command(physopt_mode: str, target_ids: list[str]) -> str | None:
+    group_list = " ".join(target_ids)
+    if physopt_mode == "scoped_routing_opt":
+        return f"phys_opt_design -routing_opt -path_groups {{{group_list}}}"
+    if physopt_mode == "scoped_placement_routing_opt":
+        return (
+            "phys_opt_design -placement_opt -routing_opt "
+            f"-path_groups {{{group_list}}}"
+        )
+    return None
+
+
+def _valid_non_empty_string_list(value: object) -> bool:
+    items = _string_list(value)
+    return bool(items) and len(items) == _list_len(value)
+
+
+def _valid_physopt_reports(value: object) -> bool:
+    if not isinstance(value, Mapping):
+        return False
+    return (
+        isinstance(value.get("report_dir"), str)
+        and isinstance(value.get("global_timing_before"), str)
+        and isinstance(value.get("global_timing_after"), str)
+        and isinstance(value.get("report_phys_opt"), str)
+        and isinstance(value.get("local_timing"), Mapping)
+    )
+
+
+def _valid_physopt_local_timing(value: object, target_ids: list[str]) -> bool:
+    if not isinstance(value, list) or len(value) != len(target_ids):
+        return False
+    seen: set[str] = set()
+    for item in value:
+        if not isinstance(item, Mapping):
+            return False
+        group_id = item.get("candidate_group_id")
+        if group_id not in target_ids or group_id in seen:
+            return False
+        seen.add(str(group_id))
+        if not _is_number(item.get("worst_slack_before_ns")):
+            return False
+        if not _is_number(item.get("worst_slack_after_ns")):
+            return False
+        if _int(item.get("path_count_before")) < 1:
+            return False
+        if _int(item.get("path_count_after")) < 1:
+            return False
+        if not isinstance(item.get("report_file_before"), str):
+            return False
+        if not isinstance(item.get("report_file_after"), str):
+            return False
+    return seen == set(target_ids)
+
+
+def _valid_physopt_global_timing(value: object) -> bool:
+    if not isinstance(value, Mapping):
+        return False
+    for label in ("before", "after"):
+        item = value.get(label)
+        if not isinstance(item, Mapping):
+            return False
+        if not _is_number(item.get("setup_wns_ns")):
+            return False
+        if not _is_number(item.get("setup_tns_ns")):
+            return False
+        if not isinstance(item.get("report_file"), str):
+            return False
+    return True
 
 
 def _validate_selective_reroute_certificate(payload: Mapping[str, Any]) -> list[str]:
@@ -2815,6 +2951,10 @@ def _string_list(value: object) -> list[str]:
 
 def _list_len(value: object) -> int:
     return len(value) if isinstance(value, list) else -1
+
+
+def _is_number(value: object) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
 
 
 def _int(value: object) -> int:

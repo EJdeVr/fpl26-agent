@@ -30,6 +30,65 @@ class TclRunResult:
 
 
 @dataclass(frozen=True)
+class CandidateGroupPhysOptTiming:
+    label: str
+    candidate_group_id: str
+    worst_slack_ns: float
+    path_count: int
+    report_file: Path
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "label": self.label,
+            "candidate_group_id": self.candidate_group_id,
+            "worst_slack_ns": self.worst_slack_ns,
+            "path_count": self.path_count,
+            "report_file": str(self.report_file),
+        }
+
+
+@dataclass(frozen=True)
+class CandidateGroupPhysOptGlobalTiming:
+    label: str
+    setup_wns_ns: float
+    setup_tns_ns: float
+    report_file: Path
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "label": self.label,
+            "setup_wns_ns": self.setup_wns_ns,
+            "setup_tns_ns": self.setup_tns_ns,
+            "report_file": str(self.report_file),
+        }
+
+
+@dataclass(frozen=True)
+class CandidateGroupPhysOptRun:
+    stdout: str
+    target_candidate_group_ids: tuple[str, ...]
+    group_path_commands: tuple[str, ...]
+    cleanup_group_path_commands: tuple[str, ...]
+    physopt_command: str
+    local_timing: tuple[CandidateGroupPhysOptTiming, ...]
+    global_timing: tuple[CandidateGroupPhysOptGlobalTiming, ...]
+    reports: Mapping[str, object]
+    cleanup_succeeded: bool
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "target_candidate_group_ids": list(self.target_candidate_group_ids),
+            "group_path_commands": list(self.group_path_commands),
+            "cleanup_group_path_commands": list(self.cleanup_group_path_commands),
+            "physopt_command": self.physopt_command,
+            "local_timing": [item.to_dict() for item in self.local_timing],
+            "global_timing": [item.to_dict() for item in self.global_timing],
+            "reports": _json_ready(self.reports),
+            "cleanup_succeeded": self.cleanup_succeeded,
+        }
+
+
+@dataclass(frozen=True)
 class VivadoThreadBudget:
     requested: int
     actual: int
@@ -526,6 +585,110 @@ class VivadoSession:
             raise VivadoSessionError("Vivado physopt preset did not emit a success record")
         return result
 
+    def run_candidate_group_physopt(
+        self,
+        *,
+        preset_name: str,
+        physopt_mode: str,
+        target_candidate_group_ids: Sequence[str],
+        group_path_commands: Sequence[str],
+        cleanup_group_path_commands: Sequence[str],
+        report_dir: str | Path,
+        timeout_sec: int | float,
+    ) -> CandidateGroupPhysOptRun:
+        group_ids = tuple(str(group_id) for group_id in target_candidate_group_ids)
+        create_commands = tuple(str(command) for command in group_path_commands)
+        cleanup_commands = tuple(str(command) for command in cleanup_group_path_commands)
+        if not group_ids:
+            raise ValueError("target_candidate_group_ids must not be empty")
+        if len(create_commands) != len(group_ids):
+            raise ValueError("group_path_commands must align with target group ids")
+        if len(cleanup_commands) != len(group_ids):
+            raise ValueError(
+                "cleanup_group_path_commands must align with target group ids"
+            )
+        report_root = Path(report_dir).resolve()
+        report_root.mkdir(parents=True, exist_ok=True)
+        reports = _candidate_physopt_report_paths(report_root, group_ids)
+        physopt_command = _candidate_physopt_command(
+            physopt_mode=physopt_mode,
+            target_candidate_group_ids=group_ids,
+        )
+        script = _candidate_physopt_script(
+            project_root=self.project_root,
+            preset_name=preset_name,
+            physopt_mode=physopt_mode,
+            group_ids=group_ids,
+            group_path_commands=create_commands,
+            cleanup_group_path_commands=cleanup_commands,
+            reports=reports,
+        )
+        result = self.run_tcl(
+            script,
+            timeout_sec=timeout_sec,
+            operation="candidate_group_physopt",
+        )
+        output_lines = result.stdout.splitlines()
+        error_line = next(
+            (
+                line
+                for line in output_lines
+                if line.startswith("FPL26_CANDIDATE_PHYSOPT_ERROR ")
+            ),
+            None,
+        )
+        if error_line is not None:
+            raise VivadoSessionError(f"Vivado candidate-group physopt failed: {error_line}")
+        success_line = next(
+            (
+                line
+                for line in output_lines
+                if line.startswith("FPL26_CANDIDATE_PHYSOPT ")
+            ),
+            None,
+        )
+        if success_line is None:
+            raise VivadoSessionError(
+                "Vivado candidate-group physopt did not emit a success record"
+            )
+        success = _parse_status_fields(success_line)
+        if success.get("schema_version") != "1" or success.get("status") != "ok":
+            raise VivadoSessionError(
+                f"Malformed Vivado candidate-group physopt record: {success_line}"
+            )
+        local_timing = tuple(
+            _parse_candidate_physopt_local_timing(line)
+            for line in output_lines
+            if line.startswith("FPL26_CANDIDATE_PHYSOPT_LOCAL_TIMING ")
+        )
+        global_timing = tuple(
+            _parse_candidate_physopt_global_timing(line)
+            for line in output_lines
+            if line.startswith("FPL26_CANDIDATE_PHYSOPT_GLOBAL_TIMING ")
+        )
+        expected_local_count = 2 * len(group_ids)
+        if len(local_timing) != expected_local_count:
+            raise VivadoSessionError(
+                "Vivado candidate-group physopt local timing record count mismatch: "
+                f"expected={expected_local_count} actual={len(local_timing)}"
+            )
+        if {item.label for item in global_timing} != {"before", "after"}:
+            raise VivadoSessionError(
+                "Vivado candidate-group physopt did not emit before/after "
+                "global timing records"
+            )
+        return CandidateGroupPhysOptRun(
+            stdout=result.stdout,
+            target_candidate_group_ids=group_ids,
+            group_path_commands=create_commands,
+            cleanup_group_path_commands=cleanup_commands,
+            physopt_command=physopt_command,
+            local_timing=local_timing,
+            global_timing=global_timing,
+            reports=_json_ready(reports),
+            cleanup_succeeded=success.get("cleanup_succeeded") == "true",
+        )
+
     def run_route_repair(
         self,
         *,
@@ -940,11 +1103,361 @@ def parse_thread_budget_output(output: str) -> VivadoThreadBudget:
     return VivadoThreadBudget(requested=requested, actual=actual)
 
 
+def _candidate_physopt_report_paths(
+    report_dir: Path,
+    group_ids: Sequence[str],
+) -> dict[str, object]:
+    return {
+        "report_dir": str(report_dir),
+        "global_timing_before": str(report_dir / "global_timing_before.rpt"),
+        "global_timing_after": str(report_dir / "global_timing_after.rpt"),
+        "report_phys_opt": str(report_dir / "report_phys_opt.rpt"),
+        "local_timing": {
+            group_id: {
+                "before": str(report_dir / f"{group_id}_timing_before.rpt"),
+                "after": str(report_dir / f"{group_id}_timing_after.rpt"),
+            }
+            for group_id in group_ids
+        },
+    }
+
+
+def _candidate_physopt_command(
+    *,
+    physopt_mode: str,
+    target_candidate_group_ids: Sequence[str],
+) -> str:
+    group_list = " ".join(target_candidate_group_ids)
+    if physopt_mode == "scoped_routing_opt":
+        return f"phys_opt_design -routing_opt -path_groups {{{group_list}}}"
+    if physopt_mode == "scoped_placement_routing_opt":
+        return (
+            "phys_opt_design -placement_opt -routing_opt "
+            f"-path_groups {{{group_list}}}"
+        )
+    raise ValueError(f"Unsupported physopt_mode: {physopt_mode!r}")
+
+
+def _candidate_physopt_options_script(
+    *,
+    physopt_mode: str,
+    group_ids_var: str,
+) -> list[str]:
+    if physopt_mode == "scoped_routing_opt":
+        return [f"set fpl26_physopt_options [list -routing_opt -path_groups ${group_ids_var}]"]
+    if physopt_mode == "scoped_placement_routing_opt":
+        return [
+            "set fpl26_physopt_options "
+            f"[list -placement_opt -routing_opt -path_groups ${group_ids_var}]"
+        ]
+    raise ValueError(f"Unsupported physopt_mode: {physopt_mode!r}")
+
+
+def _candidate_physopt_script(
+    *,
+    project_root: Path,
+    preset_name: str,
+    physopt_mode: str,
+    group_ids: Sequence[str],
+    group_path_commands: Sequence[str],
+    cleanup_group_path_commands: Sequence[str],
+    reports: Mapping[str, object],
+) -> str:
+    report_dir = Path(str(reports["report_dir"]))
+    local_reports = reports.get("local_timing")
+    if not isinstance(local_reports, Mapping):
+        raise ValueError("local_timing report map is required")
+    command_display = _candidate_physopt_command(
+        physopt_mode=physopt_mode,
+        target_candidate_group_ids=group_ids,
+    )
+    create_lines: list[str] = []
+    for group_id, command in zip(group_ids, group_path_commands, strict=True):
+        _validate_tcl_snippet(command, field_name=f"{group_id}.group_path_command")
+        create_lines.extend(
+            [
+                'if {$fpl26_candidate_physopt_status eq "ok"} {',
+                f"  set fpl26_candidate_physopt_group_id {tcl_word(group_id)}",
+                f"  if {{[catch {{{command}}} fpl26_candidate_physopt_message]}} {{",
+                "    set fpl26_candidate_physopt_status error",
+                "    set fpl26_candidate_physopt_step create_group_path",
+                "    set fpl26_candidate_physopt_reason group_path_create_failed",
+                "  } else {",
+                "    lappend fpl26_candidate_physopt_created_groups "
+                "$fpl26_candidate_physopt_group_id",
+                "  }",
+                "}",
+            ]
+        )
+    cleanup_lines: list[str] = []
+    for group_id, command in zip(group_ids, cleanup_group_path_commands, strict=True):
+        _validate_tcl_snippet(command, field_name=f"{group_id}.cleanup_group_path_command")
+        cleanup_lines.extend(
+            [
+                'if {$fpl26_candidate_physopt_status eq "ok"} {',
+                f"  set fpl26_candidate_physopt_group_id {tcl_word(group_id)}",
+                f"  if {{[catch {{{command}}} fpl26_candidate_physopt_message]}} {{",
+                "    set fpl26_candidate_physopt_status error",
+                "    set fpl26_candidate_physopt_step cleanup_group_path",
+                "    set fpl26_candidate_physopt_reason group_path_cleanup_failed",
+                "  }",
+                "}",
+            ]
+        )
+    before_local_lines: list[str] = []
+    after_local_lines: list[str] = []
+    for group_id in group_ids:
+        report_payload = local_reports.get(group_id)
+        if not isinstance(report_payload, Mapping):
+            raise ValueError(f"Missing local timing report paths for {group_id}")
+        before_local_lines.append(
+            "fpl26_candidate_physopt_emit_local_timing "
+            f"{{before}} {tcl_word(group_id)} "
+            f"{tcl_word(Path(str(report_payload['before'])))}"
+        )
+        after_local_lines.append(
+            "fpl26_candidate_physopt_emit_local_timing "
+            f"{{after}} {tcl_word(group_id)} "
+            f"{tcl_word(Path(str(report_payload['after'])))}"
+        )
+
+    return "\n".join(
+        [
+            _TCL_STATUS_HELPERS,
+            f"source {tcl_word(project_root / 'tcl' / 'feature_extraction.tcl')}",
+            "",
+            r"""
+proc fpl26_candidate_physopt_exact_path_group {group_id} {
+    set matches [get_path_groups -quiet $group_id]
+    set exact {}
+    foreach path_group $matches {
+        set path_group_name $path_group
+        if {![catch {get_property NAME $path_group} object_name] && $object_name ne ""} {
+            set path_group_name $object_name
+        }
+        if {$path_group_name eq $group_id} {
+            lappend exact $path_group
+        }
+    }
+    if {[llength $exact] != 1} {
+        error [format "path group '%s' exact resolution count was %d" $group_id [llength $exact]]
+    }
+    return [lindex $exact 0]
+}
+
+proc fpl26_candidate_physopt_emit_global_timing {label report_file} {
+    set summary_text [report_timing_summary -return_string -no_detailed_paths]
+    set summary_values [fpl26_feature_parse_timing_summary_values $summary_text]
+    set setup_wns_ns [fpl26_feature_summary_value $summary_values {wnsns} setup_wns_ns]
+    set setup_tns_ns [fpl26_feature_summary_value $summary_values {tnsns} setup_tns_ns]
+    if {[catch {report_timing_summary -no_detailed_paths -file $report_file} report_message]} {
+        error [format "report_timing_summary file write failed: %s" $report_message]
+    }
+    fpl26_put_record FPL26_CANDIDATE_PHYSOPT_GLOBAL_TIMING [list \
+        schema_version 1 status ok label $label \
+        setup_wns_ns [format %.6f $setup_wns_ns] \
+        setup_tns_ns [format %.6f $setup_tns_ns] \
+        report_file $report_file]
+}
+
+proc fpl26_candidate_physopt_emit_local_timing {label group_id report_file} {
+    set path_group [fpl26_candidate_physopt_exact_path_group $group_id]
+    set paths [get_timing_paths -setup -group $path_group -max_paths 20 -nworst 20]
+    set path_count [llength $paths]
+    if {$path_count < 1} {
+        error [format "path group '%s' returned no setup paths" $group_id]
+    }
+    set worst_slack_ns {}
+    foreach path $paths {
+        set slack [get_property SLACK $path]
+        if {![string is double -strict $slack]} {
+            error [format "path group '%s' returned non-numeric slack" $group_id]
+        }
+        if {$worst_slack_ns eq "" || double($slack) < double($worst_slack_ns)} {
+            set worst_slack_ns $slack
+        }
+    }
+    if {[catch {report_timing -setup -group $path_group -max_paths 20 -nworst 20 -file $report_file} report_message]} {
+        error [format "report_timing file write failed for %s: %s" $group_id $report_message]
+    }
+    fpl26_put_record FPL26_CANDIDATE_PHYSOPT_LOCAL_TIMING [list \
+        schema_version 1 status ok label $label candidate_group_id $group_id \
+        worst_slack_ns [format %.6f $worst_slack_ns] \
+        path_count $path_count report_file $report_file]
+}
+""".strip(),
+            f"file mkdir {tcl_word(report_dir)}",
+            f"set fpl26_candidate_physopt_preset {tcl_word(preset_name)}",
+            f"set fpl26_candidate_physopt_mode {tcl_word(physopt_mode)}",
+            "set fpl26_candidate_physopt_status ok",
+            "set fpl26_candidate_physopt_step complete",
+            "set fpl26_candidate_physopt_reason {}",
+            "set fpl26_candidate_physopt_message {}",
+            "set fpl26_candidate_physopt_cleanup_succeeded false",
+            "set fpl26_candidate_physopt_created_groups [list]",
+            "if {[catch {",
+            "  set fpl26_candidate_physopt_step global_timing_before",
+            "  fpl26_candidate_physopt_emit_global_timing "
+            f"{{before}} {tcl_word(Path(str(reports['global_timing_before'])))}",
+            *create_lines,
+            '  if {$fpl26_candidate_physopt_status ne "ok"} {',
+            "    error $fpl26_candidate_physopt_message",
+            "  }",
+            "  set fpl26_candidate_physopt_step local_timing_before",
+            *[f"  {line}" for line in before_local_lines],
+            f"  set fpl26_candidate_physopt_group_ids {tcl_list_word(group_ids)}",
+            "  " + _candidate_physopt_command_display_script(physopt_mode),
+            *_candidate_physopt_options_script(
+                physopt_mode=physopt_mode,
+                group_ids_var="fpl26_candidate_physopt_group_ids",
+            ),
+            "  set fpl26_candidate_physopt_step phys_opt_design",
+            "  if {[catch {phys_opt_design {*}$fpl26_physopt_options} "
+            "fpl26_candidate_physopt_message]} {",
+            "    set fpl26_candidate_physopt_reason physopt_command_failed",
+            "    error $fpl26_candidate_physopt_message",
+            "  }",
+            "  set fpl26_candidate_physopt_step local_timing_after",
+            *[f"  {line}" for line in after_local_lines],
+            "  set fpl26_candidate_physopt_step global_timing_after",
+            "  fpl26_candidate_physopt_emit_global_timing "
+            f"{{after}} {tcl_word(Path(str(reports['global_timing_after'])))}",
+            "  set fpl26_candidate_physopt_step report_phys_opt",
+            "  if {[catch {report_phys_opt "
+            f"-file {tcl_word(Path(str(reports['report_phys_opt'])))}"
+            "} fpl26_candidate_physopt_message]} {",
+            "    set fpl26_candidate_physopt_reason report_phys_opt_failed",
+            "    error $fpl26_candidate_physopt_message",
+            "  }",
+            "  set fpl26_candidate_physopt_step cleanup_group_path",
+            *[f"  {line}" for line in cleanup_lines],
+            '  if {$fpl26_candidate_physopt_status ne "ok"} {',
+            "    error $fpl26_candidate_physopt_message",
+            "  }",
+            "  set fpl26_candidate_physopt_cleanup_succeeded true",
+            "} fpl26_candidate_physopt_caught]} {",
+            '  if {$fpl26_candidate_physopt_reason eq ""} {',
+            "    set fpl26_candidate_physopt_reason $fpl26_candidate_physopt_step",
+            "  }",
+            '  if {$fpl26_candidate_physopt_message eq ""} {',
+            "    set fpl26_candidate_physopt_message $fpl26_candidate_physopt_caught",
+            "  }",
+            "  fpl26_put_record FPL26_CANDIDATE_PHYSOPT_ERROR [list "
+            "schema_version 1 status error preset $fpl26_candidate_physopt_preset "
+            "physopt_mode $fpl26_candidate_physopt_mode "
+            "step $fpl26_candidate_physopt_step "
+            "reason $fpl26_candidate_physopt_reason "
+            "message $fpl26_candidate_physopt_message]",
+            "  error $fpl26_candidate_physopt_message",
+            "} else {",
+            "  fpl26_put_record FPL26_CANDIDATE_PHYSOPT [list "
+            "schema_version 1 status ok preset $fpl26_candidate_physopt_preset "
+            "physopt_mode $fpl26_candidate_physopt_mode "
+            "target_candidate_group_ids [join $fpl26_candidate_physopt_group_ids {|}] "
+            "physopt_command $fpl26_candidate_physopt_command "
+            "cleanup_succeeded $fpl26_candidate_physopt_cleanup_succeeded]",
+            "}",
+        ]
+    )
+
+
+def _validate_tcl_snippet(command: str, *, field_name: str) -> None:
+    if "\n" in command or "\r" in command or ";" in command:
+        raise ValueError(f"{field_name} contains unsafe Tcl separators")
+    if "{" in command and "}" not in command:
+        raise ValueError(f"{field_name} contains malformed Tcl braces")
+
+
+def _candidate_physopt_command_display_script(physopt_mode: str) -> str:
+    if physopt_mode == "scoped_routing_opt":
+        return (
+            "set fpl26_candidate_physopt_command "
+            "[format {phys_opt_design -routing_opt -path_groups {%s}} "
+            "[join $fpl26_candidate_physopt_group_ids { }]]"
+        )
+    if physopt_mode == "scoped_placement_routing_opt":
+        return (
+            "set fpl26_candidate_physopt_command "
+            "[format {phys_opt_design -placement_opt -routing_opt "
+            "-path_groups {%s}} [join $fpl26_candidate_physopt_group_ids { }]]"
+        )
+    raise ValueError(f"Unsupported physopt_mode: {physopt_mode!r}")
+
+
+def _parse_candidate_physopt_local_timing(
+    line: str,
+) -> CandidateGroupPhysOptTiming:
+    fields = _parse_status_fields(line)
+    try:
+        return CandidateGroupPhysOptTiming(
+            label=_required_status_field(fields, "label"),
+            candidate_group_id=_required_status_field(fields, "candidate_group_id"),
+            worst_slack_ns=float(_required_status_field(fields, "worst_slack_ns")),
+            path_count=int(_required_status_field(fields, "path_count")),
+            report_file=Path(_required_status_field(fields, "report_file")).resolve(),
+        )
+    except ValueError as exc:
+        raise VivadoSessionError(
+            f"Malformed Vivado candidate-group local timing record: {line}"
+        ) from exc
+
+
+def _parse_candidate_physopt_global_timing(
+    line: str,
+) -> CandidateGroupPhysOptGlobalTiming:
+    fields = _parse_status_fields(line)
+    try:
+        return CandidateGroupPhysOptGlobalTiming(
+            label=_required_status_field(fields, "label"),
+            setup_wns_ns=float(_required_status_field(fields, "setup_wns_ns")),
+            setup_tns_ns=float(_required_status_field(fields, "setup_tns_ns")),
+            report_file=Path(_required_status_field(fields, "report_file")).resolve(),
+        )
+    except ValueError as exc:
+        raise VivadoSessionError(
+            f"Malformed Vivado candidate-group global timing record: {line}"
+        ) from exc
+
+
+def _required_status_field(fields: Mapping[str, str], key: str) -> str:
+    value = fields.get(key)
+    if value is None or value == "":
+        raise ValueError(f"missing status field: {key}")
+    return value
+
+
+def _json_ready(value: object) -> object:
+    if isinstance(value, Path):
+        return str(value)
+    if isinstance(value, Mapping):
+        return {str(key): _json_ready(item) for key, item in value.items()}
+    if isinstance(value, (tuple, list)):
+        return [_json_ready(item) for item in value]
+    return value
+
+
 def _parse_status_fields(line: str) -> dict[str, str]:
     fields: dict[str, str] = {}
     for token in line.split()[1:]:
         if "=" not in token:
             continue
         key, value = token.split("=", 1)
-        fields[key] = value
+        fields[key] = _decode_status_value(value)
     return fields
+
+
+def _decode_status_value(value: str) -> str:
+    output: list[str] = []
+    index = 0
+    while index < len(value):
+        if (
+            value[index] == "%"
+            and index + 2 < len(value)
+            and all(char in "0123456789ABCDEFabcdef" for char in value[index + 1 : index + 3])
+        ):
+            output.append(chr(int(value[index + 1 : index + 3], 16)))
+            index += 3
+            continue
+        output.append(value[index])
+        index += 1
+    return "".join(output)

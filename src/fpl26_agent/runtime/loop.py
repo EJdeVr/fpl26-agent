@@ -78,6 +78,7 @@ def run_optimizer_loop(
     tool_state_snapshots: list[Mapping[str, Any]] = []
     recipe_provenance_paths: list[Path] = []
     equivalence_artifact_paths: list[Path] = []
+    previous_attempt_records: list[Mapping[str, Any]] = []
     official_fingerprint_cache = OfficialLogicalFingerprintCache()
     stop_reason = ITERATION_BOUND
     status = "completed"
@@ -105,6 +106,7 @@ def run_optimizer_loop(
                     loaded.rapidwright_checkpoint
                     or tool_state.lifecycle.feature_checkpoint_identity()
                 ),
+                previous_attempts=tuple(previous_attempt_records),
             )
             baseline_measurement = current_measurement
             final_measurement = current_measurement
@@ -128,7 +130,7 @@ def run_optimizer_loop(
                     registry=registry,
                     iteration=iteration,
                     measurement=current_measurement,
-                    previous_attempts=tuple(candidate_records),
+                    previous_attempts=tuple(previous_attempt_records),
                 )
                 decision = planner.choose(request)
                 planner_records.append(_planner_record(iteration, decision))
@@ -226,6 +228,8 @@ def run_optimizer_loop(
                     planner_records=planner_records,
                 )
                 candidate_records.append(result.to_dict())
+                if result.previous_attempt_record is not None:
+                    previous_attempt_records.append(result.previous_attempt_record)
                 action_attempts.append(_attempt_from_candidate(result))
                 iterations.append(
                     RuntimeIteration(
@@ -244,18 +248,23 @@ def run_optimizer_loop(
                 )
                 if result.equivalence_artifact_path is not None:
                     equivalence_artifact_paths.append(result.equivalence_artifact_path)
-                if result.promoted:
+                if result.promoted or result.previous_attempt_record is not None:
                     current_measurement = _measure(
                         context=context,
                         measure_fn=measure_fn,
                         vivado_session=active_vivado,
                         rw_worker=active_rw,
                         checkpoint_identity=tool_state.lifecycle.feature_checkpoint_identity(),
+                        previous_attempts=tuple(previous_attempt_records),
                     )
                     final_measurement = current_measurement
                     tool_state_snapshots.append(
                         _tool_state_record(
-                            "after_promoted_remeasurement",
+                            (
+                                "after_promoted_remeasurement"
+                                if result.promoted
+                                else "after_attempt_history_remeasurement"
+                            ),
                             tool_state,
                             iteration=iteration,
                         )
@@ -365,6 +374,10 @@ def _execute_action_attempt(
             critical_paths=current_measurement.critical_paths,
             policy_thresholds=context.policy_thresholds,
             source_checkpoint_identity=source_checkpoint_identity,
+            artifact_dir=_action_artifact_dir(
+                context=context,
+                candidate_id=candidate_id,
+            ),
         )
     )
     planner_records.append(_action_execution_record(iteration, execution))
@@ -415,6 +428,11 @@ def _execute_action_attempt(
             equivalence_artifact_dir=store.equivalence_dir,
             fast_gate_evidence=execution.evidence.get("fast_gate_evidence"),
             certificate_path=provenance_path,
+            previous_attempt_basis=(
+                execution.provenance.scope_data
+                if execution.provenance is not None
+                else None
+            ),
         ),
         vivado_session=active_vivado,
         checkpoint_manager=context.checkpoint_manager,
@@ -434,6 +452,7 @@ def _measure(
     vivado_session: Any,
     rw_worker: Any,
     checkpoint_identity: Any,
+    previous_attempts: tuple[Mapping[str, Any], ...] = (),
 ) -> CurrentMeasurement:
     return measure_fn(
         vivado_session=vivado_session,
@@ -444,6 +463,7 @@ def _measure(
         feature_extraction=context.config.feature_extraction,
         thresholds=context.policy_thresholds,
         critical_path_count=context.config.feature_extraction.critical_path_count,
+        previous_attempts=previous_attempts,
     )
 
 
@@ -689,6 +709,29 @@ def _metrics_dict(measurement: CurrentMeasurement | None) -> dict[str, Any] | No
 
 def _candidate_id(iteration: int, action_id: str) -> str:
     return f"{iteration:04d}_{action_id.replace('.', '-')}"
+
+
+def _action_artifact_dir(
+    *,
+    context: RunContext,
+    candidate_id: str,
+) -> Path:
+    benchmark = context.identity.benchmark_id or context.paths.input_dcp.stem
+    return (
+        context.paths.artifact_root
+        / _safe_path_segment(benchmark)
+        / _safe_path_segment(context.identity.run_id)
+        / "action_artifacts"
+        / _safe_path_segment(candidate_id)
+    )
+
+
+def _safe_path_segment(value: str) -> str:
+    cleaned = "".join(
+        char if char.isalnum() or char in {"_", "-", "."} else "_"
+        for char in value
+    )
+    return cleaned or "artifact"
 
 
 def runtime_loop_planner_records(result: RuntimeRunResult) -> tuple[Mapping[str, Any], ...]:

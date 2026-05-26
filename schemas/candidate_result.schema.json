@@ -62,7 +62,11 @@
         "CERTIFICATE_REQUIRED"
       ]
     },
-    "equivalence_artifact_path": { "type": ["string", "null"] }
+    "equivalence_artifact_path": { "type": ["string", "null"] },
+    "previous_attempt_record": {
+      "type": ["object", "null"],
+      "additionalProperties": true
+    }
   },
   "allOf": [
     {

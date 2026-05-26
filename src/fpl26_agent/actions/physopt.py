@@ -97,6 +97,7 @@ class PhysOptAction:
             **dict(self._action_preset.params),
             **planner_params,
         }
+        _validate_params(self._spec, effective_params)
         attempt_key = _attempt_key(
             action_id=self._spec.action_id,
             params=effective_params,
@@ -125,7 +126,7 @@ class PhysOptAction:
                 candidate_id=_candidate_id(request),
                 iteration=request.iteration_index,
                 catalog_entry=entry,
-                snapshot=request.measurement_before.feature_snapshot,
+                snapshot=request.measurement_before,
                 scratch_checkpoint_path=request.candidate_path,
                 contest_clock=request.context.contest_clock,
                 vivado_session=request.vivado_session,
@@ -134,6 +135,7 @@ class PhysOptAction:
                 open_checkpoint_before_execution=False,
                 policy_thresholds=request.policy_thresholds,
                 source_checkpoint_identity=request.source_checkpoint_identity,
+                artifact_dir=request.artifact_dir,
             )
         )
         return _execution_result(
@@ -192,8 +194,38 @@ def _physopt_params_schema(expected_mode: str) -> dict[str, Any]:
             "physopt_mode": {
                 "type": "string",
                 "enum": [expected_mode],
+            },
+            "target_path_group_ids": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 4,
+                "uniqueItems": True,
+                "items": {
+                    "type": "string",
+                    "pattern": "^pg_[0-9a-f]{10}([0-9a-f]{2})?$",
+                },
+            },
+            "vivado_tcl": {
+                "type": "string",
+                "minLength": 1,
+            },
+            "evidence_used": {
+                "type": "array",
+                "maxItems": 24,
+                "items": {"type": "string", "minLength": 1},
+            },
+            "expected_risks": {
+                "type": "array",
+                "maxItems": 12,
+                "items": {"type": "string", "minLength": 1},
+            },
+            "post_run_checks": {
+                "type": "array",
+                "maxItems": 12,
+                "items": {"type": "string", "minLength": 1},
             }
         },
+        "required": ["target_path_group_ids"],
     }
 
 
@@ -246,6 +278,18 @@ def _execution_result(
     }
     if recipe_result.fast_gate_evidence is not None:
         evidence["fast_gate_evidence"] = recipe_result.fast_gate_evidence
+    scope_data = recipe_result.provenance.scope_data
+    if isinstance(scope_data, Mapping):
+        for key in (
+            "target_candidate_group_ids",
+            "physopt_command",
+            "reports",
+            "local_timing",
+            "global_timing",
+            "cleanup_succeeded",
+        ):
+            if key in scope_data:
+                evidence[key] = scope_data[key]
     return ActionExecutionResult(
         action_id=prepared.action_id,
         attempt_key=prepared.attempt_key,

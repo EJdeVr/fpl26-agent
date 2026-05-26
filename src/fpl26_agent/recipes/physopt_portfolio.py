@@ -1,8 +1,9 @@
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any, Mapping, Sequence
 
 from fpl26_agent.recipes.base import (
     PHYSICAL_ONLY_RECIPE_EQUIVALENCE,
@@ -13,11 +14,16 @@ from fpl26_agent.recipes.base import (
     RecipeScopeKind,
     stable_scope_digest,
 )
+from fpl26_agent.sessions.vivado_session import (
+    CandidateGroupPhysOptRun,
+    tcl_list_word,
+    tcl_word,
+)
 from fpl26_agent.types import ActionId
 
 
 PHYSOPT_RECIPE_NAME = "physopt_portfolio"
-PHYSOPT_RECIPE_VERSION = "physopt-portfolio-v1"
+PHYSOPT_RECIPE_VERSION = "physopt-portfolio-v2"
 PHYSOPT_ACTION_IDS = {
     ActionId.PHYSOPT_RUNTIME.value,
     ActionId.PHYSOPT_EXPLORE.value,
@@ -32,26 +38,48 @@ SUPPORTED_PHYSOPT_MODES = {
     PHYSOPT_SCOPED_ROUTING_OPT,
     PHYSOPT_SCOPED_PLACEMENT_ROUTING_OPT,
 }
+MAX_TARGET_PATH_GROUP_IDS = 4
+TARGET_GROUP_ID_RE = re.compile(r"^pg_[0-9a-f]{10}([0-9a-f]{2})?$")
 
 UNSUPPORTED_PHYSOPT_ACTION = "unsupported_physopt_action"
 INVALID_PHYSOPT_MODE = "invalid_physopt_mode"
-INVALID_PHYSOPT_PATH_GROUP = "invalid_physopt_path_group"
+INVALID_PHYSOPT_TARGET_GROUPS = "invalid_physopt_target_path_group_ids"
 UNSUPPORTED_PHYSOPT_PARAM = "unsupported_physopt_param"
+INVALID_PHYSOPT_TCL = "invalid_physopt_vivado_tcl"
+INVALID_PHYSOPT_SNAPSHOT = "invalid_physopt_candidate_snapshot"
+INVALID_PHYSOPT_GROUP_SELECTION = "invalid_physopt_candidate_group_selection"
+MISSING_PHYSOPT_PATH_GROUP_VALIDATION = "missing_physopt_path_group_validation"
 PHYSOPT_TOOL_FAILED = "physopt_tool_failed"
 
 
 @dataclass(frozen=True)
 class PhysoptNormalizedParams:
     physopt_mode: str
-    path_group: str
+    target_path_group_ids: tuple[str, ...]
     timeout_sec: int
+    evidence_used: tuple[str, ...] = ()
+    expected_risks: tuple[str, ...] = ()
+    post_run_checks: tuple[str, ...] = ()
+    vivado_tcl: str | None = None
+
+    @property
+    def physopt_command(self) -> str:
+        return _physopt_command(self.physopt_mode, self.target_path_group_ids)
 
     def to_action_params(self) -> dict[str, Any]:
         params: dict[str, Any] = {
             "physopt_mode": self.physopt_mode,
+            "target_path_group_ids": list(self.target_path_group_ids),
             "timeout_sec": self.timeout_sec,
         }
-        params["path_group"] = self.path_group
+        if self.vivado_tcl is not None:
+            params["vivado_tcl"] = self.vivado_tcl
+        if self.evidence_used:
+            params["evidence_used"] = list(self.evidence_used)
+        if self.expected_risks:
+            params["expected_risks"] = list(self.expected_risks)
+        if self.post_run_checks:
+            params["post_run_checks"] = list(self.post_run_checks)
         return params
 
     def scope_data(
@@ -59,14 +87,69 @@ class PhysoptNormalizedParams:
         *,
         preset_ref: str | None,
         source_checkpoint_identity: Mapping[str, Any] | None,
+        selected_groups: Sequence[SelectedCandidatePathGroup] = (),
+        physopt_run: CandidateGroupPhysOptRun | None = None,
     ) -> dict[str, Any]:
+        group_path_commands = [group.group_path_command for group in selected_groups]
+        cleanup_commands = [
+            group.cleanup_group_path_command for group in selected_groups
+        ]
+        validation = [
+            group.validation_summary()
+            for group in selected_groups
+        ]
         return {
             "preset_ref": preset_ref,
             "physopt_mode": self.physopt_mode,
-            "path_group": self.path_group,
+            "target_candidate_group_ids": list(self.target_path_group_ids),
             "options": _physopt_options(self),
+            "physopt_command": self.physopt_command,
             "timeout_sec": self.timeout_sec,
             "source_checkpoint_identity": source_checkpoint_identity,
+            "selected_group_validation": validation,
+            "group_path_commands": group_path_commands,
+            "cleanup_group_path_commands": cleanup_commands,
+            "reports": {} if physopt_run is None else dict(physopt_run.reports),
+            "local_timing": [] if physopt_run is None else _local_timing_summary(physopt_run),
+            "global_timing": {} if physopt_run is None else _global_timing_summary(physopt_run),
+            "cleanup_succeeded": None if physopt_run is None else physopt_run.cleanup_succeeded,
+            "evidence_used": list(self.evidence_used),
+            "expected_risks": list(self.expected_risks),
+            "post_run_checks": list(self.post_run_checks),
+        }
+
+
+@dataclass(frozen=True)
+class SelectedCandidatePathGroup:
+    candidate_group_id: str
+    generated_vivado_path_group_name: str
+    selector: Mapping[str, Any]
+    path_group_validation: Mapping[str, Any]
+    group_path_command: str
+    cleanup_group_path_command: str
+
+    def validation_summary(self) -> dict[str, Any]:
+        validation = self.selector.get("validation")
+        return {
+            "candidate_group_id": self.candidate_group_id,
+            "generated_vivado_path_group_name": self.generated_vivado_path_group_name,
+            "selector_validation_collected": (
+                validation.get("collected") if isinstance(validation, Mapping) else None
+            ),
+            "path_group_validation_status": self.path_group_validation.get("status"),
+            "created": self.path_group_validation.get("created"),
+            "report_timing_group_succeeded": self.path_group_validation.get(
+                "report_timing_group_succeeded"
+            ),
+            "report_timing_path_count": self.path_group_validation.get(
+                "report_timing_path_count"
+            ),
+            "actual_group_path_from_pin": self.path_group_validation.get(
+                "actual_group_path_from_pin"
+            ),
+            "used_timing_startpoint_fallback": self.path_group_validation.get(
+                "used_timing_startpoint_fallback"
+            ),
         }
 
 
@@ -76,37 +159,59 @@ class PhysoptPortfolioRecipe:
     equivalence_mode = PHYSICAL_ONLY_RECIPE_EQUIVALENCE
 
     def execute(self, request: RecipeExecutionRequest) -> RecipeExecutionResult:
+        normalized: PhysoptNormalizedParams | None = None
+        selected_groups: tuple[SelectedCandidatePathGroup, ...] = ()
         try:
             normalized = normalize_physopt_params(
                 action_id=request.action_id,
                 params=request.action_params,
                 estimated_runtime_sec=request.catalog_entry.estimated_runtime_sec,
-                contest_group=_contest_path_group(request),
+            )
+            selected_groups = resolve_selected_candidate_groups(
+                request.snapshot,
+                target_path_group_ids=normalized.target_path_group_ids,
             )
         except ValueError as exc:
             return _failed_result(
                 request=request,
-                action_params=dict(request.action_params),
+                action_params=(
+                    normalized.to_action_params()
+                    if normalized is not None
+                    else dict(request.action_params)
+                ),
                 failure_reason_code=str(exc),
+                normalized=normalized,
+                selected_groups=selected_groups,
             )
 
         action_params = normalized.to_action_params()
+        physopt_run: CandidateGroupPhysOptRun | None = None
         try:
             if request.open_checkpoint_before_execution:
                 request.vivado_session.open_checkpoint(request.scratch_checkpoint_path)
-            request.vivado_session.run_physopt_preset(
+            physopt_run = request.vivado_session.run_candidate_group_physopt(
                 preset_name=request.action_id,
                 physopt_mode=normalized.physopt_mode,
-                path_group=normalized.path_group,
+                target_candidate_group_ids=normalized.target_path_group_ids,
+                group_path_commands=[
+                    group.group_path_command for group in selected_groups
+                ],
+                cleanup_group_path_commands=[
+                    group.cleanup_group_path_command for group in selected_groups
+                ],
+                report_dir=_report_dir(request),
                 timeout_sec=normalized.timeout_sec,
             )
             request.vivado_session.save_checkpoint(request.scratch_checkpoint_path)
-        except Exception:
+        except Exception as exc:
             return _failed_result(
                 request=request,
                 action_params=action_params,
                 failure_reason_code=PHYSOPT_TOOL_FAILED,
                 normalized=normalized,
+                selected_groups=selected_groups,
+                physopt_run=physopt_run,
+                failure_detail=f"{exc.__class__.__name__}: {exc}",
             )
 
         provenance = _provenance(
@@ -114,6 +219,8 @@ class PhysoptPortfolioRecipe:
             action_params=action_params,
             mutation_status=RecipeMutationStatus.MUTATED_SCRATCH,
             normalized=normalized,
+            selected_groups=selected_groups,
+            physopt_run=physopt_run,
         )
         return RecipeExecutionResult.mutated_scratch(
             scratch_checkpoint_path=request.scratch_checkpoint_path,
@@ -127,11 +234,18 @@ def normalize_physopt_params(
     action_id: str,
     params: Mapping[str, Any],
     estimated_runtime_sec: int,
-    contest_group: str | None = None,
 ) -> PhysoptNormalizedParams:
     if action_id not in PHYSOPT_ACTION_IDS:
         raise ValueError(UNSUPPORTED_PHYSOPT_ACTION)
-    unexpected = set(params) - {"physopt_mode"}
+    unexpected = set(params) - {
+        "physopt_mode",
+        "target_path_group_ids",
+        "timeout_sec",
+        "vivado_tcl",
+        "evidence_used",
+        "expected_risks",
+        "post_run_checks",
+    }
     if unexpected:
         raise ValueError(UNSUPPORTED_PHYSOPT_PARAM)
     physopt_mode = params.get("physopt_mode")
@@ -140,14 +254,93 @@ def normalize_physopt_params(
     expected_mode = PHYSOPT_MODES_BY_ACTION[action_id]
     if physopt_mode != expected_mode:
         raise ValueError(INVALID_PHYSOPT_MODE)
-    path_group = _resolved_contest_group(contest_group)
+    target_ids = _normalize_target_path_group_ids(
+        params.get("target_path_group_ids")
+    )
     if not isinstance(estimated_runtime_sec, int) or estimated_runtime_sec <= 0:
         raise ValueError("invalid_physopt_timeout")
+    vivado_tcl = params.get("vivado_tcl")
+    if vivado_tcl is not None:
+        if not isinstance(vivado_tcl, str) or not vivado_tcl.strip():
+            raise ValueError(INVALID_PHYSOPT_TCL)
+        expected_tcl = _physopt_command(str(physopt_mode), target_ids)
+        if vivado_tcl.strip() != expected_tcl:
+            raise ValueError(INVALID_PHYSOPT_TCL)
+        vivado_tcl = vivado_tcl.strip()
     return PhysoptNormalizedParams(
         physopt_mode=str(physopt_mode),
-        path_group=path_group,
+        target_path_group_ids=target_ids,
         timeout_sec=estimated_runtime_sec,
+        evidence_used=_string_tuple(params.get("evidence_used"), "evidence_used"),
+        expected_risks=_string_tuple(params.get("expected_risks"), "expected_risks"),
+        post_run_checks=_string_tuple(params.get("post_run_checks"), "post_run_checks"),
+        vivado_tcl=vivado_tcl,
     )
+
+
+def resolve_selected_candidate_groups(
+    snapshot_source: Any,
+    *,
+    target_path_group_ids: Sequence[str],
+) -> tuple[SelectedCandidatePathGroup, ...]:
+    snapshot = _candidate_snapshot(snapshot_source)
+    groups = snapshot.get("candidate_path_groups")
+    if not isinstance(groups, Sequence) or isinstance(groups, (str, bytes, bytearray)):
+        raise ValueError(INVALID_PHYSOPT_SNAPSHOT)
+    group_by_id: dict[str, Mapping[str, Any]] = {}
+    for group in groups:
+        if not isinstance(group, Mapping):
+            raise ValueError(INVALID_PHYSOPT_SNAPSHOT)
+        candidate_group_id = group.get("candidate_group_id")
+        if isinstance(candidate_group_id, str):
+            group_by_id[candidate_group_id] = group
+    current_id = snapshot.get("current_most_critical_group_id")
+    if groups and current_id not in target_path_group_ids:
+        raise ValueError(INVALID_PHYSOPT_GROUP_SELECTION)
+    validation_by_id = _path_group_validation_by_id(snapshot_source)
+    selected: list[SelectedCandidatePathGroup] = []
+    for group_id in target_path_group_ids:
+        group = group_by_id.get(group_id)
+        if group is None:
+            raise ValueError(INVALID_PHYSOPT_GROUP_SELECTION)
+        generated_name = group.get("generated_vivado_path_group_name")
+        if generated_name != group_id:
+            raise ValueError(INVALID_PHYSOPT_GROUP_SELECTION)
+        selector = group.get("selector")
+        if not isinstance(selector, Mapping):
+            raise ValueError(INVALID_PHYSOPT_GROUP_SELECTION)
+        _validate_selector_for_physopt(group_id, selector)
+        validation = validation_by_id.get(group_id)
+        if validation is None:
+            raise ValueError(MISSING_PHYSOPT_PATH_GROUP_VALIDATION)
+        _validate_path_group_result_for_physopt(group_id, validation)
+        _validate_generated_group_path_tcl(
+            str(validation.get("generated_group_path_tcl") or ""),
+            group_id=group_id,
+        )
+        group_path_command = _build_group_path_command(
+            mode="create",
+            group_id=group_id,
+            selector=selector,
+            path_group_validation=validation,
+        )
+        cleanup_command = _build_group_path_command(
+            mode="default",
+            group_id=group_id,
+            selector=selector,
+            path_group_validation=validation,
+        )
+        selected.append(
+            SelectedCandidatePathGroup(
+                candidate_group_id=group_id,
+                generated_vivado_path_group_name=str(generated_name),
+                selector=dict(selector),
+                path_group_validation=dict(validation),
+                group_path_command=group_path_command,
+                cleanup_group_path_command=cleanup_command,
+            )
+        )
+    return tuple(selected)
 
 
 def physopt_scope_digest(
@@ -156,13 +349,11 @@ def physopt_scope_digest(
     params: Mapping[str, Any],
     estimated_runtime_sec: int,
     preset_ref: str | None,
-    contest_group: str | None = None,
 ) -> str:
     normalized = normalize_physopt_params(
         action_id=action_id,
         params=params,
         estimated_runtime_sec=estimated_runtime_sec,
-        contest_group=contest_group,
     )
     return stable_scope_digest(
         scope_kind=RecipeScopeKind.PHYSOPT_DESIGN,
@@ -179,7 +370,6 @@ def physopt_attempt_scope_digest(
     params: Mapping[str, Any],
     estimated_runtime_sec: int,
     preset_ref: str | None,
-    contest_group: str | None = None,
 ) -> str:
     try:
         return physopt_scope_digest(
@@ -187,7 +377,6 @@ def physopt_attempt_scope_digest(
             params=params,
             estimated_runtime_sec=estimated_runtime_sec,
             preset_ref=preset_ref,
-            contest_group=contest_group,
         )
     except ValueError:
         return stable_scope_digest(
@@ -195,8 +384,9 @@ def physopt_attempt_scope_digest(
             scope_data={
                 "preset_ref": preset_ref,
                 "physopt_mode": params.get("physopt_mode"),
-                "path_group": contest_group,
+                "target_candidate_group_ids": params.get("target_path_group_ids", []),
                 "options": [],
+                "physopt_command": None,
                 "timeout_sec": estimated_runtime_sec,
                 "source_checkpoint_identity": None,
             },
@@ -208,53 +398,280 @@ def physopt_attempt_action_params(
     action_id: str,
     params: Mapping[str, Any],
     estimated_runtime_sec: int,
-    contest_group: str | None = None,
 ) -> dict[str, Any]:
     try:
         return normalize_physopt_params(
             action_id=action_id,
             params=params,
             estimated_runtime_sec=estimated_runtime_sec,
-            contest_group=contest_group,
         ).to_action_params()
     except ValueError:
         return dict(params)
 
 
-def _contest_path_group(request: RecipeExecutionRequest) -> str:
-    contest = getattr(request.snapshot, "contest", None)
-    path_group = getattr(contest, "path_group", None)
-    return _resolved_contest_group(path_group or request.contest_clock)
+def is_physopt_action(action_id: str) -> bool:
+    return action_id in PHYSOPT_ACTION_IDS
 
 
-def _safe_contest_path_group(request: RecipeExecutionRequest) -> str | None:
-    try:
-        return _contest_path_group(request)
-    except ValueError:
-        return None
+def _normalize_target_path_group_ids(value: Any) -> tuple[str, ...]:
+    if not isinstance(value, Sequence) or isinstance(value, (str, bytes, bytearray)):
+        raise ValueError(INVALID_PHYSOPT_TARGET_GROUPS)
+    if not 1 <= len(value) <= MAX_TARGET_PATH_GROUP_IDS:
+        raise ValueError(INVALID_PHYSOPT_TARGET_GROUPS)
+    result: list[str] = []
+    for item in value:
+        if not isinstance(item, str) or TARGET_GROUP_ID_RE.fullmatch(item) is None:
+            raise ValueError(INVALID_PHYSOPT_TARGET_GROUPS)
+        if item in result:
+            raise ValueError(INVALID_PHYSOPT_TARGET_GROUPS)
+        result.append(item)
+    return tuple(result)
 
 
-def _resolved_contest_group(contest_group: str | None) -> str:
-    if not isinstance(contest_group, str) or not contest_group.strip():
-        raise ValueError(INVALID_PHYSOPT_PATH_GROUP)
-    return contest_group.strip()
+def _string_tuple(value: Any, field_name: str) -> tuple[str, ...]:
+    if value is None:
+        return ()
+    if not isinstance(value, Sequence) or isinstance(value, (str, bytes, bytearray)):
+        raise ValueError(f"invalid_{field_name}")
+    result: list[str] = []
+    for item in value:
+        if not isinstance(item, str) or not item.strip():
+            raise ValueError(f"invalid_{field_name}")
+        result.append(item.strip())
+    return tuple(result)
+
+
+def _candidate_snapshot(snapshot_source: Any) -> Mapping[str, Any]:
+    payload = _feature_snapshot_payload(snapshot_source)
+    candidate_snapshot = payload.get("candidate_path_group_snapshot")
+    if isinstance(candidate_snapshot, Mapping):
+        if (
+            candidate_snapshot.get("schema_version")
+            != "llm_physopt_candidate_path_group_snapshot_v2"
+        ):
+            raise ValueError(INVALID_PHYSOPT_SNAPSHOT)
+        return candidate_snapshot
+    if payload.get("schema_version") == "llm_physopt_candidate_path_group_snapshot_v2":
+        return payload
+    raise ValueError(INVALID_PHYSOPT_SNAPSHOT)
+
+
+def _feature_snapshot_payload(snapshot_source: Any) -> Mapping[str, Any]:
+    if hasattr(snapshot_source, "feature_snapshot"):
+        snapshot_source = snapshot_source.feature_snapshot
+    if hasattr(snapshot_source, "to_dict"):
+        payload = snapshot_source.to_dict()
+    elif isinstance(snapshot_source, Mapping):
+        payload = snapshot_source
+    else:
+        raise ValueError(INVALID_PHYSOPT_SNAPSHOT)
+    if not isinstance(payload, Mapping):
+        raise ValueError(INVALID_PHYSOPT_SNAPSHOT)
+    return payload
+
+
+def _path_group_validation_by_id(snapshot_source: Any) -> dict[str, Mapping[str, Any]]:
+    extraction_result = getattr(snapshot_source, "feature_extraction_result", None)
+    export = getattr(extraction_result, "path_group_validation_export", None)
+    if export is None and isinstance(snapshot_source, Mapping):
+        export = snapshot_source.get("path_group_validation_export")
+    if export is None:
+        raise ValueError(MISSING_PHYSOPT_PATH_GROUP_VALIDATION)
+    payload = export.to_dict() if hasattr(export, "to_dict") else export
+    if not isinstance(payload, Mapping):
+        raise ValueError(MISSING_PHYSOPT_PATH_GROUP_VALIDATION)
+    groups = payload.get("groups")
+    if not isinstance(groups, Sequence) or isinstance(groups, (str, bytes, bytearray)):
+        raise ValueError(MISSING_PHYSOPT_PATH_GROUP_VALIDATION)
+    result: dict[str, Mapping[str, Any]] = {}
+    for item in groups:
+        if not isinstance(item, Mapping):
+            raise ValueError(MISSING_PHYSOPT_PATH_GROUP_VALIDATION)
+        group_id = item.get("candidate_group_id")
+        if isinstance(group_id, str):
+            result[group_id] = item
+    return result
+
+
+def _validate_selector_for_physopt(group_id: str, selector: Mapping[str, Any]) -> None:
+    if selector.get("selector_schema_version") != "candidate_path_selector_v1":
+        raise ValueError(INVALID_PHYSOPT_GROUP_SELECTION)
+    validation = selector.get("validation")
+    if not isinstance(validation, Mapping):
+        raise ValueError(INVALID_PHYSOPT_GROUP_SELECTION)
+    if validation.get("collected") is not True:
+        raise ValueError(INVALID_PHYSOPT_GROUP_SELECTION)
+    queried = validation.get("queried_path_count")
+    if not isinstance(queried, int) or isinstance(queried, bool) or queried < 1:
+        raise ValueError(INVALID_PHYSOPT_GROUP_SELECTION)
+    target_clock = selector.get("target_clock")
+    if not isinstance(target_clock, str) or not target_clock:
+        raise ValueError(INVALID_PHYSOPT_GROUP_SELECTION)
+    if not isinstance(selector.get("timing_startpoint_pin"), str):
+        raise ValueError(INVALID_PHYSOPT_GROUP_SELECTION)
+    if not isinstance(selector.get("first_data_source_pin"), str):
+        raise ValueError(INVALID_PHYSOPT_GROUP_SELECTION)
+    endpoints = selector.get("timing_endpoint_pins")
+    if not isinstance(endpoints, Sequence) or isinstance(endpoints, (str, bytes, bytearray)):
+        raise ValueError(INVALID_PHYSOPT_GROUP_SELECTION)
+    if not endpoints or any(not isinstance(pin, str) or not pin for pin in endpoints):
+        raise ValueError(INVALID_PHYSOPT_GROUP_SELECTION)
+    through = selector.get("through_data_pins", [])
+    if not isinstance(through, Sequence) or isinstance(through, (str, bytes, bytearray)):
+        raise ValueError(INVALID_PHYSOPT_GROUP_SELECTION)
+    if any(not isinstance(pin, str) or not pin for pin in through):
+        raise ValueError(INVALID_PHYSOPT_GROUP_SELECTION)
+    prefix = selector.get("canonical_selector_json_sha256_prefix")
+    if isinstance(prefix, str) and not group_id.endswith(prefix):
+        raise ValueError(INVALID_PHYSOPT_GROUP_SELECTION)
+
+
+def _validate_path_group_result_for_physopt(
+    group_id: str,
+    result: Mapping[str, Any],
+) -> None:
+    if result.get("candidate_group_id") != group_id:
+        raise ValueError(INVALID_PHYSOPT_GROUP_SELECTION)
+    if result.get("generated_vivado_path_group_name") != group_id:
+        raise ValueError(INVALID_PHYSOPT_GROUP_SELECTION)
+    if result.get("status") != "ok":
+        raise ValueError(INVALID_PHYSOPT_GROUP_SELECTION)
+    if result.get("created") is not True:
+        raise ValueError(INVALID_PHYSOPT_GROUP_SELECTION)
+    if result.get("report_timing_group_succeeded") is not True:
+        raise ValueError(INVALID_PHYSOPT_GROUP_SELECTION)
+    path_count = result.get("report_timing_path_count")
+    if not isinstance(path_count, int) or isinstance(path_count, bool) or path_count < 1:
+        raise ValueError(INVALID_PHYSOPT_GROUP_SELECTION)
+    if result.get("cleanup_succeeded") is not True:
+        raise ValueError(INVALID_PHYSOPT_GROUP_SELECTION)
+    actual_from = result.get("actual_group_path_from_pin")
+    if not isinstance(actual_from, str) or not actual_from:
+        raise ValueError(INVALID_PHYSOPT_GROUP_SELECTION)
+
+
+def _validate_generated_group_path_tcl(command: str, *, group_id: str) -> None:
+    if not command.startswith("group_path "):
+        raise ValueError(INVALID_PHYSOPT_GROUP_SELECTION)
+    if "\n" in command or "\r" in command or ";" in command:
+        raise ValueError(INVALID_PHYSOPT_GROUP_SELECTION)
+    if group_id not in command:
+        raise ValueError(INVALID_PHYSOPT_GROUP_SELECTION)
+    if "-from [get_pins " not in command or "-to [get_pins " not in command:
+        raise ValueError(INVALID_PHYSOPT_GROUP_SELECTION)
+    if "[get_cells " in command or "[get_nets " in command or "[exec " in command:
+        raise ValueError(INVALID_PHYSOPT_GROUP_SELECTION)
+
+
+def _build_group_path_command(
+    *,
+    mode: str,
+    group_id: str,
+    selector: Mapping[str, Any],
+    path_group_validation: Mapping[str, Any],
+) -> str:
+    from_pin = str(path_group_validation["actual_group_path_from_pin"])
+    through_pins = tuple(str(pin) for pin in selector.get("through_data_pins", ()))
+    endpoint_pins = tuple(str(pin) for pin in selector.get("timing_endpoint_pins", ()))
+    if mode == "create":
+        parts = ["group_path", "-name", tcl_word(group_id)]
+    elif mode == "default":
+        parts = ["group_path", "-default"]
+    else:
+        raise ValueError(f"unsupported group_path mode: {mode}")
+    parts.extend(["-from", _get_pins_expr((from_pin,))])
+    for through_pin in through_pins:
+        parts.extend(["-through", _get_pins_expr((through_pin,))])
+    parts.extend(["-to", _get_pins_expr(endpoint_pins)])
+    return " ".join(parts)
+
+
+def _get_pins_expr(pin_names: Sequence[str]) -> str:
+    if not pin_names:
+        raise ValueError(INVALID_PHYSOPT_GROUP_SELECTION)
+    return f"[get_pins {tcl_list_word(pin_names)}]"
+
+
+def _report_dir(request: RecipeExecutionRequest) -> Path:
+    if request.artifact_dir is not None:
+        root = Path(request.artifact_dir)
+    else:
+        root = request.scratch_checkpoint_path.parent / "physopt_reports"
+    return (root / _safe_report_segment(request.candidate_id)).resolve()
+
+
+def _safe_report_segment(value: str) -> str:
+    cleaned = re.sub(r"[^A-Za-z0-9_.-]", "_", value)
+    return cleaned or "physopt_candidate"
+
+
+def _physopt_command(physopt_mode: str, target_ids: Sequence[str]) -> str:
+    group_list = " ".join(target_ids)
+    if physopt_mode == PHYSOPT_SCOPED_ROUTING_OPT:
+        return f"phys_opt_design -routing_opt -path_groups {{{group_list}}}"
+    if physopt_mode == PHYSOPT_SCOPED_PLACEMENT_ROUTING_OPT:
+        return (
+            "phys_opt_design -placement_opt -routing_opt "
+            f"-path_groups {{{group_list}}}"
+        )
+    raise ValueError(INVALID_PHYSOPT_MODE)
 
 
 def _physopt_options(normalized: PhysoptNormalizedParams) -> list[str]:
+    group_list = " ".join(normalized.target_path_group_ids)
     if normalized.physopt_mode == PHYSOPT_SCOPED_ROUTING_OPT:
-        return ["-routing_opt", "-path_groups", normalized.path_group]
+        return ["-routing_opt", "-path_groups", group_list]
     if normalized.physopt_mode == PHYSOPT_SCOPED_PLACEMENT_ROUTING_OPT:
         return [
             "-placement_opt",
             "-routing_opt",
             "-path_groups",
-            normalized.path_group,
+            group_list,
         ]
     return []
 
 
-def is_physopt_action(action_id: str) -> bool:
-    return action_id in PHYSOPT_ACTION_IDS
+def _local_timing_summary(run: CandidateGroupPhysOptRun) -> list[dict[str, Any]]:
+    by_group: dict[str, dict[str, Any]] = {
+        group_id: {"candidate_group_id": group_id}
+        for group_id in run.target_candidate_group_ids
+    }
+    for item in run.local_timing:
+        entry = by_group.setdefault(
+            item.candidate_group_id,
+            {"candidate_group_id": item.candidate_group_id},
+        )
+        entry[f"worst_slack_{item.label}_ns"] = item.worst_slack_ns
+        entry[f"path_count_{item.label}"] = item.path_count
+        entry[f"report_file_{item.label}"] = str(item.report_file)
+    result: list[dict[str, Any]] = []
+    for group_id in run.target_candidate_group_ids:
+        entry = by_group[group_id]
+        if "worst_slack_before_ns" not in entry and "worst_slack_before_ns" not in entry:
+            pass
+        result.append(
+            {
+                "candidate_group_id": group_id,
+                "worst_slack_before_ns": entry.get("worst_slack_before_ns"),
+                "worst_slack_after_ns": entry.get("worst_slack_after_ns"),
+                "path_count_before": entry.get("path_count_before"),
+                "path_count_after": entry.get("path_count_after"),
+                "report_file_before": entry.get("report_file_before"),
+                "report_file_after": entry.get("report_file_after"),
+            }
+        )
+    return result
+
+
+def _global_timing_summary(run: CandidateGroupPhysOptRun) -> dict[str, Any]:
+    result: dict[str, Any] = {}
+    for item in run.global_timing:
+        result[item.label] = {
+            "setup_wns_ns": item.setup_wns_ns,
+            "setup_tns_ns": item.setup_tns_ns,
+            "report_file": str(item.report_file),
+        }
+    return result
 
 
 def _failed_result(
@@ -263,6 +680,9 @@ def _failed_result(
     action_params: Mapping[str, Any],
     failure_reason_code: str,
     normalized: PhysoptNormalizedParams | None = None,
+    selected_groups: Sequence[SelectedCandidatePathGroup] = (),
+    physopt_run: CandidateGroupPhysOptRun | None = None,
+    failure_detail: str | None = None,
 ) -> RecipeExecutionResult:
     provenance = _provenance(
         request=request,
@@ -270,6 +690,9 @@ def _failed_result(
         mutation_status=RecipeMutationStatus.FAILED,
         failure_reason_code=failure_reason_code,
         normalized=normalized,
+        selected_groups=selected_groups,
+        physopt_run=physopt_run,
+        failure_detail=failure_detail,
     )
     return RecipeExecutionResult.failed(
         scratch_checkpoint_path=request.scratch_checkpoint_path,
@@ -285,18 +708,36 @@ def _provenance(
     action_params: Mapping[str, Any],
     mutation_status: RecipeMutationStatus,
     normalized: PhysoptNormalizedParams | None = None,
+    selected_groups: Sequence[SelectedCandidatePathGroup] = (),
+    physopt_run: CandidateGroupPhysOptRun | None = None,
     failure_reason_code: str | None = None,
+    failure_detail: str | None = None,
 ) -> RecipeProvenance:
     if normalized is None:
         scope_data: dict[str, Any] = {
             "preset_ref": request.catalog_entry.preset_ref,
             "physopt_mode": request.action_params.get("physopt_mode"),
-            "path_group": _safe_contest_path_group(request),
+            "target_candidate_group_ids": request.action_params.get(
+                "target_path_group_ids",
+                [],
+            ),
             "options": [],
+            "physopt_command": None,
             "timeout_sec": request.catalog_entry.estimated_runtime_sec,
             "source_checkpoint_identity": _checkpoint_identity_to_dict(
                 request.source_checkpoint_identity
             ),
+            "selected_group_validation": [],
+            "group_path_commands": [],
+            "cleanup_group_path_commands": [],
+            "reports": {},
+            "local_timing": [],
+            "global_timing": {},
+            "cleanup_succeeded": None,
+            "evidence_used": [],
+            "expected_risks": [],
+            "post_run_checks": [],
+            "failure_detail": failure_detail,
         }
     else:
         scope_data = normalized.scope_data(
@@ -304,7 +745,11 @@ def _provenance(
             source_checkpoint_identity=_checkpoint_identity_to_dict(
                 request.source_checkpoint_identity
             ),
+            selected_groups=selected_groups,
+            physopt_run=physopt_run,
         )
+        if failure_detail is not None:
+            scope_data["failure_detail"] = failure_detail
     scope_digest = stable_scope_digest(
         scope_kind=RecipeScopeKind.PHYSOPT_DESIGN,
         scope_data=scope_data,

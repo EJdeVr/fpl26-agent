@@ -212,6 +212,7 @@ class CandidateResult:
     equivalence_ok: bool | None
     equivalence_outcome: EquivalenceOutcome
     equivalence_artifact_path: Path | None = None
+    previous_attempt_record: Mapping[str, Any] | None = None
     schema_version: int = SCHEMA_VERSION
 
     def to_dict(self) -> dict[str, Any]:
@@ -243,6 +244,11 @@ class CandidateResult:
                 None
                 if self.equivalence_artifact_path is None
                 else str(self.equivalence_artifact_path)
+            ),
+            "previous_attempt_record": (
+                None
+                if self.previous_attempt_record is None
+                else dict(self.previous_attempt_record)
             ),
         }
 
